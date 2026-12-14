@@ -528,6 +528,73 @@ class TestLocalPath:
             assert repo.local_path == temp_dir
 
 
+class TestFileExists:
+    @staticmethod
+    def _online_repo() -> HuggingFaceRepo:
+        with (
+            patch.object(hf_hub_constants, "HF_HUB_OFFLINE", False),
+            patch("max.pipelines.weights.hf_utils.validate_hf_repo_access"),
+        ):
+            return HuggingFaceRepo(repo_id="org/gated", revision="abc123")
+
+    def test_cached_file_skips_network(self) -> None:
+        # A gated repo's Hub file lookup raises 401 without a token, so a
+        # cache hit must not reach it.
+        repo = self._online_repo()
+        with (
+            patch(
+                "max.pipelines.weights.hf_utils.huggingface_hub.try_to_load_from_cache",
+                return_value="/cache/snapshots/abc123/config.json",
+            ) as cache_lookup,
+            patch(
+                "max.pipelines.weights.hf_utils.huggingface_hub.file_exists",
+                side_effect=RuntimeError("401 GatedRepoError"),
+            ) as hub_lookup,
+        ):
+            assert repo.file_exists("config.json")
+
+        cache_lookup.assert_called_once_with(
+            "org/gated", "config.json", revision="abc123"
+        )
+        hub_lookup.assert_not_called()
+
+    def test_cached_absent_file_skips_network(self) -> None:
+        # try_to_load_from_cache returns a sentinel, not None, for a file the
+        # cache recorded as missing; the Hub lookup must not be reached.
+        repo = self._online_repo()
+        with (
+            patch(
+                "max.pipelines.weights.hf_utils.huggingface_hub.try_to_load_from_cache",
+                return_value=object(),
+            ),
+            patch(
+                "max.pipelines.weights.hf_utils.huggingface_hub.file_exists",
+                side_effect=RuntimeError("401 GatedRepoError"),
+            ) as hub_lookup,
+        ):
+            assert not repo.file_exists("config.json")
+
+        hub_lookup.assert_not_called()
+
+    def test_cache_miss_falls_back_to_hub(self) -> None:
+        repo = self._online_repo()
+        with (
+            patch(
+                "max.pipelines.weights.hf_utils.huggingface_hub.try_to_load_from_cache",
+                return_value=None,
+            ),
+            patch(
+                "max.pipelines.weights.hf_utils.huggingface_hub.file_exists",
+                return_value=True,
+            ) as hub_lookup,
+        ):
+            assert repo.file_exists("config.json")
+
+        hub_lookup.assert_called_once_with(
+            "org/gated", "config.json", revision="abc123"
+        )
+
+
 def test_hf_hub_download_retries_on_racy_cache_entry() -> None:
     """A racy `.incomplete` FileNotFoundError triggers one force_download retry."""
     with patch(

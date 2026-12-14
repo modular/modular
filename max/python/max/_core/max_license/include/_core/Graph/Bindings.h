@@ -72,6 +72,7 @@ void bindGGUFModule(nanobind::module_);
 void bindXXHashModule(nanobind::module_);
 void bindXGrammarModule(nanobind::module_);
 void bindMetricsModule(nanobind::module_);
+void bindTelemetryModule(nanobind::module_);
 void bindRequestContextModule(nanobind::module_);
 void bindDLPackModule(nanobind::module_);
 

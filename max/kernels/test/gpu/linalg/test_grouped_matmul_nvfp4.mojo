@@ -113,11 +113,9 @@ def test_grouped_matmul_nvfp4[
     var b_scales_host_ptr = List(
         length=b_scales_size, fill=Scalar[.float8_e4m3fn](0)
     )
-    var expert_scales_host_ptr = List(
+    var expert_scales_host_ptr = List[Float32](
         length=num_experts,
-        fill_with=lambda (e: Int) -> Float32: (
-            Float32(1.0) + Float32(e) * Float32(0.25)
-        ),
+        fill_with=lambda e: (Float32(1.0) + Float32(e) * Float32(0.25)),
     )
     var c_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
     var c_ref_host_ptr = List(length=c_size, fill=Scalar[c_type](0))

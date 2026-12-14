@@ -110,8 +110,8 @@ def test_row_amax_quantization[
 
     var row_offsets_host = List(length=num_experts + 1, fill=UInt32(0))
     var scales_offsets_host = List(length=num_experts, fill=UInt32(0))
-    var expert_ids_host = List(
-        length=num_experts, fill_with=lambda (i: Int) -> Int32: Int32(i)
+    var expert_ids_host = List[Int32](
+        length=num_experts, fill_with=lambda i: Int32(i)
     )
     var ones_host = List(length=num_experts, fill=Float32(1.0))
     var tile_starts = List(length=num_experts + 1, fill=0)

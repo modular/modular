@@ -164,9 +164,7 @@ def run_stencil2d[smem: Bool](ctx: DeviceContext) raises:
     comptime num_rows = 8
     comptime num_cols = 8
 
-    var a_host = List(
-        length=m, fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
+    var a_host = List[Float32](length=m, fill_with=lambda i: Float32(i))
     var b_host = List(length=m, fill=Float32(0))
 
     var a_device = ctx.enqueue_create_buffer[.float32](m)

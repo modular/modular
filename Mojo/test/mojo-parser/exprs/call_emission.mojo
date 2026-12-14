@@ -803,3 +803,37 @@ def test_inferred_member_runtime_arg(level: Int):
     # CHECK: %[[C:[0-9]+]] = lit.ref.immut %[[TMP]]
     # CHECK: lit.call @call_emission::@"paint(call_emission::Color)"{{.*}}(%[[C]])
     paint(.gray(level))
+
+
+@fieldwise_init
+struct ColorBox:
+    var color: Color
+
+    def get(ref self) -> ref[self.color] Color:
+        return self.color
+
+
+def next_level() -> Int:
+    return 0
+
+
+# CHECK-LABEL: lit.fn @"test_inferred_member_assign_through_ref
+def test_inferred_member_assign_through_ref(mut box: ColorBox):
+    # CHECK-NEXT: %[[REF:.*]] = lit.call {{.*}}@ColorBox::@"get[
+    # CHECK-NEXT: %[[RAW:.*]] = lit.call {{.*}}@"next_level()"
+    # CHECK-NEXT: %[[LEVEL:.*]] = kgen.rebind %[[RAW]]
+    # CHECK-NEXT: lit.call {{.*}}@Color::@"gray({{.*}})"{{.*}}(%[[LEVEL]], %[[REF]])
+    # CHECK-NOT: @ColorBox::@"get[
+    # CHECK: lit.return
+    box.get() = .gray(next_level())
+
+
+# CHECK-LABEL: lit.fn @"test_qualified_member_assign_through_ref
+def test_qualified_member_assign_through_ref(mut box: ColorBox):
+    # CHECK-NEXT: %[[REF:.*]] = lit.call {{.*}}@ColorBox::@"get[
+    # CHECK-NEXT: %[[RAW:.*]] = lit.call {{.*}}@"next_level()"
+    # CHECK-NEXT: %[[LEVEL:.*]] = kgen.rebind %[[RAW]]
+    # CHECK-NEXT: lit.call {{.*}}@Color::@"gray({{.*}})"{{.*}}(%[[LEVEL]], %[[REF]])
+    # CHECK-NOT: @ColorBox::@"get[
+    # CHECK: lit.return
+    box.get() = Color.gray(next_level())

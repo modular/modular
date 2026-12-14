@@ -807,13 +807,13 @@ def _compare_exchange_integral_impl[
 
         expected_ptr[] = Scalar[dtype](
             mlir_value=__mlir_op.`kgen.struct.extract`[
-                index=__mlir_attr.`0:index`
+                indices=__mlir_attr.`[0 : index]`
             ](cmpxchg_res)
         )
 
         return Bool(
             mlir_value=__mlir_op.`kgen.struct.extract`[
-                index=__mlir_attr.`1:index`
+                indices=__mlir_attr.`[1 : index]`
             ](cmpxchg_res)
         )
 
@@ -830,17 +830,17 @@ def _compare_exchange_integral_impl[
     )
 
     var loaded_value = Scalar[dtype](
-        mlir_value=__mlir_op.`kgen.struct.extract`[index=__mlir_attr.`0:index`](
-            cmpxchg_res
-        )
+        mlir_value=__mlir_op.`kgen.struct.extract`[
+            indices=__mlir_attr.`[0 : index]`
+        ](cmpxchg_res)
     )
 
     expected_ptr[] = loaded_value
 
     var success = Bool(
-        mlir_value=__mlir_op.`kgen.struct.extract`[index=__mlir_attr.`1:index`](
-            cmpxchg_res
-        )
+        mlir_value=__mlir_op.`kgen.struct.extract`[
+            indices=__mlir_attr.`[1 : index]`
+        ](cmpxchg_res)
     )
 
     return success

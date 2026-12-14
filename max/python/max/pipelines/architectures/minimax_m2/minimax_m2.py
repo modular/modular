@@ -21,7 +21,6 @@ MiniMax-M2 is a Mixture-of-Experts decoder-only transformer with:
 
 from __future__ import annotations
 
-import enum
 import functools
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -74,6 +73,7 @@ from max.nn.legacy.transformer.distributed_transformer import (
     forward_sharded_layers,
 )
 from max.nn.outputs import ReturnHiddenStates
+from max.nn.parallelism import ParallelismMode
 from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
     ProportionalScalingParams,
 )
@@ -82,29 +82,6 @@ from max.tree import Tree
 from .layers.attention import MiniMaxM2Attention
 from .layers.rotary_embedding import MiniMaxM2RotaryEmbedding
 from .model_config import MiniMaxM2Config
-
-
-class ParallelismMode(enum.Enum):
-    """Parallelism strategy for a MiniMax-M2 transformer block.
-
-    Each mode determines which attention/MoE sharding is used and which
-    collective communication ops run after attention and after the MoE.
-    """
-
-    TP_TP = "tp_tp"
-    """TP attention (allreduce after o_proj) + TP MoE (allreduce after).
-    Selected when ``data_parallel_degree == 1`` and EP is disabled."""
-
-    TP_EP = "tp_ep"
-    """TP attention + EP MoE.  With ``ep_config.use_allreduce`` false (default),
-    reduce-scatter after attention puts hidden states in sequence-parallel
-    ``[S/P, H]`` form so EP dispatch sees each token once, and allgather after
-    MoE restores ``[S, H]``.  With ``use_allreduce`` true the collectives match
-    TP_TP (allreduce after attention and after MoE)."""
-
-    DP_EP = "dp_ep"
-    """DP attention (batch split per device) + EP MoE.  No inter-device
-    collectives in the residual path.  Also used for single-GPU."""
 
 
 def _select_parallelism_mode(

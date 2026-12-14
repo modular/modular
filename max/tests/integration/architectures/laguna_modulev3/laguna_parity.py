@@ -54,6 +54,7 @@ from max.pipelines.architectures.laguna_modulev3 import (
     weight_adapters as v3_adapters,
 )
 from max.pipelines.lib import MemoryPlan
+from max.pipelines.lib.weight_transform import WeightTransform
 from test_common.mocks import DummyPipelineConfig
 from test_common.simple_kv_cache import paged_kv_cache_inputs
 
@@ -170,11 +171,11 @@ def _nvfp4_projection(
         "weight_scale": torch.randint(
             0x30, 0x39, (out_dim, in_dim // 16), generator=gen
         ).to(torch.uint8),
-        "weight_global_scale": torch.tensor([global_scale]),
+        "weight_global_scale": torch.tensor(global_scale),
         # One activation scale for every expert: the graph architecture
         # quantizes the gate/up input with the max across experts, ModuleV3
         # with each expert's own, and only a uniform scale makes them agree.
-        "input_global_scale": torch.tensor([NVFP4_INPUT_GLOBAL_SCALE]),
+        "input_global_scale": torch.tensor(NVFP4_INPUT_GLOBAL_SCALE),
     }
 
 
@@ -366,12 +367,12 @@ def assert_logits_match(case_name: str) -> None:
     assert isinstance(v3_model, type)
     graph_built = _build(
         graph_model.LagunaModel,
-        graph_adapters.convert_safetensor_state_dict,
+        WeightTransform(graph_adapters.laguna_weight_rules()),
         case,
     )
     v3_built = _build(
         v3_model,
-        v3_adapters.convert_safetensor_state_dict,
+        WeightTransform(v3_adapters.laguna_weight_rules()),
         case,
     )
     expected = _graph_logits(graph_built)

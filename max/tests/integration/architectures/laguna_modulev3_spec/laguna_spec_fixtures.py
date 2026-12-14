@@ -37,13 +37,14 @@ from max.pipelines.architectures.laguna_modulev3.model_config import (
     LagunaDecoderConfig,
 )
 from max.pipelines.architectures.laguna_modulev3.weight_adapters import (
-    convert_safetensor_state_dict,
+    laguna_weight_rules,
 )
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.module_registration import (
     _DecoderGraph,
     decoder_input_types,
 )
+from max.pipelines.lib.weight_transform import WeightTransform
 from max.tensor import default_device, default_dtype
 from test_common.mocks import DummyPipelineConfig
 
@@ -77,9 +78,7 @@ def target_config(
     )
     config.finalize(
         hf,
-        convert_safetensor_state_dict(
-            dict(checkpoint.items()), hf, pipeline_config
-        ),
+        WeightTransform(laguna_weight_rules(hf))(dict(checkpoint.items())),
         output or ModelOutputConfig(),
     )
     return config

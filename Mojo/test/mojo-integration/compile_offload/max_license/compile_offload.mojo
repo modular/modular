@@ -14,14 +14,9 @@
 # RUN: %mojo %s | FileCheck %s
 
 from std.collections.string.string_span import StaticString, _get_kgen_string
+from std.compile.compile import _OffloadResult
 from max.gpu.host.info import A100
 from std.sys.info import CompilationTarget
-
-
-@fieldwise_init
-struct _Info(TrivialRegisterPassable):
-    var kernel: __mlir_type.`!kgen.string`
-    var name: __mlir_type.`!kgen.string`
 
 
 @fieldwise_init
@@ -46,12 +41,12 @@ def _compile_info[
         emission_option=_get_kgen_string[compile_options](),
         emission_link_option=_get_kgen_string[""](),
         func=func,
-        _type=_Info,
+        _type=_OffloadResult,
     ]()
 
     return Info(
-        StaticString(info.kernel),
-        StaticString(info.name),
+        info.asm(),
+        info.module_name(),
     )
 
 

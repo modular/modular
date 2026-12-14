@@ -280,20 +280,19 @@ struct BufferPlanState[
             self.allocate_new_block(result_idx, alloc_size)
 
     @inline(.always)
-    def allocate_greedy[start: Int = 0](mut self, sizes: Array[Int, _]):
+    def allocate_greedy(mut self, sizes: Array[Int, Self.num_allocs]):
         comptime if not Self.enable_sharing:
             # No allocations can be shared; skip the greedy search entirely.
             for i, size in enumerate(sizes):
                 self.requested += size
-                self.allocate_new_block(i + start, size)
+                self.allocate_new_block(i, size)
         else:
-            comptime for i in range(sizes.length):
+            comptime for i in range(Self.num_allocs):
                 var alloc_size = sizes[i]
-                comptime result_idx = i + start
                 self.requested += alloc_size
 
-                comptime if Self.unshareable.test(result_idx):
+                comptime if Self.unshareable.test(i):
                     # This allocation cannot share with any other; skip search.
-                    self.allocate_new_block(result_idx, alloc_size)
+                    self.allocate_new_block(i, alloc_size)
                 else:
-                    self.try_reuse_block(result_idx, alloc_size)
+                    self.try_reuse_block(i, alloc_size)

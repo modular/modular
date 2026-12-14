@@ -14,14 +14,14 @@
 # RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_union_arguments
 # RUN: %t.dir/test_union_arguments | FileCheck %s
 #
-# A __union crossing the C boundary by value, in argument and result
+# A union crossing the C boundary by value, in argument and result
 # position, in both directions: Mojo calls C through external_call, and C
 # calls back into Mojo @export abi(.c) functions through pointers.
 
 from std.ffi import external_call
 
 
-__union U(TrivialRegisterPassable):
+union U(TrivialRegisterPassable):
     case i(Int)
     case f(Float64)
 

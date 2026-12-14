@@ -53,9 +53,7 @@ from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 from typing_extensions import NotRequired, TypedDict
 
 from .config import (
-    PIXEL_GENERATION_TASKS,
     Backend,
-    BenchmarkTask,
     SamplingConfig,
     get_video_request_schema,
 )
@@ -69,6 +67,10 @@ from .datasets.types import (
     ToolCallFunction,
 )
 from .sse import SSEDecoder
+from .tasks import (
+    PIXEL_GENERATION_TASKS,
+    BenchmarkTask,
+)
 from .utils import deadline_passed, openai_bearer_auth_headers
 
 # 30 minute timeout per request session

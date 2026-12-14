@@ -22,8 +22,6 @@ class MojoRegistry;
 
 namespace M::MO {
 
-class DeviceInfoMapping;
-
 /// Maps `(inputType, kgenParams)` to the packed-weight `TensorType` from a
 /// matmul packing shape function, so each `MatmulConstBPattern` in a pass run
 /// lowers it at most once per key.
@@ -42,9 +40,11 @@ private:
 };
 
 /// Fuses `mo.allreduce.sum` + add + rms_norm + optional quantize_fp8 into a
-/// single op; no-op if the chain does not match.
+/// single op; no-op if the chain does not match, or if no kernel is
+/// registered for the device.
 void applyFuseAllReduceAddRMSNormQuantFP8(MO::AllReduceSumOp allReduceOp,
-                                          M::DeviceRefAttr targetDeviceRef);
+                                          M::DeviceRefAttr targetDeviceRef,
+                                          const MOGG::MojoRegistry &registry);
 
 /// Fuses `mo.allreduce.sum` and the sandwich-norm boundary after it,
 /// `rms_norm(add(rms_norm(summed), r))` or its scaled form
@@ -56,9 +56,10 @@ void applyFuseAllReduceRMSNormFusedResidualAdd(
 
 /// Cross-boundary fuser for `mo.parallel { mo.bundled.allreduce.sum }`
 /// followed by per-device add + rms_norm + quantize_fp8 chains outside
-/// the parallel.
+/// the parallel; no-op if no kernel is registered for the device.
 void applyFuseParallelBundledAllReduceAddRMSNormQuantFP8(
-    MO::BundledAllReduceSumOp bundledAllReduceOp);
+    MO::BundledAllReduceSumOp bundledAllReduceOp,
+    const MOGG::MojoRegistry &registry);
 
 /// Adds the main fusion rewrite patterns (LayerNorm, RMSNorm fusions,
 /// Matmul folds, RoPE, Conv-const, etc.). `registry` must outlive the
@@ -66,18 +67,19 @@ void applyFuseParallelBundledAllReduceAddRMSNormQuantFP8(
 void populateFusionPatterns(mlir::RewritePatternSet &patterns,
                             PackParamCache &cache,
                             M::DeviceRefAttr targetDeviceRef,
-                            const DeviceInfoMapping &deviceInfoMapping,
                             const MOGG::MojoRegistry &registry);
 
-/// Adds `MatmulAddPattern`, which the driver pass enables only on SM100-class
-/// GPUs.
-void populateFusionMatmulAddPatterns(const DeviceInfoMapping &deviceInfoMapping,
+/// Adds `MatmulAddPattern`, which fuses where a kernel for
+/// `mo.composite.matmul_add` is registered for the device. `registry` must
+/// outlive the patterns.
+void populateFusionMatmulAddPatterns(const MOGG::MojoRegistry &registry,
                                      mlir::RewritePatternSet &patterns);
 
 /// Adds `MegaFFNNvfp4Pattern`, which fuses the two-op NVFP4 MoE FFN composite
-/// chain into `mo.composite.mega_ffn_nvfp4`. It gates itself to SM100-class
-/// GPUs; the driver pass also requires the `mega-ffn-enable` option.
-void populateFusionMegaFFNPatterns(const DeviceInfoMapping &deviceInfoMapping,
+/// chain into `mo.composite.mega_ffn_nvfp4` where a kernel for it is
+/// registered for the device; the driver pass also requires the
+/// `mega-ffn-enable` option. `registry` must outlive the patterns.
+void populateFusionMegaFFNPatterns(const MOGG::MojoRegistry &registry,
                                    mlir::RewritePatternSet &patterns);
 
 } // namespace M::MO

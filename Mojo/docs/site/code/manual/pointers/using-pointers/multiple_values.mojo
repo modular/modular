@@ -22,9 +22,9 @@ def main():
     # end-alloc-multiple
 
     # start-subscript-access
-    float_ptr[unsafe_offset=2] = 3.0
+    float_ptr.unsafe_offset(2)[] = 3.0
     for offset in range(6):
-        print(float_ptr[unsafe_offset=offset], end=", ")
+        print(float_ptr.unsafe_offset(offset)[], end=", ")
     # end-subscript-access
     print()
 

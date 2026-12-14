@@ -1,199 +1,617 @@
 ---
-title: GPU debugging
-sidebar_position: 4
-description: Debugging Mojo programs on GPU.
+title: Debug a kernel
+description: Find out why a Mojo GPU kernel won't compile, crashes, or writes where it shouldn't, with compiler errors, memory checkers, CUDA-GDB, and ROCgdb.
+github_url: https://github.com/modular/modular/tree/main/max/examples/gpu-debugging
 ---
 
-You can debug Mojo code running on GPUs using
-[CUDA-GDB](https://docs.nvidia.com/cuda/cuda-gdb/index.html#). You can either
-debug using the `cuda-gdb` command-line interface, or through VS Code, using the
-Mojo and NVIDIA extensions.
+This page shows how to debug a Mojo GPU kernel that fails to compile, crashes
+the GPU, or corrupts memory. Each problem has its own tools:
 
-:::note Limitations
+- For a compile error, read the compiler's error notes.
+- For a crash or an out-of-bounds access, run the MAX memory checkers or, on
+  NVIDIA GPUs, Compute Sanitizer.
+- To watch a kernel as it runs, use CUDA-GDB on NVIDIA GPUs or ROCgdb on AMD
+  GPUs.
 
-Currently there are a couple of notable limitations to debugging Mojo code on
-GPU:
+The page assumes you can write and launch a kernel, as shown in
+[GPU programming fundamentals](/gpu/fundamentals/). To debug a kernel that runs
+inside a MAX model, see
+[Debug a kernel inside a MAX model](#debug-a-kernel-inside-a-max-model).
 
-- GPU debugging is supported only on NVIDIA GPUs.
-- You cannot debug Mojo code running inside a MAX
-  [custom operation](/develop/custom-ops/).
-  (You can only debug Mojo GPU
-  code launched from a Mojo program when using the
-  [gpu.host](/api/mojo/max/gpu/host/) API).
+The examples on this page ran on an NVIDIA B200 and an AMD Instinct MI355X.
+Most sections apply to both. CUDA-GDB and Compute Sanitizer are NVIDIA tools,
+and ROCgdb is an AMD tool, so the sections that use them apply only to that
+vendor's GPUs.
 
-:::
+## Read a compile error
 
-## GPU debugging setup
+Mojo instantiates a kernel when you launch it, so an error in the kernel or in
+its arguments surfaces as a chain of notes that starts at the launch call. The
+first line rarely names the problem. Read down to the last `note:`, which
+usually holds the cause.
 
-To debug Mojo code on GPU, first make sure you have a [compatible
-GPU](/gpu/hardware-compatibility/).
+For example, a kernel argument must be a type that conforms to
+[`DevicePassable`](https://mojolang.org/docs/std/builtin/device_passable/DevicePassable/),
+and [`Int`](https://mojolang.org/docs/std/simd/#int) doesn't. If you declare the
+`count` argument of the `fill()` kernel shown in
+[Find out-of-bounds memory access](#find-out-of-bounds-memory-access) as an
+`Int`, the compiler reports this (shortened):
 
-If you're using VS Code, you can run it on the same system where your GPU code
-is running (the "target system"), or on a separate system using remote
-debugging.
+```output
+out_of_bounds_write.mojo:40:5: error: function instantiation failed
+def main() raises:
+    ^
+out_of_bounds_write.mojo:49:31: note: call expansion failed with parameter value(s): (...)
+    ctx.enqueue_function[fill](
+                              ^
+.../device_context.mojo:2710:9: note: function instantiation failed
+...
+Mojo/stdlib/std/simd.mojo:771:9: note: constraint failed: Int and UInt do not conform to DevicePassable; use a fixed-width type such as Int32 or Int64 instead
+```
 
-To debug on GPU, you need to choose to debug with CUDA-GDB when you start a
-debugging session. Note that CUDA-GDB has very limited debugging capabilities
-for Mojo code running on the CPU.
+The last note gives the fix: declare the argument as
+[`Int32`](https://mojolang.org/docs/std/simd/#int32) or
+[`Int64`](https://mojolang.org/docs/std/simd/#int64) and
+convert it inside the kernel.
 
-To set up for GPU debugging:
+An error in the launch itself, such as a block size above the device's limit,
+isn't a compile error. The launch raises an exception that names the source
+line and the kernel. On an NVIDIA GPU, it looks like this:
+
+```output
+Unhandled exception caught during execution: out_of_bounds_write.mojo:49:31 failed calling 'fill' on device cuda:0 with error 'CUDA call failed: CUDA_ERROR_INVALID_VALUE (invalid argument)
+```
+
+## Find a kernel that crashes
+
+A kernel launch is asynchronous. If the kernel faults, for example with an
+illegal memory access, the host finds out only at the next call that waits for
+the GPU, such as
+[`synchronize()`](/api/mojo/max/gpu/host/device_context/DeviceContext/#synchronize)
+or a copy back to the host.
+
+After a fault, the program can't use the GPU again. In a standalone Mojo
+program, the process aborts (exit code 134), so a `try` block around
+`synchronize()` doesn't get the chance to handle the error. Restart the program
+to run more GPU work.
+
+To find which launch faulted, call `ctx.synchronize()` right after the launch
+you suspect. The fault then surfaces at that call instead of at a later one.
+The next two sections show what each vendor's runtime reports and how to find
+the code that faulted.
+
+### Find the crash on an NVIDIA GPU
+
+On an NVIDIA GPU, a fault reports a CUDA error:
+
+```output
+CUDA call failed: CUDA_ERROR_ILLEGAL_ADDRESS (an illegal memory access was encountered)
+To get more accurate error information, set MODULAR_DEBUG=device-sync-mode.
+```
+
+The `device-sync-mode` option that the message suggests applies to kernels
+that MAX launches as part of a model. For a kernel you launch yourself,
+synchronizing after the launch does the same job.
+
+To narrow down the fault:
+
+1. Run with `MODULAR_DEBUG=stack-trace-on-error` to print a stack trace that
+   includes the Mojo source line of the call that reported the fault:
+
+   ```bash
+   MODULAR_DEBUG=stack-trace-on-error ./out_of_bounds_write 100000000
+   ```
+
+   ```output
+   CUDA call failed: CUDA_ERROR_ILLEGAL_ADDRESS (an illegal memory access was encountered)
+   ...
+   #11 0x0000646c3160078b main .../out_of_bounds_write.mojo:55:20
+   ```
+
+2. To find the code that faulted, run the program under Compute Sanitizer, as
+   shown in [Find out-of-bounds memory
+   access](#find-out-of-bounds-memory-access).
+
+### Find the crash on an AMD GPU
+
+On an AMD GPU, the ROCm runtime reports the fault and the address:
+
+```output
+Memory access fault by GPU node-2 (Agent handle: 0x5a1b66240b00) on address 0x77c624402000. Reason: Unknown.
+```
+
+Before the process exits, the ROCm runtime tries to save a GPU core dump. If
+the system has no core dump handler installed, the program prints `GPU
+coredump: execvp failed: No such file or directory` and exits with code 141
+instead of 134. To skip the core dump, set
+`HSA_DISABLE_COREDUMP_ON_EXCEPTION=1`.
+
+On an AMD GPU, `MODULAR_DEBUG=stack-trace-on-error` doesn't add a Mojo line to
+the output. To find the code that faulted, run the program under ROCgdb, which
+names the kernel and the workgroup that faulted, as shown in [Pause a kernel
+with ROCgdb](#pause-a-kernel-with-rocgdb).
+
+### Assertions and `abort()` in a kernel
+
+A kernel can stop itself with
+[`abort()`](https://mojolang.org/docs/std/os/os/abort/) or a failed
+[`debug_assert()`](https://mojolang.org/docs/std/builtin/debug_assert/debug_assert/).
+Both end the kernel with a trap. On an NVIDIA GPU, the host sees it as
+`CUDA_ERROR_LAUNCH_FAILED`. On an AMD GPU, the ROCm runtime reports a hardware
+exception and names the kernel and its launch shape (shortened):
+
+```output
+:0:rocdevice.cpp            :3721: 5396746261837 us:  Callback: Queue 0x7711a0300000 aborting with error : HSA_STATUS_ERROR_EXCEPTION: An HSAIL operation resulted in a hardware exception. code: 0x1016
+Kernel Name: kernel_assert_check_Bool_P6A6AcB6A6AeBoA6A6A_94a33ec151d71ace
+...
+	grid=[8, 1, 1], workgroup=[8, 1, 1]
+```
+
+`abort()` and `debug_assert()` differ in what else you see:
+
+- `abort("message")` doesn't print its message.
+- The compiler removes most `debug_assert()` checks unless you build with
+  assertions on. Build with `-D ASSERT=all`, and a failed assertion prints its
+  message with the block and thread that failed.
+
+The kernel in
+[`kernel_assert.mojo`](https://github.com/modular/modular/blob/main/max/examples/gpu-debugging/kernel_assert.mojo)
+stops thread 3 with a failed `debug_assert()`, or with `abort()` when
+`use_abort` is `True`:
+
+```mojo title="kernel_assert.mojo" showLineNumbers=30
+def check[use_abort: Bool](data: MutPointer[Float32, MutUntrackedOrigin]):
+    var i = global_idx.x
+    if i == 3:
+        comptime if use_abort:
+            abort("element 3 is bad")
+        else:
+            debug_assert(data[unsafe_offset=i] < 0, "element 3 is not negative")
+    data[unsafe_offset=i] = Float32(i)
+```
+
+Built without assertions, the program finishes normally. Built with them, the
+assertion fails in thread 3. On an NVIDIA GPU, the output is:
+
+```bash
+mojo build -D ASSERT=all kernel_assert.mojo
+./kernel_assert
+```
+
+```output
+At: kernel_assert.mojo:36:25: block: [0,0,0] thread: [3,0,0] Assert Error: element 3 is not negative
+CUDA call failed: CUDA_ERROR_LAUNCH_FAILED (unspecified launch failure)
+```
+
+On an AMD GPU, the same `At:` line comes first, followed by the runtime's
+hardware exception report.
+
+Put `-D ASSERT=all` before the filename. After the filename, `mojo run`
+passes it to your program instead.
+
+## Find out-of-bounds memory access
+
+A kernel that writes past the end of a buffer doesn't always fault. MAX
+allocates device buffers from a memory pool, so the memory just past your buffer
+usually belongs to the pool, and the write silently corrupts it. The
+[`out_of_bounds_write.mojo`](https://github.com/modular/modular/blob/main/max/examples/gpu-debugging/out_of_bounds_write.mojo)
+example launches one thread per element and checks each index against the
+requested count instead of the buffer size:
+
+```mojo title="out_of_bounds_write.mojo" showLineNumbers=33
+def fill(output: MutPointer[Float32, MutUntrackedOrigin], count: Int32):
+    var i = global_idx.x
+    # The bug: this checks the requested count, not the buffer's size.
+    if i < Int(count):
+        output[unsafe_offset=i] = Float32(i)
+```
+
+With a 1,024-element buffer on the B200, the program ran without an error when
+it wrote one element past the end, and also when it wrote a million elements
+past the end. At 100 million elements, the writes left the pool and the GPU
+faulted. On the MI355X, it didn't fault even at a billion elements past the
+end.
+
+Redzones find these writes on both vendors' GPUs. On NVIDIA GPUs, Compute
+Sanitizer also finds each write and its source line.
+
+### Check with redzones
+
+The MAX allocator can put a *redzone* on each side of a buffer: a band of memory
+filled with a known byte pattern. When the program frees the buffer, the
+allocator checks that the pattern is intact. This check doesn't need the pool
+turned off:
+
+```bash
+MODULAR_DEBUG_DEVICE_ALLOCATOR=out-of-bounds ./out_of_bounds_write
+```
+
+On the B200, the report starts like this:
+
+```output
+MemoryManager detected a device buffer overflow after address+size: 0x302000000+4096 (0x302001200)
+Redzone size: 512 bytes, fill pattern: ba
+
+=>0x302001200:[00 00 80 44]ba ba ba ba ba ba ba ba ba ba ba ba
+```
+
+The bytes in brackets are what the kernel wrote: `0x44800000` is 1024.0, the
+value the thread at index 1,024 stored. The report also includes the stack
+trace of the allocation, and then the program aborts. The MI355X printed the
+same report, with a 256-byte redzone.
+
+By default, a redzone is as large as the device's allocation alignment: 512
+bytes on the B200 and 256 bytes on the MI355X. A redzone catches only writes
+that land within it, and reports them only when the program frees the buffer,
+not at the write.
+
+### Check each access with Compute Sanitizer
+
+[NVIDIA Compute Sanitizer](https://docs.nvidia.com/compute-sanitizer/) reports
+each invalid access with the Mojo source line, if you build with line tables.
+It works only on NVIDIA GPUs. On AMD GPUs, use redzones.
+
+To Compute Sanitizer, the pool is one large allocation, so it can't see a write
+that stays inside the pool. Turn the pool off with
+`MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE=0` so that each buffer is a
+separate allocation:
+
+```bash
+mojo build --debug-level=line-tables out_of_bounds_write.mojo
+MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE=0 compute-sanitizer ./out_of_bounds_write
+```
+
+```output
+========= Invalid __global__ write of size 4 bytes
+=========     at out_of_bounds_write_fill_Poin6A6AoA6A6A_c99199d6d3dde2eb+0x100 in out_of_bounds_write.mojo:37
+=========     by thread (0,0,0) in block (4,0,0)
+=========     Access to 0x7295ea601000 is out of bounds
+=========     and is 1 bytes after the nearest allocation at 0x7295ea600000 of size 4,096 bytes
+```
+
+With the pool on, the same command reports `ERROR SUMMARY: 0 errors`.
+
+Turning the pool off doesn't make small overruns fault on their own. On the
+MI355X with the pool off, the example ran without an error at one and a
+thousand elements past the end, and faulted at a million.
+
+For other memory checks, such as filling new buffers with NaN to catch reads of
+uninitialized memory, see [Accuracy issues](/develop/debugging-accuracy/).
+
+## Step through a kernel with CUDA-GDB
+
+You can pause a kernel, inspect its variables, and switch between threads with
+[CUDA-GDB](https://docs.nvidia.com/cuda/cuda-gdb/index.html), from the command
+line or from VS Code. CUDA-GDB works only on NVIDIA GPUs (for AMD GPUs, see
+[Pause a kernel with ROCgdb](#pause-a-kernel-with-rocgdb)), and only with
+kernels launched from a Mojo program. You can't step into a kernel that runs
+inside a MAX [custom operation](/develop/custom-ops/).
+
+### Set up CUDA-GDB
 
 1. Install the [NVIDIA CUDA Toolkit](https://developer.nvidia.com/cuda-toolkit)
-   12.4 or later on the target system. Make sure that the `cuda-gdb`
-   binary is in your `$PATH` environment variable. For example, if you have CUDA
-   Toolkit 12.8 installed, add `/usr/local/cuda12.8/bin` to your `$PATH`.
+   12.4 or later on the system with the GPU, and add its `bin` directory to
+   your `PATH`. For example, for CUDA 13.1:
 
-2. If using VS Code, install
+   ```bash
+   export PATH=/usr/local/cuda-13.1/bin:$PATH
+   ```
+
+2. To debug from VS Code, also install the
    [Nsight Visual Studio Code Edition](https://marketplace.visualstudio.com/items?itemName=nvidia.nsight-vscode-edition)
-   and the
-   [Mojo extension](https://marketplace.visualstudio.com/items?itemName=modular-mojotools.vscode-mojo)
-   from the Visual Studio Marketplace.
+   and
+   [Mojo](https://marketplace.visualstudio.com/items?itemName=modular-mojotools.vscode-mojo)
+   extensions. VS Code can run on the system with the GPU, or connect to it
+   remotely.
 
-### Using the classic debugger backend
+### Debug from the command line
 
-CUDA-GDB includes two debugger backends, called the "classic debugger" and the
-"universal debugger." By default, Mojo uses the CUDA-GDB universal debugger.
-However, some systems require the classic debugger, instead. If you find that
-the debugger is losing its connection with the process being debugged, you may
-need to use the classic debugger. To use the classic debugger backend:
+The following session debugs the vector addition kernel in
+[`vector_addition.mojo`](https://github.com/modular/modular/blob/main/max/examples/gpu-functions/vector_addition.mojo).
+The kernel is:
 
-- On the target system, set the environment variable
-  `CUDBG_USE_LEGACY_DEBUGGER` to `1` in your shell configuration file (for
-  example, `.bashrc`, `.zshrc` or `config.fish`). Source the file or start a
-  new shell.
+```mojo title="vector_addition.mojo" showLineNumbers=71
+def vector_addition(
+    lhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
+    rhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
+    out_tensor: MutTileTensor[float_dtype, type_of(layout), MutUntrackedOrigin],
+    size_dev: Int32,
+):
+    """The calculation to perform across the vector on the GPU."""
+    var size = Int(size_dev)
+    var global_tid = global_idx.x
+    if global_tid < size:
+        out_tensor[global_tid] = lhs_tensor[global_tid] + rhs_tensor[global_tid]
+```
 
-- When creating a launch configuration for GPU debugging, add the following
-  settings to the `launch.json` configuration:
+1. Start the program under CUDA-GDB, then enter `run` at the `(cuda-gdb)`
+   prompt. The `--break-on-launch` option stops at the start of each kernel:
+
+   ```bash
+   mojo debug --cuda-gdb --break-on-launch vector_addition.mojo
+   ```
+
+   `mojo debug` builds the program without optimization and with full debug
+   information.
+
+2. When the kernel launches, CUDA-GDB stops at the kernel's entry, with thread 0
+   of block 0 in focus. `info cuda kernels` shows the kernel's launch shape,
+   with the grid and block dimensions:
+
+   ```output
+   CUDA thread hit application kernel entry function breakpoint, vector_addition_vector_addition6A6A_b09757425356e94d<<<(2,1,1),(5,1,1)>>> (lhs_tensor=...,
+       rhs_tensor=..., out_tensor=..., size_dev=...)
+       at vector_addition.mojo:74
+   (cuda-gdb) info cuda kernels
+     Kernel Parent Dev Grid Status ... GridDim BlockDim Invocation
+   *      0      -   0    1 Active ... (2,1,1)  (5,1,1) vector_addition_vector_addition6A6A_b09757425356e94d(...)
+   ```
+
+3. Set a breakpoint on a line of the kernel and continue to it:
+
+   ```output
+   (cuda-gdb) break vector_addition.mojo:81
+   (cuda-gdb) continue
+   CUDA thread hit Breakpoint 1, vector_addition_vector_addition6A6A_b09757425356e94d<<<(2,1,1),(5,1,1)>>> (lhs_tensor=..., rhs_tensor=..., out_tensor=...,
+       size_dev=...) at vector_addition.mojo:81
+   81	        out_tensor[global_tid] = lhs_tensor[global_tid] + rhs_tensor[global_tid]
+   ```
+
+4. Inspect the arguments and variables. A
+   [`TileTensor`](/api/mojo/layout/tile_tensor/TileTensor/) argument shows the
+   address of its data in device memory. An `Int` is a one-element
+   [`SIMD`](https://mojolang.org/docs/std/simd/SIMD/) value, so CUDA-GDB prints
+   it in braces:
+
+   ```output
+   (cuda-gdb) info args
+   lhs_tensor = {_storage = 0x302000000, layout = {...}}
+   rhs_tensor = {_storage = 0x302000200, layout = {...}}
+   out_tensor = {_storage = 0x302000400, layout = {...}}
+   size_dev = <optimized out>
+   (cuda-gdb) print size
+   $1 = {10}
+   ```
+
+   A value that the compiler doesn't keep at that point prints as
+   `<optimized out>` or `<unavailable>`. Which values are available depends on
+   how you built the program: in this session `global_tid` is unavailable, but
+   in a program built with `mojo build --debug-level=full` it's visible, as
+   shown in [Run CUDA-GDB from a script](#run-cuda-gdb-from-a-script).
+
+5. Change the thread in focus with `cuda block thread`. `info cuda threads`
+   lists the threads and the line where each one stopped:
+
+   ```output
+   (cuda-gdb) cuda block 1 thread 3
+   [Switching focus to CUDA kernel 0, grid 1, block (1,0,0), thread (3,0,0), device 0, sm 143, warp 0, lane 3]
+   (cuda-gdb) info cuda threads
+     BlockIdx ThreadIdx To BlockIdx ThreadIdx Count   PC     Filename             Line
+   Kernel 0
+   *  (0,0,0)   (0,0,0)     (1,0,0)   (4,0,0)    10   ...    vector_addition.mojo   81
+   ```
+
+6. Enter `continue` to let the kernel finish, and `quit` to leave CUDA-GDB.
+
+A few things work differently from debugging CPU code:
+
+- Set kernel breakpoints after the launch. The kernel's code doesn't load
+  until the kernel launches, so a breakpoint on a kernel line set before then is
+  pending, or lands in a CPU function. Use `--break-on-launch`, then set the
+  breakpoint. In VS Code, click **Continue** at the first stop, and the
+  debugger then stops in the GPU code.
+- Use breakpoints, not stepping. The step commands (`next`, `step`, and
+  VS Code's **Step Over**, **Step Into**, and **Step Out**) don't move through
+  a kernel reliably. Set breakpoints and use `continue` instead.
+- Break on lines, not functions. CUDA-GDB doesn't support symbol breakpoints,
+  such as `break vector_addition`.
+
+For the commands that inspect registers (`info registers`), change focus, and
+more, see the
+[CUDA-GDB documentation](https://docs.nvidia.com/cuda/cuda-gdb/index.html).
+
+### Run CUDA-GDB from a script
+
+To debug without an interactive session, for example from a coding agent, build
+the program with debug information and pass CUDA-GDB a file of commands. The
+kernel's code doesn't load until the kernel launches, so
+`set breakpoint pending on` keeps a kernel breakpoint waiting until then:
+
+```bash
+mojo build --debug-level=full vector_addition.mojo -o vector_addition
+cat > commands.gdb <<'EOF'
+set pagination off
+set breakpoint pending on
+break vector_addition.mojo:81
+run
+info locals
+cuda block 1 thread 3
+info locals
+continue
+EOF
+cuda-gdb -q -batch -x commands.gdb ./vector_addition
+```
+
+The output shows `global_tid` for two threads (shortened):
+
+```output
+CUDA thread hit Breakpoint 1, vector_addition_vector_addition6A6A_b09757425356e94d<<<(2,1,1),(5,1,1)>>> (size_dev=...) at vector_addition.mojo:81
+81	        out_tensor[global_tid] = lhs_tensor[global_tid] + rhs_tensor[global_tid]
+size = {10}
+global_tid = {0}
+[Switching focus to CUDA kernel 0, grid 1, block (1,0,0), thread (3,0,0), device 0, sm 143, warp 0, lane 3]
+81	        out_tensor[global_tid] = lhs_tensor[global_tid] + rhs_tensor[global_tid]
+size = {10}
+global_tid = {8}
+Resulting vector: [3.75, 3.75, 3.75, 3.75, 3.75, 3.75, 3.75, 3.75, 3.75, 3.75]
+```
+
+### Debug from VS Code
+
+Add a
+[launch configuration](https://code.visualstudio.com/docs/editor/debugging#_launch-configurations)
+of type `mojo-cuda-gdb`. For example, this configuration debugs the Mojo file
+that's open in the editor:
+
+```json
+{
+  "type": "mojo-cuda-gdb",
+  "request": "launch",
+  "name": "Mojo: Debug current Mojo file with CUDA-GDB",
+  "mojoFile": "${file}",
+  "args": [],
+  "env": [],
+  "cwd": "${workspaceFolder}",
+  "breakOnLaunch": true
+}
+```
+
+To start a VS Code session from a terminal instead, add `--vscode` to the
+`mojo debug` command:
+
+```bash
+mojo debug --cuda-gdb --break-on-launch --vscode vector_addition.mojo
+```
+
+To enter a CUDA-GDB command in the VS Code debug console, start it with a
+backtick (`` ` ``). If the console adds a second backtick at the end, delete it
+before you press Enter.
+
+### Use the classic debugger backend
+
+CUDA-GDB has two backends. Mojo uses the default, the universal debugger. If
+the debugger loses its connection to the program, or shows errors that mention
+`CUDBG_ERROR_COMMUNICATION_FAILURE`, use the classic debugger instead:
+
+- From a terminal, set `CUDBG_USE_LEGACY_DEBUGGER=1` before you start
+  `mojo debug`.
+
+- In VS Code, also add these settings to the launch configuration:
 
   ```json
   "legacyDebugger": true,
   "initCommands": [
       "set environment CUDBG_USE_LEGACY_DEBUGGER=1"
-  ],
+  ]
   ```
 
-## Start GPU debugging from the command line
+## Pause a kernel with ROCgdb
 
-To start a GPU debugging session in VS Code from the command line, run the
-following command on the target system:
+On AMD GPUs, use [ROCgdb](https://rocm.docs.amd.com/projects/ROCgdb/en/latest/),
+the debugger that comes with ROCm. `mojo debug` doesn't start ROCgdb, so build
+the program with debug information and run ROCgdb on the binary. The following
+session ran ROCgdb 16.3 from ROCm 7.2 on
+[`out_of_bounds_write.mojo`](https://github.com/modular/modular/blob/main/max/examples/gpu-debugging/out_of_bounds_write.mojo),
+and stopped at the store on line 37:
 
 ```bash
-mojo debug --cuda-gdb --break-on-launch --vscode myproject.mojo
+mojo build --debug-level=full out_of_bounds_write.mojo -o out_of_bounds_write
+cat > commands.gdb <<'EOF'
+set pagination off
+set breakpoint pending on
+break out_of_bounds_write.mojo:37
+run
+continue
+info locals
+print $_dispatch_pos
+info args
+delete
+continue
+EOF
+rocgdb -q -batch -x commands.gdb ./out_of_bounds_write
 ```
 
-To use the CUDA-GDB command line debugger, omit the `--vscode` argument.
+The output (shortened):
 
-The `--break-on-launch` flag is optional but very useful: it stops execution as
-soon as the GPU kernel launches, allowing you to set breakpoints inside the GPU
-code.
-
-## Start GPU debugging from VS Code
-
-The easiest way to start GPU debugging from VS Code is to add a
-[launch configuration](https://code.visualstudio.com/docs/editor/debugging#_launch-configurations).
-For example, the following launch configuration starts debugging the current
-Mojo file using CUDA-GDB.
-
-```json
-  {
-    "type": "mojo-cuda-gdb",
-    "request": "launch",
-    "name": "Mojo: Debug current Mojo file with CUDA-GDB",
-    "description": "Launch and debug the Mojo file that is active on the editor when the debug session starts, using CUDA-GDB.",
-    "mojoFile": "${file}",
-    "args": [],
-    "env": [],
-    "cwd": "${workspaceFolder}",
-    "breakOnLaunch": true,
-    "legacyDebugger": true,
-    "initCommands": [
-        "set environment CUDBG_USE_LEGACY_DEBUGGER=1"
-    ],
-  },
+```output
+Thread 1 "out_of_bounds_w" hit Breakpoint 1, out_of_bounds_write::main() (__error__=...) at out_of_bounds_write.mojo:44
+44	    var overrun = Int(String(args[1])) if len(args) > 1 else 1
+...
+Thread 133 "out_of_boun-20b3" hit Breakpoint 1, with lanes [0-63], out_of_bounds_write_fill_Poin6A6AoA6A6A_c99199d6d3dde2eb () at out_of_bounds_write.mojo:37
+37	        output[unsafe_offset=i] = Float32(i)
+i = {0}
+$1 = "(0,0,0)/0"
+No arguments.
+Wrote 1025 elements to a 1024 element buffer
 ```
 
-The last two settings, `legacyDebugger` and `initCommands` should only be
-included if required on your system to maintain a stable connection to the
-process being debugged, as described in
-[Using the classic debugger backend](#using-the-classic-debugger-backend).
+Some things to know when you read this output:
 
-## Issuing CUDA-GDB commands
+- The first stop is on the host. Until the kernel loads, line 37 has no code,
+  so ROCgdb sets the breakpoint on the next host line it finds, line 44 of
+  `main()`. The first `continue` runs on to the kernel, where the breakpoint
+  moves to line 37.
+- ROCgdb stops a whole wave of 64 lanes (`with lanes [0-63]`). The
+  `$_dispatch_pos` variable shows the position of the workgroup in focus and
+  the index of the wave within it. Use `info lanes` to list the lanes and
+  `lane` to change focus.
+- In this session, a value printed after `lane 3` was still lane 0's value, and
+  `info args` didn't show the kernel's arguments. Check per-lane values with
+  care.
+- As with CUDA-GDB, use breakpoints and `continue` rather than stepping.
 
-Some features of the debugger are only available via CUDA-GDB commands, so it's
-worth familiarizing yourself with CUDA-GDB even if you're using VS Code as a
-frontend.
+ROCgdb also stops at a memory fault, in the kernel that faulted. With the pool
+turned off and an overrun of a million elements, the session reports the
+kernel and the faulting workgroup, `(2048,0,0)`, but the line it shows, 33, is
+the kernel's signature, not the store (shortened):
 
-If you're running in VS Code, you can enter CUDA-GDB commands in the debug
-console by prefixing them with a single backtick (`). Note that the console may
-automatically add a second backtick at the end of your command, which prevents
-it from being recognized as a CUDA-GDB command. Be sure to remove the second
-backtick before submitting the command.
-
-The examples in the following section are raw CUDA-GDB commands, without the
-backtick.
-
-A good starting point for learning about CUDA-GDB is the
-[CUDA-GDB User Manual](https://docs.nvidia.com/cuda/cuda-gdb/index.html#)
-
-## Tips and tricks
-
-The following sections provide tips for some common tasks in GPU debugging.
-
-### Setting breakpoints in GPU code
-
-There are a few quirks to setting breakpoints in GPU code. If you set a
-breakpoint in GPU code before the GPU kernel launches, the breakpoint will show
-up in a different function (a CPU function).
-
-When the debugger pauses at this first breakpoint, click **Continue** to resume
-execution, and the debugger should stop at the correct location in the GPU code.
-When paused at the first breakpoint, you can add more breakpoints in the GPU
-code, however, the breakpoints won't show up in the left gutter until the GPU
-kernel launches.
-
-Symbol breakpoints aren't supported when debugging with CUDA-GDB.
-
-On the CUDA-GDB command line, you can set a breakpoint using the `break`
-command (which can be abbreviated to `b`):
-
-<code><strong>break</strong>
-<var>filename.mojo</var>:<var>line_number</var></code><br/>
-<code><strong>b</strong> <var>filename.mojo</var>:<var>line_number</var></code>
-
-### Stepping not supported on GPU
-
-The step commands—**Step Over**, **Step Into**, and **Step Out** do not work
-reliably on GPU. Instead we recommend adding breakpoints and using **Continue**
-to move between breakpoints.
-
-### Changing kernel focus
-
-You can use CUDA-GDB commands to change the current _kernel focus_: that is,
-the block and thread index that you're currently inspecting. Use the `cuda`
-to inspect the current focus or change focus:
-
-```plaintext
-cuda block thread
-block (0,0,0), thread (0,0,0)
-cuda block 0,0,0 thread 1,0,0
-[Switching focus to CUDA kernel 0, grid 1, block (0,0,0), thread (1,0,0), device 0, sm 0, warp 0, lane 1]
+```output
+Thread 133 "out_of_boun-20b3" received signal SIGSEGV, Segmentation fault.
+...
+[Switching to thread 133, lane 0 (AMDGPU Lane 1:1:1:1/0 (2048,0,0)[0,0,0])]
+out_of_bounds_write_fill_Poin6A6AoA6A6A_c99199d6d3dde2eb () at out_of_bounds_write.mojo:33
 ```
 
-For more information, see
-[Kernel focus](https://docs.nvidia.com/cuda/cuda-gdb/index.html#kernel-focus) in
-the CUDA-GDB documentation.
+For the commands that list agents, queues, and lanes, see the
+[ROCgdb documentation](https://rocm.docs.amd.com/projects/ROCgdb/en/latest/).
 
-### Inspecting registers
+## Inspect the generated assembly
 
-Inspect the values of registers using the `info registers` command.
+To see the code the compiler generates for each kernel, build with
+`--emit asm`. Alongside the host assembly, Mojo writes one file per kernel in
+the GPU's assembly language: PTX for NVIDIA GPUs and AMDGCN assembly for AMD
+GPUs:
 
-```plaintext
-`info registers $R0 $R1
-info registers $R0 $R1
-R0             0xebfffda8          -335544920
-R1             0xfffda8            16776616
+```bash
+mojo build --emit asm vector_addition.mojo -o vector_addition.s
 ```
 
-For more information, see
-[Registers](https://docs.nvidia.com/cuda/cuda-gdb/index.html#registers) in
-the CUDA-GDB documentation.
+For `vector_addition.mojo`, this writes
+`vector_addition_vector_addition_vector_addition6A6A_b09757425356e94d.ptx`
+beside `vector_addition.s` on an NVIDIA GPU. The PTX shows, for example,
+whether loads are vectorized or whether the kernel uses local memory.
+
+On an AMD GPU, the files end in `.amdgcn`. Besides the kernel's code, each
+one holds metadata that includes the vector registers the kernel
+uses (`.amdhsa_next_free_vgpr`) and the scratch memory each work item needs
+(`.amdhsa_private_segment_fixed_size`). A nonzero scratch size means that some
+of the kernel's data doesn't fit in registers:
+
+```bash
+grep -E "amdhsa_private_segment_fixed_size|amdhsa_next_free_vgpr" *.amdgcn
+```
+
+## Debug a kernel inside a MAX model
+
+When your kernel runs as an op in a MAX model, MAX launches it for you, so the
+`MODULAR_DEBUG` options do the work that synchronizing and assertions do in a
+standalone program:
+
+- `MODULAR_DEBUG=device-sync-mode` waits for each kernel to finish, so a fault
+  surfaces at the op that caused it. See [GPU errors](/develop/debugging-gpu/).
+- `MODULAR_DEBUG=assert-level=all` turns on assertions in the kernels, like
+  `-D ASSERT=all`.
+- `MODULAR_DEBUG=nan-check` and `uninitialized-read-check` catch NaNs and reads
+  of uninitialized memory. See [Accuracy issues](/develop/debugging-accuracy/).
+
+For every option, see
+[Environment variables](/environment-variables/#debugging).
+
+## Next steps
+
+- [GPU errors](/develop/debugging-gpu/): Find the op that failed in a MAX
+  model.
+- [GPU memory hierarchy](/gpu/memory/): Where kernel data lives, and the
+  address spaces a kernel can use.
+- [Mojo debugging](https://mojolang.org/docs/tools/debugging/): Debug Mojo code
+  on the CPU with LLDB.

@@ -145,10 +145,14 @@ class EngineState(BaseModel):
     cache_hit_rate: float | None = Field(default=None, ge=0.0, le=1.0)
     # Mean rows per decode batch, as production's decode batch-size mean.
     decode_batch_size_mean: float | None = Field(default=None, ge=0.0)
-    # The load the run drove; both figures above move with it.
+    # Server-reported tokens per minute over the whole run. The run drives
+    # one server, so these compare with production's rates per node.
+    uncached_input_tokens_per_minute: float | None = Field(default=None, ge=0.0)
+    output_tokens_per_minute: float | None = Field(default=None, ge=0.0)
+    # The load the run drove; every figure above moves with it.
     max_concurrency: int | None = Field(default=None, ge=1)
     # The engine that served the run, when it is one production is cut by.
-    # Both figures mean different things on different engines.
+    # The cache and batch figures mean different things on different engines.
     engine: Literal["max", "mach"] | None = None
     # Requests that failed; the figures leave them out.
     failed_requests: int = Field(default=0, ge=0)

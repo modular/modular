@@ -25,6 +25,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from max.dtype import DType
+from max.nn._graph_ops.state_space import kimi_delta
 from max.pipelines.architectures import register_all_models
 from max.pipelines.lib import PIPELINE_REGISTRY
 from max.pipelines.speculative import proposers, spec_adapters
@@ -60,7 +62,14 @@ SUCCESSOR_REPLAY_PAIRS = {
 def _target_config() -> Any:
     """Returns a config an adapter's condition reads its answer off."""
     return SimpleNamespace(
-        decode_context_parallel_degree=1, data_parallel_degree=4
+        decode_context_parallel_degree=1,
+        data_parallel_degree=4,
+        # GLM-5.3-Flash's KDA layers, all heads on each device of a replica.
+        devices_per_replica=1,
+        linear_num_heads=64,
+        linear_head_dim=128,
+        linear_lower_bound=-5.0,
+        state_pool_dtype=DType.float32,
     )
 
 
@@ -166,4 +175,46 @@ def test_a_glm_dcp_target_takes_prefill_rows(dcp: int, dp: int) -> None:
     )
     assert spec_adapters.verify_takes_prefill_rows(
         "GlmMoeDsaForCausalLM", "mtp", config
+    )
+
+
+@pytest.mark.parametrize(
+    ("devices_per_replica", "lower_bound", "pool_dtype", "tcgen05", "takes"),
+    [
+        (8, -5.0, DType.float32, True, True),
+        (4, -5.0, DType.float32, True, True),
+        (2, -5.0, DType.float32, True, False),
+        # Data parallelism: every head on one device.
+        (1, -5.0, DType.float32, True, False),
+        (8, -5.0, DType.float32, False, False),
+        # The K-group verify, the only one with a mixed branch, serves the
+        # bounded gate over a float32 pool only.
+        (8, None, DType.float32, True, False),
+        (8, -5.0, DType.bfloat16, True, False),
+    ],
+)
+def test_glm_5_3_flash_takes_prefill_rows_where_the_sm100_prefill_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    devices_per_replica: int,
+    lower_bound: float | None,
+    pool_dtype: DType,
+    tcgen05: bool,
+    takes: bool,
+) -> None:
+    """Its KDA layers commit a prompt row on the SM100 prefill, which is built
+    for 8 and 16 heads a device: TP8 and TP4 of 64 heads, on tcgen05."""
+    monkeypatch.setattr(kimi_delta, "accelerator_api", lambda: "cuda")
+    monkeypatch.setattr(kimi_delta, "has_blackwell_tcgen05", lambda: tcgen05)
+    config = SimpleNamespace(
+        devices_per_replica=devices_per_replica,
+        linear_num_heads=64,
+        linear_head_dim=128,
+        linear_lower_bound=lower_bound,
+        state_pool_dtype=pool_dtype,
+    )
+    assert (
+        spec_adapters.verify_takes_prefill_rows(
+            "Glm5NextForConditionalGeneration_ModuleV3", "mtp", config
+        )
+        is takes
     )

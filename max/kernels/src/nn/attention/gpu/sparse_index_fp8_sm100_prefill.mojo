@@ -136,6 +136,7 @@ from max.gpu.compute.arch.tcgen05 import (
 from std.bit import next_power_of_two
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import align_down, align_up, ceildiv, clamp, lcm
+from std.memory import MutOpaquePointer
 from std.sys import get_defined_dtype, get_defined_int, size_of
 from std.utils.index import Index
 from std.utils.static_tuple import StaticTuple

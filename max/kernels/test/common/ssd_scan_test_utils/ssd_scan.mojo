@@ -486,11 +486,9 @@ def run_ssd_gpu[
         ctx.enqueue_copy(pool_seed_d, pool)
         var y_base_h = List(length=y_size + 64, fill=Scalar[dtype](0))
         var pool_base_h = List(length=pool_size, fill=Scalar[state_dtype](0))
-        var pool_initial_h = List(
+        var pool_initial_h = List[Scalar[state_dtype]](
             length=pool_size,
-            fill_with=lambda (i: Int) {imm pool} -> Scalar[
-                state_dtype
-            ]: pool.unsafe_load(i),
+            fill_with=lambda i {imm pool}: pool.unsafe_load(i),
         )
 
         ctx.enqueue_memset(y_d, nan[dtype]())

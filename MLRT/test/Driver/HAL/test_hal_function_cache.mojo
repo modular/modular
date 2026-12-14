@@ -23,6 +23,7 @@ from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max.gpu import global_idx
 from std.memory import (
     ArcPointer,
+    ImmOpaquePointer,
     OpaquePointer,
     Pointer,
 )

@@ -701,39 +701,23 @@ def type_subscript(t0 : t):
 
 ##===----------------------------------------------------------------------===##
 # lambda errors. The capture list and return type may be elided (omitted capture
-# list -> {imm}/thin; omitted return type -> None); arguments must be
-# parenthesized and typed. The cases below are forms that remain rejected;
-# successful construction is covered by mojo-parser/exprs/lambda.mojo.
+# list -> {imm}/thin; omitted return type -> None). Unparenthesized arguments
+# must be untyped. The cases below are forms that remain rejected; successful
+# construction is covered by mojo-parser/exprs/lambda.mojo.
 ##===----------------------------------------------------------------------===##
 
-# Unparenthesized (Python-style) arguments are guided to the parenthesized form.
-# This fires at parse time, before any elision or type check.
-def testLambdaUnparenthesizedArgs() raises:
-  # expected-error @+1 {{unparenthesized lambda arguments are not supported}}
-  _ = lambda x, y: x + y
-
-# Adding types to unparenthesized arguments does not help.
+# Unparenthesized arguments cannot be typed: the first ':' starts the body.
 def testLambdaTypedArgWithoutParens() raises:
-  # expected-error @+1 {{unparenthesized lambda arguments are not supported}}
+  # TODO: the parsing error here is not very intuitive.
+  # expected-error @+1 {{use of unknown declaration 'x'}}
   _ = lambda x: Int: x + 1
 
-# A parenthesized but untyped arg keeps its own clear error (shown with an
+# An untyped arg needs a contextual type to infer it from (shown with an
 # explicit `{}`/`-> Int` so the untyped arg is what is rejected).
 def testLambdaParenthesizedUntypedArg() raises:
-  # expected-error @+1 {{argument type must be specified}}
+  # expected-error @+1 {{lambda is not fully typed, add missing type annotations on arguments and parameters}}
   _ = lambda (x) {} -> Int: x
 
-# Fully bare `lambda: EXPR` is arg-less, thin, and `None`-returning, so a non-None
-# body is rejected (like an elided-return `def`).
-def testLambdaBareNonNoneBody() raises:
-  # expected-error @+1 {{cannot implicitly convert 'IntLiteral[5]' value to 'None' in return value}}
-  _ = lambda: 5
-
-# Elided return type defaults to None (like a `def` with no `->`), so a non-None body is
-# rejected just as `def f(x: Int): return x + 1` is.
-def testLambdaElidedReturnNonNoneBody() raises:
-  # expected-error @+1 {{cannot implicitly convert 'Int' value to 'None' in return value}}
-  _ = lambda (x: Int) {}: x + 1
 
 # A specific capture list names some outer vars but not others; a used-but-unnamed
 # outer var has no capture convention (and there's no capture-all), so it is rejected.
@@ -810,7 +794,8 @@ def takesFnParam[F: def(x: Int) -> Int]():
   pass
 
 def testLambdaNonThinCallParam() raises:
-  # expected-error @+1 {{invalid call to 'takesFnParam': 'takesFnParam' parameter 'F' has 'def(x: Int) -> Int' type, but value has type 'def `lambda_5(x: Int) thin -> Int'}}
+  # TODO: the error message is pretty bad here.
+  # expected-error @+1 {{invalid call to 'takesFnParam': 'takesFnParam' parameter 'F' has 'def(x: Int) -> Int' type, but value has type 'def `lambda_3(x: Int) thin -> Int'}}
   takesFnParam[lambda (x: Int) {} -> Int: x + 1]()
 
 # A `def` reference is rejected identically -- def-parity, not a lambda-specific

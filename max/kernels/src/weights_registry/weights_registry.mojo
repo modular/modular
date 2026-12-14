@@ -12,6 +12,9 @@
 # ===----------------------------------------------------------------------=== #
 
 
+from std.memory import OpaquePointer
+
+
 @fieldwise_init
 struct WeightsRegistry(ImplicitlyCopyable):
     """Bag of weights where names[i] names a weight with data weights[i]."""

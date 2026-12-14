@@ -44,9 +44,9 @@ from max.pipelines.speculative.spec_adapters.target_adapter import (
 from max.pipelines.speculative.spec_target import Verified
 from max.pipelines.speculative.unified_graph_ops import mask_padded_tail
 from max.tensor import Tensor
-from max.tensor.realization_context import ensure_context
 
-from ..dflash_laguna_modulev3 import DFlashLaguna, DFlashLagunaDraftConfig
+from .dflash import DFlashLaguna
+from .dflash_config import DFlashLagunaDraftConfig
 from .laguna import Laguna, LagunaTextModel
 
 if TYPE_CHECKING:
@@ -129,15 +129,13 @@ class LagunaBlockTarget:
             [-1]
         )
         logits = self.target.logits(F.gather(h, rows, axis=0))
-        with ensure_context():
-            return Verified(
-                logits=mask_padded_tail(
-                    TensorValue(logits),
-                    int(logits.shape[-1]),
-                    self.sampleable_vocab_size,
-                ),
-                hidden=[TensorValue(F.concat(taps, axis=-1))],
-            )
+        logits = F.functional(mask_padded_tail)(
+            logits, int(logits.shape[-1]), self.sampleable_vocab_size
+        )
+        return Verified(
+            logits=TensorValue(logits),
+            hidden=[TensorValue(F.concat(taps, axis=-1))],
+        )
 
 
 class DFlashLagunaProposer(TensorAdapter):
@@ -229,17 +227,15 @@ class DFlashLagunaProposer(TensorAdapter):
         )
         logits = self.lm_head(drafted).cast(DType.float32)
         vocab = int(logits.shape[-1])
-        with ensure_context():
-            # A padding id could never be accepted, so it would waste a slot.
-            base = mask_padded_tail(
-                TensorValue(logits), vocab, self.sampleable_vocab_size
-            )
-            tokens = sampler.sample_all(
-                base.reshape([-1, drafts, vocab]).rebind(
-                    ["batch_size", drafts, vocab]
-                )
-            )
-        return Tensor.from_graph_value(tokens)
+        # A padding id could never be accepted, so it would waste a slot.
+        logits = F.functional(mask_padded_tail)(
+            logits, vocab, self.sampleable_vocab_size
+        )
+        logits = F.rebind(
+            logits.reshape([-1, drafts, vocab]),
+            [batch.num_draft_seqs, drafts, vocab],
+        )
+        return F.functional(sampler.sample_all)(logits)
 
 
 def verify(
@@ -299,8 +295,8 @@ ADAPTER = TargetAdapter(
     primary_kv=FULL,
     verify=verify,
     block_proposer=block_proposer,
-    # Mach's block adapter binds no `in_thinking_phase`, and Laguna serves
-    # with a reasoning parser, which would otherwise declare it.
+    # Thinking-phase drafts are accepted under the strict rule the pairing
+    # was served with; the relaxed rule would change which drafts land.
     relaxed_thinking_acceptance=False,
     verify_takes_prefill_rows=always_takes_prefill_rows,
 )

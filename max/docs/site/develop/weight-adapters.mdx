@@ -166,8 +166,9 @@ for name, param in model.parameters:
 `F.lazy()` defers tensor realization, so constructing the module doesn't
 materialize its initial parameter values.
 [`default_dtype()`](/api/python/generated/max.tensor.default_dtype/)
-sets the dtype for parameters that don't declare one, as `load_model()` does
-with the model config's `dtype`.
+sets the dtype for parameters that don't declare one. `graph_specs()` applies
+it with the dtype `_module_default_dtype()` returns, which is the model
+config's `dtype`.
 
 For an OLMo 3 model, the output may look similar to the following:
 
@@ -267,8 +268,9 @@ you construct the `Module`, matching the dtype that the MAX kernel consuming
 the weight requires. A checkpoint might store the same weight in a different
 dtype than the kernel expects.
 
-A pipeline model casts each weight your adapter returns between `float32` and
-`bfloat16` to its parameter's dtype, unless `MODULAR_AUTO_CAST_WEIGHTS` is
+A pipeline model casts each weight your adapter returns between `float32`,
+`bfloat16`, and `float16` to its parameter's dtype, unless
+`MODULAR_AUTO_CAST_WEIGHTS` is
 `false` ([environment variables](/environment-variables/)). Cast any other
 dtype mismatch in your adapter. Otherwise `compile()` raises a `ValueError` that
 reports the loaded tensor's shape and dtype next to the parameter's. `compile()`
@@ -545,8 +547,10 @@ weight_adapters={
 ```
 
 An architecture that loads more than one format registers one adapter per
-format. For example, `llama3_modulev3/arch.py` also maps `WeightsFormat.gguf`
-to `convert_gguf_state_dict()`.
+format. For example, `olmo_modulev3/arch.py` maps both
+`WeightsFormat.safetensors` and `WeightsFormat.gguf` to their adapters.
+`llama3_modulev3/arch.py` maps GGUF only, and rewrites the safetensors names
+with `weight_rules`.
 
 ## Next steps
 

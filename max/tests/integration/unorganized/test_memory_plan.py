@@ -880,6 +880,52 @@ def test_cached_contexts_tokenize_once_and_keep_their_own_state() -> None:
     assert all(len(c.tokens) == 4096 for c in contexts[1:])
 
 
+class _TokensPerStepPipeline:
+    """Appends up to ``tokens_per_step`` tokens to each row a step runs.
+
+    More than one is a block-diffusion canvas, cut where the request ends.
+    """
+
+    def __init__(self, tokens_per_step: int) -> None:
+        self.tokens_per_step = tokens_per_step
+        self.reach: list[int] = []
+        self.rows: list[int] = []
+        self.kv_manager = SimpleNamespace(
+            contains=lambda ctx: True, release=lambda ctx: None
+        )
+
+    def execute(self, inputs: Any) -> None:
+        self.rows.append(len(inputs.flat_batch))
+        for ctx in inputs.flat_batch:
+            self.reach.append(ctx.tokens.current_position)
+            for _ in range(self.tokens_per_step):
+                ctx.advance_token_buffer(new_token=7)
+                if ctx.is_done:
+                    break
+
+    def release(self, request_id: Any) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    ("tokens_per_step", "rows_per_step"), [(1, [64, 64, 64]), (256, [64])]
+)
+def test_run_never_steps_a_row_past_its_max_length(
+    tokens_per_step: int, rows_per_step: list[int]
+) -> None:
+    contexts = memory_ledger._cached(
+        _CountingTextTokenizer(), prompt_len=4096, cached=4095, n=64
+    )
+    pipeline = _TokensPerStepPipeline(tokens_per_step)
+
+    memory_ledger._run(pipeline, contexts, dp=1, steps=3)
+
+    # Past max_length, a row reaches more KV pages than the lookup tables
+    # the graph binds are sized for.
+    assert max(pipeline.reach) <= contexts[0].max_length
+    assert pipeline.rows == rows_per_step
+
+
 @pytest.mark.parametrize(
     ("served", "want"), [(4096, 4096), (None, 8192), (16384, 8192)]
 )

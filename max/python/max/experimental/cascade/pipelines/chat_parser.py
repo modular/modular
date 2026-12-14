@@ -41,16 +41,23 @@ cannot disagree.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterable, AsyncIterator, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    AsyncIterator,
+    Mapping,
+    Sequence,
+)
 from enum import Enum
-from typing import Annotated
+from typing import Annotated, Literal
 
 from max.experimental.cascade.core import Worker, worker_method
 from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
-    GenAIImageChunk,
     GenAIReasoningChunk,
+    GenAIStreamMetadata,
     GenAITextChunk,
+    GenAITool,
     GenAIToolCall,
     RawTextChunk,
 )
@@ -62,7 +69,6 @@ from max.experimental.cascade.pipelines import echo_tool_parser  # noqa: F401
 from max.pipelines.lib.tool_parsing import create as resolve_tool_parser
 from max.pipelines.lib.tool_parsing import partial_tag_overlap
 from max.pipelines.modeling.types import ToolParser
-from max.pipelines.sampling import ToolCallPolicy
 from pydantic import BaseModel, StringConstraints
 
 # Every delimiter is a marker the scanner searches for, and an empty needle
@@ -100,17 +106,6 @@ class ChatParserConfig(BaseModel):
 
     starts_in_reasoning: bool = False
     """Whether the response begins inside a reasoning region (no opening tag)."""
-
-    tool_call_policy: ToolCallPolicy = (
-        ToolCallPolicy.DEFAULT_STRICT_FALSE_AND_BEST_EFFORT
-    )
-    """The server's ``--tool-call-policy``.
-
-    The tokenizer resolves each tool's effective ``strict`` flag with it, so a
-    policy that forces strict changes the prompt. Grammar-dependent parts
-    (``force_unconstrained``, ``reject_unsupported``) act where cascade builds
-    tool grammars; the text parser itself needs no change for them.
-    """
 
     tool_parser: str | None = None
     """Name of a registered :class:`~max.pipelines.modeling.types.ToolParser`
@@ -208,7 +203,9 @@ class ChatChunkParser:
         self,
         config: ChatParserConfig,
         tool_schemas: Mapping[str, dict[str, object]] | None = None,
-        tools_enabled: bool = True,
+        tools_offered: bool = True,
+        prompt_tokens: int = 0,
+        report_tool_calls: bool = True,
     ) -> None:
         """Build a parser for one response.
 
@@ -217,13 +214,22 @@ class ChatChunkParser:
             tool_schemas: Per-tool parameter JSON Schemas, keyed by tool name.
                 Schema-driven parsers (XML-style tag grammars) need these to
                 stream typed argument bytes; raw-JSON parsers ignore them.
-            tools_enabled: Whether the request offered any tools. Tool parsing
+            tools_offered: Whether the request offered any tools. Tool parsing
                 is skipped when it did not, so a stray marker in ordinary prose
                 is not misread as a call.
+            prompt_tokens: Prompt tokens the request consumed. Copied onto
+                every chunk so the response formatter can report usage without
+                a second tokenization.
+            report_tool_calls: Whether parsed calls reach the response. A
+                request with ``tool_choice: "none"`` still parses them, so
+                their markup stays out of the content, and then drops them,
+                as the FormatSpec path and the orchestrator do.
         """
+        self._prompt_tokens = prompt_tokens
+        self._report_tool_calls = report_tool_calls
         self._tool_parser = (
             resolve_tool_parser(config.tool_parser)
-            if config.tool_parser and tools_enabled
+            if config.tool_parser and tools_offered
             else None
         )
         if self._tool_parser is not None and tool_schemas:
@@ -269,7 +275,11 @@ class ChatChunkParser:
         # delimiter -- have nothing left to ride on but an empty one.
         if self._pending_num_tokens:
             chunks.append(
-                GenAITextChunk(text="", num_tokens=self._pending_num_tokens)
+                GenAITextChunk(
+                    text="",
+                    num_tokens=self._pending_num_tokens,
+                    prompt_tokens=self._prompt_tokens,
+                )
             )
             self._pending_num_tokens = 0
         return chunks
@@ -329,7 +339,9 @@ class ChatChunkParser:
             first = chunks[0]
             # The parser turns generated text into text, reasoning and
             # tool-call chunks; images reach a response by another route.
-            assert not isinstance(first, GenAIImageChunk)
+            assert isinstance(
+                first, (GenAITextChunk, GenAIReasoningChunk, GenAIToolCall)
+            )
             first.num_tokens = self._pending_num_tokens
             self._pending_num_tokens = 0
         return chunks
@@ -339,14 +351,20 @@ class ChatChunkParser:
         if not text:
             return
         if self._span is _Span.REASONING:
-            chunks.append(GenAIReasoningChunk(text=text))
+            chunks.append(
+                GenAIReasoningChunk(
+                    text=text, prompt_tokens=self._prompt_tokens
+                )
+            )
         elif self._span is _Span.TOOL:
             self._emit_tool(text, chunks)
         else:
             self._emit_content(text, chunks)
 
     def _emit_text(self, text: str, chunks: list[GenAIChunk]) -> None:
-        chunks.append(GenAITextChunk(text=text))
+        chunks.append(
+            GenAITextChunk(text=text, prompt_tokens=self._prompt_tokens)
+        )
 
     def _emit_tool(self, text: str, chunks: list[GenAIChunk]) -> None:
         """Stream one piece of a tool region through the model's tool parser."""
@@ -354,21 +372,29 @@ class ChatChunkParser:
         tool_deltas = self._tool_parser.parse_delta(text)
         if tool_deltas is None:
             # Plain text: pass through.
-            chunks.append(GenAITextChunk(text=text))
+            chunks.append(
+                GenAITextChunk(text=text, prompt_tokens=self._prompt_tokens)
+            )
             return
         # A non-None result means the parser owns this chunk: [] suppresses the
         # raw text (buffering inside/around a marker); otherwise each delta is
         # either pre-tool content or a tool-call fragment.
         for tool_delta in tool_deltas:
             if tool_delta.content is not None:
-                chunks.append(GenAITextChunk(text=tool_delta.content))
-            else:
+                chunks.append(
+                    GenAITextChunk(
+                        text=tool_delta.content,
+                        prompt_tokens=self._prompt_tokens,
+                    )
+                )
+            elif self._report_tool_calls:
                 chunks.append(
                     GenAIToolCall(
                         index=tool_delta.index,
                         id=tool_delta.id,
                         name=tool_delta.name,
                         arguments=tool_delta.arguments,
+                        prompt_tokens=self._prompt_tokens,
                     )
                 )
 
@@ -377,6 +403,11 @@ class _StopStrings:
     """Cut a text stream before the first of a request's stop strings.
 
     Holds back a suffix that may still grow into a stop string.
+
+    Matches the raw text, reasoning and tool-call markup included, as MAX
+    Serve does. The FormatSpec parser matches content only, as the
+    orchestrator does, so a stop string in reasoning ends a response here
+    but not there.
     """
 
     def __init__(self, stops: Sequence[str]) -> None:
@@ -425,21 +456,51 @@ class ChatParserWorker(Worker):
     @worker_method()
     async def parse_stream(
         self,
-        text_iter: AsyncIterable[RawTextChunk],
-        tools_enabled: bool,
-        tool_schemas: dict[str, dict[str, object]],
+        text_iter: AsyncIterable[RawTextChunk | GenAIStreamMetadata],
+        tools: list[GenAITool],
+        tool_choice: Literal["auto", "none"],
         # Required, not defaulted: the decorator's overloads resolve on arity,
         # so a default would let callers drop ``stop`` unseen.
         stop: list[str] | None,
+        prompt_tokens: int,
+        starts_in_reasoning: bool,
     ) -> AsyncIterator[GenAIChunk]:
-        """Split a detokenizer's raw text deltas into structured chunks."""
-        parser = ChatChunkParser(self.config, tool_schemas, tools_enabled)
+        """Split a detokenizer's raw text deltas into structured chunks.
+
+        *tools* and *tool_choice* are the request's own. *starts_in_reasoning*
+        is the request's own decision, from the model's reasoning parser; the
+        config's flag still applies when it is ``False``. A metadata packet
+        passes through as it is.
+        """
+        config = (
+            self.config.model_copy(update={"starts_in_reasoning": True})
+            if starts_in_reasoning
+            else self.config
+        )
+        parser = ChatChunkParser(
+            config,
+            {
+                tool.name: tool.parameters
+                for tool in tools
+                if tool.parameters is not None
+            },
+            bool(tools),
+            prompt_tokens,
+            tool_choice != "none",
+        )
         stops = _StopStrings(stop or [])
-        async for delta in text_iter:
+        deltas = aiter(text_iter)
+        async for delta in deltas:
+            if isinstance(delta, GenAIStreamMetadata):
+                yield delta
+                continue
             for chunk in parser.feed(stops.feed(delta.text), delta.num_tokens):
                 yield chunk
             if stops.matched:
-                # The request's scope closes the upstream streams.
+                # Closing the upstream stream cancels the model's request now
+                # rather than when the request's scope ends.
+                if isinstance(deltas, AsyncGenerator):
+                    await deltas.aclose()
                 break
         for chunk in [*parser.feed(stops.finish()), *parser.finish()]:
             yield chunk

@@ -192,7 +192,7 @@ def _launch_collective[
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
 ) raises:
     var in_flat = Array[InFlat, ngpus](
-        fill_with=lambda (j: Int) -> InFlat: InFlat(
+        fill_with=lambda j: InFlat(
             rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 ins[j].unsafe_ptr()
             ),
@@ -218,7 +218,7 @@ def _launch_collective[
         # dispatch picks the kernel from the message size, so this is the same
         # call as above with a shorter length and it lands on Lamport.
         var small_in = Array[InSmall, ngpus](
-            fill_with=lambda (j: Int) -> InSmall: InSmall(
+            fill_with=lambda j: InSmall(
                 rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     ins[j].unsafe_ptr()
                 ),
@@ -236,14 +236,12 @@ def _launch_collective[
         comptime assert ngpus <= NUM_OUTS
         # Device d's output k holds peer k's input.
         var gather_out = Array[OutFlat, ngpus * ngpus](
-            fill_with=lambda (j: Int) -> OutFlat: out_flat[
-                (j // ngpus) * NUM_OUTS + (j % ngpus)
-            ]
+            fill_with=lambda j: out_flat[(j // ngpus) * NUM_OUTS + (j % ngpus)]
         )
         allgather(in_flat, gather_out, rank_sigs, ctxs[rank], rank)
     elif kind == KIND_ALLGATHER_P2P:
         var odd_in = Array[InOdd, ngpus](
-            fill_with=lambda (j: Int) -> InOdd: InOdd(
+            fill_with=lambda j: InOdd(
                 rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     ins[j].unsafe_ptr()
                 ),
@@ -264,7 +262,7 @@ def _launch_collective[
         # inputs into a full ROWS-row normed and summed output.
         comptime shard_rows = ROWS // ngpus
         var shards = Array[In2D, ngpus](
-            fill_with=lambda (j: Int) -> In2D: In2D(
+            fill_with=lambda j: In2D(
                 rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     ins[j].unsafe_ptr()
                 ),
@@ -307,16 +305,14 @@ def _launch_collective[
             rank=rank,
         )
     elif kind == KIND_SCATTER:
-        var root_chunk = Array[InFlat, 1](
-            fill_with=lambda (j: Int) -> InFlat: in_flat[0]
-        )
+        var root_chunk = Array[InFlat, 1](fill_with=lambda j: in_flat[0])
         scatter[ngpus=ngpus, dp_size=1, pdl_level=pdl_level](
             root_chunk, out_flat[rank * NUM_OUTS], rank_sigs, ctxs[rank]
         )
     else:
         comptime shard_rows = ROWS // ngpus
         var in_2d = Array[In2D, ngpus](
-            fill_with=lambda (j: Int) -> In2D: In2D(
+            fill_with=lambda j: In2D(
                 rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     ins[j].unsafe_ptr()
                 ),
@@ -460,10 +456,8 @@ def _probe[
     for i in range(ngpus):
         ctxs[i].synchronize()
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signals[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signals[i])
     )
 
     # Reference: the same kernel, no PDL, nothing overwritten.

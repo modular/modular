@@ -103,17 +103,7 @@ bool isCheapToDuplicate(IterElementwiseOp op) {
   return true;
 }
 
-static bool callsIndexReader(IterElementwiseOp op) {
-  return op.getBody()
-      .walk([](CallElementwiseOp call) {
-        return call.readsIndex() ? WalkResult::interrupt()
-                                 : WalkResult::advance();
-      })
-      .wasInterrupted();
-}
-
-bool crossesFusionBarrier(IterElementwiseOp src, Value tensor) {
-  bool loadsThroughView = false;
+bool crossesFusionBarrier(Value tensor) {
   for (Operation *user : tensor.getUsers()) {
     auto load = dyn_cast<LoadOp>(user);
     if (!load)
@@ -122,10 +112,8 @@ bool crossesFusionBarrier(IterElementwiseOp src, Value tensor) {
     if (dataflowGraphContains<WalkDirection::Producers>(
             index, [](Operation *o) { return isa<ReshapeIndexOp>(o); }))
       return true;
-    loadsThroughView |= isa_and_present<IndexTransformOpInterface>(index);
   }
-  // `callsIndexReader` looks up each callee, so it runs last.
-  return loadsThroughView && callsIndexReader(src);
+  return false;
 }
 
 namespace {
@@ -316,7 +304,7 @@ bool hasFusionSite(IterElementwiseOp src, Operation *dstOp,
   if (auto dst = dyn_cast<IterElementwiseOp>(dstOp)) {
     for (auto [input, arg] :
          llvm::zip(dst.getInputs(), dst.getInputBlockArgs()))
-      if (input == src.getResult(0) && crossesFusionBarrier(src, arg))
+      if (input == src.getResult(0) && crossesFusionBarrier(arg))
         return false;
     LoadOp load = firstConsumerLoad(dst, src);
     return load && config.shouldFuse(producerStoreOf(src), load);
@@ -334,7 +322,7 @@ bool hasFusionSite(IterElementwiseOp src, Operation *dstOp,
       return false;
     BlockArgument capArg =
         capture.closure.getCaptureBlockArgs()[capture.captureIdx];
-    if (capArg.use_empty() || crossesFusionBarrier(src, capArg))
+    if (capArg.use_empty() || crossesFusionBarrier(capArg))
       return false;
     auto load = dyn_cast<LoadOp>(*capArg.getUsers().begin());
     if (!load || !config.shouldFuse(producerStoreOf(src), load))

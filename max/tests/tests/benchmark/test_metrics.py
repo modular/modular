@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import random
 from collections.abc import Callable
 from functools import partial
 
@@ -23,6 +24,7 @@ import numpy as np
 import pytest
 from max.benchmark.benchmark_shared.metrics import (
     BenchmarkResult,
+    ConfidenceInfo,
     InteractivityMetrics,
     PercentileMetrics,
     PixelGenAggregates,
@@ -711,8 +713,6 @@ def test_confidence_info_single_sample() -> None:
 
 def test_confidence_info_wide_ci() -> None:
     """High-variance data should produce low confidence."""
-    import random
-
     random.seed(42)
     data = [random.uniform(0.01, 1.0) for _ in range(10)]
     mean = sum(data) / len(data) * 1000.0
@@ -759,8 +759,6 @@ def test_confidence_warnings_empty_for_healthy() -> None:
 
 def test_confidence_warnings_for_low_confidence() -> None:
     """Low-confidence metrics should produce warnings."""
-    import random
-
     random.seed(99)
     m = _make_metrics(
         ttft_values=[random.uniform(0.01, 1.0) for _ in range(6)],
@@ -790,8 +788,6 @@ def test_percentile_to_flat_dict() -> None:
 
 
 def test_confidence_to_flat_dict_present() -> None:
-    from max.benchmark.benchmark_shared.metrics import ConfidenceInfo
-
     ci = ConfidenceInfo(
         ci_lower=9.0,
         ci_upper=11.0,
@@ -886,8 +882,6 @@ def test_aggregate_tokens_per_minute_nan_for_nonpositive_duration() -> None:
 
 
 def test_pixel_metrics_to_result_dict() -> None:
-    from max.benchmark.benchmark_shared.metrics import PixelGenAggregates
-
     pm = BenchmarkResult(
         task_type="pixel",
         max_concurrency=2,

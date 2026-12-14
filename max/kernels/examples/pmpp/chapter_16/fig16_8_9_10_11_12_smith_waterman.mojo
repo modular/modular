@@ -18,6 +18,7 @@ from std.math import ceildiv
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
+from std.memory import unsafe_stack_allocation
 
 # Scoring constants
 comptime MATCH = 1
@@ -79,11 +80,11 @@ def sw_kernel_square(
     var d = Int(d_dev)
     var tile_width = Int(tile_width_dev)
     # Allocate shared memory for tile
-    @__address_space(.shared)
-    var swTile_storage = Array[Int32, MAX_TILE_WIDTH * MAX_TILE_WIDTH](
-        uninitialized=True
-    )
-    var swTile = swTile_storage.unsafe_ptr()
+    var swTile = unsafe_stack_allocation[
+        MAX_TILE_WIDTH * MAX_TILE_WIDTH,
+        Int32,
+        address_space=.shared,
+    ]()
 
     var numTiles_x = ceildiv(L - 1, tile_width)
 

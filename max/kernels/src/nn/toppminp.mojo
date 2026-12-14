@@ -15,7 +15,7 @@
 
 from std.math import iota
 
-from std.memory import dealloc
+from std.memory import alloc, dealloc
 from std.memory.alloc import Layout as AllocLayout
 from std.random import random_float64
 from layout import (

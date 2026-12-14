@@ -442,3 +442,67 @@ struct DriverPluginQueueTest : DriverPluginContextTest {
 
   std::vector<M_driver_queue_t> queues;
 };
+
+// Records resources so teardown frees them after a failed ASSERT.
+struct DriverPluginVmmTest : DriverPluginQueueTest {
+  void SetUp() override {
+    DriverPluginQueueTest::SetUp();
+    if (this->HasFatalFailure() || this->IsSkipped())
+      return;
+    if (!vmm_group.present())
+      GTEST_SKIP() << "plugin does not export virtual memory";
+    // Not named `status`: ASSERT_SUCCESS declares a local of that name.
+    M_driver_status_t queried =
+        memory_vmm_granularity(contexts[0], &granularity);
+    if (queried == M_DRIVER_STATUS_UNSUPPORTED)
+      GTEST_SKIP() << "device cannot map memory";
+    ASSERT_SUCCESS(queried);
+  }
+
+  void TearDown() override {
+    for (auto [range, offset, size] : mappings)
+      EXPECT_SUCCESS(memory_unmap(contexts[0], range, offset, size));
+    for (M_driver_physical_t physical : granules)
+      EXPECT_SUCCESS(memory_physical_release(contexts[0], physical));
+    for (M_driver_memory_t range : ranges)
+      EXPECT_SUCCESS(memory_free_sync(contexts[0], range));
+    DriverPluginQueueTest::TearDown();
+  }
+
+  M_driver_memory_t reserve(uint64_t size) {
+    M_driver_memory_t range = nullptr;
+    EXPECT_SUCCESS(memory_reserve(contexts[0], size, &range));
+    if (range != nullptr)
+      ranges.push_back(range);
+    return range;
+  }
+
+  M_driver_physical_t create() {
+    M_driver_physical_t physical = nullptr;
+    EXPECT_SUCCESS(memory_physical_create(contexts[0], granularity, &physical));
+    if (physical != nullptr)
+      granules.push_back(physical);
+    return physical;
+  }
+
+  M_driver_status_t mapAndGrant(M_driver_memory_t range, uint64_t offset,
+                                M_driver_physical_t physical) {
+    M_driver_status_t status =
+        memory_map(contexts[0], range, offset, granularity, physical);
+    if (status != M_DRIVER_STATUS_SUCCESS)
+      return status;
+    mappings.push_back({range, offset, granularity});
+    return memory_set_access(contexts[0], range, offset, granularity);
+  }
+
+  struct Mapping {
+    M_driver_memory_t range;
+    uint64_t offset;
+    uint64_t size;
+  };
+
+  uint64_t granularity = 0;
+  std::vector<M_driver_memory_t> ranges;
+  std::vector<M_driver_physical_t> granules;
+  std::vector<Mapping> mappings;
+};

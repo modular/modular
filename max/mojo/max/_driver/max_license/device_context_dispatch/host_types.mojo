@@ -21,7 +21,7 @@ from std.builtin.device_passable import DevicePassable
 from std.collections.optional import OptionalReg
 from std.ffi import external_call
 from std.format import Writer
-from std.memory import ArcPointer
+from std.memory import ArcPointer, OpaquePointer
 from std.os import abort
 from std.reflection import SourceLocation, call_location
 from std.sys.info import CompilationTarget
@@ -40,6 +40,7 @@ from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
 from max._driver.max_license.hal.context import (
     _comptime_assert_known_static_target,
 )
+from max._driver.max_license.hal.execution_config import _config_dumps
 from .device_context import use_legacy_backend
 from max.gpu.host._legacy.device_context import (
     LegacyCompletionFlag,
@@ -537,6 +538,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             DeviceContext[Self.target].MaxPlugin.FunctionWrapper,
             target=Self.target,
         ](self._impl._ctx)
+        gpu_f._dump[_config_dumps[ExecutionConfigType]()]()
         gpu_f._do_call_with_pack_checked(
             self._impl._stream[],
             execution_config,
@@ -1349,9 +1351,7 @@ struct DeviceContextArray[
         for i in range(Self.length):
             scratch[i] = DeviceContext[Self.target](device_id=i)
         self.device_contexts = Array[DeviceContext[Self.target], Self.length](
-            fill_with=lambda (i: Int) {ref} -> DeviceContext[
-                Self.target
-            ]: scratch[i].take()
+            fill_with=lambda i {ref}: scratch[i].take()
         )
 
     @inline(.always)

@@ -33,12 +33,15 @@ kgen.generator @FOO() -> index {
   hlcf.return %0 : index
 }
 
+// CHECK: #[[ART:memory_handle[0-9]*]] = #interp.memory_handle<16, "; ModuleID
 // CHECK-LABEL: kgen.func export @entry
 kgen.generator export @entry() {
   kgen.param.declare *"foo()": () -> index = <@FOO>
-  // CHECK: [[STR:%.*]] = kgen.param.constant: string = <"; Mod{{.*}}">
-  // CHECK-NEXT: [[STR1:%.*]] = kgen.param.constant: string = <"{{.*}}">
-  // CHECK-NEXT: kgen.struct.create([[STR]], [[STR1]]) : !kgen.struct<(string, string)>
+  // CHECK: [[ART_PTR:%.*]] = kgen.param.constant: pointer<none> = <#interp.memref<{{.*}}#[[ART]], const_global
+  // CHECK-NEXT: [[ART_LEN:%.*]] = kgen.param.constant: scalar<index>
+  // CHECK-NEXT: [[NAME_PTR:%.*]] = kgen.param.constant: pointer<none>
+  // CHECK-NEXT: [[NAME_LEN:%.*]] = kgen.param.constant: scalar<index>
+  // CHECK-NEXT: kgen.struct.create([[ART_PTR]], [[ART_LEN]], [[NAME_PTR]], [[NAME_LEN]])
   // CHECK-NOT: populate_captures
 
   kgen.param.declare nvptx: target = <#kgen.target<triple = "nvptx64-nvidia-cuda",
@@ -49,7 +52,7 @@ kgen.generator export @entry() {
                                          data_layout = "e-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64">>
   %1 = kgen.compile_offload<nvptx, 2, "", "",
                             :() -> !kgen.none @HELLO<:() -> index *"foo()">>
-                            : !kgen.struct<(string, string)>
+                            : !kgen.struct<(pointer<none>, scalar<index>, pointer<none>, scalar<index>)>
   hlcf.return
 }
 

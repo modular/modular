@@ -10,7 +10,8 @@ package(default_visibility = ["//visibility:private"])
 # Targets cheat sheet
 #
 # Names mirror paths under modular-fe/mojosite/ after install-docs,
-# install-releases, and install-contributing (underscores instead of slashes):
+# install-releases, install-contributing, and install-project (underscores
+# instead of slashes):
 #
 #   mojosite_docs (_pkg_tar_)  -> docs.tar; input to post-process
 #   mojosite_docs_root         -> from docs_root/; modular-fe/mojosite/docs/<file> (tar root)
@@ -22,14 +23,17 @@ package(default_visibility = ["//visibility:private"])
 #     (after install, modular-fe/mojosite/releases/...)
 #   mojosite_contributing (_pkg_tar_) -> contributing.tar (as-is; no post-process)
 #     (after install, modular-fe/mojosite/community/contributing/...)
+#   mojosite_project (_pkg_tar_) -> project.tar (as-is; no post-process)
+#     (after install, modular-fe/mojosite/project/...)
 #
-# CI labels (aliases): :mojodocs, :releases, :contributing
+# CI labels (aliases): :mojodocs, :releases, :contributing, :project
 #
 # CI / artifacts:
-#   ./bazelw build --config=ci -- //Mojo/docs/site:mojodocs //Mojo/docs/site:releases //Mojo/docs/site:contributing
-# Outputs under bazel-bin/.../mojodocs.tar, releases.tar, and contributing.tar.
-# docs.tar is the pre-post-process intermediate for :mojodocs only.
-# :contributing is latest/nightly/preview only; stable builds :mojodocs alone.
+#   ./bazelw build --config=ci -- //Mojo/docs/site:mojodocs //Mojo/docs/site:releases //Mojo/docs/site:contributing //Mojo/docs/site:project
+# Outputs under bazel-bin/.../mojodocs.tar, releases.tar, contributing.tar, and
+# project.tar. docs.tar is the pre-post-process intermediate for :mojodocs only.
+# :contributing and :project are latest/nightly/preview only; stable builds
+# :mojodocs alone.
 #
 # Local dev (requires modular-fe cloned under .derived/modular-fe/; rsyncs from those tars):
 #   ./bazelw run //Mojo/docs/site:install
@@ -37,6 +41,7 @@ package(default_visibility = ["//visibility:private"])
 #   ./bazelw run //Mojo/docs/site:install-docs
 #   ./bazelw run //Mojo/docs/site:install-releases
 #   ./bazelw run //Mojo/docs/site:install-contributing
+#   ./bazelw run //Mojo/docs/site:install-project
 # -----------------------------------------------------------------------------
 
 install_docs(
@@ -60,6 +65,13 @@ install_docs(
     target = ":contributing",
 )
 
+install_docs(
+    name = "install-project",
+    dest_subdir = "mojosite/project",
+    tags = ["manual"],
+    target = ":project",
+)
+
 multirun(
     name = "install",
     buffer_output = True,
@@ -67,6 +79,7 @@ multirun(
         ":install-docs",
         ":install-releases",
         ":install-contributing",
+        ":install-project",
     ],
     jobs = 1,
     tags = ["manual"],
@@ -152,6 +165,7 @@ pkg_files(
             "code/**",
             "docs_root/**",
             "nightly-changelog.md",
+            "project/**",
             "releases/**",
             "scripts/**",
         ],
@@ -226,6 +240,23 @@ pkg_tar(
     tags = ["manual"],
 )
 
+# project.tar = project/ as-is (stripped prefix, no post-process). These pages
+# are unversioned on mojosite, so they stay out of mojodocs.tar.
+pkg_files(
+    name = "mojosite_project_pages",
+    srcs = glob(["project/**"]),
+    strip_prefix = strip_prefix.from_pkg("project"),
+    tags = ["manual"],
+)
+
+pkg_tar(
+    name = "mojosite_project",
+    srcs = [":mojosite_project_pages"],
+    out = "project.tar",
+    allow_duplicates_with_different_content = False,
+    tags = ["manual"],
+)
+
 # scripts/write-nightly-release.py reads this file from the site root.
 filegroup(
     name = "nightly-changelog",
@@ -248,5 +279,11 @@ alias(
 alias(
     name = "contributing",
     actual = ":mojosite_contributing",
+    tags = ["manual"],
+)
+
+alias(
+    name = "project",
+    actual = ":mojosite_project",
     tags = ["manual"],
 )

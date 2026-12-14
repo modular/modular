@@ -20,7 +20,7 @@ import math
 import struct
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -42,11 +42,13 @@ from max._artifact.engine_config import (
     EnginePrefillContextParallel,
     EngineSamplingConfig,
     EngineSpeculativeConfig,
+    EngineStepLimits,
     SpecGraphFacts,
 )
 from max._artifact.export import (
     SupportsCompiledModules,
     _check_batch_context_window,
+    _check_hisparse_offload,
     _prefill_context_parallel,
     _takes_mrope_positions,
     _verify_facts,
@@ -55,6 +57,7 @@ from max._artifact.export import (
     captured_host_inputs,
     checkpoint_format_spec,
     checkpoint_tokenizer,
+    engine_step_limits,
     model_artifact,
     pipeline_engine_config,
     pipeline_kv_cache,
@@ -83,7 +86,6 @@ from max._artifact.kv_cache import (
 from max._artifact.model_artifact import ModelArtifact
 from max._artifact.overlap_helpers import (
     HelperRole,
-    spec_realize_inplace_dp_graph_name,
     spec_realize_mixed_inplace_graph_name,
 )
 from max._artifact.pipeline_modules import PipelineModules
@@ -103,6 +105,7 @@ from max.driver import CPU, Device, DeviceSpec
 from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import BufferType, DeviceRef, Graph, TensorType, TensorValue
+from max.nn import Module as ModuleV3
 from max.nn.kv_cache import (
     KVCacheContextParallel,
     KVCacheQuantizationConfig,
@@ -144,13 +147,20 @@ from max.pipelines.lib.module_registration import (
     DecoderBatchProcessor,
     decoder_input_types,
 )
+from max.pipelines.lib.pipeline_variants import (
+    spec_decode_pipeline_model as spec_decode_module,
+)
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     SpecDecodePipelineModel,
     _BatchProcessor,
+    _DriverCall,
+    _Inputs,
+    _SpecDecodeModuleV3PipelineModel,
 )
 from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
 )
+from max.pipelines.lib.shape_dispatch import StepLimits
 from max.pipelines.lib.weight_transform import (
     CheckpointRole,
     WeightEntry,
@@ -161,6 +171,8 @@ from max.pipelines.modeling.types import PipelineTask
 from max.pipelines.sampling import SamplingConfig
 from max.pipelines.speculative import SpeculativeConfig, spec_adapters
 from max.pipelines.speculative.config import VerifyWidthRange
+from max.pipelines.speculative.spec_input_types import SpecDecodeInputTypeSpec
+from max.tensor import Tensor
 from max.tensor.compilation import CompiledCallable
 from max.tensor.sharding.types import as_layout
 from typing_extensions import TypedDict, Unpack
@@ -268,6 +280,43 @@ def test_each_role_becomes_one_mef(tmp_path: Path) -> None:
         _ = loaded.roles["decoder"].engine_model
 
 
+def test_a_stage_graph_is_one_mef_per_stage(tmp_path: Path) -> None:
+    compiled = _compile(
+        _specs(
+            {
+                GraphRole.DECODER: None,
+                GraphRole.SPEC_DECODER: None,
+                GraphRole.SAMPLER: None,
+            }
+        )
+    )
+    graphs = PipelineModules(
+        {GraphRole.SAMPLER.value: compiled[GraphRole.SAMPLER]},
+        {
+            GraphRole.DECODER.value: (compiled[GraphRole.DECODER], None),
+            GraphRole.SPEC_DECODER.value: (
+                None,
+                compiled[GraphRole.SPEC_DECODER],
+            ),
+        },
+    )
+    dest = serialize(ModelArtifact(model=graphs), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["model"]
+    assert section["decoder"][1] is None
+    assert sorted(str(p.relative_to(dest)) for p in dest.rglob("*.mef")) == [
+        "decoder/stage-0/model.mef",
+        "sampler/model.mef",
+        "spec_decoder/stage-1/model.mef",
+    ]
+    loaded = deserialize(dest).model
+    assert loaded is not None
+    assert loaded.roles.keys() == {"sampler"}
+    assert [graph is None for graph in loaded.stage_graphs["decoder"]] == [
+        False,
+        True,
+    ]
+
+
 def test_export_compiles_a_group_as_one_mef_per_role(tmp_path: Path) -> None:
     specs = _specs({GraphRole.DECODER: "model", GraphRole.VISION: "model"})
     with compile_roles_separately():
@@ -300,9 +349,65 @@ class _LoadsItsOwnGraphs(PipelineModelWithKVCache[Any, Any, Any]):
 def test_only_an_accelerator_export_ships_the_overlap_helpers() -> None:
     accelerator = Mock(spec=Device)
     accelerator.is_host = False
-    assert not ships_overlap_helpers([CPU()])
-    assert ships_overlap_helpers([accelerator])
-    assert ships_overlap_helpers([CPU(), accelerator])
+    assert not ships_overlap_helpers([CPU()], None)
+    assert ships_overlap_helpers([accelerator], None)
+    assert ships_overlap_helpers([CPU(), accelerator], None)
+
+
+def test_an_export_with_step_limits_ships_no_overlap_helpers() -> None:
+    accelerator = Mock(spec=Device)
+    accelerator.is_host = False
+    limits = StepLimits(one_row_tokens=128, rows_by_row_tokens={1: 4})
+    assert not ships_overlap_helpers([accelerator], limits)
+
+
+def test_export_asks_about_overlap_helpers_with_the_models_step_limits() -> (
+    None
+):
+    accelerator = Mock(spec=Device)
+    accelerator.is_host = False
+    limits = StepLimits(one_row_tokens=128, rows_by_row_tokens={1: 4})
+    pipeline = NonCallableMock(spec=TextGenerationPipelineInterface)
+    pipeline.compiled_modules = {}
+    pipeline._pipeline_model = _fake(devices=[accelerator], step_limits=limits)
+    asked: list[StepLimits | None] = []
+
+    class _Asked(Exception):
+        pass
+
+    def ships(
+        devices: Sequence[Device], step_limits: StepLimits | None
+    ) -> bool:
+        asked.append(step_limits)
+        raise _Asked
+
+    registry = export_module.PIPELINE_REGISTRY
+    with (
+        patch.object(
+            ModelManifest,
+            "main_architecture_name",
+            new_callable=PropertyMock,
+            return_value="LlamaForCausalLM",
+        ),
+        patch.object(registry, "retrieve_pipeline_task"),
+        patch.object(registry, "architecture_for_config"),
+        patch.object(registry, "retrieve_architecture", return_value=None),
+        patch.object(
+            registry,
+            "retrieve_factory",
+            return_value=_fake(factory=lambda: pipeline, memory_plan=None),
+        ),
+        patch.object(export_module, "_check_batch_context_window"),
+        patch.object(
+            export_module, "pipeline_modules", return_value=_fake(roles={})
+        ),
+        patch.object(export_module, "ships_overlap_helpers", ships),
+        pytest.raises(_Asked),
+    ):
+        export_module._build(
+            _pipeline_config(sampling=SamplingConfig.model_construct())
+        )
+    assert asked == [limits]
 
 
 def _export_helpers(
@@ -376,45 +481,67 @@ def _export_helpers_for(
     return helpers, names
 
 
-def test_a_per_row_export_ships_the_scores_feeds(
+def test_a_per_row_export_ships_the_scores_feed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A per-row verify export ships the ``_scores`` builds under both
-    realize roles, two inputs more than today's build, so a build without
-    them fails at startup rather than in the feed."""
+    """A per-row verify export ships the ``_scores`` build of its one feed,
+    two inputs more than today's build, so a build without them fails at
+    startup rather than in the feed."""
     scored, scored_names = _export_helpers(True, monkeypatch)
     plain, _ = _export_helpers(False, monkeypatch)
-    for role, name in (
-        (
-            HelperRole.SPEC_REALIZE_INPLACE.value,
-            spec_realize_inplace_dp_graph_name(
-                2, 2, DType.int32, draft_scores=True
-            ),
-        ),
-        (
-            HelperRole.SPEC_REALIZE_MIXED_INPLACE.value,
-            spec_realize_mixed_inplace_graph_name(
-                2, 2, DType.int32, draft_scores=True
-            ),
-        ),
-    ):
-        assert name in scored_names
-        assert len(scored[role].in_layouts) == len(plain[role].in_layouts) + 2
+    role = HelperRole.OVERLAP_FEED.value
+    assert scored_names == [
+        spec_realize_mixed_inplace_graph_name(
+            2, 2, DType.int32, draft_scores=True
+        )
+    ]
+    assert len(scored[role].in_layouts) == len(plain[role].in_layouts) + 2
 
 
 @pytest.mark.parametrize("per_row_verify", [None, False])
-def test_a_non_per_row_export_keeps_today_s_feeds(
+def test_a_non_per_row_export_keeps_today_s_feed(
     per_row_verify: bool | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An overlapped export without per-row verify ships today's builds.
+    """An overlapped export without per-row verify ships today's build.
 
-    An unconditional flip would ship the +2-input ``_scores`` builds that
+    An unconditional flip would ship the +2-input ``_scores`` build that
     the boot refuses by name, breaking every re-exported non-per-row
     overlapped artifact, so only a per-row export scores."""
     _, names = _export_helpers(per_row_verify, monkeypatch)
-    assert spec_realize_inplace_dp_graph_name(2, 2, DType.int32) in names
-    assert spec_realize_mixed_inplace_graph_name(2, 2, DType.int32) in names
-    assert not any("_scores" in name for name in names)
+    assert names == [spec_realize_mixed_inplace_graph_name(2, 2, DType.int32)]
+
+
+def test_a_sampled_export_ships_the_token_feed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pipeline with no speculative graph ships the token feed under the
+    same role, on its first device."""
+    signature: tuple[list[object], tree.TreeDef] = ([], tree.flatten({})[1])
+    decoder: CompiledCallable[..., object] = _fake(
+        out_layouts=[_fake(dtype=DType.float32)],
+        graph_signature=lambda: signature,
+    )
+    kv_params = MagicMock(spec=MultiKVCacheParams)
+    kv_params.children = {"mha": MagicMock(spec=MHAKVCacheParams)}
+    names: list[str] = []
+
+    class FakeSession:
+        def __init__(self, devices: list[CPU]) -> None:
+            pass
+
+        def compile(self, graph: Graph) -> object:
+            names.append(graph.name)
+            return Mock(export_mef=lambda path: None)
+
+    monkeypatch.setattr(overlap_helpers, "InferenceSession", FakeSession)
+    helpers = pipeline_overlap_helpers(
+        _pipeline_config(sampling=SamplingConfig.model_construct()),
+        _fake(devices=[CPU(), CPU()]),
+        PipelineModules({GraphRole.DECODER.value: decoder}),
+        kv_params,
+    )
+    assert list(helpers) == [HelperRole.OVERLAP_FEED.value]
+    assert names == ["realize_future_tokens_inplace"]
 
 
 def test_only_a_graph_with_mrope_positions_takes_the_positions_feed() -> None:
@@ -669,6 +796,18 @@ def _fake(**attrs: object) -> Any:
                 temperature=1.0, top_k=None, top_p=1.0, repetition_penalty=1.0
             ),
         ),
+        # A published minimum carries through.
+        (
+            {"min_new_tokens": 4},
+            {},
+            SamplingDefaults(
+                temperature=1.0,
+                top_k=None,
+                top_p=1.0,
+                repetition_penalty=1.0,
+                min_new_tokens=4,
+            ),
+        ),
         # The server's --temperature and --top-k override the checkpoint.
         (
             {"temperature": 1.0, "top_k": 64},
@@ -754,6 +893,32 @@ def test_checkpoint_tokenizer_is_the_checkpoints_own(tmp_path: Path) -> None:
     unnamed = checkpoint_tokenizer(None, repo, served, config)
     assert unnamed is not None
     assert (unnamed.family, unnamed.flavor) == (None, None)
+    assert unnamed.reasoning_token_ids is None
+    reasoning = _fake(
+        delegate=served.delegate,
+        eos_token_ids={0},
+        reasoning_start_token_id=5,
+        reasoning_end_token_id=6,
+    )
+    result = checkpoint_tokenizer(None, repo, reasoning, config)
+    assert result is not None and result.reasoning_token_ids == (5, 6)
+    sentinel = _fake(
+        delegate=served.delegate,
+        eos_token_ids={0},
+        reasoning_start_token_id=-1,
+        reasoning_end_token_id=-1,
+    )
+    result = checkpoint_tokenizer(None, repo, sentinel, config)
+    assert result is not None and result.reasoning_token_ids is None
+    for start, end in ((5, -1), (-1, 6), (5, None), (None, 6)):
+        partial = _fake(
+            delegate=served.delegate,
+            eos_token_ids={0},
+            reasoning_start_token_id=start,
+            reasoning_end_token_id=end,
+        )
+        result = checkpoint_tokenizer(None, repo, partial, config)
+        assert result is not None and result.reasoning_token_ids is None
     assert unnamed.chat_templates == {"default": "{{ served }}"}
     untemplated = _fake(
         delegate=_fake(get_vocab=lambda: {"a": 0}, chat_template=None),
@@ -1056,7 +1221,9 @@ def test_export_refuses_a_window_that_holds_no_max_length_request() -> None:
 def test_engine_config_copies_the_planned_settings() -> None:
     config = _pipeline_config(
         sampling=SamplingConfig.model_construct(
-            enable_structured_output=True, enable_penalties=True
+            enable_structured_output=True,
+            enable_penalties=True,
+            enable_min_tokens=True,
         )
     )
     assert pipeline_engine_config(config, _PLAN) == EngineConfig(
@@ -1069,17 +1236,32 @@ def test_engine_config_copies_the_planned_settings() -> None:
         parallel=EngineParallelConfig(
             dp=2, tp=1, ep=2, dcp=1, pcp=1, dcp_interleave=1
         ),
-        capture=EngineCaptureConfig(max_batch_size=8, prefill_max_tokens=0),
+        capture=EngineCaptureConfig(prefill_max_tokens=0),
         sampling=EngineSamplingConfig(
             needs_bitmask_constraints=True,
             enable_variable_logits=False,
             enable_penalties=True,
+            enable_min_tokens=True,
         ),
         speculative=None,
         prefix_caching=True,
     )
     off = pipeline_engine_config(config, _PLAN, prefix_caching=False)
     assert not off.prefix_caching
+
+
+def test_a_published_minimum_turns_on_the_min_tokens_mask() -> None:
+    """MAX Serve compiles the mask in when the checkpoint sets a minimum."""
+    sampling = SamplingConfig.from_generation_config_sampling_defaults(
+        SamplingParamsGenerationConfigDefaults(min_new_tokens=4)
+    )
+    config = _pipeline_config(sampling=sampling)
+    assert pipeline_engine_config(config, _PLAN).sampling.enable_min_tokens
+    none = SamplingConfig.from_generation_config_sampling_defaults(
+        SamplingParamsGenerationConfigDefaults()
+    )
+    config = _pipeline_config(sampling=none)
+    assert not pipeline_engine_config(config, _PLAN).sampling.enable_min_tokens
 
 
 def test_prefix_caching_follows_the_checkpoint_architecture() -> None:
@@ -1222,16 +1404,14 @@ def test_engine_config_refuses_replicas_that_do_not_divide_the_devices() -> (
 
 def test_engine_config_records_the_capture_limits() -> None:
     config = _pipeline_config(sampling=SamplingConfig.model_construct())
-    # Decode capture covers the planned batch for every architecture: the
-    # engine decides what it can capture.
     assert pipeline_engine_config(config, _PLAN).capture == (
-        EngineCaptureConfig(max_batch_size=8, prefill_max_tokens=0)
+        EngineCaptureConfig(prefill_max_tokens=0)
     )
     # Prefill capture is capped at the prefill tokens a step takes: the
     # budget, or the compiled input capacity without one.
     assert pipeline_engine_config(
         config, _PLAN, prefill_capture_tokens=8192
-    ).capture == EngineCaptureConfig(max_batch_size=8, prefill_max_tokens=2048)
+    ).capture == EngineCaptureConfig(prefill_max_tokens=2048)
     capped = pipeline_engine_config(
         config,
         _PLAN,
@@ -1248,15 +1428,94 @@ def test_engine_config_records_the_host_inputs() -> None:
     pinned = {"spec_decode.max_k": CapturedHostInput("pinned", -1)}
     assert pipeline_engine_config(
         config, _PLAN, host_inputs=pinned
-    ).capture == EngineCaptureConfig(
-        max_batch_size=8, prefill_max_tokens=0, host_inputs=pinned
-    )
+    ).capture == EngineCaptureConfig(prefill_max_tokens=0, host_inputs=pinned)
 
 
 def test_a_prefill_budget_past_the_input_capacity_is_refused() -> None:
     config = _pipeline_config(sampling=SamplingConfig.model_construct())
     with pytest.raises(ArtifactError, match="compiled input capacity 2048"):
         pipeline_engine_config(config, _PLAN, prefill_token_budget=4096)
+
+
+def test_engine_config_records_the_step_limits_a_model_declares() -> None:
+    config = _pipeline_config(sampling=SamplingConfig.model_construct())
+    assert pipeline_engine_config(config, _PLAN).step_limits is None
+    limits = StepLimits(one_row_tokens=128, rows_by_row_tokens={1: 4})
+    limited = pipeline_engine_config(
+        config, _PLAN, prefill_capture_tokens=8192, step_limits=limits
+    )
+    assert limited.step_limits == EngineStepLimits(
+        one_row_tokens=128,
+        rows_by_row_tokens={1: 4},
+        max_batch_size=4,
+        max_batch_input_tokens=128,
+    )
+    assert limited.capture == EngineCaptureConfig(prefill_max_tokens=0)
+
+
+@pytest.mark.parametrize(
+    ("limits", "rows", "tokens"),
+    [
+        # Decode rows past the largest prefill chunk.
+        (StepLimits(32, {1: 64}), 64, 64),
+        # Prefill only.
+        (StepLimits(256, {}), 1, 256),
+        # Decode only.
+        (StepLimits(0, {1: 8}), 8, 8),
+    ],
+)
+def test_step_limits_cap_the_batch_at_the_largest_step(
+    limits: StepLimits, rows: int, tokens: int
+) -> None:
+    recorded = engine_step_limits(limits)
+    assert recorded.max_batch_size == rows
+    assert recorded.max_batch_input_tokens == tokens
+
+
+def test_step_limits_that_hold_no_step_are_refused() -> None:
+    with pytest.raises(ArtifactError, match="hold no step"):
+        engine_step_limits(StepLimits(0, {}))
+
+
+@pytest.mark.parametrize(
+    "limits", [StepLimits(0, {4: 4}), StepLimits(128, {1: 4, 3: 2})]
+)
+def test_step_limits_with_rows_wider_than_one_token_are_refused(
+    limits: StepLimits,
+) -> None:
+    with pytest.raises(ArtifactError, match="must hold only one-token rows"):
+        engine_step_limits(limits)
+
+
+def _mach_accepts_step_limits(record: Mapping[str, object]) -> bool:
+    """Mirrors Mach's ``StepLimits::validate`` on a serialized record."""
+    by_tokens = record["rows_by_row_tokens"]
+    one_row_tokens = record["one_row_tokens"]
+    assert isinstance(by_tokens, dict)
+    assert isinstance(one_row_tokens, int)
+    if any(key != "1" for key in by_tokens):
+        return False
+    rows = max(by_tokens.get("1", 0), int(one_row_tokens > 0))
+    tokens = max(rows, one_row_tokens)
+    return rows > 0 and (
+        record["max_batch_size"],
+        record["max_batch_input_tokens"],
+    ) == (rows, tokens)
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [StepLimits(32, {1: 64}), StepLimits(256, {}), StepLimits(0, {1: 8})],
+)
+def test_recorded_step_limits_pass_mach_validation(
+    limits: StepLimits,
+) -> None:
+    config = _pipeline_config(sampling=SamplingConfig.model_construct())
+    recorded = pipeline_engine_config(
+        config, _PLAN, prefill_capture_tokens=8192, step_limits=limits
+    )
+    raw = json.loads(json.dumps(recorded.__serialize__()))
+    assert _mach_accepts_step_limits(raw["step_limits"])
 
 
 @pytest.mark.parametrize("greedy", [False, True])
@@ -1620,6 +1879,19 @@ def test_a_cli_export_records_its_inputs(
     assert json.loads(json.dumps(inputs)) == inputs
 
 
+def test_a_hisparse_cli_export_records_the_offload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _run_cli_export(
+        tmp_path / "pipeline", monkeypatch, ["--hisparse-offload"]
+    )
+    assert run.result.exit_code == 0, run.result.output
+    (args,) = run.pipeline_args
+    assert args.kv_cache.hisparse_offload
+    (export,) = run.exports
+    assert export["inputs"]["pipeline"]["kv_cache"]["hisparse_offload"] is True
+
+
 def _exported(
     output: Path, monkeypatch: pytest.MonkeyPatch, flags: Sequence[str]
 ) -> Path:
@@ -1772,8 +2044,21 @@ def test_a_cli_export_for_a_target_needs_a_batch_size(
     )
     from max.pipelines import PipelineArgs
 
+    # The check reads the merged args, so the stub returns them and fails
+    # only once the export goes on past the check.
     def reached(**kwargs: Any) -> Any:
-        raise RuntimeError(f"built with batch {kwargs['max_batch_size']}")
+        batch = kwargs.get("max_batch_size")
+
+        def model_dump(**_: Any) -> Any:
+            raise RuntimeError(f"built with batch {batch}")
+
+        return SimpleNamespace(
+            runtime=SimpleNamespace(eager=None, max_batch_size=batch),
+            quantization_format=None,
+            targets=[],
+            error_report_dir=None,
+            model_dump=model_dump,
+        )
 
     monkeypatch.setattr(PipelineArgs, "from_flat_kwargs", staticmethod(reached))
     args = [
@@ -1844,13 +2129,15 @@ def test_an_artifact_export_lifts_a_per_row_verify_to_the_build(
 def test_export_refuses_the_per_row_combinations_no_boot_serves(
     tmp_path: Path,
 ) -> None:
-    """The two per-row combinations no boot serves refuse at export, before
-    the build: a per-row export over the decoder-replay kept-row inputs its
-    checkpoint resolves, named or omitted (gen_mef's parse refusal), and a
-    per-row export with no width below its drafts in effect (the boot's
-    narrowing refusal). The replay refusal is the planning architecture's
-    own: Llama plans no replay, so its per-row exports refuse on no replay
-    ground. The servable shapes keep reaching the build."""
+    """The per-row combinations no boot serves refuse at export, before
+    the build: a per-row export on a layout the target's adapter refuses
+    (the same rule gen_mef reads), one over the decoder-replay kept-row
+    inputs its checkpoint resolves, named or omitted (gen_mef's parse
+    refusal), and one with no width below its drafts in effect (the
+    boot's narrowing refusal). The replay refusal is the planning
+    architecture's own: Llama plans no replay, so its per-row exports
+    refuse on no replay ground. The servable shapes keep reaching the
+    build."""
 
     class _Built(Exception):
         pass
@@ -1895,6 +2182,28 @@ def test_export_refuses_the_per_row_combinations_no_boot_serves(
             "main_architecture_name",
             new_callable=PropertyMock,
             return_value=name,
+        )
+
+    # The layout rule gen_mef reads refuses the same export here: a DP
+    # degree that leaves more than one device per replica.
+    glm = "GlmMoeDsaForCausalLM"
+    with (
+        arch_name(glm),
+        hf_config(replay_checkpoint()),
+        pytest.raises(ArtifactError, match="not exported for this layout"),
+    ):
+        export_module.export_pipeline(
+            _pipeline_config(
+                sampling=SamplingConfig.model_construct(),
+                speculative=SpeculativeConfig(
+                    speculative_method="mtp",
+                    num_speculative_tokens="1,5",
+                    per_row_verify=True,
+                ),
+                device_specs=list(_DEVICES) * 2,
+                data_parallel_degree=2,
+            ),
+            tmp_path / "layout",
         )
 
     # The one architecture that plans a replay: its registry entry
@@ -2122,6 +2431,110 @@ def test_engine_config_without_verify_facts_reads_all_false() -> None:
     assert not speculative.verify_commits_long_rows
     assert not speculative.successor_replay
     assert not speculative.per_row_verify
+    assert speculative.synthetic_acceptance_length is None
+
+
+def _synthetic_config(rate: float | None) -> PipelineConfig:
+    return _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=SpeculativeConfig.model_construct(
+            speculative_method="dspark",
+            verify_widths=4,
+            synthetic_acceptance_rate=rate,
+            synthetic_acceptance_schedule="minimum_variance",
+        ),
+    )
+
+
+def test_engine_config_records_the_built_synthetic_acceptance_length() -> None:
+    facts = SpecGraphFacts(
+        verify_takes_prefill_rows=False,
+        verify_commits_long_rows=False,
+        successor_replay=False,
+        synthetic_acceptance_length=3.0,
+    )
+    speculative = pipeline_engine_config(
+        _synthetic_config(0.5), _PLAN, verify_facts=facts
+    ).speculative
+    assert speculative is not None
+    assert speculative.synthetic_acceptance_length == 3.0
+
+
+@pytest.mark.parametrize(
+    "rate, built", [(0.5, None), (None, 3.0)], ids=["unbuilt", "unasked"]
+)
+def test_a_synthetic_verdict_the_graph_does_not_record_is_refused(
+    rate: float | None, built: float | None
+) -> None:
+    facts = SpecGraphFacts(
+        verify_takes_prefill_rows=False,
+        verify_commits_long_rows=False,
+        successor_replay=False,
+        synthetic_acceptance_length=built,
+    )
+    with pytest.raises(ArtifactError, match="synthetic acceptance length"):
+        pipeline_engine_config(
+            _synthetic_config(rate), _PLAN, verify_facts=facts
+        )
+
+
+def test_an_artifact_export_refuses_a_synthetic_verdict_beside_a_grammar(
+    tmp_path: Path,
+) -> None:
+    class _Built(Exception):
+        pass
+
+    def config(
+        structured_output: bool, widths: int | str = 4
+    ) -> PipelineConfig:
+        return _pipeline_config(
+            sampling=SamplingConfig.model_construct(
+                enable_structured_output=structured_output
+            ),
+            speculative=SpeculativeConfig.model_construct(
+                speculative_method="dspark",
+                verify_widths=widths,
+                synthetic_acceptance_rate=0.5,
+            ),
+        )
+
+    def mask_padding(
+        pipeline_config: PipelineConfig, task: PipelineTask
+    ) -> PipelineConfig:
+        sampling = SamplingConfig.model_construct(enable_structured_output=True)
+        return pipeline_config.model_copy(update={"sampling": sampling})
+
+    registry = export_module.PIPELINE_REGISTRY
+    with (
+        patch.object(
+            ModelManifest,
+            "main_architecture_name",
+            new_callable=PropertyMock,
+            return_value="LlamaForCausalLM",
+        ),
+        patch.object(
+            registry,
+            "retrieve_pipeline_task",
+            return_value=PipelineTask.TEXT_GENERATION,
+        ),
+        patch.object(export_module, "_with_padding_masked", lambda c, t: c),
+        patch.object(registry, "architecture_for_config", side_effect=_Built),
+    ):
+        with pytest.raises(ArtifactError, match="grammar bitmask"):
+            export_module.export_pipeline(config(True), tmp_path / "pipeline")
+        # Without a grammar the same export goes on to the build.
+        with pytest.raises(_Built):
+            export_module.export_pipeline(config(False), tmp_path / "pipeline")
+        with pytest.raises(ArtifactError, match="adaptive"):
+            export_module.export_pipeline(
+                config(False, widths="1,3,4"), tmp_path / "pipeline"
+            )
+        # A padded lm_head turns the bitmask on before the build.
+        with (
+            patch.object(export_module, "_with_padding_masked", mask_padding),
+            pytest.raises(ArtifactError, match="padding rows"),
+        ):
+            export_module.export_pipeline(config(False), tmp_path / "pipeline")
 
 
 def _serialized_speculative(per_row_verify: bool | None) -> dict[str, object]:
@@ -2181,6 +2594,8 @@ def test_the_engine_config_leaves_the_drafter_key_out_by_default() -> None:
 
 def test_verify_facts_read_the_spec_pipeline_model() -> None:
     class _SpecModel(SpecDecodePipelineModel):
+        export_synthetic_acceptance_length = 3.0
+
         def __init__(self) -> None:
             self.pipeline_config = _pipeline_config(
                 sampling=SamplingConfig.model_construct(),
@@ -2261,6 +2676,7 @@ def test_verify_facts_read_the_spec_pipeline_model() -> None:
             verify_commits_long_rows=False,
             successor_replay=True,
             drafter_checkpoint=True,
+            synthetic_acceptance_length=3.0,
         )
     separate.assert_called_once_with("dspine")
     # A pipeline whose model is not a fused spec-decode one has no facts.
@@ -2293,25 +2709,59 @@ def _mha(num_layers: int, window_size: int | None = None) -> MHAKVCacheParams:
     )
 
 
-def test_a_request_private_window_records_its_leaf_private(
+def test_a_rebuilt_window_records_how_a_hit_rebuilds_it(
     tmp_path: Path,
 ) -> None:
     window = replace(_mha(2, window_size=256), request_private=True)
+    draft = replace(_mha(1, window_size=256), replayed_window=True)
     layout = pipeline_kv_cache(
-        MultiKVCacheParams.from_params({"swa": window, "full": _mha(2)})
+        MultiKVCacheParams.from_params(
+            {"swa": window, "full": _mha(2), "draft": draft}
+        )
     )
     assert [
-        (leaf.group, leaf.request_private)
+        (leaf.group, leaf.request_private, leaf.replayed_window)
         for cache in layout.caches
         for leaf in cache.leaves
-    ] == [("sliding_window", True), ("full", False)]
+    ] == [
+        ("sliding_window", True, False),
+        ("full", False, False),
+        ("sliding_window", False, True),
+    ]
     dest = serialize(ModelArtifact(kv_cache=layout), tmp_path / "a")
     caches = json.loads((dest / "artifact.json").read_text())["kv_cache"][
         "caches"
     ]
-    flags = [cache["leaves"][0].get("request_private") for cache in caches]
-    assert flags == [True, None]
+    flags = [
+        (leaf.get("request_private"), leaf.get("replayed_window"))
+        for leaf in (cache["leaves"][0] for cache in caches)
+    ]
+    assert flags == [(True, None), (None, None), (None, True)]
     assert deserialize(dest).kv_cache == layout
+
+
+def test_a_spec_tree_names_its_target_leaves_as_the_target_does() -> None:
+    target = MultiKVCacheParams.from_params(
+        {"swa": _mha(2, window_size=256), "full": _mha(2)}
+    )
+    spec = MultiKVCacheParams.from_params({"target": target, "draft": _mha(1)})
+
+    def leaf_ids(layout: KVCacheLayout) -> list[str]:
+        return [
+            leaf.leaf_id for cache in layout.caches for leaf in cache.leaves
+        ]
+
+    layout = pipeline_kv_cache(spec)
+    assert [cache.name for cache in layout.caches] == [
+        "target.swa",
+        "target.full",
+        "draft",
+    ]
+    draft = MultiKVCacheParams.from_params({"draft": _mha(1)})
+    assert leaf_ids(layout) == [
+        *leaf_ids(pipeline_kv_cache(target)),
+        *leaf_ids(pipeline_kv_cache(draft)),
+    ]
 
 
 def test_only_a_window_cache_is_request_private() -> None:
@@ -2415,7 +2865,7 @@ def test_kv_cache_records_every_cache_in_graph_order() -> None:
     )
     params = MultiKVCacheParams.from_params(
         {
-            "target": MultiKVCacheParams.from_params(
+            "attention": MultiKVCacheParams.from_params(
                 {
                     "sliding_attention": _mha(5, window_size=1024),
                     "full_attention": quantized,
@@ -2430,16 +2880,16 @@ def test_kv_cache_records_every_cache_in_graph_order() -> None:
     layout = pipeline_kv_cache(params)
     assert layout.page_size == 128
     assert [(cache.name, cache.kind) for cache in layout.caches] == [
-        ("target.sliding_attention", "mha"),
-        ("target.full_attention", "mha"),
+        ("attention.sliding_attention", "mha"),
+        ("attention.full_attention", "mha"),
         ("sparse", "msa"),
         ("indexer", "msa_index"),
         ("latent", "mla"),
         ("state", "recurrent"),
     ]
-    sliding_id = "target.sliding_attention.sliding_window_group(1024)"
+    sliding_id = "attention.sliding_attention.sliding_window_group(1024)"
     assert layout.caches[0] == MHAKVCache(
-        name="target.sliding_attention",
+        name="attention.sliding_attention",
         dtype=DType.bfloat16,
         num_layers=5,
         n_kv_heads=4,
@@ -2665,6 +3115,88 @@ def test_export_warns_when_no_cache_splits_the_positions_asked_for(
     assert "ignores the context parallel flags" not in caplog.text
 
 
+def _sparse_latent(**changes: Any) -> MLAKVCacheParams:
+    latent = MLAKVCacheParams(
+        dtype=DType.float8_e4m3fn,
+        head_dim=576,
+        num_layers=2,
+        devices=[DeviceRef.GPU(i) for i in range(8)],
+        num_q_heads=64,
+        sparse_indices_stride=2048,
+    )
+    return replace(latent, **changes)
+
+
+def test_a_sparse_offload_latent_marks_only_its_value_leaf(
+    tmp_path: Path,
+) -> None:
+    indexer = _sparse_latent(head_dim=128)
+    layout = pipeline_kv_cache(
+        MultiKVCacheParams.from_params(
+            {"mla": _sparse_latent(sparse_offload=True), "indexer": indexer}
+        )
+    )
+    assert [
+        (cache.name, leaf.sparse_offload)
+        for cache in layout.caches
+        for leaf in cache.leaves
+    ] == [("mla", True), ("indexer", False)]
+    dest = serialize(ModelArtifact(kv_cache=layout), tmp_path / "a")
+    caches = json.loads((dest / "artifact.json").read_text())["kv_cache"][
+        "caches"
+    ]
+    flags = [cache["leaves"][0].get("sparse_offload") for cache in caches]
+    assert flags == [True, None]
+    assert deserialize(dest).kv_cache == layout
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"sparse_indices_stride": None},
+        {"context_parallel": KVCacheContextParallel(degree=8, interleave=128)},
+    ],
+)
+def test_only_a_sparse_unsplit_latent_offloads(changes: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="offload pages to a host mirror"):
+        _sparse_latent(sparse_offload=True, **changes)
+
+
+def _hisparse_config(hisparse_offload: bool) -> PipelineConfig:
+    config = _pipeline_config(sampling=SamplingConfig.model_construct())
+    model = config.model.model_copy(
+        update={
+            "kv_cache": config.model.kv_cache.model_copy(
+                update={"hisparse_offload": hisparse_offload}
+            )
+        }
+    )
+    return config.model_copy(update={"models": ModelManifest({"main": model})})
+
+
+def test_a_hisparse_export_refuses_an_architecture_without_a_mirror() -> None:
+    resident = pipeline_kv_cache(_sparse_latent())
+    offloaded = pipeline_kv_cache(_sparse_latent(sparse_offload=True))
+    with pytest.raises(
+        ArtifactError, match="--hisparse-offload asks for a host"
+    ):
+        _check_hisparse_offload(
+            _hisparse_config(True), "LlamaForCausalLM", resident
+        )
+    with pytest.raises(
+        ArtifactError, match="--hisparse-offload asks for a host"
+    ):
+        _check_hisparse_offload(
+            _hisparse_config(True), "LlamaForCausalLM", None
+        )
+    _check_hisparse_offload(
+        _hisparse_config(True), "GlmMoeDsaForCausalLM", offloaded
+    )
+    _check_hisparse_offload(
+        _hisparse_config(False), "GlmMoeDsaForCausalLM", resident
+    )
+
+
 def _fused_bounds_processor(
     target: SimpleNamespace, *, per_row_verify: bool = False
 ) -> _BatchProcessor:
@@ -2735,6 +3267,21 @@ def test_spec_decode_max_dims_bounds_merged_rows_marker(
     )
 
 
+def test_fused_export_bounds_a_renamed_dim_as_the_drivers_dim() -> None:
+    target = _fake(max_dims=Mock(side_effect=AssertionError("not asked")))
+    processor = _fused_bounds_processor(target)
+    processor.dim_names = {"traced_seq_len": "merged_total_seq_len"}
+    kv = _fake(page_size=128, num_draft_tokens=3)
+    model = _fake(batch_processor=processor, kv_params=kv)
+    layout = as_layout(
+        TensorType(DType.float32, ["traced_seq_len"], device=DeviceRef.CPU())
+    )
+    decoder = _fake(in_layouts=[layout])
+    assert batch_processor_dims(model, decoder) == BatchProcessorDims(
+        {"traced_seq_len": 76}
+    )
+
+
 def test_fused_export_preserves_the_targets_unbounded_dim_error() -> None:
     target = _fake(
         max_dims=Mock(side_effect=ValueError("target cannot bound model_rows"))
@@ -2752,6 +3299,137 @@ def test_fused_export_preserves_the_targets_unbounded_dim_error() -> None:
     )
     with pytest.raises(ValueError, match="target cannot bound model_rows"):
         batch_processor_dims(model, decoder)
+
+
+class _NamedInputs(ModuleV3[[Mapping[str, Tensor]], Tensor]):
+    """Returns its named tokens, as a graph that takes one input tree."""
+
+    def forward(self, inputs: Mapping[str, Tensor]) -> Tensor:
+        return inputs["tokens"]
+
+
+def _traced_driver_call(
+    input_tree: Mapping[str, object] | None, signal_index: int
+) -> _DriverCall:
+    call = _DriverCall(
+        driver=_fake(input_spec=_fake(signal_buffer_index=signal_index)),
+        target_arch="target",
+        method="mtp",
+        target_config=None,
+        kv_params=Mock(),
+        primary="",
+        penalties=(),
+        input_types=(),
+        boundary_types=(),
+        acceptance_mode="greedy",
+    )
+    call.__dict__["input_tree"] = input_tree
+    return call
+
+
+def _traced_spec_model(
+    monkeypatch: pytest.MonkeyPatch, config: object
+) -> _SpecDecodeModuleV3PipelineModel:
+    model = object.__new__(_SpecDecodeModuleV3PipelineModel)
+    monkeypatch.setattr(model, "arch_config_as", Mock(return_value=config))
+    model.__dict__["pairing"] = _fake(adapter_arch="target")
+    model.compiled_modules = {}
+    return model
+
+
+def test_a_traced_spec_graph_records_what_an_export_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    signal_index = 1
+    call = _traced_driver_call(OrderedDict(tokens=Mock()), signal_index)
+    rows = TensorType(DType.int64, ["rows"], device=DeviceRef.CPU())
+    limits = StepLimits(one_row_tokens=128, rows_by_row_tokens={1: 4})
+    traced = _fake(
+        module=_NamedInputs(),
+        input_tree=OrderedDict(tokens=rows),
+        step_limits=limits,
+        host_inputs=frozenset({0}),
+        dim_names={"rows": "batch_size"},
+    )
+    trace = spec_adapters.SpecGraphTrace(
+        context=nullcontext, trace=Mock(return_value=traced)
+    )
+    engine_model = Mock()
+    staged: dict[str, Graph] = {}
+
+    def stage(
+        session: object, specs: Mapping[str, GraphSpec], **kwargs: object
+    ) -> dict[str, object]:
+        # Stages each graph as a compile would, without compiling it.
+        staged.update({role: spec.trace() for role, spec in specs.items()})
+        return {GraphRole.SPEC_DECODER: _fake(engine_model=engine_model)}
+
+    monkeypatch.setattr(spec_decode_module, "compile_and_init_graphs", stage)
+    monkeypatch.setattr(
+        spec_decode_module, "_cast_to_parameter_dtypes", Mock(return_value={})
+    )
+    monkeypatch.setattr(
+        spec_decode_module, "_graph_name", Mock(return_value="traced")
+    )
+    config = _fake(input_spec=None)
+    model = _traced_spec_model(monkeypatch, config)
+    batching = Mock(spec=_BatchProcessor)
+    model._batch_processor = batching
+    module = _fake(driver_call=Mock(return_value=call))
+
+    modules = _fake(weights={}, target=_fake(), draft=_fake())
+    assert model._load_traced(Mock(), modules, module, trace) is engine_model
+    assert [value.type for value in staged[GraphRole.SPEC_DECODER].inputs] == [
+        rows
+    ]
+    assert model.export_input_types == [rows]
+    assert model.export_acceptance_mode == "greedy"
+    assert model.step_limits is limits
+    assert config.input_spec.signal_buffer_index == signal_index
+    assert batching.dim_names == {"rows": "batch_size"}
+    assert model._host_inputs == frozenset({0})
+
+
+def test_a_traced_spec_graph_needs_named_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trace = spec_adapters.SpecGraphTrace(
+        context=nullcontext,
+        trace=Mock(side_effect=AssertionError("not traced")),
+    )
+    model = _traced_spec_model(monkeypatch, _fake(input_spec=None))
+    call = _traced_driver_call(None, signal_index=0)
+    module = _fake(driver_call=Mock(return_value=call))
+    modules = _fake(weights={}, target=_fake(), draft=_fake())
+    with pytest.raises(ValueError, match="every input named by group"):
+        model._load_traced(Mock(), modules, module, trace)
+
+
+@pytest.mark.parametrize(
+    ("owns", "index", "expected"),
+    [
+        (True, 2, frozenset({0, 1, 4, 5})),
+        (False, 2, frozenset({0, 1, 2, 3})),
+        (True, None, frozenset({0, 1, 2, 3})),
+    ],
+)
+def test_spec_inputs_map_declared_positions_past_signal_buffers(
+    owns: bool, index: int | None, expected: frozenset[int]
+) -> None:
+    spec = SpecDecodeInputTypeSpec(
+        devices=[DeviceRef.CPU()],
+        distributed=False,
+        trace_owns_signal_buffers=owns,
+        signal_buffer_index=index,
+    )
+    inputs = _Inputs(
+        tokens=Mock(),
+        input_row_offsets=Mock(),
+        return_n_logits=Mock(),
+        signal_buffers=[Mock(), Mock()],
+        spec=spec,
+    )
+    assert inputs.buffer_positions(frozenset({0, 1, 2, 3})) == expected
 
 
 def _safetensors(
@@ -2872,3 +3550,27 @@ def test_weight_census_skips_a_checkpoint_that_is_not_safetensors(
     )
     assert census is None
     assert "records no census" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "missing", ["max.serve.fast_tokenizer", "max.serve", "max"]
+)
+def test_the_fast_tokenizer_is_absent_when_its_package_is_missing(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    def import_module(name: str) -> object:
+        raise ModuleNotFoundError(f"No module named {missing!r}", name=missing)
+
+    monkeypatch.setattr(export_module.importlib, "import_module", import_module)
+    assert export_module._fast_tokenizer_function("compile_tables") is None
+
+
+def test_a_missing_dependency_of_the_fast_tokenizer_propagates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def import_module(name: str) -> object:
+        raise ModuleNotFoundError("No module named 'numpy'", name="numpy")
+
+    monkeypatch.setattr(export_module.importlib, "import_module", import_module)
+    with pytest.raises(ModuleNotFoundError):
+        export_module._fast_tokenizer_function("compile_tables")

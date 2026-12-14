@@ -25,6 +25,7 @@ from std.benchmark import (
     keep,
 )
 from std.memory import (
+    alloc,
     Allocation,
     dealloc,
     unsafe_memcpy,
@@ -132,7 +133,7 @@ struct KeysContainer[KeyEndType: DType = .uint32](ImplicitlyCopyable, Sized):
     def add(mut self, key: StringSpan):
         var prev_end = (
             0 if self.count
-            == 0 else self.keys_end[unsafe_offset=self.count - 1]
+            == 0 else self.keys_end.unsafe_offset(self.count - 1)[]
         )
         var key_length = key.byte_length()
         var new_end = prev_end + Scalar[Self.KeyEndType](key_length)
@@ -188,9 +189,9 @@ struct KeysContainer[KeyEndType: DType = .uint32](ImplicitlyCopyable, Sized):
                 unsafe_from_utf8=Span(unsafe_ptr=keys_ptr, length=0)
             )
         var start = 0 if index == 0 else Int(
-            self.keys_end[unsafe_offset=index - 1]
+            self.keys_end.unsafe_offset(index - 1)[]
         )
-        var length = Int(self.keys_end[unsafe_offset=index]) - start
+        var length = Int(self.keys_end.unsafe_offset(index)[]) - start
         return StringSpan(
             unsafe_from_utf8=Span(
                 unsafe_ptr=keys_ptr.unsafe_offset(start), length=length
@@ -366,7 +367,7 @@ struct StringDict[
                 return
 
             comptime if Self.caching_hashes:
-                var other_key_hash = self.key_hashes[unsafe_offset=slot]
+                var other_key_hash = self.key_hashes.unsafe_offset(slot)[]
                 if other_key_hash == key_hash:
                     var other_key = self.keys[key_index - 1]
                     if other_key == key:
@@ -456,15 +457,15 @@ struct StringDict[
 
         var modulo_mask = self.capacity - 1
         for i in range(old_capacity):
-            if old_slot_to_index[unsafe_offset=i] == 0:
+            if old_slot_to_index.unsafe_offset(i)[] == 0:
                 continue
             var key_hash: Scalar[Self.KeyCountType]
 
             comptime if Self.caching_hashes:
-                key_hash = self.key_hashes[unsafe_offset=i]
+                key_hash = self.key_hashes.unsafe_offset(i)[]
             else:
                 key_hash = hash(
-                    self.keys[Int(old_slot_to_index[unsafe_offset=i] - 1)]
+                    self.keys[Int(old_slot_to_index.unsafe_offset(i)[] - 1)]
                 ).cast[Self.KeyCountType]()
 
             var slot = Int(key_hash & Scalar[Self.KeyCountType](modulo_mask))
@@ -475,7 +476,7 @@ struct StringDict[
 
                 if key_index == 0:
                     self.slot_to_index.unsafe_store(
-                        slot, old_slot_to_index[unsafe_offset=i]
+                        slot, old_slot_to_index.unsafe_offset(i)[]
                     )
                     break
                     # searching = False
@@ -484,7 +485,7 @@ struct StringDict[
                     slot = (slot + 1) & modulo_mask
 
             comptime if Self.caching_hashes:
-                key_hashes[unsafe_offset=slot] = key_hash
+                key_hashes.unsafe_offset(slot)[] = key_hash
 
         comptime if Self.caching_hashes:
             dealloc(
@@ -564,7 +565,7 @@ struct StringDict[
                 return key_index
 
             comptime if Self.caching_hashes:
-                var other_key_hash = self.key_hashes[unsafe_offset=slot]
+                var other_key_hash = self.key_hashes.unsafe_offset(slot)[]
                 if key_hash == other_key_hash:
                     var other_key = self.keys[key_index - 1]
                     if other_key == key:

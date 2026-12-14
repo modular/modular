@@ -2,6 +2,7 @@
 
 load(
     "//bazel:api.bzl",
+    "modular_py_library",
     "modular_py_test",
     "requirement",
 )
@@ -90,6 +91,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = ["gpu"],
     deps = [
+        ":mtp_fixtures",
         "//max/python/max:tree",
         "//max/python/max/driver",
         "//max/python/max/dtype",
@@ -103,6 +105,16 @@ modular_py_test(
         requirement("numpy"),
         requirement("torch"),
         requirement("ml-dtypes"),
+    ],
+)
+
+modular_py_library(
+    name = "mtp_fixtures",
+    testonly = True,
+    srcs = ["mtp_fixtures.py"],
+    imports = ["."],
+    deps = [
+        requirement("numpy"),
     ],
 )
 
@@ -480,6 +492,8 @@ modular_py_test(
         "//max/python/max/nn/kv_cache",
         "//max/python/max/nn/legacy",
         "//max/python/max/pipelines/architectures/qwen3_5",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
+        "//max/python/max/pipelines/speculative",
         requirement("numpy"),
     ],
 )

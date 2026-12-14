@@ -131,7 +131,7 @@ struct MetalMaxPluginHooks(MaxPluginHooks):
     comptime warp_size = 32
 
     comptime ExecutionConfigType = GPUExecutionConfiguration[
-        has_constant_memory=True
+        has_constant_memory=True, has_vendor_ir=True
     ]
     comptime extensions = MetalHALExtensions
     comptime barrier_fn: OptionalReg[_BarrierPluginHookFnType] = _barrier
@@ -151,9 +151,9 @@ struct MetalMaxPluginHooks(MaxPluginHooks):
         comptime assert conforms_to(
             ExecutionConfigType, GridBlockExecutionConfig
         ), "this target only launches grid/block configs"
-        return _to_gpu_execution_config[has_constant_memory=True](
-            config, attributes=Optional(attributes)
-        )
+        return _to_gpu_execution_config[
+            has_constant_memory=True, has_vendor_ir=True
+        ](config, attributes=Optional(attributes))
 
     @staticmethod
     def enqueue[

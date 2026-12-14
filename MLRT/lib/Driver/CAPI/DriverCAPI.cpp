@@ -37,6 +37,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/Process.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
 #include <cstring>
@@ -196,6 +197,10 @@ struct Service {
   /// Serializes every poll of `ctx`, so a drop on one thread cannot run the
   /// unregister another thread's synchronize is waiting on.
   std::mutex pollMutex;
+  /// Keyed by both device and host address, since a copy may name either.
+  /// TODO(DRIV-732): copies that take a mapping handle remove this lookup.
+  std::mutex mappingsMutex;
+  std::map<uintptr_t, M_DriverMapping *> mappings;
 };
 
 } // namespace
@@ -203,6 +208,9 @@ struct Service {
 struct M_DriverMapping {
   M::Driver::DeviceBufferRef buffer;
   Service *service;
+  void *hostAddress;
+  /// Guarded by `Service::mappingsMutex` while the mapping is listed.
+  std::vector<DeviceContextRef> streamsThatCopied;
 };
 
 struct M_DriverHostRegion {
@@ -228,7 +236,7 @@ ErrorOr<Service *> serviceFor(DeviceContext &shared, bool create = true) {
   ErrorOr<DeviceContextRef> created = shared.device().createContext();
   if (created.isError())
     return M::Error(created.getError());
-  auto *service = new Service{created.takeValue(), {}};
+  auto *service = new Service{created.takeValue(), {}, {}, {}};
   services.emplace(&shared, service);
   return service;
 }
@@ -1394,8 +1402,14 @@ ErrorOr<size_t> commitPageSize(Device &dev) {
 }
 
 /// Whether the device's memory manager can hand physical memory back.
+///
+/// Not on HIP, even with its VMM arena on: there `hipMemRelease` of an unmapped
+/// page keeps the physical memory until the address range it was mapped in is
+/// freed (ROCm 7.2.4), and the manager keeps its arena reserved. A carve-out
+/// would lower the budget and free nothing, so the commit it was for runs out
+/// of memory.
 bool canCarveOut(DeviceContext &ctx) {
-  return ctx.device().vmmSupported() &&
+  return ctx.device().vmmSupported() && ctx.device().api() != Device::hipAPI &&
          ctx.device().memoryManager().isVmmEnabled();
 }
 
@@ -1448,7 +1462,7 @@ M_DriverStatus M_DriverBufferCreateReserved(const M_DriverDevice *device,
     return fail(M_DRIVER_NOT_SUPPORTED,
                 "M_DriverBufferCreateReserved: the device has no virtual "
                 "memory management, or its memory manager has no VMM arena "
-                "to take committed memory from");
+                "that hands committed memory back (HIP's does not)");
   ErrorOr<size_t> granularity = commitPageSize(dev);
   if (granularity.isError())
     return fail(granularity, "M_DriverBufferCreateReserved");
@@ -1650,7 +1664,7 @@ M_DriverStatus M_DriverDeviceAllocatorHeadroom(const M_DriverDevice *device,
   if (!canCarveOut(ctx))
     return fail(M_DRIVER_NOT_SUPPORTED,
                 "M_DriverDeviceAllocatorHeadroom: the device's memory manager "
-                "has no VMM arena, so it cannot hand memory back");
+                "has no VMM arena that hands memory back (HIP's does not)");
   *out = ctx.device().memoryManager().carvableBytes();
   return succeed();
 #endif
@@ -1676,16 +1690,43 @@ M_DriverStatus M_DriverMemoryRegister(const M_DriverDevice *device,
       (*service)->ctx->wrapHostMemory(pointer, byte_size);
   if (mapping.isError())
     return fail(mapping, "M_DriverMemoryRegister");
-  *out = new M_DriverMapping{mapping.takeValue(), *service};
+  auto *registered =
+      new M_DriverMapping{mapping.takeValue(), *service, pointer, {}};
+  {
+    std::lock_guard<std::mutex> mappingsLock((*service)->mappingsMutex);
+    auto &mappings = (*service)->mappings;
+    mappings[reinterpret_cast<uintptr_t>(registered->buffer->ptr())] =
+        registered;
+    mappings[reinterpret_cast<uintptr_t>(pointer)] = registered;
+  }
+  *out = registered;
   return succeed();
 }
+
+namespace {
+
+/// Requires `service.pollMutex`. Waits first so the unregister follows copies.
+void releaseMapping(M_DriverMapping *mapping) {
+  Service &service = *mapping->service;
+  {
+    std::lock_guard<std::mutex> lock(service.mappingsMutex);
+    service.mappings.erase(reinterpret_cast<uintptr_t>(mapping->buffer->ptr()));
+    service.mappings.erase(reinterpret_cast<uintptr_t>(mapping->hostAddress));
+  }
+  for (const DeviceContextRef &used : mapping->streamsThatCopied)
+    if (service.ctx->enqueueWaitFor(*used).isError())
+      if (M::ErrorOrSuccess synced = used->synchronize(); synced.isError())
+        llvm::errs() << "warning: " << synced.getError() << "\n";
+  delete mapping;
+}
+
+} // namespace
 
 M_DriverStatus M_DriverMappingDestroy(M_DriverMapping *mapping) {
   if (mapping == nullptr)
     return fail(M_DRIVER_INVALID_ARGUMENT, "mapping is null");
-  // Dropping the buffer polls the context before it queues the unregister.
   std::lock_guard<std::mutex> lock(mapping->service->pollMutex);
-  delete mapping;
+  releaseMapping(mapping);
   return succeed();
 }
 
@@ -1695,9 +1736,8 @@ M_DriverStatus M_DriverMappingDestroySync(M_DriverMapping *mapping) {
   Service &service = *mapping->service;
   std::lock_guard<std::mutex> lock(service.pollMutex);
   // The handle goes first, so the caller holds nothing that could reach the
-  // buffer again whatever the unregister reports. Dropping the buffer queues
-  // the unregister behind an event on the service context's stream.
-  delete mapping;
+  // buffer again whatever the unregister reports.
+  releaseMapping(mapping);
   // The first synchronize runs the queued unregister on this thread; a
   // refusal is recorded, not returned, so the second reports it.
   M_DriverStatus status =
@@ -1830,6 +1870,33 @@ M_DriverStatus enqueueDeviceToDevice(const char *what,
 
 enum class CopyDirection { HostToDevice, DeviceToHost, DeviceToDevice };
 
+/// A Metal device address is not a CPU address; return the caller's pages.
+const void *resolveAndTrackHostSide(const M_DriverStream &stream,
+                                    const void *address, uint64_t size) {
+  ErrorOr<Service *> service = serviceFor(*stream.device, /*create=*/false);
+  if (service.isError() || *service == nullptr)
+    return address;
+  std::lock_guard<std::mutex> lock((*service)->mappingsMutex);
+  auto &mappings = (*service)->mappings;
+  const uintptr_t at = reinterpret_cast<uintptr_t>(address);
+  auto it = mappings.upper_bound(at);
+  if (it == mappings.begin())
+    return address;
+  --it;
+  M_DriverMapping &mapping = *it->second;
+  const uintptr_t offset = at - it->first;
+  const size_t length = mapping.buffer->byteSize();
+  if (offset >= length || size > length - offset)
+    return address;
+  if (std::none_of(mapping.streamsThatCopied.begin(),
+                   mapping.streamsThatCopied.end(),
+                   [&](const DeviceContextRef &used) {
+                     return used.getPointer() == stream.ctx.getPointer();
+                   }))
+    mapping.streamsThatCopied.push_back(stream.ctx.copy());
+  return static_cast<const char *>(mapping.hostAddress) + offset;
+}
+
 /// `pieces` holds the caller's index of each piece, for the messages.
 M_DriverStatus enqueueBatch(const char *what, const M_DriverStream &stream,
                             CopyDirection direction,
@@ -1848,7 +1915,8 @@ M_DriverStatus enqueueBatch(const char *what, const M_DriverStream &stream,
   const bool srcHost = direction == CopyDirection::HostToDevice;
   DeviceContext &ctx = *stream.ctx;
   auto borrow = [&](const void *address, uint64_t size, bool host) {
-    void *ptr = const_cast<void *>(address);
+    void *ptr = const_cast<void *>(
+        host ? resolveAndTrackHostSide(stream, address, size) : address);
     return host ? ctx.createHostBufferOwning(ptr, size, /*owning=*/false)
                 : ctx.createBufferOwning(ptr, size, /*owning=*/false);
   };
@@ -2236,9 +2304,11 @@ M_DriverStatus M_DriverCopyHostToBuffer(const M_DriverStream *stream,
           checkView(what, {"dst"}, *stream, Placement::StreamDevice, dst);
       status != M_DRIVER_OK)
     return status;
-  return reportIfError(
-      stream->ctx->enqueueCopyToDevice(addressOf(dst), src_host, dst.size),
-      what);
+  return reportIfError(stream->ctx->enqueueCopyToDevice(
+                           addressOf(dst),
+                           resolveAndTrackHostSide(*stream, src_host, dst.size),
+                           dst.size),
+                       what);
 }
 
 M_DriverStatus M_DriverCopyBufferToHost(const M_DriverStream *stream,
@@ -2253,9 +2323,11 @@ M_DriverStatus M_DriverCopyBufferToHost(const M_DriverStream *stream,
           checkView(what, {"src"}, *stream, Placement::StreamDevice, src);
       status != M_DRIVER_OK)
     return status;
-  return reportIfError(
-      stream->ctx->enqueueCopyFromDevice(dst_host, addressOf(src), src.size),
-      what);
+  return reportIfError(stream->ctx->enqueueCopyFromDevice(
+                           const_cast<void *>(resolveAndTrackHostSide(
+                               *stream, dst_host, src.size)),
+                           addressOf(src), src.size),
+                       what);
 }
 
 M_DriverStatus M_DriverCopyBufferToBuffer(const M_DriverStream *stream,

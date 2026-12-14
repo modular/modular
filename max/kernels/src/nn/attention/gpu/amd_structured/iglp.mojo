@@ -29,6 +29,7 @@ expansion logic is shared; the per-cluster `(N, M)` defaults belong with
 each kernel (they're shape-dependent and kernel-specific).
 """
 
+from std.builtin._enum import EnumLike
 from std.sys import llvm_intrinsic
 
 from max.gpu.sync import AMDScheduleBarrierMask, schedule_group_barrier

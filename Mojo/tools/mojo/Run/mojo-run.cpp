@@ -32,6 +32,7 @@
 #include "Mojo/ToolCommon/InitAllDialects.h"
 #include "Support/Compiler/Diags.h"
 #include "Support/Config.h"
+#include "Support/CrashReporting/CrashReporting.h"
 #include "Support/DebugInfoDialect/IR/DebugInfoDialect.h"
 #include "Support/Driver/DiagnosticFormat.h"
 #include "Support/Driver/DriverSupport.h"
@@ -167,12 +168,20 @@ static ErrorOrSuccess executeMain(const State &state, ExecutionEngine &engine,
       return Error("execution exited with a non-zero result: " + Twine(result));
     return M::success();
   };
+  // Crashpad must not report the program's crashes as `mojo`'s. Reporting stays
+  // suspended through the rest of the process if the program calls exit(), and
+  // on the crash path below. This comes before crc.Enable() because, on a
+  // thread with no recovery context, the recovery handler falls back to the
+  // signal handlers it replaced.
+  M::suspendCrashReporting();
   llvm::CrashRecoveryContext crc;
   crc.Enable();
   ErrorOrSuccess result;
   if (crc.RunSafely(
-          [&]() { result = engine.runProgram("exec", "main", runFn); }))
+          [&]() { result = engine.runProgram("exec", "main", runFn); })) {
+    M::resumeCrashReporting();
     return result;
+  }
 
   // With JIT compilation, printed stack trace is not useful. Recommend user
   // to use build + run mode to get symbolicated stack trace.

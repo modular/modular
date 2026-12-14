@@ -461,14 +461,6 @@ struct KernelDeclOperandAdaptor {
     return u ? u->typeName : mlir::StringAttr();
   }
 
-  /// Whether the type is the unrecognized struct `name`, spelled in the dotted
-  /// form `buildStructTypeName` produces (e.g.
-  /// kMojoInternalDpsCoordTypeQualifiedName).
-  bool isUnsupportedStructNamed(llvm::StringRef name) const {
-    mlir::StringAttr typeName = getUnsupportedTypeName();
-    return typeName && typeName.strref() == name;
-  }
-
   bool operator==(const KernelDeclOperandAdaptor &other) const {
     return underlyingType == other.underlyingType;
   }
@@ -507,18 +499,10 @@ struct KernelDeclFunctionAdaptor {
   KernelDeclFunctionAdaptor(ShapeFunctionDeclOp shapeDecl);
 
   /// Build an execute-compatible adaptor from an elementwise signature:
-  /// promotes SIMD arguments to fused tensors, strips a trailing `Coord`
-  /// index argument, and injects a synthetic fused-output tensor.
+  /// promotes SIMD arguments to fused tensors and injects a synthetic
+  /// fused-output tensor.
   static KernelDeclFunctionAdaptor
   synthesizeExecuteFromElementwise(KGEN::LIT::FnTypeGeneratorType sig);
-
-  /// Whether the last input is the element's `Coord` index, which an
-  /// elementwise function takes when its result depends on the position.
-  bool takesIndex() const {
-    return !inputArguments.empty() &&
-           inputArguments.back().isUnsupportedStructNamed(
-               kMojoInternalDpsCoordTypeQualifiedName);
-  }
 
   /// Whether the function takes a `Workspace` argument, the last input the
   /// graph compiler passes it.

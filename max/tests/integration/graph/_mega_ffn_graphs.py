@@ -18,6 +18,9 @@ fires in the IR a virtual-device compile dumps.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from pathlib import Path
+
 import numpy as np
 from max.dtype import DType
 from max.graph import DeviceRef, Graph, TensorType, ops
@@ -149,6 +152,7 @@ def build_graph(
     swiglu_limit: float = 7.0,
     max_total_m: int = 0,
     prefill_dynamic_claim: bool = False,
+    custom_extensions: Sequence[Path] = (),
 ) -> Graph:
     """Build the chained L1 -> L2 NVFP4 MoE FFN graph.
 
@@ -159,7 +163,8 @@ def build_graph(
 
     ``row_scales`` adds an ``(M,)`` bf16 input passed to L1 as ``a_row_scales``.
     ``keep_intermediate`` also returns L1's packed output, which blocks the
-    fusion and leaves the two-launch chain.
+    fusion and leaves the two-launch chain. ``custom_extensions`` are the
+    kernel packages the graph loads.
     """
     K1_groups = K1 // NVFP4_SF_VECTOR_SIZE
     D_groups = D // NVFP4_SF_VECTOR_SIZE
@@ -190,7 +195,11 @@ def build_graph(
     if row_scales:
         input_types.append(TensorType(DType.bfloat16, (M,), device=device_ref))
 
-    with Graph("mega_ffn_nvfp4_fusion", input_types=input_types) as graph:
+    with Graph(
+        "mega_ffn_nvfp4_fusion",
+        input_types=input_types,
+        custom_extensions=list(custom_extensions),
+    ) as graph:
         (
             hidden_t,
             w13_t,

@@ -24,6 +24,14 @@ from max.engine import InferenceSession
 from max.nn import ep_config as ep_config_module
 from max.nn.ep_config import EPConfig
 from max.nn.legacy.comm.ep import EPCommInitializer
+from max.nn.quant_config import (
+    InputScaleSpec,
+    QuantConfig,
+    QuantFormat,
+    ScaleGranularity,
+    ScaleOrigin,
+    WeightScaleSpec,
+)
 from test_common.graph_utils import gpu_warp_size
 
 
@@ -144,3 +152,63 @@ def test_init_ep_p2p_small_headers(n_devices: int) -> None:
             int(ptr) - _P2P_SMALL_COMBINE_BYTES, _P2P_SMALL_COMBINE_BYTES
         )
         assert not any(header)
+
+
+def _mxfp8_config() -> QuantConfig:
+    """MXFP8 (E8M0 per-32 block scales), the DEP4 dispatch format."""
+    return QuantConfig(
+        input_scale=InputScaleSpec(
+            granularity=ScaleGranularity.BLOCK,
+            origin=ScaleOrigin.DYNAMIC,
+            dtype=DType.float32,
+            block_size=(1, 32),
+        ),
+        weight_scale=WeightScaleSpec(
+            granularity=ScaleGranularity.BLOCK,
+            dtype=DType.float8_e8m0fnu,
+            block_size=(1, 32),
+        ),
+        mlp_quantized_layers=set(),
+        attn_quantized_layers=set(),
+        embedding_output_dtype=None,
+        format=QuantFormat.MXFP8,
+        can_use_fused_swiglu=True,
+    )
+
+
+def test_p2p_small_nv_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``MAX_DSV41_EP_P2P_SMALL=1`` opts the DEP4 NVIDIA shape in.
+
+    The Mojo gate (``ep_p2p_small_nv_on``) mirrors these bounds. The flag only
+    matters if it holds for the shape serving runs (hidden 5120, 384 experts,
+    top-6, 4 GPUs, 288 tokens per rank): decode steps up to 144 tokens per
+    rank then take ``p2p_small_nv_dispatch_kernel`` paired with the protocol
+    ``combine_kernel``.
+    """
+    monkeypatch.delenv("MAX_DSV41_EP_P2P_SMALL", raising=False)
+    monkeypatch.setattr(ep_config_module, "_ep_targets_amd", lambda: False)
+    config = EPConfig(
+        dispatch_dtype=DType.float8_e4m3fn,
+        combine_dtype=DType.bfloat16,
+        hidden_size=5120,
+        top_k=6,
+        n_experts=384,
+        max_tokens_per_rank=288,
+        n_gpus_per_node=4,
+        n_nodes=1,
+        dispatch_quant_config=_mxfp8_config(),
+    )
+    assert not config.uses_p2p_small_path
+
+    monkeypatch.setenv("MAX_DSV41_EP_P2P_SMALL", "1")
+    assert config.uses_p2p_small_path
+
+    # The Mojo gate's other bounds: at most 256 experts per rank, top-k <= 12,
+    # and a hidden size that is a multiple of 512.
+    assert not dataclasses.replace(
+        config, hidden_size=5120 - 128
+    ).uses_p2p_small_path
+    assert not dataclasses.replace(config, top_k=16).uses_p2p_small_path
+    assert not dataclasses.replace(
+        config, n_experts=4 * 300
+    ).uses_p2p_small_path

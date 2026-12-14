@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Vendor-neutral element encodings of an OCP microscaling (MX) operand."""
 
+from std.builtin._enum import EnumLike
 from std.os import abort
 
 from linalg.fp6_utils import FP6Format

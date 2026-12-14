@@ -14,6 +14,7 @@
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
+from std.memory import unsafe_stack_allocation
 
 from std.math import abs
 
@@ -34,12 +35,17 @@ def scan_kernel(
         output: Output array for scan result.
         N: Number of elements.
     """
-    # Allocate shared memory for two buffers. One allocation holds both, so
-    # the two pointers have the same origin and can swap.
-    @__address_space(.shared)
-    var buffers_storage = Array[Float32, 2 * SEG_SIZE](uninitialized=True)
-    var bufferA = buffers_storage.unsafe_ptr()
-    var bufferB = bufferA.unsafe_offset(SEG_SIZE)
+    # Allocate shared memory for two buffers
+    var bufferA = unsafe_stack_allocation[
+        SEG_SIZE,
+        Float32,
+        address_space=.shared,
+    ]()
+    var bufferB = unsafe_stack_allocation[
+        SEG_SIZE,
+        Float32,
+        address_space=.shared,
+    ]()
 
     var tx = thread_idx.x
     var idx = block_idx.x * SEG_SIZE + tx

@@ -179,8 +179,8 @@ def _compile_trace(
     staged, registry = stage_replica_trace(NemotronHReplicaTrace(model), refs)
     compiled = session.compile_reusing_mefs(staged.graph)
     engine_model = session.init(compiled, weights_registry=registry)
-    return compilation.CompiledCallable.from_engine_model(
-        staged, compiled, engine_model, registry
+    return compilation.CompiledCallable(
+        staged.signature, compiled, engine_model, registry
     )
 
 

@@ -22,7 +22,9 @@ from cpu_step_session import cpu_session as cpu_session
 from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import (
+    BufferType,
     Graph,
+    TensorType,
     TensorValue,
     ops,
 )
@@ -207,6 +209,33 @@ def test_a_per_row_context_step_matches_the_flag_off_context_step(
         [*plain[:3], *plain[3:5]], [*per_row[:3], *per_row[4:6]], strict=True
     ):
         np.testing.assert_array_equal(row_out, plain_out)
+
+
+def test_sequential_per_row_width_is_k_once_drafts_pack(
+    session: InferenceSession,
+) -> None:
+    """A row may merge K drafts on a narrowed step, so the width is K there."""
+    model = session.load(
+        sequential_step_graph(
+            RecordingProposer(), per_row=True, observe_batch_fields=True
+        )
+    )
+    # The per-row graph reads K + 1 slots per row on every step.
+    slot0 = position_logits()[:: K + 1]
+    drafts = np.arange(B * K, dtype=np.int64).reshape(B, K) + 200
+    scores, coeffs = per_row_inputs([K, K])
+    for staged, width in ((1, 0), (K + 1, K), (W + 1, K)):
+        outputs = execute(
+            model,
+            per_row=True,
+            drafts=drafts,
+            logits=np.repeat(slot0, K + 1, axis=0),
+            return_n_logits=np.array([staged], dtype=np.int64),
+            scores=scores,
+            coeffs=coeffs,
+        )
+        assert len(outputs[-1]) == width
+        assert outputs[-1].dtype == np.int64
 
 
 def test_an_all_magic_row_discards_its_proposals(per_row_step: Model) -> None:
@@ -545,3 +574,92 @@ def test_per_row_refuses_a_proposer_that_gathers_its_own_token() -> None:
         sequential_step_graph(
             _GatheringProposer(), per_row=True, head_free=True
         )
+
+
+def test_sequential_per_row_merged_draft_counts_clamp_at_zero(
+    session: InferenceSession,
+) -> None:
+    """A per-row step with a prompt row sets the host flag; a decode
+    step, one token per row, leaves it false. A zero-draft row and a row
+    that merged fewer slots than K read 0 and k, never a wrapped value;
+    a no-proposal row on a full-width step merges all K slots, and none
+    on a narrower one."""
+    proposer = RecordingProposer()
+    model = session.load(
+        sequential_step_graph(
+            proposer,
+            per_row=True,
+            observe_prefill=True,
+            observe_batch_fields=True,
+        )
+    )
+    # The batch fields follow the prefill observations in `outputs`; a
+    # prompt row makes the host flag true.
+    outputs = run_per_row(model)
+    np.testing.assert_array_equal(outputs[7], [True])
+    num_accepted, _, _, lengths, _, _, _, _, batch_lengths, _ = outputs
+    np.testing.assert_array_equal(lengths, [1, 3])
+    np.testing.assert_array_equal(batch_lengths, [1, 3])
+    np.testing.assert_array_equal(num_accepted, [0, 0])
+
+    # A no-proposal row on a full-width step merges all K filler slots,
+    # so its prompt token commits; the batch field reads K for it.
+    drafts = np.arange(B * K, dtype=np.int64).reshape(B, K) + 200
+    drafts[0] = MAGIC_DRAFT_TOKEN_ID
+    scores, coeffs = per_row_inputs((K, K))
+    outputs = execute(
+        model,
+        per_row=True,
+        drafts=drafts,
+        logits=position_logits(),
+        return_n_logits=np.array([K + 1], dtype=np.int64),
+        scores=scores,
+        coeffs=coeffs,
+    )
+    np.testing.assert_array_equal(outputs[3], [0, K])
+    np.testing.assert_array_equal(outputs[8], [K, K])
+
+    # On a narrower step the same row merges none: the width rule in
+    # merged_draft_counts leaves its selection at zero.
+    scores, coeffs = per_row_inputs((W, W))
+    outputs = execute(
+        model,
+        per_row=True,
+        drafts=drafts,
+        logits=position_logits(),
+        return_n_logits=np.array([W + 1], dtype=np.int64),
+        scores=scores,
+        coeffs=coeffs,
+    )
+    np.testing.assert_array_equal(outputs[3], [0, W])
+    np.testing.assert_array_equal(outputs[8], [0, W])
+
+    # One token per row: no row brings a prompt chunk.
+    scores, coeffs = per_row_inputs((K, K))
+    outputs = execute(
+        model,
+        per_row=True,
+        drafts=drafts,
+        logits=position_logits(),
+        return_n_logits=np.array([K + 1], dtype=np.int64),
+        scores=scores,
+        coeffs=coeffs,
+        prompt_lens=[1] * B,
+    )
+    np.testing.assert_array_equal(outputs[7], [False])
+
+
+def test_sequential_flag_off_binds_no_new_inputs(
+    session: InferenceSession,
+) -> None:
+    """The flag-off graph's inputs equal the DSpine tip's: the field is
+    unbound and the graph is unchanged."""
+    graph = sequential_step_graph(RecordingProposer(), per_row=False)
+    assert [value.type for value in graph.inputs] == [
+        TensorType(DType.int64, ["total_seq_len"], CPU_DEVICE),
+        TensorType(DType.uint32, ["input_row_offsets_len"], CPU_DEVICE),
+        TensorType(DType.int64, ["batch_size", "num_steps"], CPU_DEVICE),
+        TensorType(DType.float32, ["logits_rows", VOCAB], CPU_DEVICE),
+        TensorType(DType.int64, [1], CPU_DEVICE),
+        BufferType(DType.int64, [1], CPU_DEVICE),
+    ]

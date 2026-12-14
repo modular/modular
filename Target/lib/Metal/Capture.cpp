@@ -19,6 +19,8 @@
 #include "Driver.h"
 #include "HAL/M_driver_trace_capture.h"
 
+#include "llvm/ADT/DenseMap.h"
+
 #include <mutex>
 #include <string>
 
@@ -27,6 +29,10 @@ namespace {
 // Metal allows one capture per process, so this is process-wide too.
 std::mutex captureMutex;
 M_driver_context_t captureOwner = nullptr;
+// Print log states by device, for the life of the process; null when the OS
+// has none. Shares captureMutex so a capture never starts or runs while a log
+// state is created.
+llvm::SmallDenseMap<MTL::Device *, MTL::LogState *, 1> printLogStates;
 
 // Call under captureMutex.
 void stopCaptureLocked() {
@@ -36,6 +42,20 @@ void stopCaptureLocked() {
   captureOwner = nullptr;
 }
 } // namespace
+
+MTL::LogState *printLogStateUnlessCapturing(MTL::Device *device) {
+  std::lock_guard<std::mutex> lock(captureMutex);
+  auto it = printLogStates.find(device);
+  if (it != printLogStates.end())
+    return it->second;
+  // isCapturing() also sees a capture started outside this plugin.
+  if (captureOwner != nullptr ||
+      MTL::CaptureManager::sharedCaptureManager()->isCapturing())
+    return nullptr;
+  MTL::LogState *logState = createPrintLogState(device);
+  printLogStates[device] = logState;
+  return logState;
+}
 
 void stopCaptureOwnedBy(M_driver_context_t context) {
   std::lock_guard<std::mutex> lock(captureMutex);
@@ -64,6 +84,13 @@ M_driver_trace_capture_start(M_driver_context_t context, const char *path) {
   if (captureOwner != nullptr || manager->isCapturing())
     return context->device->driver->status.create(
         "a Metal capture is already in progress");
+  // Metal itself refuses with "Capturing Shader logging is not supported".
+  for (const auto &entry : printLogStates)
+    if (entry.second != nullptr)
+      return context->device->driver->status.create(
+          "cannot start a Metal capture after a kernel that can print has "
+          "run in this process with GPU print on; turn device print off "
+          "before such launches, or set MODULAR_DISABLE_METAL_GPU_PRINT=1");
 
   NS::SharedPtr<MTL::CaptureDescriptor> descriptor =
       NS::TransferPtr(MTL::CaptureDescriptor::alloc()->init());

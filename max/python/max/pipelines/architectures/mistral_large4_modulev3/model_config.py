@@ -113,6 +113,12 @@ the verify's order and a solo request's greedy output does not depend on
 whether speculation is on.
 """
 
+SM100_ARCHS = frozenset(
+    ("sm_100", "sm_100a", "sm_101", "sm_101a", "sm_103", "sm_103a")
+)
+"""The targets the SM100 matmul dispatch serves, as the stdlib's
+``_has_blackwell_tcgen05`` names them."""
+
 
 def pins_verify_split(row_invariant_decode: bool, graph_mode: str) -> bool:
     """Whether the sparse MLA op passes the row-invariant split pin.
@@ -287,8 +293,8 @@ class MistralLarge4Quantization:
     """ModelOpt per-module quantization, resolved by longest prefix.
 
     ``modules`` holds the checkpoint's own module paths, so resolution happens
-    on checkpoint names rather than on the module names
-    :mod:`.weight_adapters` derives.
+    on checkpoint names rather than on the module names the weight rules
+    derive.
     """
 
     method: str

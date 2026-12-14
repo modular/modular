@@ -33,6 +33,7 @@ from max.nn._graph_ops import (
     block_scaled_preshuffle_grouped_scale_4d,
     grouped_dynamic_block_scaled_matmul_amd,
     learnable_2d_interp_pos_emb,
+    moe_topk_router,
 )
 
 
@@ -431,3 +432,186 @@ def test_pos_emb_maps_the_mode_to_the_bilinear_parameter(
 def test_pos_emb_rejects_an_unknown_mode() -> None:
     with pytest.raises(ValueError, match="'bicubic' or 'bilinear'"):
         _pos_emb_custom_call(interpolation_mode="nearest")
+
+
+def _topk_router_custom_call(
+    logits_type: TensorType,
+    per_expert_types: dict[str, TensorType] | None = None,
+    **kwargs: Any,
+) -> tuple[mock.MagicMock, TensorType, TensorType]:
+    """Builds the top-k router and returns its ``ops.custom`` call.
+
+    ``per_expert_types`` maps ``expert_bias`` or ``expert_scale`` to the type
+    of the graph input passed for it.
+    """
+    per_expert_types = per_expert_types or {}
+    with (
+        mock.patch.object(ops, "custom", wraps=ops.custom) as custom,
+        Graph(
+            "moe_topk_router",
+            input_types=[logits_type, *per_expert_types.values()],
+        ) as graph,
+    ):
+        logits, *per_expert = (v.tensor for v in graph.inputs)
+        kwargs.update(zip(per_expert_types, per_expert, strict=True))
+        expert_ids, expert_weights = moe_topk_router(logits, **kwargs)
+        return custom, expert_ids.type, expert_weights.type
+
+
+_GPU = DeviceRef.GPU(0)
+_ROUTER_LOGITS = TensorType(DType.bfloat16, ("tokens", 128), device=_GPU)
+
+
+def test_topk_router_emits_the_stock_op() -> None:
+    """Gemma 4 26B-A4B's routing reaches one ``moe.topk.router``."""
+    custom, ids_type, weights_type = _topk_router_custom_call(
+        _ROUTER_LOGITS,
+        {"expert_scale": TensorType(DType.bfloat16, (128,), device=_GPU)},
+        n_experts_per_tok=8,
+    )
+    custom.assert_called_once()
+    assert custom.call_args.args == ("moe.topk.router",)
+    assert custom.call_args.kwargs["parameters"] == {
+        "n_routed_experts": 128,
+        "n_experts_per_tok": 8,
+        "scoring": "softmax",
+        "norm_weights": True,
+    }
+    _, bias, scale, factor = custom.call_args.kwargs["values"]
+    assert bias.dtype == DType.float32 and bias.shape == [128]
+    assert scale.dtype == DType.bfloat16
+    assert factor.device == DeviceRef.CPU()
+    assert ids_type.dtype == DType.int32
+    assert weights_type.dtype == DType.bfloat16
+    assert [str(dim) for dim in ids_type.shape] == ["tokens", "8"]
+    assert [str(dim) for dim in weights_type.shape] == ["tokens", "8"]
+
+
+def test_topk_router_passes_sigmoid_routing() -> None:
+    custom, _, _ = _topk_router_custom_call(
+        _ROUTER_LOGITS,
+        {"expert_bias": TensorType(DType.float32, (128,), device=_GPU)},
+        n_experts_per_tok=6,
+        scoring="sigmoid",
+        norm_weights=False,
+        routed_scaling_factor=2.5,
+    )
+    parameters = custom.call_args.kwargs["parameters"]
+    assert parameters["scoring"] == "sigmoid"
+    assert parameters["norm_weights"] is False
+    _, bias, scale, _ = custom.call_args.kwargs["values"]
+    assert bias.dtype == DType.float32 and scale.dtype == DType.float32
+
+
+@pytest.mark.parametrize(
+    "logits_type, per_expert_types, kwargs, reason",
+    [
+        (_ROUTER_LOGITS, None, {"n_experts_per_tok": 0}, "must be in"),
+        (_ROUTER_LOGITS, None, {"n_experts_per_tok": 129}, "must be in"),
+        (
+            _ROUTER_LOGITS,
+            None,
+            {"n_experts_per_tok": 8, "scoring": "relu"},
+            "'softmax' or 'sigmoid'",
+        ),
+        (
+            _ROUTER_LOGITS,
+            {"expert_bias": TensorType(DType.float32, (64,), device=_GPU)},
+            {"n_experts_per_tok": 8},
+            "expert_bias of shape",
+        ),
+        (
+            TensorType(DType.bfloat16, ("tokens", "experts"), device=_GPU),
+            None,
+            {"n_experts_per_tok": 8},
+            "static expert count",
+        ),
+        (
+            TensorType(DType.int32, ("tokens", 128), device=_GPU),
+            None,
+            {"n_experts_per_tok": 8},
+            "floating point logits",
+        ),
+    ],
+    ids=[
+        "no_experts_selected",
+        "more_selected_than_experts",
+        "unknown_scoring",
+        "bias_of_another_width",
+        "dynamic_expert_count",
+        "integer_logits",
+    ],
+)
+def test_topk_router_rejects_unsupported_routing(
+    logits_type: TensorType,
+    per_expert_types: dict[str, TensorType] | None,
+    kwargs: dict[str, Any],
+    reason: str,
+) -> None:
+    """Routing the op can't run fails at build, not as bad routing."""
+    with pytest.raises(ValueError, match=reason):
+        _topk_router_custom_call(logits_type, per_expert_types, **kwargs)
+
+
+def _topk_router_on(
+    api: str, arch: str, n_routed_experts: int, n_experts_per_tok: int
+) -> None:
+    """Builds the top-k router as if the host accelerator were ``arch``."""
+    with (
+        mock.patch("max.nn._graph_ops.accelerator_api", return_value=api),
+        mock.patch(
+            "max.nn._graph_ops.accelerator_architecture_name",
+            return_value=arch,
+        ),
+    ):
+        _topk_router_custom_call(
+            TensorType(
+                DType.bfloat16, ("tokens", n_routed_experts), device=_GPU
+            ),
+            n_experts_per_tok=n_experts_per_tok,
+        )
+
+
+# The largest top k the stock kernel takes for each expert count, warp width
+# 32 (NVIDIA, RDNA) or 64 (CDNA).
+_TOPK_ROUTER_LIMITS = [
+    ("cuda", "sm_100a", 512, 8),
+    ("cuda", "sm_100a", 1024, 5),
+    ("cuda", "sm_100a", 1000, 5),
+    ("cuda", "sm_100a", 64, 16),
+    ("hip", "gfx950", 1024, 16),
+    ("hip", "gfx950", 128, 32),
+    ("hip", "gfx1201", 1024, 5),
+]
+
+
+@pytest.mark.parametrize("api, arch, experts, top_k", _TOPK_ROUTER_LIMITS)
+def test_topk_router_accepts_the_gpu_kernels_limits(
+    api: str, arch: str, experts: int, top_k: int
+) -> None:
+    _topk_router_on(api, arch, experts, top_k)
+
+
+@pytest.mark.parametrize("api, arch, experts, top_k", _TOPK_ROUTER_LIMITS)
+def test_topk_router_rejects_one_past_the_gpu_kernels_limits(
+    api: str, arch: str, experts: int, top_k: int
+) -> None:
+    """One more expert selected than the kernel can sort fails at build."""
+    with pytest.raises(ValueError, match="survivors"):
+        _topk_router_on(api, arch, experts, top_k + 1)
+
+
+@pytest.mark.parametrize("api, arch", [("cuda", "sm_100a"), ("hip", "gfx950")])
+def test_topk_router_rejects_more_experts_than_one_block(
+    api: str, arch: str
+) -> None:
+    with pytest.raises(ValueError, match="at most 1024 experts"):
+        _topk_router_on(api, arch, 1025, 1)
+
+
+@pytest.mark.parametrize("api", ["npu", "cpu"])
+def test_topk_router_leaves_other_backends_limits_to_their_kernels(
+    api: str,
+) -> None:
+    """A shape past the stock GPU kernel's limits builds for another backend."""
+    _topk_router_on(api, "", 1024, 8)

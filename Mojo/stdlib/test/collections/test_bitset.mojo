@@ -764,6 +764,20 @@ def test_bitset_len() raises:
     assert_equal(len(bs), expected, msg="Len: Pattern insertion")
 
 
+def test_bitset_size_zero_stays_empty() raises:
+    var bs = BitSet[0]()
+    bs.set_all()
+    assert_equal(len(bs), 0, msg="Size 0: set_all must not set padding bits")
+
+    bs.toggle_all()
+    assert_equal(len(bs), 0, msg="Size 0: toggle_all must not set padding")
+
+    var full = BitSet[64]()
+    full.set_all()
+    var empty = BitSet[0](resized_from=full, truncate_set_bits=())
+    assert_equal(len(empty), 0, msg="Size 0: truncating resize drops all bits")
+
+
 def test_bitset_small_size() raises:
     # Test BitSet with size less than 64 (word size)
     var bs = BitSet[32]()

@@ -1,8 +1,13 @@
-load("//bazel:api.bzl", "modular_run_binary_test", "mojo_binary")
+load("//bazel:api.bzl", "lit_tests", "modular_run_binary_test", "mojo_binary")
 
 package(default_visibility = ["//visibility:private"])
 
-MOJO_SRCS = glob(["*.mojo"])
+COMPILE_ERROR_SRCS = glob(["*_compile_error.mojo"])
+
+MOJO_SRCS = glob(
+    ["*.mojo"],
+    exclude = COMPILE_ERROR_SRCS,
+)
 
 [
     mojo_binary(
@@ -23,3 +28,17 @@ MOJO_SRCS = glob(["*.mojo"])
     )
     for src in MOJO_SRCS
 ]
+
+lit_tests(
+    name = "lit_tests",
+    size = "large",
+    srcs = COMPILE_ERROR_SRCS,
+    mojo_deps = [
+        "@mojo//:std",
+    ],
+    target_compatible_with = select({
+        "//:asan": ["@platforms//:incompatible"],
+        "//:tsan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)

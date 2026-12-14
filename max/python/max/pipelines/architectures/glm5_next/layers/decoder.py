@@ -25,10 +25,12 @@ back, the site's gates, the collapse and the input norm in one launch.
 
 from __future__ import annotations
 
+from typing import Generic, TypeVar
+
 from max.dtype import DType
 from max.nn import HyperConnection, Module, RMSNorm
 from max.nn._graph_ops import _is_sm10x_gpu, mhc_post_supports
-from max.nn.common_layers.moe_exchange import moe_forward
+from max.nn.common_layers.moe_exchange import SupportsInputMapping, moe_forward
 from max.nn.common_layers.quant_moe import ExpertParallelMoE
 from max.nn.ep import EPBuffers
 from max.nn.kernels import mega_mhc, mhc_post
@@ -65,7 +67,7 @@ def write_back(
 
 
 def feed_forward(
-    mlp: Module[..., Tensor], h: Tensor, ep: EPBuffers | None
+    mlp: SupportsInputMapping, h: Tensor, ep: EPBuffers | None
 ) -> Tensor:
     """Runs a feed-forward block on the normalized ``h``.
 
@@ -148,7 +150,10 @@ def _hyper_connection_site(config: Glm5NextConfig) -> HyperConnection:
     )
 
 
-class Glm5NextDecoderLayer(Module[..., tuple[Tensor, Pending]]):
+_MLP = TypeVar("_MLP", bound=SupportsInputMapping)
+
+
+class Glm5NextDecoderLayer(Module[..., tuple[Tensor, Pending]], Generic[_MLP]):
     """One decoder layer: attention site, then feed-forward site.
 
     Args:
@@ -162,7 +167,7 @@ class Glm5NextDecoderLayer(Module[..., tuple[Tensor, Pending]]):
         self,
         config: Glm5NextConfig,
         self_attn: Module[..., Tensor],
-        mlp: Module[..., Tensor],
+        mlp: _MLP,
     ) -> None:
         self.self_attn = self_attn
         self.mlp = mlp

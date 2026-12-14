@@ -51,7 +51,7 @@ statement for statement, with no Moka in it.
 """
 
 from std.math import ceildiv, exp2
-from std.memory import bitcast
+from std.memory import MutOpaquePointer, OpaquePointer, bitcast
 from std.utils import StaticTuple
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.utils.coord import Idx

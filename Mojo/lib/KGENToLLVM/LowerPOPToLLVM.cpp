@@ -711,8 +711,6 @@ private:
   LogicalResult lowerPOPAtomicCmpXchg(AtomicCmpXchgOp op);
   LogicalResult lowerPOPAtomicRMW(AtomicRMWOp op);
   LogicalResult lowerPOPFence(FenceOp op);
-  LogicalResult lowerPOPStringAddress(StringAddressOp op);
-  LogicalResult lowerPOPStringSize(StringSizeOp op);
   LogicalResult lowerPOPDTypeToUI8(DTypeToUI8 op);
   LogicalResult lowerPOPDTypeFromUI8(DTypeFromUI8 op);
   LogicalResult lowerPOPCallLLVMIntrinsic(CallLLVMIntrinsicOp op);
@@ -908,8 +906,6 @@ LogicalResult LowerPOPToLLVMPass::lowerOperation(Operation *op) {
   LOWER_POP_CASE(AtomicCmpXchgOp, lowerPOPAtomicCmpXchg);
   LOWER_POP_CASE(AtomicRMWOp, lowerPOPAtomicRMW);
   LOWER_POP_CASE(FenceOp, lowerPOPFence);
-  LOWER_POP_CASE(StringAddressOp, lowerPOPStringAddress);
-  LOWER_POP_CASE(StringSizeOp, lowerPOPStringSize);
   LOWER_POP_CASE(DTypeToUI8, lowerPOPDTypeToUI8);
   LOWER_POP_CASE(DTypeFromUI8, lowerPOPDTypeFromUI8);
   LOWER_POP_CASE(CallLLVMIntrinsicOp, lowerPOPCallLLVMIntrinsic);
@@ -1186,8 +1182,8 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPSIMDShuffle(SIMDShuffleOp op) {
 LogicalResult LowerPOPToLLVMPass::lowerPOPOffset(OffsetOp op) {
   OffsetOpAdaptor adaptor(getLoweredOperands(op), op);
   builder->setInsertionPoint(op);
-  Type elementType =
-      typeConverter->convertMemoryType(op.getPtr().getType().getElementType());
+  Type elementType = typeConverter->convertAllocationType(
+      op.getPtr().getType().getElementType());
   unsigned addrSpace = op.getPtr().getType().getAddrSpaceOrZero();
   Type intPtrType =
       IntegerType::get(&typeConverter->getContext(),
@@ -1314,7 +1310,8 @@ LowerPOPToLLVMPass::lowerPOPStackAllocation(StackAllocationOp op) {
   StackAllocationOpAdaptor adaptor(getLoweredOperands(op), op);
   builder->setInsertionPoint(op);
   PointerType ptrType = cast<PointerType>(op.getType());
-  Type elementType = typeConverter->convertMemoryType(ptrType.getElementType());
+  Type elementType =
+      typeConverter->convertAllocationType(ptrType.getElementType());
   if (!elementType)
     return op.emitError("could not lower pointer element type");
   std::optional<int64_t> typeAllocSize = DataLayoutInterface::getTypeAllocSize(
@@ -1393,8 +1390,8 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPArrayCreate(ArrayCreateOp op) {
   Value array = LLVM::UndefOp::create(*builder, op.getLoc(), type);
   Type elementType = cast<LLVM::LLVMArrayType>(type).getElementType();
   for (auto [idx, value] : llvm::enumerate(adaptor.getOperands())) {
-    value = typeConverter->padMemoryValue(*builder, op.getLoc(), value,
-                                          elementType);
+    value = typeConverter->convertToMemoryValue(*builder, op.getLoc(), value,
+                                                elementType);
     array =
         LLVM::InsertValueOp::create(*builder, op.getLoc(), array, value, idx);
   }
@@ -1414,8 +1411,8 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPArrayRepeat(ArrayRepeatOp op) {
     for (Value value : adaptor.getOperands()) {
       if (i == size)
         break;
-      value = typeConverter->padMemoryValue(*builder, op.getLoc(), value,
-                                            elementType);
+      value = typeConverter->convertToMemoryValue(*builder, op.getLoc(), value,
+                                                  elementType);
       array =
           LLVM::InsertValueOp::create(*builder, op.getLoc(), array, value, i++);
     }
@@ -1431,8 +1428,8 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPArrayGet(ArrayGetOp op) {
       LLVM::ExtractValueOp::create(*builder, op.getLoc(), adaptor.getArray(),
                                    cast<IntegerAttr>(op.getIndex()).getInt());
   Type valueType = typeConverter->convertType(op.getType());
-  builder->replaceOp(op, typeConverter->unpadMemoryValue(*builder, op.getLoc(),
-                                                         value, valueType));
+  builder->replaceOp(op, typeConverter->convertFromMemoryValue(
+                             *builder, op.getLoc(), value, valueType));
   return success();
 }
 
@@ -1441,8 +1438,8 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPArrayReplace(ArrayReplaceOp op) {
   builder->setInsertionPoint(op);
   Type elementType =
       cast<LLVM::LLVMArrayType>(adaptor.getArray().getType()).getElementType();
-  Value value = typeConverter->padMemoryValue(*builder, op.getLoc(),
-                                              adaptor.getValue(), elementType);
+  Value value = typeConverter->convertToMemoryValue(
+      *builder, op.getLoc(), adaptor.getValue(), elementType);
   builder->replaceOpWithNewOp<LLVM::InsertValueOp>(
       op, adaptor.getArray(), value, cast<IntegerAttr>(op.getIndex()).getInt());
   return success();
@@ -1785,24 +1782,6 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPFence(FenceOp op) {
   builder->setInsertionPoint(op);
   builder->replaceOpWithNewOp<LLVM::FenceOp>(
       op, getAtomicOrdering(adaptor.getOrdering()), adaptor.getSyncscopeAttr());
-  return success();
-}
-
-LogicalResult LowerPOPToLLVMPass::lowerPOPStringAddress(StringAddressOp op) {
-  StringAddressOpAdaptor adaptor(getLoweredOperands(op), op);
-  builder->setInsertionPoint(op);
-  Value address = LLVM::ExtractValueOp::create(
-      *builder, op.getLoc(), adaptor.getOperands().front(), 0);
-  builder->replaceOp(op, address);
-  return success();
-}
-
-LogicalResult LowerPOPToLLVMPass::lowerPOPStringSize(StringSizeOp op) {
-  StringSizeOpAdaptor adaptor(getLoweredOperands(op), op);
-  builder->setInsertionPoint(op);
-  Value size = LLVM::ExtractValueOp::create(*builder, op.getLoc(),
-                                            adaptor.getOperands().front(), 1);
-  builder->replaceOp(op, size);
   return success();
 }
 
@@ -2286,7 +2265,7 @@ struct ConvertPOPGlobalAlloc : public ConvertSymbolOpToLLVM<GlobalAllocOp> {
     // global is at least as aligned as its element type in memory.
     auto kgenPtrType = cast<PointerType>(op.getType());
     auto elementType =
-        getTypeConverter()->convertMemoryType(kgenPtrType.getElementType());
+        getTypeConverter()->convertAllocationType(kgenPtrType.getElementType());
     std::optional<int64_t> naturalAlignment =
         DataLayoutInterface::getTypeABIAlign(getTypeConverter()->getTarget(),
                                              kgenPtrType.getElementType());
@@ -2445,7 +2424,7 @@ public:
     auto kgenPtrType = cast<PointerType>(op.getType());
     auto opaquePtrType = LLVM::LLVMPointerType::get(getContext());
     Type elementType =
-        getTypeConverter()->convertMemoryType(kgenPtrType.getElementType());
+        getTypeConverter()->convertAllocationType(kgenPtrType.getElementType());
     if (!elementType)
       return rewriter.notifyMatchFailure(
           op.getLoc(), "failed to convert constant result type");
@@ -2509,7 +2488,7 @@ struct ConvertExternPointerSymbol
                                 ExternPointerSymbolOpAdaptor adaptor,
                                 DirectRewriter &b) const override {
     int64_t addressSpace = op.getResSymbol().getType().getAddrSpaceOrZero();
-    Type resType = getTypeConverter()->convertMemoryType(
+    Type resType = getTypeConverter()->convertAllocationType(
         op.getResSymbol().getType().getElementType());
     unsigned align = getAlignment(
         getTypeConverter(), op.getResSymbol().getType(), op.getAlignmentAttr());

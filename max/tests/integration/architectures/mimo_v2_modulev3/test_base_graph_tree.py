@@ -183,8 +183,7 @@ def test_a_multi_device_trace_appends_the_signals_past_the_kv_tree(
 ) -> None:
     """Checks that at two devices the KV groups widen device-major — 16 slots each, the
     second group opening at 19 — and the trace appends its signal buffers
-    past the KV tree, one per device: the slots the engine wires for an
-    entry on ``SIGNAL_BUFFERS_AFTER_INPUTS``."""
+    past the KV tree, one per device."""
     types, n_devices = staged
     if n_devices != 2:
         pytest.skip("the trailing signal run is a multi-device property")

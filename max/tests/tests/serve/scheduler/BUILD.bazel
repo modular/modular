@@ -44,52 +44,10 @@ _MACOS_INCOMPATIBLE_TESTS = [
         ["*.py"],
         exclude = [
             "common.py",
-            "conftest.py",
-            "test_di.py",
             "*_gpu.py",
         ],
     )
 ]
-
-# CPU test that needs UCX Transfer Engine requires an NVIDIA GPU (for libcuda).
-# The NIXL plugins reach the runfiles tree via the kv_cache dep's
-# :nixl_host_plugins data; the conftest resolves NIXL_PLUGIN_DIR through
-# max._core.
-modular_py_test(
-    name = "test_di",
-    srcs = [
-        "conftest.py",
-        "test_di.py",
-    ],
-    gpu_constraints = ["//:nvidia_gpu"],
-    imports = ["."],
-    tags = [
-        "external-exclusive",  # Times out if run with too many other tests
-        "gpu",
-    ],
-    target_compatible_with = [
-        "@platforms//cpu:x86_64",
-        "@platforms//os:linux",
-    ],
-    deps = [
-        ":common",
-        "//max/python/max/driver",
-        "//max/python/max/dtype",
-        "//max/python/max/graph",
-        "//max/python/max/nn/kv_cache",
-        "//max/python/max/pipelines/context",
-        "//max/python/max/pipelines/kv_cache",
-        "//max/python/max/pipelines/kv_cache:kv_connector",
-        "//max/python/max/pipelines/lib",
-        "//max/python/max/pipelines/modeling",
-        "//max/python/max/pipelines/speculative",
-        "//max/python/max/serve:scheduler_result",
-        "//max/python/max/serve/scheduler",
-        "//max/python/max/serve/worker_interface",
-        "//max/tests/tests/nixl:nixl_plugin_env",
-        requirement("numpy"),
-    ],
-)
 
 # GPU tests
 

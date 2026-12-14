@@ -12,38 +12,22 @@
 # ===----------------------------------------------------------------------=== #
 """Benchmark dataset loaders."""
 
-from .agentic_code import AgenticCodeBenchmarkDataset
 from .agentic_tools import ToolConfig, tool_profiles_from_mapping
-from .artificial_analysis import ArtificialAnalysisBenchmarkDataset
-from .arxiv_summarization import ArxivSummarizationBenchmarkDataset
-from .axolotl import AxolotlBenchmarkDataset
-from .batch_job import BatchJobBenchmarkDataset
-from .chat_judge import ChatJudgeBenchmarkDataset, ChatJudgeChatSamples
-from .code_debug import CodeDebugBenchmarkDataset
+from .chat_judge import ChatJudgeChatSamples
 from .distribution import (
     BaseDistribution,
     ContinuousDistribution,
     DiscreteDistribution,
     DistributionParameter,
 )
-from .huggingface import HuggingFaceBenchmarkDataset
-from .instruct_coder import InstructCoderBenchmarkDataset
-from .interface import BenchmarkDataset
-from .local import LocalBenchmarkDataset
-from .nemotron_opencode import NemotronOpenCodeBenchmarkDataset
-from .obfuscated_conversations import ObfuscatedConversationsBenchmarkDataset
-from .pixel import PixelBenchmarkDataset
-from .pixel_image_edit import LocalImageBenchmarkDataset
-from .pixel_synthetic import SyntheticPixelBenchmarkDataset
-from .random import RandomBenchmarkDataset, SyntheticBenchmarkDataset
-from .registry import DATASET_REGISTRY, DatasetRegistryEntry
-from .sharegpt import ShareGPTBenchmarkDataset
-from .sonnet import SonnetBenchmarkDataset
+from .registry import DATASETS, DatasetSpec, ResolvedDataset, resolve_dataset
+from .sampling import SampleInputs, Sampler
+from .source import HuggingFaceCachedSource, HuggingFaceStreamedSource
 from .turn_profile import TurnProfile, TurnTargets
 from .types import (
     ChatSamples,
     ChatSession,
-    DatasetMode,
+    IndexedChatSession,
     OpenAIImage,
     PixelGenerationImageOptions,
     PixelGenerationSampledRequest,
@@ -51,48 +35,32 @@ from .types import (
     SharedContext,
     TurnSelector,
 )
-from .vision_arena import VisionArenaBenchmarkDataset
 
 __all__ = [
-    "DATASET_REGISTRY",
-    "AgenticCodeBenchmarkDataset",
-    "ArtificialAnalysisBenchmarkDataset",
-    "ArxivSummarizationBenchmarkDataset",
-    "AxolotlBenchmarkDataset",
+    "DATASETS",
     "BaseDistribution",
-    "BatchJobBenchmarkDataset",
-    "BenchmarkDataset",
-    "ChatJudgeBenchmarkDataset",
     "ChatJudgeChatSamples",
     "ChatSamples",
     "ChatSession",
-    "CodeDebugBenchmarkDataset",
     "ContinuousDistribution",
-    "DatasetMode",
-    "DatasetRegistryEntry",
+    "DatasetSpec",
     "DiscreteDistribution",
     "DistributionParameter",
-    "HuggingFaceBenchmarkDataset",
-    "InstructCoderBenchmarkDataset",
-    "LocalBenchmarkDataset",
-    "LocalImageBenchmarkDataset",
-    "NemotronOpenCodeBenchmarkDataset",
-    "ObfuscatedConversationsBenchmarkDataset",
+    "HuggingFaceCachedSource",
+    "HuggingFaceStreamedSource",
+    "IndexedChatSession",
     "OpenAIImage",
-    "PixelBenchmarkDataset",
     "PixelGenerationImageOptions",
     "PixelGenerationSampledRequest",
-    "RandomBenchmarkDataset",
+    "ResolvedDataset",
+    "SampleInputs",
     "SampledRequest",
-    "ShareGPTBenchmarkDataset",
+    "Sampler",
     "SharedContext",
-    "SonnetBenchmarkDataset",
-    "SyntheticBenchmarkDataset",
-    "SyntheticPixelBenchmarkDataset",
     "ToolConfig",
     "TurnProfile",
     "TurnSelector",
     "TurnTargets",
-    "VisionArenaBenchmarkDataset",
+    "resolve_dataset",
     "tool_profiles_from_mapping",
 ]

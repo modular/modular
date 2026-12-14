@@ -39,6 +39,7 @@ conversion in `_to_device_type`) — the host struct keeps the full
 """
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext, DevicePointer
 from std.testing import TestSuite, assert_equal

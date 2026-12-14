@@ -34,6 +34,16 @@
 // CHECK: aligned_bytes<"0x01020304", align 64>
 "some.op"() {a = #M.aligned_bytes<"0x01020304", align 64>} : () -> ()
 
+// CHECK: #M.bits<"0110">
+"some.op"() {a = #M.bits<"0110">} : () -> ()
+
+// CHECK: #M.bits<"">
+"some.op"() {a = #M.bits<"">} : () -> ()
+
+// A vector longer than 64 bits is stored out of line.
+// CHECK: #M.bits<"1000000000000000000000000000000000000000000000000000000000000000000001">
+"some.op"() {a = #M.bits<"1000000000000000000000000000000000000000000000000000000000000000000001">} : () -> ()
+
 // CHECK: #M.target<triple = "a", arch = "b", features = "+foo", data_layout = "p:64:64-i64:64:64", relocation_model = "pic", simd_bit_width = 128>
 "some.op"() {a = #M.target<triple = "a", arch = "b", features = "+foo", data_layout = "p:64:64-i64:64:64", relocation_model = "pic", simd_bit_width = 128>} : () -> ()
 
@@ -64,6 +74,18 @@
 
 // CHECK: #M.device_ref<"foo", 3>
 "some.op"() {a = #M.device_ref<"foo", 3>} : () -> ()
+
+// CHECK: #M.device_info<"gpu", "cuda", "sm_90a", "">
+"some.op"() {a = #M.device_info<"gpu", "cuda", "sm_90a", "", tile_based_fusion = false, k_major_matmul_weights = true>} : () -> ()
+
+// CHECK: #M.device_info<"gpu", "cuda", "sm_90a", "", tile_based_fusion = true>
+"some.op"() {a = #M.device_info<"gpu", "cuda", "sm_90a", "", tile_based_fusion = true>} : () -> ()
+
+// CHECK: #M.device_info<"gpu", "cuda", "sm_90a", "", k_major_matmul_weights = false>
+"some.op"() {a = #M.device_info<"gpu", "cuda", "sm_90a", "", k_major_matmul_weights = false>} : () -> ()
+
+// CHECK: #M.device_info<"gpu", "cuda", "sm_90a", "", tile_based_fusion = true, k_major_matmul_weights = false>
+"some.op"() {a = #M.device_info<"gpu", "cuda", "sm_90a", "", k_major_matmul_weights = false, tile_based_fusion = true>} : () -> ()
 
 // CHECK: #M.device_spec<ref = <"gpu", 1>, target = <triple = "nvptx64-nvidia-cuda", arch = "sm_80">>
 "some.op"() {a = #M.device_spec<ref = <"gpu", 1>, target = <triple="nvptx64-nvidia-cuda", arch = "sm_80">>} : () -> ()

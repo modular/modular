@@ -39,7 +39,7 @@ from std.ffi import external_call
 from std.testing import assert_equal, assert_true
 
 
-__enum Two:
+enum Two:
     case c0
     case c1
 

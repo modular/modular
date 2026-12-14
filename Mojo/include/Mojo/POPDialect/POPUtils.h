@@ -82,6 +82,17 @@ ErrorTreeOrSuccess interpretMemcpy(Attribute dst, Attribute src, Attribute len,
                                    Location loc,
                                    ParametricInterpreterState &state);
 
+/// Whether `op` is an access that may be volatile. A pass walking arbitrary
+/// IR asks this rather than `mightBeVolatile`, which each access op declares
+/// for itself.
+bool isVolatileAccess(Operation *op);
+
+/// The byte offset of each element of `aggregate`, with its own store size
+/// appended, so `offsets[i + 1] - offsets[i]` is the span element `i` owns.
+/// Declines anything that is not a resolved struct or array.
+std::optional<SmallVector<int64_t>>
+getAggregateElementOffsets(TargetInfoAttr target, Type aggregate);
+
 } // namespace M::KGEN::POP
 
 #endif // KGEN_POPDIALECT_POPUTILS_H

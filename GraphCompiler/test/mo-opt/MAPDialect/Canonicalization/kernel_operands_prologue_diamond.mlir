@@ -13,10 +13,10 @@
 // CHECK-NEXT:    %[[DATA:.*]] = map.iter.prologue (%[[I:[^ ]*]] : !map.index<2>) capturing {%[[CX:[^ ]*]] = %[[X]] : !mo.tensor<[3, 3], f32>, %[[CY:[^ ]*]] = %[[Y]] : !mo.tensor<[3, 3], f32>} {
 // CHECK-NEXT:      %[[XV:.*]] = map.load %[[CX]][%[[I]]]
 // CHECK-NEXT:      %[[YV:.*]] = map.load %[[CY]][%[[I]]]
-// CHECK-NEXT:      %[[ADD:.*]] = map.call.elementwise @{{.*}}.Add(%[[I]], %[[XV]], %[[YV]])
-// CHECK-NEXT:      %[[MUL:.*]] = map.call.elementwise @{{.*}}.Mul(%[[I]], %[[ADD]], %[[ADD]])
-// CHECK-NEXT:      %[[RELU:.*]] = map.call.elementwise @{{.*}}.ReLU(%[[I]], %[[ADD]])
-// CHECK-NEXT:      %[[SUM:.*]] = map.call.elementwise @{{.*}}.Add(%[[I]], %[[MUL]], %[[RELU]])
+// CHECK-NEXT:      %[[ADD:.*]] = map.call.elementwise @{{.*}}.Add(%[[XV]], %[[YV]])
+// CHECK-NEXT:      %[[MUL:.*]] = map.call.elementwise @{{.*}}.Mul(%[[ADD]], %[[ADD]])
+// CHECK-NEXT:      %[[RELU:.*]] = map.call.elementwise @{{.*}}.ReLU(%[[ADD]])
+// CHECK-NEXT:      %[[SUM:.*]] = map.call.elementwise @{{.*}}.Add(%[[MUL]], %[[RELU]])
 // CHECK-NEXT:      map.yield %[[SUM]] : f32
 // CHECK-NEXT:    } : !mo.tensor<[3, 3], f32>
 

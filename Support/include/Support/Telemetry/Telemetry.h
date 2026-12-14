@@ -388,11 +388,23 @@ readOrCreateInstallId(const std::filesystem::path &dataFolder);
 
 /// Reports whether the usage telemetry lane is enabled,
 /// Users opt out, so this defaults to enabled for production builds.
-bool isTelemetryEnabled(Config &settings);
+MODULAR_CXX_EXPORT bool isTelemetryEnabled(Config &settings);
+
+/// The OTLP/HTTP base URL that usage telemetry logs are exported to.
+MODULAR_CXX_EXPORT StringRef getLogsEndpoint(Config &settings);
+
+/// The HTTP headers that a usage telemetry log export to `endpoint` carries:
+/// the operator's OTEL_EXPORTER_OTLP_*HEADERS, or none for Modular's collector.
+MODULAR_CXX_EXPORT std::vector<std::pair<std::string, std::string>>
+getLogsHeaders(StringRef endpoint);
+
+/// The environment variable a launcher sets so that the processes of one run
+/// carry the same `telemetry.run_id` resource attribute.
+inline constexpr llvm::StringLiteral kRunIdEnvVar = "MODULAR_TELEMETRY_RUN_ID";
 
 /// Reports whether the crash reporting lane is enabled,
 /// Users opt out, so this defaults to isTelemetryEnabled.
-bool isCrashReportingEnabled(Config &settings);
+MODULAR_CXX_EXPORT bool isCrashReportingEnabled(Config &settings);
 
 /// A TelemetryContext provides access to instruments (e.g. Counter, Histogram)
 /// to instrument the code and generate metrics. These metrics will be exported

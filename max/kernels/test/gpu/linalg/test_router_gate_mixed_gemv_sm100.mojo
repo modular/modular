@@ -328,19 +328,26 @@ def test_router_gate_use_mixed_gemv() raises:
 
 def test_sm100_router_gate_band() raises:
     """Pins the band every row count takes, and each shape's fallback."""
-    # MiniMax-M3's `[128, 6144]` gate, and every other shape: the bands this
-    # launcher shipped with, at every row count.
+    # MiniMax-M3's `[128, 6144]` gate, and every other shape. With the
+    # whole weight slice loaded above the PDL wait, 5 to 16 rows take
+    # `(2, 1)` so every block of the launch is resident at once.
     assert_equal(_sm100_router_gate_band[False](1), 0)  # (1, 1)
-    assert_equal(_sm100_router_gate_band[False](8), 0)
-    assert_equal(_sm100_router_gate_band[False](12), 1)  # (4, 1)
+    assert_equal(_sm100_router_gate_band[False](4), 0)
+    assert_equal(_sm100_router_gate_band[False](6), 6)  # (2, 1)
+    assert_equal(_sm100_router_gate_band[False](8), 6)
+    assert_equal(_sm100_router_gate_band[False](12), 6)
+    assert_equal(_sm100_router_gate_band[False](16), 6)
+    assert_equal(_sm100_router_gate_band[False](20), 1)  # (4, 1)
     assert_equal(_sm100_router_gate_band[False](24), 1)
     assert_equal(_sm100_router_gate_band[False](28), 2)  # (4, 2)
     assert_equal(_sm100_router_gate_band[False](32), 2)
     assert_equal(_sm100_router_gate_band[False](64), 3)  # (8, 2)
     assert_equal(_sm100_router_gate_band[False](128), 3)
     # A count no row's `tile_m` divides keeps the shipped band and takes the
-    # row guard: `(4, 1)` at 9-23, `(4, 2)` at 25-31, `(8, 2)` above.
-    assert_equal(_sm100_router_gate_band[False](9), 1)
+    # row guard: `(2, 1)` at 5-15, `(4, 1)` at 17-23, `(4, 2)` at 25-31,
+    # `(8, 2)` above.
+    assert_equal(_sm100_router_gate_band[False](5), 6)
+    assert_equal(_sm100_router_gate_band[False](9), 6)
     assert_equal(_sm100_router_gate_band[False](17), 1)
     assert_equal(_sm100_router_gate_band[False](25), 2)
     assert_equal(_sm100_router_gate_band[False](33), 3)

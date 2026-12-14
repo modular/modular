@@ -34,7 +34,7 @@
 #  8b. Typed handlers: first accepting handler runs; a final untyped
 #      handler (`except as name:` or `except:`) catches the rest ->
 #      test_typed_handlers
-#  9. `if case` on a `__union` case binds its payload -> test_union_if_case
+#  9. `if case` on a `union` case binds its payload -> test_union_if_case
 #  9a. A match takes the true branch even when it binds nothing ->
 #      test_pattern_test_without_bindings
 # 10. Each pattern type in the table matches as described ->
@@ -72,7 +72,7 @@
 # - A list pattern on a non-`Sized` subject, and a `*name` pattern on a
 #   subject without slice subscripts, are errors.
 # - The coverage warnings: a missing case names it (`Bool`, `Optional`, a
-#   `__union`); an `Int` match with only case conditions asks for `case _`;
+#   `union`); an `Int` match with only case conditions asks for `case _`;
 #   repeated and post-catch-all cases are unreachable. `if case` and
 #   `guard case` produce no coverage warning.
 # - A `try` block with an error type no handler accepts is an error, and
@@ -484,7 +484,7 @@ def test_typed_handlers() raises:
 # --- Cases and pattern tests ---
 
 
-__union SampleUnion:
+union SampleUnion:
     case first()  # No data
     case second(String)  # One value
     case third(Int, String)  # Two values

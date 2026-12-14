@@ -32,7 +32,7 @@ from max.gpu.host import DeviceBuffer, DeviceContext
 from max.gpu.host.info import is_cpu
 from max.gpu.host.info import is_gpu as _is_gpu
 from std.math import ceil, fma
-from std.memory import AddressSpace
+from std.memory import AddressSpace, MutOpaquePointer
 from std.reflection import reflect
 from std.sys import align_of, simd_width_of, size_of
 from std.sys.info import CompilationTarget, is_gpu
@@ -767,7 +767,9 @@ def _simd_store_at_flat_index[
     def store_stride1() {imm}:
         comptime if dtype == .bool:
             var v = value.cast[.uint8]()
-            tensor._ptr.unsafe_bitcast[UInt8]().unsafe_store(flat_index, v)
+            tensor._ptr.unsafe_bitcast[UInt8]().unsafe_store[
+                alignment=max_alignment
+            ](flat_index, v)
         else:
             tensor._ptr.unsafe_store[alignment=max_alignment](flat_index, value)
 
@@ -949,7 +951,7 @@ def simd_load_from_tensor_pointer[
 
 
 def _strided_lanes_mask[width: Int, stride: Int]() -> Array[SIMDLength, width]:
-    return {fill_with = lambda (i: Int) -> SIMDLength: i * stride}
+    return {fill_with = lambda i: i * stride}
 
 
 @doc_hidden
@@ -982,8 +984,13 @@ def _simd_load_at_flat_index[
     @inline(.always)
     def load_stride1() {imm} -> SIMD[dtype, simd_width]:
         comptime if dtype == .bool:
+            # Pass the known alignment: a 1-byte load at the default
+            # alignment of 1 takes the NVIDIA lane-by-lane fallback in
+            # `unsafe_load`, a runtime-indexed insert that goes through local
+            # memory for every lane.
             var v = tensor._ptr.unsafe_bitcast[UInt8]().unsafe_load[
                 width=simd_width,
+                alignment=max_alignment,
                 invariant=invariant,
             ](flat_index)
             return v.cast[dtype]()
@@ -2326,9 +2333,9 @@ struct _FusionPack[*Ts: TrivialRegisterPassable](TrivialRegisterPassable):
 
     @inline(.nodebug)
     def __getitem_param__[i: Int](self) -> Self.Ts[i]:
-        return __mlir_op.`kgen.struct.extract`[index=i.__mlir_index__()](
-            self._mlir_value
-        )
+        return __mlir_op.`kgen.struct.extract`[
+            indices=__mlir_attr[`[`, i.__mlir_index__(), `]`]
+        ](self._mlir_value)
 
 
 struct _FusedInputVariadicTensors[

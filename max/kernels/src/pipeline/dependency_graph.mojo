@@ -178,9 +178,9 @@ struct LoopBody(Copyable, Movable):
             makespan: Target schedule length to compute ALAP relative to.
                 Typically the ASAP critical path length.
         """
-        var alap = List(
+        var alap = List[Int](
             length=len(self.ops),
-            fill_with=lambda (i: Int) -> Int: makespan - self.ops[i].latency,
+            fill_with=lambda i: makespan - self.ops[i].latency,
         )
         self._propagate_times(alap, forward=False)
         return alap^

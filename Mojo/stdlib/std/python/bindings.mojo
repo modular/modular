@@ -1610,7 +1610,7 @@ def _dispatch_python_object_function[
     def get_arg_ptr[
         idx: Int
     ]() {args} -> Pointer[PyArgs[idx], MutUnsafeAnyOrigin]:
-        var p: Pointer[PyObjectPtr, _] = Pointer(to=args[unsafe_offset=idx])
+        var p: Pointer[PyObjectPtr, _] = Pointer(to=args.unsafe_offset(idx)[])
         return rebind_var[Pointer[PyArgs[idx], MutUnsafeAnyOrigin]](
             p.unsafe_bitcast[PythonObject]().as_unsafe_any_origin()
         )
@@ -1639,7 +1639,7 @@ def _dispatch_python_object_method[
     def make_elem_ptr[
         idx: Int
     ]() {args} -> Pointer[PyArgs[idx], MutUnsafeAnyOrigin]:
-        var p1: Pointer[PyObjectPtr, _] = Pointer(to=args[unsafe_offset=idx])
+        var p1: Pointer[PyObjectPtr, _] = Pointer(to=args.unsafe_offset(idx)[])
         var p2 = p1.unsafe_bitcast[PythonObject]().as_unsafe_any_origin()
         return rebind_var[Pointer[PyArgs[idx], MutUnsafeAnyOrigin]](p2)
 

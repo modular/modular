@@ -41,7 +41,7 @@ that bypass some of those checks use the `unsafe_` prefix. For example:
 
 - **`unsafe_ptr()`** to hand foreign code a raw pointer.
 - **`unsafe_bitcast()`** to reinterpret one.
-- **`unsafe_offset=`** to index past the first element.
+- **`unsafe_offset()`** to index past the first element.
 - **`String(unsafe_from_utf8_ptr=)`** to trust bytes foreign code gave you.
 
 With each `unsafe_` operation, you take responsibility for a guarantee

@@ -25,7 +25,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass
-from typing import Any, NamedTuple, ParamSpec, TypeVar, cast
+from typing import Any, Literal, NamedTuple, ParamSpec, TypeVar, cast
 
 import numpy as np
 from max._core.dialects import builtin, kgen, mo
@@ -9153,6 +9153,11 @@ def mla_decode_graph(
     # tensors so the input order matches the MoGG op signature
     # (see graph_compiler/builtin_kernels/attention.mojo).
     input_values += [num_partitions_scalar]
+    if op_name == "attention.mla.graph.decode.paged.sparse":
+        # This arm runs a mixed step's decode and prompt rows as two views.
+        input_values.append(
+            _mixed_step_split_value(kv_collection.mixed_step_split)
+        )
     if sparse:
         # A runtime input rather than an op parameter, so draft steps that
         # differ only in their lag share one compiled kernel.
@@ -12160,6 +12165,193 @@ def moe_sink_gate_router(
     return (results[0].tensor, results[1].tensor, results[2].tensor)
 
 
+def _stock_gpu_warp_size() -> int | None:
+    """Returns the warp width of the stock GPU kernels on this host.
+
+    Returns None when the accelerator is not an NVIDIA or AMD GPU, as on a
+    CPU-only host or a backend that registers its own kernels.
+    """
+    api = accelerator_api()
+    if api == "cuda":
+        return 32
+    if api == "hip":
+        # Matches the HIP plugin's rule: gfx9 runs wave64, later wave32.
+        arch = accelerator_architecture_name()
+        return 64 if arch.startswith("gfx9") else 32
+    return None
+
+
+def _check_gpu_topk_router_shape(
+    n_routed_experts: int, n_experts_per_tok: int
+) -> None:
+    """Raises if the stock GPU ``topk_router`` can't compile for the shape.
+
+    Mirrors the ``comptime assert``s in ``topk_router`` and ``_block_top_k``,
+    so a checkpoint the kernel can't route fails at graph build with the
+    reason, not in the Mojo compiler.
+    """
+    warp_size = _stock_gpu_warp_size()
+    if warp_size is None:
+        return
+    # One thread per expert, padded to whole warps, in one block.
+    num_threads = -(-n_routed_experts // warp_size) * warp_size
+    if num_threads > 1024:
+        raise ValueError(
+            "the GPU top-k router takes at most 1024 experts but got"
+            f" {n_routed_experts}"
+        )
+    # Each warp keeps its top k, each warp of those survivors keeps its top
+    # k again, and warp 0 sorts what remains, so that must fit one warp.
+    num_warps = num_threads // warp_size
+    survivors = -(-(num_warps * n_experts_per_tok) // warp_size) * (
+        n_experts_per_tok
+    )
+    if survivors > warp_size:
+        raise ValueError(
+            f"the GPU top-k router can't select {n_experts_per_tok} of"
+            f" {n_routed_experts} experts on {warp_size}-lane warps: its last"
+            f" round would sort {survivors} survivors in one warp. It needs"
+            " ceil(ceil(E / W) * k / W) * k <= W for E experts, top k and"
+            " warp width W."
+        )
+
+
+def moe_topk_router(
+    logits: TensorValue,
+    n_experts_per_tok: int,
+    scoring: Literal["softmax", "sigmoid"] = "softmax",
+    norm_weights: bool = True,
+    expert_bias: TensorValue | None = None,
+    expert_scale: TensorValue | None = None,
+    routed_scaling_factor: float = 1.0,
+) -> tuple[TensorValue, TensorValue]:
+    """Selects each token's top-k experts from its MoE gate logits.
+
+    Scores the logits with a softmax over the experts or a sigmoid of each
+    logit, selects the ``n_experts_per_tok`` experts with the largest
+    ``score + expert_bias``, and weights each one by its score without the
+    bias. With ``norm_weights``, the weights are divided by their sum, and a
+    selection whose scores sum to 0 keeps zero weights. Each weight is then
+    multiplied by its expert's ``expert_scale`` and by
+    ``routed_scaling_factor``.
+
+    The op computes in float32 and stores the weights in ``logits.dtype``, so
+    a half-precision model keeps a float32 router without float32 tensors.
+    It runs as ``moe.topk.router``, implemented as ``topk_router`` in Mojo.
+    On an NVIDIA or AMD GPU, the stock kernel's shape limits are checked
+    here: at most 1024 experts, and for ``E`` experts, top ``k`` and warp
+    size ``W``, ``ceil(ceil(E / W) * k / W) * k <= W``. On 32-lane warps,
+    512 experts allow at most a top 8 and 1024 a top 5; 64-lane wavefronts
+    allow up to a top 16 at 1024 experts. Another backend registers its own
+    kernel for the op and checks its own limits when the op compiles. Apple
+    GPUs are not supported.
+
+    Args:
+        logits: Gate logits, in any floating dtype. Shape:
+            [num_tokens, n_routed_experts], with a static expert count.
+        n_experts_per_tok: Number of experts selected per token.
+        scoring: ``"softmax"`` over each token's experts, or ``"sigmoid"`` of
+            each logit.
+        norm_weights: Whether to divide the selected weights by their sum
+            before the scales.
+        expert_bias: Per-expert bias added to the score for the selection
+            only. Shape: [n_routed_experts]. Defaults to zeros.
+        expert_scale: Per-expert scale multiplied into the weight of each
+            selected expert. Shape: [n_routed_experts]. Defaults to ones.
+        routed_scaling_factor: Scalar multiplied into every weight.
+
+    Returns:
+        A tuple of two tensors:
+        - expert_ids: The selected experts, highest selection score first,
+            ties to the lower expert. Shape: [num_tokens, n_experts_per_tok],
+            int32.
+        - expert_weights: The weight of each selected expert. Shape:
+            [num_tokens, n_experts_per_tok], in ``logits.dtype``.
+
+    Raises:
+        ValueError: If an input has the wrong rank, dtype, shape or device,
+            ``scoring`` or ``n_experts_per_tok`` is out of range, or the
+            stock GPU kernel can't take the shape.
+    """
+    _check_rank(2, logits=logits)
+    if not logits.dtype.is_float():
+        raise ValueError(f"expected floating point logits, was {logits.dtype}")
+    experts_dim = logits.shape[1]
+    if not isinstance(experts_dim, StaticDim):
+        raise ValueError(
+            f"expected logits with a static expert count but got {logits.shape}"
+        )
+    n_routed_experts = int(experts_dim)
+    if not 0 < n_experts_per_tok <= n_routed_experts:
+        raise ValueError(
+            f"n_experts_per_tok must be in [1, {n_routed_experts}] but got"
+            f" {n_experts_per_tok}"
+        )
+    if scoring not in ("softmax", "sigmoid"):
+        raise ValueError(
+            f"scoring must be 'softmax' or 'sigmoid' but got {scoring!r}"
+        )
+    _check_gpu_topk_router_shape(n_routed_experts, n_experts_per_tok)
+
+    def per_expert(
+        name: str, value: TensorValue | None, fill: float
+    ) -> TensorValue:
+        if value is None:
+            return ops.broadcast_to(
+                ops.constant(fill, DType.float32, device=logits.device),
+                [n_routed_experts],
+            )
+        if value.rank != 1 or value.shape[0] != n_routed_experts:
+            raise ValueError(
+                f"expected {name} of shape [{n_routed_experts}] but got"
+                f" {value.shape}"
+            )
+        if not value.dtype.is_float():
+            raise ValueError(
+                f"expected floating point {name}, was {value.dtype}"
+            )
+        return value
+
+    expert_bias = per_expert("expert_bias", expert_bias, 0.0)
+    expert_scale = per_expert("expert_scale", expert_scale, 1.0)
+    assert_same_device(
+        logits=logits, expert_bias=expert_bias, expert_scale=expert_scale
+    )
+
+    results = ops.custom(
+        "moe.topk.router",
+        device=logits.device,
+        values=[
+            logits,
+            expert_bias,
+            expert_scale,
+            ops.constant(
+                routed_scaling_factor, DType.float32, device=DeviceRef.CPU()
+            ),
+        ],
+        out_types=[
+            TensorType(
+                dtype=DType.int32,
+                shape=[logits.shape[0], n_experts_per_tok],
+                device=logits.device,
+            ),  # expert_ids
+            TensorType(
+                dtype=logits.dtype,
+                shape=[logits.shape[0], n_experts_per_tok],
+                device=logits.device,
+            ),  # expert_weights
+        ],
+        parameters={
+            "n_routed_experts": n_routed_experts,
+            "n_experts_per_tok": n_experts_per_tok,
+            "scoring": scoring,
+            "norm_weights": norm_weights,
+        },
+    )
+
+    return (results[0].tensor, results[1].tensor)
+
+
 _PRECISE_FP32_MAX_N = 256
 """The SM100 fp32 split-K GEMV's static-N cap.
 
@@ -12577,7 +12769,7 @@ def moe_router_single_group_eplb(
 
     Replaces the chained ``moe_router_group_limited`` (n_groups==1) →
     ``moe_eplb_remap`` for the single-group path. Returns physical
-    expert ids, logical expert ids (kept for the EPLB stats histogram),
+    expert ids, logical expert ids,
     and routing weights in one launch.
     """
     if expert_bias.rank != 1:
@@ -15346,6 +15538,235 @@ def megaffn_mimo_w4a8(
         },
     )
     return (results[0].tensor, results[1].tensor, results[2].tensor)
+
+
+MEGAFFN_DSV41_N1 = 4608
+"""DeepSeek-V4.1 Flash's gate-up rows per expert: an expert's gate row `i`
+and its up row `i` in adjacent N rows, the sigma permutation's output."""
+MEGAFFN_DSV41_K1 = 5120
+MEGAFFN_DSV41_N2 = 5120
+MEGAFFN_DSV41_K2 = 2304
+"""The down leg's K: the gate-up tile's SwiGLU width."""
+MEGAFFN_DSV41_SLOT_WORDS = 32
+"""`uint32` words per pool slot in the `arrival_count` workspace."""
+MEGAFFN_DSV41_SLOTS = 4096
+"""Pool slots the counters hold, so the most `(expert, m-block)` pools one
+launch may have."""
+MEGAFFN_DSV41_COUNTER_WORDS = MEGAFFN_DSV41_SLOTS * MEGAFFN_DSV41_SLOT_WORDS
+"""The `arrival_count` buffer's word count."""
+MEGAFFN_DSV41_MAX_EXPERTS = 128
+"""The fused launch's tested expert count, which is the DSV4.1 drafter's own."""
+
+
+def megaffn_dsv41_w4a8(
+    hidden_states: TensorValueLike,
+    w13: TensorValueLike,
+    w2: TensorValueLike,
+    a_scales: TensorValueLike,
+    w13_scales: TensorValueLike,
+    w2_scales: TensorValueLike,
+    expert_start_indices: TensorValueLike,
+    a_scale_offsets: TensorValueLike,
+    expert_ids: TensorValueLike,
+    expert_scales_l1: TensorValueLike,
+    expert_scales_l2: TensorValueLike,
+    arrival_count: BufferValue | BufferValueLike,
+    *,
+    slot_weight: TensorValueLike | None = None,
+    activation: GatedActivation | None = None,
+    num_experts: int = MEGAFFN_DSV41_MAX_EXPERTS,
+) -> TensorValue:
+    """Runs a DeepSeek-V4.1 routed FFN as one W4A8 MegaFFN launch.
+
+    The op is the TileTensor port ``megaffn.dsv41.w4a8`` (registered by
+    ``Kernels/lib/graph_compiler/mega_ffn.mojo``) of
+    ``Kernels/lib/mega_ffn/mega_ffn_dsv41.mojo``'s fused W4A8 kernel. It
+    replaces the chain a V4.1 MoE layer whose experts are MXFP4 runs once its
+    routed rows are quantized -- the fused gate-up grouped matmul, the clamped
+    SwiGLU with its re-quantize, then the down grouped matmul -- with one
+    launch that hands the gate-up leg's result to the down leg inside the
+    kernel.
+
+    Unlike :func:`grouped_matmul_swiglu`/:func:`grouped_matmul`, whose fusion
+    the graph compiler mints from the chain, this op carries ``slot_weight``:
+    the drafter multiplies each routed slot's SwiGLU output by its routing
+    weight before the down projection, and the weight has to land before the
+    intermediate's block amax for the E4M3 codes to be the chain's. Only the
+    fused launch implements that, so a batch outside its regime raises instead
+    of silently running the chain's; the caller keeps its chain for those.
+
+    The operands arrive pre-quantized, as the layer's routing pass leaves them:
+    :func:`grouped_quantize_dynamic_block_scaled` produces the E4M3 rows with
+    their 5-D UE8M0 scale tiles, and the experts' W13 has to be stacked
+    sigma-permuted on its N axis (``sigma(2i) = i``, ``sigma(2i + 1) =
+    N1 / 2 + i``) with its scale tiles permuted alike, as
+    :func:`max.nn.common_layers.quant_ops.sigma_permute_gate_up` does for the
+    trunk.
+
+    Args:
+        hidden_states: The routed rows in expert order, E4M3
+            ``[M, K1]``. Expert ``e`` holds rows
+            ``expert_start_indices[e]`` up to ``expert_start_indices[e + 1]``.
+        w13: The gate-up weights as packed E2M1, ``[E, N1, K1 / 2]``,
+            sigma-permuted on the N axis.
+        w2: The down weights as packed E2M1, ``[E, N2, K2 / 2]``.
+        a_scales: The tokens' UE8M0 scale tiles, ``[rows, K1 / 128, 32, 4, 4]``.
+        w13_scales: W13's scale tiles, ``[E, N1 / 128, K1 / 128, 32, 4, 4]``.
+        w2_scales: W2's scale tiles, ``[E, N2 / 128, K2 / 128, 32, 4, 4]``.
+        expert_start_indices: Each expert's first row, ``uint32 [E + 1]``.
+        a_scale_offsets: Each group's first 128-row scale group minus its first
+            token row's, ``uint32 [E]``.
+        expert_ids: Each group's expert id, ``int32 [E]``; ``-1`` skips it.
+        expert_scales_l1: The gate-up leg's output scale per expert id,
+            ``float32 [E]``, typically ones.
+        expert_scales_l2: The down leg's output scale per expert id,
+            ``float32 [E]``, on the same terms.
+        arrival_count: The persistent pool counters, ``uint32
+            [MEGAFFN_DSV41_COUNTER_WORDS]``, created once with
+            ``ops.buffer_create`` and zeroed at setup. Each launch counts into
+            one half of every slot word and clears the half its predecessor
+            used, so it must never be re-zeroed per launch and one buffer
+            belongs to one serialized launch stream.
+        slot_weight: The ``float32 [M]`` routing weight of each row, applied to
+            that row's SwiGLU values before the block amax. Defaults to
+            ``None``, which reads no weights and puts the op on the trunk's
+            epilogue.
+        activation: The gated activation. Defaults to plain SiLU; V4.1's is
+            ``GatedActivation("silu", limit=10.0)``, the asymmetric clamp.
+        num_experts: The routing arrays' expert count, which the weights carry.
+
+    Returns:
+        The down projections, bf16 ``[M, N2]``, one row a routed slot and the
+        routing weight already applied.
+
+    Raises:
+        ValueError: If a rank, dtype or the DSV4.1 Flash expert geometry does
+            not match, or the counters are too small.
+        TypeError: If ``arrival_count`` is not a buffer value.
+    """
+    hidden_states = TensorValue(hidden_states)
+    w13 = TensorValue(w13)
+    w2 = TensorValue(w2)
+    a_scales = TensorValue(a_scales)
+    w13_scales = TensorValue(w13_scales)
+    w2_scales = TensorValue(w2_scales)
+    expert_start_indices = TensorValue(expert_start_indices)
+    a_scale_offsets = TensorValue(a_scale_offsets)
+    expert_ids = TensorValue(expert_ids)
+    expert_scales_l1 = TensorValue(expert_scales_l1)
+    expert_scales_l2 = TensorValue(expert_scales_l2)
+    arrival_count = BufferValue(arrival_count)
+    has_slot_weight = slot_weight is not None
+    if slot_weight is None:
+        # The kernel never reads this operand with `has_slot_weight` off, so
+        # an existing routing array stands in rather than a new allocation.
+        slot_weight = expert_scales_l1
+    slot_weight = TensorValue(slot_weight)
+
+    _check_rank(2, hidden_states=hidden_states)
+    _check_rank(3, w13=w13, w2=w2)
+    _check_rank(5, a_scales=a_scales)
+    _check_rank(6, w13_scales=w13_scales, w2_scales=w2_scales)
+    _check_rank(
+        1,
+        expert_start_indices=expert_start_indices,
+        a_scale_offsets=a_scale_offsets,
+        expert_ids=expert_ids,
+        expert_scales_l1=expert_scales_l1,
+        expert_scales_l2=expert_scales_l2,
+        slot_weight=slot_weight,
+    )
+    _check_dtype(DType.float8_e4m3fn, hidden_states=hidden_states)
+    _check_dtype(DType.uint8, w13=w13, w2=w2)
+    _check_dtype(DType.float8_e8m0fnu, a_scales=a_scales)
+    _check_same_dtype(
+        a_scales=a_scales, w13_scales=w13_scales, w2_scales=w2_scales
+    )
+    _check_dtype(DType.uint32, expert_start_indices=expert_start_indices)
+    _check_dtype(DType.uint32, a_scale_offsets=a_scale_offsets)
+    _check_dtype(DType.int32, expert_ids=expert_ids)
+    _check_dtype(DType.float32, slot_weight=slot_weight)
+    _check_same_device(
+        hidden_states=hidden_states,
+        w13=w13,
+        w2=w2,
+        a_scales=a_scales,
+        w13_scales=w13_scales,
+        w2_scales=w2_scales,
+        expert_start_indices=expert_start_indices,
+        a_scale_offsets=a_scale_offsets,
+        expert_ids=expert_ids,
+        expert_scales_l1=expert_scales_l1,
+        expert_scales_l2=expert_scales_l2,
+        slot_weight=slot_weight,
+    )
+    if not hidden_states.device.is_gpu():
+        raise ValueError(
+            f"megaffn dsv41 runs on GPU only, got {hidden_states.device}"
+        )
+    if not 1 <= num_experts <= MEGAFFN_DSV41_MAX_EXPERTS:
+        raise ValueError(
+            "megaffn dsv41 runs up to"
+            f" {MEGAFFN_DSV41_MAX_EXPERTS} experts, got {num_experts}"
+        )
+    shapes = {
+        "w13": (w13.shape[1], w13.shape[2]),
+        "w2": (w2.shape[1], w2.shape[2]),
+        "hidden_states": (hidden_states.shape[1],),
+    }
+    for name, want in (
+        ("w13", (MEGAFFN_DSV41_N1, MEGAFFN_DSV41_K1 // 2)),
+        ("w2", (MEGAFFN_DSV41_N2, MEGAFFN_DSV41_K2 // 2)),
+        ("hidden_states", (MEGAFFN_DSV41_K1,)),
+    ):
+        got = tuple(
+            int(dim) if isinstance(dim, StaticDim) else dim
+            for dim in shapes[name]
+        )
+        if got != want:
+            raise ValueError(
+                f"megaffn dsv41 runs the DSV4.1 Flash expert geometry, so"
+                f" {name} must be {want}, got {got}"
+            )
+    if int(arrival_count.shape[0]) < MEGAFFN_DSV41_COUNTER_WORDS:
+        raise ValueError(
+            "megaffn dsv41's counters hold"
+            f" {MEGAFFN_DSV41_COUNTER_WORDS} words, got"
+            f" {arrival_count.shape}"
+        )
+
+    results = ops.inplace_custom(
+        "megaffn.dsv41.w4a8",
+        device=hidden_states.device,
+        values=[
+            hidden_states,
+            w13,
+            a_scales,
+            w13_scales,
+            w2,
+            w2_scales,
+            expert_start_indices,
+            expert_ids,
+            a_scale_offsets,
+            expert_scales_l1,
+            expert_scales_l2,
+            slot_weight,
+            arrival_count,
+        ],
+        out_types=[
+            TensorType(
+                dtype=DType.bfloat16,
+                shape=[hidden_states.shape[0], MEGAFFN_DSV41_N2],
+                device=hidden_states.device,
+            )
+        ],
+        parameters={
+            "num_experts": num_experts,
+            "has_slot_weight": has_slot_weight,
+            **(activation or GatedActivation()).kernel_parameters(),
+        },
+    )
+    return results[0].tensor
 
 
 def moe_fp8_host_usage_stats(

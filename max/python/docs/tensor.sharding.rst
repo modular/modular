@@ -79,6 +79,7 @@ functions build common rules and rows.
 
    match_operand_placement
    replicated_rows
+   row_sharded_rows
 
 Resharding
 ----------

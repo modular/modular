@@ -106,6 +106,19 @@ def _packed_stride() -> TensorValue:
     return ops.constant([-1], DType.int64, DeviceRef.CPU())
 
 
+def _window_offset(value: TensorValue | None) -> TensorValue:
+    """Host ``[1]`` int64 byte offset of a layer's window records.
+
+    An index list hoisted over a leaf's layers names the leaf's layer-0
+    slots, so every other layer of the leaf reads its own page of them at
+    this offset. ``None`` reads the leaf's first layer, as a per-layer list
+    does.
+    """
+    if value is not None:
+        return value
+    return ops.constant([0], DType.int64, DeviceRef.CPU())
+
+
 def records_per_page(cache: BufferValue) -> int:
     """Returns the records a page of a cache leaf's blocks holds."""
     if cache.rank != 6:
@@ -563,6 +576,7 @@ def csa2_attention(
     split_rows: int = DECODE_SPLIT_ROWS,
     max_distinct_rows: Dim | int | None = None,
     window_entries: int = WINDOW_ENTRIES,
+    window_offset: TensorValue | None = None,
 ) -> TensorValue:
     """Returns ``[T, n_heads, 512]`` bf16 sparse attention outputs.
 
@@ -597,6 +611,10 @@ def csa2_attention(
             both are static.
         window_entries: The window slots leading each list, a multiple of
             64; only a window-only call may name more than 128.
+        window_offset: Host ``[1]`` int64 byte offset of this layer's
+            window records into the window leaf, for an index list
+            hoisted over the leaf's layers (it names their layer-0
+            slots); ``None`` reads the leaf's first layer.
 
     Raises:
         ValueError: If ``window_entries`` is not a multiple of 64 within the
@@ -619,6 +637,7 @@ def csa2_attention(
         split_rows=split_rows,
         max_distinct_rows=max_distinct_rows,
         window_entries=window_entries,
+        window_offset=window_offset,
     )[0]
 
 
@@ -638,6 +657,7 @@ def csa2_attention_mxfp8(
     split_rows: int = DECODE_SPLIT_ROWS,
     max_distinct_rows: Dim | int | None = None,
     window_entries: int = WINDOW_ENTRIES,
+    window_offset: TensorValue | None = None,
     rope_q: bool = False,
 ) -> tuple[TensorValue, TensorValue]:
     """Returns :func:`csa2_attention`'s output as MXFP8 projection input.
@@ -668,6 +688,7 @@ def csa2_attention_mxfp8(
         split_rows: As in :func:`csa2_attention`.
         max_distinct_rows: As in :func:`csa2_attention`.
         window_entries: As in :func:`csa2_attention`.
+        window_offset: As in :func:`csa2_attention`.
         rope_q: Whether ``q`` arrives before its RoPE. The attention then
             rotates each head's last 64 channels by ``freqs`` itself. Takes
             64 heads.
@@ -702,6 +723,7 @@ def csa2_attention_mxfp8(
         split_rows=split_rows,
         max_distinct_rows=max_distinct_rows,
         window_entries=window_entries,
+        window_offset=window_offset,
         rope_q=rope_q,
     )[:2]
     return data, scales
@@ -771,6 +793,7 @@ def _csa2_op(
     split_rows: int,
     max_distinct_rows: Dim | int | None,
     window_entries: int,
+    window_offset: TensorValue | None = None,
     rope_q: bool = False,
 ) -> list[TensorValue]:
     """Builds a CSA2 attention op.
@@ -858,6 +881,7 @@ def _csa2_op(
             ops.cast(idx, DType.int32),
             ops.cast(sink, DType.float32),
             _host_f32(scale),
+            _window_offset(window_offset),
             *strides,
             *(
                 []

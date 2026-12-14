@@ -129,4 +129,8 @@ def configure_dflash2_draft(
 
 dflash2_draft_registration = DraftRegistration[
     DFlash2Qwen3_5, DFlash2Qwen3_5Config
-](method="dflash2", configure=configure_dflash2_draft)
+](
+    method="dflash2",
+    configure=configure_dflash2_draft,
+    separate_checkpoint_drafter=True,
+)

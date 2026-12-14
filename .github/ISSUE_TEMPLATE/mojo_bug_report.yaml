@@ -38,6 +38,31 @@ body:
     validations:
       required: true
 
+  - type: dropdown
+    id: Origin
+    attributes:
+      label: How was this found?
+      description: >
+        We currently prioritize problems hit during normal use of Mojo.
+        Fuzzer and other automated findings are welcome but are triaged
+        at lower priority.
+      options:
+        - Normal use (writing or running my own Mojo code)
+        - Fuzzer, sweep or other automated generation
+        - Other (explain below)
+    validations:
+      required: true
+
+  - type: textarea
+    id: Project
+    attributes:
+      label: What were you working on?
+      description: >
+        The project and the step that hit the problem, or the name of the
+        fuzzer or tool that found it.
+    validations:
+      required: true
+
   - type: textarea
     id: Steps
     attributes:

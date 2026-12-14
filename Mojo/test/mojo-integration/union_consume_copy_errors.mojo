@@ -14,7 +14,7 @@
 # RUN: not %mojo %s 2>&1 | FileCheck %s
 
 # Checks:
-# 1. Reject an implicit copy of a payload binding of a `__union`.
+# 1. Reject an implicit copy of a payload binding of a `union`.
 # TODO(MOCO-5454): A payload `var` requires an implicit copy until moving a
 # part out of a value is sound.
 
@@ -23,7 +23,7 @@ struct MoveOnly(Movable):
     pass
 
 
-__union MovePayload(Movable):
+union MovePayload(Movable):
     case value(MoveOnly)
 
 
@@ -35,7 +35,7 @@ def moveonly_payload(var u: MovePayload):
             _ = value^
 
 
-__union TwoMoveOnly(Movable):
+union TwoMoveOnly(Movable):
     case two(MoveOnly, MoveOnly)
 
 

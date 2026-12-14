@@ -73,7 +73,7 @@ from max.pipelines.lib.module_registration import (
 )
 from max.pipelines.modeling.types import RequestID
 from max.pipelines.speculative import SpeculativeConfig
-from max.tensor import Tensor, compilation, default_device, default_dtype
+from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 from transformers.configuration_utils import PretrainedConfig
 
@@ -204,9 +204,7 @@ class Runner:
         self.fused_qkv_count = str(staged).count(
             "kv_cache.chunked_qkv_rope_store.ragged.paged"
         )
-        self.model = compilation.CompiledCallable(
-            staged, registry, session=session
-        )
+        self.model = staged.compile(registry, session=session)
         print(f"compiled and loaded in {time.time() - t0:.0f} s")
         self.kv = JengaKVCacheManager.create(
             params=self.kv_params,

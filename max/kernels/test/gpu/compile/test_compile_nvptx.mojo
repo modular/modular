@@ -17,7 +17,7 @@ from std.sys._assembly import inlined_assembly
 
 from max.gpu import thread_idx
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext
+from max.gpu.host import dump_kernel
 from max.gpu.host.compile import _compile_code
 from max.gpu.host.info import A100
 from std.memory import unsafe_stack_allocation
@@ -55,8 +55,7 @@ def test_compile_function() raises:
 
     # CHECK: tid.x
 
-    with DeviceContext() as ctx:
-        _ = ctx.compile_function[kernel[MutUntrackedOrigin], dump_asm=True]()
+    dump_kernel[kernel[MutUntrackedOrigin], asm=True]()
 
 
 def kernel_inlined_assembly():
@@ -72,8 +71,7 @@ def test_compile_function_with_assembly() raises:
     # CHECK: nanosleep
     # CHECK-NOT: begin assembly
 
-    with DeviceContext() as ctx:
-        _ = ctx.compile_function[kernel_inlined_assembly, dump_asm=True]()
+    dump_kernel[kernel_inlined_assembly, asm=True]()
 
 
 # CHECK-LABEL: test_compile_function_with_path
@@ -83,10 +81,9 @@ def test_compile_function_with_path() raises:
     # CHECK: nanosleep
     # CHECK-NOT: begin assembly
 
-    with DeviceContext() as ctx:
-        comptime out_file = Path("/tmp/my_file.ptx")
-        _ = ctx.compile_function[kernel_inlined_assembly, dump_asm=out_file]()
-        print(out_file.read_text())
+    comptime out_file = Path("/tmp/my_file.ptx")
+    dump_kernel[kernel_inlined_assembly, asm=out_file]()
+    print(out_file.read_text())
 
 
 # CHECK-LABEL: test_compile_function_with_path_func
@@ -96,17 +93,16 @@ def test_compile_function_with_path_func() raises:
     # CHECK: nanosleep
     # CHECK-NOT: begin assembly
 
-    with DeviceContext() as ctx:
-        comptime out_file_name = "my_file_2.ptx"
-        comptime out_dir = Path("/tmp")
+    comptime out_file_name = "my_file_2.ptx"
+    comptime out_dir = Path("/tmp")
 
-        def dummy_fn() -> Path:
-            return out_dir / out_file_name
+    def dummy_fn() -> Path:
+        return out_dir / out_file_name
 
-        _ = ctx.compile_function[kernel_inlined_assembly, dump_asm=dummy_fn]()
+    dump_kernel[kernel_inlined_assembly, asm=dummy_fn]()
 
-        var out_file = out_dir / out_file_name
-        print(out_file.read_text())
+    var out_file = out_dir / out_file_name
+    print(out_file.read_text())
 
 
 # CHECK-LABEL: test_short_nvptx_ptr
@@ -128,10 +124,7 @@ def test_short_nvptx_ptr() raises:
     # CHECK-NEXT: add.s32
     # CHECK-NEXT: ld.global.b32
     # CHECK-NEXT: st.shared.b32
-    with DeviceContext() as ctx:
-        _ = ctx.compile_function[
-            do_some_shared_mem_op[ImmUntrackedOrigin], dump_asm=True
-        ]()
+    dump_kernel[do_some_shared_mem_op[ImmUntrackedOrigin], asm=True]()
 
 
 # CHECK-LABEL: test_exp2_compile

@@ -135,8 +135,8 @@ mo.graph @viewAndReshapeFuseIntoAdd(
   {
     %lv = map.load %sliced[%k] : !mo.tensor<[3, 32], f32>
     %rv = map.load %reshaped[%k] : !mo.tensor<[3, 32], f32>
-    %s = map.call.elementwise @builtin_kernels.elementwise.Add(%k, %lv, %rv)
-            : !map.index<2>, f32, f32 -> f32
+    %s = map.call.elementwise @builtin_kernels.elementwise.Add(%lv, %rv)
+            : f32, f32 -> f32
     map.store %ao[%k] = %s : !mo.tensor<[3, 32], f32>
   }
   mo.output %sum : !mo.tensor<[3, 32], f32>

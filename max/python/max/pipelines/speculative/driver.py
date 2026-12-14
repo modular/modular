@@ -112,6 +112,7 @@ from .unified_graph_ops import (
 )
 from .verify_budget import (
     floored_survival,
+    merged_draft_counts,
     rows_without_proposals,
     select_replica_verify_lengths,
 )
@@ -311,7 +312,10 @@ class SequentialBatch(Generic[_T, _B, _V]):
     ``None`` on a graph that always drafts. Its sequence count, one less than
     its extent, is the row count the loop propagates."""
     verify_lengths: _T | None = None
-    """Each row's verified draft count, set only on a per-row verify step.
+    """Each row's merged draft count, ``None`` on a graph that verifies
+    a fixed prefix. A row with proposals merges its verify length; a
+    no-proposal row merges all ``K`` slots on a full-width step, as the
+    fixed-prefix merge does, and none on a narrower one.
 
     Adapters that read it gather each row's ``k_r + 1`` slots with
     :func:`gather_prefix_rows`."""
@@ -328,6 +332,14 @@ class SequentialBatch(Generic[_T, _B, _V]):
     A merge whose layout parks filler behind a row's live end needs this
     tensor where a consumer wants the row's last live row, because
     ``merged_offsets[j + 1]`` then names the span end instead."""
+
+    prompt_chunk: _T | None = None
+    """Per-row only: a host bool, whether a row brings prompt tokens, since
+    narrow rows can hide a long one under the ``B * (K + 1)`` token count."""
+
+    verify_width: DimLike | None = None
+    """The step's width for the state kernels: ``K`` once any draft packs,
+    0 on a context step, since every row may merge ``K`` drafts."""
 
     @property
     def drafts_all_rows(self) -> bool:
@@ -378,7 +390,10 @@ class SequentialBatch(Generic[_T, _B, _V]):
 
     @property
     def num_draft_tokens(self) -> Dim:
-        """How many tokens the previous iteration proposed, ``K``."""
+        """The draft buffer's bound step width, ``0`` on a context step.
+
+        The state kernels' width is :attr:`verify_width`.
+        """
         return self.draft_tokens.shape[1]
 
 
@@ -671,9 +686,8 @@ def _join_replicas(
 ) -> tuple[Tensor, Tensor]:
     """Joins each replica's rows and builds the logit offsets."""
     if data_parallel_degree > 1:
-        # Joining per-device rows is replica order only while each replica is
-        # one device. The ModuleV3 GLM-5.x and DeepSeek-V3.2 configs reject a
-        # DP x TP mesh today; allowing one needs a gather over replicas.
+        # Joining per-device rows is replica order only while each replica
+        # is one device; the per-row export's layout rule refuses that mesh.
         variable_h = F.allgather(variable_h, tensor_axis=0)
     return variable_h, _variable_row_offsets(variable_h, return_n_logits, mesh)
 
@@ -1131,11 +1145,6 @@ class SequentialDriver(
                     "use_greedy_acceptance"
                 )
             if speculative_config is not None:
-                if speculative_config.synthetic_acceptance_rate is not None:
-                    raise ValueError(
-                        "draft_proposal='sampled' is incompatible with "
-                        "synthetic_acceptance_rate"
-                    )
                 if speculative_config.use_relaxed_acceptance_for_thinking:
                     raise ValueError(
                         "draft_proposal='sampled' is incompatible with "
@@ -1167,6 +1176,11 @@ class SequentialDriver(
             draft_proposal=draft_proposal,
             vocab_size=vocab_size,
             fold_index_glue=fold_index_glue,
+            synthetic_acceptance_schedule=(
+                speculative_config.synthetic_acceptance_schedule
+                if speculative_config
+                else "geometric"
+            ),
         )
         # Registered under the names the hand-written modules used, so the
         # state_dict keys and the weights registry are unchanged.
@@ -1404,7 +1418,9 @@ class SequentialDriver(
             no_proposals: TensorValue | None = None
             merged_live_ends: TensorValue | None = None
             anchor_splits: TensorValue | None = None
+            prompt_chunk: TensorValue | None = None
             packed: Dim | None = None
+            verify_width: Dim | None = None
             if self._input_spec.include_per_row_verify:
                 assert draft_scores is not None
                 assert draft_score_coeffs is not None
@@ -1428,6 +1444,26 @@ class SequentialDriver(
                     dtype=DType.int64,
                 )
                 packed = packed_range.shape[0]
+                # A row may merge K drafts however narrow the step, so the
+                # state kernels read K once any draft packs and 0 otherwise.
+                host_packed = _shape_to_scalar(
+                    packed, DeviceRef.CPU(), DType.int64
+                )
+                verify_width = ops.range(
+                    start=0,
+                    stop=ops.where(
+                        host_packed > 0,
+                        ops.constant(
+                            self.num_draft_steps,
+                            DType.int64,
+                            DeviceRef.CPU(),
+                        ),
+                        ops.constant(0, DType.int64, DeviceRef.CPU()),
+                    ),
+                    out_dim="verify_draft_width",
+                    device=DeviceRef.CPU(),
+                    dtype=DType.int64,
+                ).shape[0]
                 w = _shape_to_scalar(packed, self.devices[0], DType.int32) // (
                     _shape_to_scalar(
                         draft_tokens.shape[0], self.devices[0], DType.int32
@@ -1447,6 +1483,19 @@ class SequentialDriver(
                     w,
                     data_parallel_splits,
                 )
+                # A no-proposal prompt row on a full-width step merges all
+                # K filler slots, so its prompt token commits.
+                verify_lengths = merged_draft_counts(
+                    verify_lengths,
+                    no_proposals,
+                    w,
+                    self.num_draft_steps,
+                )
+                # A decode row brings one token before its drafts; the
+                # host flag says so without reading the token count.
+                prompt_chunk = _shape_to_scalar(
+                    tokens.shape[0], DeviceRef.CPU()
+                ) > _shape_to_scalar(draft_tokens.shape[0], DeviceRef.CPU())
                 # One replica keeps the compacted merge, so a DP1 graph is
                 # unchanged; more anchor each replica at its mirror slot.
                 anchor_splits = (
@@ -1552,6 +1601,8 @@ class SequentialDriver(
                 verify_lengths=verify_lengths,
                 rows_without_proposals=no_proposals,
                 merged_live_ends=merged_live_ends,
+                prompt_chunk=prompt_chunk,
+                verify_width=verify_width,
             )
 
             verified = self._verify(batch)
@@ -1648,7 +1699,11 @@ class SequentialDriver(
         if all_draft_scores is not None:
             outputs.append(ops.stack(all_draft_scores, axis=1))
         if verify_lengths is not None:
-            outputs.append(verify_lengths)
+            assert no_proposals is not None
+            # The engine reads the selection, which gives a no-proposal
+            # row no slot, not the filler slots that row merged.
+            verify_length_selection = ops.where(no_proposals, 0, verify_lengths)
+            outputs.append(verify_length_selection)
         if all_draft_dists is not None:
             outputs.append(ops.stack(all_draft_dists, axis=1))
         return tuple(outputs)

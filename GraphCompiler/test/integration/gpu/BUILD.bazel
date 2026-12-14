@@ -5,20 +5,6 @@ load("//bazel:api.bzl", "lit_tests", "modular_py_test", "requirement")
 
 package(default_visibility = ["//visibility:private"])
 
-# Tests that are broken and need to be excluded from all targets.
-_BROKEN_TESTS = [
-    # TODO: fix the regex comparison for floating point numbers
-    "Conversion/mogg-kernel-api-e2e-gpu-matmul.mlir",
-]
-
-# Keep broken tests referenced so linter doesn't complain about unreferenced files.
-filegroup(
-    name = "broken_tests",
-    testonly = True,
-    srcs = _BROKEN_TESTS,
-    tags = ["maybe-unused"],
-)
-
 # Common configuration shared across all lit_tests targets
 _COMMON_CUSTOM_SUBSTITUTIONS = {
     "%kernel_api_test_lib": "$(rlocationpath //GraphCompiler/test/kernels:testing_kernels)",
@@ -38,15 +24,11 @@ _COMMON_MOJO_DEPS = [
 _COMMON_TOOLS = [
     "//GraphCompiler/tools/mo-opt",
     "//GraphCompiler/tools/mt",
-    "//GraphCompiler/test/utils/test-helper:test_vs_numpy.py",
 ]
 
 lit_tests(
     name = "gpu-integration-test",
-    srcs = glob(
-        ["**/*.mlir"],
-        exclude = _BROKEN_TESTS,
-    ),
+    srcs = glob(["**/*.mlir"]),
     custom_substitutions = _COMMON_CUSTOM_SUBSTITUTIONS,
     data = _COMMON_DATA,
     gpu_constraints = ["//:has_gpu"] + select({

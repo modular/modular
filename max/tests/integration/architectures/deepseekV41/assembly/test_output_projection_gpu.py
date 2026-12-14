@@ -541,7 +541,20 @@ class _Boundary(Module[[Tensor], tuple[Tensor, Tensor, Tensor, Tensor]]):
             F.shape_to_tensor([total]).cast(DType.int32),
         )
         mixed, pre, result, _, _, entry, _ = self.layer(
-            stream, pre, y, post, comb, rows, zero, zero, zero, [], [], []
+            stream,
+            pre,
+            y,
+            post,
+            comb,
+            rows,
+            zero,
+            zero,
+            zero,
+            [],
+            [],
+            [],
+            [],
+            zero,
         )
         return mixed, pre, result, entry
 

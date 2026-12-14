@@ -54,3 +54,23 @@ mo.graph @singleNormUnregistered(%x: !mo.tensor<[8, 128], f32>, %r: !mo.tensor<[
   %y = mo.composite.reduce.rms_norm(%sum, %w) {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>, multiply_before_cast = false} : (!mo.tensor<[8, 128], f32>, !mo.tensor<[128], f32>) -> !mo.tensor<[8, 128], f32>
   mo.output %y, %sum : !mo.tensor<[8, 128], f32>, !mo.tensor<[8, 128], f32>
 }
+
+// -----
+
+// A kernel registered for the CPU resolves on the host, so the norm fuses
+// there too.
+!pred = !kgen.generator<!lit.generator<<"label": string, "api": string, "arch": string, "model": string>scalar<bool>>>
+#kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
+module {
+mogg.kernel.decl @cpu_rms_norm_residual_add registration = "mo.composite.rms_norm_residual_add" platform_predicate = #kgen.gen<identical(:string *(0,0), "cpu")> : !pred execute = #kf struct_params = [] is_user_defined = false
+
+// CHECK-LABEL: mo.graph @singleNormResolvesOnCpu
+// CHECK-NOT:     mo.composite.reduce.rms_norm
+// CHECK:         mo.composite.rms_norm_residual_add
+// CHECK-NOT:     mo.composite.reduce.rms_norm
+mo.graph @singleNormResolvesOnCpu(%x: !mo.tensor<[8, 128], f32>, %r: !mo.tensor<[8, 128], f32>, %w: !mo.tensor<[128], f32>) -> (!mo.tensor<[8, 128], f32>, !mo.tensor<[8, 128], f32>) {
+  %sum = mo.add(%r, %x) : !mo.tensor<[8, 128], f32>
+  %y = mo.composite.reduce.rms_norm(%sum, %w) {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>, multiply_before_cast = false} : (!mo.tensor<[8, 128], f32>, !mo.tensor<[128], f32>) -> !mo.tensor<[8, 128], f32>
+  mo.output %y, %sum : !mo.tensor<[8, 128], f32>, !mo.tensor<[8, 128], f32>
+}
+}

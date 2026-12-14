@@ -23,6 +23,7 @@
 #include "Mojo/MojoParser/ASTDecl.h"
 #include "Mojo/MojoParser/DeclResolver.h"
 #include "Mojo/MojoParser/Lexer.h"
+#include "Mojo/MojoParser/PrecompiledPackageCache.h"
 #include "Mojo/Support/CompilerProfiling.h"
 #include "Mojo/Support/Configuration.h"
 #include "Mojo/Support/MojoPrecompiledFile.h"
@@ -1228,11 +1229,6 @@ ModuleState &ModuleLoader::createBinaryPackageState(SMLoc loc,
   if (binding.aliasOf)
     return *binding.aliasOf;
 
-  llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> packageBuffer =
-      llvm::MemoryBuffer::getFile(pathStr);
-  if (!packageBuffer)
-    return makeError("unable to open package file '" + pathStr + "'");
-
   // Read the cached package. The temporary module lives at the top level
   // whatever the mount, since a package's body admits no module.
   OpBuilder builder = parentState.decl->getDeclEndBuilder();
@@ -1243,25 +1239,38 @@ ModuleState &ModuleLoader::createBinaryPackageState(SMLoc loc,
   std::unique_ptr<mlir::BytecodeReader> bytecodeReader;
   {
     CompilerTimeTraceScope timeScope("readBytecodeFile");
-    // Create a source manager to extend the lifetime of the package buffer.
-    sourceMgr->AddNewSourceBuffer(std::move(*packageBuffer), SMLoc());
-    const llvm::MemoryBuffer *memoryBuf =
-        sourceMgr->getMemoryBuffer(sourceMgr->getMainFileID());
-
-    auto mlirBufOrErr = getMLIRBufferFromPrecompiledFile(
-        *memoryBuf,
-        shared.frontendOptions.ignoreIncompatiblePrecompiledFileErrors);
-    if (mlirBufOrErr.isError())
-      return makeError(mlirBufOrErr.takeError().get());
-    auto mlirResult = std::move(*mlirBufOrErr);
-    // If the package was compressed, add the decompressed buffer to the source
-    // manager to extend its lifetime beyond this scope.
-    if (mlirResult.ownedData)
-      sourceMgr->AddNewSourceBuffer(std::move(mlirResult.ownedData), SMLoc());
+    bool ignoreIncompatible =
+        shared.frontendOptions.ignoreIncompatiblePrecompiledFileErrors;
+    // The source manager keeps the buffers alive for lazy materialization.
+    llvm::MemoryBufferRef mlirBuf;
+    if (PrecompiledPackageCache *cache =
+            shared.frontendOptions.precompiledPackageCache) {
+      auto mlirBufOrErr = cache->getOrLoad(pathStr, ignoreIncompatible);
+      if (mlirBufOrErr.isError())
+        return makeError(mlirBufOrErr.takeError().get());
+      sourceMgr->AddNewSourceBuffer(std::move(*mlirBufOrErr), SMLoc());
+      mlirBuf = *sourceMgr->getMemoryBuffer(sourceMgr->getMainFileID());
+    } else {
+      llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> packageBuffer =
+          llvm::MemoryBuffer::getFile(pathStr);
+      if (!packageBuffer)
+        return makeError("unable to open package file '" + pathStr + "'");
+      sourceMgr->AddNewSourceBuffer(std::move(*packageBuffer), SMLoc());
+      auto mlirBufOrErr = getMLIRBufferFromPrecompiledFile(
+          *sourceMgr->getMemoryBuffer(sourceMgr->getMainFileID()),
+          ignoreIncompatible);
+      if (mlirBufOrErr.isError())
+        return makeError(mlirBufOrErr.takeError().get());
+      auto mlirResult = std::move(*mlirBufOrErr);
+      // A compressed package owns its decompressed bytes.
+      if (mlirResult.ownedData)
+        sourceMgr->AddNewSourceBuffer(std::move(mlirResult.ownedData), SMLoc());
+      mlirBuf = mlirResult.buffer;
+    }
 
     // TODO(MOCO-522): Arcana docs on this lazy loading.
     bytecodeReader = std::make_unique<mlir::BytecodeReader>(
-        mlirResult.buffer, shared.getBytecodeParserConfig(),
+        mlirBuf, shared.getBytecodeParserConfig(),
         /*lazyLoad=*/true, sourceMgr);
 
     // Read in the cached bytecode.

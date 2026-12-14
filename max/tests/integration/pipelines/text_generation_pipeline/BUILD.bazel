@@ -30,34 +30,6 @@ modular_py_test(
     ],
 )
 
-# MODELS-1412
-modular_py_test(
-    name = "test_overlap_text_generation_pipeline_gpu",
-    srcs = ["test_overlap_text_generation_pipeline_gpu.py"],
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:apple_gpu": ["@platforms//:incompatible"],  # FIXME: MOCO-2411
-        "//conditions:default": [],
-    }),
-    precompile_mefs = True,
-    tags = [
-        "gpu",
-        "manual",
-    ],
-    deps = [
-        "//max/python/max/config",
-        "//max/python/max/driver",
-        "//max/python/max/dtype",
-        "//max/python/max/engine",
-        "//max/python/max/graph",
-        "//max/python/max/nn/_graph_ops",
-        "//max/python/max/nn/kv_cache",
-        "//max/python/max/pipelines/context",
-        "//max/python/max/pipelines/lib",
-        "//max/python/max/pipelines/modeling",
-        requirement("numpy"),
-    ],
-)
-
 modular_py_test(
     name = "test_overlap_scatter_future_token_processor_gpu",
     srcs = ["test_overlap_scatter_future_token_processor_gpu.py"],

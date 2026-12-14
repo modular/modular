@@ -47,7 +47,7 @@ mo.graph @broadcastOfSliceIntoExistingEpilogue(
 // CHECK-NEXT:  %[[BIDX:.*]] = map.index.broadcast<{{.*}}> (%[[IDX]])
 // CHECK-NEXT:  %[[SIDX:.*]] = map.index.slice<{{.*}}> (%[[BIDX]], %[[STARTCAP]], %[[STOPCAP]], %[[STEPCAP]])
 // CHECK-NEXT:  %[[BV:.*]] = map.load %[[BCAP]][%[[SIDX]]] : !mo.tensor<[16], f32>
-// CHECK-NEXT:  %[[SUM:.*]] = map.call.elementwise @{{.*}}.Add(%[[IDX]], %[[VAL]], %[[BV]])
+// CHECK-NEXT:  %[[SUM:.*]] = map.call.elementwise @{{.*}}.Add(%[[VAL]], %[[BV]])
 // CHECK-NEXT:  map.store %[[OCAP]][%[[IDX]]] = %[[SUM]]
 // CHECK-NEXT:  } : !mo.tensor<[8, 8], f32>
 // CHECK-NEXT:  map.call.opaque @{{.*}}MapLowerOneFusedOutput{{.*}} inputs(%[[MAIN]]) outputs(%[[EPI]])

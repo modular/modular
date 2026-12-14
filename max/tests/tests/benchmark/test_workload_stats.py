@@ -37,6 +37,7 @@ from max.benchmark.benchmark_shared.datasets.types import (
     TextContentBlock,
     encode_image,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.serving_result_output import (
     print_workload_stats,
 )
@@ -60,7 +61,9 @@ _JSON_OBJECT: ResponseFormat = {"type": "json_object"}
 
 
 def _image() -> OpenAIImage:
-    return encode_image(generate_random_image(16, 16))
+    return encode_image(
+        generate_random_image(16, 16, Seeds(0).images(0).stream())
+    )
 
 
 def _request(

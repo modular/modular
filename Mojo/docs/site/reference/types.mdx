@@ -113,8 +113,10 @@ Mojo includes a flexible set of collection types.
 
 <!-- markdownlint-enable MD013 -->
 
-`List`, `Dict`, `Set`, and `Tuple` support display syntax, as described in
-[Expressions](/docs/reference/expressions/#collection-displays).
+`List`, `Dict`, `Set`, and `Tuple` support *display syntax*. These
+expressions specify contents directly, rather than explicitly calling a
+constructor. For example: `{"a": 1, "b": 2}`, `{1, 2, 3}`, and
+`(1, 2, 3)`.
 
 `Set` and `Variant` aren't in the prelude. Import `Set` from
 `std.collections` and `Variant` from `std.utils`.

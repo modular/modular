@@ -269,17 +269,20 @@ def test_dp4_sampled_head_samples_on_one_device() -> None:
 
 
 class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
-    """The proposer's per-replica ``head`` over a replicated LM head."""
+    """The per-replica draft ``head`` over a vocab-sharded LM head."""
 
     def __init__(
         self,
         drafter: DSparkDrafter,
         config: DeepseekV41Config,
+        *,
+        sampled: bool,
         replica_probs: bool,
     ) -> None:
         super().__init__()
         self.drafter = drafter
         self.config = config
+        self.sampled = sampled
         self.replica_probs = replica_probs
 
     def forward(self, *inputs: Tensor) -> tuple[Tensor, ...]:
@@ -288,16 +291,13 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
             inputs[:_DP], DeviceMapping(mesh, (Sharded(0),))
         )
         head_weight = Tensor.from_shard_values(
-            inputs[_DP : 2 * _DP], DeviceMapping.replicated(mesh)
+            inputs[_DP : 2 * _DP], DeviceMapping(mesh, (Sharded(0),))
         )
         splits, next_tokens, seed, temperature, top_k, top_p = inputs[
             2 * _DP : 2 * _DP + 6
         ]
         signals = [x._graph_value for x in inputs[2 * _DP + 6 :]]
-        target = SimpleNamespace(
-            head=SimpleNamespace(weight=head_weight),
-            replicated_head_weight=lambda: head_weight,
-        )
+        target = SimpleNamespace(head=SimpleNamespace(weight=head_weight))
         proposer = DSparkDeepseekV41Proposer(
             self.drafter,
             cast(DeepseekV41, target),
@@ -305,12 +305,16 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
             per_replica_head=True,
             per_replica_probs=self.replica_probs,
         )
-        sampler = SampledDraftSampler(
-            seed=TensorValue(seed),
-            temperature=TensorValue(temperature),
-            top_k=TensorValue(top_k),
-            top_p=TensorValue(top_p),
-            vocab_size=self.config.vocab_size,
+        sampler = (
+            SampledDraftSampler(
+                seed=TensorValue(seed),
+                temperature=TensorValue(temperature),
+                top_k=TensorValue(top_k),
+                top_p=TensorValue(top_p),
+                vocab_size=self.config.vocab_size,
+            )
+            if self.sampled
+            else ArgmaxDraftSampler()
         )
         drafts = proposer.head(
             cast(
@@ -328,6 +332,8 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
         assert isinstance(drafts, TensorValue)
         # Drafts keep the drafter's dtype, as the vocab-sharded head's do.
         assert drafts.dtype == DType.int32
+        if not isinstance(sampler, SampledDraftSampler):
+            return (Tensor.from_graph_value(drafts),)
         if not self.replica_probs:
             return (
                 Tensor.from_graph_value(drafts),
@@ -343,16 +349,13 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
         )
 
 
-@pytest.mark.parametrize("replica_probs", [False, True])
-def test_dp4_replica_head_samples_on_every_device(replica_probs: bool) -> None:
-    """A per-replica sampled draft stages one sampler per device.
-
-    Each rank draws its own rows every position from its whole copy of
-    the LM head, so the graph holds a draw per device per position and
-    never joins the head weight. With per-replica distributions each one
-    stays on the device that drew it.
-    """
-    config = dataclasses.replace(_small_config(), vocab_size=128)
+def _staged_replica_head(
+    config: DeepseekV41Config,
+    *,
+    sampled: bool,
+    replica_probs: bool,
+) -> str:
+    """The traced per-replica head's graph, on SM100 virtual devices."""
     text = _text()
     with _virtual_devices(_DP):
         devices = tuple(Accelerator(i) for i in range(_DP))
@@ -365,7 +368,13 @@ def test_dp4_replica_head_samples_on_every_device(replica_probs: bool) -> None:
                 rope=RopeParams.from_text_config(text),
                 data_parallel_degree=_DP,
             )
-            module = _ReplicaHead(drafter, config, replica_probs)
+            module = _ReplicaHead(
+                drafter,
+                config,
+                sampled=sampled,
+                replica_probs=replica_probs,
+            )
+        head_rows = config.vocab_size // _DP
         inputs: list[TensorType | BufferType] = []
         inputs += [
             TensorType(
@@ -376,9 +385,7 @@ def test_dp4_replica_head_samples_on_every_device(replica_probs: bool) -> None:
             for r in range(_DP)
         ]
         inputs += [
-            TensorType(
-                DType.bfloat16, [config.vocab_size, config.hidden_size], refs[r]
-            )
+            TensorType(DType.bfloat16, [head_rows, config.hidden_size], refs[r])
             for r in range(_DP)
         ]
         inputs += [TensorType(DType.int64, [_DP + 1], DeviceRef.CPU())]
@@ -393,14 +400,50 @@ def test_dp4_replica_head_samples_on_every_device(replica_probs: bool) -> None:
             )
         ]
         inputs += Signals(refs).input_types()
-        staged = str(module.trace(*inputs))
-    draws = staged.count("sampler.gumbel_argmax_from_probs")
-    assert draws == _DP * config.dspark_block_size
-    # Only the drafted tokens, and the distributions unless each replica
-    # keeps its own, cross the mesh.
-    assert staged.count("mo.distributed.allgather") == (
-        1 if replica_probs else 2
+        return str(module.trace(*inputs))
+
+
+def _head_gemm_widths(staged: str) -> list[int]:
+    """The vocabulary width of every bfloat16 GEMM, the LM head's dtype."""
+    return [
+        int(width)
+        for width in re.findall(
+            r"matmul\(.*-> !mo\.tensor<\[[^\]]*, (\d+)\], bf16", staged
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("sampled", "replica_probs"), [(True, False), (True, True), (False, False)]
+)
+def test_dp4_replica_head_drafts_on_every_device(
+    sampled: bool, replica_probs: bool
+) -> None:
+    """A per-replica draft stages one head per device.
+
+    Every device scores every replica's rows against its own shard of the
+    LM head, one all-to-all hands each device its replica's rows over the
+    whole vocabulary, and each rank then drafts its own rows every
+    position, so a sampled graph holds a draw per device per position. With
+    per-replica distributions each one stays on the device that drew it.
+    The anchors and the sampling parameters reach the replicas in one
+    broadcast per carrier dtype: int64 for the integers and float32 for the
+    floats.
+    """
+    config = dataclasses.replace(_small_config(), vocab_size=128)
+    staged = _staged_replica_head(
+        config, sampled=sampled, replica_probs=replica_probs
     )
+    draws = staged.count("sampler.gumbel_argmax_from_probs")
+    assert draws == (_DP * config.dspark_block_size if sampled else 0)
+    # The block rows, the drafted tokens, and the distributions unless each
+    # replica keeps its own, cross the mesh.
+    assert staged.count("mo.distributed.allgather") == (
+        3 if sampled and not replica_probs else 2
+    )
+    assert staged.count("mo.distributed.all_to_all") == 1
+    assert staged.count("mo.distributed.broadcast") == (2 if sampled else 1)
+    assert _head_gemm_widths(staged) == [config.vocab_size // _DP] * _DP
 
 
 class _GreedyHead(Module[..., tuple[Tensor, ...]]):

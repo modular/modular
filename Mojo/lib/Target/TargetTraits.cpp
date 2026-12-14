@@ -18,6 +18,7 @@
 #include "mlir/IR/MLIRContext.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/ManagedStatic.h"
@@ -67,7 +68,8 @@ void printSupportedEmissionKinds(llvm::raw_ostream &os, unsigned indent) {
   // Deduplicate across targets: one row per (kind, description), listing the
   // targets that share it.
   llvm::SmallVector<const TargetTraits *> targets;
-  for (const TargetTraits *traits : TargetTraitsRegistry::get().targets()) {
+  for (const TargetTraits *traits :
+       TargetTraitsRegistry::get().resolvedTargets()) {
     if (!traits->supportedEmissionKinds().empty())
       targets.push_back(traits);
   }
@@ -150,7 +152,8 @@ ErrorOr<EmitAs> TargetTraits::emitAsForKind(llvm::StringRef kind) const {
 }
 
 bool isKnownEmissionKind(llvm::StringRef kind) {
-  for (const TargetTraits *traits : TargetTraitsRegistry::get().targets()) {
+  for (const TargetTraits *traits :
+       TargetTraitsRegistry::get().resolvedTargets()) {
     for (const TargetTraits::EmissionKind &emissionKind :
          traits->supportedEmissionKinds())
       if (emissionKind.kind == kind)
@@ -162,7 +165,8 @@ bool isKnownEmissionKind(llvm::StringRef kind) {
 const TargetTraits *traitsForAcceleratorArch(llvm::StringRef arch) {
   if (arch.empty())
     return nullptr;
-  for (const TargetTraits *traits : TargetTraitsRegistry::get().targets()) {
+  for (const TargetTraits *traits :
+       TargetTraitsRegistry::get().resolvedTargets()) {
     for (const TargetTraits::AcceleratorArch &accel :
          traits->supportedAcceleratorArchs())
       if (accel.arch == arch)
@@ -176,12 +180,32 @@ static llvm::ManagedStatic<TargetTraitsRegistry> theTraitsRegistry;
 TargetTraitsRegistry &TargetTraitsRegistry::get() { return *theTraitsRegistry; }
 
 void TargetTraitsRegistry::add(std::unique_ptr<TargetTraits> traits) {
-  Targets.push_back(traits.get());
-  OwnedTargets.push_back(std::move(traits));
+  allTargets.push_back(traits.get());
+  ownedTargets.push_back(std::move(traits));
 }
 
-void TargetTraitsRegistry::addExternal(const TargetTraits *traits) {
-  Targets.push_back(traits);
+void TargetTraitsRegistry::addPlugins(const TargetTraits *traits) {
+  allTargets.push_back(traits);
+  pluginTargets.push_back(traits);
+}
+
+llvm::SmallVector<const TargetTraits *>
+TargetTraitsRegistry::resolvedTargets() const {
+  llvm::SmallVector<const TargetTraits *> targets;
+  llvm::StringSet<> names;
+  auto addUnlessNamed = [&](const TargetTraits *traits) {
+    if (names.insert(traits->name()).second)
+      targets.push_back(traits);
+  };
+
+  // A plugin's target shadows a built-in target of the same name, as in
+  // `lookup`. Static initialization can register the built-in one first, so
+  // the walk reads `pluginTargets` before `allTargets`.
+  for (const TargetTraits *traits : pluginTargets)
+    addUnlessNamed(traits);
+  for (const TargetTraits *traits : allTargets)
+    addUnlessNamed(traits);
+  return targets;
 }
 
 ErrorOr<const TargetTraits *>
@@ -190,7 +214,7 @@ TargetTraitsRegistry::lookup(const llvm::Triple &triple) const {
   // a direct self-match.
   const TargetTraits *result = [&]() -> const TargetTraits * {
     const TargetTraits *directMatch = nullptr;
-    for (const TargetTraits *traits : Targets) {
+    for (const TargetTraits *traits : allTargets) {
       const TargetTraits *resolved = traits->resolve(triple);
       if (!resolved)
         continue;

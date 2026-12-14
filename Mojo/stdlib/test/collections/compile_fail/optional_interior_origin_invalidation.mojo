@@ -18,7 +18,7 @@ from std.collections import OptionalReg
 # A reference vended by an `Optional` carries an interior origin, so
 # reassigning the `Optional` or calling a `mut self` method on it invalidates
 # the reference at compile time. The same holds for pattern bindings on
-# `Optional`, `OptionalReg` and `__union` payloads.
+# `Optional`, `OptionalReg` and `union` payloads.
 
 
 def value_then_reassign():
@@ -90,7 +90,7 @@ def optional_reg_if_case_then_reassign():
         print(payload)
 
 
-__union E:
+union E:
     case text(String)
     case list(List[Int])
 

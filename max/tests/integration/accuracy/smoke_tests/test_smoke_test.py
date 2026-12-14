@@ -298,7 +298,7 @@ def test_max_get_server_cmd_variant_resolves_yaml(
     """
     monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
 
-    variant = "google/gemma-3-27b-it__modulev3"
+    variant = "google/gemma-4-31B-it__modulev3"
     recipe_path = MODEL_RECIPES[variant]
     cmd, _ = smoke_test.get_server_cmd(
         "max", variant, gpu_spec=("NVIDIA L40S", 1)
@@ -317,24 +317,22 @@ def test_max_get_server_cmd_variant_resolves_yaml(
     assert "--trust-remote-code" not in cmd
 
 
-@pytest.mark.parametrize(
-    ("variant", "pinned"),
-    [
-        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", True),
-        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3", True),
-        ("google/gemma-4-31B-it__cascade", False),
-    ],
-)
-def test_max_rows_pin_the_server_their_recipe_names(
-    monkeypatch: MonkeyPatch, variant: str, pinned: bool
+@pytest.mark.parametrize("framework", ["max-ci", "max"])
+def test_max_rows_serve_on_max_serves_default(
+    monkeypatch: MonkeyPatch, framework: str
 ) -> None:
-    # max serve would pick Mach for the ModuleV3 Llama and Nemotron rows; they
-    # stay on the standard server unless the recipe asks for Cascade.
-    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
-    cmd, _ = smoke_test.get_server_cmd(
-        "max", variant, gpu_spec=("NVIDIA B200", 1)
+    # Smoke tests what max serve picks with no flag; --legacy comes only
+    # from --serve-extra-args.
+    monkeypatch.setattr(
+        smoke_test, "_inside_bazel", lambda: framework == "max-ci"
     )
-    assert ("--no-cascade" in cmd) is pinned
+    cmd, _ = smoke_test.get_server_cmd(
+        framework,
+        "meta-llama/Llama-3.1-8B-Instruct__modulev3",
+        gpu_spec=("NVIDIA B200", 1),
+    )
+    assert not {"--legacy", "--no-cascade"} & set(cmd)
+    assert not any(arg.startswith("--cascade") for arg in cmd)
 
 
 def test_merge_serve_extra_args_appends_when_absent() -> None:
@@ -405,20 +403,14 @@ def test_cascade_gate_admits_max_and_mach_only() -> None:
     smoke_test.cascade_gate("vllm", cascade=False)
 
 
-def test_cascade_run_is_text_only() -> None:
-    # The key is a vision model, so the Cascade flag is what drops the images.
-    assert smoke_test.runs_vision(CASCADE_KEY, cascade=False)
-    assert not smoke_test.runs_vision(CASCADE_KEY, cascade=True)
-    assert smoke_test.tasks_for(CASCADE_KEY, cascade=False, override=()) == [
+def test_the_gemma_cascade_row_runs_vision() -> None:
+    assert smoke_test.tasks_for(CASCADE_KEY, override=()) == [
         smoke_test.VISION_TASK,
         smoke_test.TEXT_TASK,
-    ]
-    assert smoke_test.tasks_for(CASCADE_KEY, cascade=True, override=()) == [
-        smoke_test.TEXT_TASK
     ]
 
 
 def test_override_tasks_win_over_the_cascade_default() -> None:
-    assert smoke_test.tasks_for(
-        CASCADE_KEY, cascade=True, override=("babilong_qa1",)
-    ) == ["babilong_qa1"]
+    assert smoke_test.tasks_for(CASCADE_KEY, override=("babilong_qa1",)) == [
+        "babilong_qa1"
+    ]

@@ -33,7 +33,7 @@ from std.math.uutils import ualign_down
 from std.math import ceildiv
 from std.sys import simd_width_of, align_of, size_of
 
-from layout import DefaultEngine, TensorEngine, TileTensor, row_major
+from layout import DefaultEngine, TensorEngine, TileTensor
 from layout.layout import TensorLayout
 from layout.tma_async import SharedMemBarrier
 from max.gpu import (
@@ -295,20 +295,20 @@ def _allgather_p2p_kernel[
     var my_sig = rank_sigs[_my_rank]
 
     comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
-    var src_ptrs_rr = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> SrcPtrType: rebind[SrcPtrType](
+    var src_ptrs_rr = Array[SrcPtrType, ngpus](
+        fill_with_unrolled=lambda [i](): rebind[SrcPtrType](
             src_tensors[circular_add[ngpus](_my_rank, i)].unsafe_ptr()
         )
     )
 
     comptime OutPtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-    var out_ptrs_rr = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> OutPtrType: outputs[
+    var out_ptrs_rr = Array[OutPtrType, ngpus](
+        fill_with_unrolled=lambda [i](): outputs[
             circular_add[ngpus](_my_rank, i)
         ]
     )
-    var lengths_rr = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> Int: Int(
+    var lengths_rr = Array[Int, ngpus](
+        fill_with_unrolled=lambda [i](): Int(
             lengths[circular_add[ngpus](_my_rank, i)]
         )
     )
@@ -683,8 +683,8 @@ def _allgather_relay_kernel[
         # comptime-indexed Array of the `ngpus - 1` live destinations stays
         # in registers and drops the skip-self test from the inner loop.
         comptime OutPtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-        var dst_ptrs = Array[_, ngpus - 1](
-            fill_with_unrolled=lambda [k: Int]() -> OutPtrType: peer_out_ptrs[
+        var dst_ptrs = Array[OutPtrType, ngpus - 1](
+            fill_with_unrolled=lambda [k](): peer_out_ptrs[
                 circular_add[ngpus](src_idx, k + 1) * ngpus + src_idx
             ]
         )
@@ -916,36 +916,32 @@ def _allgather_p2p[
     comptime SrcType = TileTensor[
         dtype, in_layout, ImmOrigin(in_origin), Engine=in_engine
     ]
-    var group_srcs = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> SrcType: input_buffers[
-            group_start + i
-        ].as_imm()
+    var group_srcs = Array[SrcType, group_size](
+        fill_with_unrolled=lambda [i](): input_buffers[group_start + i].as_imm()
     )
-    var lengths = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> Int: input_buffers[
+    var lengths = Array[Int, group_size](
+        fill_with_unrolled=lambda [i](): input_buffers[
             group_start + i
         ].num_elements()
     )
 
     # Prepare output pointers: this device's own slice of the world outputs.
     comptime OutPtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-    var output_ptrs = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> OutPtrType: rebind[OutPtrType](
+    var output_ptrs = Array[OutPtrType, group_size](
+        fill_with_unrolled=lambda [i](): rebind[OutPtrType](
             output_buffers[my_rank * group_size + i].unsafe_ptr()
         )
     )
 
     # This device's GROUP's signal pointers, re-indexed to [0, group_size).
     # Byte-identical to `rank_sigs` for a full-world collective.
-    var group_sigs = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> Pointer[
-            Signal, MutAnyOrigin
-        ]: rank_sigs[group_start + i]
+    var group_sigs = Array[Pointer[Signal, MutAnyOrigin], group_size](
+        fill_with_unrolled=lambda [i](): rank_sigs[group_start + i]
     )
 
     # Build Int32 versions for passing to GPU kernels.
-    var lengths_i32 = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> Int32: Int32(lengths[i])
+    var lengths_i32 = Array[Int32, group_size](
+        fill_with_unrolled=lambda [i](): Int32(lengths[i])
     )
 
     # Relay path: with an even number of groups, adjacent groups pair up and
@@ -965,22 +961,20 @@ def _allgather_p2p[
             pair_base + group_size if group_start == pair_base else pair_base
         )
 
-        var peer_srcs = Array[_, group_size](
-            fill_with_unrolled=lambda [i: Int]() -> SrcType: input_buffers[
+        var peer_srcs = Array[SrcType, group_size](
+            fill_with_unrolled=lambda [i](): input_buffers[
                 peer_start + i
             ].as_imm()
         )
-        var peer_lengths = Array[_, group_size](
-            fill_with_unrolled=lambda [i: Int]() -> Int32: Int32(
+        var peer_lengths = Array[Int32, group_size](
+            fill_with_unrolled=lambda [i](): Int32(
                 input_buffers[peer_start + i].num_elements()
             )
         )
         # `[d * group_size + s]`: the buffer on the peer group's rank `d` that
         # receives its rank `s`.
-        var peer_output_ptrs = Array[_, group_size * group_size](
-            fill_with_unrolled=lambda [k: Int]() -> OutPtrType: rebind[
-                OutPtrType
-            ](
+        var peer_output_ptrs = Array[OutPtrType, group_size * group_size](
+            fill_with_unrolled=lambda [k](): rebind[OutPtrType](
                 output_buffers[
                     (peer_start + k // group_size) * group_size + k % group_size
                 ].unsafe_ptr()
@@ -1002,11 +996,9 @@ def _allgather_p2p[
         ](pair_max_length * size_of[dtype]())
 
         if pair_max_length > 0 and recipe.relay_percent > 0:
-            var relay_sigs = Array[_, 2 * group_size](
-                fill_with=lambda (i: Int) -> Pointer[
-                    Signal, MutAnyOrigin
-                ]: rank_sigs[pair_base + i]
-            )
+            var relay_sigs = Array[
+                Pointer[Signal, MutAnyOrigin], 2 * group_size
+            ](fill_with=lambda i: rank_sigs[pair_base + i])
 
             return _allgather_p2p_relay(
                 output_ptrs,
@@ -1227,8 +1219,8 @@ def allgather[
             )
         else:
             comptime OutputTensorType = type_of(output_buffers[0])
-            var my_outputs = Array[_, ngpus](
-                fill_with_unrolled=lambda [i: Int]() -> OutputTensorType: (
+            var my_outputs = Array[OutputTensorType, ngpus](
+                fill_with_unrolled=lambda [i](): (
                     output_buffers[my_rank * ngpus + i]
                 )
             )
@@ -1243,131 +1235,4 @@ def allgather[
         _max_num_blocks,
         ctx,
         my_rank,
-    )
-
-
-@inline(.always)
-def allgather_rows_slice[
-    dtype: DType,
-    ngpus: Int,
-    in_layout: TensorLayout,
-    in_origin: Origin,
-    out_layout: TensorLayout,
-    out_origin: MutOrigin,
-    in_engine: TensorEngine,
-    out_engine: TensorEngine,
-](
-    input_buffers: Array[
-        TileTensor[dtype, in_layout, in_origin, Engine=in_engine], ngpus
-    ],
-    output_buffers: Array[
-        TileTensor[mut=True, dtype, out_layout, out_origin, Engine=out_engine],
-        ngpus * ngpus,
-    ],
-    rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
-    row_elems: Int,
-    ctx: DeviceContext,
-    my_rank: Int,
-    _max_num_blocks: Optional[Int] = None,
-) raises:
-    """Per-device all-gather in which each device keeps only its own row block.
-
-    Every device holds a row-major `[rows, row_elems]` shard of one tensor
-    (typically a column-sharded GEMM output). Device `d` receives rows
-    `[d * rows / ngpus, (d + 1) * rows / ngpus)` of EVERY peer's shard, so
-    `output_buffers[d * ngpus + j]` holds that row block of shard `j`.
-    Concatenating those blocks along the column axis gives the same bytes as
-    `allgather` + concat + a row slice, with `ngpus` times fewer bytes moved.
-
-    A row block is contiguous in a row-major shard, so this is `allgather`
-    over per-reader windows: the pointer each reader pulls from peer `j` is
-    offset by `my_rank` row blocks. Barriers, P2P/TMA paths and the signal
-    protocol are `allgather`'s own.
-
-    Data movement only; no arithmetic touches the elements, so the result is
-    bit-identical to the reference composition for every dtype.
-
-    Parameters:
-        dtype: Data type of the tensor elements.
-        ngpus: Number of devices; one full-world group.
-        in_layout: Layout of the input TileTensors.
-        in_origin: Origin of the input TileTensors.
-        out_layout: Layout of the output TileTensors.
-        out_origin: Origin of the output TileTensors.
-        in_engine: Engine of the input TileTensors.
-        out_engine: Engine of the output TileTensors.
-
-    Args:
-        input_buffers: Every device's flat `[rows * row_elems]` shard, indexed
-            by GLOBAL device rank. All shards must be the same size.
-        output_buffers: Every device's `ngpus` outputs, laid out
-            `[device * ngpus + source]`, each `rows / ngpus * row_elems`
-            elements.
-        rank_sigs: All `ngpus` devices' Signal pointers.
-        row_elems: Elements per row (the product of all dimensions after the
-            first).
-        ctx: Device context for THIS GPU.
-        my_rank: GLOBAL rank of this GPU in `[0, ngpus)`.
-        _max_num_blocks: Maximum number of blocks for kernel launch (optional).
-
-    Raises:
-        Error: The shards differ in size, `rows` is not a multiple of `ngpus`,
-            a row block is not a multiple of 16 bytes (the window offset must
-            stay vector-aligned), or an output buffer is not one row block.
-    """
-    comptime assert ngpus >= 2, "allgather_rows_slice requires at least 2 GPUs"
-
-    var total = input_buffers[0].num_elements()
-    comptime for i in range(1, ngpus):
-        if input_buffers[i].num_elements() != total:
-            raise Error(
-                "allgather_rows_slice requires the same shard size on every"
-                " device"
-            )
-    if row_elems <= 0 or total % row_elems != 0:
-        raise Error(
-            "allgather_rows_slice: shard size is not a whole number of rows"
-        )
-    var rows = total // row_elems
-    if rows % ngpus != 0:
-        raise Error(
-            String(
-                (
-                    "allgather_rows_slice requires the row count to be a"
-                    " multiple of the device count: "
-                ),
-                rows,
-                " rows over ",
-                ngpus,
-                " devices",
-            )
-        )
-    var slice_elems = (rows // ngpus) * row_elems
-    if (slice_elems * size_of[dtype]()) % 16 != 0:
-        raise Error(
-            "allgather_rows_slice requires each device's row block to be a"
-            " multiple of 16 bytes"
-        )
-    # A rejected peer must not leave other ranks spinning at the barrier.
-    comptime for j in range(ngpus * ngpus):
-        if output_buffers[j].num_elements() != slice_elems:
-            raise Error(
-                "allgather_rows_slice: an output buffer is not one row block"
-            )
-
-    # Reader-specific windows: this device pulls its own row block from every
-    # peer. The windows keep the input type so `allgather` is reused as is.
-    comptime InTileType = type_of(input_buffers[0])
-    var windows = Array[InTileType, ngpus](
-        fill_with_unrolled=lambda [j: Int]() -> InTileType: rebind[InTileType](
-            TileTensor(
-                input_buffers[j]
-                .unsafe_ptr()
-                .unsafe_offset(my_rank * slice_elems),
-                row_major(slice_elems),
-            )
-        )
-    )
-    return allgather(
-        windows, output_buffers, rank_sigs, ctx, my_rank, _max_num_blocks
     )

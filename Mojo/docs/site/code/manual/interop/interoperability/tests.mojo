@@ -24,6 +24,7 @@
 #   - Python loading the library through `ctypes`
 #   - Calling the library from C++ or Rust
 from std.ffi import c_int, c_long, c_size_t, external_call
+from std.memory import ImmOpaquePointer
 from std.sys import size_of
 from std.testing import assert_equal, assert_true
 
@@ -76,8 +77,8 @@ def test_struct_by_pointer() raises:
 
 
 def ascending(
-    a: ImmOpaquePointer[ImmUntrackedOrigin],
-    b: ImmOpaquePointer[ImmUntrackedOrigin],
+    a: ImmOpaquePointer[ImmUnsafeUntrackedOrigin],
+    b: ImmOpaquePointer[ImmUnsafeUntrackedOrigin],
 ) abi(.c) -> c_int:
     var a_value = a.unsafe_bitcast[c_int]()[]
     var b_value = b.unsafe_bitcast[c_int]()[]

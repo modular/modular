@@ -354,10 +354,10 @@ def _scale_and_accumulate[
 ):
     # Load the per-column scale values for the B matrix.
     comptime ScaleType = SIMD[.float32, simd_width]
-    var b_scale = Array[_, tile_n](
-        fill_with=lambda (col: Int) -> ScaleType: b_scale_ptr.unsafe_load[
-            width=simd_width
-        ](col * simd_width).cast[.float32]()
+    var b_scale = Array[ScaleType, tile_n](
+        fill_with=lambda col: b_scale_ptr.unsafe_load[width=simd_width](
+            col * simd_width
+        ).cast[.float32]()
     )
 
     @inline(.always)
@@ -828,10 +828,10 @@ struct _MatmulQInt4Kernel_neon_dotprod(_MatmulQInt4Kernel):
 
         comptime AType = SIMD[.int8, 16]
         comptime for k in range(0, group_size, 16):
-            var a_tile = Array[_, tile_m](
-                fill_with=lambda (row: Int) -> AType: a_ptr.unsafe_load[
-                    width=16
-                ](row * group_size + k)
+            var a_tile = Array[AType, tile_m](
+                fill_with=lambda row: a_ptr.unsafe_load[width=16](
+                    row * group_size + k
+                )
             )
 
             comptime for lane in range(4):

@@ -74,7 +74,7 @@ def test_sort_small_3() raises:
 
     _small_sort[length](
         list,
-        lambda (lhs: Int, rhs: Int) -> Bool: lhs < rhs,
+        lambda lhs, rhs: lhs < rhs,
     )
 
     var expected = [1, 2, 9]
@@ -172,7 +172,7 @@ def test_sort3_dupe_elements() raises:
         for i in range(length):
             assert_equal(expected[i], list[i])
 
-    test(lambda (lhs: Int, rhs: Int) -> Bool: lhs < rhs)
+    test(lambda lhs, rhs: lhs < rhs)
 
 
 def test_sort4() raises:

@@ -13,6 +13,7 @@
 #
 
 from std.complex import ComplexFloat32, ComplexFloat64
+from std.memory import OpaquePointer
 
 from max.gpu.host import hipStream_t
 

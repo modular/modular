@@ -26,12 +26,11 @@ from std.testing import TestSuite, assert_equal
 def test_sharing_digits_allow_reuse() raises:
     """Adjacent allocations share a block when their digit is 1."""
     comptime alignments: Array[Int, 2] = [64, 64]
-    comptime static_sizes: Array[Int, 2] = [100, 50]
-    var runtime_sizes: Array[Int, 0] = []
+    var sizes: Array[Int, 2] = [100, 50]
 
     # Rows are "01" and "10": allocation 1 fits inside allocation 0's block.
-    var result = mgp_buffer_plan[alignments, "0110", static_sizes](
-        runtime_sizes
+    var result = mgp_buffer_plan[alignments, "0110", Array[Int, 0](fill=0), 0](
+        sizes
     )
 
     assert_equal(result[0], 100)
@@ -43,12 +42,38 @@ def test_zero_digits_keep_allocations_apart() raises:
     """With no sharing digits set, each allocation gets its own block."""
     comptime alignments: Array[Int, 2] = [64, 64]
     comptime can_share: StaticString = "0000"
-    comptime static_sizes: Array[Int, 2] = [100, 50]
-    var runtime_sizes: Array[Int, 0] = []
+    var sizes: Array[Int, 2] = [100, 50]
 
-    var result = mgp_buffer_plan[alignments, can_share, static_sizes](
-        runtime_sizes
-    )
+    var result = mgp_buffer_plan[
+        alignments, can_share, Array[Int, 0](fill=0), 0
+    ](sizes)
+
+    assert_equal(result[0], 178)
+    assert_equal(result[1][0], 0)
+    assert_equal(result[1][1], 128)
+
+
+def test_runtime_allocations_follow_static_ones() raises:
+    """Runtime allocations start after the static bytes, aligned up."""
+    comptime alignments: Array[Int, 1] = [64]
+    comptime static_offsets: Array[Int, 2] = [0, 128]
+    var sizes: Array[Int, 1] = [100]
+
+    var result = mgp_buffer_plan[alignments, "0", static_offsets, 178](sizes)
+
+    assert_equal(result[0], 292)
+    assert_equal(result[1][0], 0)
+    assert_equal(result[1][1], 128)
+    assert_equal(result[1][2], 192)
+
+
+def test_static_only_plan_returns_static_offsets() raises:
+    """With no runtime allocations, the plan is the static offsets."""
+    comptime static_offsets: Array[Int, 2] = [0, 128]
+
+    var result = mgp_buffer_plan[
+        Array[Int, 0](fill=0), "", static_offsets, 178
+    ](Array[Int, 0](fill=0))
 
     assert_equal(result[0], 178)
     assert_equal(result[1][0], 0)

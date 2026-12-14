@@ -18,13 +18,13 @@
 # RUN: %mojo %s | FileCheck %s
 
 
-__union Text(Equatable, Hashable, ImplicitlyCopyable, Writable):
+union Text(Equatable, Hashable, ImplicitlyCopyable, Writable):
     case end()
     case text(String)
     case word(Int)
 
 
-__union Outer(ImplicitlyCopyable, Writable):
+union Outer(ImplicitlyCopyable, Writable):
     case inner(Text)
 
 
@@ -51,7 +51,7 @@ struct Node(ImplicitlyCopyable, Movable):
         )
 
 
-__union Box(ImplicitlyCopyable):
+union Box(ImplicitlyCopyable):
     case node(Node)
 
 
@@ -104,7 +104,7 @@ def increment(value: Int) -> Int:
     return value + 1
 
 
-__union Event(ImplicitlyCopyable):
+union Event(ImplicitlyCopyable):
     case callback(Callback)
     case number(Int)
 
@@ -166,7 +166,7 @@ def invoke_reloaded(event: Event) -> Int:
             return n
 
 
-__union Choice(Equatable, ImplicitlyCopyable):
+union Choice(Equatable, ImplicitlyCopyable):
     case big(Int, Int)
     case small(Int)
     case end()
@@ -196,7 +196,7 @@ struct Padded(Equatable, ImplicitlyCopyable):
     var word: Int
 
 
-__union Record(Equatable, ImplicitlyCopyable):
+union Record(Equatable, ImplicitlyCopyable):
     case big(Int, Int, Int)
     case padded(Padded)
 
@@ -212,7 +212,7 @@ def padded() -> Record:
     return value
 
 
-__union OuterChoice(Equatable, ImplicitlyCopyable):
+union OuterChoice(Equatable, ImplicitlyCopyable):
     case big(Int, Int, Int, Int)
     case inner(Choice)
 

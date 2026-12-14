@@ -113,9 +113,7 @@ def test_a_hybrid_is_capped_at_exactly_what_its_slab_admits() -> None:
 
     # A state can only live on a slab, so the legacy opt-out does not apply.
     assert (
-        max_seq_len_fitting_in_cache(
-            params, BUDGET, is_di_enabled=False, model_name="Qwen/Qwen3-8B"
-        )
+        max_seq_len_fitting_in_cache(params, BUDGET, model_name="Qwen/Qwen3-8B")
         == cap
     )
 

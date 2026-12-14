@@ -470,15 +470,15 @@ def main() raises:
     )
     var host_w = List(length=ROUNDS * MAX_TOK * TOP_K, fill=Float32(0))
     # Expected and returned outputs per rank, for the check.
-    var host_exp = List(
+    var host_exp = List[List[Scalar[input_type]]](
         length=N_RANKS,
-        fill_with=lambda (_i: Int) -> List[Scalar[input_type]]: List(
+        fill_with=lambda _i: List(
             length=ROUNDS * MAX_TOK * HIDDEN, fill=Scalar[input_type](0)
         ),
     )
-    var host_got = List(
+    var host_got = List[List[Scalar[input_type]]](
         length=N_RANKS,
-        fill_with=lambda (_i: Int) -> List[Scalar[input_type]]: List(
+        fill_with=lambda _i: List(
             length=ROUNDS * MAX_TOK * HIDDEN, fill=Scalar[input_type](0)
         ),
     )

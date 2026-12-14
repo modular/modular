@@ -23,6 +23,7 @@
 # RUN: export ASAN_OPTIONS=abort_on_error=1
 # RUN: not not %t 2>&1 | FileCheck %s
 
+from std.memory import alloc
 from std.sys import argv
 
 

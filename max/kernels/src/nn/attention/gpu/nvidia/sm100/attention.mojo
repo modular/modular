@@ -29,10 +29,11 @@ comptime EnableForcedOrdering = get_defined_bool[
 comptime EnableEarlyAdd = get_defined_bool["FA4AddEarly", False]()
 
 # Programmatic Dependent Launch level for the SM100 MHA prefill kernel.  On by
-# default so back-to-back attention grids in a stream overlap launch/prologue
-# latency; disable with `-D MHA_PDL=false`.  When > OFF the kernel emits
-# `wait_on_dependent_grids()` / `launch_dependent_grids()` and the dispatch
-# attaches the PROGRAMMATIC_STREAM_SERIALIZATION launch attribute.
+# default so a grid can be launched while its predecessor in the stream is
+# still running; the kernel waits for that predecessor before its first load
+# of device memory.  Disable with `-D MHA_PDL=false`.  When > OFF the kernel
+# emits `wait_on_dependent_grids()` / `launch_dependent_grids()` and the
+# dispatch attaches the PROGRAMMATIC_STREAM_SERIALIZATION launch attribute.
 comptime MHA_PDL_LEVEL = PDLLevel.OVERLAP_AT_END if get_defined_bool[
     "MHA_PDL", True
 ]() else PDLLevel.OFF

@@ -1916,7 +1916,7 @@ CValue IREmitter::emitCallUnchecked(RValue callee,
   // custom error message with a nice fixit that pulls a "comptime" around the
   // call.
   auto isPValue = [](ASTExprAnd<AnyValue> arg) { return arg.ir.getIfPValue(); };
-  if (llvm::all_of(argumentValues, isPValue) &&
+  if (!isSpeculativeEmitting && llvm::all_of(argumentValues, isPValue) &&
       !ASTType(calleeSig.getUserResultType()).isNoneType()) {
     for (auto [argIdx, argValAndExpr] : llvm::enumerate(argumentValues)) {
       auto argType = argValAndExpr.ir.getIfPValue().getRValueType();

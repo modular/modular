@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Tensor Memory Accelerator descriptor encoding (`M_driver_tma.h`)."""
 
-from std.memory import MutOpaquePointer
+from std.memory import MutOpaquePointer, OpaquePointer
 
 from ..plugin import RawDriver, raise_on_error
 from ..plugins import (

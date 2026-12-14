@@ -30,16 +30,24 @@ from .exchange import (
     combine,
     combine_finish,
     combine_local,
+    combine_send_one_device,
     combine_start,
+    combine_wait_one_device,
     dispatch,
     dispatch_finish,
     dispatch_local,
+    dispatch_one_device,
     dispatch_start,
     distributed_combine,
     distributed_dispatch,
     grouped_matmul_bounds,
 )
-from .mega_ffn import mega_ffn_combine_send, mega_ffn_fused
+from .mega_ffn import (
+    mega_ffn_combine_send,
+    mega_ffn_fused,
+    mega_ffn_w4a8_combine_send,
+    mega_ffn_w4a8_combine_send_one_device,
+)
 
 __all__ = [
     "EPBuffers",
@@ -51,14 +59,19 @@ __all__ = [
     "combine",
     "combine_finish",
     "combine_local",
+    "combine_send_one_device",
     "combine_start",
+    "combine_wait_one_device",
     "dispatch",
     "dispatch_finish",
     "dispatch_local",
+    "dispatch_one_device",
     "dispatch_start",
     "distributed_combine",
     "distributed_dispatch",
     "grouped_matmul_bounds",
     "mega_ffn_combine_send",
     "mega_ffn_fused",
+    "mega_ffn_w4a8_combine_send",
+    "mega_ffn_w4a8_combine_send_one_device",
 ]

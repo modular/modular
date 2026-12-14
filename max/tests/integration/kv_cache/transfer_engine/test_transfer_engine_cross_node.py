@@ -74,10 +74,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--role", choices=["sender", "receiver"], required=True)
     p.add_argument(
         "--sender-addr",
-        default=os.environ.get("MAX_SERVE_DI_BIND_ADDRESS"),
-        required=os.environ.get("MAX_SERVE_DI_BIND_ADDRESS") is None,
-        help="ZMQ address the sender binds (receiver connects to this). "
-        "Defaults to MAX_SERVE_DI_BIND_ADDRESS if set.",
+        required=True,
+        help="ZMQ address the sender binds (receiver connects to this).",
     )
     p.add_argument("--bytes-per-page", type=int, default=65536)
     p.add_argument(

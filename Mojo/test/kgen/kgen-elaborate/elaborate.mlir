@@ -1851,6 +1851,8 @@ kgen.generator @gen_structs(%arg0: !kgen.struct<(index, !kgen.pointer<none>)>, %
 
 // Non-concrete witness table entries.
 
+// CHECK-DAG: #[[ART4:memory_handle[0-9]*]] = #interp.memory_handle<{{.*}}use_fooable,T={{.*}}Contrived,n=3{{.*}}ret <4 x i64> splat (i64 14)
+// CHECK-DAG: #[[ART8:memory_handle[0-9]*]] = #interp.memory_handle<{{.*}}use_fooable,T={{.*}}Contrived,n=7{{.*}}ret <8 x i64> splat (i64 14)
 // CHECK-LABEL: kgen.struct.instance @"Contrived,n=3"
 // CHECK-LABEL: kgen.struct.instance @"Contrived,n=7"
 kgen.struct.generator @Contrived<n: index> = struct_inst<"Contrived"(data: index)> {
@@ -1904,18 +1906,23 @@ kgen.generator @gen_structs(%arg0: !kgen.struct<(index)>) {
   // CHECK-NEXT: kgen.call {{.*}}Contrived,n=7
   kgen.call @use_fooable<:type #Contrived7, 8>(%arg0) : (!kgen.struct<(index)>) -> !kgen.simd<8, index>
 
-  // CHECK: kgen.param.constant: string = <";
-  // CHECK-SAME: use_fooable,T={{.*}}Contrived,n=3
-  // CHECK-SAME: ret <4 x i64> splat (i64 14)
+  // CHECK-NOT: kgen.param.constant: string
+  // CHECK: kgen.param.constant: pointer<none> = <#interp.memref<{{.*}}#[[ART4]], const_global
   %0 = kgen.compile_offload<current_target(), 2, "", "",
                             :(!kgen.struct<(index)>) -> !kgen.simd<4, index> @use_fooable<:type #Contrived3, 4>>
-                            : !kgen.struct<(string, index)>
-  // CHECK: kgen.param.constant: string = <";
-  // CHECK-SAME: use_fooable,T={{.*}}Contrived,n=7
-  // CHECK-SAME: ret <8 x i64> splat (i64 14)
+                            : !kgen.struct<(pointer<none>, scalar<index>, pointer<none>, scalar<index>)>
+  // CHECK: kgen.param.constant: pointer<none> = <#interp.memref<{{.*}}#[[ART8]], const_global
+  // CHECK-NEXT: kgen.param.constant: scalar<index> = <{{[1-9][0-9]*}}>
+  // CHECK-NEXT: kgen.param.constant: pointer<none> = <#interp.memref<{{.*}}const_global
+  // CHECK-NEXT: kgen.param.constant: scalar<index> = <{{[1-9][0-9]*}}>
+  // CHECK-NEXT: kgen.struct.create
   %1 = kgen.compile_offload<current_target(), 2, "", "",
                             :(!kgen.struct<(index)>) -> !kgen.simd<8, index> @use_fooable<:type #Contrived7, 8>>
-                            : !kgen.struct<(string, index)>
+                            : !kgen.struct<(pointer<none>, scalar<index>, pointer<none>, scalar<index>)>
+  // CHECK-NEXT: hlcf.return
+  %2 = kgen.compile_offload<current_target(), 2, "", "",
+                            :(!kgen.struct<(index)>) -> !kgen.simd<8, index> @use_fooable<:type #Contrived7, 8>>
+                            : !kgen.none
   hlcf.return
 }
 
@@ -2043,19 +2050,19 @@ kgen.generator @multi_field_struct_tests() {
 
 // SourceLoc interpretation
 
-kgen.generator @wrap_source_loc_param<depth: index>() -> !kgen.string always_inline_no_debug {
-  %line, %col, %fileName = kgen.source_loc[depth] loc("source":0:0)
-  hlcf.return %fileName : !kgen.string
+kgen.generator @wrap_source_loc_param<depth: index>() -> !kgen.pointer<scalar<si8>> always_inline_no_debug {
+  %line, %col, %fileName, %fileSize1 = kgen.source_loc[depth] loc("source":0:0)
+  hlcf.return %fileName : !kgen.pointer<scalar<si8>>
 }
 
-kgen.generator @level_zero() -> !kgen.string always_inline_no_debug {
-  %0 = kgen.call @wrap_source_loc_param<1>() : () -> !kgen.string loc("first_call":1:2)
-  hlcf.return %0 : !kgen.string
+kgen.generator @level_zero() -> !kgen.pointer<scalar<si8>> always_inline_no_debug {
+  %0 = kgen.call @wrap_source_loc_param<1>() : () -> !kgen.pointer<scalar<si8>> loc("first_call":1:2)
+  hlcf.return %0 : !kgen.pointer<scalar<si8>>
 }
 
-kgen.generator @level_one() -> !kgen.string always_inline_no_debug {
-  %0 = kgen.call @level_zero() : () -> !kgen.string loc("second_call":3:4)
-  hlcf.return %0 : !kgen.string
+kgen.generator @level_one() -> !kgen.pointer<scalar<si8>> always_inline_no_debug {
+  %0 = kgen.call @level_zero() : () -> !kgen.pointer<scalar<si8>> loc("second_call":3:4)
+  hlcf.return %0 : !kgen.pointer<scalar<si8>>
 }
 
 #sp = #debuginfo.subprogram<sourceName = <"foo">> : !debuginfo.subroutine<() -> (): DW_CC_normal>
@@ -2063,41 +2070,43 @@ kgen.generator @level_one() -> !kgen.string always_inline_no_debug {
 #loc2 = loc(callsite(#loc3 at fused<#sp>["level -2":1:1]))
 #loc1 = loc(callsite(#loc2 at fused<#sp>["level -1":0:0]))
 
-kgen.generator @inlined_source_loc_3() -> !kgen.string always_inline_no_debug {
+kgen.generator @inlined_source_loc_3() -> !kgen.pointer<scalar<si8>> always_inline_no_debug {
   kgen.param.declare depth = <0>
-  %line, %col, %fileName = kgen.source_loc[add(depth, -3)] loc(#loc1)
-  hlcf.return %fileName : !kgen.string
+  %line, %col, %fileName, %fileSize2 = kgen.source_loc[add(depth, -3)] loc(#loc1)
+  hlcf.return %fileName : !kgen.pointer<scalar<si8>>
 }
 
-kgen.generator @inlined_source_loc_1() -> !kgen.string always_inline_no_debug {
+kgen.generator @inlined_source_loc_1() -> !kgen.pointer<scalar<si8>> always_inline_no_debug {
   kgen.param.declare depth = <0>
-  %line, %col, %fileName = kgen.source_loc[add(depth, -1)] loc(#loc1)
-  hlcf.return %fileName : !kgen.string
+  %line, %col, %fileName, %fileSize3 = kgen.source_loc[add(depth, -1)] loc(#loc1)
+  hlcf.return %fileName : !kgen.pointer<scalar<si8>>
 }
 
+// CHECK-DAG: #[[LOC_FILE_1:memory_handle[0-9]*]] = #interp.memory_handle<{{[0-9]+}}, "second_call\00" string>
+// CHECK-DAG: #[[LOC_FILE_2:memory_handle[0-9]*]] = #interp.memory_handle<{{[0-9]+}}, "level -3\00" string>
+// CHECK-DAG: #[[LOC_FILE_3:memory_handle[0-9]*]] = #interp.memory_handle<{{[0-9]+}}, "level -1\00" string>
 // CHECK-LABEL: kgen.func @test_wrap_source_loc_param
-kgen.generator @test_wrap_source_loc_param() -> !kgen.string always_inline_no_debug {
-  // CHECK: kgen.param.constant: string = <"second_call">
+kgen.generator @test_wrap_source_loc_param() -> !kgen.pointer<scalar<si8>> always_inline_no_debug {
+  // CHECK: kgen.param.constant: pointer<scalar<si8>> = <#interp.memref<{{.*}}#[[LOC_FILE_1]], const_global
   // CHECK-NOT: kgen.call
-  kgen.param.apply a = [() -> !kgen.string: @level_one]() loc("param_apply":5:6)
-  %0 = kgen.param.constant : !kgen.string = <a>
-  // CHECK: kgen.param.constant: string = <"level -3">
+  kgen.param.apply a = [() -> !kgen.pointer<scalar<si8>>: @level_one]() loc("param_apply":5:6)
+  %0 = kgen.param.constant : !kgen.pointer<scalar<si8>> = <a>
+  // CHECK: kgen.param.constant: pointer<scalar<si8>> = <#interp.memref<{{.*}}#[[LOC_FILE_2]], const_global
   // CHECK-NOT: kgen.call
-  kgen.param.apply b = [() -> !kgen.string: @inlined_source_loc_3]() loc("param_apply":7:8)
-  %1 = kgen.param.constant : !kgen.string = <b>
-  // CHECK: kgen.param.constant: string = <"level -1">
+  kgen.param.apply b = [() -> !kgen.pointer<scalar<si8>>: @inlined_source_loc_3]() loc("param_apply":7:8)
+  %1 = kgen.param.constant : !kgen.pointer<scalar<si8>> = <b>
+  // CHECK: kgen.param.constant: pointer<scalar<si8>> = <#interp.memref<{{.*}}#[[LOC_FILE_3]], const_global
   // CHECK-NOT: kgen.call
-  kgen.param.apply c = [() -> !kgen.string: @inlined_source_loc_1]() loc("param_apply":9:10)
-  %2 = kgen.param.constant : !kgen.string = <c>
-  hlcf.return %2 : !kgen.string
+  kgen.param.apply c = [() -> !kgen.pointer<scalar<si8>>: @inlined_source_loc_1]() loc("param_apply":9:10)
+  %2 = kgen.param.constant : !kgen.pointer<scalar<si8>> = <c>
+  hlcf.return %2 : !kgen.pointer<scalar<si8>>
 }
 
 // -----
 
 kgen.generator @get_hello_address() -> !kgen.pointer<scalar<si8>> {
-  %0 = kgen.param.constant: string = <"hello">
-  %1 = pop.string.address %0
-  hlcf.return %1 : !kgen.pointer<scalar<si8>>
+  %0 = kgen.param.constant: !kgen.pointer<scalar<si8>> = <string_address("hello")>
+  hlcf.return %0 : !kgen.pointer<scalar<si8>>
 }
 
 kgen.generator @use_string_address<a: !kgen.pointer<scalar<si8>>>() {
@@ -2448,5 +2457,23 @@ kgen.generator @comptime_if_elif_else_arm() -> index {
 // CHECK-NOT: kgen.rebind
 kgen.generator @downcast_in_trait_list_layout(%arg0: !kgen.struct<:!kgen.param_list<!lit.trait<@BaseTrait>> [#kgen.type<array<1, i1>> : !BaseTrait] layout>) {
   %0 = kgen.rebind %arg0 : !kgen.struct<:!kgen.param_list<!lit.trait<@BaseTrait>> [#kgen.type<array<1, i1>> : !BaseTrait] layout> to !kgen.struct<:!kgen.param_list<!lit.trait<@BaseTrait>> [#kgen.downcast<#kgen.type<array<1, i1>> : !kgen.type> : !BaseTrait] layout>
+  hlcf.return
+}
+
+// -----
+
+// A struct alignment that refers to a parameter of a generic signature folds
+// when the signature is bound, not when the elaborator walks the signature.
+
+kgen.generator @aligned_sink<A: index>(%arg0: !kgen.pointer<struct<(index) align(A)>>) {
+  hlcf.return
+}
+
+// CHECK-LABEL: kgen.func @bind_generic_aligned_signature
+// CHECK: kgen.call @"aligned_sink,A=16"(%{{.*}}) : (!kgen.pointer<struct<(index) align(16)>>) -> ()
+kgen.generator @bind_generic_aligned_signature() {
+  kgen.param.declare sink: <index>(!kgen.pointer<struct<(index) align(*(0,0))>>) -> () = <@aligned_sink<*(0,0)>>
+  %0 = pop.stack_allocation 1 x struct<(index) align(16)>
+  kgen.call_param[(!kgen.pointer<struct<(index) align(16)>>) -> (): bind_params(:<index>(!kgen.pointer<struct<(index) align(*(0,0))>>) -> () sink, 16)](%0)
   hlcf.return
 }

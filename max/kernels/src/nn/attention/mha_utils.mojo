@@ -19,6 +19,7 @@ types used by both prefill and decode attention kernels.
 
 from std.math import align_up, ceildiv, iota
 from std.math.uutils import ufloordiv, ualign_up
+from std.builtin._enum import EnumLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.collections import OptionalReg
 from std.sys import (
@@ -34,6 +35,7 @@ from std.sys import (
 from std.sys.info import _accelerator_arch
 
 from std.bit import prev_power_of_two
+from std.memory import MutOpaquePointer
 from max.gpu import WARP_SIZE, lane_id
 from max.gpu.host import DeviceBuffer, default_accelerator
 from max.gpu.host.nvidia.tma import TensorMapSwizzle

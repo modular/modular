@@ -151,7 +151,7 @@ def _verify_results[
         in_dtype, type_of(row_major(Coord(0, num_cols))), MutAnyOrigin
     ]
     var in_tensors = Array[InTensorType, ngpus](
-        fill_with=lambda (i: Int) -> InTensorType: TileTensor(
+        fill_with=lambda i: TileTensor(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_inputs[i].offset_ptr(0)
             ),
@@ -159,9 +159,7 @@ def _verify_results[
         )
     )
     var out_tensors = Array[OutTensorType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref ar_out_dev, imm num_rows
-        } -> OutTensorType: TileTensor(
+        fill_with=lambda i {ref ar_out_dev, imm num_rows}: TileTensor(
             ar_out_dev[i],
             row_major(Coord(num_rows, num_cols)),
         ).as_unsafe_any_origin()
@@ -373,9 +371,7 @@ def _verify_add_results[
         in_dtype, type_of(row_major(Coord(0, num_cols))), MutAnyOrigin
     ]
     var in_tensors = Array[InTensorType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref cb_inputs, imm num_rows
-        } -> InTensorType: TileTensor(
+        fill_with=lambda i {ref cb_inputs, imm num_rows}: TileTensor(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_inputs[i].offset_ptr(0)
             ),
@@ -383,9 +379,7 @@ def _verify_add_results[
         )
     )
     var out_tensors = Array[OutTensorType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref ar_out_dev, imm num_rows
-        } -> OutTensorType: TileTensor(
+        fill_with=lambda i {ref ar_out_dev, imm num_rows}: TileTensor(
             ar_out_dev[i],
             row_major(Coord(num_rows, num_cols)),
         )
@@ -622,7 +616,7 @@ def _verify_noquant_results[
         in_dtype, type_of(row_major(Coord(0, num_cols))), MutAnyOrigin
     ]
     var in_tensors = Array[InTensorType, ngpus](
-        fill_with=lambda (i: Int) -> InTensorType: TileTensor(
+        fill_with=lambda i: TileTensor(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_inputs[i].offset_ptr(0)
             ),
@@ -630,9 +624,7 @@ def _verify_noquant_results[
         )
     )
     var out_tensors = Array[OutTensorType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref ar_out_dev, imm num_rows
-        } -> OutTensorType: TileTensor(
+        fill_with=lambda i {ref ar_out_dev, imm num_rows}: TileTensor(
             ar_out_dev[i],
             row_major(Coord(num_rows, num_cols)),
         ).as_unsafe_any_origin()
@@ -831,10 +823,8 @@ def bench_allreduce_rmsnorm_fp8[
         )
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # TileTensor views for allreduce.
@@ -845,7 +835,7 @@ def bench_allreduce_rmsnorm_fp8[
         in_dtype, type_of(row_major(Coord(0, num_cols))), MutAnyOrigin
     ]
     var in_tensors = Array[InTensorType, ngpus](
-        fill_with=lambda (i: Int) -> InTensorType: TileTensor(
+        fill_with=lambda i: TileTensor(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_inputs[i].unsafe_ptr()
             ),
@@ -853,9 +843,7 @@ def bench_allreduce_rmsnorm_fp8[
         )
     )
     var ar_out_tensors = Array[OutTensorType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref ar_out_dev, imm num_rows
-        } -> OutTensorType: TileTensor(
+        fill_with=lambda i {ref ar_out_dev, imm num_rows}: TileTensor(
             ar_out_dev[i],
             row_major(Coord(num_rows, num_cols)),
         )
@@ -963,44 +951,28 @@ def bench_allreduce_rmsnorm_fp8[
         return buffer.unsafe_ptr().as_unsafe_any_origin()
 
     var fused_fp8_out_ptrs = Array[Fp8PtrType, ngpus](
-        fill_with=lambda (i: Int) {ref} -> Fp8PtrType: dbuffer_ptr(
-            fused_fp8_out_dev[i]
-        )
+        fill_with=lambda i {ref}: dbuffer_ptr(fused_fp8_out_dev[i])
     )
     var fused_scales_ptrs = Array[ScalePtrType, ngpus](
-        fill_with=lambda (i: Int) {ref} -> ScalePtrType: dbuffer_ptr(
-            fused_scales_dev[i]
-        )
+        fill_with=lambda i {ref}: dbuffer_ptr(fused_scales_dev[i])
     )
     var fully_fused_fp8_out_ptrs = Array[Fp8PtrType, ngpus](
-        fill_with=lambda (i: Int) {ref} -> Fp8PtrType: dbuffer_ptr(
-            fully_fused_fp8_out_dev[i]
-        )
+        fill_with=lambda i {ref}: dbuffer_ptr(fully_fused_fp8_out_dev[i])
     )
     var fully_fused_scales_ptrs = Array[ScalePtrType, ngpus](
-        fill_with=lambda (i: Int) {ref} -> ScalePtrType: dbuffer_ptr(
-            fully_fused_scales_dev[i]
-        )
+        fill_with=lambda i {ref}: dbuffer_ptr(fully_fused_scales_dev[i])
     )
     var fused_add_fp8_out_ptrs = Array[Fp8PtrType, ngpus](
-        fill_with=lambda (i: Int) {ref} -> Fp8PtrType: dbuffer_ptr(
-            fused_add_fp8_out_dev[i]
-        )
+        fill_with=lambda i {ref}: dbuffer_ptr(fused_add_fp8_out_dev[i])
     )
     var fused_add_scales_ptrs = Array[ScalePtrType, ngpus](
-        fill_with=lambda (i: Int) {ref} -> ScalePtrType: dbuffer_ptr(
-            fused_add_scales_dev[i]
-        )
+        fill_with=lambda i {ref}: dbuffer_ptr(fused_add_scales_dev[i])
     )
     var residual_output_ptrs = Array[ResPtrType, ngpus](
-        fill_with=lambda (i: Int) {ref} -> ResPtrType: dbuffer_ptr(
-            residual_out_dev[i]
-        )
+        fill_with=lambda i {ref}: dbuffer_ptr(residual_out_dev[i])
     )
     var norm_out_tensors = Array[OutTensorType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref norm_out_dev, imm num_rows
-        } -> OutTensorType: TileTensor(
+        fill_with=lambda i {ref norm_out_dev, imm num_rows}: TileTensor(
             norm_out_dev[i],
             row_major(Coord(num_rows, num_cols)),
         )

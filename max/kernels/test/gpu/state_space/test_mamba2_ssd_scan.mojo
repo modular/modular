@@ -383,17 +383,15 @@ def run_mamba2_ssd[
     var D_h = List(length=nheads, fill=Scalar[dtype](0))
     var dt_bias_h = List(length=nheads, fill=Scalar[dtype](0))
     var his_h = List(length=batch, fill=Scalar[.bool](init_state))
-    var us_h = List(
+    var us_h = List[Scalar[.bool]](
         length=batch,
-        fill_with=lambda (i: Int) -> Scalar[.bool]: Scalar[.bool](
-            not update_flags or i % 2 == 0
-        ),
+        fill_with=lambda i: Scalar[.bool](not update_flags or i % 2 == 0),
     )
     var qsl_h = List(length=batch + 1, fill=Int32(0))
     # Slot 0 and gaps between scattered slots must stay untouched.
-    var slot_h = List(
+    var slot_h = List[UInt32](
         length=batch,
-        fill_with=lambda (i: Int) -> UInt32: UInt32(1 + i * slot_stride),
+        fill_with=lambda i: UInt32(1 + i * slot_stride),
     )
     var is_h = List(length=batch * state_size, fill=Float32(0))
 
@@ -1377,9 +1375,7 @@ def run_mamba2_ssd_row_rule[
     var his_h = List(length=batch, fill=Scalar[.bool](True))
     var us_h = List(length=batch, fill=Scalar[.bool](update_state))
     var qsl_h = List(length=batch + 1, fill=Int32(0))
-    var slot_h = List(
-        length=batch, fill_with=lambda (i: Int) -> UInt32: UInt32(1 + i)
-    )
+    var slot_h = List[UInt32](length=batch, fill_with=lambda i: UInt32(1 + i))
     var is_h = List(length=batch * state_size, fill=Float32(0))
     rand(x_h)
     rand(dt_h)

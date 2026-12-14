@@ -19,8 +19,8 @@ mo.graph @add_fuses_into_mutable_store(
 // CHECK-NEXT:  outputs ()
 // CHECK:       %[[AV:.*]] = map.load %[[A]][%{{.*}}] : !mo.tensor<[8], f32>
 // CHECK-NEXT:  %[[BV:.*]] = map.load %[[B]][%{{.*}}] : !mo.tensor<[8], f32>
-// CHECK-NEXT:  %[[ADDV:.*]] = map.call.elementwise @{{.*}}.Add(%{{.*}}, %[[AV]], %[[BV]])
-// CHECK-NEXT:  map.call.elementwise @{{.*}}MutableStore(%{{.*}}, %[[ADDV]])
+// CHECK-NEXT:  %[[ADDV:.*]] = map.call.elementwise @{{.*}}.Add(%[[AV]], %[[BV]])
+// CHECK-NEXT:  map.call.elementwise @{{.*}}MutableStore(%[[ADDV]])
 // CHECK-NEXT:  map.store %[[BUF]]
 // CHECK:       fusionInfo = #mogg.fusion<#mogg.fusion_elementwise<[#mogg.fusion_leaf<"mo.add"{{.*}}, #mogg.fusion_leaf<"mo.mutable.store"{{.*}}]>>
 // The fused kernel must keep mo.mutable.store's write effect (dst's effects

@@ -21,11 +21,7 @@
 from std.sys.info import CompilationTarget
 from max.gpu.host import get_gpu_target
 from std.collections.string.string_span import StaticString, _get_kgen_string
-
-
-struct _Info(TrivialRegisterPassable):
-    var kernel: __mlir_type.`!kgen.string`
-    var name: __mlir_type.`!kgen.string`
+from std.compile.compile import _OffloadResult
 
 
 @fieldwise_init
@@ -50,12 +46,12 @@ def _compile_info[
         emission_option=_get_kgen_string[compile_options](),
         emission_link_option=_get_kgen_string[""](),
         func=func,
-        _type=_Info,
+        _type=_OffloadResult,
     ]()
 
     return Info(
-        kernel=StaticString(info.kernel),
-        name=StaticString(info.name),
+        kernel=info.asm(),
+        name=info.module_name(),
     )
 
 

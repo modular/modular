@@ -1539,9 +1539,6 @@ TEST(DriverCApi, CompletionFlagGateStaysOpenWithoutReset) {
 //===----------------------------------------------------------------------===//
 
 TEST(DriverCApi, RegisteringCallerMemoryMakesItDeviceAddressable) {
-#if MODULAR_HAL_DEVICE_CONTEXT
-  GTEST_SKIP() << "the HAL shim registers no host memory";
-#endif
   if (M_DriverAcceleratorCount() == 0)
     GTEST_SKIP() << "memory registration needs an accelerator";
 
@@ -1868,9 +1865,6 @@ TEST(DriverCApi, FlagGraphHandleIsTheDriverFlag) {
 } // namespace M::Driver
 
 TEST(DriverCApi, BatchCopyThroughRegisteredMemoryLeavesTheRegistrationAlone) {
-#if MODULAR_HAL_DEVICE_CONTEXT
-  GTEST_SKIP() << "the HAL shim registers no host memory";
-#endif
   if (M_DriverAcceleratorCount() == 0)
     GTEST_SKIP() << "memory registration needs an accelerator";
 
@@ -1946,6 +1940,66 @@ TEST(DriverCApi, BatchCopyThroughRegisteredMemoryLeavesTheRegistrationAlone) {
   M_DriverMappingDestroy(again);
   ASSERT_EQ(M_DriverDeviceSynchronize(device.get()), M_DRIVER_OK)
       << lastError();
+  free(slab);
+}
+
+// On Metal the host pointer is not the mapping's device address.
+TEST(DriverCApi, UnregisterWaitsForACopyThroughTheHostPointer) {
+  if (M_DriverAcceleratorCount() == 0)
+    GTEST_SKIP() << "memory registration needs an accelerator";
+
+  DeviceHandle device;
+  ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, device.receive()), M_DRIVER_OK);
+  M_DriverCompletionFlag *gate = nullptr;
+  const M_DriverStatus created =
+      M_DriverCompletionFlagCreate(device.get(), &gate);
+  if (MODULAR_HAL_DEVICE_CONTEXT && created == M_DRIVER_NOT_SUPPORTED)
+    GTEST_SKIP() << "no HAL completion flags on this backend: " << lastError();
+  ASSERT_EQ(created, M_DRIVER_OK) << lastError();
+
+  constexpr size_t kBytes = 1 << 16;
+  void *slab = nullptr;
+  ASSERT_EQ(posix_memalign(&slab, 1 << 16, kBytes), 0);
+  M_DriverMapping *mapping = nullptr;
+  ASSERT_EQ(M_DriverMemoryRegister(device.get(), slab, kBytes, &mapping),
+            M_DRIVER_OK)
+      << lastError();
+
+  StreamHandle stream;
+  ASSERT_EQ(M_DriverStreamCreate(device.get(), stream.receive()), M_DRIVER_OK)
+      << lastError();
+  BufferHandle buffer;
+  ASSERT_EQ(M_DriverBufferAllocate(device.get(), kBytes, /*pinned_host=*/false,
+                                   buffer.receive()),
+            M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverStreamWaitFlag(stream.get(), gate, 1), M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(
+      M_DriverCopyHostToBuffer(stream.get(), view(buffer, 0, kBytes), slab),
+      M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverMappingDestroy(mapping), M_DRIVER_OK);
+
+  // This thread opens the gate, so the blocking synchronize runs on another.
+  std::atomic<bool> synced = false;
+  M_DriverStatus syncStatus = M_DRIVER_OK;
+  std::thread syncer([&] {
+    syncStatus = M_DriverDeviceSynchronize(device.get());
+    synced = true;
+  });
+  std::this_thread::sleep_for(kHoldWindow);
+  EXPECT_FALSE(synced) << "the unregister ran ahead of the copy";
+  ASSERT_EQ(M_DriverCompletionFlagSignal(gate, 1), M_DRIVER_OK);
+  syncer.join();
+  EXPECT_EQ(syncStatus, M_DRIVER_OK);
+
+  ASSERT_EQ(M_DriverMemoryRegister(device.get(), slab, kBytes, &mapping),
+            M_DRIVER_OK)
+      << lastError();
+  EXPECT_EQ(M_DriverMappingDestroySync(mapping), M_DRIVER_OK) << lastError();
+  EXPECT_EQ(M_DriverStreamSynchronize(stream.get()), M_DRIVER_OK);
+  M_DriverCompletionFlagDestroy(gate);
   free(slab);
 }
 

@@ -24,6 +24,7 @@
 #     the page presents as failing to compile: capturing `factor` makes the
 #     lambda a closure, so it can't bind the `thin` function pointer parameter
 from std.ffi import external_call, c_int, c_size_t
+from std.memory import MutOpaquePointer
 from std.sys import size_of
 from std.testing import assert_almost_equal, assert_equal
 
@@ -191,8 +192,8 @@ def test_ffi_qsort() raises:
         c_size_t(len(c_values)),
         c_size_t(size_of[c_int]()),
         lambda (
-            a: MutOpaquePointer[MutUntrackedOrigin],
-            b: MutOpaquePointer[MutUntrackedOrigin],
+            a: MutOpaquePointer[MutUnsafeUntrackedOrigin],
+            b: MutOpaquePointer[MutUnsafeUntrackedOrigin],
         ) abi(.c) -> c_int: a.unsafe_bitcast[c_int]()[]
         - b.unsafe_bitcast[c_int]()[],
     )

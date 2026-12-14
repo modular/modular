@@ -235,13 +235,13 @@ def test_allreduce_ep_moe_runs_a_shared_expert_slice_on_every_rank() -> None:
         ep = _placeholder_ep_buffers(config, mesh)
         with default_device(mesh), default_dtype(DType.bfloat16):
             moe = build_mlp(_ep_moe_config(), 0, config)
+            assert isinstance(moe, Glm5NextExpertParallelMoE)
             x = Tensor.zeros(
                 [4, _EP_HIDDEN], device=DeviceMapping.replicated(mesh)
             )
             out = moe(x, ep=ep)
             ir = str(Graph.current._mlir_op)
 
-        assert isinstance(moe, Glm5NextExpertParallelMoE)
         assert moe.shared_experts is not None
         gate = moe.shared_experts.gate_proj.weight
         assert isinstance(gate, Tensor)
@@ -270,12 +270,11 @@ def test_mtp_ep_moe_keeps_its_shared_expert_inline_across_draft_steps() -> None:
         ep = _placeholder_ep_buffers(config, mesh)
         with default_device(mesh), default_dtype(DType.bfloat16):
             moe = build_mlp(_ep_moe_config(), _EP_LAYERS, config)
+            assert isinstance(moe, Glm5NextMTPExpertParallelMoE)
             x = Tensor.zeros(
                 [4, _EP_HIDDEN], device=DeviceMapping.replicated(mesh)
             )
             outs = [moe(x, ep=ep) for _ in range(2)]
             ir = str(Graph.current._mlir_op)
-
-        assert isinstance(moe, Glm5NextMTPExpertParallelMoE)
     assert all(list(out.shape) == [4, _EP_HIDDEN] for out in outs)
     assert re.search(r'"mo\.sequence"\([^)]*\) <\{streamId = 1', ir) is None

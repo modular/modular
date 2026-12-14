@@ -43,6 +43,7 @@ def test_grouped_matmul_sm100_blockwise_scaled_fp8[
     scales_type: DType = .float32,
     persistent: Bool = True,
     swap_ab: Bool = False,
+    warp_scan: Bool = False,
 ](
     num_active_experts: Int,
     num_tokens_by_expert: List[Int],
@@ -73,7 +74,7 @@ def test_grouped_matmul_sm100_blockwise_scaled_fp8[
         t" shape: ( {total_num_tokens} x {N} x {K} ) block_tile_shape: ("
         t" {block_tile_shape[0]} x {block_tile_shape[1]} x"
         t" {block_tile_shape[2]} ) transpose_b: {transpose_b}"
-        t" swap_ab: {swap_ab}"
+        t" swap_ab: {swap_ab} warp_scan: {warp_scan}"
     )
 
     assert K % BLOCK_SCALE_K == 0, "K must be divisible by BLOCK_SCALE_K"
@@ -237,7 +238,7 @@ def test_grouped_matmul_sm100_blockwise_scaled_fp8[
 
     comptime if persistent:
         grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
-            config=config, swap_ab=swap_ab
+            config=config, swap_ab=swap_ab, warp_scan=warp_scan
         ](
             c_device_tt,
             a_device_tt,
@@ -455,6 +456,25 @@ def main() raises:
             umma_shape=(Int(16), Int(128), Int(32)),
             swap_ab=True,
         ](3, [4, 20, 8], [1, 2, 0], ctx)
+
+        # Swapped AB with the warp scan over 37 groups, an EP8 rank's 36
+        # experts and its shared slot at decode: most groups are empty, and
+        # the busy group past the first warp of groups takes two token tiles.
+        var scan_rows = List[Int](length=37, fill=0)
+        scan_rows[3] = 2
+        scan_rows[20] = 1
+        scan_rows[33] = 37
+        scan_rows[36] = 4
+        var scan_ids: List[Int] = [36 - i for i in range(37)]
+        test_grouped_matmul_sm100_blockwise_scaled_fp8[
+            .float8_e4m3fn,
+            .bfloat16,
+            num_experts=37,
+            expert_shape=(256, 256),
+            umma_shape=(Int(32), Int(128), Int(32)),
+            swap_ab=True,
+            warp_scan=True,
+        ](37, scan_rows, scan_ids, ctx)
 
         # Swapped AB at hidden-6144 expert shapes and decode group sizes, packed
         # with no padding (12 rows keep the scales stride 16-byte aligned).

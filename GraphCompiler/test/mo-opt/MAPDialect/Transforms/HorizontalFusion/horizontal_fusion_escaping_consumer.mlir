@@ -13,7 +13,7 @@
 // CHECK:       outputs (%[[X:[a-z0-9]+]]: {{.*}}, %[[Y:[a-z0-9]+]]: {{.*}})
 // CHECK:       %[[ADD:[0-9]+]] = map.call.elementwise @{{.*}}.Add
 // CHECK-NEXT:  map.store %[[X]][%{{.*}}] = %[[ADD]]
-// CHECK-NEXT:  %[[RELU:[0-9]+]] = map.call.elementwise @{{.*}}.ReLU(%{{.*}}, %[[ADD]])
+// CHECK-NEXT:  %[[RELU:[0-9]+]] = map.call.elementwise @{{.*}}.ReLU(%[[ADD]])
 // CHECK-NEXT:  map.store %[[Y]][%{{.*}}] = %[[RELU]]
 // CHECK:       fusionInfo = #add_relu{{[0-9]*}},
 // CHECK-NOT:   map.iter.elementwise
@@ -33,9 +33,9 @@ mo.graph @add_relu_escapes(%a: !mo.tensor<[8, 8], f32>, %b: !mo.tensor<[8, 8], f
 // CHECK:       %[[OUT:.*]]:3 = map.iter.elementwise<[8, 8]>
 // CHECK:       %[[ADD:[0-9]+]] = map.call.elementwise @{{.*}}.Add
 // CHECK-NEXT:  map.store %{{.*}} = %[[ADD]]
-// CHECK-NEXT:  map.call.elementwise @{{.*}}.ReLU(%{{.*}}, %[[ADD]])
+// CHECK-NEXT:  map.call.elementwise @{{.*}}.ReLU(%[[ADD]])
 // CHECK-NEXT:  map.store
-// CHECK-NEXT:  map.call.elementwise @{{.*}}.Sin(%{{.*}}, %[[ADD]])
+// CHECK-NEXT:  map.call.elementwise @{{.*}}.Sin(%[[ADD]])
 // CHECK-NEXT:  map.store
 // CHECK-NOT:   map.iter.elementwise
 // CHECK:       mo.output %[[OUT]]#0, %[[OUT]]#1, %[[OUT]]#2
@@ -52,7 +52,7 @@ mo.graph @add_two_consumers_escape(%a: !mo.tensor<[8, 8], f32>, %b: !mo.tensor<[
 // CHECK:       %[[OUT:.*]]:2 = map.iter.elementwise<[8, 4]>
 // CHECK:       %[[ADD:[0-9]+]] = map.call.elementwise @{{.*}}.Add
 // CHECK-NEXT:  map.store %{{.*}} = %[[ADD]] : !mo.tensor<[8, 4], f32>
-// CHECK-NEXT:  %[[CAST:[0-9]+]] = map.call.elementwise @{{.*}}.Cast(%{{.*}}, %[[ADD]]) {{.*}} -> bf16
+// CHECK-NEXT:  %[[CAST:[0-9]+]] = map.call.elementwise @{{.*}}.Cast(%[[ADD]]) {{.*}} -> bf16
 // CHECK-NEXT:  map.store %{{.*}} = %[[CAST]] : !mo.tensor<[8, 4], bf16>
 // CHECK-NOT:   map.iter.elementwise
 // CHECK:       mo.output %[[OUT]]#0, %[[OUT]]#1
@@ -68,10 +68,10 @@ mo.graph @add_cast_escapes(%a: !mo.tensor<[8, 4], f32>, %b: !mo.tensor<[8, 4], f
 // PIPE:        %[[OUT:.*]]:2 = map.iter.elementwise<[8, 4]>
 // PIPE:        %[[IDX:[0-9]+]] = map.index.transpose
 // PIPE-NEXT:   %[[A:[0-9]+]] = map.load %{{.*}}[%[[IDX]]]
-// PIPE-NEXT:   %[[RELU:[0-9]+]] = map.call.elementwise @{{.*}}.ReLU(%{{.*}}, %[[A]])
+// PIPE-NEXT:   %[[RELU:[0-9]+]] = map.call.elementwise @{{.*}}.ReLU(%[[A]])
 // PIPE-NEXT:   map.store %{{.*}} = %[[RELU]]
 // PIPE-NEXT:   %[[B:[0-9]+]] = map.load
-// PIPE-NEXT:   map.call.elementwise @{{.*}}.Add(%{{.*}}, %[[RELU]], %[[B]])
+// PIPE-NEXT:   map.call.elementwise @{{.*}}.Add(%[[RELU]], %[[B]])
 // PIPE-NOT:    map.iter.elementwise
 // PIPE:        mo.output %[[OUT]]#0, %[[OUT]]#1
 mo.graph @transposed_producer_escapes(%a: !mo.tensor<[4, 8], f32>, %b: !mo.tensor<[8, 4], f32>) -> (!mo.tensor<[8, 4], f32>, !mo.tensor<[8, 4], f32>) {
@@ -86,8 +86,8 @@ mo.graph @transposed_producer_escapes(%a: !mo.tensor<[4, 8], f32>, %b: !mo.tenso
 // CHECK-LABEL: mo.graph @chain_escapes
 // CHECK:       %[[OUT:.*]]:3 = map.iter.elementwise<[8, 8]>
 // CHECK:       %[[ADD:[0-9]+]] = map.call.elementwise @{{.*}}.Add
-// CHECK:       %[[MUL0:[0-9]+]] = map.call.elementwise @{{.*}}.Mul(%{{.*}}, %[[ADD]], %{{.*}})
-// CHECK:       map.call.elementwise @{{.*}}.Mul(%{{.*}}, %[[MUL0]], %{{.*}})
+// CHECK:       %[[MUL0:[0-9]+]] = map.call.elementwise @{{.*}}.Mul(%[[ADD]], %{{.*}})
+// CHECK:       map.call.elementwise @{{.*}}.Mul(%[[MUL0]], %{{.*}})
 // CHECK-NOT:   map.iter.elementwise
 // CHECK:       mo.output %[[OUT]]#0, %[[OUT]]#1, %[[OUT]]#2
 mo.graph @chain_escapes(%a: !mo.tensor<[8, 8], f32>, %b: !mo.tensor<[8, 8], f32>, %s: !mo.tensor<[8, 8], f32>, %t: !mo.tensor<[8, 8], f32>) -> (!mo.tensor<[8, 8], f32>, !mo.tensor<[8, 8], f32>, !mo.tensor<[8, 8], f32>) {
@@ -131,7 +131,7 @@ mo.graph @residual_cycle(%a: !mo.tensor<[8, 8], f32>, %b: !mo.tensor<[8, 8], f32
 // PIPE-NEXT:   inputs (%[[X]]:
 // PIPE:        %[[IDX:[0-9]+]] = map.index.transpose
 // PIPE-NEXT:   %[[XV:[0-9]+]] = map.load %{{.*}}[%[[IDX]]]
-// PIPE-NEXT:   map.call.elementwise @{{.*}}.ReLU(%{{.*}}, %[[XV]])
+// PIPE-NEXT:   map.call.elementwise @{{.*}}.ReLU(%[[XV]])
 // PIPE:        mo.output %[[X]], %[[Y]]
 mo.graph @transposed_read(%a: !mo.tensor<[8, 8], f32>, %b: !mo.tensor<[8, 8], f32>) -> (!mo.tensor<[8, 8], f32>, !mo.tensor<[8, 8], f32>) {
   %x = mo.add(%a, %b) : !mo.tensor<[8, 8], f32>
@@ -230,7 +230,7 @@ mo.graph @prologue_reader_not_recomputed(%a: !mo.tensor<[3, 3], f32>, %b: !mo.te
 // EPI-LABEL:   mo.graph @escaping_pair_into_epilogue
 // EPI:         %[[MM:[0-9]+]]:3 = map.iter.opaque
 // EPI:         %[[A:[0-9]+]] = map.call.elementwise @{{.*}}.Add
-// EPI:         map.call.elementwise @{{.*}}.ReLU(%{{.*}}, %[[A]])
+// EPI:         map.call.elementwise @{{.*}}.ReLU(%[[A]])
 // EPI-COUNT-3: map.store
 // EPI-NOT:     map.iter.elementwise
 // EPI:         mo.output %[[MM]]#2, %[[MM]]#1, %[[MM]]#0

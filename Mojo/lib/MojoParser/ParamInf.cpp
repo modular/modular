@@ -252,8 +252,8 @@ FailureOr<SmartVariant<CValue, ASTType>> ParamInf::inferCValue(
     // list, we can not match.
     if (ctxSig->second && !lambdaUVal.mightBeThin()) {
       auto &diag = emitWrongTypeDiag(expectedType);
-      diag << ", lambda operand has captures but expected type requires no "
-              "captures.";
+      diag << "; a lambda with captures cannot convert to a thin function "
+              "type";
       return failure();
     }
 

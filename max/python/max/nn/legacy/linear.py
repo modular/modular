@@ -24,6 +24,7 @@ from max.graph import (
     BufferValue,
     DeviceRef,
     Dim,
+    DimLike,
     ShardingStrategy,
     TensorValue,
     TensorValueLike,
@@ -758,7 +759,7 @@ class ColumnParallelLinear(Linear):
         x: Sequence[TensorValue],
         signal_buffers: Iterable[BufferValue],
         *,
-        rows_slice: bool = False,
+        split_sizes: Sequence[DimLike] | None = None,
     ) -> list[TensorValue]:
         """Applies a linear transformation to the input data.
 
@@ -767,11 +768,12 @@ class ColumnParallelLinear(Linear):
                 The last dimension must match the layer's ``in_dim``.
                 The input tensors must reside on their respective devices.
             signal_buffers: :class:`~max.graph.BufferValue` buffers for peer-to-peer communication in allgather.
-            rows_slice: When True, device ``d`` of ``N`` gets only its own
-                ``1/N`` block of rows of the gathered output
-                (:func:`~max.graph.ops.allgather_rows_slice`), moving ``N``
-                times fewer bytes. The rows must divide evenly over the
-                devices.
+            split_sizes: When given, device ``d`` gets only
+                ``split_sizes[d]`` rows of the output, after the rows of the
+                devices before it (:func:`~max.graph.ops.all_to_all`), such
+                as the rows each data-parallel replica owns. The sizes must
+                sum to the inputs' row count, and the layer must span two or
+                more devices.
 
         Returns:
             List of output :class:`~max.graph.TensorValue` tensors of shape ``(..., out_dim)``.
@@ -784,9 +786,13 @@ class ColumnParallelLinear(Linear):
             self.distributed_linear_layers[i](x[i])
             for i in range(self.num_devices)
         ]
-        if rows_slice:
-            return ops.allgather_rows_slice(
-                linear_outs, signal_buffers, axis=-1
+        if split_sizes is not None:
+            return ops.all_to_all(
+                linear_outs,
+                signal_buffers,
+                split_axis=0,
+                concat_axis=-1,
+                split_sizes=split_sizes,
             )
         return ops.allgather(linear_outs, signal_buffers, axis=-1)
 

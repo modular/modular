@@ -10,7 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 ##===----------------------------------------------------------------------===##
-cascade: true
 model:
   model_path: google/gemma-4-31B-it
 

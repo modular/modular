@@ -20,7 +20,7 @@
 # CHECK: call void @"std::io::io::print{{.*}}"(i32 4,
 
 
-__union Kind:
+union Kind:
     case named(StaticString)
     case other()
 

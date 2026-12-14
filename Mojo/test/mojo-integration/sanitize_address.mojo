@@ -17,6 +17,7 @@
 # RUN: not not %t 2>&1 | FileCheck %s
 
 from std.compile import compile_info
+from std.memory import alloc
 
 
 def main() raises:

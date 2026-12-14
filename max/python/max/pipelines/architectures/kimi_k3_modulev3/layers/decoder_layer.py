@@ -42,7 +42,11 @@ else in the layer changes.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from max import functional as F
+from max.dtype import DType
+from max.graph import BufferValue, TensorType
 from max.nn import Module, as_subgraph
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.mesh_axis import TP
@@ -52,7 +56,7 @@ from max.nn.common_layers.multi_latent_attention import (
 from max.nn.ep import EPBuffers
 from max.nn.kv_cache import MLAKVCacheParams
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMesh
+from max.tensor.sharding import DeviceMesh, NamedMapping, Partial
 
 from .attn_residual import (
     PendingAttnResStream,
@@ -60,12 +64,22 @@ from .attn_residual import (
     kimi_k3_attn_res_pre_attention,
 )
 from .dsa_attention import KimiK3DSAAttention, tensor_parallel_dsa_attention
+from .fused_decode_moe import (
+    FusedMoEHeaps,
+    FusedMoEWeights,
+    fused_moe_cond,
+    fused_moe_layer,
+    fused_moe_layer_weights,
+    fused_moe_supported,
+    fused_moe_weights,
+)
 from .kda_attention import KimiK3KDAAttention, tensor_parallel_kda_attention
 from .mla_attention import KimiK3MLAAttention, tensor_parallel_mla_attention
 from .mlp import KimiK3DenseMLP, tensor_parallel_dense_mlp
 from .moe_latent import (
     KimiK3LatentMoE,
     expert_parallel_latent_moe,
+    shared_megaffn_workspaces,
     tensor_parallel_latent_moe,
 )
 from .norm import KIMI_RMS_NORM_EPS
@@ -135,6 +149,7 @@ class KimiK3DecoderLayer(
         mla_prefill_plan: MLAPrefillMetadata | None = None,
         mla_freqs_cis: Tensor | None = None,
         indexer_kv_collection: PagedCacheValues | None = None,
+        fused_moe_heaps: FusedMoEHeaps | None = None,
     ) -> tuple[Tensor | PendingAttnResStream, list[Tensor]]:
         """Runs the layer over the batch's tokens.
 
@@ -166,6 +181,8 @@ class KimiK3DecoderLayer(
             scales.
             Required by, and only read by, a
             :class:`~.dsa_attention.KimiK3DSAAttention` layer.
+            fused_moe_heaps: The fused MoE's per-device heaps; ``None`` runs the
+            production chain (see ``fused_decode_moe``).
         """
         normed, prefix_sum, stack = kimi_k3_attn_res_pre_attention(
             hidden_states,
@@ -237,6 +254,21 @@ class KimiK3DecoderLayer(
             attn_out = F.reshape(
                 self.attention(padded), [total_seq_len, hidden]
             )
+        if (
+            fused_moe_heaps is not None
+            and isinstance(self.ffn, KimiK3LatentMoE)
+            and ep is None
+            and fused_moe_supported(self.ffn, self.rms_norm_eps)
+            # The op all-reduces per-rank o_proj partials itself.
+            and attn_out.is_distributed
+            and isinstance(attn_out.placements[0], Partial)
+        ):
+            ffn_out, prefix = self._fused_moe_or_chain(
+                prefix_sum, attn_out, stack, fused_moe_heaps
+            )
+            if self.fold_pending_ffn:
+                return PendingAttnResStream(prefix, ffn_out), stack
+            return prefix + ffn_out, stack
         if _tp_active(self.attention.o_proj.weight.mesh):
             attn_out = F.allreduce_sum(attn_out, mesh_axis=TP)
 
@@ -263,6 +295,149 @@ class KimiK3DecoderLayer(
         if self.fold_pending_ffn and isinstance(self.ffn, KimiK3LatentMoE):
             return PendingAttnResStream(prefix, ffn_out), stack
         return prefix + ffn_out, stack
+
+    def _fused_moe_or_chain(
+        self,
+        prefix_sum: Tensor | None,
+        attn_partial: Tensor,
+        stack: list[Tensor],
+        heaps: FusedMoEHeaps,
+    ) -> tuple[Tensor, Tensor]:
+        """Returns the MoE output and the running stream.
+
+        Runs ``kimi_k3.fused_decode_moe`` on a row count it serves and the
+        production chain otherwise (see ``fused_decode_moe``).
+
+        ``attn_partial`` is the attention output before its all-reduce.
+        """
+        # One subgraph per (stack depth, prefix form), shared by every MoE
+        # layer as the production `moe_block` is: both branches read the
+        # stacked expert weights built once in the body, and the chain branch
+        # keeps the production block's single MegaFFN call site.
+        assert isinstance(self.ffn, KimiK3LatentMoE)
+        layer_weights = fused_moe_layer_weights(
+            self.mlp_res_proj_weight,
+            self.mlp_res_norm_weight,
+            self.post_attention_layernorm_weight,
+            self.ffn,
+        )
+        out = as_subgraph(_FusedMoEBlock(self), name="fused_moe_block")(
+            attn_partial,
+            prefix_sum,
+            stack,
+            layer_weights,
+            heaps.heaps,
+            heaps.table,
+        )
+        return out[0], out[1]
+
+
+class _FusedMoEBlock(Module[..., tuple[Tensor, Tensor]]):
+    """A layer's fused-or-chain MoE block, shared by every MoE layer.
+
+    It holds the layer's weights under the layer's own attribute names, so
+    ``as_subgraph`` reads each layer's position from their names and traces
+    one body for all of them, as the production ``moe_block`` does.
+    """
+
+    def __init__(self, layer: KimiK3DecoderLayer) -> None:
+        super().__init__()
+        self.ffn = layer.ffn
+        self.mlp_res_proj_weight = layer.mlp_res_proj_weight
+        self.mlp_res_norm_weight = layer.mlp_res_norm_weight
+        self.post_attention_layernorm_weight = (
+            layer.post_attention_layernorm_weight
+        )
+        self.rms_norm_eps = layer.rms_norm_eps
+
+    def forward(
+        self,
+        attn_partial: Tensor,
+        prefix_sum: Tensor | None,
+        stack: list[Tensor],
+        layer_weights: list[Tensor],
+        heaps: Tensor,
+        table: Tensor,
+    ) -> tuple[Tensor, Tensor]:
+        assert isinstance(self.ffn, KimiK3LatentMoE)
+        ffn = self.ffn
+        buffers = [shard.__buffervalue__() for shard in heaps.local_shards]
+        # The chain's MegaFFN workspace is minted here, outside the cond: a
+        # buffer created inside a branch is allocated when the branch runs,
+        # which breaks graph capture.
+        with (
+            ffn.shared_expert_stacks(),
+            shared_megaffn_workspaces(ffn, [b.device for b in buffers]),
+        ):
+            return self._fused_moe_or_chain_staged(
+                ffn,
+                prefix_sum,
+                attn_partial,
+                stack,
+                fused_moe_weights(layer_weights, ffn),
+                buffers,
+                table,
+            )
+
+    def _fused_moe_or_chain_staged(
+        self,
+        ffn: KimiK3LatentMoE,
+        prefix_sum: Tensor | None,
+        attn_partial: Tensor,
+        stack: list[Tensor],
+        weights: FusedMoEWeights,
+        heaps: Sequence[BufferValue],
+        table: Tensor,
+    ) -> tuple[Tensor, Tensor]:
+
+        def chain() -> list[Tensor]:
+            attn_out = F.allreduce_sum(attn_partial, mesh_axis=TP)
+            normed2, prefix = kimi_k3_attn_res_post_attention(
+                prefix_sum,
+                attn_out,
+                stack,
+                self.mlp_res_proj_weight,
+                self.mlp_res_norm_weight,
+                self.post_attention_layernorm_weight,
+                self.rms_norm_eps,
+            )
+            # Inline, not the shared `moe_block` subgraph: the block reads
+            # the same stacked expert weights the fused MoE branch does.
+            ffn_out = ffn(normed2)
+            return [ffn_out, prefix]
+
+        def fused_moe() -> list[Tensor]:
+            ffn_out, summed = fused_moe_layer(
+                attn_partial, prefix_sum, stack, weights, heaps, table
+            )
+            return [ffn_out, summed]
+
+        mesh = attn_partial.mesh
+        types = [
+            TensorType(DType.bfloat16, shard.shape, shard.device)
+            for shard in attn_partial.local_shards
+        ]
+        replicated = NamedMapping(mesh, (None, None))
+        ffn_out, prefix = fused_moe_cond(
+            F.shape_to_tensor([attn_partial.shape[0]])[0],
+            [(replicated, types), (replicated, types)],
+            fused_moe,
+            chain,
+            [
+                self.mlp_res_proj_weight,
+                self.mlp_res_norm_weight,
+                self.post_attention_layernorm_weight,
+                *weights,
+                # The chain's MoE weights and its merged entry weight too: a
+                # weight first read or derived inside a branch is transferred
+                # or rebuilt every time the branch runs.
+                *(w for _, w in ffn.parameters),
+                ffn.merged_entry_weight()[0],
+                *stack,
+                *([prefix_sum] if prefix_sum is not None else []),
+            ],
+        )
+        return ffn_out, prefix
 
 
 def tensor_parallel_decoder_layer(

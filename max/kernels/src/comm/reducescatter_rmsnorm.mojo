@@ -164,8 +164,8 @@ def _reducescatter_rmsnorm_kernel[
     # starts at 0 and adds peer 0 first, which is bit-for-bit RS's
     # `accum = peer[0]` init followed by the rest (adding zero is exact).
     comptime PtrType = ImmPointer[Scalar[in_dtype], ImmAnyOrigin]
-    var ptrs = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> PtrType: src_ptrs[i]
+    var ptrs = Array[PtrType, ngpus](
+        fill_with_unrolled=lambda [i](): src_ptrs[i]
     )
 
     # Gamma is a model weight, not predecessor output, so it can be loaded ahead
@@ -562,8 +562,8 @@ def reducescatter_rmsnorm[
     # This device's GROUP's raw peer pointers, origin erased to
     # ImmAnyOrigin (matches standalone RS).
     comptime PtrType = ImmPointer[Scalar[in_dtype], ImmAnyOrigin]
-    var src_ptrs = Array[_, group_size](
-        fill_with=lambda (i: Int) -> PtrType: input_buffers[group_start + i]
+    var src_ptrs = Array[PtrType, group_size](
+        fill_with=lambda i: input_buffers[group_start + i]
         ._storage.as_imm()
         .as_unsafe_any_origin()
     )
@@ -644,10 +644,8 @@ def reducescatter_rmsnorm[
 
     # This device's GROUP's signal pointers, re-indexed to [0, group_size).
     # Byte-identical to `rank_sigs` for a full-world collective.
-    var group_sigs = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> Pointer[
-            Signal, MutAnyOrigin
-        ]: rank_sigs[group_start + i]
+    var group_sigs = Array[Pointer[Signal, MutAnyOrigin], group_size](
+        fill_with_unrolled=lambda [i](): rank_sigs[group_start + i]
     )
 
     _reducescatter_rmsnorm_launch[

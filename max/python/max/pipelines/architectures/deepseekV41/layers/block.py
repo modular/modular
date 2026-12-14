@@ -33,11 +33,11 @@ from max.nn.common_layers.moe_exchange import moe_forward
 from max.nn.ep import EPBuffers
 from max.nn.ep_config import EPConfig
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, DeviceMesh
+from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated, Sharded
 
 from ..interface import block_group
 from ..layer_resolver import LayerInfo
-from ..model_config import DeepseekV41Config
+from ..model_config import DeepseekV41Config, shared_ffn_side_stream_enabled
 from .attention import Attention, RaggedRows
 from .compressor import Compressor
 from .indexer import Indexer
@@ -161,6 +161,12 @@ class SiteInputs:
     kv: dict[str, PagedCacheValues]
     slots: dict[str, Tensor]
     routed: Tensor | None = None
+    index_list: Tensor | None = None
+    """The step's index list a reuse layer reads, built by its selection's
+    source layer."""
+    window_offset: Tensor | None = None
+    """Host ``[1]`` int64 byte offset of this layer's window records into
+    the window leaf, which every consumer of a hoisted list adds."""
 
 
 class FeedForward(Module[..., Tensor]):
@@ -235,6 +241,11 @@ class FeedForward(Module[..., Tensor]):
             raw_checkpoint_weights=config.raw_checkpoint_weights,
         )
 
+    def accepts_input_mapping(self, mapping: DeviceMapping) -> bool:
+        """DP keeps the same local tokens as the image mask and prequantized inputs."""
+        placement = Sharded(0) if self.data_parallel else Replicated()
+        return mapping.mesh == self.mesh and mapping.placements == (placement,)
+
     def forward(
         self,
         x: Tensor,
@@ -244,6 +255,11 @@ class FeedForward(Module[..., Tensor]):
         x_rows: Mxfp8Rows | None = None,
     ) -> Tensor:
         """Run the routed and shared experts under the configured parallelism."""
+        shared: Tensor | None = None
+        if self.ep_config is not None and shared_ffn_side_stream_enabled():
+            # Fork before the gate so the shared FFN overlaps the gate,
+            # dispatch, routed FFN and combine; it joins at the sum below.
+            shared = self.shared_experts.partial_on_side_stream(x, x_rows)
         ids, weights = _on_each_device(
             self.mesh,
             lambda gate, x, mask: gate(x, mask),
@@ -255,13 +271,19 @@ class FeedForward(Module[..., Tensor]):
         if self.ep_config is not None:
             assert ep is not None and total_rows is not None
             routed = self.routed.ep_forward(x, ids, weights, ep, total_rows)
-            shared = self.shared_experts.partial(x, x_rows)
+            if shared is None:
+                shared = self.shared_experts.partial(x, x_rows)
             # The combine rounds the routed sum to bf16 (combine_dtype);
             # add the shared expert in float32 and round once, as the TP
             # path does after its all-reduce.
+            shared_f32 = (
+                shared
+                if shared.dtype == DType.float32
+                else shared.cast(DType.float32)
+            )
             total = F.cast(
                 F.call_on_mesh(F.add, self.mesh, out_specs=x.mapping)(
-                    routed.cast(DType.float32), shared
+                    routed.cast(DType.float32), shared_f32
                 ),
                 DType.bfloat16,
             )
@@ -298,6 +320,8 @@ def _attend(
     layer_idx: tuple[Tensor, Tensor],
     swa_begin: Tensor,
     comp_indices: Tensor | None,
+    index_list: Tensor | None,
+    window_offset: Tensor | None,
     projected: Tensor,
     query: Tensor | None,
 ) -> Tensor:
@@ -310,6 +334,8 @@ def _attend(
         comp_indices,
         projected=projected,
         query=query,
+        index_list=index_list,
+        window_offset=window_offset,
     )
 
 
@@ -322,6 +348,21 @@ def _fused_query(
 ) -> tuple[Tensor, Tensor, Tensor]:
     qr, q = attn.fused_query(projected, swa, RaggedRows(*rows), layer_swa)
     return qr.codes, qr.scales, q
+
+
+def _index_list_on_rank(
+    attn: Attention,
+    swa: PagedCacheValues,
+    comp: PagedCacheValues | None,
+    layer_comp: Tensor,
+    rows: _RowTensors,
+    swa_begin: Tensor,
+    comp_indices: Tensor | None,
+) -> Tensor:
+    """One rank's share of a selection group's shared index list."""
+    return attn.index_list(
+        swa, comp, layer_comp, RaggedRows(*rows), swa_begin, comp_indices
+    )
 
 
 def _select(
@@ -533,8 +574,41 @@ class DecoderLayer(Module[..., Any]):
             produced = [comp_indices]
             if pool is not None:
                 produced.append(pool)
-        elif group in ("reuse_r2", "reuse_r1"):
-            comp_indices = s.routed
+            # One list per selection group: the window part is the window
+            # leaf's layer-0 slots and the compressed part this layer's
+            # selection, which every reuse layer of the group reads.
+            if self.data_parallel:
+                # The rows and the selection are per rank, so the list is
+                # built where the attention that reads it runs.
+                index_list = _on_each_device(
+                    self.mesh,
+                    _index_list_on_rank,
+                    attn,
+                    s.kv["swa"],
+                    s.kv[plan.comp],
+                    s.slots[plan.comp],
+                    _row_tensors(s.rows),
+                    s.swa_begin,
+                    comp_indices,
+                    mapping=x.mapping,
+                )
+            else:
+                # The rule-less wrapper leaves the list Unknown-placed; every
+                # rank computed all of the step's rows' lists, so it belongs
+                # on the rows' placement, where a replay re-cuts it.
+                index_list = attn.index_list(
+                    s.kv["swa"],
+                    s.kv[plan.comp],
+                    s.slots[plan.comp],
+                    s.rows,
+                    s.swa_begin,
+                    comp_indices,
+                ).rebind_mapping(x.mapping)
+            produced.append(index_list)
+        else:
+            index_list = s.index_list
+            if group in ("reuse_r2", "reuse_r1"):
+                comp_indices = s.routed
         if self.data_parallel:
             # Each rank's rows are its own, so the attention body -- the
             # single-device csa2 ops, the per-step rope table, the padded
@@ -551,6 +625,8 @@ class DecoderLayer(Module[..., Any]):
                 (s.slots["swa"], s.slots[plan.comp]),
                 s.swa_begin,
                 comp_indices,
+                index_list,
+                s.window_offset,
                 projected,
                 query,
                 mapping=x.mapping,
@@ -565,6 +641,8 @@ class DecoderLayer(Module[..., Any]):
                 comp_indices,
                 projected=projected,
                 query=query,
+                index_list=index_list,
+                window_offset=s.window_offset,
             )
         return y, produced
 
@@ -608,6 +686,8 @@ class DecoderLayer(Module[..., Any]):
         kv: list[PagedCacheValues],
         slots: list[Tensor],
         routed: list[Tensor],
+        index_list: list[Tensor],
+        window_offset: Tensor,
         ep: EPBuffers | None = None,
         total_rows: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, list[Tensor]]:
@@ -621,6 +701,8 @@ class DecoderLayer(Module[..., Any]):
             dict(zip(names, kv, strict=True)),
             dict(zip(names, slots, strict=True)),
             routed[0] if routed else None,
+            index_list[0] if index_list else None,
+            window_offset,
         )
         # Write the previous layer's feed-forward output back onto the
         # stream and start the attention site, collapsing with the

@@ -26,6 +26,7 @@ kernel's parameters reads a wrong value instead of passing.
 """
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from max.gpu.host import DeviceContext
 from std.testing import assert_equal, TestSuite
 from std.utils.coord import Coord, CoordLike, Idx

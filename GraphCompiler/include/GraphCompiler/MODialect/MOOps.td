@@ -1992,6 +1992,7 @@ def MO_SliceOp : MO_TensorOp<"slice", [
   }];
   let hasVerifier = 1;
   let hasFolder = 1;
+  let hasCanonicalizeMethod = 1;
 }
 
 def MO_SubOp : MO_ElementWiseBinaryMonoTypeOp<"sub", [
@@ -5137,11 +5138,14 @@ def MO_AllToAllOp : MO_DistributedOp<"distributed.all_to_all", [
 ]> {
   let summary = "All-to-all across N devices.";
   let description = [{
-    Each device splits its input into `group_size` equal chunks along
-    `split_axis` and sends chunk `j` to rank `j` of its group; each device's
-    output concatenates the chunks it receives, in source rank order, along
-    `concat_axis`. An output has its input's shape with `split_axis` divided
-    by `group_size` and `concat_axis` multiplied by it.
+    Each device splits its input into `group_size` chunks along `split_axis`
+    and sends chunk `j` to rank `j` of its group; each device's output
+    concatenates the chunks it receives, in source rank order, along
+    `concat_axis`. Every input of a group splits the same way: output `j`'s
+    extent along `split_axis` is the size of chunk `j`, times `group_size`
+    when `split_axis` is also `concat_axis`, and a group's chunks sum to the
+    size of `split_axis`. An output otherwise has its input's shape with
+    `concat_axis` multiplied by `group_size`.
 
     `group_size` splits the devices into contiguous independent groups (e.g.
     the TP groups of DP replicas); inputs must have the same shape within a
@@ -5202,13 +5206,6 @@ def MO_AllGatherOp : MO_DistributedOp<"distributed.allgather", [
   let description = [{
     Concatenates inputs, one per device, along dimension 0 and replicates the
     result on every device.
-
-    With `slice_rows`, device `d` receives only rows
-    `[d * R / N, (d + 1) * R / N)` of each gathered piece, where `R` is the
-    row count of every input and `N` the device count, instead of the whole
-    piece. It needs one full-world group (`group_size` equal to the input
-    count), and its results have `R / N` rows. This moves `N` times fewer
-    bytes than the plain form followed by a row slice, with the same values.
   }];
   let hasVerifier = 1;
   // Folds the single-input case.
@@ -5217,8 +5214,7 @@ def MO_AllGatherOp : MO_DistributedOp<"distributed.allgather", [
     Variadic<MO_Tensor>:$inputs,
     Variadic<MO_Buffer>:$signalBuffers,
     MO_Chain:$inChain,
-    DefaultValuedAttr<I64Attr, "0">:$group_size,
-    DefaultValuedAttr<BoolAttr, "false">:$slice_rows
+    DefaultValuedAttr<I64Attr, "0">:$group_size
   );
   let results = (outs
     Variadic<MO_Tensor>:$outputs,
@@ -5226,7 +5222,7 @@ def MO_AllGatherOp : MO_DistributedOp<"distributed.allgather", [
   );
 
   let assemblyFormat = [{
-    `(` operands `)` `` custom<AllGatherAttrs>($group_size, $slice_rows)
+    `(` operands `)` `` custom<AllGatherAttrs>($group_size)
     attr-dict `:` functional-type(operands, results)
   }];
 }

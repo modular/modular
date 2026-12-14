@@ -249,3 +249,33 @@ def test_field_erase(ref p: SimplePair, cond: Bool) -> ref[origin_of(p).subtree]
 
 def test_field_erase_2(ref p: List[SimplePair]) -> ref[origin_of(p).subtree] Int:
   return p[0].left
+
+
+trait HasOriginMember:
+    comptime o: __mlir_type.`!lit.origin<true>`
+
+    def get(self) -> Pointer[Int, Origin[_mlir_origin=Self.o]()]:
+        ...
+
+# Ensure we can print a trait's origin member without crashing
+def test_trait_origin_member_print(x: Some[HasOriginMember]):
+    # expected-error @+1 {{cannot implicitly convert 'Pointer[Int, T.o]' value to 'Int'}}
+    var y: Int = x.get()
+
+
+# A non-imm static origin has no stdlib name. The origin is inline here because
+# a diagnostic prints an alias by its name.
+def test_static_origin_print(
+    p: Pointer[
+        Int,
+        Origin[
+            _mlir_origin=__mlir_attr[
+                `#lit.origin.field<`,
+                `#lit.static.origin : !lit.origin<true>`,
+                `, "__globals__"> : !lit.origin<true>`,
+            ]
+        ](),
+    ]
+):
+    # expected-error @+1 {{cannot implicitly convert 'Pointer[Int, origin_of(#lit.static.origin.__globals__)]' value to 'Int'}}
+    var y: Int = p

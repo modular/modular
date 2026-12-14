@@ -31,7 +31,6 @@ import msgspec
 import pytest
 from max.benchmark.benchmark_serving import validate_task_and_endpoint
 from max.benchmark.benchmark_shared.config import (
-    BenchmarkTask,
     Endpoint,
     SamplingConfig,
     ServingBenchmarkConfig,
@@ -80,6 +79,7 @@ from max.benchmark.benchmark_shared.request import (
     tag_lora_route,
     tag_response_format_outcome,
 )
+from max.benchmark.benchmark_shared.tasks import BenchmarkTask
 from pytest_mock import MockerFixture
 from tests.benchmark.benchmark_fakes import (
     StreamBody,

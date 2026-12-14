@@ -149,7 +149,7 @@ def _read_write_to_tensors[
     # Allocate and populate tensor to encode
     # Buffer with the original data
     var data_matrix_backing = Array[Float32, num_elements](
-        fill_with=lambda (i: Int) -> Float32: Float32(i)
+        fill_with=lambda i: Float32(i)
     )
     var data_matrix_ptr: MutPointer[
         Float32, origin_of(data_matrix_backing)

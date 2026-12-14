@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from time import time
 
 import requests
+from max._core import telemetry as _engine_telemetry
 from max.serve.config import Settings
 from max.serve.telemetry import _log_context
 
@@ -96,6 +97,21 @@ def _telemetry_disabled(settings: Settings) -> bool:
     if os.environ.get("OTEL_SDK_DISABLED", "").lower().strip() == "true":
         return True
     return settings.disable_telemetry
+
+
+def disable_usage_telemetry() -> None:
+    """Turns usage telemetry off for this process and its children.
+
+    The MAX engine reads only ``MODULAR_TELEMETRY_ENABLED``, so MAX Serve calls
+    this when ``MAX_SERVE_DISABLE_TELEMETRY`` or ``OTEL_SDK_DISABLED`` turns its
+    own telemetry off. Crash reporting keeps the setting it had before the call.
+    """
+    # Crash reporting defaults to the usage telemetry switch, so pin it first.
+    # Overwriting is safe: the engine already honors a valid explicit value.
+    os.environ["MODULAR_CRASH_REPORTING_ENABLED"] = (
+        "true" if _engine_telemetry.is_crash_reporting_enabled() else "false"
+    )
+    os.environ["MODULAR_TELEMETRY_ENABLED"] = "false"
 
 
 def _getCloudProvider() -> str:
@@ -233,17 +249,8 @@ HISTOGRAM_BUCKETS_BY_METRIC: dict[str, tuple[float, ...]] = {
     "max.batch.creation_time": HISTOGRAM_LATENCY_BUCKETS_MS,
     "max.di.api_pre_tokenize": HISTOGRAM_LATENCY_BUCKETS_MS,
     "max.di.api_submit": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.mw_queue_wait": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.decode_admission_queue_wait_time": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.decode_send_time": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.dispatch_rtt": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.prefill_span": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.reply_rtt": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.prefill_queue_wait_time": HISTOGRAM_LATENCY_BUCKETS_MS,
     "max.ce_pool_wait_time": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.decode_postprocess_time": HISTOGRAM_LATENCY_BUCKETS_MS,
     "max.di.early_sync_time": HISTOGRAM_LATENCY_BUCKETS_MS,
-    "max.di.handoff_to_first_token_time": HISTOGRAM_LATENCY_BUCKETS_MS,
     "max.structured_output.grammar_build_time": HISTOGRAM_LATENCY_BUCKETS_MS,
     "max.video.encoding_time_milliseconds": HISTOGRAM_LATENCY_BUCKETS_MS,
     "max.vision.image_admission_decode_time": HISTOGRAM_LATENCY_BUCKETS_MS,

@@ -1007,6 +1007,15 @@ class PixelGenAggregates(_CompletedRunBase):
 BenchmarkType = Literal["text", "pixel"]
 
 
+@dataclass(frozen=True)
+class RunTokenRates:
+    """Server-reported tokens per minute over a whole run."""
+
+    # Prompt tokens the prefix cache did not serve.
+    uncached_input: float
+    output: float
+
+
 class BenchmarkResult(BaseModel):
     """Per-iteration benchmark result for text- and pixel-generation tasks."""
 
@@ -1076,6 +1085,19 @@ class BenchmarkResult(BaseModel):
     def record_run_cache_hit_rate(self, rate: float | None) -> None:
         """Records the run's prefix-cache hit rate."""
         self._run_cache_hit_rate = rate
+
+    # Covers the same requests as ``_run_cache_hit_rate``, and is kept out
+    # of the serialized result for the same reason.
+    _run_token_rates: RunTokenRates | None = PrivateAttr(default=None)
+
+    @property
+    def run_token_rates(self) -> RunTokenRates | None:
+        """Token rates over the whole run; None when not reported."""
+        return self._run_token_rates
+
+    def record_run_token_rates(self, rates: RunTokenRates | None) -> None:
+        """Records the run's token rates."""
+        self._run_token_rates = rates
 
     # Text-generation-only fields. Stay ``None`` for pixel workloads.
     spec_decode_stats: SpecDecodeStats | None = None

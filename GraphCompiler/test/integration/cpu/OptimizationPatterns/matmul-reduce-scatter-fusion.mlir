@@ -1,6 +1,11 @@
 // COM: Test matmul + reduce_scatter fusion into a single op.
 // RUN: mo-opt %s --mo-pattern-fusion='target-device=gpu' | FileCheck %s
 
+// The fusion needs a kernel for the composite on the GPU.
+!pred = !kgen.generator<!lit.generator<<"label": string, "api": string, "arch": string, "model": string>scalar<bool>>>
+#kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
+mogg.kernel.decl @matmul_reduce_scatter_sum registration = "mo.composite.distributed.matmul_reduce_scatter.sum" platform_predicate = #kgen.gen<identical(:string *(0,0), "gpu")> : !pred execute = #kf struct_params = [] is_user_defined = false
+
 // Two matmuls (one per GPU, transpose_b=true) feeding into reduce_scatter on axis 0.
 mo.graph @matmul_reduce_scatter_fusion(
   %a0: !mo.tensor<[1024, 4096], bf16, gpu:0>,

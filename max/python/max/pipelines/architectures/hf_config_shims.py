@@ -1410,6 +1410,52 @@ except ImportError:
 AutoConfig.register("flint", FlintHFConfig, exist_ok=True)
 
 
+class ErgoHFConfig(PretrainedConfig):
+    """Local config class for Ergo (``model_type: ergo``).
+
+    The pinned transformers predates Ergo, which ships in 5.25. This derives
+    the fields the native ``ErgoConfig`` derives from the published ones: the
+    attention and MLP layer schedules, the window under its native name, and
+    the RoPE parameters keyed by attention type, ``None`` for the
+    full-attention layers, which have no positional encoding. It shadows the
+    native class, so delete it once the pin reaches 5.25.
+    """
+
+    model_type = "ergo"
+
+    def __init__(self, **kwargs: Any) -> None:
+        rope_theta = kwargs.pop("rope_theta", 1_000_000.0)
+        rope_parameters = kwargs.pop("rope_parameters", None)
+        super().__init__(**kwargs)
+        n_layers = kwargs.get("num_hidden_layers", 64)
+        if kwargs.get("layer_types") is None:
+            every = kwargs.get("global_attention_every_n_layers", 4)
+            self.layer_types = [
+                "sliding_attention" if (i + 1) % every else "full_attention"
+                for i in range(n_layers)
+            ]
+        if kwargs.get("mlp_layer_types") is None:
+            n_dense = kwargs.get("num_dense_blocks", 1)
+            self.mlp_layer_types = [
+                "dense" if i < n_dense else "sparse" for i in range(n_layers)
+            ]
+        self.sliding_window = kwargs.get(
+            "sliding_window", kwargs.get("local_attention_window", 512)
+        )
+        if rope_parameters is None:
+            rope_parameters = {
+                "sliding_attention": {
+                    "rope_type": "default",
+                    "rope_theta": rope_theta,
+                },
+                "full_attention": None,
+            }
+        self.rope_parameters = rope_parameters
+
+
+AutoConfig.register("ergo", ErgoHFConfig, exist_ok=True)
+
+
 # TODO: drop these shims once transformers >= 5.20, which ships native
 # muse_spark configs.
 class _MuseSparkTextHFConfig(_MuseGlimmerSubHFConfig):

@@ -33,7 +33,7 @@ ops call the helpers below.
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import ceildiv, rsqrt
-from std.memory import bitcast
+from std.memory import MutOpaquePointer, bitcast
 from std.sys import size_of
 from std.utils import StaticTuple
 

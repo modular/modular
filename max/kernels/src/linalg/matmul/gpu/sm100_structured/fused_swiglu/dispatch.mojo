@@ -287,8 +287,7 @@ def matmul_swiglu_dispatch_sm100_bf16[
     )
 
     comptime nk_configs = tuning_table.find(
-        rule=lambda (x: TuningConfigSwiGLU) -> Bool: x.N == static_N
-        and x.K == static_K
+        rule=lambda x: x.N == static_N and x.K == static_K
     )
 
     comptime for tc in nk_configs:

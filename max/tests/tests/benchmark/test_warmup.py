@@ -20,9 +20,12 @@ from collections.abc import Sequence
 import numpy as np
 import pytest
 from max.benchmark.benchmark_shared.datasets.types import (
+    ChatSamples,
     ChatSession,
+    IndexedChatSession,
     SessionMessage,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds, Stream
 from max.benchmark.benchmark_shared.warmup import (
     WarmupPlan,
     _nested_size_biased_pick,
@@ -51,6 +54,10 @@ def _fake_session(session_id: int, num_turns: int) -> ChatSession:
 
 def _fixed_pool(turn_counts: list[int]) -> list[ChatSession]:
     return [_fake_session(i, t) for i, t in enumerate(turn_counts)]
+
+
+def _indexed(sessions: Sequence[ChatSession]) -> list[IndexedChatSession]:
+    return ChatSamples(sessions).indexed_sessions()
 
 
 def _make_report(
@@ -82,29 +89,47 @@ def _make_report(
 
 def test_pick_warmup_off_returns_unchanged() -> None:
     pool = _fixed_pool([3, 5, 7, 11])
-    sessions, report = pick_warmup_population(
-        pool,
+    picked, report = pick_warmup_population(
+        _indexed(pool),
         warmup_count=2,
         warmup_multiturn=False,
         warmup_oversample_factor=8,
         main_pool_target=4,
-        rng=np.random.default_rng(0),
+        seeds=Seeds(0),
     )
+    sessions = [s.session for s in picked]
     assert report is None
     assert sessions == pool
     assert all(s.prefix_turns == 0 for s in sessions)
 
 
+def test_pick_warmup_keeps_each_sessions_position() -> None:
+    """A reordered session carries its position in the sampled sessions."""
+    pool = _fixed_pool([3, 5, 7, 11, 13, 17, 19, 23])
+    picked, _ = pick_warmup_population(
+        _indexed(pool),
+        warmup_count=2,
+        warmup_multiturn=True,
+        warmup_oversample_factor=2,
+        main_pool_target=4,
+        seeds=Seeds(0),
+    )
+    assert [s.index for s in picked] != list(range(len(picked)))
+    for indexed in picked:
+        assert indexed.session.id == pool[indexed.index].id
+
+
 def test_pick_warmup_zero_count_returns_unchanged() -> None:
     pool = _fixed_pool([3, 5, 7])
-    sessions, report = pick_warmup_population(
-        pool,
+    picked, report = pick_warmup_population(
+        _indexed(pool),
         warmup_count=0,
         warmup_multiturn=True,
         warmup_oversample_factor=8,
         main_pool_target=3,
-        rng=np.random.default_rng(0),
+        seeds=Seeds(0),
     )
+    sessions = [s.session for s in picked]
     assert report is None
     assert sessions == pool
 
@@ -113,14 +138,15 @@ def test_pick_warmup_factor_one_uniform_emits_report() -> None:
     # factor=1 has no length-bias headroom; falls through to uniform pick.
     # Report still emitted so the user can see the bias.
     pool = _fixed_pool([3, 5, 7, 11, 13])
-    sessions, report = pick_warmup_population(
-        pool,
+    picked, report = pick_warmup_population(
+        _indexed(pool),
         warmup_count=2,
         warmup_multiturn=True,
         warmup_oversample_factor=1,
         main_pool_target=3,
-        rng=np.random.default_rng(0),
+        seeds=Seeds(0),
     )
+    sessions = [s.session for s in picked]
     assert report is not None
     assert report.factor == 1
     # Warmup picks at the head, prefix_turns assigned (0 for T=1).
@@ -133,14 +159,15 @@ def test_pick_warmup_factor_one_uniform_emits_report() -> None:
 def test_pick_warmup_factor_zero_uniform_emits_report() -> None:
     # factor=0 behaves the same as factor=1 — uniform pick.
     pool = _fixed_pool([3, 5, 7, 11, 13])
-    sessions, report = pick_warmup_population(
-        pool,
+    picked, report = pick_warmup_population(
+        _indexed(pool),
         warmup_count=2,
         warmup_multiturn=True,
         warmup_oversample_factor=0,
         main_pool_target=5,
-        rng=np.random.default_rng(0),
+        seeds=Seeds(0),
     )
+    sessions = [s.session for s in picked]
     assert report is not None
     assert report.factor == 0
     assert len(sessions) == len(pool)
@@ -154,14 +181,15 @@ def test_pick_warmup_length_biased_basic() -> None:
     M = 16
     turn_pool = list(rng.integers(1, 50, size=main + factor * M))
     pool = _fixed_pool([int(t) for t in turn_pool])
-    sessions, report = pick_warmup_population(
-        pool,
+    picked, report = pick_warmup_population(
+        _indexed(pool),
         warmup_count=M,
         warmup_multiturn=True,
         warmup_oversample_factor=factor,
         main_pool_target=main,
-        rng=rng,
+        seeds=Seeds(123),
     )
+    sessions = [s.session for s in picked]
     assert report is not None
     assert report.factor == factor
     assert report.warmup_pool == factor * M
@@ -189,12 +217,12 @@ def test_pick_warmup_length_biased_matches_size_biased_target() -> None:
         turn_pool = list(rng.integers(1, 60, size=main + factor * M))
         pool = _fixed_pool([int(t) for t in turn_pool])
         _, report = pick_warmup_population(
-            pool,
+            _indexed(pool),
             warmup_count=M,
             warmup_multiturn=True,
             warmup_oversample_factor=factor,
             main_pool_target=main,
-            rng=rng,
+            seeds=Seeds(seed),
         )
         assert report is not None
         realized_means.append(report.realized_mean)
@@ -212,12 +240,12 @@ def test_pick_warmup_sufficient_dataset_no_shrink() -> None:
     factor = 8
     pool = _fixed_pool([5] * (main + factor * M))
     _, report = pick_warmup_population(
-        pool,
+        _indexed(pool),
         warmup_count=M,
         warmup_multiturn=True,
         warmup_oversample_factor=factor,
         main_pool_target=main,
-        rng=np.random.default_rng(0),
+        seeds=Seeds(0),
     )
     assert report is not None
     assert report.warmup_pool == factor * M
@@ -234,12 +262,12 @@ def test_pick_warmup_mild_underproduction_shrinks_both_pools() -> None:
     n_total = 39  # ~75% of ideal
     pool = _fixed_pool([5] * n_total)
     _, report = pick_warmup_population(
-        pool,
+        _indexed(pool),
         warmup_count=M,
         warmup_multiturn=True,
         warmup_oversample_factor=factor,
         main_pool_target=main,
-        rng=np.random.default_rng(0),
+        seeds=Seeds(0),
     )
     assert report is not None
     assert report.ideal_total == ideal_total
@@ -260,12 +288,12 @@ def test_pick_warmup_raises_when_dataset_smaller_than_warmup_count() -> None:
     pool = _fixed_pool([5, 5, 5])
     with pytest.raises(ValueError, match="needs at least 4") as excinfo:
         pick_warmup_population(
-            pool,
+            _indexed(pool),
             warmup_count=4,
             warmup_multiturn=True,
             warmup_oversample_factor=8,
             main_pool_target=20,
-            rng=np.random.default_rng(0),
+            seeds=Seeds(0),
         )
     message = str(excinfo.value)
     assert "32 candidates" in message
@@ -281,12 +309,12 @@ def test_pick_warmup_severe_underproduction_floors_warmup() -> None:
     n_total = 5  # shrink drops candidate_pool below M, floor kicks in
     pool = _fixed_pool([5] * n_total)
     _, report = pick_warmup_population(
-        pool,
+        _indexed(pool),
         warmup_count=M,
         warmup_multiturn=True,
         warmup_oversample_factor=factor,
         main_pool_target=main,
-        rng=np.random.default_rng(0),
+        seeds=Seeds(0),
     )
     assert report is not None
     assert report.warmup_pool == M
@@ -309,12 +337,12 @@ def test_pick_warmup_realized_mean_stdev_brackets_observed_spread() -> None:
         turn_pool = list(rng.integers(1, 60, size=main + factor * M))
         pool = _fixed_pool([int(t) for t in turn_pool])
         _, report = pick_warmup_population(
-            pool,
+            _indexed(pool),
             warmup_count=M,
             warmup_multiturn=True,
             warmup_oversample_factor=factor,
             main_pool_target=main,
-            rng=rng,
+            seeds=Seeds(seed),
         )
         assert report is not None
         realized_means.append(report.realized_mean)
@@ -332,25 +360,18 @@ def test_pick_warmup_realized_mean_stdev_brackets_observed_spread() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_log_warmup_sampling_report_no_caps_no_warning(
-    caplog: pytest.LogCaptureFixture,
+@pytest.mark.parametrize(
+    ("cap_count", "warns"),
+    [(0, False), (3, True)],
+    ids=["no_caps_no_warning", "caps_warn"],
+)
+def test_log_warmup_sampling_report_warns_only_on_caps(
+    caplog: pytest.LogCaptureFixture, cap_count: int, warns: bool
 ) -> None:
-    report = _make_report(cap_count=0)
+    report = _make_report(cap_count=cap_count)
     with caplog.at_level("WARNING"):
         log_warmup_sampling_report(report)
-    assert not any(
-        "Could not warm up multi-turn sessions evenly" in r.message
-        for r in caplog.records
-    )
-
-
-def test_log_warmup_sampling_report_caps_warn(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    report = _make_report(cap_count=3)
-    with caplog.at_level("WARNING"):
-        log_warmup_sampling_report(report)
-    assert any(
+    assert warns == any(
         "Could not warm up multi-turn sessions evenly" in r.message
         for r in caplog.records
     )
@@ -383,8 +404,8 @@ def test_log_warmup_sampling_report_no_warning_when_target_met(
 # ---------------------------------------------------------------------------
 
 
-def _streams(n: int, seed: int) -> list[np.random.Generator]:
-    return [np.random.default_rng([seed, i]) for i in range(n)]
+def _streams(n: int, seed: int) -> list[Stream]:
+    return [Seeds(seed).warmup(i).stream() for i in range(n)]
 
 
 def test_nested_pick_no_duplicates() -> None:
@@ -434,14 +455,15 @@ def test_pick_warmup_keeps_main_pool_and_smaller_picks() -> None:
     def pick(
         warmup_count: int,
     ) -> tuple[list[tuple[int | None, int]], list[ChatSession]]:
-        sessions, _ = pick_warmup_population(
-            pool[: main + factor * warmup_count],
+        picked, _ = pick_warmup_population(
+            _indexed(pool[: main + factor * warmup_count]),
             warmup_count,
             warmup_multiturn=True,
             warmup_oversample_factor=factor,
             main_pool_target=main,
-            rng=np.random.default_rng(42),
+            seeds=Seeds(42),
         )
+        sessions = [s.session for s in picked]
         picks = [(s.id, s.prefix_turns) for s in sessions[:warmup_count]]
         return picks, sessions[warmup_count:]
 
@@ -513,14 +535,15 @@ def _plan(
 
 def _pick(pool: Sequence[ChatSession], plan: WarmupPlan) -> list[ChatSession]:
     """Run the picker exactly as the benchmark does, for the plan."""
-    sessions, report = pick_warmup_population(
-        pool,
+    picked, report = pick_warmup_population(
+        _indexed(pool),
         plan.count,
         warmup_multiturn=True,
         warmup_oversample_factor=plan.oversample_factor,
         main_pool_target=plan.main_pool_target,
-        rng=np.random.default_rng(0),
+        seeds=Seeds(0),
     )
+    sessions = [s.session for s in picked]
     assert report is not None
     assert report.warmup_count == plan.count, "the plan did not fit"
     assert len(sessions) == plan.count + plan.main_pool_target

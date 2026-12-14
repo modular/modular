@@ -21,13 +21,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from max.experimental.cascade.pipelines.common_textgen import (
-    CommonTextGenPipeline,
-)
 from max.graph.weights import WeightsFormat
 from max.pipelines.lib import (
     GraphRole,
-    ServeEngine,
     SupportedArchitecture,
 )
 from max.pipelines.modeling.types import InputModality, PipelineTask
@@ -87,6 +83,5 @@ glm5_next_arch = SupportedArchitecture(
     # unit test fails when the two differ.
     format_spec=Path(__file__).parent / "formatspec.json",
     supports_device_graph_capture=True,
-    cascade_pipeline_factory=CommonTextGenPipeline,
-    engine=ServeEngine.MACH_ONLY,
+    mach_only=True,
 )

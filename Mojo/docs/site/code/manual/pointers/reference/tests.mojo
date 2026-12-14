@@ -10,14 +10,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-from std.memory import ThinAllocation, dealloc
+from std.memory import alloc, ThinAllocation, dealloc
 
 comptime Element = String  # Adapt for your type
 comptime ListNode = Node[Element]  # Constructing a LinkedList
 
 
 struct Node[T: ImplicitlyCopyable & Writable & Deinitable](Movable):
-    comptime NodePointer = Pointer[Self, MutUntrackedOrigin]
+    comptime NodePointer = Pointer[Self, MutUnsafeUntrackedOrigin]
 
     var value: Optional[Self.T]  # The `Node`'s value
     var next: Optional[Self.NodePointer]  # Pointer to the next `Node`

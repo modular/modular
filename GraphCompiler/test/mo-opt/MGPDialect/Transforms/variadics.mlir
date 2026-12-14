@@ -1,4 +1,4 @@
-// RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" -mo-to-map --map-fuse-kernels --map-allocate-accumulating-buffers --map-to-mogg --mogg-pipeline -mogg-to-mgp -canonicalize -mogg-outline-async-routines -mogg-add-try-except-blocks -mogg-emit-mojo -mogg-dump-mojo 2>&1 | FileCheck %s
+// RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" -mo-to-map --map-fuse-kernels --map-to-mogg --mogg-pipeline -mogg-to-mgp -canonicalize -mogg-outline-async-routines -mogg-add-try-except-blocks -mogg-emit-mojo -mogg-dump-mojo 2>&1 | FileCheck %s
 
 // Test that a kernel with variadic inputs packs them into a TensorTuple in the
 // emitted Mojo code.

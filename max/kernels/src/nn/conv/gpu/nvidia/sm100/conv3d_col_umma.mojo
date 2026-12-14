@@ -62,6 +62,7 @@ The filter is `[F, K]` with `K = ((q * 3 + r) * 3 + s) * C + c`, which
 
 from std.collections import Array
 from std.math import align_up, ceildiv
+from std.memory import OpaquePointer
 from std.sys import size_of
 from std.utils.static_tuple import StaticTuple
 

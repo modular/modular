@@ -23,6 +23,7 @@ from .completion_flag import (
     RawPluginCompletionFlagReset,
 )
 from .occupancy import RawPluginOccupancy
+from .host_register import RawPluginHostRegister
 from .peer_access import RawPluginPeerAccess
 from .traits import (
     HALExtensions,
@@ -30,6 +31,7 @@ from .traits import (
     SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
     SupportsOccupancyV1,
+    SupportsHostRegisterV1,
     SupportsPeerAccessV1,
 )
 
@@ -39,6 +41,7 @@ struct HIPHALExtensions(
     SupportsCompletionFlagAddressV1,
     SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
+    SupportsHostRegisterV1,
     SupportsOccupancyV1,
     SupportsPeerAccessV1,
 ):
@@ -49,6 +52,7 @@ struct HIPHALExtensions(
     comptime FlagGroup = RawPluginCompletionFlag
     comptime ResetGroup = RawPluginCompletionFlagReset
     comptime AddressGroup = RawPluginCompletionFlagAddress
+    comptime HostRegisterGroup = RawPluginHostRegister
     comptime FlagConditions = FlagConditionSet(
         FlagCondition.geq, FlagCondition.eq
     )
@@ -57,6 +61,7 @@ struct HIPHALExtensions(
     var _flag_reset: OptionalReg[RawPluginCompletionFlagReset]
     var _flag_address: OptionalReg[RawPluginCompletionFlagAddress]
     var _occupancy: OptionalReg[RawPluginOccupancy]
+    var _host_register: OptionalReg[RawPluginHostRegister]
 
     def __init__(
         out self, lib: OwnedDLHandle, so_path: StringSpan
@@ -72,6 +77,7 @@ struct HIPHALExtensions(
             lib, so_path
         )
         self._occupancy = load_optional[RawPluginOccupancy](lib, so_path)
+        self._host_register = load_optional[RawPluginHostRegister](lib, so_path)
 
     def peer_group(self) -> OptionalReg[Self.PeerGroup]:
         return self._peer
@@ -87,3 +93,6 @@ struct HIPHALExtensions(
 
     def occupancy(self) -> OptionalReg[Self.OccupancyGroup]:
         return self._occupancy
+
+    def host_register(self) -> OptionalReg[Self.HostRegisterGroup]:
+        return self._host_register

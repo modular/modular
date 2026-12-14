@@ -41,6 +41,8 @@ PIPELINES: Final[list[PipelineEntry]] = [
         gpu_flag="--devices gpu:0",
         instance_type="bm.gpu.b200.1",
         timeout=60,
+        # Mach only, serving the export artifact over an FP8 KV cache.
+        mach_key="google/gemma-4-31B-it__fp8_kv",
     ),
     # Mach only: the NVFP4 target with the DSpark draft, 7 speculative tokens.
     PipelineEntry(
@@ -72,6 +74,34 @@ PIPELINES: Final[list[PipelineEntry]] = [
         # Mach only, serving the export artifact at TP2. MAX Serve declares
         # no reasoning or tool parser for MiMo, so its lane fails on parsing.
         mach_key="XiaomiMiMo/MiMo-V2.6-Flash-RL",
+    ),
+    # Qwen3-VL's two architecture names on one B200 each, serving their
+    # ModuleV3 `max export` artifacts: the dense 4B is
+    # Qwen3VLForConditionalGeneration and the MoE 30B-A3B is
+    # Qwen3VLMoeForConditionalGeneration. Each artifact records the vision
+    # graph, its preprocessing graphs and the media layout; the orchestrator
+    # takes the format spec by name instead of reading it from the artifact,
+    # as the Mach entry passes `--format-spec qwen3_vl`. Only the Kimi-K3 row
+    # passes `--pipeline-artifact`.
+    PipelineEntry(
+        pipeline="Qwen/Qwen3-VL-4B-Instruct-FP8",
+        model_path="Qwen/Qwen3-VL-4B-Instruct-FP8",
+        runner="modrunner-b200",
+        gpu_flag="--devices gpu:0",
+        instance_type="bm.gpu.b200.1",
+        timeout=90,
+        # Mach only.
+        mach_key="Qwen/Qwen3-VL-4B-Instruct-FP8",
+    ),
+    PipelineEntry(
+        pipeline="Qwen/Qwen3-VL-30B-A3B-Instruct-FP8",
+        model_path="Qwen/Qwen3-VL-30B-A3B-Instruct-FP8",
+        runner="modrunner-b200",
+        gpu_flag="--devices gpu:0",
+        instance_type="bm.gpu.b200.1",
+        timeout=90,
+        # Mach only.
+        mach_key="Qwen/Qwen3-VL-30B-A3B-Instruct-FP8",
     ),
     PipelineEntry(
         pipeline="meta-models/Muse-Spark-Open-816B-A42B-NVFP4",
@@ -176,6 +206,16 @@ PIPELINES: Final[list[PipelineEntry]] = [
         timeout=120,
         # Mach only.
         mach_key="zai-org/GLM-5.3-Flash__tpep_mi355",
+    ),
+    # No mach_key: this fuzzes the MAX lane's max serve, which serves it on
+    # cascade with Mach unless the dispatch's server input forces legacy.
+    PipelineEntry(
+        pipeline="nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4",
+        model_path="nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4",
+        runner="modrunner-b200",
+        gpu_flag="--devices gpu:0",
+        instance_type="bm.gpu.b200.1",
+        timeout=90,
     ),
     # Tiny model on CPU: a cheap end-to-end check of the fuzz harness and the
     # serve path without occupying an accelerator at all. 135M params in FP32

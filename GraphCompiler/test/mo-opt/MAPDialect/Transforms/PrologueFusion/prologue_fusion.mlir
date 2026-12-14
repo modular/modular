@@ -8,7 +8,7 @@
 // CHECK-NEXT:  %[[PD:.*]] = map.iter.prologue (%{{.*}} : !map.index<2>) capturing {%[[CA:.*]] = %[[A]] : !mo.tensor<[3, 3], f32>, %[[CB:.*]] = %[[B]] : !mo.tensor<[3, 3], f32>}
 // CHECK-NEXT:  %[[AV:.*]] = map.load %[[CA]][%{{.*}}] : !mo.tensor<[3, 3], f32>
 // CHECK-NEXT:  %[[BV:.*]] = map.load %[[CB]][%{{.*}}] : !mo.tensor<[3, 3], f32>
-// CHECK-NEXT:  %[[ADD:.*]] = map.call.elementwise @{{.*}}.Add(%{{.*}}, %[[AV]], %[[BV]])
+// CHECK-NEXT:  %[[ADD:.*]] = map.call.elementwise @{{.*}}.Add(%[[AV]], %[[BV]])
 // CHECK-NEXT:  map.yield %[[ADD]] : f32
 // CHECK:       %[[PI:.*]] = map.iter.prologue (%{{.*}} : !map.index<2>) capturing {%[[CI:.*]] = %[[INDICES]] : !mo.tensor<[2, 2], si32>}
 // CHECK-NEXT:  %{{.*}} = map.load %[[CI]][%{{.*}}] : !mo.tensor<[2, 2], si32>
@@ -34,7 +34,7 @@ mo.graph @add_gather(
 // CHECK:       %[[PD:.*]] = map.iter.prologue (%{{.*}} : !map.index<2>) capturing {%{{.*}} = %[[DATA]] : !mo.tensor<[3, 3], f32>}
 // CHECK-NOT:   map.call.elementwise
 // CHECK:       %[[PI:.*]] = map.iter.prologue (%{{.*}} : !map.index<2>) capturing {%[[C0:.*]] = %[[I0]] : !mo.tensor<[2, 2], si32>, %[[C1:.*]] = %[[I1]] : !mo.tensor<[2, 2], si32>}
-// CHECK:       map.call.elementwise @{{.*}}.Add(%{{.*}}) : !map.index<2>, si32, si32 -> si32
+// CHECK:       map.call.elementwise @{{.*}}.Add(%{{[[:alnum:]_]+}}, %{{[[:alnum:]_]+}}) : si32, si32 -> si32
 // CHECK:       map.call.opaque @{{.*}}.Gather{{.*}} inputs(%[[PD]], %[[PI]])
 // CHECK:       #mogg.fusion_prologue<[#mogg.fusion_leaf<"mo.add"
 // CHECK-SAME:  operandIndices = [1]
@@ -54,8 +54,8 @@ mo.graph @add_gather_indices(
 // CHECK-SAME:  (%[[A:.*]]: !mo.tensor<[3, 3], f32>, %{{.*}}: !mo.tensor<[2, 2], si32>)
 // CHECK-NEXT:  %[[OUT:.*]] = map.iter.opaque
 // CHECK:       %[[P:.*]] = map.iter.prologue
-// CHECK:       map.call.elementwise @{{.*}}.Add(%{{.*}}) : !map.index<2>, f32, f32 -> f32
-// CHECK-NEXT:  %[[CAST:.*]] = map.call.elementwise @{{.*}}.Cast(%{{.*}}) : !map.index<2>, f32 -> f64
+// CHECK:       %[[SUM:.*]] = map.call.elementwise @{{.*}}.Add(%{{[[:alnum:]_]+}}, %{{[[:alnum:]_]+}}) : f32, f32 -> f32
+// CHECK-NEXT:  %[[CAST:.*]] = map.call.elementwise @{{.*}}.Cast(%[[SUM]]) : f32 -> f64
 // CHECK-NEXT:  map.yield %[[CAST]] : f64
 // CHECK-NEXT:  } : !mo.tensor<[3, 3], f64>
 // CHECK:       map.call.opaque @{{.*}}.Gather{{.*}} inputs(%[[P]], %{{.*}})

@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -33,6 +34,8 @@ from max.nn._graph_ops.sampling import (
     compute_synthetic_acceptance_base_rate,
     greedy_acceptance_sampler,
     stochastic_acceptance_sampler,
+    synthetic_acceptance_rates_for_length,
+    synthetic_acceptance_sampler,
 )
 from max.nn.legacy.sampling import MinPSampler
 from max.pipelines.sampling import (
@@ -497,6 +500,63 @@ def test_synthetic_acceptance_sampler_mean_rate(
 
     observed_rate = total_accepted / total_tokens
     assert abs(observed_rate - target_rate) < 0.02
+
+
+def test_synthetic_acceptance_sampler_minimum_variance_schedule(
+    session: InferenceSession,
+) -> None:
+    """Per-position rates reach a golden length with the narrowest spread.
+
+    At length 3.51 and K = 5 every row accepts two or three drafts and the
+    mean is 2.51. A step that verifies two drafts reads the leading rates
+    and accepts both.
+    """
+    device = session.devices[0]
+    device_ref = DeviceRef.from_device(device)
+    rates = synthetic_acceptance_rates_for_length(3.51, 5)
+    with Graph(
+        "synthetic_minimum_variance",
+        input_types=[
+            TensorType(
+                DType.int64, ["batch_size", "num_steps"], device=device_ref
+            ),
+            TensorType(
+                DType.float32,
+                ["total_output_len", "vocab_size"],
+                device=device_ref,
+            ),
+            ops.random.SeedType(device_ref),
+        ],
+    ) as graph:
+        draft_tokens, target_logits, seed = graph.inputs
+        first_rejected, _, _ = synthetic_acceptance_sampler(
+            draft_tokens.tensor,
+            target_logits.tensor,
+            acceptance_rates=rates,
+            seed=seed.tensor,
+        )
+        graph.output(first_rejected)
+    model = session.load(graph)
+
+    batch_size = 256
+    vocab_size = 6
+
+    def accepted(num_steps: int, seed_value: int) -> np.ndarray:
+        target_logits = np.zeros(
+            (batch_size * (num_steps + 1), vocab_size), dtype=np.float32
+        )
+        draft_tokens = np.ones((batch_size, num_steps), dtype=np.int64)
+        (result,) = model.execute(
+            Buffer.from_numpy(draft_tokens).to(device),
+            Buffer.from_numpy(target_logits).to(device),
+            _seed_buffer(seed_value, device),
+        )
+        return cast(Buffer, result).to_numpy()
+
+    full = np.concatenate([accepted(5, run + 1) for run in range(20)])
+    assert set(np.unique(full)) == {2, 3}
+    assert abs(full.mean() - 2.51) < 0.03
+    np.testing.assert_array_equal(accepted(2, 99), [2] * batch_size)
 
 
 def test_synthetic_runner_mean_rate(
@@ -2396,6 +2456,105 @@ def test_synthetic_acceptance_commits_stochastic_draws(rate: float) -> None:
         else:
             np.testing.assert_array_equal(first_rejected, [num_steps] * batch)
             np.testing.assert_array_equal(recovered, draft)
+
+
+def test_synthetic_verdict_of_replica_slices_matches_whole_batch() -> None:
+    """With per-row seeds, the synthetic verdict of each data-parallel
+    replica's slice, an empty one included, equals the whole batch's verdict
+    for those rows."""
+    device = Accelerator()
+    session = InferenceSession(devices=[device])
+    device_ref = DeviceRef.from_device(device)
+    num_steps, vocab_size = 3, 16
+    splits = [0, 3, 3, 5]
+    replica_bounds = list(itertools.pairwise(splits))
+    row_names = ["batch_size"] + [
+        f"replica_{replica}_rows" for replica in range(len(replica_bounds))
+    ]
+
+    def input_types(rows: str) -> list[TensorType]:
+        return [
+            TensorType(DType.int64, [rows, "num_steps"], device=device_ref),
+            TensorType(
+                DType.float32,
+                [f"{rows}_output_len", "vocab_size"],
+                device=device_ref,
+            ),
+            TensorType(DType.uint64, [rows], device=device_ref),
+            TensorType(DType.float32, [rows], device=device_ref),
+            TensorType(DType.int64, [rows], device=device_ref),
+            TensorType(DType.float32, [rows], device=device_ref),
+        ]
+
+    sampler = AcceptanceSampler(
+        synthetic_acceptance_rate=0.5,
+        num_draft_steps=num_steps,
+        use_stochastic=True,
+    )
+    with Graph(
+        "synthetic_replica_slices",
+        input_types=[t for rows in row_names for t in input_types(rows)],
+    ) as graph:
+        values = [value.tensor for value in graph.inputs]
+        outputs: list[TensorValue] = []
+        for index, rows in enumerate(row_names):
+            draft_value, logits_value, seed, temp, top_k, top_p = values[
+                6 * index : 6 * index + 6
+            ]
+            outputs += sampler(
+                draft_value,
+                logits_value,
+                seed=seed,
+                temperature=temp,
+                top_k=top_k,
+                max_k=ops.constant(-1, DType.int64, DeviceRef.CPU()),
+                top_p=top_p,
+                min_top_p=ops.constant(1.0, DType.float32, DeviceRef.CPU()),
+                rows=rows,
+            )
+        graph.output(*outputs)
+    model = session.load(graph)
+
+    rng = np.random.default_rng(0)
+    batch = splits[-1]
+    whole_first_rejected = []
+    for _ in range(5):
+        draft = rng.integers(0, vocab_size, (batch, num_steps)).astype(np.int64)
+        logits = rng.standard_normal(
+            (batch * (num_steps + 1), vocab_size)
+        ).astype(np.float32)
+        seeds = rng.integers(0, 2**62, batch).astype(np.uint64)
+        temps = np.ones(batch, np.float32)
+        top_ks = np.full(batch, vocab_size, np.int64)
+        top_ps = np.ones(batch, np.float32)
+
+        inputs: list[Buffer] = []
+        for start, end in [(0, batch), *replica_bounds]:
+            arrays = [
+                draft[start:end],
+                logits[start * (num_steps + 1) : end * (num_steps + 1)],
+                seeds[start:end],
+                temps[start:end],
+                top_ks[start:end],
+                top_ps[start:end],
+            ]
+            inputs += [
+                Buffer.from_numpy(np.ascontiguousarray(array)).to(device)
+                for array in arrays
+            ]
+        results = [cast(Buffer, x).to_numpy() for x in model.execute(*inputs)]
+
+        whole = results[:3]
+        whole_first_rejected.append(whole[0])
+        for replica, (start, end) in enumerate(replica_bounds):
+            replica_verdict = results[3 + 3 * replica : 6 + 3 * replica]
+            for replica_output, whole_output in zip(
+                replica_verdict, whole, strict=True
+            ):
+                np.testing.assert_array_equal(
+                    replica_output, whole_output[start:end]
+                )
+    assert len(np.unique(np.concatenate(whole_first_rejected))) > 1
 
 
 def test_stochastic_per_row_seed_single_row_matches_scalar_seed() -> None:

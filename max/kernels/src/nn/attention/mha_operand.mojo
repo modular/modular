@@ -60,6 +60,7 @@ from layout.coord import Idx, Coord, coord
 from std.math import ceildiv
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 
 trait MHAOperand(DevicePassable, TrivialRegisterPassable):

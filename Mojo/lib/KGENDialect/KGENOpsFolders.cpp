@@ -24,22 +24,47 @@ using namespace M;
 using namespace KGEN;
 
 namespace {
+constexpr llvm::StringLiteral kStructElemTypesError =
+    "struct element types not resolved";
 constexpr llvm::StringLiteral kStructElemLayoutError =
     "failed to get size/alignment for struct element type";
-constexpr llvm::StringLiteral kStructTargetAlignError =
-    "failed to get alignment for struct target element type";
+constexpr llvm::StringLiteral kStructIndexError =
+    "struct field index out of bounds";
 
-/// Returns the offset after aligning to the type's alignment and advancing by
-/// its size. Returns an error containing `errorMessage` if the size or
-/// alignment cannot be determined (e.g. for unresolved parametric types).
-ErrorOr<int64_t> advanceOffset(int64_t offset, DataLayoutInterface dl,
-                               TargetInfoAttr target,
-                               llvm::StringLiteral errorMessage) {
-  std::optional<int64_t> align = dl.getTypeAlign(target);
-  std::optional<int64_t> size = dl.getTypeSize(target);
-  if (!align || !size)
-    return Error(errorMessage);
-  return llvm::alignTo(offset, *align) + *size;
+/// Returns the byte offset of the element a `kgen.struct.gep` chain reaches
+/// from a pointer to `containerElementType`. Each level takes the struct's own
+/// `getElementOffsets`, so a field whose size and alignment disagree, such as
+/// an untagged union, is at the same offset here as in memory.
+ErrorOr<int64_t> structGEPOffset(Type containerElementType,
+                                 ArrayRef<int64_t> indices,
+                                 TargetInfoAttr target) {
+  int64_t offset = 0;
+  Type current = containerElementType;
+  for (int64_t index : indices) {
+    auto structType = dyn_cast<StructType>(current);
+    if (!structType) {
+      // Might be a transparent wrapper which got flattened during lower-lit :(
+      if (index != 0)
+        return Error(kStructIndexError);
+      continue;
+    }
+
+    std::optional<SmallVector<Type>> elementTypes =
+        structType.getElementTypes();
+    if (!elementTypes)
+      return Error(kStructElemTypesError);
+    std::optional<SmallVector<int64_t>> offsets =
+        structType.getElementOffsets(target);
+    if (!offsets)
+      return Error(kStructElemLayoutError);
+
+    if (index < 0 || static_cast<size_t>(index) >= offsets->size())
+      return Error(kStructIndexError);
+
+    offset += (*offsets)[index];
+    current = (*elementTypes)[index];
+  }
+  return offset;
 }
 } // namespace
 
@@ -625,18 +650,20 @@ ErrorTreeOrSuccess IsRunInComptimeInterpreterOp::parametric_interpret(
 // SourceLocOp
 //===----------------------------------------------------------------------===//
 
-/// Resolve negative inlineCounts by inspecting location.
-/// Non-negative inlineCounts can be optionally handled by providing `state`.
-/// On success, pushes the three result attributes into the result vector.
-template <typename ResultList>
-static LogicalResult sourceLocOpHelper(int64_t inlineCount, MLIRContext *ctx,
-                                       Location loc, InterpreterState *state,
-                                       ResultList &results) {
+struct SourceLoc {
+  unsigned line;
+  unsigned column;
+  StringRef filename;
+};
+
+/// Non-negative inline counts require access to the interpreter's call stack.
+static std::optional<SourceLoc>
+resolveSourceLoc(int64_t inlineCount, Location loc, InterpreterState *state) {
   LocationAttr targetLocation;
   StringRef errorLocMsg;
   if (inlineCount >= 0) {
     if (!state)
-      return failure();
+      return std::nullopt;
 
     // Need to fetch upwards in the call stack. Requires `state`.
     // Note that "0" inline count means 1 level up.
@@ -666,21 +693,11 @@ static LogicalResult sourceLocOpHelper(int64_t inlineCount, MLIRContext *ctx,
       errorLocMsg = "<unknown inlined location>";
   }
 
-  OpBuilder b(ctx);
-  auto strType = b.getType<StringType>();
-  if (!targetLocation) {
-    auto zero = b.getIndexAttr(0);
-    results.insert(results.begin(),
-                   {zero, zero, StringAttr::get(errorLocMsg, strType)});
-    return success();
-  }
-
+  if (!targetLocation)
+    return SourceLoc{0, 0, errorLocMsg};
   FileLineColLoc fileLoc = DebugInfo::extractSourceLoc(targetLocation);
-  results.insert(results.begin(),
-                 {b.getIndexAttr(fileLoc.getLine()),
-                  b.getIndexAttr(fileLoc.getColumn()),
-                  StringAttr::get(fileLoc.getFilename().getValue(), strType)});
-  return success();
+  return SourceLoc{fileLoc.getLine(), fileLoc.getColumn(),
+                   fileLoc.getFilename().getValue()};
 }
 
 LogicalResult SourceLocOp::fold(FoldAdaptor adaptor,
@@ -689,8 +706,33 @@ LogicalResult SourceLocOp::fold(FoldAdaptor adaptor,
   if (!inlineCountIntAttr)
     return failure();
 
-  return sourceLocOpHelper(inlineCountIntAttr.getInt(), getContext(), getLoc(),
-                           nullptr, results);
+  auto loc = resolveSourceLoc(inlineCountIntAttr.getInt(), getLoc(), nullptr);
+  if (!loc)
+    return failure();
+
+  Builder b(getContext());
+  auto handle =
+      MemoryHandleAttr::getNullTerminated(b.getStringAttr(loc->filename));
+  results.append({b.getIndexAttr(loc->line), b.getIndexAttr(loc->column),
+                  MemRefAttr::getConstGlobal(handle, getFileName().getType()),
+                  b.getIndexAttr(loc->filename.size())});
+  return success();
+}
+
+static ErrorTreeOrSuccess interpretSourceLoc(SourceLocOp op,
+                                             int64_t inlineCount,
+                                             InterpreterState &state) {
+  auto loc = *resolveSourceLoc(inlineCount, op.getLoc(), &state);
+  Builder b(op.getContext());
+  auto handle =
+      MemoryHandleAttr::getNullTerminated(b.getStringAttr(loc.filename));
+  auto addr = state.mapConstGlobalMemory(handle);
+  if (addr.isError())
+    return ErrorTree(op.getLoc(), addr.takeError());
+  return state.mapResults(
+      {b.getIndexAttr(loc.line), b.getIndexAttr(loc.column),
+       PointerAttr::get(op.getContext(), *addr, op.getFileName().getType()),
+       b.getIndexAttr(loc.filename.size())});
 }
 
 ErrorTreeOrSuccess SourceLocOp::interpret(ArrayRef<Attribute> operands,
@@ -701,10 +743,7 @@ ErrorTreeOrSuccess SourceLocOp::interpret(ArrayRef<Attribute> operands,
     return ErrorTree(getLoc(), Error("inlineCount must be an "
                                      "integer immediate"));
 
-  SmallVector<Attribute> results;
-  (void)sourceLocOpHelper(inlineCountIntAttr.getInt(), getContext(), getLoc(),
-                          &state, results);
-  return state.mapResults(results);
+  return interpretSourceLoc(*this, inlineCountIntAttr.getInt(), state);
 }
 
 ErrorTreeOrSuccess
@@ -717,10 +756,7 @@ SourceLocOp::parametric_interpret(ArrayRef<Attribute> operands,
     return ErrorTree(getLoc(), Error("inlineCount must be an "
                                      "integer immediate"));
 
-  SmallVector<Attribute> results;
-  (void)sourceLocOpHelper(inlineCountIntAttr.getInt(), getContext(), getLoc(),
-                          &state, results);
-  return state.mapResults(results);
+  return interpretSourceLoc(*this, inlineCountIntAttr.getInt(), state);
 }
 
 //===----------------------------------------------------------------------===//
@@ -869,9 +905,9 @@ static Value foldTrivialStructCopy(StructCreateOp op) {
   // An empty create would have been folded above.
   auto getSourceContainer = [&](unsigned idx, Value operand) -> Value {
     auto extract = operand.getDefiningOp<StructExtractOp>();
-    if (!extract)
+    if (!extract || extract.getIndices().size() != 1)
       return {};
-    auto indexAttr = dyn_cast<IntegerAttr>(extract.getIndexAttr());
+    auto indexAttr = dyn_cast<IntegerAttr>(extract.getIndexAt(0));
     if (!indexAttr)
       return {}; // Parametric index, can't fold.
     if (indexAttr.getInt() == idx &&
@@ -897,6 +933,67 @@ OpFoldResult StructCreateOp::fold(FoldAdaptor adaptor) {
     return container;
 
   return {};
+}
+
+/// The struct `extract` reads and the whole chain it takes to its element,
+/// with a parent extract folded in. Folding a parent whose own chain does not
+/// resolve is caught by the caller, which infers a result type from the chain.
+static std::pair<TypedValue<StructType>, SmallVector<Attribute>>
+flattenExtractChain(StructExtractOp extract) {
+  SmallVector<Attribute> indices(extract.getIndices().getValue());
+  TypedValue<StructType> container = extract.getContainer();
+  while (auto parent = container.getDefiningOp<StructExtractOp>()) {
+    ArrayRef<Attribute> above = parent.getIndices().getValue();
+    indices.insert(indices.begin(), above.begin(), above.end());
+    container = parent.getContainer();
+  }
+  return {container, std::move(indices)};
+}
+
+LogicalResult StructCreateOp::canonicalize(StructCreateOp op,
+                                           PatternRewriter &rewriter) {
+  // A struct rebuilt field by field out of one it already holds. Before:
+  //   %a = kgen.struct.extract %x[p][0]
+  //   %b = kgen.struct.extract %x[p][1]
+  //   %r = kgen.struct.create(%a, %b)
+  // After:
+  //   %r = kgen.struct.extract %x[p]
+  // This is the chain form of the copy `fold` elides, which only sees a
+  // one-level extract.
+  if (op.getElements().empty())
+    return failure();
+  auto first = op.getElements().front().getDefiningOp<StructExtractOp>();
+  if (!first)
+    return failure();
+
+  auto [container, firstChain] = flattenExtractChain(first);
+  if (firstChain.size() < 2)
+    return failure();
+  ArrayRef<Attribute> prefix = ArrayRef<Attribute>(firstChain).drop_back();
+
+  for (auto [field, element] : llvm::enumerate(op.getElements())) {
+    auto extract = element.getDefiningOp<StructExtractOp>();
+    if (!extract)
+      return failure();
+    auto [elementContainer, chain] = flattenExtractChain(extract);
+    if (elementContainer != container || chain.size() != prefix.size() + 1 ||
+        ArrayRef<Attribute>(chain).drop_back() != prefix) {
+      return failure();
+    }
+    auto last = dyn_cast<IntegerAttr>(chain.back());
+    if (!last || last.getInt() != static_cast<int64_t>(field))
+      return failure();
+  }
+
+  // Every field is accounted for only when the struct the prefix reaches is
+  // the one being rebuilt.
+  if (StructExtractOp::inferResultType(container.getType(), prefix) !=
+      op.getType())
+    return failure();
+
+  rewriter.replaceOpWithNewOp<StructExtractOp>(op, op.getType(), container,
+                                               prefix);
+  return success();
 }
 
 ErrorTreeOrSuccess StructCreateOp::interpret(ArrayRef<Attribute> operands,
@@ -962,16 +1059,71 @@ StructConcatOp::parametric_interpret(ArrayRef<Attribute> operands,
 // StructExtractOp
 //===----------------------------------------------------------------------===//
 
+/// Apply `indices` to a constant struct, one level at a time.
+static TypedAttr foldStructExtractConstant(TypedAttr container,
+                                           ArrayAttr indices) {
+  TypedAttr current = container;
+  for (Attribute index : indices) {
+    auto intAttr = dyn_cast<IntegerAttr>(index);
+    if (!intAttr)
+      return {};
+    current = StructExtractAttr::get(current, intAttr.getInt());
+  }
+  return current;
+}
+
 OpFoldResult StructExtractOp::fold(FoldAdaptor adaptor) {
-  auto index = dyn_cast_or_null<IntegerAttr>(adaptor.getIndexAttr());
+  if (auto container = adaptor.getContainer()) {
+    if (TypedAttr folded =
+            foldStructExtractConstant(cast<TypedAttr>(container), getIndices()))
+      return folded;
+  }
+
+  // A one-level extract of a struct built here is the field that built it.
+  if (getIndices().size() != 1)
+    return {};
+  auto index = dyn_cast<IntegerAttr>(getIndices()[0]);
   if (!index)
     return {};
-
-  if (auto container = adaptor.getContainer())
-    return StructExtractAttr::get(cast<TypedAttr>(container), index.getInt());
   if (auto structCreate = getOperand().getDefiningOp<StructCreateOp>())
     return structCreate.getOperand(index.getInt());
   return {};
+}
+
+LogicalResult StructExtractOp::canonicalize(StructExtractOp op,
+                                            PatternRewriter &rewriter) {
+  // A chain that starts at a struct built here reads a field that struct was
+  // given, so take the rest of the chain from that field instead. `fold`
+  // does this for a one-level extract, which is all it can return.
+  if (auto create = op.getContainer().getDefiningOp<StructCreateOp>();
+      create && op.getIndices().size() > 1) {
+    auto first = dyn_cast<IntegerAttr>(op.getIndices()[0]);
+    if (first &&
+        static_cast<uint64_t>(first.getInt()) < create.getElements().size()) {
+      rewriter.replaceOpWithNewOp<StructExtractOp>(
+          op, op.getType(), create.getElements()[first.getInt()],
+          op.getIndices().getValue().drop_front());
+      return success();
+    }
+  }
+
+  auto parent = op.getContainer().getDefiningOp<StructExtractOp>();
+  // A parent with other users stays alive after the merge, so folding it in
+  // would add an extraction instead of removing one.
+  if (!parent || !parent->hasOneUse())
+    return failure();
+
+  SmallVector<Attribute> indices(parent.getIndices().getValue());
+  llvm::append_range(indices, op.getIndices().getValue());
+
+  // Merge only a chain whose every level is a concrete struct, which is what
+  // the merged op's own result type has to be inferred from.
+  if (inferResultType(parent.getContainer().getType(), indices) != op.getType())
+    return failure();
+
+  rewriter.replaceOpWithNewOp<StructExtractOp>(op, op.getType(),
+                                               parent.getContainer(), indices);
+  return success();
 }
 
 ErrorTreeOrSuccess StructExtractOp::interpret(ArrayRef<Attribute> operands,
@@ -982,42 +1134,98 @@ ErrorTreeOrSuccess StructExtractOp::interpret(ArrayRef<Attribute> operands,
 ErrorTreeOrSuccess
 StructExtractOp::parametric_interpret(ArrayRef<Attribute> operands,
                                       ParametricInterpreterState &state) {
-  auto index =
-      dyn_cast_or_null<IntegerAttr>(state.getReboundAttribute(getIndexAttr()));
-  if (!index)
-    return ErrorTree(getLoc(), "cannot resolve parametric index '" +
-                                   debugString(getIndexAttr()) +
-                                   "' to a constant");
-
   auto structValue = cast<TypedAttr>(operands.front());
-  auto structType = cast<StructType>(structValue.getType());
-  auto elementTypes = structType.getElementTypes();
-  if (!elementTypes)
-    return ErrorTree(getLoc(), "cannot extract from unresolved struct type");
+  for (Attribute indexAttr : getIndices()) {
+    auto index =
+        dyn_cast_or_null<IntegerAttr>(state.getReboundAttribute(indexAttr));
+    if (!index) {
+      return ErrorTree(getLoc(), "cannot resolve parametric index '" +
+                                     debugString(indexAttr) +
+                                     "' to a constant");
+    }
 
-  size_t idx = index.getInt();
-  if (idx >= elementTypes->size())
-    return ErrorTree(getLoc(), "struct extract index " + Twine(idx).str() +
-                                   " is out of bounds for struct with " +
-                                   Twine(elementTypes->size()).str() +
-                                   " elements");
+    auto structType = dyn_cast<StructType>(structValue.getType());
+    if (!structType)
+      return ErrorTree(getLoc(), "cannot extract from unresolved struct type");
+    auto elementTypes = structType.getElementTypes();
+    if (!elementTypes)
+      return ErrorTree(getLoc(), "cannot extract from unresolved struct type");
 
-  auto result = StructExtractAttr::get(structValue, idx);
-  return state.mapResults(result);
+    size_t idx = index.getInt();
+    if (idx >= elementTypes->size()) {
+      return ErrorTree(getLoc(), "struct extract index " + Twine(idx).str() +
+                                     " is out of bounds for struct with " +
+                                     Twine(elementTypes->size()).str() +
+                                     " elements");
+    }
+
+    structValue = StructExtractAttr::get(structValue, idx);
+  }
+  return state.mapResults(structValue);
 }
 
 //===----------------------------------------------------------------------===//
 // StructReplaceOp
 //===----------------------------------------------------------------------===//
 
+/// Insert `value` into a constant struct at the element `indices` reaches,
+/// rebuilding each level on the way back out.
+static StructAttr foldStructReplaceConstant(StructAttr container,
+                                            ArrayRef<Attribute> indices,
+                                            TypedAttr value,
+                                            StructType resultType) {
+  size_t field = cast<IntegerAttr>(indices.front()).getInt();
+  SmallVector<TypedAttr> values(container.getValues());
+  if (field >= values.size())
+    return {};
+
+  if (indices.size() > 1) {
+    auto inner = dyn_cast<StructAttr>(values[field]);
+    if (!inner)
+      return {};
+    value = foldStructReplaceConstant(inner, indices.drop_front(), value,
+                                      cast<StructType>(inner.getType()));
+    if (!value)
+      return {};
+  }
+
+  values[field] = value;
+  return StructAttr::get(values, resultType);
+}
+
 OpFoldResult StructReplaceOp::fold(FoldAdaptor adaptor) {
   auto value = llvm::cast_if_present<TypedAttr>(adaptor.getValue());
   auto container = dyn_cast_if_present<StructAttr>(adaptor.getContainer());
   if (!value || !container)
     return {};
-  SmallVector<TypedAttr> values(container.getValues());
-  values[getIndexAttr().getInt()] = value;
-  return StructAttr::get(values, getType());
+  return foldStructReplaceConstant(container, getIndices().getValue(), value,
+                                   getType());
+}
+
+LogicalResult StructReplaceOp::canonicalize(StructReplaceOp op,
+                                            PatternRewriter &rewriter) {
+  // An update of a nested field is built as a read, an inner update and a
+  // write back. Before:
+  //   %f = kgen.struct.extract %c[i]
+  //   %g = kgen.struct.replace %v, %f[j]
+  //   %r = kgen.struct.replace %g, %c[i]
+  // After:
+  //   %r = kgen.struct.replace %v, %c[i][j]
+  // The extract stays for its other users, if it has any.
+  auto inner = op.getValue().getDefiningOp<StructReplaceOp>();
+  if (!inner || !inner->hasOneUse())
+    return failure();
+  auto extract = inner.getContainer().getDefiningOp<StructExtractOp>();
+  if (!extract || extract.getContainer() != op.getContainer() ||
+      extract.getIndices() != op.getIndices())
+    return failure();
+
+  SmallVector<Attribute> indices(op.getIndices().getValue());
+  llvm::append_range(indices, inner.getIndices().getValue());
+  rewriter.replaceOpWithNewOp<StructReplaceOp>(
+      op, op.getType(), inner.getValue(), op.getContainer(),
+      rewriter.getArrayAttr(indices));
+  return success();
 }
 
 ErrorTreeOrSuccess StructReplaceOp::interpret(ArrayRef<Attribute> operands,
@@ -1032,10 +1240,12 @@ StructReplaceOp::parametric_interpret(ArrayRef<Attribute> operands,
   auto container = dyn_cast_if_present<StructAttr>(operands[1]);
   if (!value || !container)
     return ErrorTree(getLoc(), "input ill formed");
-  SmallVector<TypedAttr> values(container.getValues());
-  values[getIndexAttr().getInt()] = value;
-  return state.mapResults(StructAttr::get(
-      values, cast<StructType>(state.getReboundType(getType()))));
+  StructAttr result = foldStructReplaceConstant(
+      container, getIndices().getValue(), value,
+      cast<StructType>(state.getReboundType(getType())));
+  if (!result)
+    return ErrorTree(getLoc(), "input ill formed");
+  return state.mapResults(result);
 }
 
 //===----------------------------------------------------------------------===//
@@ -1052,95 +1262,75 @@ OpFoldResult StructGEPOp::fold(FoldAdaptor adaptor) {
   return {};
 }
 
+LogicalResult StructGEPOp::canonicalize(StructGEPOp op,
+                                        PatternRewriter &rewriter) {
+  auto parent = op.getContainer().getDefiningOp<StructGEPOp>();
+  // A parent any other op reads stays alive after the merge, so folding it in
+  // would add an address computation instead of removing one. A parent every
+  // gep absorbs in turn dies with the last of them.
+  if (!parent || !llvm::all_of(parent->getUsers(), llvm::IsaPred<StructGEPOp>))
+    return failure();
+
+  SmallVector<Attribute> indices(parent.getIndices().getValue());
+  llvm::append_range(indices, op.getIndices().getValue());
+
+  // Merge only a chain whose every level is a concrete struct, which leaves
+  // out an identity hop over a flattened single-element struct.
+  if (inferResultType(parent.getContainer().getType(), indices) != op.getType())
+    return failure();
+
+  rewriter.replaceOpWithNewOp<StructGEPOp>(op, op.getType(),
+                                           parent.getContainer(), indices);
+  return success();
+}
+
+/// Resolve each index of `op` to a concrete integer through `resolveIndex`.
+static std::optional<SmallVector<int64_t>>
+resolveStructGEPIndices(StructGEPOp op,
+                        llvm::function_ref<Attribute(Attribute)> resolveIndex) {
+  SmallVector<int64_t> indices;
+  for (Attribute index : op.getIndices()) {
+    auto intAttr = dyn_cast_if_present<IntegerAttr>(resolveIndex(index));
+    if (!intAttr)
+      return std::nullopt;
+    indices.push_back(intAttr.getInt());
+  }
+  return indices;
+}
+
 ErrorTreeOrSuccess StructGEPOp::interpret(ArrayRef<Attribute> operands,
                                           InterpreterState &state) {
   auto ptr = dyn_cast_if_present<PointerAttr>(operands.front());
-  auto idxAttr = dyn_cast_if_present<IntegerAttr>(getIndex());
-  if (!ptr || !idxAttr)
+  std::optional<SmallVector<int64_t>> indices =
+      resolveStructGEPIndices(*this, [](Attribute a) { return a; });
+  if (!ptr || !indices)
     return ErrorTree(getLoc(), "non-constant inputs");
 
-  int64_t offset = 0;
-  // Move the address over the elements before the one we are reading.
-  unsigned index = idxAttr.getInt();
-  SmallVector<Type> elementTypes;
-  if (!llvm::isa<StructType>(getContainer().getType().getElementType())) {
-    // Might be a single element struct which got flattened during lower-lit :(
-    if (index != 0)
-      return ErrorTree(getLoc(), "struct field index out of bounds");
-
-    elementTypes.push_back(getContainer().getType().getElementType());
-  } else {
-    StructType structType = getContainer().getType().getElementAs<StructType>();
-    std::optional<size_t> numElements = structType.getNumElements();
-    if (!numElements || index >= *numElements)
-      return ErrorTree(getLoc(), "struct field index out of bounds");
-
-    std::optional<SmallVector<Type>> eltTypesOr = structType.getElementTypes();
-    if (!eltTypesOr)
-      return ErrorTree(getLoc(), "struct element types not resolved");
-    elementTypes = std::move(*eltTypesOr);
-  }
-
-  for (unsigned i = 0; i != index; ++i) {
-    ErrorOr<int64_t> next =
-        advanceOffset(offset, cast<DataLayoutInterface>(elementTypes[i]),
-                      state.getTarget(), kStructElemLayoutError);
-    if (next.isError())
-      return ErrorTree(getLoc(), next.takeError());
-    offset = next.takeValue();
-  }
-
-  // Align the address to the target element.
-  Type targetType = elementTypes[index];
-  std::optional<int64_t> targetAlign =
-      cast<DataLayoutInterface>(targetType).getTypeAlign(state.getTarget());
-  if (!targetAlign)
-    return ErrorTree(getLoc(), kStructTargetAlignError);
-  offset = llvm::alignTo(offset, *targetAlign);
-  return state.mapResults(PointerAttr::get(ptr.getAddr() + offset, getType()));
+  ErrorOr<int64_t> offset = structGEPOffset(
+      getContainer().getType().getElementType(), *indices, state.getTarget());
+  if (offset.isError())
+    return ErrorTree(getLoc(), offset.takeError());
+  return state.mapResults(
+      PointerAttr::get(ptr.getAddr() + offset.takeValue(), getType()));
 }
 
 ErrorTreeOrSuccess
 StructGEPOp::parametric_interpret(ArrayRef<Attribute> operands,
                                   ParametricInterpreterState &state) {
   auto ptr = dyn_cast_if_present<PointerAttr>(operands.front());
-  auto idxAttr =
-      dyn_cast_if_present<IntegerAttr>(state.getReboundAttribute(getIndex()));
-  if (!ptr || !idxAttr)
+  std::optional<SmallVector<int64_t>> indices = resolveStructGEPIndices(
+      *this, [&](Attribute a) { return state.getReboundAttribute(a); });
+  if (!ptr || !indices)
     return ErrorTree(getLoc(), "non-constant inputs");
 
-  int64_t offset = 0;
-  auto structType =
+  Type containerElementType =
       cast<KGEN::PointerType>(cast<TypedAttr>(operands[0]).getType())
-          .getElementAs<StructType>();
-
-  // Move the address over the elements before the one we are reading.
-  unsigned index = idxAttr.getInt();
-  auto numElements = structType.getNumElements();
-  if (!numElements || index >= *numElements)
-    return ErrorTree(getLoc(), "struct field index out of bounds");
-
-  auto elementTypes = structType.getElementTypes();
-  if (!elementTypes)
-    return ErrorTree(getLoc(), "struct element types not resolved");
-
-  for (unsigned i = 0; i != index; ++i) {
-    ErrorOr<int64_t> next =
-        advanceOffset(offset, cast<DataLayoutInterface>((*elementTypes)[i]),
-                      state.getTarget(), kStructElemLayoutError);
-    if (next.isError())
-      return ErrorTree(getLoc(), next.takeError());
-    offset = next.takeValue();
-  }
-
-  // Align the address to the target element.
-  Type targetType = (*elementTypes)[index];
-  std::optional<int64_t> targetAlign =
-      cast<DataLayoutInterface>(targetType).getTypeAlign(state.getTarget());
-  if (!targetAlign)
-    return ErrorTree(getLoc(), kStructTargetAlignError);
-  offset = llvm::alignTo(offset, *targetAlign);
-  return state.mapResults(PointerAttr::get(ptr.getAddr() + offset,
+          .getElementType();
+  ErrorOr<int64_t> offset =
+      structGEPOffset(containerElementType, *indices, state.getTarget());
+  if (offset.isError())
+    return ErrorTree(getLoc(), offset.takeError());
+  return state.mapResults(PointerAttr::get(ptr.getAddr() + offset.takeValue(),
                                            state.getReboundType(getType())));
 }
 

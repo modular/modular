@@ -229,36 +229,13 @@ class PipelineArgs(ConfigFileModel):
         default=None,
         description=(
             "Import path of an alternative tokenizer, as "
-            "``'module.path:ClassName'``. On cascade it names the tokenizer "
-            "worker; left unset, a model the Mach fast tokenizer serves gets "
-            "it and any other model the HuggingFace tokenizer. On the "
-            "standard server it names the chat encoder; left unset, the fast "
-            "encoder that declares the checkpoint's ``tokenizer.json`` is "
-            "used, and the HuggingFace tokenizer when none does."
-        ),
-    )
-
-    model_worker_impl: str | None = Field(
-        default=None,
-        description=(
-            "[--cascade] Import path of an alternative model worker "
-            "implementation, as ``'module.path:ClassName'``. When this and "
-            "``tokenizer_impl`` are both unset, a build that carries Mach "
-            "serves on the Mach model worker. A Mach-only architecture takes "
-            "the Mach model worker whenever this is unset. Otherwise an unset "
-            "value uses the MAX Serve model worker."
-        ),
-    )
-
-    cascade: bool | None = Field(
-        default=None,
-        description=(
-            "Which server ``max serve`` runs. ``None`` (the default) picks per "
-            "model with :func:`max.pipelines.lib.serve_engine.select_engine`: "
-            "cascade with Mach for a model that migrated to Mach, the standard "
-            "API server and model worker otherwise. ``True`` serves on "
-            "cascade, on Mach whenever the build carries it, and ``False`` "
-            "serves on the standard server."
+            "``'module.path:ClassName'``. It never changes the engine. On "
+            "Mach it names cascade's tokenizer worker; left unset, a model "
+            "the Rust tokenizer serves gets it and any other model the "
+            "HuggingFace tokenizer. On the Python engine it names the chat "
+            "encoder; left unset, the fast encoder that declares the "
+            "checkpoint's ``tokenizer.json`` is used, and the HuggingFace "
+            "tokenizer when none does."
         ),
     )
 
@@ -425,22 +402,24 @@ class PipelineArgs(ConfigFileModel):
     decode_context_parallel_degree: int = Field(
         default=1,
         description=(
-            "Decode context parallel degree; only `max export` offers it."
+            "Decode context parallel degree; ``max serve`` and "
+            "``max export`` take it, and ``max generate`` refuses it."
         ),
     )
 
     decode_context_parallel_interleave: int = Field(
         default=1,
         description=(
-            "Decode context parallel interleave; only `max export` offers it."
+            "Decode context parallel interleave; honored where "
+            "``decode_context_parallel_degree`` is."
         ),
     )
 
     prefill_context_parallel: bool | None = Field(
         default=None,
         description=(
-            "Whether prefill steps run prefill context parallelism; only "
-            "`max export` offers it."
+            "Whether prefill steps run prefill context parallelism; honored "
+            "where ``decode_context_parallel_degree`` is."
         ),
     )
 

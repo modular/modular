@@ -271,12 +271,11 @@ struct Device[target: CompilationTarget](
 
     def name(self) raises HALError -> String:
         """Queries the device's human-readable name."""
-        var buf = Array[Int8, _DEVICE_PROPERTY_MAX_LEN](fill=0)
-        var buf_ptr: Pointer[Int8, origin_of(buf)] = buf.unsafe_ptr()
+        var buf = Array[c_char, _DEVICE_PROPERTY_MAX_LEN](fill=0)
         self._core[]._raw[].get_device_property_string["name"](
-            self._core[]._handle, buf_ptr
+            self._core[]._handle, buf
         )
-        return String(unsafe_from_utf8_ptr=buf_ptr.unsafe_bitcast[c_char]())
+        return String(unsafe_from_utf8_ptr=buf.unsafe_ptr())
 
     def arch(self) raises HALError -> String:
         """Queries the device's compile-target architecture name.
@@ -285,9 +284,8 @@ struct Device[target: CompilationTarget](
         is derived host-side (e.g. CUDA `sm_<cc>`) need not implement this
         plugin property.
         """
-        var buf = Array[Int8, _DEVICE_PROPERTY_MAX_LEN](fill=0)
-        var buf_ptr: Pointer[Int8, origin_of(buf)] = buf.unsafe_ptr()
+        var buf = Array[c_char, _DEVICE_PROPERTY_MAX_LEN](fill=0)
         self._core[]._raw[].get_device_property_string["arch"](
-            self._core[]._handle, buf_ptr
+            self._core[]._handle, buf
         )
-        return String(unsafe_from_utf8_ptr=buf_ptr.unsafe_bitcast[c_char]())
+        return String(unsafe_from_utf8_ptr=buf.unsafe_ptr())

@@ -196,15 +196,15 @@ def test_combine[
     # Shared atomic counter buffer for dispatch and combine
     var atomic_counters_list = List[DeviceBuffer[.int32]](capacity=n_ranks)
 
-    var host_topk_ids_list = List(
+    var host_topk_ids_list = List[List[Int32]](
         length=n_ranks,
-        fill_with=lambda (_i: Int) -> List[Int32]: List(
+        fill_with=lambda _i: List(
             length=n_slots * n_tokens_per_rank * top_k, fill=Int32(0)
         ),
     )
-    var host_input_tokens_list = List(
+    var host_input_tokens_list = List[List[Scalar[input_type]]](
         length=n_ranks,
-        fill_with=lambda (_i: Int) -> List[Scalar[input_type]]: List(
+        fill_with=lambda _i: List(
             length=n_slots * n_tokens_per_rank * hidden_size,
             fill=Scalar[input_type](0),
         ),

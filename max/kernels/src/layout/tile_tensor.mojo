@@ -29,6 +29,7 @@ from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.int import index as _index
 from std.builtin.rebind import downcast
 from std.collections._conditional import _ComptimeConditional
+from std.memory import MutOpaquePointer
 from std.memory import unsafe_stack_allocation as _std_stack_allocation
 from std.memory.pointer import unsafe_cast
 from max.gpu.host import DeviceBuffer, DeviceContext, DevicePointer, HostBuffer
@@ -109,7 +110,7 @@ def _async_fill_value[dtype: DType, fill: Fill]() -> Optional[Scalar[dtype]]:
             return Scalar[dtype](0)
 
 
-__union _IndexOrSlice[
+union _IndexOrSlice[
     static: Int = -1,
     kept: Bool = False,
     start_index: Int = -1,

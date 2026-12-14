@@ -21,6 +21,7 @@ from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.itertools import product
+from std.memory import unsafe_stack_allocation
 
 # ========================== KERNEL CODE ==========================
 
@@ -53,11 +54,11 @@ def convolution_tiled_2D_const_mem_kernel(
     var row = block_idx.y * OUT_TILE_DIM + thread_idx.y - FILTER_RADIUS
 
     # Allocate shared memory for input tile
-    @__address_space(.shared)
-    var N_s_storage = Array[Float32, IN_TILE_DIM * IN_TILE_DIM](
-        uninitialized=True
-    )
-    var N_s = N_s_storage.unsafe_ptr()
+    var N_s = unsafe_stack_allocation[
+        IN_TILE_DIM * IN_TILE_DIM,
+        Float32,
+        address_space=.shared,
+    ]()
 
     # Load input tile into shared memory
     var tx = thread_idx.x

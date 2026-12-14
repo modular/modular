@@ -142,9 +142,12 @@ modular_py_test(
     name = "test_shape_dispatch",
     srcs = ["test_shape_dispatch.py"],
     deps = [
+        "//max/python/max/driver",
         "//max/python/max/dtype",
+        "//max/python/max/engine",
         "//max/python/max/graph",
         "//max/python/max/pipelines/lib",
+        requirement("numpy"),
     ],
 )
 
@@ -351,6 +354,7 @@ modular_py_test(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/nn/legacy",
@@ -406,7 +410,16 @@ modular_py_test(
 modular_py_test(
     name = "test_serve_engine",
     srcs = ["test_serve_engine.py"],
+    ignore_extra_deps = [
+        # Imported via string at runtime
+        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
+    ],
     deps = [
+        "//max/python/max/_artifact",
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
     ],

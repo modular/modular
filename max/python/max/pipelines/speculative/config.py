@@ -335,8 +335,12 @@ class SpeculativeConfig(ConfigModel):
     Must be between ``0.0`` and ``1.0``. When set, each draft position is
     accepted with a probability calibrated so that the mean joint
     acceptance across :attr:`num_speculative_tokens` positions matches this
-    value. Use it to model hypothetical speedups without changing the draft
-    model; leave unset for real serving.
+    value, so with either :attr:`synthetic_acceptance_schedule` the mean
+    accepted length, bonus token included, is ``1 + rate * K``. Use it to
+    model hypothetical speedups without changing the draft model; leave
+    unset for real serving. A Mach engine serves an artifact
+    exported with it only when ``--synthetic-acceptance-length`` passes the
+    mean accepted length it records.
     """
 
     @field_validator("synthetic_acceptance_rate")
@@ -350,6 +354,39 @@ class SpeculativeConfig(ConfigModel):
                 f" got {v}"
             )
         return v
+
+    synthetic_acceptance_schedule: Literal["geometric", "minimum_variance"] = (
+        Field(
+            default="geometric",
+            description=(
+                "How a synthetic acceptance rate spreads over the draft "
+                "positions. ``geometric`` accepts every position with one "
+                "calibrated probability. ``minimum_variance`` accepts the "
+                "leading positions outright and one more with the remaining "
+                "probability, as vLLM's ``synthetic_acceptance_length`` "
+                "does. Both reach a mean accepted length of "
+                "``1 + rate * num_speculative_tokens``. Needs "
+                "``synthetic_acceptance_rate``."
+            ),
+        )
+    )
+    """The per-position shape of :attr:`synthetic_acceptance_rate`.
+
+    ``minimum_variance`` matches the accepted-length distribution vLLM,
+    SGLang and ATOM simulate for a golden acceptance length, not only its
+    mean.
+    """
+
+    @model_validator(mode="after")
+    def _validate_synthetic_acceptance_schedule(self) -> Self:
+        if (
+            self.synthetic_acceptance_schedule != "geometric"
+            and self.synthetic_acceptance_rate is None
+        ):
+            raise ValueError(
+                "synthetic_acceptance_schedule needs synthetic_acceptance_rate"
+            )
+        return self
 
     use_relaxed_acceptance_for_thinking: bool = Field(
         default=False,
@@ -416,9 +453,9 @@ class SpeculativeConfig(ConfigModel):
             "Where a data-parallel block draft runs its sequential head. "
             "'device0' (default) runs it on device 0 over the whole batch. "
             "'replica' runs it on each replica's own device over that "
-            "replica's rows, trading extra device memory for a shorter "
-            "draft step. Has no effect without data parallelism or on an "
-            "architecture whose draft head is not split."
+            "replica's rows, for a shorter draft step. Has no effect "
+            "without data parallelism or on an architecture whose draft "
+            "head is not split."
         ),
     )
 
@@ -434,20 +471,6 @@ class SpeculativeConfig(ConfigModel):
             "``draft_head_parallelism='replica'``; the engine feeding the "
             "graph has to bind one distribution per replica. MAX Serve's "
             "speculative pipeline does not."
-        ),
-    )
-
-    logits_delivery: Literal["allgather", "replica"] = Field(
-        default="allgather",
-        description=(
-            "How the lm_head's logits reach the devices that read them. "
-            "'allgather' (default) gathers the whole batch's logits onto "
-            "every device. 'replica' delivers each data-parallel replica "
-            "only its own rows, moving one eighth of the bytes at DP8, for "
-            "the verify and the draft head both. Each replica's rows are "
-            "padded to the widest replica's first, so any split of the batch "
-            "works. Requires ``draft_probs_layout='replica'`` and "
-            "``draft_head_parallelism='replica'``."
         ),
     )
 
@@ -521,16 +544,6 @@ class SpeculativeConfig(ConfigModel):
                 "draft_probs_layout='replica' needs draft_proposal='sampled'"
                 " and draft_head_parallelism='replica': the distributions"
                 " are drawn on each replica's device and stay there"
-            )
-        if self.logits_delivery == "replica" and (
-            self.draft_probs_layout != "replica"
-            or self.draft_head_parallelism != "replica"
-        ):
-            raise ValueError(
-                "logits_delivery='replica' needs draft_probs_layout='replica'"
-                " and draft_head_parallelism='replica': it hands each device"
-                " only its own replica's logits, which only those layouts"
-                " read"
             )
         return self
 

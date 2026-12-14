@@ -86,11 +86,11 @@ def main() raises:
     var d_level = ctx.enqueue_create_buffer[.uint32](NUM_VERTICES)
     var d_new_vertex_visited = ctx.enqueue_create_buffer[.uint32](1)
 
-    var h_coo_src = List(
-        length=num_edges, fill_with=lambda (i: Int) -> UInt32: coo_src[i]
+    var h_coo_src = List[UInt32](
+        length=num_edges, fill_with=lambda i: coo_src[i]
     )
-    var h_coo_dst = List(
-        length=num_edges, fill_with=lambda (i: Int) -> UInt32: coo_dst[i]
+    var h_coo_dst = List[UInt32](
+        length=num_edges, fill_with=lambda i: coo_dst[i]
     )
 
     ctx.enqueue_copy(d_coo_src, h_coo_src)

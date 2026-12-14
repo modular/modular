@@ -130,7 +130,7 @@ def test_trunk_tap_captures_the_layer_entry_stream(
     class Layer:
         layer_id = tap_layer_id
         group = "tap"
-        plan = None
+        plan = SimpleNamespace(slots={"swa": 0})
 
         def __call__(self, *args):
             return (
@@ -151,7 +151,7 @@ def test_trunk_tap_captures_the_layer_entry_stream(
         swa_begin=None,
         global_write_floor=None,
         image_token_mask=None,
-        kv={},
+        kv={"swa": SimpleNamespace(kv_blocks=np.zeros((1, 1, 1, 1, 1, 1)))},
         ep=None,
     )
     model = SimpleNamespace(
@@ -171,6 +171,19 @@ def test_trunk_tap_captures_the_layer_entry_stream(
     )
     monkeypatch.setattr(trunk, "leaf_values", lambda *_: ())
     monkeypatch.setattr(trunk, "slot_constants", lambda *_: ())
+    # The layer call's window-page offset is a graph constant; this test runs
+    # the trunk outside a graph, so the stub layer takes a placeholder.
+    real_ops = trunk.ops
+
+    class _OpsOutsideAGraph:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real_ops, name)
+
+        @staticmethod
+        def constant(*_: Any, **__: Any) -> tuple[()]:
+            return ()
+
+    monkeypatch.setattr(trunk, "ops", _OpsOutsideAGraph())
     monkeypatch.setattr(
         trunk,
         "_hc_mean",

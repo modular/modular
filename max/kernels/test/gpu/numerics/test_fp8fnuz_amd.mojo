@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, dump_kernel
 
 
 def test_fp8_constructor(ctx: DeviceContext) raises:
@@ -22,11 +22,7 @@ def test_fp8_constructor(ctx: DeviceContext) raises:
 
     # CHECK: v_mov_b32_e32 {{.*}}, 0x55
     # CHECK: store i8 85, ptr %{{.*}}, align 1
-    _ = ctx.compile_function[
-        kernel[MutUntrackedOrigin],
-        dump_llvm=True,
-        dump_asm=True,
-    ]()
+    dump_kernel[kernel[MutUntrackedOrigin], llvm=True, asm=True]()
 
 
 def main() raises:

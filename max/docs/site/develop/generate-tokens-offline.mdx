@@ -73,8 +73,12 @@ model:
    `close()`, which frees the memory the model uses.
 
    `max_length` caps the number of tokens in a sequence. If you leave it out,
-   MAX plans for the model's full context length, 262,144 tokens for LFM3,
-   which reserves much more GPU memory for the KV cache.
+   MAX uses the model's full context length, 262,144 tokens for LFM3. That does
+   not reserve memory up front: on a GPU the KV cache takes whatever the device
+   memory utilization limit leaves after the weights and the warmup peaks, and
+   MAX lowers `max_length` to what that cache holds. Setting a smaller
+   `max_length` keeps the cap you asked for and makes the warmup prefills
+   shorter.
 
 2. Run the script:
 

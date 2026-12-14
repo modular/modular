@@ -1473,6 +1473,7 @@ def gated_delta_conv_replay_gpu[
 ](
     batch_size: Int32,
     conv_dim: Int32,
+    plan_rows: Int32,
     windows: StaticTuple[
         ImmPointer[Scalar[work_dtype], ImmAnyOrigin], NUM_LAYERS
     ],
@@ -1512,6 +1513,7 @@ def gated_delta_conv_replay_gpu[
     Args:
         batch_size: Requests the verify covered.
         conv_dim: Channels of each window row.
+        plan_rows: Row count of ``row_indices``, the load's bound.
         windows: Each layer's window copy, row-major
             ``[window_rows, conv_dim]``, the rows the plan indexes.
         conv_pool: ``[max_slots, conv_dim, kernel_size - 1]`` pool,
@@ -1540,7 +1542,11 @@ def gated_delta_conv_replay_gpu[
         var pos = accepted - STATE_LEN + j
         var value: Scalar[state_dtype] = 0
         if pos >= 0:
+            # A bad offset must not read past the plan: the uint32 cast
+            # upstream turns a negative count into a huge index.
             var src = Int(row_indices.load[width=1]((start + pos,)))
+            if src < 0 or src >= Int(plan_rows):
+                return
             value = Scalar[state_dtype](
                 window[unsafe_offset=src * _conv_dim + channel_read_idx].cast[
                     state_dtype

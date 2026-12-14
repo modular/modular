@@ -17,6 +17,8 @@
 # and payload subpatterns cannot match a `Tuple[*Ts]` payload, whose element
 # count is a compile-time parameter.
 
+from std.builtin._enum import EnumLike
+
 
 struct Bare(EnumLike):
     comptime _enum_case_names = ParameterList.of["number".value].values

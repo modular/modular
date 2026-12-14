@@ -454,7 +454,7 @@ def build_ndbuffer[
 ](mut buffer: List[Scalar[dtype]], shape: IndexList[rank]) raises -> TileTensor[
     dtype,
     RowMajorLayout[*_ShapeTypes[rank, static_shape]],
-    origin_of(buffer),
+    type_of(Span(buffer)).origin,
 ]:
     """Fills `buffer` with random values and returns a `shape` view of it."""
     buffer = List(length=shape.flattened_length(), fill=Scalar[dtype](0))

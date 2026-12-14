@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -29,7 +30,7 @@ from max.graph import (
     Type,
     Value,
 )
-from max.nn.legacy.graph_groups import HiddenStates
+from max.nn.legacy.graph_groups import HiddenStates, StageBoundary
 from max.nn.legacy.transformer import DecoderOutputs
 from max.pipelines.context import BaseContextType
 from max.tree import Tree
@@ -112,11 +113,14 @@ def stage_input_types(
     """Returns the input types a stage traces on, from the model's.
 
     Every stage takes ``input_types``. A stage after the first then takes
-    one more input, what the previous stage's decoder returned, in the tree
-    it returned it, so its leaves are the graph's last inputs. A model
-    whose graph is traced from types passes its decoder the graph inputs
-    after its own, and on a stage that only traces calls
-    :func:`raise_stage_traced`.
+    what the previous stage's decoder returned, in the tree it returned it,
+    so its leaves are the graph's last inputs. When ``input_types`` is one
+    named input tree, that tree takes the return's tensors as its last
+    entry, a :class:`~max.nn.legacy.graph_groups.StageBoundary` group under
+    ``"stage_boundary"``, so the graph keeps one named argument and an
+    exported artifact names every input. A model whose graph is traced from
+    types passes its decoder the graph inputs after its own, and on a stage
+    that only traces calls :func:`raise_stage_traced`.
 
     Args:
         stage: The stage to build, or ``None`` for the whole model.
@@ -127,15 +131,26 @@ def stage_input_types(
         ``input_types`` as a tuple when ``stage`` is ``None`` or the first
         stage. On a later stage, the same tuple with the stage's
         :attr:`~max.pipelines.lib.pipeline_parallel.PipelineStage.boundary_types`
-        tree appended as one last element.
+        added: their tensors inside the one named input tree, or the tree
+        appended as one last element.
 
     Raises:
         ValueError: If a stage after the first has no boundary types.
     """
+    types = tuple(input_types)
     boundary_types = _boundary_types(stage)
     if boundary_types is None:
-        return tuple(input_types)
-    return (*input_types, boundary_types)
+        return types
+    # A plain dict flattens in sorted key order, which would move the
+    # boundary off the end of the graph's inputs, so only an ordered tree
+    # takes it as an entry.
+    if len(types) == 1 and isinstance(types[0], OrderedDict):
+        named = types[0].copy()
+        named["stage_boundary"] = StageBoundary(
+            values=tuple(tree.leaves(boundary_types))
+        )
+        return (named,)
+    return (*types, boundary_types)
 
 
 def _boundary_inputs(

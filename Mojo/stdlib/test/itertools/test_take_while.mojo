@@ -205,7 +205,7 @@ def test_take_while_owned() raises:
 def test_take_while_capturing() raises:
     var nums = [1, 2, 3, 4, 5, 6]
     var limit = 3
-    var it = take_while(nums, lambda (x: Int) {limit} -> Bool: x < limit)
+    var it = take_while(nums, lambda x {limit}: x < limit)
 
     var copied = it.copy()
     assert_equal(next(it), 1)

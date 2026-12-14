@@ -37,6 +37,7 @@ from max.benchmark.benchmark_shared.datasets.multiturn_distribution_fit import (
 from max.benchmark.benchmark_shared.datasets.types import (
     ChatMessage,
     ImageContentBlock,
+    IndexedChatSession,
     OpenAIImage,
     TextContentBlock,
 )
@@ -47,6 +48,7 @@ from max.benchmark.benchmark_shared.request import (
     RequestCounter,
     RequestFuncInput,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.serving_result_output import (
     print_workload_stats,
 )
@@ -80,7 +82,7 @@ def test_image_mixing_pipeline_end_to_end(
             delay_between_turns_dist=None,
             sys_prompt_ratio=0.0,
             max_num_unique_sys_prompt=1,
-            shuffle_pool=False,
+            seeds=Seeds(0),
             log_prefix="test-integration",
         )
 
@@ -91,6 +93,7 @@ def test_image_mixing_pipeline_end_to_end(
         image_long_side=64,
         image_aspect_ratio=1.0,
         turn="first",
+        seeds=Seeds(0),
     )
 
     # The first user turn of every session should carry exactly one image.
@@ -108,9 +111,10 @@ def test_image_mixing_pipeline_end_to_end(
             api_url="http://localhost:8000/v1/chat/completions",
             request_driver=driver,
             request_counter=RequestCounter(max_requests=10),
-            chat_session=samples.chat_sessions[0],
+            indexed=IndexedChatSession(0, samples.chat_sessions[0]),
             max_chat_len=100_000,
             sampling=SamplingConfig(),
+            seeds=Seeds(0),
         )
 
     asyncio.run(run_first_session())

@@ -34,25 +34,23 @@ struct Reflected[T: AnyType]:
 
     @staticmethod
     def name[*, qualified_builtins: Bool = False]() -> StaticString:
-        return StaticString(
-            __mlir_attr[
-                `#kgen.get_type_name<`,
-                Self.T,
-                `, `,
-                qualified_builtins._mlir_value,
-                `> : !kgen.string`,
-            ]
-        )
+        comptime res = __mlir_attr[
+            `#kgen.get_type_name<`,
+            Self.T,
+            `, `,
+            qualified_builtins._mlir_value,
+            `> : !kgen.string`,
+        ]
+        return StaticString(StringLiteral[res]())
 
     @staticmethod
     def base_name() -> StaticString:
-        return StaticString(
-            __mlir_attr[
-                `#kgen.get_base_type_name<`,
-                Self.T,
-                `> : !kgen.string`,
-            ]
-        )
+        comptime res = __mlir_attr[
+            `#kgen.get_base_type_name<`,
+            Self.T,
+            `> : !kgen.string`,
+        ]
+        return StaticString(StringLiteral[res]())
 
     @staticmethod
     @always_inline("builtin")

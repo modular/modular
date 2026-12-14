@@ -157,13 +157,11 @@ void hoistLoad(IterRowwiseOp dst, IterMapOp phase, LoadOp load,
 }
 
 // Moves `call` before `phase` when every operand is a row value.
-void hoistCall(IterRowwiseOp dst, IterMapOp phase, CallElementwiseOp call) {
-  if (call.readsIndex() || !llvm::all_of(call.getArgs(), [&](Value arg) {
-        return isRowValue(phase, arg);
-      }))
+void hoistCall(IterMapOp phase, CallElementwiseOp call) {
+  if (!llvm::all_of(call.getArgs(),
+                    [&](Value arg) { return isRowValue(phase, arg); }))
     return;
   call->moveBefore(phase);
-  call.getIndexMutable().assign(dst.getRowArg());
 }
 
 // Erases the ops of `region` and its nested regions that nothing reads.
@@ -192,7 +190,7 @@ void hoistRowInvariant(IterRowwiseOp dst, IterMapOp phase,
     else if (auto load = dyn_cast<LoadOp>(op))
       hoistLoad(dst, phase, load, rewriter);
     else if (auto call = dyn_cast<CallElementwiseOp>(op))
-      hoistCall(dst, phase, call);
+      hoistCall(phase, call);
   }
   eraseDeadOps(phase.getBody(), rewriter);
 }

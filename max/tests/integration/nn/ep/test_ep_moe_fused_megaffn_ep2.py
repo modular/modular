@@ -475,9 +475,7 @@ def _build_arm(
                 if count_expert_load
                 else None
             )
-            xs = forward_moe_sharded_layers(
-                shards, xs, None, layer_idx_per_device
-            )
+            xs = forward_moe_sharded_layers(shards, xs, layer_idx_per_device)
         graph.output(*xs)
 
     ir = str(graph)

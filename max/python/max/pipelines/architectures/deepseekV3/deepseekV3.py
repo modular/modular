@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import enum
 import functools
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Sequence
@@ -55,7 +54,7 @@ from max.nn.legacy.attention.multi_latent_attention_fp8 import (
 )
 from max.nn.legacy.comm.ep import EPBatchManager
 from max.nn.legacy.embedding import VocabParallelEmbedding
-from max.nn.legacy.graph_groups import BatchContext, EPLBProfile
+from max.nn.legacy.graph_groups import BatchContext
 from max.nn.legacy.layer import LayerList, Module
 from max.nn.legacy.linear import MLP, ColumnParallelLinear
 from max.nn.legacy.moe import MoE, MoEQuantized
@@ -75,6 +74,7 @@ from max.nn.legacy.transformer.distributed_transformer import (
     forward_sharded_layers,
 )
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.parallelism import ParallelismMode
 from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 from max.pipelines.lib.interfaces.batch_processor import (
     ragged_batch_inputs,
@@ -84,25 +84,6 @@ from max.tree import Tree
 
 from .layers.moe_gate import DeepseekV3TopKRouter
 from .model_config import DeepseekV3Config
-
-
-class ParallelismMode(enum.Enum):
-    """Parallelism strategy for a DeepseekV3 decoder layer.
-
-    Each mode determines which attention/MoE implementations are used and which
-    collective communication ops run after attention and after the MoE/MLP.
-    """
-
-    DP_EP = "dp_ep"
-    """DP attention + EP MoE.  No inter-device collectives in the residual path."""
-
-    TP_EP = "tp_ep"
-    """TP attention (skip allreduce) + EP MoE.  Reduce-scatter after attention
-    puts hidden states in sequence-parallel ``[S/P, H]`` form; allgather after
-    MoE restores ``[S, H]``."""
-
-    TP_TP = "tp_tp"
-    """TP attention (with allreduce) + TP MoE.  Standard allreduce after MoE."""
 
 
 def _validate_parallelism_config(config: DeepseekV3Config) -> None:
@@ -582,7 +563,6 @@ class DeepseekV3DecoderLayer(Module):
         mla_prefill_metadata_flat: list[TensorValue],
         input_row_offsets: list[TensorValue],
         ep_inputs: list[Value[Any]] | None = None,
-        eplb_counter_buffers: list[BufferValue] | None = None,
         layer_idx_per_device: list[TensorValue] | None = None,
     ) -> list[TensorValue]:
         """Runs the layer over the hidden states."""
@@ -628,8 +608,7 @@ class DeepseekV3DecoderLayer(Module):
         mlp_outs = forward_moe_sharded_layers(
             self.mlp_shards,
             norm_outs,
-            eplb_counter_buffers,
-            layer_idx_per_device,
+            layer_idx_per_device=layer_idx_per_device,
         )
 
         hs = self._post_mlp(hs, mlp_outs, signal_buffers)
@@ -712,15 +691,13 @@ def deepseekV3_input_tree(
     device_refs: list[DeviceRef],
     data_parallel_degree: int,
     ep_config: EPConfig | None,
-    eplb_profile: tuple[int, int] | None = None,
 ) -> OrderedDict[str, object]:
     """Names the graph's inputs; its leaves are the graph's inputs.
 
     ``host_row_offsets`` and ``data_parallel_splits`` are always inputs, even
     at DP=1: MLA latent decode reads the host offsets. ``batch_context`` is
-    one host scalar per device, after the KV leaves. ``ep`` and
-    ``eplb_profile`` are present only when the graph is built for them;
-    ``eplb_profile`` is ``(num_hidden_layers, n_routed_experts)``.
+    one host scalar per device, after the KV leaves. ``ep`` is present only
+    when the graph is built for expert parallelism.
     """
     inputs: OrderedDict[str, object] = OrderedDict(
         batch=ragged_batch_inputs(
@@ -745,15 +722,6 @@ def deepseekV3_input_tree(
     )
     if ep_config is not None:
         inputs["ep"] = EPBatchManager(ep_config).input_tree()
-    if eplb_profile is not None:
-        num_layers, n_experts = eplb_profile
-        inputs["eplb_profile"] = EPLBProfile(
-            expert_counts=tuple(
-                BufferType(DType.int64, shape=[n_experts], device=device)
-                for _ in range(num_layers)
-                for device in device_refs
-            )
-        )
     return inputs
 
 
@@ -874,7 +842,6 @@ class DeepseekV3(Module):
         data_parallel_splits: TensorValue,
         batch_context_lengths: list[TensorValue],
         ep_inputs: list[Value[Any]] | None = None,
-        eplb_counter_buffers_per_layer: list[list[BufferValue]] | None = None,
     ) -> DecoderOutputs:
         """Runs the model over the graph inputs."""
         h = self.embed_tokens(tokens, signal_buffers)
@@ -889,7 +856,6 @@ class DeepseekV3(Module):
             data_parallel_splits,
             batch_context_lengths,
             ep_inputs,
-            eplb_counter_buffers_per_layer,
         )
 
     def _process_hidden_states(
@@ -903,8 +869,6 @@ class DeepseekV3(Module):
         data_parallel_splits: TensorValue,
         batch_context_lengths: list[TensorValue],
         ep_inputs: list[Value[Any]] | None = None,
-        eplb_counter_buffers_per_layer: list[list[BufferValue]]
-        | None = None,  # (num_layers, num_devices)
     ) -> DecoderOutputs:
         if not host_input_row_offsets.device == DeviceRef.CPU():
             raise ValueError("input_row_offsets must be located on CPU")
@@ -984,11 +948,6 @@ class DeepseekV3(Module):
             ]
 
             values.append(ep_inputs if ep_inputs is not None else [])
-            values.append(
-                eplb_counter_buffers_per_layer[idx]
-                if eplb_counter_buffers_per_layer is not None
-                else []
-            )
             if self.config.ep_config is not None and (
                 getattr(self.config.ep_config, "eplb_enabled", False)
                 or getattr(
@@ -1047,11 +1006,6 @@ class DeepseekV3(Module):
             device_refs=list(self.config.devices),
             data_parallel_degree=self.config.data_parallel_degree,
             ep_config=self.config.ep_config,
-            eplb_profile=(
-                (self.config.num_hidden_layers, self.config.n_routed_experts)
-                if self.config.eplb_profile_enabled
-                else None
-            ),
         )
 
     def input_types(
@@ -1075,8 +1029,7 @@ class DeepseekV3(Module):
 
         Adapts the flat graph inputs to :meth:`__call__`: splits off the
         signal buffers, unflattens the KV cache, and stages the row offsets
-        on every device. The EP inputs, and the EPLB counters when profiling,
-        pass through as the trailing inputs.
+        on every device. The EP inputs pass through as the trailing inputs.
 
         Args:
             *input_types: The graph's input types.

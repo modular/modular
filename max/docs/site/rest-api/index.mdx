@@ -13,11 +13,7 @@ The MAX REST API is the HTTP interface for models that you serve with MAX.
 You can run the server on your own machine or in the cloud. To start a
 server and send your first request, see the [quickstart](/get-started).
 
-## Supported endpoints
-
-The MAX server provides the following groups of endpoints.
-
-### OpenAI-compatible endpoints
+## OpenAI-compatible endpoints
 
 These endpoints follow the OpenAI API, so you can call them with any OpenAI
 client.
@@ -38,7 +34,7 @@ fields instead, start the server with `--allow-extra-request-fields`.
 The server accepts some fields only so that existing clients keep working,
 and it ignores their values. Each endpoint page labels these fields.
 
-### Open Responses endpoints
+## Open Responses endpoints
 
 This endpoint follows the
 [Open Responses](https://huggingface.co/blog/open-responses) specification and
@@ -55,7 +51,7 @@ These endpoints download the generated files:
 - [Download generated audio](/rest-api/get-audio-content)
   (`GET /v1/audio/{audio_id}/content`)
 
-### Decision scoring endpoints
+## Decision scoring endpoints
 
 These endpoints return a probability for each option that you specify.
 
@@ -63,27 +59,16 @@ These endpoints return a probability for each option that you specify.
 - [Create System One answers](/rest-api/create-system-one)
   (`POST /v1/systemone`)
 
-### LoRA adapter endpoints
+## Server management endpoints
 
-These endpoints load and unload LoRA adapters while the server runs.
+These endpoints manage and monitor a running server.
 
 - [Load a LoRA adapter](/rest-api/load-lora-adapter)
   (`POST /v1/load_lora_adapter`)
 - [Unload a LoRA adapter](/rest-api/unload-lora-adapter)
   (`POST /v1/unload_lora_adapter`)
-
-### Prefix cache endpoint
-
-This endpoint clears the [prefix cache](/serve/prefix-caching) while the
-server runs.
-
 - [Reset prefix cache](/rest-api/reset-prefix-cache)
   (`POST /reset_prefix_cache`)
-
-### Health and monitoring endpoints
-
-These endpoints add observability to MAX.
-
 - [Health check](/rest-api/health) (`GET /health`)
 - [Get version](/rest-api/get-version) (`GET /version`)
 - [Metrics](/serve/metrics) (`GET /metrics`)

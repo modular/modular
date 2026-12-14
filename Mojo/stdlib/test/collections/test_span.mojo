@@ -22,7 +22,7 @@ from test_utils import (
     check_niches,
     check_write_to,
 )
-from std.memory import MaybeUninit, forget_deinit
+from std.memory import alloc, MaybeUninit, forget_deinit
 from std.math import iota
 from std.hash import Hasher
 from std.collections.string._utf8 import _is_utf8_continuation_byte
@@ -221,10 +221,11 @@ def test_span_conforms_to_equatable() raises:
     def do_eq[T: Equatable](a: T, b: T) -> Bool:
         return a == b
 
-    var a: List = [1, 2, 3]
-    var b: List = [1, 2, 3]
-    comptime SpanT = ImmSpan[Int, origin_of(a, b)]
-    assert_true(do_eq(SpanT(a), SpanT(b)))
+    # Equal elements at different addresses, so a field-wise comparison of the
+    # two spans would report them unequal.
+    var a: List = [1, 2, 3, 1, 2, 3]
+    var span: ImmSpan[Int, _] = a
+    assert_true(do_eq(span[0:3], span[3:6]))
 
 
 def test_fill() raises:
@@ -510,16 +511,16 @@ def test_binary_search_by() raises:
     var data: List[Int] = [1, 3, 5, 7, 9, 11, 13]
     var span = Span(data)
 
-    var result = span.binary_search_by(lambda (x: Int) -> Int: x - 7)
+    var result = span.binary_search_by(lambda x: x - 7)
     assert_equal(Optional(3), result)
 
-    var result2 = span.binary_search_by(lambda (x: Int) -> Int: x - 6)
+    var result2 = span.binary_search_by(lambda x: x - 6)
     assert_true(not result2)
 
-    var result3 = span.binary_search_by(lambda (x: Int) -> Int: x - 1)
+    var result3 = span.binary_search_by(lambda x: x - 1)
     assert_equal(Optional(0), result3)
 
-    var result4 = span.binary_search_by(lambda (x: Int) -> Int: x - 13)
+    var result4 = span.binary_search_by(lambda x: x - 13)
     assert_equal(Optional(6), result4)
 
 
@@ -740,18 +741,14 @@ def test_unsafe_assume_init() raises:
 
 def test_unsafe_init_with() raises:
     var array = Array[MaybeUninit[Int], 5]()
-    var initialized = Span(array).unsafe_init_with(
-        lambda (i: Int) -> Int: i * i
-    )
+    var initialized = Span(array).unsafe_init_with(lambda i: i * i)
 
     assert_equal(initialized, Span([0, 1, 4, 9, 16]))
 
 
 def test_unsafe_init_with_empty() raises:
     var array = Array[MaybeUninit[Int], 4]()
-    var initialized = Span(array)[:0].unsafe_init_with(
-        lambda (i: Int) -> Int: i
-    )
+    var initialized = Span(array)[:0].unsafe_init_with(lambda i: i)
 
     assert_equal(len(initialized), 0)
 
@@ -842,7 +839,7 @@ def test_map_reduce() raises:
     def _count_utf8_continuation_bytes(span: Span[Byte, _]) -> Int:
         return span.map_reduce(
             _is_utf8_continuation_byte,
-            lambda (mask: SIMD[.bool, _]) -> Int: mask.reduce_bit_count(),
+            lambda mask -> Int: mask.reduce_bit_count(),
         )
 
     comptime c = UInt8(0b1000_0000)
@@ -874,10 +871,8 @@ def test_map_reduce() raises:
         25,
         Int(
             data.map_reduce(
-                lambda [w: SIMDLength](value: SIMD[DType.int, w]) -> SIMD[
-                    DType.int, w
-                ]: value,
-                lambda (value: SIMD[DType.int, _]) -> Int: value.reduce_add(),
+                lambda [w: SIMDLength](value) -> SIMD[DType.int, w]: value,
+                lambda value -> Int: value.reduce_add(),
                 start=start,
             )
         ),
@@ -886,10 +881,8 @@ def test_map_reduce() raises:
         start,
         Int(
             data[:0].map_reduce(
-                lambda [w: SIMDLength](value: SIMD[DType.int, w]) -> SIMD[
-                    DType.int, w
-                ]: value,
-                lambda (value: SIMD[DType.int, _]) -> Int: value.reduce_add(),
+                lambda [w: SIMDLength](value) -> SIMD[DType.int, w]: value,
+                lambda value -> Int: value.reduce_add(),
                 start=start,
             )
         ),

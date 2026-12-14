@@ -1139,7 +1139,7 @@ def splitk_tile_counters() -> SplitKTileCounters:
         words, one counter every `SPLITK_COUNTER_STRIDE` words.
     """
     return {
-        _mlir_value = __mlir_op.`pop.global_alloc`[
+        kgen_pointer = __mlir_op.`pop.global_alloc`[
             name=_get_kgen_string["splitk_tile_counters"](),
             count=(SPLITK_COUNTER_SLOTS * SPLITK_SLOT_WORDS).__mlir_index__(),
             _type=SplitKTileCounters._mlir_kgen_pointer_type,

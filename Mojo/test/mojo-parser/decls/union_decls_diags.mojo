@@ -16,7 +16,7 @@
 # Checks:
 # 1. Reject malformed cases and reserve their names.
 # 2. Diagnose payload types and declaration restrictions.
-__union Reserved:
+union Reserved:
     # expected-note @+1 {{previous definition here}}
     case a()
     # expected-error @+1 {{invalid redefinition of 'a'}}
@@ -51,7 +51,7 @@ __union Reserved:
 
 # A rejected case still takes its name, so a later case with that name is a
 # redefinition. A duplicate is rejected before its payload is resolved.
-__union Dropped:
+union Dropped:
     # expected-error @+2 {{labeled payloads in union cases are not supported; use positional types, e.g. 'case C(T, U)'}}
     # expected-note @+1 {{previous definition here}}
     case a(x: Int)
@@ -68,7 +68,7 @@ struct Box[T: AnyType]:
     pass
 
 
-__union Payloads:
+union Payloads:
     # expected-error @+1 {{union case payloads do not support trait types; 'AnyType' is a trait, use a concrete type or compile-time generic}}
     case trait_payload(AnyType)
     # expected-error @+1 {{use of unknown declaration 'NotAType'}}
@@ -78,7 +78,7 @@ __union Payloads:
     case unbound_payload(Box)
 
 
-__union Stateful:
+union Stateful:
     case a(Int)
     # expected-error @+1 {{unions do not support 'var' fields; store state in a case payload}}
     var x: Int
@@ -86,7 +86,7 @@ __union Stateful:
 
 
 # A method body of only `...` is reserved in a union.
-__union Bodies:
+union Bodies:
     case a(Int)
 
     def no_result(self):
@@ -140,36 +140,36 @@ __extension Bodies:
 
 
 # expected-error @+1 {{expected ':' in union definition}}
-__union NoColon
+union NoColon
     case a(Int)
 
 
 struct OuterStruct:
     # expected-error @+1 {{nested union not supported here}}
-    __union Inner:
+    union Inner:
         case a(Int)
 
 
 trait OuterTrait:
     # expected-error @+1 {{nested union in a trait not supported here}}
-    __union Inner:
+    union Inner:
         case a(Int)
 
 
 def outer_function():
     # expected-error @+1 {{union inside a function not supported here}}
-    __union Inner:
+    union Inner:
         case a(Int)
 
 
 def comptime_enum():
-    # expected-error @+1 {{'comptime' cannot be used with '__union'}}
-    comptime __union = 1
+    # expected-error @+1 {{'comptime' cannot be used with 'union'}}
+    comptime union = 1
 
 
 
 
-__union DroppedParentheses:
+union DroppedParentheses:
     # expected-error @+2 {{union case 'a' must have parentheses; add '()' for a case without a payload}}
     # expected-note @+1 {{previous definition here}}
     case a
@@ -177,5 +177,25 @@ __union DroppedParentheses:
     case a()
 
 
+# The fix-it is pinned in mojo-tool/run/mojo_run_fixit.mojo.
+# expected-warning @+1 {{'__union' is deprecated; use 'union'}}
+__union Deprecated:
+    case empty()
+    case rect(Int, Int)
+
+
+def use_deprecated(shape: Deprecated) -> Int:
+    var constructed = Deprecated.rect(2, 3)
+    var inferred: Deprecated = .empty()
+    if case .rect(width, height) = shape:
+        return width * height
+    match shape:
+        case .empty():
+            return 0
+        case .rect(width, height):
+            return width + height
+    return 0
+
+
 # expected-error @+1 {{expected union name}}
-__union
+union

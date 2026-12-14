@@ -797,10 +797,13 @@ class Gemma4ForConditionalGenerationConfig(
 
         Every stage needs both a sliding and a full attention layer, which
         depends on both of its ends rather than on one cut, so building a
-        stage checks it.
+        stage checks it. Every stage also holds them in the model's
+        proportion, which the split checks against ``layer_types``.
         """
+        text_config = huggingface_config.text_config
         return PartitionSpec(
-            num_layers=int(huggingface_config.text_config.num_hidden_layers)
+            num_layers=int(text_config.num_hidden_layers),
+            layer_kinds=tuple(getattr(text_config, "layer_types", None) or ()),
         )
 
     @classmethod

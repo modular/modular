@@ -153,5 +153,6 @@ DeviceInfoAttr MO::DeviceInfoMapping::get(DeviceRefAttr device) const {
   if (it != _mapping.end())
     return it->second;
   return DeviceInfoAttr::get(device.getContext(), device.getLabel(), "unknown",
-                             "unknown", "unknown", /*tile_based_fusion=*/false);
+                             "unknown", "unknown", /*tile_based_fusion=*/false,
+                             /*k_major_matmul_weights=*/true);
 }

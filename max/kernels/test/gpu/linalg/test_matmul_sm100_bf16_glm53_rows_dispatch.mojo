@@ -46,7 +46,7 @@ struct Route(Copyable, ImplicitlyCopyable, Movable):
 def _bf16_rows[N: Int, K: Int]() -> List[TuningConfigSM100]:
     """The bf16 outlier rows the dispatcher would consider for this (N, K)."""
     return Table(_get_tuning_list_sm100_bf16(), "bf16_heuristic_outliers").find(
-        rule=lambda (x: TuningConfigSM100) -> Bool: x.K == K and x.N == N
+        rule=lambda x: x.K == K and x.N == N
     )
 
 

@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import enum
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import ClassVar
@@ -42,6 +41,7 @@ from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams, PagedCacheValues
 from max.nn.norm import rms_norm
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.parallelism import ParallelismMode
 from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.data_parallel import (
     DataParallelBatch,
@@ -50,6 +50,8 @@ from max.pipelines.lib.data_parallel import (
     split_replicas,
 )
 from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.utils import _replica_live_ends
+from max.pipelines.speculative.driver import gather_verify_prefix
 from max.tensor import Tensor
 
 from .layers.attention import MiMoV2Attention
@@ -59,29 +61,6 @@ from .layers.moe import (
     MiMoV2MoE,
 )
 from .model_config import FULL, SLIDING, MiMoV2Config
-
-
-class ParallelismMode(enum.Enum):
-    """How one decoder block shards its attention and its MoE.
-
-    Each mode picks the attention sharding, the MoE class and the residual
-    collectives of a block.
-    """
-
-    TP_TP = "tp_tp"
-    """TP attention + channel-sharded experts, one allreduce per residual
-    add. The single-device and default multi-device mode."""
-
-    TP_EP = "tp_ep"
-    """TP attention + whole experts per device on the allreduce EP
-    backend. The residual collectives are TP_TP's: the combine emits each
-    device's partial top-k sum and the residual add's allreduce completes
-    it."""
-
-    DP_EP = "dp_ep"
-    """DP attention + EP MoE, no residual collectives. Each one-device
-    replica attends its own rows and dispatches them to the global expert
-    set through the P2P EP backend."""
 
 
 def select_parallelism_mode(
@@ -136,12 +115,11 @@ class MiMoV2RMSNorm(RMSNorm):
 
 
 class MiMoV2DecoderLayer(Module[..., Tensor]):
-    """Pre-norm attention and MLP (dense or MoE), per the parallelism mode.
+    """Pre-norm attention followed by a dense MLP or MoE.
 
-    The residual collectives are the placement conversions: an attention or
-    MoE output that lands as a partial sum reduces through its ``.to`` cast
-    back to the residual's mapping, which is a no-op once every shard is
-    already complete (data parallelism).
+    The feed-forward layer declares its accepted input mappings.
+    ``moe_forward`` restores the input mapping so each rank can add its
+    feed-forward output to the corresponding residual.
     """
 
     def __init__(
@@ -150,11 +128,9 @@ class MiMoV2DecoderLayer(Module[..., Tensor]):
         mlp: MiMoV2MLP | MiMoV2MoE,
         input_layernorm: MiMoV2RMSNorm,
         post_attention_layernorm: MiMoV2RMSNorm,
-        data_parallel: bool = False,
     ) -> None:
         self.self_attn = attention
         self.mlp = mlp
-        self.data_parallel = data_parallel
         self.input_layernorm = input_layernorm
         self.post_attention_layernorm = post_attention_layernorm
 
@@ -169,14 +145,15 @@ class MiMoV2DecoderLayer(Module[..., Tensor]):
         """Runs the layer.
 
         Args:
-            h: The replicated residual stream, ``[tokens, hidden]``.
+            h: The residual stream, ``[tokens, hidden]``, replicated for TP
+                attention or sharded by token for DP attention.
             kv_collections: The layer's KV group, one per device.
             freqs_cis: The group's RoPE table, replicated.
-            input_row_offsets: Ragged sequence boundaries, replicated.
+            input_row_offsets: Ragged sequence boundaries for this rank's requests.
             ep: The exchange's buffers, when the MoE runs expert-parallel.
 
         Returns:
-            The layer's output, replicated.
+            The layer's output on the input mapping.
         """
         h = h + self.self_attn(
             h,
@@ -197,15 +174,8 @@ class MiMoV2DecoderLayer(Module[..., Tensor]):
         args: tuple[object, ...] = (
             (ep,) if isinstance(self.mlp, MiMoV2ExpertParallelMoE) else ()
         )
-        # Only data-parallel replicas route through moe_forward: the
-        # tensor-parallel modes complete the feed-forward in the residual
-        # add's allreduce.
-        mlp_out = (
-            moe_forward(self.mlp, norm_h, *args, call=block)
-            if self.data_parallel
-            else block(norm_h, *args)
-        )
-        return h + mlp_out.to(h.mapping)
+        mlp_out = moe_forward(self.mlp, norm_h, *args, call=block)
+        return h + mlp_out
 
 
 class _MiMoV2(Module[..., ModuleV3Outputs]):
@@ -306,10 +276,8 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
                 "An EP config arrives without an EP parallelism "
                 f"mode: mode={self.mode}, ep_config={config.ep_config}"
             )
-        # The allreduce backend completes each token's top-k sum in the
-        # residual allreduce, which only a replicated stream has; the P2P
-        # backend needs each token on one device, which only DP attention
-        # gives.
+        # The allreduce backend sums contributions for the same tokens on
+        # every rank. The P2P backend takes each token from its DP replica.
         if ep_config is not None and (
             ep_config.use_allreduce == self.dp_attention
         ):
@@ -426,7 +394,6 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
                     post_attention_layernorm=MiMoV2RMSNorm(
                         config.hidden_size, eps=config.rms_norm_eps
                     ),
-                    data_parallel=self.dp_attention,
                 )
             )
         self.layers = ModuleList(layers)
@@ -681,6 +648,9 @@ class _MiMoV2SpecTarget(_MiMoV2):
         ep: EPBuffers | None = None,
         host_merged_offsets: Tensor | None = None,
         data_parallel_splits: Tensor | None = None,
+        verify_lengths: Tensor | None = None,
+        merged_live_ends: Tensor | None = None,
+        data_parallel_degree: int = 1,
     ) -> tuple[Tensor, list[Tensor]]:
         """Runs the target over the merged rows, at verify width.
 
@@ -697,6 +667,11 @@ class _MiMoV2SpecTarget(_MiMoV2):
                 parallelism; the split helper slices its bounds in int64.
             data_parallel_splits: Per-replica batch boundaries, under data
                 parallelism.
+            verify_lengths: Each row's own draft count, when the step
+                verifies a different number of drafts per row.
+            merged_live_ends: Each row's live end in the merged frame,
+                when the merge can park filler behind it.
+            data_parallel_degree: The replicas the batch splits across.
 
         Returns:
             The ``[batch * count, vocab]`` float32 logits and the residual
@@ -707,6 +682,7 @@ class _MiMoV2SpecTarget(_MiMoV2):
         """
         tokens, input_row_offsets = self._place(tokens, input_row_offsets)
         h = self.embed_tokens(tokens)
+        global_offsets = input_row_offsets
         if self.dp_attention:
             assert host_merged_offsets is not None
             assert data_parallel_splits is not None
@@ -731,23 +707,49 @@ class _MiMoV2SpecTarget(_MiMoV2):
             )
             if i in self._target_layers:
                 taps.append(h)
-        # The count is a host tensor, so `F.range` takes it; a device count
-        # it would reject. Each request scores its trailing `count` rows.
-        count = return_n_logits[0]
-        distance = F.range(
-            count,
-            0,
-            -1,
-            out_dim="return_n_logits_range",
-            dtype=DType.int64,
-            device=h.mesh,
-        )
-        # Rebased per replica under data parallelism, where the replicas'
-        # rows then gather onto the whole batch as the forward's last rows
-        # do.
-        rows = self._gather_trailing_rows(h, input_row_offsets, distance)
-        if self.dp_attention:
-            rows = gather_replica_rows(rows)
+        if verify_lengths is not None:
+            # The anchored merge parks filler behind each row's live end,
+            # so the gather reads the live ends, placed like the offsets.
+            live_ends = (
+                None
+                if merged_live_ends is None
+                else _replica_live_ends(
+                    merged_live_ends,
+                    global_offsets,
+                    data_parallel_splits,
+                    h.mesh,
+                    data_parallel_degree,
+                )
+            )
+            # The helper joins the replicas itself, so no trailing
+            # gather_replica_rows follows.
+            rows, _ = gather_verify_prefix(
+                h,
+                input_row_offsets,
+                verify_lengths,
+                data_parallel_splits,
+                return_n_logits,
+                h.mesh,
+                data_parallel_degree,
+                live_ends=live_ends,
+            )
+        else:
+            # The count is a host tensor, so `F.range` takes it; a device
+            # count it would reject. Each request scores its trailing rows.
+            count = return_n_logits[0]
+            distance = F.range(
+                count,
+                0,
+                -1,
+                out_dim="return_n_logits_range",
+                dtype=DType.int64,
+                device=h.mesh,
+            )
+            # Rebased per replica under data parallelism, where the rows
+            # then gather onto the whole batch as the forward's last rows.
+            rows = self._gather_trailing_rows(h, input_row_offsets, distance)
+            if self.dp_attention:
+                rows = gather_replica_rows(rows)
         logits = self._logits(rows)
         return logits, taps
 

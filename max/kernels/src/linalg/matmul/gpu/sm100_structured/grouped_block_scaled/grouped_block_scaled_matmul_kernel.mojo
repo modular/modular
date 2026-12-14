@@ -2312,7 +2312,7 @@ struct GroupedBlockScaledMatmulKernel[
             bisect_right(
                 _num_groups,
                 linear_idx,
-                lambda (g: Int) {cumulative} -> UInt32: cumulative[g + 1],
+                lambda g {cumulative}: cumulative[g + 1],
             )
         )
 

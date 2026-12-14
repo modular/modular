@@ -20,7 +20,7 @@ trait Deinitable:
     pass
 
 
-__enum Value(not Deinitable):
+enum Value(not Deinitable):
     case first
 
 

@@ -91,6 +91,32 @@ def target_hf_config(
     )
 
 
+def tiny_dflash2_checkpoint() -> PretrainedConfig:
+    """The DFlash2 drafter's config, at the tiny fixture's widths."""
+    return PretrainedConfig(
+        hidden_size=HIDDEN,
+        vocab_size=VOCAB,
+        num_hidden_layers=1,
+        num_target_layers=2,
+        head_dim=128,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        intermediate_size=512,
+        rms_norm_eps=1e-6,
+        rope_theta=10000.0,
+        sliding_window=2048,
+        dflash_config={
+            "block_size": 4,
+            "target_layer_ids": [0, 1],
+            "mask_token_id": VOCAB - 1,
+            "conv_kernel_size": 2,
+            "conv_group_size": 16,
+            "selector_rank": 16,
+            "selector_top_k": 4,
+        },
+    )
+
+
 def tiny_draft_hf_config() -> AutoConfig:
     """The published draft config at the tiny fixture's widths and two taps."""
     raw = json.loads(CONFIG_27B.read_text())

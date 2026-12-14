@@ -1423,7 +1423,11 @@ def deepseek_v41_weight_rules(
 
 
 def dspark_v41_weight_rules(huggingface_config: object) -> Sequence[WeightRule]:
-    """Returns name and dtype rules for raw in-checkpoint DSpark tensors."""
+    """Returns name and dtype rules for raw in-checkpoint DSpark tensors.
+
+    The stage tree keeps the checkpoint's expert ``.scale`` sibling name,
+    which the shared stored-expert container reads as ``scale_name="scale"``.
+    """
     text = DeepseekV41Config.get_text_config(huggingface_config)
     last = num_dspark_stages(text) - 1
     return (

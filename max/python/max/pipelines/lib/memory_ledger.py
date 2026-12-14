@@ -589,7 +589,13 @@ def _serves_images(config: Any) -> bool:
 
 
 def _run(pipeline: Any, contexts: list[Any], dp: int, steps: int) -> None:
-    """Prefills ``contexts`` and decodes ``steps - 1`` more tokens."""
+    """Prefills ``contexts`` and runs up to ``steps - 1`` more steps.
+
+    A finished request leaves the batch, as the scheduler drops it. A step
+    can add more than one token (a block-diffusion canvas), and a request
+    stepped past its ``max_length`` reaches more KV pages than the graph's
+    lookup tables are sized for.
+    """
     from max.pipelines.modeling.types.pipeline_variants.text_generation import (
         TextGenerationInputs,
     )
@@ -600,9 +606,13 @@ def _run(pipeline: Any, contexts: list[Any], dp: int, steps: int) -> None:
         for _ in range(steps):
             batches: list[list[Any]] = [[] for _ in range(dp)]
             for ctx, r in zip(contexts, replicas, strict=True):
+                if ctx.is_done:
+                    continue
                 if not kv.contains(ctx):
                     kv.alloc_dummy(ctx, replica_idx=r)
                 batches[r].append(ctx)
+            if not any(batches):
+                break
             pipeline.execute(TextGenerationInputs(batches=batches))
         # An overlapped pipeline returns a step late: one more drains it.
         if type(pipeline).__name__.startswith("Overlap"):
@@ -851,7 +861,6 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
     model = pipeline._pipeline_model
     params = model.kv_params
     utilization = config.model.kv_cache.device_memory_utilization
-    is_di = config.runtime.is_disaggregated
     model_name = config.model.model_name
     max_length = plan.planned_max_length
     assert max_length is not None
@@ -868,7 +877,6 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
         available_cache_memory=1 << 50,
         max_batch_size=1,
         max_seq_len=chunk,
-        is_di_enabled=is_di,
         model_name=model_name,
     )
 
@@ -900,7 +908,6 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
                 max_seq_len=length,
                 session=pipeline.session,
                 available_cache_memory=cache_bytes,
-                is_di_enabled=is_di,
                 model_name=model_name,
                 max_num_input_tokens=config.runtime.max_num_input_tokens,
             ),
@@ -941,7 +948,6 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
         capacity = max_seq_len_fitting_in_cache(
             params=params,
             available_cache_memory=kv_bytes,
-            is_di_enabled=is_di,
             model_name=model_name,
         )
         length = max_length

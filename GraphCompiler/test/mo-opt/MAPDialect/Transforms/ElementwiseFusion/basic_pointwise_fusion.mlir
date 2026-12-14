@@ -16,9 +16,9 @@ mo.graph @basic_add_mul(
 // CHECK-NEXT:  inputs (%[[X]]: !mo.tensor<[8], f32>, %[[Y]]: !mo.tensor<[8], f32>, %[[Z]]: !mo.tensor<[8], f32>)
 // CHECK:       %[[XV:.*]] = map.load %[[X]][%{{.*}}] : !mo.tensor<[8], f32>
 // CHECK-NEXT:  %[[YV:.*]] = map.load %[[Y]][%{{.*}}] : !mo.tensor<[8], f32>
-// CHECK-NEXT:  %[[ADD:.*]] = map.call.elementwise @{{.*}}.Add(%{{.*}}, %[[XV]], %[[YV]])
+// CHECK-NEXT:  %[[ADD:.*]] = map.call.elementwise @{{.*}}.Add(%[[XV]], %[[YV]])
 // CHECK-NEXT:  %[[ZV:.*]] = map.load %[[Z]][%{{.*}}] : !mo.tensor<[8], f32>
-// CHECK-NEXT:  map.call.elementwise @{{.*}}.Mul(%{{.*}}, %[[ADD]], %[[ZV]])
+// CHECK-NEXT:  map.call.elementwise @{{.*}}.Mul(%[[ADD]], %[[ZV]])
 // CHECK-NEXT:  map.store
 // CHECK:       fusionInfo = #mogg.fusion<#mogg.fusion_elementwise<[#mogg.fusion_leaf<"mo.add"{{.*}}, #mogg.fusion_leaf<"mo.mul"{{.*}}]>>
 // CHECK-NOT:   map.iter.elementwise
@@ -42,10 +42,10 @@ mo.graph @add_mul_duplicate_operands(
 // CHECK:       %[[V1:.*]] = map.load %[[X]][%{{.*}}] : !mo.tensor<[8], f32>
 // CHECK-NEXT:  %[[V2:.*]] = map.load %[[X]][%{{.*}}] : !mo.tensor<[8], f32>
 // CHECK-NEXT:  %[[V3:.*]] = map.load %[[X]][%{{.*}}] : !mo.tensor<[8], f32>
-// CHECK-NEXT:  %[[ADD1:.*]] = map.call.elementwise @{{.*}}.Add(%{{.*}}, %[[V2]], %[[V3]])
+// CHECK-NEXT:  %[[ADD1:.*]] = map.call.elementwise @{{.*}}.Add(%[[V2]], %[[V3]])
 // CHECK-NEXT:  %[[V4:.*]] = map.load %[[X]][%{{.*}}] : !mo.tensor<[8], f32>
-// CHECK-NEXT:  %[[MUL:.*]] = map.call.elementwise @{{.*}}.Mul(%{{.*}}, %[[ADD1]], %[[V4]])
-// CHECK-NEXT:  map.call.elementwise @{{.*}}.Add(%{{.*}}, %[[V1]], %[[MUL]])
+// CHECK-NEXT:  %[[MUL:.*]] = map.call.elementwise @{{.*}}.Mul(%[[ADD1]], %[[V4]])
+// CHECK-NEXT:  map.call.elementwise @{{.*}}.Add(%[[V1]], %[[MUL]])
 // CHECK-NEXT:  map.store
 // CHECK:       fusionInfo = #mogg.fusion<#mogg.fusion_elementwise<[#mogg.fusion_leaf<"mo.add"{{.*}}, #mogg.fusion_leaf<"mo.mul"{{.*}}, #mogg.fusion_leaf<"mo.add"{{.*}}]>>
 // CHECK-NOT:   map.iter.elementwise
@@ -71,10 +71,10 @@ mo.graph @fusion_diamond(
 // `%t0` is read three times at one index, so it is computed once.
 // CHECK:       %[[XV:.*]] = map.load %[[X]][%{{.*}}] : !mo.tensor<[8], f32>
 // CHECK-NEXT:  %[[YV:.*]] = map.load %[[Y]][%{{.*}}] : !mo.tensor<[8], f32>
-// CHECK-NEXT:  %[[T0:.*]] = map.call.elementwise @{{.*}}.Add(%{{.*}}, %[[XV]], %[[YV]])
-// CHECK-NEXT:  %[[MUL:.*]] = map.call.elementwise @{{.*}}.Mul(%{{.*}}, %[[T0]], %[[T0]])
-// CHECK-NEXT:  %[[RELU:.*]] = map.call.elementwise @{{.*}}.ReLU(%{{.*}}, %[[T0]])
-// CHECK-NEXT:  map.call.elementwise @{{.*}}.Add(%{{.*}}, %[[MUL]], %[[RELU]])
+// CHECK-NEXT:  %[[T0:.*]] = map.call.elementwise @{{.*}}.Add(%[[XV]], %[[YV]])
+// CHECK-NEXT:  %[[MUL:.*]] = map.call.elementwise @{{.*}}.Mul(%[[T0]], %[[T0]])
+// CHECK-NEXT:  %[[RELU:.*]] = map.call.elementwise @{{.*}}.ReLU(%[[T0]])
+// CHECK-NEXT:  map.call.elementwise @{{.*}}.Add(%[[MUL]], %[[RELU]])
 // CHECK-NEXT:  map.store
 // CHECK:       fusionInfo = #mogg.fusion<#mogg.fusion_elementwise<[#mogg.fusion_leaf<"mo.add"{{.*}}, #mogg.fusion_leaf<"mo.relu"{{.*}}, #mogg.fusion_leaf<"mo.mul"{{.*}}, #mogg.fusion_leaf<"mo.add"{{.*}}]>>
 // CHECK-NOT:   map.iter.elementwise
@@ -92,8 +92,8 @@ mo.graph @add_with_params_fused(%x: !mo.tensor<[4, 3], f32>) -> !mo.tensor<[4, 3
 // CHECK-NEXT:  %[[OUT4:.*]] = map.iter.elementwise<[4, 3]>
 // CHECK-NEXT:  inputs (%[[X4]]: !mo.tensor<[4, 3], f32>)
 // CHECK:       %[[X4V:.*]] = map.load %[[X4]][%{{.*}}] : !mo.tensor<[4, 3], f32>
-// CHECK-NEXT:  %[[ADD1:.*]] = map.call.elementwise @{{.*}}ElemwiseAddWithParam[bias = 1 : i64](%{{.*}}, %[[X4V]])
-// CHECK-NEXT:  map.call.elementwise @{{.*}}ElemwiseAddWithParam[bias = 2 : i64](%{{.*}}, %[[ADD1]])
+// CHECK-NEXT:  %[[ADD1:.*]] = map.call.elementwise @{{.*}}ElemwiseAddWithParam[bias = 1 : i64](%[[X4V]])
+// CHECK-NEXT:  map.call.elementwise @{{.*}}ElemwiseAddWithParam[bias = 2 : i64](%[[ADD1]])
 // CHECK-NEXT:  map.store
 // CHECK:       fusionInfo = #mogg.fusion<#mogg.fusion_elementwise<[#mogg.fusion_leaf<"custom__elemwise_add_with_param"{{.*}}, #mogg.fusion_leaf<"custom__elemwise_add_with_param"{{.*}}]>>
 // CHECK-NOT:   map.iter.elementwise
@@ -116,9 +116,9 @@ mo.graph @basic_add_mul_dynamic<D0>(
 // CHECK-NEXT:  inputs (%[[X5]]: !mo.tensor<[D0], f32>, %[[Y5]]: !mo.tensor<[D0], f32>, %[[Z5]]: !mo.tensor<[D0], f32>)
 // CHECK:       %[[X5V:.*]] = map.load %[[X5]][%{{.*}}] : !mo.tensor<[D0], f32>
 // CHECK-NEXT:  %[[Y5V:.*]] = map.load %[[Y5]][%{{.*}}] : !mo.tensor<[D0], f32>
-// CHECK-NEXT:  %[[ADD5:.*]] = map.call.elementwise @{{.*}}.Add(%{{.*}}, %[[X5V]], %[[Y5V]])
+// CHECK-NEXT:  %[[ADD5:.*]] = map.call.elementwise @{{.*}}.Add(%[[X5V]], %[[Y5V]])
 // CHECK-NEXT:  %[[Z5V:.*]] = map.load %[[Z5]][%{{.*}}] : !mo.tensor<[D0], f32>
-// CHECK-NEXT:  map.call.elementwise @{{.*}}.Mul(%{{.*}}, %[[ADD5]], %[[Z5V]])
+// CHECK-NEXT:  map.call.elementwise @{{.*}}.Mul(%[[ADD5]], %[[Z5V]])
 // CHECK-NEXT:  map.store
 // CHECK:       fusionInfo = #mogg.fusion<#mogg.fusion_elementwise<[#mogg.fusion_leaf<"mo.add"{{.*}}, #mogg.fusion_leaf<"mo.mul"{{.*}}]>>
 // CHECK-NOT:   map.iter.elementwise
@@ -141,9 +141,9 @@ mo.graph @add_mul_dynamic_multidim<D0, D1>(
 // CHECK-NEXT:  inputs (%[[X6]]: !mo.tensor<[D0, D1], f32>, %[[Y6]]: !mo.tensor<[D0, D1], f32>, %[[Z6]]: !mo.tensor<[D0, D1], f32>)
 // CHECK:       %[[X6V:.*]] = map.load %[[X6]][%{{.*}}] : !mo.tensor<[D0, D1], f32>
 // CHECK-NEXT:  %[[Y6V:.*]] = map.load %[[Y6]][%{{.*}}] : !mo.tensor<[D0, D1], f32>
-// CHECK-NEXT:  %[[ADD6:.*]] = map.call.elementwise @{{.*}}.Add(%{{.*}}, %[[X6V]], %[[Y6V]])
+// CHECK-NEXT:  %[[ADD6:.*]] = map.call.elementwise @{{.*}}.Add(%[[X6V]], %[[Y6V]])
 // CHECK-NEXT:  %[[Z6V:.*]] = map.load %[[Z6]][%{{.*}}] : !mo.tensor<[D0, D1], f32>
-// CHECK-NEXT:  map.call.elementwise @{{.*}}.Mul(%{{.*}}, %[[ADD6]], %[[Z6V]])
+// CHECK-NEXT:  map.call.elementwise @{{.*}}.Mul(%[[ADD6]], %[[Z6V]])
 // CHECK-NEXT:  map.store
 // CHECK:       fusionInfo = #mogg.fusion<#mogg.fusion_elementwise<[#mogg.fusion_leaf<"mo.add"{{.*}}, #mogg.fusion_leaf<"mo.mul"{{.*}}]>>
 // CHECK-NOT:   map.iter.elementwise

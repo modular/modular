@@ -1155,7 +1155,7 @@ struct _DequeIter[
             var idx = self.index
             self.index += 1
             var offset = self.src[]._physical_index(self.src[]._head + idx)
-            return self.src[]._data[unsafe_offset=offset]
+            return self.src[]._data.unsafe_offset(offset)[]
         else:
             if self.index <= 0:
                 raise StopIteration()
@@ -1163,7 +1163,7 @@ struct _DequeIter[
             var offset = self.src[]._physical_index(
                 self.src[]._head + self.index
             )
-            return self.src[]._data[unsafe_offset=offset]
+            return self.src[]._data.unsafe_offset(offset)[]
 
     @inline(.always)
     def bounds(self) -> Tuple[Int, Optional[Int]]:

@@ -222,7 +222,7 @@ def test_repeat_interleave_3d(ctx: DeviceContext) raises:
     comptime type = DType.float32
 
     var input_stack = Array[Scalar[type], 8](
-        fill_with=lambda (i: Int) -> Scalar[type]: Scalar[type](i)
+        fill_with=lambda i: Scalar[type](i)
     )
     var input = TileTensor(input_stack, row_major[2, 2, 2]())
 

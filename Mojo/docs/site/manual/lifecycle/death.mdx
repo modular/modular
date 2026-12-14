@@ -219,13 +219,13 @@ filling a Mojo-owned buffer, see
 ### When the origin is gone
 
 Without an origin, a dependency is invisible and the owner dies after the
-pointer construction and origin cast. Casting to `MutUntrackedOrigin`
+pointer construction and origin cast. Casting to `MutUnsafeUntrackedOrigin`
 severs the link. Here's the same code with the origin removed:
 
 ```mojo
 def main():
     var b = Buf(v=42)
-    var p = Pointer(to=b.v).unsafe_origin_cast[MutUntrackedOrigin]()
+    var p = Pointer(to=b.v).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     # Buf destroyed here, before midpoint
     print("midpoint")
     use_ptr(p)  # undefined behavior: the owner is already gone

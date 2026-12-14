@@ -227,7 +227,10 @@ modular_cc_test(
 modular_cc_test(
     name = "CUDAPeerCopyTest",
     size = "large",
-    srcs = ["test/Fixture.h"],
+    srcs = [
+        "test/CUDAVmmPeerTest.cpp",
+        "test/Fixture.h",
+    ],
     data = [
         ":CUDAPlugin.so",
         ":vec_add_ptx",

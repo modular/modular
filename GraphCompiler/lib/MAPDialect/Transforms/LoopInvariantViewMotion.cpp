@@ -131,33 +131,7 @@ void hoistChain(LoadOp loadOp, ArrayRef<IndexTransformOpInterface> chain,
   loadOp.getIndexMutable().assign(outermost.getIndex());
 }
 
-// A fused elementwise producer shares its consumer's transformed index like a
-// fused load; rewire it the same way, with nothing to hoist. Rewiring changes
-// the index the kernel sees, which is wrong for an index reader. Input fusion
-// does not fuse an index reader under a view, so this fails only on a fusion
-// bug.
-LogicalResult rewireElementwiseIndices(Region &body) {
-  // Only operands change, so rewiring in-walk is safe.
-  WalkResult result = body.walk([&](CallElementwiseOp call) {
-    SmallVector<IndexTransformOpInterface> chain =
-        collectIndexTransformChain(call.getIndex());
-    size_t prefix = hoistablePrefixLen(chain);
-    if (prefix == 0)
-      return WalkResult::advance();
-    if (call.readsIndex()) {
-      call.emitError() << "kernel '" << call.getCallee()
-                       << "' reads its element index but is fused under a "
-                          "view; input fusion should prevent this";
-      return WalkResult::interrupt();
-    }
-    // The loop index, or the result of the first index-feeding transform.
-    call.getIndexMutable().assign(chain[prefix - 1].getIndex());
-    return WalkResult::advance();
-  });
-  return failure(result.wasInterrupted());
-}
-
-LogicalResult loopInvariantViewMotionInClosure(CapturingFusionClosure closure) {
+void loopInvariantViewMotionInClosure(CapturingFusionClosure closure) {
   Region &body = closure.getBody();
   OpBuilder builder(closure.getOperation());
   builder.setInsertionPoint(closure.getOperation());
@@ -181,17 +155,12 @@ LogicalResult loopInvariantViewMotionInClosure(CapturingFusionClosure closure) {
     hoistChain(loadOp, chain, builder, closure, outerValues);
   }
 
-  if (failed(rewireElementwiseIndices(body)))
-    return failure();
-
   // Erase closest-to-load first so each outer hop is unused when reached.
   SmallVector<IndexTransformOpInterface> transforms;
   body.walk([&](IndexTransformOpInterface op) { transforms.push_back(op); });
   for (IndexTransformOpInterface transform : llvm::reverse(transforms))
     if (transform->use_empty())
       transform->erase();
-
-  return success();
 }
 
 struct LoopInvariantViewMotionPass
@@ -203,13 +172,7 @@ struct LoopInvariantViewMotionPass
     MO::GraphOp graphOp = getOperation();
 
     // Walk, since a kernel can sit inside control flow (e.g. mo.while).
-    WalkResult liftResult = graphOp.walk([&](CapturingFusionClosure closure) {
-      if (failed(loopInvariantViewMotionInClosure(closure)))
-        return WalkResult::interrupt();
-      return WalkResult::advance();
-    });
-    if (liftResult.wasInterrupted())
-      return signalPassFailure();
+    graphOp.walk(loopInvariantViewMotionInClosure);
 
     // Invariant: only index-transform ops that feed an index or lower inside
     // the closure remain.

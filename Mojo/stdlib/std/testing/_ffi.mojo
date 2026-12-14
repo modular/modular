@@ -54,7 +54,7 @@ struct CStruct(ImplicitlyCopyable):
         self.skip_fields = skip_fields
 
 
-__union CType(ImplicitlyCopyable):
+union CType(ImplicitlyCopyable):
     """The C spelling of a field's type, such as `.type("void *")` for
     `void *udata` or `.array("__u64", 2)` for `__u64 __pad2[2]`.
 

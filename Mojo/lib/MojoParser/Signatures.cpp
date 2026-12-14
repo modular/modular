@@ -28,6 +28,7 @@
 #include "ParamInf.h"
 #include "ParserBase.h"
 #include "ParserEvaluationContext.h"
+#include "Traits.h"
 
 #include "Mojo/MojoParser/ASTDecl.h"
 #include "Mojo/MojoParser/Constraints.h"
@@ -504,7 +505,10 @@ parseArgOrParamList(ParserBase &p, SmallVectorImpl<ParsedArgument> &parsedArgs,
     stopTokens.push_back(Token::r_paren);
     break;
   case ArgListKind::kBareLambdaArgList:
-    stopTokens.push_back(Token::colon);
+    // Stop at `:`(body expr), `->` (ret type) and `{` (captures). We currently
+    // support parsing expression like `lambda {} -> None`, just extend the same
+    // pattern to bare arg list as well (but should we?).
+    stopTokens.append({Token::colon, Token::minus_greater, Token::l_brace});
     break;
   }
 
@@ -767,7 +771,21 @@ static PValue emitDefault(ArrayRef<ParsedArgument> args, unsigned argIdx,
       if (!cv) {
         // If we have a uvalue, we need to emit the UValue as the contextual
         // type to resolve things like {}.
-        cv = emitter.emitExprCValue(initExpr, exprContext, type);
+        if (auto lambda = irValue.getIfLambda()) {
+          auto ctxSig = sugarDynCast<FnTypeGeneratorType>(type);
+          if (!ctxSig) {
+            if (auto trait = dyn_cast<TraitType>(type.extractMetaType())) {
+              if (auto expected = extractClosureSymbol(emitter.shared, trait)) {
+                ctxSig = emitter.shared.getClosureFnSigWithoutSelf(expected);
+              }
+            }
+          }
+          // At this point, if we still don't have the contextual type.
+          // It has to be thin in order to be emitted as a default PValue.
+          cv = lambda.emitAsCValue(emitter, ctxSig, true);
+        } else {
+          cv = emitter.emitExprCValue(initExpr, exprContext, type);
+        }
       }
 
       if (cv) {
@@ -1761,6 +1779,16 @@ ParseResult ParsedArgumentList::parseArgumentListAndEffects(ParserBase &p,
       p.emitError(loc, "unknown function effect '")
           << spelling << "', expected 'raises' or 'thin'";
     } else if (spelling == "raises") {
+      // A raising async function would need a coroutine type that carries the
+      // error out of the frame, and the compiler only synthesizes the
+      // non-raising one. Reject the combination rather than fail later with an
+      // internal error.
+      if (effects.isAsync()) {
+        p.emitError(loc,
+                    "'raises' is not supported on an '__async' function; "
+                    "remove 'raises' and handle the error inside the function");
+        return failure();
+      }
       handleEffect(&FnEffects::isThrows, &FnEffects::setThrows);
       p.consumeIdentifier();
 
@@ -2651,6 +2679,10 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
       if (!hasAddress(parsedArg.kgenConvention) ||
           parsedArg.kgenConvention == ArgConvention::Ref ||
           parsedArg.kgenConvention == ArgConvention::MutRef)
+        continue;
+
+      // An untyped argument of a partially typed lambda has no origin yet.
+      if (isa<UnresolvedType>(fullType))
         continue;
 
       // The argument is only a potential problem if it is generic that might

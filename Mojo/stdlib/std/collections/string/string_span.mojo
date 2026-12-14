@@ -211,14 +211,15 @@ struct StringSpan[origin: ImmOrigin](
 
     @doc_hidden
     @inline(.always)
-    def __init__(out self: StaticString, _kgen: __mlir_type.`!kgen.string`):
-        # FIXME(MSTDL-160): !kgen.string's are not guaranteed to be UTF-8
-        # encoded, they can be arbitrary binary data.
-        var length: Int = Int(mlir_value=__mlir_op.`pop.string.size`(_kgen))
-        var ptr = ImmPointer[_, ImmStaticOrigin](
-            _mlir_value=__mlir_op.`pop.string.address`(_kgen)
-        ).unsafe_bitcast[Byte]()
-        self._slice = {unsafe_ptr = ptr, length = length}
+    def __init__(
+        out self: StaticString,
+        *,
+        _static_bytes: ImmPointer[Byte, ImmStaticOrigin],
+        length: Int,
+    ):
+        # Compilation artifacts can contain binary data. Preserve the bytes
+        # without requiring UTF-8.
+        self._slice = {unsafe_ptr = _static_bytes, length = length}
 
     @inline(.always)
     @implicit
@@ -228,14 +229,7 @@ struct StringSpan[origin: ImmOrigin](
         Args:
             lit: The literal to construct this `StringSpan` from.
         """
-        # Since a StaticString has static origin, it will outlive
-        # whatever arbitrary `origin` the user has specified they need this
-        # slice to live for.
-        # SAFETY:
-        #   StaticString is guaranteed to use UTF-8 encoding.
-        # FIXME(MSTDL-160):
-        #   Ensure StringLiteral _actually_ always uses UTF-8 encoding.
-        self = StaticString(lit.value)
+        self = lit.as_string_slice()
 
     @always_inline("builtin")
     def __init__(out self, *, unsafe_from_utf8: ImmSpan[Byte, Self.origin]):
@@ -297,14 +291,47 @@ struct StringSpan[origin: ImmOrigin](
         _validate_utf8(from_utf8.as_imm())
         self = Self(unsafe_from_utf8=from_utf8)
 
+    # A compile-time `String` is a static constant that is never mutated or
+    # destroyed, so its bytes live as long as the static origin does.
+    @doc_hidden
     @implicit
-    def __init__(out self, ref[Self.origin] value: String):
-        """Construct a StringSpan from a String.
+    def __init__(out self: StaticString, ref[ImmStaticOrigin] value: String):
+        """Construct a `StaticString` from a compile-time `String`.
 
         Args:
             value: The string value.
         """
-        self._slice = rebind[type_of(self._slice)](value.as_bytes())
+        self = StaticString(
+            unsafe_from_utf8=value.as_bytes().unsafe_origin_cast[
+                ImmStaticOrigin
+            ]()
+        )
+
+    # Spell the interior origin directly: naming `String._InteriorOrigin` here
+    # is a recursive reference, because resolving `String` resolves this
+    # conversion for its `StaticString` default arguments.
+    @implicit
+    def __init__[
+        string_origin: Origin, //
+    ](
+        ref[string_origin] value: String,
+        out self: StringSpan[
+            ImmOrigin(string_origin._get_owned_interior["bytes"])
+        ],
+    ):
+        """Construct a `StringSpan` from a `String`.
+
+        The span carries the string's interior origin. Mutating or reassigning
+        the string can move its bytes, so the compiler rejects any use of the
+        span after that.
+
+        Parameters:
+            string_origin: The origin of the string.
+
+        Args:
+            value: The string value.
+        """
+        self = StringSpan(unsafe_from_utf8=value.as_bytes())
 
     # ===------------------------------------------------------------------===#
     # Trait implementations
@@ -339,7 +366,7 @@ struct StringSpan[origin: ImmOrigin](
         writer.write_string("'")
 
         for s in self.codepoint_slices():
-            var b0 = s.unsafe_ptr()[unsafe_offset=0]  # safe
+            var b0 = s.unsafe_ptr().unsafe_offset(0)[]  # safe
             # Python escapes backslashes but they are ASCII printable
             if b0 == `\\`:
                 writer.write_string(r"\\")
@@ -433,7 +460,7 @@ struct StringSpan[origin: ImmOrigin](
         var offset = 0
         for _ in range(count):
             offset += _utf8_first_byte_sequence_length(
-                ptr[unsafe_offset=offset]
+                ptr.unsafe_offset(offset)[]
             )
         return offset
 
@@ -454,7 +481,9 @@ struct StringSpan[origin: ImmOrigin](
             abort(t"codepoint index is out of bounds: {c_idx}")
         var ptr = self.unsafe_ptr()
         var start = self._codepoint_byte_offset(c_idx)
-        var length = _utf8_first_byte_sequence_length(ptr[unsafe_offset=start])
+        var length = _utf8_first_byte_sequence_length(
+            ptr.unsafe_offset(start)[]
+        )
         return Self(
             unsafe_from_utf8=Span[Byte, Self.origin](
                 unsafe_ptr=ptr.unsafe_offset(start), length=length
@@ -1970,7 +1999,7 @@ struct StringSpan[origin: ImmOrigin](
             var no_null_len = s.byte_length()
             var ptr = s.unsafe_ptr()
             if likely(no_null_len == 1):
-                var c = ptr[unsafe_offset=0]
+                var c = ptr.unsafe_offset(0)[]
                 return (
                     c == ` `
                     or c == `\t`
@@ -1984,17 +2013,18 @@ struct StringSpan[origin: ImmOrigin](
                 )
             elif no_null_len == 2:
                 return (
-                    ptr[unsafe_offset=0] == 0xC2
-                    and ptr[unsafe_offset=1] == 0x85
+                    ptr.unsafe_offset(0)[] == 0xC2
+                    and ptr.unsafe_offset(1)[] == 0x85
                 )  # next_line: \x85
             elif no_null_len == 3:
                 # unicode line sep or paragraph sep: \u2028 , \u2029
                 var last_byte = (
-                    ptr[unsafe_offset=2] == 0xA8 or ptr[unsafe_offset=2] == 0xA9
+                    ptr.unsafe_offset(2)[] == 0xA8
+                    or ptr.unsafe_offset(2)[] == 0xA9
                 )
                 return (
-                    ptr[unsafe_offset=0] == 0xE2
-                    and ptr[unsafe_offset=1] == 0x80
+                    ptr.unsafe_offset(0)[] == 0xE2
+                    and ptr.unsafe_offset(1)[] == 0x80
                     and last_byte
                 )
             return False
@@ -2124,14 +2154,14 @@ struct StringSpan[origin: ImmOrigin](
 
         comptime if single_character:
             return length != 0 and _is_newline_char_utf8[include_r_n=True](
-                ptr, 0, ptr[unsafe_offset=0], length
+                ptr, 0, ptr.unsafe_offset(0)[], length
             )
         else:
             var offset = 0
             for s in self.codepoint_slices():
                 var b_len = s.byte_length()
                 if not _is_newline_char_utf8(
-                    ptr, offset, ptr[unsafe_offset=offset], b_len
+                    ptr, offset, ptr.unsafe_offset(offset)[], b_len
                 ):
                     return False
                 offset += b_len
@@ -2169,7 +2199,7 @@ struct StringSpan[origin: ImmOrigin](
                 var char_len = 0
 
                 while not is_new_line and line_end < length:
-                    b0 = ptr[unsafe_offset=line_end]
+                    b0 = ptr.unsafe_offset(line_end)[]
                     char_len = _utf8_first_byte_sequence_length(b0)
                     assert (
                         line_end + char_len <= length
@@ -2193,7 +2223,7 @@ struct StringSpan[origin: ImmOrigin](
                     var may_be_r_n = is_r and likely(line_end < length)
                     var is_r_n = Int(
                         unlikely(
-                            may_be_r_n and ptr[unsafe_offset=line_end] == `\n`
+                            may_be_r_n and ptr.unsafe_offset(line_end)[] == `\n`
                         )
                     )
                     line_end += is_r_n
@@ -2544,7 +2574,8 @@ def get_static_string[
     Returns:
         The string value as a StaticString.
     """
-    return StaticString(_get_kgen_string[string, *extra]())
+    comptime value = _get_kgen_string[string, *extra]()
+    return StringLiteral[value]().as_string_slice()
 
 
 def _to_string_list[
@@ -2677,7 +2708,7 @@ def _unsafe_strlen(ptr: ImmPointer[Byte, _], max: Int = Int.max) -> Int:
         The length does NOT include the null terminator.
     """
     var offset = 0
-    while offset < max and ptr[unsafe_offset=offset]:
+    while offset < max and ptr.unsafe_offset(offset)[]:
         offset += 1
     return offset
 
@@ -2695,7 +2726,7 @@ def _memchr[
         var ptr = source.unsafe_ptr()
 
         for i in range(len(source)):
-            if ptr[unsafe_offset=i] == char:
+            if ptr.unsafe_offset(i)[] == char:
                 return ptr.unsafe_offset(i)
         return {}
     else:
@@ -2726,7 +2757,7 @@ def _memchr_impl[
             return haystack.unsafe_offset(i + Int(count_trailing_zeros(mask)))
 
     for i in range(vectorized_end, length):
-        if haystack[unsafe_offset=i] == char:
+        if haystack.unsafe_offset(i)[] == char:
             return haystack.unsafe_offset(i)
 
     return {}
@@ -2751,7 +2782,7 @@ def _memmem[
         var needle_len = len(needle_span)
 
         for i in range(haystack_len - needle_len + 1):
-            if haystack[unsafe_offset=i] != needle[unsafe_offset=0]:
+            if haystack.unsafe_offset(i)[] != needle.unsafe_offset(0)[]:
                 continue
 
             if (
@@ -2784,7 +2815,7 @@ def _memmem_impl[
     var needle_len = len(needle_span)
     assert needle_len > 0, "needle_len must be > 0"
     if needle_len == 1:
-        return _memchr(haystack_span, needle[unsafe_offset=0])
+        return _memchr(haystack_span, needle.unsafe_offset(0)[])
     elif needle_len > haystack_len:
         return {}
 
@@ -2793,9 +2824,9 @@ def _memmem_impl[
         haystack_len - needle_len + 1, bool_mask_width
     )
 
-    var first_needle = SIMD[dtype, bool_mask_width](needle[unsafe_offset=0])
+    var first_needle = SIMD[dtype, bool_mask_width](needle.unsafe_offset(0)[])
     var last_needle = SIMD[dtype, bool_mask_width](
-        needle[unsafe_offset=needle_len - 1]
+        needle.unsafe_offset(needle_len - 1)[]
     )
 
     for i in range(0, vectorized_end, bool_mask_width):
@@ -2823,7 +2854,7 @@ def _memmem_impl[
             mask = mask & (mask - 1)
 
     for i in range(vectorized_end, haystack_len - needle_len + 1):
-        if haystack[unsafe_offset=i] != needle[unsafe_offset=0]:
+        if haystack.unsafe_offset(i)[] != needle.unsafe_offset(0)[]:
             continue
 
         if (
@@ -2984,7 +3015,7 @@ def _split[
         # until the start of the whitespace which was already appended
         if lhs == str_byte_len:
             break
-        rhs = lhs + _utf8_first_byte_sequence_length(ptr[unsafe_offset=lhs])
+        rhs = lhs + _utf8_first_byte_sequence_length(ptr.unsafe_offset(lhs)[])
         for s in _build_slice(ptr, rhs, str_byte_len).codepoint_slices():
             if s.is_ascii_whitespace[single_character=True]():
                 break

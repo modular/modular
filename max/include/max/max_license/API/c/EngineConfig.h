@@ -98,7 +98,7 @@ private:
 
   int allocatorType = 1; /* kCaching */
   std::string contextThreadPoolName = "🔥 Thread";
-  std::chrono::microseconds threadBusyWaitTime = std::chrono::microseconds(200);
+  std::chrono::microseconds threadBusyWaitTime;
   std::optional<std::filesystem::path> crashDumpDir;
   bool crashLogEnabled = false;
   std::string apiLanguage = "c";

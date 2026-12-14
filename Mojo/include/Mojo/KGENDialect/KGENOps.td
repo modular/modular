@@ -1163,12 +1163,15 @@ def KGEN_SourceLocOp : KGENOp<"source_loc", [Pure,
 
     Example:
     ```mlir
-     %line, %col, %fileName = kgen.source_loc[0]
+     %line, %col, %fileName, %fileNameSize = kgen.source_loc[0]
     ```
+    The filename points to NUL-terminated static bytes. Its byte count does
+    not include the terminator.
   }];
 
   let arguments = (ins AttrOfType<Index>:$inlineCount);
-  let results = (outs Index:$line, Index:$col, KGEN_StringType:$fileName);
+  let results = (outs Index:$line, Index:$col, PointerOf<SI8Scalar>:$fileName,
+                      Index:$fileNameSize);
   let assemblyFormat = [{
     `[` custom<IndexParamValue>($inlineCount) `]` attr-dict
   }];
@@ -1208,6 +1211,7 @@ def KGEN_StructCreateOp : KGENOp<"struct.create", [Pure,
   }];
 
   let hasFolder = 1;
+  let hasCanonicalizeMethod = 1;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1256,8 +1260,8 @@ def KGEN_StructExtractOp : KGENOp<"struct.extract", [Pure,
     InferTypeOpAdaptor]> {
   let summary = "struct extract value";
   let description = [{
-    The `kgen.struct.extract` operation gets the struct element at the given
-    index from the provided struct.
+    The `kgen.struct.extract` operation gets the struct element reached by
+    taking each index in turn from the provided struct.
 
     Example:
 
@@ -1276,22 +1280,48 @@ def KGEN_StructExtractOp : KGENOp<"struct.extract", [Pure,
       hlcf.return
     }
     ```
+
+    Several indices walk nested structs, and lower to a single LLVM
+    `extractvalue`. A level below a parametric index is walkable only when
+    every field the index could name has the same type.
+
+    ```mlir
+    // The nested f32.
+    %f32 = kgen.struct.extract %nested[0][1][0]
+      : !kgen.struct<(struct<(i32, struct<(f32)>)>)>
+    ```
   }];
 
-  let arguments = (ins KGEN_StructType:$container, AttrOfType<Index>:$index);
+  let arguments = (ins KGEN_StructType:$container, ArrayAttr:$indices);
   let results = (outs AnyType:$result);
   let assemblyFormat = [{
-    $container `[` custom<IndexParamValue>($index) `]` attr-dict `:` type($container)
+    $container `` custom<StructIndices>($indices) attr-dict `:` type($container)
   }];
 
   let hasVerifier = 1;
   let hasFolder = 1;
+  let hasCanonicalizeMethod = 1;
 
   let builders = [
-    // Builder with constant integer index (infers result type).
     OpBuilder<(ins "Value":$container, "unsigned":$index)>,
+    // An index chain, or one index wrapped by `ArrayRef`'s single-element
+    // constructor.
+    OpBuilder<(ins "Value":$container, "ArrayRef<Attribute>":$indices)>,
+    OpBuilder<(ins "Type":$resultType, "Value":$container,
+                   "ArrayRef<Attribute>":$indices)>,
   ];
 
+  let extraClassDeclaration = [{
+    /// The type `indices` reaches from `containerType`, or a null type when
+    /// the walk does not resolve to concrete structs.
+    static mlir::Type inferResultType(StructType containerType,
+                                      llvm::ArrayRef<mlir::Attribute> indices);
+
+    /// The index taken at `level`.
+    mlir::TypedAttr getIndexAt(unsigned level) {
+      return llvm::cast<mlir::TypedAttr>(getIndices()[level]);
+    }
+  }];
 }
 
 //===----------------------------------------------------------------------===//
@@ -1304,7 +1334,8 @@ def KGEN_StructReplaceOp : KGENOp<"struct.replace", [Pure,
   let summary = "struct insert value";
   let description = [{
     The `kgen.struct.replace` operation inserts the given value into the struct
-    at the given index. It returns a new struct with the inserted value.
+    at the element reached by taking each index in turn. It returns a new
+    struct with the inserted value.
 
     Example:
 
@@ -1316,20 +1347,25 @@ def KGEN_StructReplaceOp : KGENOp<"struct.replace", [Pure,
     // Insert the !kgen.scalar<f64> at index 1.
     %1 = kgen.struct.replace %f64, %struct[1]
       : !kgen.struct<(scalar<f32>, scalar<f64>)>
+
+    // Insert into a nested struct, as a single LLVM `insertvalue`.
+    %2 = kgen.struct.replace %f32, %nested[0][1][0]
+      : !kgen.struct<(struct<(i32, struct<(f32)>)>)>
     ```
   }];
 
   let arguments = (ins AnyType:$value, KGEN_StructType:$container,
-                       UnsignedIndexAttr:$index);
+                       ArrayAttr:$indices);
   let results = (outs KGEN_StructType:$result);
   let assemblyFormat = [{
-    $value `,` $container `[` $index `]` attr-dict `:`
+    $value `,` $container `` custom<StructIndices>($indices) attr-dict `:`
     qualified(type($container)) ``
-    custom<StructValueType>(type($value), ref(type($container)), ref($index))
+    custom<StructValueType>(type($value), ref(type($container)), ref($indices))
   }];
 
   let hasVerifier = 1;
   let hasFolder = 1;
+  let hasCanonicalizeMethod = 1;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1340,10 +1376,14 @@ def KGEN_StructGEPOp : KGENOp<"struct.gep", [Pure,
     DeclareOpInterfaceMethods<InterpreterOpInterface>]> {
   let summary = "struct get element pointer";
   let description = [{
-    The `kgen.struct.gep` operation takes a pointer to a `!kgen.struct` and an
-    index and returns a pointer to the struct element at that index. The index
-    can be either a constant integer or a parametric expression that is resolved
-    post-elaboration.
+    The `kgen.struct.gep` operation takes a pointer to a `!kgen.struct` and one
+    or more indices, and returns a pointer to the element reached by following
+    each index in turn. An index can be either a constant integer or a
+    parametric expression that is resolved post-elaboration, and a chain mixes
+    the two freely.
+
+    Both the struct type and a constant index are known at compile time, so an
+    index outside its struct is an error rather than a `poison` result.
 
     Example:
 
@@ -1351,6 +1391,18 @@ def KGEN_StructGEPOp : KGENOp<"struct.gep", [Pure,
     %struct = pop.stack_allocation 1 : !kgen.struct<(i32, i64)>
     // Constant index - result type is inferred
     %i64Ptr = kgen.struct.gep %struct[1] : <struct<(i32, i64)>>
+    ```
+
+    Several indices walk nested structs, and lower to a single LLVM
+    `getelementptr`:
+
+    ```mlir
+    // Pointer to the nested f32.
+    %f32Ptr = kgen.struct.gep %nested[0][1][0]
+      : <struct<(struct<(i32, struct<(f32)>)>)>>
+    // A parametric level makes the result type explicit, here and below it.
+    %f32Ptr2 = kgen.struct.gep %nested[0][I][0]
+      : <struct<(struct<(i32, struct<(f32)>)>)>> -> <f32>
     ```
 
     With a parametric index:
@@ -1372,7 +1424,7 @@ def KGEN_StructGEPOp : KGENOp<"struct.gep", [Pure,
     ```
   }];
 
-  let arguments = (ins PointerType:$container, AttrOfType<Index>:$index);
+  let arguments = (ins PointerType:$container, ArrayAttr:$indices);
   let results = (outs PointerType:$result);
 
   let hasCustomAssemblyFormat = 1;
@@ -1381,12 +1433,30 @@ def KGEN_StructGEPOp : KGENOp<"struct.gep", [Pure,
   let builders = [
     // Builder with constant integer index (infers result type).
     OpBuilder<(ins "Value":$container, "unsigned":$index)>,
-    // Builder with parametric index (requires explicit result type).
-    OpBuilder<(ins "Type":$resultType, "Value":$container, "TypedAttr":$index)>
+    // Builder with constant integer indices (infers result type).
+    OpBuilder<(ins "Value":$container, "ArrayRef<int64_t>":$indices)>,
+    // Builder with parametric indices (requires explicit result type).
+    OpBuilder<(ins "Type":$resultType, "Value":$container,
+                   "ArrayRef<Attribute>":$indices)>
   ];
+
+  let extraClassDeclaration = [{
+    /// The result type `indices` reaches from a pointer of `containerType`, or
+    /// a null type when the walk does not resolve to concrete structs, in
+    /// which case `reason`, when given, takes why.
+    static mlir::Type inferResultType(PointerType containerType,
+                                      llvm::ArrayRef<mlir::Attribute> indices,
+                                      std::string *reason = nullptr);
+
+    /// The index taken at `level`.
+    mlir::TypedAttr getIndexAt(unsigned level) {
+      return llvm::cast<mlir::TypedAttr>(getIndices()[level]);
+    }
+  }];
 
   let hasVerifier = 1;
   let hasFolder = 1;
+  let hasCanonicalizeMethod = 1;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1548,6 +1618,12 @@ def KGEN_CompileOffloadOp: KGENOp<"compile_offload">  {
      `kernelID` is an integer number to identify this op from compiled results
      where multiple functions of the same target are bundled together for
      compilation.
+
+     The result is a struct of four fields: a `pointer<none>` and
+     a `scalar<index>` length for the compiled artifact, followed by the same
+     pair for the module name. Both pointers refer to NUL-terminated static
+     bytes. The lengths exclude the terminator and include any embedded NULs.
+     Use an unused `!kgen.none` result to compile without retrieving the bytes.
 
      `target_attrs` is an optional dictionary of backend-interpreted launch
      metadata, keyed by target-prefixed names. Core KGEN treats it as opaque: the elaborator concretizes the values, folds

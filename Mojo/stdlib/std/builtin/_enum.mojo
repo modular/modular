@@ -10,13 +10,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The runtime half of `__union` and `__enum`: the compiler declares their
-members against this module, and nothing in it is user-facing.
+"""The runtime half of `union` and `enum`: the compiler declares their
+members against this module. It is private: nothing in it is stable.
+
+The module also defines `EnumLike`, the trait pattern matching reads a
+type's cases through, and `__TupleLike`, the element access `Tuple` and
+the derived `write_to` share.
 
 For
 
 ```mojo
-__union Token:
+union Token:
     case eof()
     case ident(String)
     case span(Int, Int)
@@ -48,12 +52,11 @@ The union's lifecycle uses ordinary struct synthesis over that field.
 `__Union` supplies initialization and access defaults through `EnumLike`.
 The compiler finds these declarations by module path.
 
-An `__enum` stores only its scalar tag and conforms to `__Enum`. Its cases
+An `enum` stores only its scalar tag and conforms to `__Enum`. Its cases
 take no parentheses and become `comptime` values. For `case eof`, the
 compiler generates `comptime eof: Token = Token.__enum_init[0]()`.
 """
 
-from std.builtin.enum_like import EnumLike
 from std.builtin.variadics import TypeList, _MLIR
 from std.sys import align_of, size_of
 from std.traits import (
@@ -61,6 +64,96 @@ from std.traits import (
     is_trivially_deinitable,
     is_trivially_movable,
 )
+
+
+comptime KGENString = __mlir_type.`!kgen.string`
+"""The MLIR string type used for enum case names."""
+
+
+trait EnumLike:
+    """A type with named, mutually exclusive alternatives.
+
+    `enum` declarations synthesize this conformance. Hand-written types
+    (notably `Optional`) may also conform so pattern matching can treat their
+    alternatives as cases, such as `case .some(x):` / `case .none:`.
+
+    By default, the declared alternatives cover every value. An open enum sets
+    `_enum_is_exhaustive` to `False` when other values may exist. Each case's
+    payload type is a `Tuple` of its payload elements: `Tuple[]` for a case
+    without a payload, `Tuple[T]` for one payload type, and `Tuple[A, B]` for
+    several.
+    """
+
+    comptime _enum_case_names: _MLIR.KGENParamListType[KGENString]
+    """Case names in discriminant order."""
+
+    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType]
+    """Tuple payload types in case-index order."""
+
+    comptime _enum_is_exhaustive: Bool = True
+    """Whether the declared cases cover every value of the conforming type."""
+
+    comptime _EnumEltTypeForCase[id: Int]: AnyType = TypeList[
+        Trait=AnyType, Self._enum_case_types
+    ]()[id]
+    """Payload type for case `id`."""
+
+    comptime _is_empty_payload[Type: AnyType] = Type == Tuple[]
+
+    comptime _enum_has_no_payloads: Bool = TypeList[
+        Trait=AnyType, Self._enum_case_types
+    ].all[Self._is_empty_payload]()
+    """Whether no case carries a payload."""
+
+    def _get_enum_discriminant(self) -> Int:
+        """Return the active case index.
+
+        Different cases must return different discriminants. Two values are
+        equal when their discriminants and payloads are equal, so for a case
+        without a payload the discriminant alone defines the value. An open
+        enum must give each value outside its declared cases a distinct
+        discriminant that is not a case index.
+        """
+        ...
+
+    # Return type uses TypeList directly (not `_EnumEltTypeForCase`) to
+    # avoid a recursive alias cycle.
+    def _unsafe_get_enum_payload[
+        id: Int
+    ](ref self) -> ref[origin_of(self)._subtree] TypeList[
+        Trait=AnyType, Self._enum_case_types
+    ]()[id]:
+        """Return a reference to the payload of case `id`.
+
+        Only valid when `_get_enum_discriminant()` equals `id`.
+
+        Implementations choose an origin within the subject's subtree. An
+        interior origin invalidates payload references when the subject is
+        mutated, including when another case replaces the active payload.
+        """
+        ...
+
+
+trait __TupleLike:
+    """A fixed sequence of elements, each reached by a compile-time index."""
+
+    comptime __element_types: _MLIR.KGENParamListType[AnyType]
+    """The element types, in order."""
+
+    def __getitem_param__[
+        idx: Int
+    ](ref self) -> ref[origin_of(self)._get_element[idx]] TypeList[
+        Trait=AnyType, Self.__element_types
+    ]()[idx]:
+        """Returns a reference to an element.
+
+        Parameters:
+            idx: The element to return.
+
+        Returns:
+            A reference to the specified element.
+        """
+        ...
 
 
 @doc_hidden
@@ -86,7 +179,7 @@ comptime __EnumTag[num_cases: Int] = Scalar[
     __enum_discriminant_dtype(num_cases)
 ]
 """The scalar that holds the index of one of `num_cases` cases: the type of a
-`__union`'s tag and of an `__enum`'s only field."""
+`union`'s tag and of an `enum`'s only field."""
 
 
 @doc_hidden
@@ -107,7 +200,7 @@ struct __UnionStorage[case_types: _MLIR.KGENParamListType[AnyType]](
         RegisterPassable
     ](),
 ):
-    """Stores a `__union`'s active payload and the index of that case.
+    """Stores a `union`'s active payload and the index of that case.
 
     Cases are identified by index rather than by payload type, so several cases
     may share a payload type.
@@ -233,23 +326,21 @@ struct __UnionStorage[case_types: _MLIR.KGENParamListType[AnyType]](
             __get_mvalue_as_litref(self.untagged_union)
         )
         var typed_member = rebind[
-            Pointer[
-                Self._Cases()[id], origin_of(self.untagged_union)
-            ]._mlir_type
+            Pointer[Self._Cases()[id], origin_of(self)]._mlir_type
         ](member)
         return Pointer[Self._Cases()[id], origin_of(self)](
-            _mlir_value=__mlir_op.`lit.ref.to_pointer`(typed_member)
+            _mlir_value=typed_member
         )
 
 
 trait __Enum(EnumLike):
-    """Provides the defaults of an `__enum` stored as its discriminant."""
+    """Provides the defaults of an `enum` stored as its discriminant."""
 
     comptime _EnumCases = TypeList[Trait=AnyType, Self._enum_case_types]
     """The enum's cases, as a `TypeList` of their payload types."""
 
     comptime _EnumStorage = __EnumTag[Self._EnumCases.length]
-    """The scalar an `__enum` stores its discriminant in."""
+    """The scalar an `enum` stores its discriminant in."""
 
     # The return type spells `Self._EnumStorage` out: with the alias here,
     # `type_of(result.__get_enum_storage())` in `__enum_init` is an alias
@@ -262,7 +353,7 @@ trait __Enum(EnumLike):
         comptime assert (
             size_of[Self]() == size_of[Self._EnumStorage]()
             and align_of[Self]() == align_of[Self._EnumStorage]()
-        ), "an '__enum' must have its discriminant as its only field"
+        ), "an 'enum' must have its discriminant as its only field"
         return Pointer(to=self).unsafe_bitcast[Self._EnumStorage]()[]
 
     @staticmethod
@@ -297,7 +388,7 @@ trait __Enum(EnumLike):
 
 
 trait __Union(EnumLike):
-    """Provides the defaults every `__union` gets.
+    """Provides the defaults every `union` gets.
 
     The compiler generates each one's only field, `__union_storage`, an
     `__UnionStorage` over its case types. `__get_enum_storage` reaches that
@@ -313,7 +404,7 @@ trait __Union(EnumLike):
         comptime assert (
             size_of[Self]() == size_of[Storage]()
             and align_of[Self]() == align_of[Storage]()
-        ), "a '__union' must have its storage as its only field"
+        ), "a 'union' must have its storage as its only field"
         # A cast, not a field access: a register-passable union is lowered as
         # its storage itself, and a field access on the generic `Self` relies
         # on the compiler folding it away for such a union.

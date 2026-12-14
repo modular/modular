@@ -45,6 +45,7 @@ of its own: nothing here detects that.
 """
 
 from std.ffi import _get_global_or_null, external_call
+from std.memory import alloc
 from std.memory.alloc import Layout as AllocLayout
 from std.sys import size_of
 

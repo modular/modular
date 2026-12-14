@@ -22,14 +22,15 @@ Graph groups
    BatchContext
    ConvStates
    DecoderOutputs
-   EPLBProfile
    HiddenStates
+   HiSparseTables
    ItemPositions
    Logits
    LogitsName
    MRoPEPositions
    RaggedBatch
    SparseIndices
+   StageBoundary
    StaticBuffers
    TPSignals
    VisionEmbeddings

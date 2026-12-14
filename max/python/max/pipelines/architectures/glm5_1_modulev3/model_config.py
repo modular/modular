@@ -284,6 +284,41 @@ def stage_latent_slots(
     return widest * stage_selection_groups(indexer_types, stage.layers)
 
 
+def stage_held_layers(
+    indexer_types: Sequence[str],
+    num_layers: int,
+    stage: PipelineStage | None,
+) -> tuple[int | None, int | None]:
+    """Returns the MLA and indexer layers a padded pipeline stage holds.
+
+    A stage puts each of its layers in the latent slot of its position and
+    each of its ``full`` layers in the next indexer slot, so both caches hold
+    their layers in their first slots. The spare slots that
+    :func:`stage_latent_slots` and :func:`stage_selection_groups` add hold no
+    layer, and a hand-off to a whole decoder must not count them. Either is
+    ``None`` when every slot of that cache holds a layer.
+
+    Args:
+        indexer_types: The whole decoder's schedule from
+            :func:`resolve_indexer_types`, or empty.
+        num_layers: The whole decoder's layer count.
+        stage: The stage the config builds, or ``None`` for the whole model.
+    """
+    if stage is None or stage.num_stages == 1:
+        return None, None
+    latent = len(stage.layers)
+    schedule = stage_indexer_types(indexer_types, stage.layers)
+    index = sum(t == "full" for t in schedule) if schedule else latent
+
+    def held(layers: int, slots: int) -> int | None:
+        return layers if layers != slots else None
+
+    return (
+        held(latent, stage_latent_slots(indexer_types, num_layers, stage)),
+        held(index, stage_selection_groups(indexer_types, stage.layers)),
+    )
+
+
 def nextn_drafts(pipeline_config: PipelineConfig) -> bool:
     """Returns whether the checkpoint's NextN layer drafts for the target."""
     speculative = pipeline_config.speculative
@@ -392,7 +427,7 @@ def hisparse_params_for(
     model_config: MAXModelConfig,
     huggingface_config: AutoConfig,
 ) -> HiSparseParams | None:
-    """The Hybrid HiSparse sizes a ``--hisparse`` export compiles in.
+    """The Hybrid HiSparse sizes a ``--hisparse-offload`` export compiles in.
 
     ``None`` unless the export asked for HiSparse, which leaves the config —
     and so the graph — exactly what it is today. The hot buffer holds one
@@ -405,14 +440,14 @@ def hisparse_params_for(
         pipeline_config: The export's config, read for the speculative draft
             count.
         model_config: The target's model config, read for the KV page size
-            and the ``sparse_offload`` flag the exporter sets.
+            and the ``hisparse_offload`` flag the exporter sets.
         huggingface_config: The checkpoint's config, read for the top-k and
             the indexer schedule.
 
     Returns:
         The sizes, or ``None`` when the export leaves every page resident.
     """
-    if not model_config.kv_cache.sparse_offload:
+    if not model_config.kv_cache.hisparse_offload:
         return None
     speculative = pipeline_config.speculative
     query_rows = 1 + (
@@ -947,14 +982,19 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
         num_layers = mla_kv_params.num_layers
         whole_schedule = resolve_indexer_types(huggingface_config, num_layers)
         stage = pipeline_config.model.pipeline_stage
+        held_latent, held_index = stage_held_layers(
+            whole_schedule, num_layers, stage
+        )
         mla_kv_params = replace(
             mla_kv_params,
             num_layers=stage_latent_slots(whole_schedule, num_layers, stage),
+            held_layers=held_latent,
             sparse_indices_stride=sparse_selection_width(
                 mla_kv_params, huggingface_config.index_topk
             ),
             sparse_physical_indices=True,
             context_parallel=context_parallel,
+            sparse_offload=kv_cache_config.hisparse_offload,
         )
         # Always store the indexer's K cache in float8_e4m3fn.
         indexer_cache_dtype = DType.float8_e4m3fn
@@ -1006,6 +1046,7 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
         indexer_kv_params = replace(
             indexer_kv_params.joining_sparse_dispatch_of(mla_kv_params),
             context_parallel=context_parallel,
+            held_layers=held_index,
         )
         return MultiKVCacheParams.from_params(
             {"mla": mla_kv_params, "indexer": indexer_kv_params}
@@ -1051,15 +1092,9 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             cache_dtype=cache_dtype,
         )
 
-        if pipeline_config.runtime.pipeline_role == "prefill_only":
-            graph_mode = "prefill"
-        elif pipeline_config.runtime.pipeline_role == "decode_only":
-            graph_mode = "decode"
-        else:
-            graph_mode = "auto"
-
-        # Set only by the exporter's ``--hisparse``; ``None`` otherwise, so
-        # every existing export builds the same config it always did.
+        # ``None`` unless ``kv_cache.hisparse_offload`` is set (``max export
+        # --hisparse-offload`` or gen-mef's ``--hisparse``), so every other
+        # build gets the same config it always did.
         hisparse = hisparse_params_for(
             pipeline_config=pipeline_config,
             model_config=model_config,
@@ -1103,7 +1138,7 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             scoring_func=config.scoring_func,
             attention_bias=config.attention_bias,
             attention_dropout=config.attention_dropout,
-            graph_mode=graph_mode,
+            graph_mode="auto",
             data_parallel_degree=model_config.data_parallel_degree,
             decode_context_parallel_degree=(
                 model_config.decode_context_parallel_degree

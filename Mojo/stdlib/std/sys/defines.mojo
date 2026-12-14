@@ -174,12 +174,12 @@ def get_defined_string[name: StaticString]() -> StaticString:
     Returns:
         A string parameter value.
     """
-    var res = __mlir_attr[
+    comptime value = __mlir_attr[
         `#kgen.param.expr<get_env, `,
         _get_kgen_string[name](),
         `> : !kgen.string`,
     ]
-    return StaticString(res)
+    return StringLiteral[value]().as_string_slice()
 
 
 def get_defined_string[

@@ -762,6 +762,7 @@ struct MojoDocument::Context {
       : mlirContext(MLIRContext::Threading::DISABLED), symbolIndex(mainDoc),
         parserListener(mainDoc, symbolIndex) {
     frontendOptions.parserListener = &parserListener;
+    frontendOptions.precompiledPackageCache = &mainDoc.packageCache;
 
     DialectRegistry registry;
     registerAllKGENDialects(registry);
@@ -790,9 +791,11 @@ MojoDocument::MojoDocument(Kind kind, ArrayRef<lsp::URIForFile> uris,
                            int64_t version,
                            SendDiagnosticsFnRef sendDiagnosticsFn,
                            AsyncRT::CPUDevice &cpuDevice,
-                           ArrayRef<std::string> includeDirs)
+                           ArrayRef<std::string> includeDirs,
+                           PrecompiledPackageCache &packageCache)
     : kind(kind), uris(uris), version(version),
       sendDiagnosticsFn(sendDiagnosticsFn), cpuDevice(cpuDevice),
+      packageCache(packageCache),
       // At construction, the document is in a ready state - no tasks are
       // currently enqueued.
       currentTaskChain(cpuDevice.getReadyChain().copy()) {
@@ -2120,9 +2123,10 @@ MojoTextDocument::MojoTextDocument(const lsp::URIForFile &uri,
                                    SendDiagnosticsFnRef sendDiagnosticsFn,
                                    AsyncRT::CPUDevice &cpuDevice,
                                    ArrayRef<std::string> includeDirs,
+                                   PrecompiledPackageCache &packageCache,
                                    bool checkDocstringCodeBlocks)
     : MojoDocument(Kind::kTextDocument, uri, version, sendDiagnosticsFn,
-                   cpuDevice, includeDirs),
+                   cpuDevice, includeDirs, packageCache),
       contents(std::move(contents)) {
   docStrings.checkCodeBlocks = checkDocstringCodeBlocks;
   // We add the main doc to the SourceMgr here to ensure it's considered the
@@ -2255,9 +2259,9 @@ MojoNotebookDocument::MojoNotebookDocument(
     ArrayRef<lsp::NotebookCell> cellInfos,
     ArrayRef<lsp::TextDocumentItem> cellDocuments,
     SendDiagnosticsFnRef sendDiagnosticsFn, AsyncRT::CPUDevice &cpuDevice,
-    ArrayRef<std::string> includeDirs)
+    ArrayRef<std::string> includeDirs, PrecompiledPackageCache &packageCache)
     : MojoDocument(Kind::kNotebookDocument, notebookAndCellURIs, version,
-                   sendDiagnosticsFn, cpuDevice, includeDirs) {
+                   sendDiagnosticsFn, cpuDevice, includeDirs, packageCache) {
   for (unsigned i = 0, e = cellInfos.size(); i < e; ++i) {
     if (cellInfos[i].kind != lsp::NotebookCellKind::Code)
       continue;
@@ -2588,7 +2592,7 @@ struct MojoServer::Impl {
     // Create a new document.
     it->second = MojoTextDocumentRef::create(
         uri, std::move(contents), version, sendDiagnosticsFn, cpuDevice,
-        includeDirs, checkDocstringCodeBlocks);
+        includeDirs, packageCache, checkDocstringCodeBlocks);
 
     // Clear pending contents since they're now being parsed.
     pendingDocContents.erase(uri.file());
@@ -2621,6 +2625,11 @@ struct MojoServer::Impl {
 
   /// The progress manager for the server.
   ProgressManager progressMgr;
+
+  /// The precompiled packages that documents imported, kept so that later
+  /// parses don't read and decompress them again. Declared before
+  /// the documents so that it outlives them.
+  PrecompiledPackageCache packageCache;
 
   /// The files held by the server, mapped by their URI file name.
   llvm::StringMap<MojoDocumentRef> files;
@@ -2937,7 +2946,7 @@ void MojoServer::addNotebookDocument(
   // Create a new document.
   file = MojoNotebookDocumentRef::create(docURIs, version, cells, cellDocuments,
                                          impl->sendDiagnosticsFn, cpuDevice,
-                                         impl->includeDirs);
+                                         impl->includeDirs, impl->packageCache);
   for (const lsp::TextDocumentItem &cell : cellDocuments)
     impl->notebookCellToFile[cell.uri.file()] = file.copy();
 

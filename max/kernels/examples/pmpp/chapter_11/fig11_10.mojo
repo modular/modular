@@ -14,6 +14,7 @@
 from max.gpu import block_idx, thread_idx, WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
+from std.memory import unsafe_stack_allocation
 from max.gpu.primitives.id import lane_id, warp_id
 from max.gpu.primitives.warp import shuffle_up
 
@@ -60,9 +61,11 @@ def block_scan(val: Float32) -> Float32:
     var result = warp_scan(val)
 
     # Allocate shared memory for warp sums
-    @__address_space(.shared)
-    var warp_sums_s_storage = Array[Float32, NUM_WARPS](uninitialized=True)
-    var warp_sums_s = warp_sums_s_storage.unsafe_ptr()
+    var warp_sums_s = unsafe_stack_allocation[
+        NUM_WARPS,
+        Float32,
+        address_space=.shared,
+    ]()
 
     # Step 2: Collect warp sums
     if lane_id() == WARP_SIZE - 1:

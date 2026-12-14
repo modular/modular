@@ -169,16 +169,6 @@ mo.graph @concat_dynamic_axis<B, S, T>(%cache: !mo.tensor<[B, 8, 64], f32>, %new
   mo.output %r : !mo.tensor<[B, T, 64], f32>
 }
 
-// A kernel that reads its index would see a different one after flattening:
-// the loop is left alone.
-// CHECK-LABEL: mo.graph @index_kernel
-// CHECK-NOT:   map.index.collapse.stride
-// CHECK:       map.iter.elementwise.body<[4, 6]>
-mo.graph @index_kernel(%a: !mo.tensor<[4, 6], si32>) -> !mo.tensor<[4, 6], si32> {
-  %y = mo.custom [symbol = "elemwise_add_with_index", device = #M.device_ref<"cpu", 0>](%a) : (!mo.tensor<[4, 6], si32>) -> !mo.tensor<[4, 6], si32>
-  mo.output %y : !mo.tensor<[4, 6], si32>
-}
-
 // A broadcast whose input dim is symbolic replicates it or not depending on
 // its run-time value, so its stride is unknown and neither neighbour merges.
 // CHECK-LABEL: mo.graph @broadcast_unknown

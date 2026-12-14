@@ -43,6 +43,30 @@ kgen.func @struct_extract(%pair: !i8Pair) -> i8 {
   hlcf.return %0 : i8
 }
 
+!nestedPair = !lit.struct<@Pair<:type !i8Pair, :type i8>>
+
+// A nested field read extends the parent's chain instead of starting a new
+// extract.
+// CHECK-LABEL: @struct_extract_nested
+kgen.func @struct_extract_nested(%pair: !nestedPair) -> i8 {
+  // CHECK: kgen.struct.extract %{{.*}}[0][1]
+  %0 = lit.struct.extract %pair[first] : !i8Pair from !nestedPair
+  %1 = lit.struct.extract %0[second] : i8 from !i8Pair
+  hlcf.return %1 : i8
+}
+
+// Unlike the canonicalizer, the merge does not require the parent to have a
+// single use: a parent another op reads still computes its own extraction.
+// CHECK-LABEL: @struct_extract_shared_parent
+kgen.func @struct_extract_shared_parent(%pair: !nestedPair) -> (!i8Pair, i8) {
+  // CHECK: %[[PARENT:.*]] = kgen.struct.extract %{{.*}}[0] :
+  // CHECK: kgen.struct.extract %{{.*}}[0][1]
+  // CHECK: hlcf.return %[[PARENT]],
+  %0 = lit.struct.extract %pair[first] : !i8Pair from !nestedPair
+  %1 = lit.struct.extract %0[second] : i8 from !i8Pair
+  hlcf.return %0, %1 : !i8Pair, i8
+}
+
 lit.struct.decl @NestedA<T: type> register_passable {
   lit.struct.field v: !kgen.param<T>
 } <transparentWrapper>

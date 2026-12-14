@@ -32,9 +32,9 @@ from max.pipelines.lib.tokenizer import ReasoningTextTokenizer
 from max.pipelines.modeling.types import PipelineTask
 from max.pipelines.weights.hf_utils import HuggingFaceRepo
 
-from . import weight_adapters
 from .model import LagunaModel
 from .model_config import LagunaConfig
+from .weight_adapters import laguna_weight_rules
 
 
 def laguna_format_spec(repo: HuggingFaceRepo) -> Path | None:
@@ -67,9 +67,8 @@ laguna_arch = SupportedArchitecture(
     pipeline_model=LagunaModel,
     tokenizer=ReasoningTextTokenizer,
     context_type=TextContext,
-    weight_adapters={
-        WeightsFormat.safetensors: weight_adapters.convert_safetensor_state_dict,
-    },
+    weight_rules=laguna_weight_rules,
+    use_weight_rules=True,
     config=LagunaConfig,
     # Single-GPU only for now: verified end-to-end on one B200. Multi-GPU
     # expert parallelism needs a dedicated batch processor (mirroring

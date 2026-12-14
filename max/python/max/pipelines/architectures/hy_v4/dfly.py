@@ -22,16 +22,22 @@ top-k, followed by the block.
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 
 from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
-from max.nn import Linear, Module
+from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
-from max.nn.common_layers.quant_ops import is_fp8_block_quantized
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
 from max.nn.norm import RMSNorm
 from max.nn.sequential import ModuleList
+from max.pipelines.speculative.dfly import (
+    MTPFusion,
+    block_sparse_rows,
+    mlp_hidden_correction,
+    narrow_draft_config,
+)
 from max.tensor import Tensor, default_dtype
 from max.tensor.compilation import as_subgraph
 
@@ -44,58 +50,46 @@ __all__ = ["HYV4DFlyDrafter", "draft_config"]
 
 
 def draft_config(config: HYV4VLConfig, num_draft_tokens: int) -> HYV4VLConfig:
-    """The target config narrowed to the drafter's layers.
+    """Returns the target config narrowed to the drafter's layers.
 
-    The block is the bonus token and N masks, so ``dfly.block_size`` becomes
-    ``N + 1``, the width the drafter runs at, which need not be the trained
-    one. A query row holds the target's top-k and then the block, so the
-    sparse row is ``round_up(target_index_topk + N + 1, 128)`` wide, as in
-    vLLM.
+    The shared narrowing computes the block size, the sparse-row width
+    and the quant coverage; this applies them to the model's own config.
+
+    Args:
+        config: The target's config.
+        num_draft_tokens: The served number of draft tokens.
+
+    Raises:
+        ValueError: If the served width, the bonus token plus
+            ``num_draft_tokens``, passes the trained block.
     """
     n = config.dfly.num_hidden_layers
-    width = config.dfly.target_index_topk + num_draft_tokens + 1
-    quant = config.quant_config
-    if quant is not None and is_fp8_block_quantized(quant):
-        quant = replace(quant, attn_quantized_layers=set(range(n)))
+    plan = narrow_draft_config(
+        num_hidden_layers=n,
+        block_size=config.dfly.block_size,
+        target_index_topk=config.dfly.target_index_topk,
+        quant_config=config.quant_config,
+        num_draft_tokens=num_draft_tokens,
+    )
     return replace(
         config,
-        quant_config=quant,
-        dfly=replace(config.dfly, block_size=num_draft_tokens + 1),
+        quant_config=plan.quant_config,
+        dfly=replace(config.dfly, block_size=plan.block_size),
         num_hidden_layers=n,
         indexer_types=["shared"] * n,
         mlp_layer_types=["dense"] * n,
-        index_topk=-(-width // 128) * 128,
+        index_topk=plan.index_topk,
         dfly_draft=True,
     )
 
 
-class HYV4DFlyFusion(Module[[Tensor, Tensor], Tensor]):
-    """``e + gate * eh_proj(cat(enorm(e), hnorm(h)))`` on the bonus embedding."""
-
-    def __init__(self, config: HYV4VLConfig) -> None:
-        super().__init__()
-        hidden = config.hidden_size
-        self.enorm = RMSNorm(
-            hidden, config.rms_norm_eps, multiply_before_cast=True
-        )
-        self.hnorm = RMSNorm(
-            hidden, config.rms_norm_eps, multiply_before_cast=True
-        )
-        self.eh_proj = Linear(2 * hidden, hidden, bias=False)
-        self.gate = Tensor.zeros([hidden])
-
-    def forward(self, embeds: Tensor, target_hidden: Tensor) -> Tensor:
-        fused = self.eh_proj(
-            F.concat([self.enorm(embeds), self.hnorm(target_hidden)], axis=-1)
-        )
-        return embeds + self.gate * fused
-
-
 class HYV4DFlyHiddenCorrection(HYV4MLP):
-    """``h + mlp(cat(hidden_norm(h), embed_norm(e)))``.
+    """The shared :func:`mlp_hidden_correction` over a Hy4 MLP.
 
     The MLP maps the ``2 * hidden`` concat through ``hidden`` back to
     ``hidden`` (vLLM's ``hidden_correction_intermediate_size`` default).
+    It keeps the Hy4 MLP's MXFP8 and sharded forward, which
+    :class:`~max.pipelines.speculative.dfly.MLPHiddenCorrection` lacks.
     """
 
     def __init__(self, config: HYV4VLConfig) -> None:
@@ -111,10 +105,8 @@ class HYV4DFlyHiddenCorrection(HYV4MLP):
 
     def correct(self, hidden: Tensor, embeds: Tensor) -> Tensor:
         """Returns ``hidden`` corrected by the previous token's embedding."""
-        return hidden + self(
-            F.concat(
-                [self.hidden_norm(hidden), self.embed_norm(embeds)], axis=-1
-            )
+        return mlp_hidden_correction(
+            self, self.hidden_norm, self.embed_norm, hidden, embeds
         )
 
 
@@ -164,75 +156,15 @@ class HYV4DFlyDrafter(Module[..., Tensor]):
                 config.rms_norm_eps,
                 multiply_before_cast=True,
             )
-            self.mtp_fusion = HYV4DFlyFusion(config)
+            self.mtp_fusion = MTPFusion(
+                hidden_size=config.hidden_size,
+                rms_norm_eps=config.rms_norm_eps,
+                norm_factory=partial(RMSNorm, multiply_before_cast=True),
+            )
             self.hidden_correction = HYV4DFlyHiddenCorrection(config)
         if len(config.devices) > 1:
             for layer in self.layers:
                 layer.shard()
-
-    def _sparse_rows(
-        self, target_topk: Tensor, kv_collection: PagedCacheValues
-    ) -> Tensor:
-        """Returns each block row's ``[batch * W, index_topk]`` cache rows.
-
-        Row ``j`` of a request is the target's valid top-k, then the block
-        positions ``anchor .. anchor + j``, then ``-1``. The rows are packed
-        because the sparse decode kernels end a row at its first ``-1``; vLLM
-        keeps the top-k's ``-1`` padding before the block, with the same
-        valid keys. vLLM drops top-k positions at or past the anchor, which a
-        causal top-k at ``anchor - 1`` never holds.
-
-        Args:
-            target_topk: ``[batch, target_topk]`` int32 physical rows of the
-                target layer's top-k at each request's last accepted token,
-                valid rows first, as the indexer returns them.
-            kv_collection: The target's MLA cache; ``cache_lengths`` is each
-                request's anchor, and its pages hold ``anchor + W`` tokens.
-        """
-        batch, topk = target_topk.shape
-        w, page = self.width, self.page_size
-        device = target_topk.mesh
-        anchor = F.rebind(
-            kv_collection.cache_lengths.cast(DType.int32).reshape([-1, 1]),
-            [batch, 1],
-        )
-        # The block's physical rows, [batch, W].
-        positions = anchor + F.range(0, w, dtype=DType.int32, device=device)
-        lookup = kv_collection.lookup_table
-        pages = F.gather_nd(
-            F.rebind(lookup, [batch, lookup.shape[1]]).cast(DType.int32),
-            (positions // page).unsqueeze(-1),
-            batch_dims=1,
-        )
-        block = pages * page + positions % page
-
-        valid = F.sum((target_topk >= 0).cast(DType.int32), axis=-1)
-        cols = F.range(0, self.index_topk, dtype=DType.int32, device=device)
-        # [batch, W, index_topk]: the block offset of each column.
-        k = F.broadcast_to(
-            cols.reshape([1, 1, -1]) - valid.reshape([-1, 1, 1]),
-            [batch, w, self.index_topk],
-        )
-        from_block = F.gather_nd(
-            block, F.clamp(k, 0, w - 1).reshape([batch, -1, 1]), batch_dims=1
-        ).reshape([batch, w, self.index_topk])
-        history = F.concat(
-            [
-                target_topk,
-                F.full(
-                    [batch, self.index_topk - int(topk)],
-                    -1,
-                    dtype=DType.int32,
-                    device=device,
-                ),
-            ],
-            axis=1,
-        ).unsqueeze(1)
-        query = F.range(0, w, dtype=DType.int32, device=device).reshape(
-            [1, -1, 1]
-        )
-        rows = F.where(k < 0, history, F.where(k <= query, from_block, -1))
-        return rows.cast(DType.int32).reshape([-1, self.index_topk])
 
     def forward(
         self,
@@ -249,8 +181,8 @@ class HYV4DFlyDrafter(Module[..., Tensor]):
         Args:
             embeds: ``[batch * W, hidden]`` block embeddings, slot 0 fused.
             target_topk: ``[layers, batch, target_topk]`` int32 physical
-                rows, one top-k per drafter layer, as :meth:`_sparse_rows`
-                takes them.
+                rows, one top-k per drafter layer, as
+                :func:`block_sparse_rows` takes them.
             kv_collection: The target's MLA cache.
             freqs_cis: The target's rope table.
             token_positions: ``[3, batch * W]`` M-RoPE positions.
@@ -276,7 +208,13 @@ class HYV4DFlyDrafter(Module[..., Tensor]):
                 freqs_cis,
                 input_row_offsets,
                 F.rebind(
-                    self._sparse_rows(target_topk[i], kv_collection),
+                    block_sparse_rows(
+                        target_topk[i],
+                        kv_collection,
+                        width=self.width,
+                        index_topk=self.index_topk,
+                        page_size=self.page_size,
+                    ),
                     [h.shape[0], self.index_topk],
                 ),
                 batch_context_length,

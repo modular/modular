@@ -225,3 +225,30 @@ kgen.func @sroa_array_element_debug_var(%arg0: index) -> index {
   // CHECK: hlcf.return [[V]]
   hlcf.return %2 : index loc(#loc)
 } loc(#loc)
+
+// -----
+
+// The scalar allocations keep the aggregate's address space, so the debug
+// expression that names one has to name it in that space.
+
+!subroutine = !debuginfo.subroutine<() -> (): DW_CC_normal>
+!member0 = !debuginfo.member<first: index>
+!member1 = !debuginfo.member<second: index>
+!struct = !debuginfo.struct<Foo(!member0, !member1)>
+!ptr = !debuginfo.ti.ptr<!struct>
+#subprogram = #debuginfo.subprogram<sourceName = <"__next__">> : !subroutine
+#local_variable = #debuginfo.local_variable<scope = #subprogram, name = "self"> : !ptr
+
+#fileLoc = loc("foo.mlir":0:0)
+#loc = loc(fused<#subprogram>[#fileLoc])
+
+// CHECK-DAG: #[[IRVAL:.*]] = #debuginfo.expr.irvalue : !kgen.pointer<index, 5>
+
+// CHECK-LABEL: @sroa_valueop_address_space
+kgen.func @sroa_valueop_address_space() {
+  // CHECK-COUNT-2: pop.stack_allocation 1 x index address_space 5
+  %0 = pop.stack_allocation 1 x !kgen.struct<(index, index)> address_space 5 loc(#loc)
+  // CHECK-COUNT-2: debuginfo.value
+  debuginfo.value #local_variable = %0 : !kgen.pointer<struct<(index, index)>, 5> loc(#loc)
+  hlcf.return loc(#loc)
+} loc(#loc)

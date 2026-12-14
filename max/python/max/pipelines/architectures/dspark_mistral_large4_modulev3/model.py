@@ -14,22 +14,29 @@
 
 The drafter ships inside the target's checkpoint, so its geometry comes from
 the checkpoint's ``params.json`` (the ``mtp`` block) and its weights are the
-checkpoint's ``mtp_dspark.*`` tensors. Nothing here reads a draft checkpoint of
-its own: ``--self-draft --speculative-method dspark`` names this architecture
-from the target's ``checkpoint_drafts``.
+checkpoint's ``mtp_dspark.*`` tensors, which the draft architecture's rules
+name. Nothing here reads a draft checkpoint of its own: ``--self-draft
+--speculative-method dspark`` names this architecture from the target's
+``checkpoint_drafts``, and the draft checkpoint is the target's.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from max import functional as F
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParamInterface, KVCacheParams
-from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
+from max.pipelines.lib import (
+    CheckpointRole,
+    KVCacheConfig,
+    MAXModelConfig,
+    PipelineConfig,
+    WeightEntry,
+    WeightTransform,
+)
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithBoundedMaxSeqLen,
 )
@@ -45,11 +52,9 @@ from ..mistral_large4_modulev3.checkpoint import (
     params_json_candidates,
 )
 from ..mistral_large4_modulev3.dspark import (
-    DSPARK_MODULE_PREFIX,
     DSparkDrafter,
     DSparkDrafterConfig,
     build_dspark_kv_params,
-    convert_dspark_state_dict,
 )
 from ..mistral_large4_modulev3.model_config import (
     MistralLarge4NormalizedConfig,
@@ -255,8 +260,8 @@ class DSparkMistralLarge4DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
     ) -> tuple[DSparkDrafter, DSparkMistralLarge4DraftConfig]:
         """Builds the drafter for the target checkpoint ``context`` names.
 
-        The module holds no weights: it compiles with those
-        :meth:`checkpoint_weights` returns. It embeds and projects through the
+        The module holds no weights: its graph names them through
+        :meth:`weight_entries`. It embeds and projects through the
         target's embedding and head, which its proposer reads.
 
         Raises:
@@ -312,24 +317,14 @@ class DSparkMistralLarge4DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
         )
 
     @classmethod
-    def checkpoint_weights(
+    def weight_entries(
         cls, context: ModelLoadContext, config: DSparkMistralLarge4DraftConfig
-    ) -> dict[str, Any]:
-        """Returns the checkpoint's ``mtp_dspark.*`` weights, by module name.
+    ) -> list[WeightEntry]:
+        """Returns the entry that names the drafter's weights.
 
-        The checkpoint's own tensors are materialized here: the fused module
-        compiles with these values, and a ``Weights`` handle is a name rather
-        than something the compile can bind. Only the drafter's own namespace
-        is materialized -- a self-drafting pairing would otherwise touch every
-        tensor of the target checkpoint.
+        The draft checkpoint is the target's, whose ``mtp_dspark.*`` block
+        the draft architecture's rules name.
         """
-        return dict(
-            convert_dspark_state_dict(
-                {
-                    name: value.data()
-                    for name, value in context.weights.items()
-                    if name.startswith(DSPARK_MODULE_PREFIX)
-                },
-                num_layers=config.module.num_layers,
-            )
-        )
+        del config
+        assert isinstance(context.adapter, WeightTransform)
+        return [WeightEntry(CheckpointRole.DRAFT, context.adapter)]

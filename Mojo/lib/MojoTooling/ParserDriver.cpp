@@ -268,6 +268,63 @@ ASTDecl *MojoParserContext::parseFileForLSP(unsigned fileId) {
   return moduleDecl;
 }
 
+/// Returns true if `decl`'s source span may contain `cursorPtr` (conservative
+/// when source cursor bounds are unavailable).
+static bool declMayContainCursor(const ASTDecl &decl, const char *cursorPtr,
+                                 const char *bufStart, const char *bufEnd) {
+  LexerCursor startCursor = decl.getDeclStartCursor();
+  const char *endPtr = decl.getEndCursorState();
+  if (startCursor.isInvalid() || !endPtr)
+    return true;
+
+  // A cursor's state points past its current token, so a declaration that
+  // runs to the end of the file has an end state one past the EOF token at
+  // `bufEnd`, i.e. `bufEnd + 1`. Treat that as a valid bound.
+  const char *startPtr = startCursor.getToken().getSpelling().data();
+  if (startPtr < bufStart || startPtr > bufEnd || endPtr < bufStart ||
+      endPtr > bufEnd + 1)
+    return true;
+
+  return startPtr <= cursorPtr && cursorPtr <= endPtr;
+}
+
+ASTDecl *MojoParserContext::parseFileForCompletion(unsigned fileId,
+                                                   uint64_t cursorOffset) {
+  CompilerTimeTraceScope traceScope("parseFileForCompletion");
+  llvm::SourceMgr &sourceMgr = getSourceMgr();
+
+  const llvm::MemoryBuffer *sourceBuf = sourceMgr.getMemoryBuffer(fileId);
+  StringRef filepathStr = sourceBuf->getBufferIdentifier();
+  std::filesystem::path filepath(filepathStr.str());
+
+  const char *bufStart = sourceBuf->getBufferStart();
+  const char *bufEnd = sourceBuf->getBufferEnd();
+  const char *cursorPtr =
+      bufStart + std::min<size_t>(cursorOffset, sourceBuf->getBufferSize());
+
+  ASTDecl *moduleDecl = buildModuleDecl(filepath, sourceBuf, impl->sharedState);
+  DeclResolver &resolver = *impl->sharedState.declResolver;
+
+  std::deque<ASTDecl *> worklist({moduleDecl});
+  while (!worklist.empty()) {
+    ASTDecl *declIt = worklist.back();
+    worklist.pop_back();
+
+    (void)resolver.resolveBody(*declIt, declIt->getLoc());
+
+    for (auto &[_, decls] : declIt->getDeclsInScope()) {
+      for (ASTDecl *child : decls) {
+        if (child->getParentDecl() != declIt)
+          continue;
+        if (declMayContainCursor(*child, cursorPtr, bufStart, bufEnd))
+          worklist.push_front(child);
+      }
+    }
+  }
+
+  return moduleDecl;
+}
+
 void M::resolveSignaturesForLSP(DeclResolver &resolver) {
   size_t i = 0;
   while (i != resolver.getParsedDeclList().size()) {

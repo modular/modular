@@ -29,13 +29,19 @@ class DeepseekV4RMSNorm(Module[[Tensor], Tensor]):
     The V2 ``max.nn.legacy.RMSNorm`` semantics, which differ from the ModuleV3
     ``RMSNorm``: the weight is cast to the input dtype first, and the scale is
     applied before the cast back (``multiply_before_cast``).
+
+    ``dtype`` is the weight's stored dtype: float32 on the converter path,
+    the checkpoint's bf16 on the rules path, where the graph widens it
+    where a kernel reads float32.
     """
 
     weight: Tensor
 
-    def __init__(self, dim: int, eps: float) -> None:
+    def __init__(
+        self, dim: int, eps: float, dtype: DType = DType.float32
+    ) -> None:
         super().__init__()
-        self.weight = Tensor.ones([dim], dtype=DType.float32)
+        self.weight = Tensor.ones([dim], dtype=dtype)
         self.eps = eps
 
     def forward(self, x: Tensor) -> Tensor:

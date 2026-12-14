@@ -25,7 +25,7 @@ from std.math import ceildiv
 from std.sys import size_of
 
 from max.gpu.host import DeviceContext
-from std.memory import dealloc
+from std.memory import alloc, dealloc
 from std.memory.alloc import Layout as AllocLayout
 from layout import Coord, CoordLike, TileTensor, row_major
 from internal_utils import assert_almost_equal

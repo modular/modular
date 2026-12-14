@@ -467,14 +467,15 @@ var i1Cast = __mlir_op.`index.castu`[
 When an operation returns multiple values, assign them to a typed tuple:
 
 ```mojo
-# Returns the current source location as (line, column, filename).
-# _properties passes inline depth to the code generator.
-_ = __mlir_op.`kgen.source_loc`[
-    _type = (
+# Returns the source location as (line, column, filename pointer, byte count).
+var line, column, filename, byte_count = __mlir_op.`kgen.source_loc`[
+    inlineCount=Int(0).__mlir_index__(),
+    _type=Tuple[
         __mlir_type.index,
         __mlir_type.index,
-        __mlir_type.`!kgen.string`
-    ),
+        __mlir_type.`!kgen.pointer<scalar<si8>>`,
+        __mlir_type.index,
+    ],
 ]()
 ```
 
@@ -497,23 +498,8 @@ provide `_type`, you'll receive an error:
 Some MLIR operations store configuration in properties instead
 of attributes. Attributes are compile-time constants in Mojo.
 Properties store compile-time metadata on the operation. Pass
-them as a `DictionaryAttr`:
-
-```mojo
-# Returns current source location as (line, column, filename).
-# _properties passes inline depth to the code generator.
-_ = __mlir_op.`kgen.source_loc`[
-    _type = (
-        __mlir_type.index,
-        __mlir_type.index,
-        __mlir_type.`!kgen.string`
-    ),
-    _properties = __mlir_attr.`{inlineCount = 1 : i64}`,
-]()
-```
-
-Operations can mix attributes and properties in the same
-bracket list:
+them as a `DictionaryAttr`. Operations can mix attributes and properties in
+the same bracket list:
 
 ```mojo
 # 64-bit integer addition with "no signed wrap" overflow checking.

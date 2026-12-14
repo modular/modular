@@ -1,9 +1,12 @@
 // RUN: mo-opt %s --mo-pattern-fusion | FileCheck %s
 
-
-// The fused kernel runs on SM100 only, so the same gated-MLP chain on an older
-// SM stays as it is.
+// The fused kernel is registered for sm_100a only, so no kernel is registered
+// for an older SM and the same gated-MLP chain stays as it is.
+!pred = !kgen.generator<!lit.generator<<"label": string, "api": string, "arch": string, "model": string>scalar<bool>>>
+#kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
 module attributes {mo.device_info_mapping = {gpu = #M.device_info<"gpu", "cuda", "sm_90a", "">}} {
+mogg.kernel.decl @sm100_matmul_swiglu registration = "mo.composite.matmul_swiglu" platform_predicate = #kgen.gen<and(identical(:string *(0,0), "gpu"), identical(:string *(0,1), "cuda"), identical(:string *(0,2), "sm_100a"))> : !pred execute = #kf struct_params = [] is_user_defined = false
+mogg.kernel.decl @sm100_matmul_swiglu_bias registration = "mo.composite.matmul_swiglu_bias" platform_predicate = #kgen.gen<and(identical(:string *(0,0), "gpu"), identical(:string *(0,1), "cuda"), identical(:string *(0,2), "sm_100a"))> : !pred execute = #kf struct_params = [] is_user_defined = false
 
 // CHECK-LABEL: mo.graph @neg_non_sm100
 // CHECK-NOT: mo.composite.matmul_swiglu

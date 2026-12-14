@@ -10,107 +10,86 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The Qwen3 decoder the dense architecture registers for ``DECODER``."""
+"""The Qwen3 decoders the architecture registers for ``DECODER``."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-
 from max import tree
-from max.driver import DLPackArray
-from max.graph import TensorValue
-from max.graph.weights import WeightData
+from max.dtype import DType
+from max.nn import Module
+from max.nn.common_layers.kv_cache import (
+    PagedCacheValues,
+    kv_input_values,
+)
 from max.nn.kv_cache import KVCacheInputsPerDevice
-from max.nn.legacy.layer import Module
-from max.pipelines.architectures.qwen3_common.model_config import Qwen3Config
-from max.pipelines.lib.registration_graph_api import decoder_outputs
 from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.tensor import Tensor, default_dtype
 
-from .qwen3 import Qwen3
-
-
-class _Qwen3(Qwen3):
-    # The checkpoint names Qwen3's weights from its root, so the decoder that
-    # holds it adds no prefix.
-    @property
-    def _omit_module_attr_name(self) -> bool:
-        return True
+from .model_config import Qwen3Config
+from .qwen3 import Qwen3TextModel, replicate
 
 
-class Qwen3Decoder(Module):
-    """Dense Qwen3, registered for the ``DECODER`` role.
-
-    It runs on one device, tensor-parallel across several, or with
-    data-parallel attention, as the config says. Its embedding and head
-    allreduce, so it takes signal buffers on every deployment.
-    """
+class _Qwen3Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+    """The Qwen3 model, bound to the registered decoder's inputs."""
 
     graph_name = "qwen3"
     """The name the graph compiled under before registration, which keys
     precompiled MEFs."""
 
-    supports_data_parallel = True
-    always_signal_buffers = True
-    override_quantization_encoding = True
-    data_parallel_batch_inputs = (
+    # The graph keeps the ModuleV3 text decoders' input order.
+    input_layout = (
         "tokens",
         "input_row_offsets",
         "return_n_logits",
-        "host_input_row_offsets",
-        "data_parallel_splits",
+        "signals",
+        "kv",
     )
-    """The data-parallel graph's batch, which predates the role contract
-    and takes the host row offsets after the logit count."""
+    """The graph's inputs in order: the batch, the allreduce signal buffers,
+    then the KV cache."""
 
     def __init__(self, config: Qwen3Config) -> None:
-        """Builds the model.
-
-        Raises:
-            NotImplementedError: If the config sets up expert parallelism,
-                which registered decoders don't serve yet.
-        """
         super().__init__()
-        if config.ep_config is not None:
-            raise NotImplementedError(
-                "the registered Qwen3 decoder doesn't serve expert parallelism"
-            )
-        self.model = _Qwen3(config)
+        self.config = config
         self.kv_params = config.kv_params
-        self._tie_word_embeddings = config.tie_word_embeddings
+        # Block-scaled checkpoints keep their embedding and router in
+        # bfloat16; only the projections they quantize carry FP8.
+        storage = (
+            DType.bfloat16 if config.quant_config is not None else config.dtype
+        )
+        with default_dtype(storage):
+            self.model = Qwen3TextModel(config)
+        # The checkpoint names the weights from its root, so the model adds
+        # no path segment of its own.
+        self.model.name_transparent = True
 
-    def load_state_dict(
-        self,
-        state_dict: Mapping[str, DLPackArray | WeightData],
-        *,
-        override_quantization_encoding: bool = False,
-        weight_alignment: int | None = None,
-        strict: bool = True,
-    ) -> None:
-        """Loads the checkpoint, which may keep a tied head's weights."""
-        super().load_state_dict(
-            state_dict,
-            override_quantization_encoding=override_quantization_encoding,
-            weight_alignment=weight_alignment,
-            strict=strict and not self._tie_word_embeddings,
+    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
+        """Runs the decoder over the batch."""
+        mesh = self.model.norm.weight.mesh
+        tokens = replicate(inputs.tokens, mesh)
+        kv_collection = PagedCacheValues.from_upstream(
+            tree.leaves(
+                self.kv_params.unflatten_kv_inputs(
+                    iter(kv_input_values(tree.leaves(inputs.kv)))
+                ),
+                leaf=KVCacheInputsPerDevice,
+            ),
+            tokens.mapping,
+        )
+        return self.model(
+            tokens,
+            replicate(inputs.input_row_offsets, mesh),
+            inputs.return_n_logits,
+            kv_collection,
         )
 
-    def __call__(
-        self, inputs: DecoderInputs[TensorValue]
-    ) -> DecoderOutputs[TensorValue]:
-        """Runs the model on the batch and returns its logits."""
-        assert inputs.signals is not None
-        kv_collections = tree.leaves(
-            self.kv_params.unflatten_kv_inputs(iter(tree.leaves(inputs.kv))),
-            leaf=KVCacheInputsPerDevice,
-        )
-        return decoder_outputs(
-            self.model(
-                inputs.tokens,
-                kv_collections,
-                inputs.return_n_logits,
-                inputs.input_row_offsets,
-                list(inputs.signals),
-                host_input_row_offsets=inputs.host_input_row_offsets,
-                data_parallel_splits=inputs.data_parallel_splits,
-            )
-        )
+
+class Qwen3Decoder(_Qwen3Decoder):
+    """Dense Qwen3, registered for the ``DECODER`` role."""
+
+
+class Qwen3MoeDecoder(_Qwen3Decoder):
+    """Qwen3-MoE, registered for the ``DECODER`` role.
+
+    Its layers route through the checkpoint's stacked experts, tensor-parallel
+    over the mesh's ``tp`` axis, and its dense layers use the same attention.
+    """

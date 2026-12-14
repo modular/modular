@@ -1399,15 +1399,6 @@ def _topk_stage1_inplace[
     var out_vals = local_topk_vals.unsafe_offset(bid * _max_k)
     var out_idxs = local_topk_idxs.unsafe_offset(bid * _max_k)
 
-    var k_batch = _max_k
-    if case .some(K) = K:
-        var k_raw = Int(K[batch_id])
-        k_batch = _max_k if k_raw == -1 else k_raw
-
-    # Clamp k_batch to the number of elements we can actually draw from
-    if k_batch > _num_elements:
-        k_batch = _num_elements
-
     # Shared memory to broadcast the winner index so the owning thread can
     # retire it (better L1 locality than thread 0).
     @__address_space(.shared)
@@ -1439,6 +1430,13 @@ def _topk_stage1_inplace[
     var heap = TopKHeap[T, largest, HEAP_SIZE]()
 
     with PDL():
+        # `K` is a per-row tensor an earlier kernel may write, so it is read
+        # past the PDL wait.
+        var k_batch = _max_k
+        if case .some(K) = K:
+            var k_raw = Int(K[batch_id])
+            k_batch = _max_k if k_raw == -1 else k_raw
+        k_batch = min(k_batch, _num_elements)
         # Phase 1: single scan to build the per-thread register heap.
         _topk_scan_heap[T, largest, HEAP_SIZE](
             row, scan_start, block_end, scan_step, heap
@@ -1588,15 +1586,6 @@ def _topk_stage1[
     var out_vals = local_topk_vals.unsafe_offset(bid * _max_k)
     var out_idxs = local_topk_idxs.unsafe_offset(bid * _max_k)
 
-    var k_batch = _max_k
-    if case .some(K) = K:
-        var k_raw = Int(K[batch_id])
-        k_batch = _max_k if k_raw == -1 else k_raw
-
-    # Clamp k_batch to the number of elements we can actually draw from
-    if k_batch > _num_elements:
-        k_batch = _num_elements
-
     # Shared memory to broadcast the winner index so the owning thread
     # can write the dead value (better L1 locality than thread 0).
     @__address_space(.shared)
@@ -1608,6 +1597,13 @@ def _topk_stage1[
     var heap = TopKHeap[T, largest, HEAP_SIZE]()
 
     with PDL():
+        # `K` is a per-row tensor an earlier kernel may write, so it is read
+        # past the PDL wait.
+        var k_batch = _max_k
+        if case .some(K) = K:
+            var k_raw = Int(K[batch_id])
+            k_batch = _max_k if k_raw == -1 else k_raw
+        k_batch = min(k_batch, _num_elements)
         # Phase 1: Single scan to build per-thread register heap.
         for i in range(tid + block_offset, block_end, stride):
             heap.insert(_in_buffer_tmp[i], i)
@@ -2125,13 +2121,6 @@ def _topk_warp[
     var row_vals = out_vals.unsafe_offset(batch_id * _max_k)
     var row_idxs = out_idxs.unsafe_offset(batch_id * _max_k)
 
-    var k_batch = _max_k
-    if case .some(K) = K:
-        var k_raw = Int(K[batch_id])
-        k_batch = _max_k if k_raw == -1 else k_raw
-    if k_batch > _num_elements:
-        k_batch = _num_elements
-
     # Static, so no `shared_mem_bytes` launch argument and no dynamic
     # allocation: Apple's static threadgroup budget is the tightest at 32 KB
     # and this is 8 KB at fp32. Nothing here bounds `num_elements` against it
@@ -2146,6 +2135,13 @@ def _topk_warp[
     var dead_val = _topk_dead_val[T, largest]()
 
     with PDL():
+        # `K` is a per-row tensor an earlier kernel may write, so it is read
+        # past the PDL wait.
+        var k_batch = _max_k
+        if case .some(K) = K:
+            var k_raw = Int(K[batch_id])
+            k_batch = _max_k if k_raw == -1 else k_raw
+        k_batch = min(k_batch, _num_elements)
         for i in range(lane, _num_elements, WARP_SIZE):
             scratch[i] = row[i]
         barrier()
@@ -3234,15 +3230,6 @@ def _gumbel_argmax_fused_kernel[
         batch_id = block_idx.x // blocks_per_row_int
         block_in_row = block_idx.x % blocks_per_row_int
 
-    var temp_val = Float32(1.0)
-    if case .some(temperature) = temperature:
-        temp_val = temperature[batch_id]
-        temp_val = max(temp_val, MIN_TEMP)
-
-    var seed_val = UInt64(0)
-    if case .some(seed) = seed:
-        seed_val = seed[batch_id]
-
     comptime align = align_of[SIMD[dtype, simd_width]]()
 
     var chunk_begin = 0
@@ -3267,10 +3254,16 @@ def _gumbel_argmax_fused_kernel[
     var fallback_id = -1
 
     with PDL():
-        # `fallback` is a per-row tensor written by an earlier kernel, so it is
-        # read past this region's entry: `with PDL()` waits for the
-        # predecessor grids on entry, and a load before it would race the
-        # producer on a PDL launch.
+        # `temperature`, `seed` and `fallback` are per-row tensors an earlier
+        # kernel may write, so they are read past this region's entry: `with
+        # PDL()` waits for the predecessor grids on entry, and a load before it
+        # would race the producer on a PDL launch.
+        var temp_val = Float32(1.0)
+        if case .some(temperature) = temperature:
+            temp_val = max(temperature[batch_id], MIN_TEMP)
+        var seed_val = UInt64(0)
+        if case .some(seed) = seed:
+            seed_val = seed[batch_id]
         comptime if subtract:
             if case .some(fallback_ptr) = fallback:
                 fallback_id = Int(fallback_ptr[batch_id])

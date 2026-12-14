@@ -21,7 +21,7 @@ from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.hal.status import HALError
 from max._driver.max_license.hal.plugin import MemoryHandle
 from max.gpu import global_idx
-from std.memory import ArcPointer, Pointer
+from std.memory import ArcPointer, ImmOpaquePointer, Pointer
 from std.sys import size_of
 from std.testing import assert_equal
 
@@ -63,12 +63,10 @@ def do_execute[
     var queue = ctx.create_queue()
 
     # Fill host buffers and copy to device.
-    var in0_host = List(
-        length=length, fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
-    var in1_host = List(
+    var in0_host = List[Float32](length=length, fill_with=lambda i: Float32(i))
+    var in1_host = List[Float32](
         length=length,
-        fill_with=lambda (i: Int) -> Float32: Float32((i % 2) * -i * 2),
+        fill_with=lambda i: Float32((i % 2) * -i * 2),
     )
     var out_host = List(length=length, fill=Float32(0.0))
 

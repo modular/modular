@@ -28,16 +28,12 @@ def add_non_negative(a: Int, b: Int) raises NegativeElement -> Int:
 
 # Compiles only if a non-raising reducer makes `reduce` non-raising.
 def offset_sum(nums: List[Int], offset: Int) -> Optional[Int]:
-    return iter(nums).reduce(
-        lambda (a: Int, b: Int) {offset} -> Int: a + b + offset
-    )
+    return iter(nums).reduce(lambda a, b {offset}: a + b + offset)
 
 
 def test_reduce_visits_elements_in_order() raises:
     var digits = [1, 2, 3]
-    var number = iter(digits).reduce(
-        lambda (acc: Int, x: Int) -> Int: acc * 10 + x
-    )
+    var number = iter(digits).reduce(lambda acc, x: acc * 10 + x)
     assert_equal(number, Optional(123))
 
 
@@ -48,7 +44,7 @@ def test_reduce_empty_returns_none() raises:
 
 def test_reduce_single_element_skips_reducer() raises:
     var nums = [7]
-    var result = iter(nums).reduce(lambda (a: Int, b: Int) -> Int: -1)
+    var result = iter(nums).reduce(lambda a, b: -1)
     assert_equal(result, Optional(7))
 
 

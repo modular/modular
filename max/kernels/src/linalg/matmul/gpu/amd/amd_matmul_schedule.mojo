@@ -38,6 +38,7 @@ Key differences from ping-pong matmul:
   - schedule_group_barrier hints instead of schedule_barrier fences
 """
 
+from std.builtin._enum import EnumLike
 from std.collections import List
 
 from .pipeline_body import PipelineBody

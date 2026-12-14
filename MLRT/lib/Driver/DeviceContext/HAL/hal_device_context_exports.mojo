@@ -58,6 +58,10 @@ from max._driver.max_license.device_context_dispatch.device_context import (
     _open_driver_and_device_core,
 )
 from max.gpu.host.info import try_default_accelerator_succeeds
+from max._driver.max_license.hal.extensions.traits import (
+    SupportsHostRegisterV1,
+)
+from max._driver.max_license.hal.plugins import MemoryHandle
 from max.gpu.host import (
     _CString,
     DeviceAttribute,
@@ -70,6 +74,7 @@ from std.memory import (
     ThinAllocation,
     unsafe_memcpy,
     Pointer,
+    OpaquePointer,
 )
 
 
@@ -166,22 +171,46 @@ def MojoHAL_Device_numberOfDevices(
 
 @export
 def MojoHAL_DeviceContext_enableAllPeerAccess() abi(.c) -> _CString[]:
-    try:
-        DeviceContext.enable_all_peer_access()
-        return None
-    except e:
-        return _err_cstr(String(e))
+    comptime if try_default_accelerator_succeeds():
+        try:
+            DeviceContext.enable_all_peer_access()
+            return None
+        except e:
+            return _err_cstr(String(e))
+    else:
+        return _err_cstr(
+            String(
+                (
+                    "enable_all_peer_access is not supported for unknown"
+                    " default accelerator '"
+                ),
+                _accelerator_arch(),
+                "'",
+            )
+        )
 
 
 @export
 def MojoHAL_DeviceContext_allPeerAccessEnabled(
     out_enabled: _OutPtr[Bool],
 ) abi(.c) -> _CString[]:
-    try:
-        out_enabled[] = DeviceContext.all_peer_access_enabled()
-        return None
-    except e:
-        return _err_cstr(String(e))
+    comptime if try_default_accelerator_succeeds():
+        try:
+            out_enabled[] = DeviceContext.all_peer_access_enabled()
+            return None
+        except e:
+            return _err_cstr(String(e))
+    else:
+        return _err_cstr(
+            String(
+                (
+                    "all_peer_access_enabled is not supported for unknown"
+                    " default accelerator '"
+                ),
+                _accelerator_arch(),
+                "'",
+            )
+        )
 
 
 @export
@@ -824,6 +853,107 @@ def MojoHAL_MmapBuffer_release(buf: _DeviceBufferBoxPtr) abi(.c):
     _ = external_call["munmap", Int32](base, length)
 
 
+@fieldwise_init
+struct _HostRegisterBox(Movable):
+    # `view` MUST stay the first field, for the same reason as `_MmapBox`'s.
+    var view: DeviceBuffer[.uint8]
+    var ctx: DeviceContext[]
+    var memory: MemoryHandle
+
+    def unregister(deinit self) raises:
+        # The view wraps the registered address, so it goes first.
+        _ = self.view^
+        var hal = self.ctx.unwrap_hal()
+        comptime Ext = type_of(hal._context[].extensions())
+        comptime if conforms_to(Ext, SupportsHostRegisterV1):
+            ref hal_ctx = hal._context[]
+            if case .some(group) = hal_ctx.extensions().host_register():
+                group.unregister(
+                    hal_ctx._core[]._raw[], hal_ctx._core[]._handle, self.memory
+                )
+
+
+@export
+def MojoHAL_DeviceContext_wrapHostMemory(
+    out_buf: _OutPtr[_DeviceBufferBoxPtr],
+    out_ptr: _OutPtr[_RawMemoryPtr],
+    ctx: _DeviceContextBoxPtr,
+    host_ptr: _RawMemoryPtr,
+    byte_size: UInt64,
+) abi(.c) -> _CString[]:
+    comptime assert not use_legacy_backend(), "HAL backend only"
+    comptime if try_default_accelerator_succeeds():
+        try:
+            # Another target's context raises here instead of taking this
+            # target's extensions.
+            var device_ctx = DeviceContext[](try_cast_target=ctx[])
+            var hal = device_ctx.unwrap_hal()
+            comptime Ext = type_of(hal._context[].extensions())
+            comptime if conforms_to(Ext, SupportsHostRegisterV1):
+                ref hal_ctx = hal._context[]
+                if case .some(group) = hal_ctx.extensions().host_register():
+                    var memory = group.register(
+                        hal_ctx._core[]._raw[],
+                        hal_ctx._core[]._handle,
+                        host_ptr.unsafe_bitcast[NoneType](),
+                        byte_size,
+                    )
+                    var view: DeviceBuffer[.uint8]
+                    try:
+                        var device_addr = (
+                            hal_ctx._core[]
+                            ._raw[]
+                            .get_memory_property["address", UInt64](memory)
+                        )
+                        var device_ptr = _RawMemoryPtr(
+                            unsafe_from_address=Int(device_addr)
+                        )
+                        view = DeviceBuffer[.uint8](
+                            ctx[], device_ptr, Int(byte_size), owning=False
+                        )
+                        out_ptr[] = device_ptr
+                    except e:
+                        group.unregister(
+                            hal_ctx._core[]._raw[],
+                            hal_ctx._core[]._handle,
+                            memory,
+                        )
+                        raise e^
+                    var boxed = alloc(Layout[_HostRegisterBox].single())
+                    boxed.unsafe_ptr().unsafe_write(
+                        _HostRegisterBox(view^, device_ctx^, memory)
+                    )
+                    out_buf[] = (
+                        boxed
+                        ^.unsafe_leak().unsafe_bitcast[DeviceBuffer[.uint8]]()
+                    )
+                    return None
+        except e:
+            return _err_cstr(String(e))
+    return _err_cstr("wrapHostMemory is not supported on this device")
+
+
+@export
+def MojoHAL_HostRegisterBuffer_release(
+    buf: _DeviceBufferBoxPtr,
+) abi(.c) -> _CString[]:
+    comptime if try_default_accelerator_succeeds():
+        var boxed = buf.unsafe_bitcast[_HostRegisterBox]()
+        var registered = boxed.unsafe_take_pointee()
+        dealloc(
+            ThinAllocation(unsafe_owned_ptr=boxed).unsafe_with_layout(
+                Layout[_HostRegisterBox].single()
+            )
+        )
+        try:
+            registered^.unregister()
+            return None
+        except e:
+            return _err_cstr(String(e))
+    else:
+        return _unsupported_cstr("host_register_release")
+
+
 # ===---------------------------------------------------------------------=== #
 # Streams / events / thread binding
 # ===---------------------------------------------------------------------=== #
@@ -1127,46 +1257,85 @@ def MojoHAL_DeviceContext_supportsCompletionFlags(
 
 @export
 def MojoHAL_CompletionFlag_release(flag: _CompletionFlagBoxPtr) abi(.c):
-    var boxed = flag
-    _ = boxed.unsafe_take_pointee()
-    dealloc(
-        ThinAllocation(unsafe_owned_ptr=boxed).unsafe_with_layout(
-            Layout[ArcPointer[_CompletionFlagBox]].single()
+    comptime if try_default_accelerator_succeeds():
+        var boxed = flag
+        _ = boxed.unsafe_take_pointee()
+        dealloc(
+            ThinAllocation(unsafe_owned_ptr=boxed).unsafe_with_layout(
+                Layout[ArcPointer[_CompletionFlagBox]].single()
+            )
         )
-    )
+    else:
+        pass
 
 
 @export
 def MojoHAL_CompletionFlag_signal(
     flag: _CompletionFlagBoxPtr, value: UInt64
 ) abi(.c) -> _CString[]:
-    try:
-        flag[][].signal(value)
-        return None
-    except e:
-        return _err_cstr(String(e))
+    comptime if try_default_accelerator_succeeds():
+        try:
+            flag[][].signal(value)
+            return None
+        except e:
+            return _err_cstr(String(e))
+    else:
+        return _err_cstr(
+            String(
+                (
+                    "CompletionFlag.signal is not supported for unknown"
+                    " default accelerator '"
+                ),
+                _accelerator_arch(),
+                "'",
+            )
+        )
 
 
 @export
 def MojoHAL_CompletionFlag_load(
     flag: _CompletionFlagBoxPtr, out_value: _OutPtr[UInt64]
 ) abi(.c) -> _CString[]:
-    try:
-        out_value[] = flag[][].load()
-        return None
-    except e:
-        return _err_cstr(String(e))
+    comptime if try_default_accelerator_succeeds():
+        try:
+            out_value[] = flag[][].load()
+            return None
+        except e:
+            return _err_cstr(String(e))
+    else:
+        return _err_cstr(
+            String(
+                (
+                    "CompletionFlag.load is not supported for unknown"
+                    " default accelerator '"
+                ),
+                _accelerator_arch(),
+                "'",
+            )
+        )
 
 
 @export
 def MojoHAL_CompletionFlag_reset(
     flag: _CompletionFlagBoxPtr,
 ) abi(.c) -> _CString[]:
-    try:
-        flag[][].reset()
-        return None
-    except e:
-        return _err_cstr(String(e))
+    comptime if try_default_accelerator_succeeds():
+        try:
+            flag[][].reset()
+            return None
+        except e:
+            return _err_cstr(String(e))
+    else:
+        return _err_cstr(
+            String(
+                (
+                    "CompletionFlag.reset is not supported for unknown"
+                    " default accelerator '"
+                ),
+                _accelerator_arch(),
+                "'",
+            )
+        )
 
 
 @export

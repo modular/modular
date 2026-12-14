@@ -19,13 +19,11 @@ the concatenated residual taps the drafter projects, and the proposer drafts a
 block of ``depth`` rows over the drafter's own paged latent leaf.
 
 The graph is the block ABI at one attention replica -- TP8 attention beside EP8
-routed experts -- so it declares every expert rank's collective buffers
-(``ep_tail``) and no data-parallel inputs, and it takes no
-``in_thinking_phase`` slot: Mach's Mistral Large 4 block layout is 419 inputs
-(397 plus the 22-slot EP tail) with the signal buffers trailing, and a reasoning
-parser must not move them (hence ``relaxed_thinking_acceptance=False``).
-Mistral Large 4 also refuses logit penalties at admission, so no penalty input
-is declared.
+routed experts -- so it declares every expert rank's collective buffers as an
+``ep_payload`` group beside the KV tree (``ep_tail``) and no data-parallel
+inputs. It takes no ``in_thinking_phase`` input and no images: the verify
+scores text only. Mistral Large 4 also refuses logit penalties at admission,
+so no penalty input is declared.
 
 The drafter's paged read and write are its own module's
 (:meth:`~.dspark.DSparkDrafter.write_context` and
@@ -71,6 +69,7 @@ from .config import (
 )
 from .dspark import DSparkDrafter
 from .mistral_large4 import MistralLarge4, row_positions
+from .modules import MistralLarge4Decoder
 
 if TYPE_CHECKING:
     from max.pipelines.speculative.block_driver import BlockProposer
@@ -494,18 +493,23 @@ def verify(
             "A Mistral Large 4 target verifies only for block drafts, which"
             f" read selected layers. Got {hidden_states.value}."
         )
-    assert isinstance(target, MistralLarge4)
+    assert isinstance(target, MistralLarge4Decoder)
     return MistralLarge4BlockTarget(
-        target, vocab_size=int(target_config.vocab_size)
+        target.model, vocab_size=int(target_config.vocab_size)
     )
 
 
 def ep_input_tree(target: Any) -> object | None:
     """Returns the group that names the target's EP buffers, if EP is on."""
-    assert isinstance(target, MistralLarge4)
-    if target.ep_config is None:
-        return None
-    return ep_init.payload_types(target.ep_config)
+    assert isinstance(target, MistralLarge4Decoder)
+    ep_config = target.model.ep_config
+    return None if ep_config is None else ep_init.payload_types(ep_config)
+
+
+def ep_tail(target: Any) -> bool:
+    """Returns whether the target takes the EP buffers beside its KV tree."""
+    assert isinstance(target, MistralLarge4Decoder)
+    return target.model.ep_config is not None
 
 
 def block_proposer(
@@ -562,13 +566,9 @@ ADAPTER = TargetAdapter(
     # TP8 attention beside EP8 routed experts is one attention replica, so the
     # graph declares the EP collective buffers on an otherwise TP-only
     # signature: after the KV tree, with none of the data-parallel inputs.
-    ep_tail=lambda target: target.ep_config is not None,
+    ep_tail=ep_tail,
     check=check,
-    # Mach's Mistral Large 4 block layout has no in_thinking_phase slot: the
-    # graph is 419 inputs (397 plus the 22-slot EP tail) with the signal
-    # buffers trailing, and the relaxed in-thinking rule would add one more.
     relaxed_thinking_acceptance=False,
-    # The trace appends the mesh's signal buffers after every declared input,
-    # which is the layout's Trailing placement on every device count.
-    signal_buffer_index=None,
+    # The verify scores text only, so the pairing serves no images.
+    takes_vision_inputs=lambda target_config: False,
 )

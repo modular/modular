@@ -1004,22 +1004,30 @@ int32_t DataLayout::getIntegerABIAlign(int32_t bitwidth) const {
   return it->second;
 }
 
-int32_t DataLayout::getFloatABIAlign(int32_t bitwidth) const {
-  assert(bitwidth != 0 && "Zero bit float");
-
-  // Binary search for a corresponding entry by float bitwidth.
+/// Return the alignment of the entry for `bitwidth`. If there is no entry,
+/// return the power of 2 equal to or greater than the size rounded up to the
+/// nearest byte.
+static int32_t
+getExactOrNaturalAlign(ArrayRef<std::pair<int32_t, int32_t>> entries,
+                       int32_t bitwidth) {
+  // Binary search for a corresponding entry by bitwidth.
   auto it = llvm::partition_point(
-      fpAbiAlign, [&](const std::pair<int32_t, int32_t> &entry) {
+      entries, [&](const std::pair<int32_t, int32_t> &entry) {
         return entry.first < bitwidth;
       });
-
-  // If we found an entry, use it.
-  if (it != fpAbiAlign.end() && it->first == bitwidth)
+  if (it != entries.end() && it->first == bitwidth)
     return it->second;
-
-  // Otherwise, the default alignment is the power of 2 equal to or greater than
-  // the size rounded up to the nearest byte.
   return llvm::PowerOf2Ceil(llvm::divideCeil(bitwidth, CHAR_BIT));
+}
+
+int32_t DataLayout::getFloatABIAlign(int32_t bitwidth) const {
+  assert(bitwidth != 0 && "Zero bit float");
+  return getExactOrNaturalAlign(fpAbiAlign, bitwidth);
+}
+
+int32_t DataLayout::getVectorABIAlign(int32_t bitwidth) const {
+  assert(bitwidth != 0 && "Zero bit vector");
+  return getExactOrNaturalAlign(vecAbiAlign, bitwidth);
 }
 
 int32_t DataLayout::getStructABIAlign() const { return structAbiAlign; }
@@ -1518,6 +1526,33 @@ InOutSignatureAttr::append(ArrayRef<InOutSemantics> newArgs) {
 
   newSemantics.append(newArgs.begin(), newArgs.end());
   return InOutSignatureAttr::get(getContext(), newSemantics);
+}
+
+//===----------------------------------------------------------------------===//
+// BitVectorAttr
+//===----------------------------------------------------------------------===//
+
+FailureOr<llvm::SmallBitVector> M::parseBitVector(AsmParser &parser) {
+  auto loc = parser.getCurrentLocation();
+  std::string digits;
+  if (parser.parseString(&digits))
+    return failure();
+
+  llvm::SmallBitVector bits(digits.size());
+  for (auto [i, digit] : llvm::enumerate(digits)) {
+    if (digit != '0' && digit != '1')
+      return parser.emitError(loc, "expected only '0' and '1' in bits");
+    if (digit == '1')
+      bits.set(i);
+  }
+  return bits;
+}
+
+void M::printBitVector(AsmPrinter &printer, const llvm::SmallBitVector &bits) {
+  printer << '"';
+  for (size_t i : llvm::seq(bits.size()))
+    printer << (bits.test(i) ? '1' : '0');
+  printer << '"';
 }
 
 //===----------------------------------------------------------------------===//

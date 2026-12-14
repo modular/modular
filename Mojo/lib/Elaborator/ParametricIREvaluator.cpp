@@ -737,21 +737,14 @@ ParametricIREvaluator::evaluateApplyLike(ParamOperatorAttr op,
 
 FailureOr<TypedAttr>
 ParametricIREvaluator::evaluateStringAddress(ParamOperatorAttr op) {
-  // Ensure the string is null-terminated. This is safe because `StringAttr`
-  // always stores a null terminator.
   auto value = dyn_cast<StringAttr>(op.getOperand(0));
   if (!value) {
     emitError({*errorLoc, "argument is not a concrete string"});
     return failure();
   }
 
-  StringRef str(value.data(), value.size() + 1);
-  if (value.getValue().empty())
-    str = "\0";
-
   ParametricIREvaluator nestedEvaluator(*this);
-
-  MemoryHandleAttr hdl = MemoryHandleAttr::get(getContext(), str);
+  auto hdl = MemoryHandleAttr::getNullTerminated(value);
   ErrorOr<int64_t> addr = nestedEvaluator.mapConstGlobalMemory(hdl);
   if (addr.isError()) {
     emitError({*errorLoc, addr.takeError()});
@@ -889,7 +882,7 @@ ParametricIREvaluator::concretizeParameterExpr(PImplNode *parent, Location loc,
   Attribute result = getReboundAttribute(expr);
   if (error)
     return std::move(*error);
-  if (pending && result && !ParameterAttr::isSimpleConstant(result))
+  if (pending && result && isParameterizedAttr(result))
     return std::move(*pending);
   return result;
 }

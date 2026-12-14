@@ -31,11 +31,14 @@ from max.graph.weights import WeightData, Weights
 from max.pipelines.architectures.glm5_next.checkpoint import (
     _stored_dtype,
     check_raw_projections,
+    mtp_quantization_config,
 )
 from max.pipelines.architectures.glm5_next.weight_adapters import (
+    glm5_next_mtp_weight_rules,
     glm5_next_weight_rules,
+    glm5_next_with_mtp_weight_rules,
 )
-from max.pipelines.lib import WeightTransform
+from max.pipelines.lib import WeightRule, WeightTransform
 from transformers import PretrainedConfig
 
 _LM = "model.language_model."
@@ -51,12 +54,20 @@ def _weight(
     return weight
 
 
+def _adapt(
+    names: Mapping[str, tuple[int, ...]],
+    rules: Sequence[WeightRule],
+    dtype: npt.DTypeLike = np.float32,
+) -> dict[str, WeightData]:
+    state = {name: _weight(name, shape, dtype) for name, shape in names.items()}
+    return WeightTransform(rules)(state)
+
+
 def _convert(
     names: Mapping[str, tuple[int, ...]],
     dtype: npt.DTypeLike = np.float32,
     not_converted: Sequence[str] = ("model.layers.3.self_attn.kv_b_proj",),
 ) -> dict[str, WeightData]:
-    state = {name: _weight(name, shape, dtype) for name, shape in names.items()}
     config = PretrainedConfig(
         text_config=PretrainedConfig(num_hidden_layers=4),
         quantization_config={
@@ -64,7 +75,7 @@ def _convert(
             "modules_to_not_convert": list(not_converted),
         },
     )
-    return WeightTransform(glm5_next_weight_rules(config))(state)
+    return _adapt(names, glm5_next_weight_rules(config), dtype)
 
 
 def test_mixed_precision_names() -> None:
@@ -132,6 +143,61 @@ def test_raw_projections_must_match_their_scales() -> None:
                 ),
             )
         )
+
+
+def test_an_fp8_mtp_layer_keeps_its_quantized_names() -> None:
+    """An NVFP4 checkpoint whose MTP layer is blockwise FP8 names that
+    layer's quantized projections as the FP8 checkpoint does, and every other
+    MLA projection bare."""
+    names = {
+        f"{_LM}layers.3.self_attn.q_a_proj.weight": (8, 4),
+        f"{_LM}layers.3.self_attn.kv_b_proj.weight": (8, 4),
+        f"{_LM}layers.4.self_attn.q_a_proj.weight": (8, 4),
+        f"{_LM}layers.4.self_attn.q_a_proj.weight_scale_inv": (1, 1),
+        f"{_LM}layers.4.self_attn.kv_b_proj.weight": (8, 4),
+    }
+    config = PretrainedConfig(
+        text_config=PretrainedConfig(num_hidden_layers=4),
+        quantization_config={"quant_method": "modelopt", "quant_algo": "NVFP4"},
+        mtp_quantization_config={
+            "quant_method": "fp8",
+            "modules_to_not_convert": [f"{_LM}layers.4.self_attn.kv_b_proj"],
+        },
+    )
+    lm = "language_model."
+    out = _adapt(names, glm5_next_with_mtp_weight_rules(config))
+    check_raw_projections(out)
+    assert set(out) == {
+        f"{lm}layers.3.self_attn.q_a_proj",
+        f"{lm}layers.3.self_attn.kv_b_proj",
+        f"{lm}layers.4.self_attn.q_a_proj.weight",
+        f"{lm}layers.4.self_attn.q_a_proj.weight_scale_inv",
+        f"{lm}layers.4.self_attn.kv_b_proj",
+    }
+    assert set(_adapt(names, glm5_next_mtp_weight_rules(config))) == {
+        "decoder_layer.self_attn.q_a_proj.weight",
+        "decoder_layer.self_attn.q_a_proj.weight_scale_inv",
+        "decoder_layer.self_attn.kv_b_proj",
+    }
+
+
+@pytest.mark.parametrize(
+    "quantization, mtp, match",
+    [
+        ({"quant_method": "modelopt"}, {"quant_method": "modelopt"}, "'fp8'"),
+        ({"quant_method": "fp8"}, {"quant_method": "fp8"}, "drop its"),
+    ],
+)
+def test_an_mtp_quantization_config_must_be_fp8_beside_another_format(
+    quantization: dict[str, str], mtp: dict[str, str], match: str
+) -> None:
+    config = PretrainedConfig(
+        text_config=PretrainedConfig(num_hidden_layers=4),
+        quantization_config=quantization,
+        mtp_quantization_config=mtp,
+    )
+    with pytest.raises(ValueError, match=match):
+        mtp_quantization_config(config)
 
 
 def test_mhc_sites_keep_the_checkpoint_dtype() -> None:

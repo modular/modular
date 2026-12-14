@@ -79,6 +79,28 @@ kgen.generator @struct_gep_load(%arg0: !kgen.struct<(i8, i16, i32)>) -> i32 {
   hlcf.return %3 : i32
 }
 
+// `i24` stores 3 bytes but strides 4, so field 1 begins at byte 4. Writing
+// the whole struct, addressing a field through a GEP and reading the whole
+// struct back must all put it there.
+kgen.generator @padded_struct_gep_load(%arg0: !kgen.struct<(i24, i8)>) -> i8 {
+  %1 = pop.stack_allocation 1 x !kgen.struct<(i24, i8)>
+  pop.store %arg0, %1 : !kgen.pointer<struct<(i24, i8)>>
+  %2 = kgen.struct.gep %1[1] : <struct<(i24, i8)>>
+  %3 = pop.load %2 : !kgen.pointer<i8>
+  hlcf.return %3 : i8
+}
+
+kgen.generator @padded_struct_field_store(%arg0: !kgen.struct<(i24, i8)>,
+                                          %arg1: i8)
+    -> !kgen.struct<(i24, i8)> {
+  %1 = pop.stack_allocation 1 x !kgen.struct<(i24, i8)>
+  pop.store %arg0, %1 : !kgen.pointer<struct<(i24, i8)>>
+  %2 = kgen.struct.gep %1[1] : <struct<(i24, i8)>>
+  pop.store %arg1, %2 : !kgen.pointer<i8>
+  %3 = pop.load %1 : !kgen.pointer<struct<(i24, i8)>>
+  hlcf.return %3 : !kgen.struct<(i24, i8)>
+}
+
 kgen.generator @bitcast_offset() -> !kgen.struct<(scalar<ui8>, scalar<ui8>)>{
   %x = pop.stack_allocation 1 x !kgen.scalar<si64>
   %0 = kgen.param.constant: scalar<si64> = <5>
@@ -347,6 +369,14 @@ kgen.generator export @do_it() {
   // CHECK-NEXT: <128>
   kgen.param.constant: i32 = <apply(
     :(!kgen.struct<(i8, i16, i32)>) -> i32 @struct_gep_load, { #interp.uninitmem, #interp.uninitmem, 128 })>
+
+  // CHECK-NEXT: <56>
+  kgen.param.constant: i8 = <apply(
+    :(!kgen.struct<(i24, i8)>) -> i8 @padded_struct_gep_load, { 12, 56 })>
+
+  // CHECK-NEXT: <{ 12, 99 }>
+  kgen.param.constant: struct<(i24, i8)> = <apply(
+    :(!kgen.struct<(i24, i8)>, i8) -> !kgen.struct<(i24, i8)> @padded_struct_field_store, { 12, 56 }, 99)>
 
   // CHECK-NEXT: <{ 5, 0 }>
   kgen.param.constant: struct<(scalar<ui8>, scalar<ui8>)> = <apply(

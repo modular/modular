@@ -41,13 +41,11 @@ struct MyUnsafePointer[
 
 
 # CHECK-LABEL: lit.fn @"unsafe_ptr
-def unsafe_ptr(s: __mlir_type.`!kgen.string`):
+def unsafe_ptr(address: __mlir_type.`!kgen.pointer<scalar<si8>>`):
     # CHECK:      lit.call {{.*}}::@MyUnsafePointer::@"__init__{{.*}}"[mut *"{{.*}}"]
     # CHECK-SAME: :!AnyType #type_value,
     # CHECK-SAME: :!Int {:scalar<index> 3},
     # CHECK-SAME: :!AddressSpace {_value: !SIMDLength = {0}},
     # CHECK-SAME: :!Bool {:scalar<bool> false},
     # CHECK-SAME: :!Int {:scalar<index> 1}>>
-    var ptr = MyUnsafePointer[origin=AnyOrigin[mut=True]](
-        __mlir_op.`pop.string.address`(s)
-    )
+    var ptr = MyUnsafePointer[origin=AnyOrigin[mut=True]](address)

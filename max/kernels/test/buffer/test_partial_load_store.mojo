@@ -21,9 +21,7 @@ def test_partial_load_store() raises:
     # The total amount of data to allocate
     comptime total_buffer_size: Int = 32
 
-    var read_data = Array[Int, total_buffer_size](
-        fill_with=lambda (idx: Int) -> Int: idx
-    )
+    var read_data = Array[Int, total_buffer_size](fill_with=lambda idx: idx)
     var write_data = Array[Int, total_buffer_size](fill=0)
 
     var read_ptr = read_data.unsafe_ptr()

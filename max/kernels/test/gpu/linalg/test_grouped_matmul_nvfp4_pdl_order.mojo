@@ -168,9 +168,9 @@ def _test_pdl_order[
     var ids_host = List(length=nae, fill=Int32(0))
     var zeros_u32 = List(length=nae + 1, fill=UInt32(0))
     var zeros_i32 = List(length=nae, fill=Int32(0))
-    var expert_scales_host = List(
+    var expert_scales_host = List[Float32](
         length=num_experts,
-        fill_with=lambda (e: Int) -> Float32: 0.5 + Float32(e) * 0.25,
+        fill_with=lambda e: 0.5 + Float32(e) * 0.25,
     )
     offsets_host[0] = 0
     var sf_tiles = 0

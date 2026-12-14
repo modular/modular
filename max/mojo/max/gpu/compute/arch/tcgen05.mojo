@@ -212,9 +212,7 @@ def tcgen05_ld[
         ](tmem_addr)
         var ptr = Pointer(to=r).unsafe_bitcast[Scalar[dtype]]()
         var result = Array[Scalar[dtype], width](
-            fill_with_unrolled=lambda [i: Int]() -> Scalar[dtype]: ptr[
-                unsafe_offset=i
-            ]
+            fill_with_unrolled=lambda [i](): ptr[unsafe_offset=i]
         )
         return result^
 

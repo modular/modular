@@ -10,32 +10,34 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests that `compile_function` and `enqueue_closure` write the dumps they
-are asked for. `test_dump_forms.mojo` covers which form each dump writes."""
+# Built with `-D DUMP_GPU_LLVM=./launch.ll`.
+"""Tests that `compile_function`, `enqueue_function` and `enqueue_closure`
+write the dumps the `DUMP_GPU_*` defines ask for, on the legacy and the HAL
+`DeviceContext`. `test_dump_defines.mojo` covers how a define overrides a
+dump."""
 
-from std.os import getenv
+from std.os import remove
 from std.pathlib import Path
+from std.sys import get_defined_string
 from std.testing import TestSuite, assert_true
 
 from max.gpu import thread_idx
 from max.gpu.host import DeviceContext
 
-
-def _dump_dir() -> Path:
-    return Path(getenv("TEST_UNDECLARED_OUTPUTS_DIR", "."))
+comptime _LLVM = get_defined_string["DUMP_GPU_LLVM", ""]()
 
 
-def _function_llvm() -> Path:
-    return _dump_dir() / "compile_function.ll"
+def _clear_dump() raises:
+    comptime assert (
+        _LLVM == "./launch.ll"
+    ), "build this test with `-D DUMP_GPU_LLVM=./launch.ll`"
+    if Path(_LLVM).exists():
+        remove(_LLVM)
 
 
-def _closure_llvm() -> Path:
-    return _dump_dir() / "enqueue_closure.ll"
-
-
-def _assert_is_llvm(path: Path) raises:
-    var text = path.read_text()
-    assert_true("define " in text, String(t"no function in {path}:\n{text}"))
+def _assert_dumped() raises:
+    var text = Path(_LLVM).read_text()
+    assert_true("define " in text, String(t"no function in {_LLVM}:\n{text}"))
 
 
 def test_compile_function_dumps() raises:
@@ -43,10 +45,23 @@ def test_compile_function_dumps() raises:
         x[unsafe_offset=0] = thread_idx.x
 
     with DeviceContext() as ctx:
-        _ = ctx.compile_function[
-            kernel[MutUntrackedOrigin], dump_llvm=_function_llvm
-        ]()
-    _assert_is_llvm(_function_llvm())
+        _clear_dump()
+        _ = ctx.compile_function[kernel[MutUntrackedOrigin]]()
+    _assert_dumped()
+
+
+def test_enqueue_function_dumps() raises:
+    def kernel[x_origin: MutOrigin](x: MutPointer[Int32, x_origin]):
+        x[unsafe_offset=0] = Int32(thread_idx.x)
+
+    with DeviceContext() as ctx:
+        var buf = ctx.enqueue_create_buffer[.int32](1)
+        _clear_dump()
+        ctx.enqueue_function[kernel[origin_of(buf)]](
+            buf, grid_dim=1, block_dim=1
+        )
+        ctx.synchronize()
+    _assert_dumped()
 
 
 def test_enqueue_closure_dumps() raises:
@@ -56,11 +71,10 @@ def test_enqueue_closure_dumps() raises:
         _ = scale * Int32(thread_idx.x)
 
     with DeviceContext() as ctx:
-        ctx.enqueue_closure[dump_llvm=_closure_llvm](
-            kernel, grid_dim=1, block_dim=1
-        )
+        _clear_dump()
+        ctx.enqueue_closure(kernel, grid_dim=1, block_dim=1)
         ctx.synchronize()
-    _assert_is_llvm(_closure_llvm())
+    _assert_dumped()
 
 
 def main() raises:

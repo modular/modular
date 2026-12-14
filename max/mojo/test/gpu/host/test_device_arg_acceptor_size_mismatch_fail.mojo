@@ -14,6 +14,7 @@
 # RUN: not %mojo-no-debug %s 2>&1 | FileCheck %s
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from std.sys import CompilationTarget
 
 from max.gpu.host._launch_args import (

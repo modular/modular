@@ -20,6 +20,8 @@ kgen.generator @root<n: index>(%p: !kgen.pointer<index>) {
   hlcf.return
 }
 
+// CHECK-DAG: #interp.memory_handle<{{.*}}; ModuleID{{.*}}define {{.*}}@leaf_n_7
+// CHECK-DAG: #interp.memory_handle<{{.*}}; ModuleID{{.*}}define {{.*}}@root_n_7
 // CHECK-LABEL: kgen.func export @offload_entry
 kgen.generator export @offload_entry() {
   kgen.param.declare nvptx: target = <#kgen.target<triple = "nvptx64-nvidia-cuda",
@@ -28,15 +30,11 @@ kgen.generator export @offload_entry() {
                                          index_bit_width = 64,
                                          tune_cpu = "sm_80",
                                          data_layout = "e-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64">>
-  // CHECK: kgen.param.constant: string = <"; ModuleID
-  // CHECK-SAME: define {{.*}}@leaf_n_7
-  // CHECK: kgen.param.constant: string = <"; ModuleID
-  // CHECK-SAME: define {{.*}}@root_n_7
   %0 = kgen.compile_offload<nvptx, 2, "", "",
                             :(!kgen.pointer<index>) -> () @leaf<7>>
-                            : !kgen.struct<(string, index)>
+                            : !kgen.struct<(pointer<none>, scalar<index>, pointer<none>, scalar<index>)>
   %1 = kgen.compile_offload<nvptx, 2, "", "",
                             :(!kgen.pointer<index>) -> () @root<7>>
-                            : !kgen.struct<(string, index)>
+                            : !kgen.struct<(pointer<none>, scalar<index>, pointer<none>, scalar<index>)>
   hlcf.return
 }

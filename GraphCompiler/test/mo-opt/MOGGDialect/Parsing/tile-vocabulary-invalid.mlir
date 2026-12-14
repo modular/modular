@@ -91,10 +91,8 @@ func.func @scalar_call_tile_input(%t: !mogg.tile<f32>, %v: f32) {
 
 // -----
 
-// The custom form parses a trailing operand as an input, so the index is set
-// through the generic form.
-func.func @tile_call_with_index(%t: !mogg.tile<f32>, %coord: !mogg.tile_coord<2>) {
-  // expected-error @+1 {{a tile call takes no index}}
-  %r = "mogg.call.elementwise"(%t, %coord) <{callee = @builtin_kernels.elementwise.Neg, moOpName = "mo.negative", operandSegmentSizes = array<i32: 1, 1>}> : (!mogg.tile<f32>, !mogg.tile_coord<2>) -> !mogg.tile<f32>
+func.func @tile_call_with_coord(%t: !mogg.tile<f32>, %coord: !mogg.tile_coord<2>) {
+  // expected-error @+1 {{a tile call takes tiles or mogg.constant.scalar literals}}
+  %r = mogg.call.elementwise @builtin_kernels.elementwise.Neg(%t, %coord) moOpName = "mo.negative" : !mogg.tile<f32>, !mogg.tile_coord<2> -> !mogg.tile<f32>
   return
 }

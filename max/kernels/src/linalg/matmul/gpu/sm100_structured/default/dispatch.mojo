@@ -1061,13 +1061,13 @@ def matmul_dispatch_sm100_fp8[
         domain: List[Int] = List[Int](),
     ]() raises {imm} -> Int:
         comptime m_values = T.query_values[Int, domain=domain](
-            rule=lambda (x: TuningConfigSM100) -> Int: x.M
+            rule=lambda x: x.M
         )
 
         comptime for static_m in m_values:
             if m <= static_m:
                 comptime idx_list = T.query_index[domain=domain](
-                    rule=lambda (x: TuningConfigSM100) -> Bool: x.M == static_m
+                    rule=lambda x: x.M == static_m
                 )
 
                 comptime if idx_list:
@@ -1085,8 +1085,7 @@ def matmul_dispatch_sm100_fp8[
     comptime tuning_table = Table(tuning_list, "tuning_table_sm100_fp8")
 
     comptime nk_idx_list = tuning_table.query_index(
-        rule=lambda (x: TuningConfigSM100) -> Bool: x.K == static_K
-        and x.N == static_N
+        rule=lambda x: x.K == static_K and x.N == static_N
     )
 
     # TODO: Re-enable the following tuning dispatch.
@@ -1447,8 +1446,7 @@ def matmul_dispatch_sm100_bf16[
     )
 
     comptime small_MN_gemms_configs = small_MN_gemms_table.find(
-        rule=lambda (x: TuningConfigSmallMNGemms) -> Bool: x.K == static_K
-        and x.N == static_N
+        rule=lambda x: x.K == static_K and x.N == static_N
     )
 
     comptime if small_MN_gemms_configs and c_type in (DType.bfloat16,):

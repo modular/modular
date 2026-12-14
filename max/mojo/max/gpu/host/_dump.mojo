@@ -10,9 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Dumps the compiled forms of a kernel for the legacy and the HAL
-`DeviceContext`, so both backends honor the same dump options and `DUMP_GPU_*`
-defines.
+"""Dumps the compiled forms of a kernel for `dump_kernel` and for the legacy
+and the HAL `DeviceContext`, so all three honor the same `DUMP_GPU_*` defines.
 
 A kernel has three forms to dump:
 
@@ -22,8 +21,8 @@ A kernel has three forms to dump:
   assembly, PTX on NVIDIA GPUs and AIR on Apple GPUs.
 - `"llvm"`, the optimized LLVM IR.
 
-Each dump option and its `DUMP_GPU_*` define selects one form, as
-`_option_for_form` maps them.
+Each dump option of `dump_kernel` and its `DUMP_GPU_*` define selects one form,
+as `_option_for_form` maps them.
 """
 
 from std.pathlib import Path
@@ -33,6 +32,7 @@ from std.sys.info import CompilationTarget
 
 from ._driver_common import _DumpPath
 from .compile import _compile_code, _ptxas_compile, _to_sass
+from .info import default_accelerator
 
 
 def _is_path_like(ss: StringSpan) -> Bool:
@@ -101,8 +101,8 @@ struct _KernelDumps(ImplicitlyCopyable):
         dump_sass: _DumpPath,
         ptxas_info_verbose: Bool,
     ]() -> Self:
-        """Returns the dumps that the dump options of
-        `DeviceContext.compile_function` ask for on `target`.
+        """Returns the dumps that the dump options of `dump_kernel` ask for on
+        `target`.
 
         Parameters:
             target: The target the kernel is compiled for.
@@ -115,8 +115,7 @@ struct _KernelDumps(ImplicitlyCopyable):
             The dumps, by form.
         """
         comptime assert (
-            not _dump_requested[_with_define["sass", dump_sass]()]()
-            or target.is_nvidia_gpu()
+            not _dump_requested[dump_sass]() or target.is_nvidia_gpu()
         ), "only NVIDIA targets have SASS to dump"
         return Self(
             asm=_option_value[
@@ -147,9 +146,9 @@ def _option_for_form[
     """Returns the name of the dump option that selects `form` on `target`, or
     an empty name when no option does.
 
-    The `dump_asm` option dumps what the compiler emits as assembly. That is
-    the vendor IR on NVIDIA and Apple GPUs, so NVIDIA's assembly, SASS, has its
-    own `_dump_sass` option.
+    The `asm` option dumps what the compiler emits as assembly. That is the
+    vendor IR on NVIDIA and Apple GPUs, so NVIDIA's assembly, SASS, has its own
+    `_sass` option.
     """
     comptime if form == "llvm":
         return "llvm"
@@ -227,7 +226,7 @@ def _write_dump[
     boolean."""
     comptime if dest.isa[def() thin -> Path]():
         comptime dest_fn = dest.unsafe_get[def() thin -> Path]()
-        dest_fn().write_text(text)
+        _expand_path(String(dest_fn()), module_name).write_text(text)
     elif dest.isa[Path]():
         _expand_path(String(dest.unsafe_get[Path]()), module_name).write_text(
             text
@@ -240,6 +239,45 @@ def _write_dump[
         print(text)
 
 
+def _apply_defines[
+    target: CompilationTarget, dumps: _KernelDumps
+]() -> _KernelDumps:
+    """Returns `dumps` with the `DUMP_GPU_*` define of each form's option on
+    `target` applied."""
+    # Every way to dump a kernel calls this, so a define that can't apply to
+    # `target` fails every compile rather than being ignored.
+    comptime assert (
+        not _dump_requested[_with_define["sass", False]()]()
+        or target.is_nvidia_gpu()
+    ), "only NVIDIA targets have SASS to dump; unset DUMP_GPU_SASS"
+    return _KernelDumps(
+        asm=_with_define[_option_for_form["asm", target](), dumps.asm](),
+        vendor_ir=_with_define[
+            _option_for_form["vendor_ir", target](), dumps.vendor_ir
+        ](),
+        llvm=_with_define[_option_for_form["llvm", target](), dumps.llvm](),
+        ptxas_info_verbose=dumps.ptxas_info_verbose,
+    )
+
+
+def _requests_any[dumps: _KernelDumps]() -> Bool:
+    """Returns whether `dumps` asks for any output."""
+    return (
+        _dump_requested[dumps.asm]()
+        or _dump_requested[dumps.vendor_ir]()
+        or _dump_requested[dumps.llvm]()
+        or dumps.ptxas_info_verbose
+    )
+
+
+def _any_dump_requested[
+    target: CompilationTarget, dumps: _KernelDumps
+]() -> Bool:
+    """Returns whether `dumps` or the `DUMP_GPU_*` defines ask `_dump_forms` for
+    any output on `target`."""
+    return _requests_any[_apply_defines[target, dumps]()]()
+
+
 @inline(.always)
 def _dump_forms[
     func_type: TrivialRegisterPassable,
@@ -250,9 +288,9 @@ def _dump_forms[
     compile_options: StaticString,
     link_options: StaticString,
     dumps: _KernelDumps,
-](module_name: StringSpan) raises:
+]() raises:
     """Dumps the forms of `func` that `dumps` and the `DUMP_GPU_*` defines
-    request.
+    request. Every way to dump a kernel calls this.
 
     The define of the option that selects a form on `target` overrides the
     form's path. Each form is compiled only when it is dumped, and the function
@@ -267,22 +305,13 @@ def _dump_forms[
         dumps: Where to dump each form, and whether to print the `ptxas -v`
             output.
 
-    Args:
-        module_name: The name of the compiled module, which replaces each `%`
-            in a dump path.
-
     Raises:
         If a dump file can't be written, or a CUDA toolkit tool fails.
     """
-    comptime asm_dest = _with_define[
-        _option_for_form["asm", target](), dumps.asm
-    ]()
-    comptime vendor_ir_dest = _with_define[
-        _option_for_form["vendor_ir", target](), dumps.vendor_ir
-    ]()
-    comptime llvm_dest = _with_define[
-        _option_for_form["llvm", target](), dumps.llvm
-    ]()
+    comptime applied = _apply_defines[target, dumps]()
+    comptime asm_dest = applied.asm
+    comptime vendor_ir_dest = applied.vendor_ir
+    comptime llvm_dest = applied.llvm
     comptime do_asm = _dump_requested[asm_dest]()
     comptime do_vendor_ir = _dump_requested[vendor_ir_dest]()
     comptime do_llvm = _dump_requested[llvm_dest]()
@@ -298,39 +327,120 @@ def _dump_forms[
         not ptxas_info_verbose or target.is_nvidia_gpu()
     ), "only NVIDIA targets have `ptxas -v` output"
 
-    comptime if do_asm or do_vendor_ir or ptxas_info_verbose:
-        # The compiler's assembly emission is the vendor IR on NVIDIA and
-        # Apple GPUs, and the assembly everywhere else.
-        var emitted = _cleanup_asm(
-            _compile_code[
+    comptime if _requests_any[applied]():
+        # A `%` in a path takes the module name of this compile, so each way
+        # to dump a kernel names its files the same.
+        var compiled = _compile_code[
+            func,
+            emission_kind="asm",
+            target=target,
+            compile_options=compile_options,
+            link_options=link_options,
+        ]()
+        var module_name = compiled.module_name
+
+        comptime if do_asm or do_vendor_ir or ptxas_info_verbose:
+            # The compiler's assembly emission is the vendor IR on NVIDIA and
+            # Apple GPUs, and the assembly everywhere else.
+            var emitted = _cleanup_asm(compiled.asm)
+
+            comptime if ptxas_info_verbose:
+                print(_ptxas_compile[target](emitted, options="-v"))
+
+            comptime if do_vendor_ir:
+                _write_dump[vendor_ir_dest](emitted, module_name=module_name)
+
+            comptime if do_asm:
+                comptime if target.is_nvidia_gpu():
+                    _write_dump[asm_dest](
+                        _to_sass[target](emitted), module_name=module_name
+                    )
+                else:
+                    _write_dump[asm_dest](emitted, module_name=module_name)
+
+        comptime if do_llvm:
+            var llvm_text = _compile_code[
                 func,
-                emission_kind="asm",
+                emission_kind="llvm-opt",
                 target=target,
                 compile_options=compile_options,
                 link_options=link_options,
             ]().asm
-        )
+            _write_dump[llvm_dest](String(llvm_text), module_name=module_name)
 
-        comptime if ptxas_info_verbose:
-            print(_ptxas_compile[target](emitted, options="-v"))
 
-        comptime if do_vendor_ir:
-            _write_dump[vendor_ir_dest](emitted, module_name=module_name)
+def dump_kernel[
+    func_type: TrivialRegisterPassable,
+    //,
+    func: func_type,
+    *,
+    target: CompilationTarget = default_accelerator(),
+    compile_options: StaticString = target.default_compile_options(),
+    link_options: StaticString = "",
+    asm: _DumpPath = False,
+    llvm: _DumpPath = False,
+    _sass: _DumpPath = False,
+    _ptxas_info_verbose: Bool = False,
+]() raises:
+    """Dumps the compiled forms of a kernel without launching it.
 
-        comptime if do_asm:
-            comptime if target.is_nvidia_gpu():
-                _write_dump[asm_dest](
-                    _to_sass[target](emitted), module_name=module_name
-                )
-            else:
-                _write_dump[asm_dest](emitted, module_name=module_name)
+    Each form takes `True` to print it, or a path or a function returning one
+    to write it to. A `%` in the path, given or returned, is replaced with the
+    compiled module's name. The `DUMP_GPU_*` defines override these
+    parameters, as they do for every kernel a `DeviceContext` compiles.
 
-    comptime if do_llvm:
-        var llvm_text = _compile_code[
-            func,
-            emission_kind="llvm-opt",
-            target=target,
-            compile_options=compile_options,
-            link_options=link_options,
-        ]().asm
-        _write_dump[llvm_dest](String(llvm_text), module_name=module_name)
+    ```mojo
+    from max.gpu.host import dump_kernel
+
+    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+        x[unsafe_offset=0] = 1
+
+    dump_kernel[kernel, asm=True]()
+    ```
+
+    To dump the code a launch runs, pass the `target`, `compile_options` and
+    `link_options` that the launch compiles `func` with. A
+    `DeviceContext[target]` compiles for its own `target`, and a launch that
+    names no options uses the defaults, as `dump_kernel` does.
+
+    The parameters are compile-time values, so a call can stay in place
+    behind a define of your own, and it costs nothing while the define is
+    unset:
+
+    ```mojo
+    from std.sys import get_defined_bool
+
+    dump_kernel[kernel, asm=get_defined_bool["DUMP_MY_KERNELS"]()]()
+    ```
+
+    Parameters:
+        func_type: The type of `func` (inferred).
+        func: The kernel to dump.
+        target: The target to compile `func` for.
+        compile_options: The compile options to compile `func` with.
+        link_options: The link options to compile `func` with.
+        asm: Where to dump what the compiler emits as assembly: PTX on NVIDIA
+            GPUs, AMDGCN on AMD GPUs and AIR on Apple GPUs.
+        llvm: Where to dump the optimized LLVM IR.
+        _sass: Where to dump the SASS. Only NVIDIA targets have it, and it
+            needs the CUDA toolkit.
+        _ptxas_info_verbose: Whether to print the `ptxas -v` output. Only
+            NVIDIA targets have it, and it needs the CUDA toolkit.
+
+    Raises:
+        If a dump file can't be written, or a CUDA toolkit tool fails.
+    """
+    comptime dumps = _KernelDumps.from_options[
+        target,
+        dump_asm=asm,
+        dump_llvm=llvm,
+        dump_sass=_sass,
+        ptxas_info_verbose=_ptxas_info_verbose,
+    ]()
+    _dump_forms[
+        func,
+        target=target,
+        compile_options=compile_options,
+        link_options=link_options,
+        dumps=dumps,
+    ]()

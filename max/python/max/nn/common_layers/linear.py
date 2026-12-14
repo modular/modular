@@ -23,7 +23,7 @@ from max.graph import DimLike
 from max.nn.linear import Linear
 from max.nn.transparent_module import TransparentModule
 from max.tensor import Tensor
-from max.tensor.sharding import NamedMapping
+from max.tensor.sharding import DeviceMesh, NamedMapping
 
 from .mesh_axis import TP
 
@@ -37,7 +37,10 @@ _LinearLayer = TypeVar("_LinearLayer", bound=_LinearProtocol)
 
 
 def col_parallel(
-    layer: _LinearLayer, tp_axis: str | None = None
+    layer: _LinearLayer,
+    tp_axis: str | None = None,
+    *,
+    mesh: DeviceMesh | None = None,
 ) -> _LinearLayer:
     """Shards a linear layer's weight across its output features.
 
@@ -78,6 +81,7 @@ def col_parallel(
 
     Args:
         layer: The linear layer to shard.
+        mesh: Destination mesh. Defaults to the parameter mesh.
         tp_axis: The name of the mesh axis to shard along. Defaults to
             :data:`~max.nn.common_layers.mesh_axis.TP`.
 
@@ -89,15 +93,20 @@ def col_parallel(
     # Note that the first dimension of the weight is sharded because MAX's
     # linear layer applies ``x @ W.T`` (the transpose of W)
     layer.weight = layer.weight.to(
-        NamedMapping(layer.weight.mesh, (tp_axis, None))
+        NamedMapping(mesh or layer.weight.mesh, (tp_axis, None))
     )
     if isinstance(layer.bias, Tensor):
-        layer.bias = layer.bias.to(NamedMapping(layer.bias.mesh, (tp_axis,)))
+        layer.bias = layer.bias.to(
+            NamedMapping(mesh or layer.bias.mesh, (tp_axis,))
+        )
     return layer
 
 
 def row_parallel(
-    layer: _LinearLayer, tp_axis: str | None = None
+    layer: _LinearLayer,
+    tp_axis: str | None = None,
+    *,
+    mesh: DeviceMesh | None = None,
 ) -> _LinearLayer:
     """Shards a linear layer's weight across its input features.
 
@@ -136,6 +145,7 @@ def row_parallel(
 
     Args:
         layer: The linear layer to shard.
+        mesh: Destination mesh. Defaults to the parameter mesh.
         tp_axis: The name of the mesh axis to shard along. Defaults to
             :data:`~max.nn.common_layers.mesh_axis.TP`.
 
@@ -145,11 +155,11 @@ def row_parallel(
     if tp_axis is None:
         tp_axis = TP
     layer.weight = layer.weight.to(
-        NamedMapping(layer.weight.mesh, (None, tp_axis))
+        NamedMapping(mesh or layer.weight.mesh, (None, tp_axis))
     )
     if isinstance(layer.bias, Tensor):
         layer.bias = layer.bias.to(
-            NamedMapping(layer.bias.mesh, (None, tp_axis))
+            NamedMapping(mesh or layer.bias.mesh, (None, tp_axis))
         )
     return layer
 

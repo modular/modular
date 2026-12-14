@@ -20,6 +20,7 @@ from layout import (
     UNKNOWN_VALUE,
     row_major,
 )
+from std.builtin._enum import EnumLike
 from std.collections.string.string_span import get_static_string
 from std.math import align_down, ceildiv, iota
 from std.sys import align_of, bit_width_of, simd_width_of, size_of

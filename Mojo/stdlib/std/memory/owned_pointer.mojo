@@ -31,6 +31,7 @@ from std.memory.alloc import (
     dealloc,
     Layout,
 )
+from std.memory.pointer import MutOpaquePointer
 from std.utils._nicheable import _FieldNicheable
 
 
@@ -151,7 +152,7 @@ struct OwnedPointer[T: AnyType](
         Args:
             other: The `OwnedPointer` to copy.
         """
-        self = {init_with = lambda () -> Self.T: other[].copy()}
+        self = {init_with = lambda (): other[].copy()}
 
     def __init__(
         out self,

@@ -83,6 +83,7 @@ from layout import (
 from layout.layout import RowMajorLayout, row_major
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from std.utils.static_tuple import StaticTuple
 
 

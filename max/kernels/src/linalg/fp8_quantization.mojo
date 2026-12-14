@@ -2645,6 +2645,31 @@ def _pair_fits_wave(static_n: Int) -> Bool:
     return static_n <= 0 or ceildiv(static_n, 128) <= B200.sm_count // 2
 
 
+def _swap_ab_serves(
+    m: Int, static_n: Int, swap_bm: Int, token_tile: Int = 16
+) -> Bool:
+    """Whether `m` token rows run on the swap-AB tile of `token_tile` tokens.
+
+    The grid replicates over token tiles, so up to 64 rows stay on the tile
+    while all `ceildiv(static_n, swap_bm) * ceildiv(m, token_tile)` CTAs fit
+    in one wave of B200 SMs. A second wave costs a full wave of latency, which
+    loses to the one-CTA-per-tile config.
+
+    Args:
+        m: Runtime number of token rows.
+        static_n: Compile-time N of the output.
+        swap_bm: Weight rows per swap-AB CTA.
+        token_tile: Token rows per CTA, the tile's UMMA N.
+
+    Returns:
+        True to use the swap-AB tile, False for the next config.
+    """
+    return m <= token_tile or (
+        m <= 64
+        and ceildiv(static_n, swap_bm) * ceildiv(m, token_tile) <= B200.sm_count
+    )
+
+
 def blockwise_scaled_fp8_with_epilogue[
     c_type: DType,
     a_type: DType,
@@ -2785,11 +2810,16 @@ def blockwise_scaled_fp8_with_epilogue[
         comptime small_m_max = 128
         comptime mid_m_max = 512
 
-        # M <= 16: swap AB so the weight fills UMMA M=64 and the activation
-        # rows sit on UMMA N=16 (the 64-row activation tile was mostly TMA
-        # zero fill and 4x the MMA work). The MMA and epilogue warps each pay
-        # a fixed mbarrier/commit handshake per pipeline stage, so a stage
-        # carries 4 (or 2) K tiles when that divides K/128. K order per
+        # M <= 16, and up to 64 while the token-tile grid fits one wave of SMs
+        # (`_swap_ab_serves`): swap AB so the weight fills UMMA M=64 and the
+        # activation rows sit on UMMA N=16 (the 64-row activation tile was
+        # mostly TMA zero fill and 4x the MMA work). Its K chain is half as
+        # long per K tile as the 64-row tile's: one pipeline stage carries 4
+        # K tiles and the B scales are prefetched, where the 64-row tile pays
+        # a stage and a dependent B-scale load per K tile. The MMA and
+        # epilogue warps each pay a fixed mbarrier/commit handshake per
+        # pipeline stage, so a stage carries 4 (or 2) K tiles when that
+        # divides K/128. K order per
         # output is unchanged. Only for 128-wide scales (one scale block per
         # weight tile) and a static N (one-wave grid known at compile time).
         comptime static_K = type_of(b).static_shape[1]
@@ -2811,6 +2841,22 @@ def blockwise_scaled_fp8_with_epilogue[
             <= B200.sm_count else 2,
             gemm_kind=GEMMKind.BLOCK_SCALED_1D2D_FP8,
         ) if use_swap_ab else tiny_m_config
+        # Rows the 16-token tile cannot serve in one wave (`_swap_ab_serves`)
+        # take a 32-token tile: half the token tiles, so half the CTAs, while
+        # the epilogue's per-K-tile chain stays short (a 64-token tile has a
+        # longer one and measures slower). Only for a 64-row weight tile.
+        comptime swap_wide_n = 32
+        comptime use_wide_swap = use_swap_ab and swap_bm == 64
+        comptime swap_wide_config = MatmulConfig[
+            a_type, b_type, c_type, transpose_b
+        ](
+            cluster_shape=(1, 1, 1),
+            mma_shape=(swap_bm, swap_wide_n, MMA_K),
+            cta_group=1,
+            k_group_size=swap_k_group,
+            num_clc_pipeline_stages=0,
+            gemm_kind=GEMMKind.BLOCK_SCALED_1D2D_FP8,
+        ) if use_wide_swap else tiny_m_config
 
         comptime if has_epilogue_fn:
             comptime simd_size = 32 // size_of[c_type]()
@@ -2823,7 +2869,7 @@ def blockwise_scaled_fp8_with_epilogue[
                 var c_val = c.load[simd_width](idx)
                 epilogue_fn[c_type, simd_width, alignment=alignment](idx, c_val)
 
-            if use_swap_ab and m <= swap_m_max:
+            if use_swap_ab and _swap_ab_serves(m, static_N, swap_bm):
                 blockwise_fp8_matmul[
                     transpose_b=transpose_b,
                     a_scales_type=a_scales_type,
@@ -2834,6 +2880,19 @@ def blockwise_scaled_fp8_with_epilogue[
                     # Folds to the tiny-M kernel when the swap gate is off, so
                     # no swap-AB instantiation exists for 64-wide scales.
                     swap_ab=use_swap_ab,
+                ](c, a, b, a_scales, b_scales, ctx)
+            elif use_wide_swap and _swap_ab_serves(
+                m, static_N, swap_bm, swap_wide_n
+            ):
+                blockwise_fp8_matmul[
+                    transpose_b=transpose_b,
+                    a_scales_type=a_scales_type,
+                    b_scales_type=b_scales_type,
+                    config=swap_wide_config,
+                    n_scale_granularity=scales_granularity_mnk[1],
+                    pdl_level=pdl_level,
+                    # Folds to the tiny-M kernel when this tile is off.
+                    swap_ab=use_wide_swap,
                 ](c, a, b, a_scales, b_scales, ctx)
             elif m <= tiny_m_max:
                 blockwise_fp8_matmul[
@@ -2877,7 +2936,7 @@ def blockwise_scaled_fp8_with_epilogue[
             ](value_epilogue_wrapper, Coord(m, n), ctx)
         else:
             var m_runtime = Int(c.dim[0]())
-            if use_swap_ab and m_runtime <= swap_m_max:
+            if use_swap_ab and _swap_ab_serves(m_runtime, static_N, swap_bm):
                 blockwise_fp8_matmul[
                     transpose_b=transpose_b,
                     a_scales_type=a_scales_type,
@@ -2888,6 +2947,19 @@ def blockwise_scaled_fp8_with_epilogue[
                     # Folds to the tiny-M kernel when the swap gate is off, so
                     # no swap-AB instantiation exists for 64-wide scales.
                     swap_ab=use_swap_ab,
+                ](c, a, b, a_scales, b_scales, ctx)
+            elif use_wide_swap and _swap_ab_serves(
+                m_runtime, static_N, swap_bm, swap_wide_n
+            ):
+                blockwise_fp8_matmul[
+                    transpose_b=transpose_b,
+                    a_scales_type=a_scales_type,
+                    b_scales_type=b_scales_type,
+                    config=swap_wide_config,
+                    n_scale_granularity=scales_granularity_mnk[1],
+                    pdl_level=pdl_level,
+                    # Folds to the tiny-M kernel when this tile is off.
+                    swap_ab=use_wide_swap,
                 ](c, a, b, a_scales, b_scales, ctx)
             elif m_runtime <= tiny_m_max:
                 blockwise_fp8_matmul[

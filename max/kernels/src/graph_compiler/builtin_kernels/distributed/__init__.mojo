@@ -27,7 +27,7 @@ import extensibility
 # ===-----------------------------------------------------------------------===#
 # Kernel imports
 # ===-----------------------------------------------------------------------===#
-from comm.allgather import allgather, allgather_rows_slice
+from comm.allgather import allgather
 from comm.allreduce import allreduce
 from comm.alltoall import all_to_all
 
@@ -671,7 +671,14 @@ struct DistributedAllToAll:
         ](uninitialized=True)
         var num_elements = Array[Int, num_devices](uninitialized=True)
         var in_inner = Array[Int, num_devices](uninitialized=True)
+        var in_offset = Array[Int, num_devices](uninitialized=True)
+        var in_row = Array[Int, num_devices](uninitialized=True)
         var out_inner = Array[Int, num_devices](uninitialized=True)
+        var max_chunk = Array[Int, num_devices](uninitialized=True)
+        # Each output's extent along the split axis sizes the chunk its
+        # device receives, and a group's chunks lie back to back there.
+        var chunk_start = 0
+        var group_max = 0
         comptime for i in range(num_devices):
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
             comptime assert conforms_to(type_of(outputs[i]), TileTensorable)
@@ -683,25 +690,39 @@ struct DistributedAllToAll:
             )
             var in_shape = inputs[i].shape()
             var out_shape = outputs[i].shape()
+            var extent = Int(in_shape[split_axis].value())
+            var chunk = Int(out_shape[split_axis].value())
+            comptime if split_axis == concat_axis:
+                chunk //= group_size
+            var outer = 1
+            comptime for d in range(split_axis):
+                outer *= Int(in_shape[d].value())
+            var inner = 1
+            comptime for d in range(split_axis + 1, rank):
+                inner *= Int(in_shape[d].value())
+            comptime if i % group_size == 0:
+                chunk_start = 0
+                group_max = 0
             num_elements[i] = Int(in_shape.product())
-            if Int(out_shape.product()) != num_elements[i]:
-                raise Error(
-                    "all_to_all: an output does not hold its input's elements"
-                )
-            if Int(in_shape[split_axis].value()) % group_size != 0:
-                raise Error(
-                    String(
-                        "all_to_all: split axis of size ",
-                        Int(in_shape[split_axis].value()),
-                        " does not divide into ",
-                        group_size,
-                        " chunks",
+            in_inner[i] = chunk * inner
+            in_offset[i] = chunk_start * inner
+            in_row[i] = extent * inner
+            chunk_start += chunk
+            group_max = max(group_max, outer * in_inner[i])
+            if Int(out_shape.product()) != outer * in_inner[i] * group_size:
+                raise Error("all_to_all: an output does not hold its chunks")
+            comptime if i % group_size == group_size - 1:
+                if chunk_start != extent:
+                    raise Error(
+                        String(
+                            "all_to_all: chunks summing to ",
+                            chunk_start,
+                            " do not tile a split axis of size ",
+                            extent,
+                        )
                     )
-                )
-            var inner_in = 1
-            comptime for d in range(split_axis, rank):
-                inner_in *= Int(in_shape[d].value())
-            in_inner[i] = inner_in // group_size
+                comptime for j in range(i + 1 - group_size, i + 1):
+                    max_chunk[j] = group_max
             var inner_out = 1
             comptime for d in range(concat_axis, rank):
                 inner_out *= Int(out_shape[d].value())
@@ -732,7 +753,10 @@ struct DistributedAllToAll:
             imm out_ptrs,
             imm num_elements,
             imm in_inner,
+            imm in_offset,
+            imm in_row,
             imm out_inner,
+            imm max_chunk,
             imm rank_sigs,
             imm dev_ctxs_input,
         }:
@@ -741,7 +765,10 @@ struct DistributedAllToAll:
                 out_ptrs[index],
                 num_elements[index],
                 in_inner[index],
+                in_offset[index],
+                in_row[index],
                 out_inner[index],
+                max_chunk[index],
                 rank_sigs,
                 dev_ctxs_input[index],
                 index,
@@ -765,7 +792,6 @@ struct DistributedAllGather:
         //,
         _trace_name: StaticString,
         group_size: Int = 0,
-        slice_rows: Bool = False,
     ](
         outputs: TensorTuple[*Outs],
         inputs: TensorTuple[*Ins],
@@ -782,10 +808,6 @@ struct DistributedAllGather:
             group_size: Number of devices per allgather group; must be at
                 least 1 and must evenly divide the total number of devices
                 (defaults to 0).
-            slice_rows: Whether each device receives only its own contiguous
-                block of `dim0 / num_devices` rows of every gathered piece
-                rather than the whole piece (see `allgather_rows_slice`).
-                Requires one full-world group.
 
         Args:
             outputs: Output tensors (one per GPU) to store gathered results.
@@ -876,93 +898,27 @@ struct DistributedAllGather:
                 row_major(Int(outputs[i].shape().product())),
             )
 
-        comptime if slice_rows:
-            comptime assert (
-                group_size == num_devices
-            ), "slice_rows requires one full-world allgather group"
-            comptime assert rank >= 2, "slice_rows needs a row axis to slice"
-            var rows = Int(inputs[0].shape()[0].value())
-            var row_elems = 1
-            comptime for dim in range(1, rank):
-                row_elems *= Int(inputs[0].shape()[dim].value())
-            if row_elems == 0:
-                if rows % num_devices != 0:
-                    raise Error(
-                        "allgather_rows_slice requires the row count to be a"
-                        " multiple of the device count"
-                    )
-                comptime for i in range(num_devices):
-                    if (
-                        Int(inputs[i].shape()[0].value()) != rows
-                        or Int(inputs[i].shape().product()) != 0
-                    ):
-                        raise Error(
-                            "allgather_rows_slice requires empty shards with"
-                            " the same row count on every device"
-                        )
-                comptime for i in range(num_devices * group_size):
-                    if Int(outputs[i].shape().product()) != 0:
-                        raise Error(
-                            "allgather_rows_slice: an output buffer is not"
-                            " one row block"
-                        )
-                return
-            # `group_size == num_devices` here, which the array length can't
-            # see through.
-            var slice_out_tensors = Array[
-                OutputTensorType, num_devices * num_devices
-            ](
-                fill_with_unrolled=lambda [i: Int]() -> OutputTensorType: (
-                    out_tensors[i]
-                )
+        @inline(.always)
+        @__allow_legacy_any_origin_fields
+        def launch_allgather[
+            index: Int
+        ]() raises {
+            imm in_tensors,
+            imm out_tensors,
+            imm rank_sigs,
+            imm dev_ctxs_input,
+        }:
+            allgather[ngpus=num_devices, group_size=group_size](
+                in_tensors,
+                out_tensors,
+                rank_sigs,
+                dev_ctxs_input[index],
+                index,
             )
 
-            @inline(.always)
-            @__allow_legacy_any_origin_fields
-            def launch_rows_slice[
-                index: Int
-            ]() raises {
-                imm in_tensors,
-                imm slice_out_tensors,
-                imm rank_sigs,
-                imm dev_ctxs_input,
-                imm row_elems,
-            }:
-                allgather_rows_slice[ngpus=num_devices](
-                    in_tensors,
-                    slice_out_tensors,
-                    rank_sigs,
-                    row_elems,
-                    dev_ctxs_input[index],
-                    index,
-                )
-
-            _launch_device_collective[num_devices](
-                launch_rows_slice, dev_ctxs_input.copy()
-            )
-        else:
-
-            @inline(.always)
-            @__allow_legacy_any_origin_fields
-            def launch_allgather[
-                index: Int
-            ]() raises {
-                imm in_tensors,
-                imm out_tensors,
-                imm rank_sigs,
-                imm dev_ctxs_input,
-            }:
-                allgather[ngpus=num_devices, group_size=group_size](
-                    in_tensors,
-                    out_tensors,
-                    rank_sigs,
-                    dev_ctxs_input[index],
-                    index,
-                )
-
-            _launch_device_collective[num_devices](
-                launch_allgather, dev_ctxs_input.copy()
-            )
+        _launch_device_collective[num_devices](
+            launch_allgather, dev_ctxs_input.copy()
+        )
 
 
 @extensibility.register("mo.distributed.broadcast")
@@ -1186,7 +1142,8 @@ struct DistributedScatter:
 
 
 @extensibility.register(
-    "mo.composite.distributed.allreduce_add_rms_norm_quant_fp8"
+    "mo.composite.distributed.allreduce_add_rms_norm_quant_fp8",
+    extensibility.CUDA | extensibility.HIP | extensibility.METAL,
 )
 struct DistributedAllReduceAddRMSNormQuantFP8:
     """Registers the `mo.composite.distributed.allreduce_add_rms_norm_quant_fp8` graph op with the graph compiler.

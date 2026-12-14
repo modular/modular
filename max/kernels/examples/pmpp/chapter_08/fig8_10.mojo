@@ -17,6 +17,7 @@ from std.itertools import product
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
+from std.memory import unsafe_stack_allocation
 
 # ========================== TILING CONFIGURATION ==========================
 comptime STENCIL_WIDTH = 7
@@ -47,21 +48,21 @@ def stencil_kernel(
     # `Int` is not device-passable; widen the fixed-width arg.
     var N = Int(n_dev)
     # Allocate shared memory for three 2D planes
-    @__address_space(.shared)
-    var prev_in_s_storage = Array[Float32, IN_TILE_DIM * IN_TILE_DIM](
-        uninitialized=True
-    )
-    var prev_in_s = prev_in_s_storage.unsafe_ptr()
-    @__address_space(.shared)
-    var curr_in_s_storage = Array[Float32, IN_TILE_DIM * IN_TILE_DIM](
-        uninitialized=True
-    )
-    var curr_in_s = curr_in_s_storage.unsafe_ptr()
-    @__address_space(.shared)
-    var next_in_s_storage = Array[Float32, IN_TILE_DIM * IN_TILE_DIM](
-        uninitialized=True
-    )
-    var next_in_s = next_in_s_storage.unsafe_ptr()
+    var prev_in_s = unsafe_stack_allocation[
+        IN_TILE_DIM * IN_TILE_DIM,
+        Float32,
+        address_space=.shared,
+    ]()
+    var curr_in_s = unsafe_stack_allocation[
+        IN_TILE_DIM * IN_TILE_DIM,
+        Float32,
+        address_space=.shared,
+    ]()
+    var next_in_s = unsafe_stack_allocation[
+        IN_TILE_DIM * IN_TILE_DIM,
+        Float32,
+        address_space=.shared,
+    ]()
 
     # Get thread and block indices (only x and y, no z)
     var tx = thread_idx.x

@@ -18,9 +18,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from max import functional as F
-from max.nn import Linear, Module
+from max.nn import Module
 from max.nn._graph_ops import flash_attention_gpu as _flash_attention_gpu
 from max.nn.attention_mask import MHAMaskVariant
+from max.nn.common_layers.linear import ColumnParallelLinear, RowParallelLinear
 from max.tensor import Tensor
 
 if TYPE_CHECKING:
@@ -52,10 +53,13 @@ class EncoderAttention(Module[..., Tensor]):
         q_dim = head_dim * num_attention_heads
         kv_dim = head_dim * num_key_value_heads
 
-        self.q_proj = Linear(hidden_size, q_dim, bias=False)
-        self.k_proj = Linear(hidden_size, kv_dim, bias=False)
-        self.v_proj = Linear(hidden_size, kv_dim, bias=False)
-        self.o_proj = Linear(q_dim, hidden_size, bias=False)
+        # Each device holds the projections of its own heads. Query head h
+        # reads key/value head h // (n_heads // n_kv_heads), so a device
+        # also holds the key/value heads that its query heads read.
+        self.q_proj = ColumnParallelLinear(hidden_size, q_dim, bias=False)
+        self.k_proj = ColumnParallelLinear(hidden_size, kv_dim, bias=False)
+        self.v_proj = ColumnParallelLinear(hidden_size, kv_dim, bias=False)
+        self.o_proj = RowParallelLinear(q_dim, hidden_size, bias=False)
 
     def _apply_rope(self, x: Tensor, rope: RotaryEmbedding) -> Tensor:
         """Apply rotary position embedding (non-interleaved format).
@@ -73,9 +77,9 @@ class EncoderAttention(Module[..., Tensor]):
 
         # ``rope.freqs_cis`` is precomputed on CPU (see the encoder's
         # ``__init__``) to match the legacy graph API's ``max.nn.legacy``
-        # RotaryEmbedding precision; transfer the slice to ``x.device``
-        # so the bf16 multiplication below stays on-device.
-        freqs_cis = rope.freqs_cis.to(x.device)
+        # RotaryEmbedding precision; transfer the table to the devices of
+        # ``x`` so the bf16 multiplication below stays on-device.
+        freqs_cis = rope.freqs_cis.to(x.mesh)
         freqs = freqs_cis[:seq_len, :]
 
         if len(freqs.shape) == 2:
@@ -160,6 +164,9 @@ class EncoderAttention(Module[..., Tensor]):
             mask_variant=MHAMaskVariant.CAUSAL_MASK,
             scale=self.scale,
         )
+        # The kernel has no sharding rule. Each device runs it on its own
+        # heads, so the result is split by heads the same way ``q`` is.
+        attn_out = attn_out.rebind_mapping(q.mapping)
 
         attn_out = F.squeeze(attn_out, 0)
         attn_out = F.reshape(attn_out, (total_seq_len, -1))

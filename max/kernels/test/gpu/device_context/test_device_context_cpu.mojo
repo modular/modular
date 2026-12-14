@@ -101,7 +101,7 @@ def _overwrite_stack():
 def test_func_outlives_enqueuing_frame(ctx: DeviceContext) raises:
     # The task must not read the closure from `_enqueue_increment`'s frame,
     # which is gone and overwritten before the gate lets the task run.
-    var gate = OwnedPointer(init_with=lambda () -> Atomic[Int64]: {0})
+    var gate = OwnedPointer[Atomic[Int64]](init_with=lambda (): {0})
     var counter = OwnedPointer[Int](0)
 
     def wait_for_gate() {imm} -> None:
@@ -130,7 +130,7 @@ def _enqueue_marks(
 
 def test_range_outlives_enqueuing_frame(ctx: DeviceContext) raises:
     comptime count = 8
-    var gate = OwnedPointer(init_with=lambda () -> Atomic[Int64]: {0})
+    var gate = OwnedPointer[Atomic[Int64]](init_with=lambda (): {0})
     var marks = List[Int](length=count, fill=0)
 
     def wait_for_gate() {imm} -> None:

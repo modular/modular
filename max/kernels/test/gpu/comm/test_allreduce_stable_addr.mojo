@@ -131,10 +131,8 @@ def stable_allreduce_test[
     for i in range(ngpus):
         ctxs[i].synchronize()
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # Built over the slots before either slot holds a pointer; no data
@@ -149,8 +147,8 @@ def stable_allreduce_test[
     comptime OutType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
     ]
-    var out_tensors = Array[_, ngpus](
-        fill_with=lambda (i: Int) {mut out_dev, imm} -> OutType: TileTensor(
+    var out_tensors = Array[OutType, ngpus](
+        fill_with=lambda i {mut out_dev, imm}: TileTensor(
             out_dev[i], row_major(length)
         ).as_unsafe_any_origin()
     )

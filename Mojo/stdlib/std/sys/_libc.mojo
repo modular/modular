@@ -28,7 +28,7 @@ from std.ffi import (
     external_call,
     CStringSpan,
 )
-from std.memory import MaybeUninit
+from std.memory import ImmOpaquePointer, MaybeUninit, MutOpaquePointer
 from std.sys import CompilationTarget
 from std.sys.info import platform_map
 from std.testing._ffi import CField

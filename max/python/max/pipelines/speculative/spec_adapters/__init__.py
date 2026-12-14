@@ -47,7 +47,12 @@ from ..block_driver import BlockBatch, BlockProposer
 from ..config import SpeculativeConfig
 from ..driver import SequentialBatch, SequentialProposer
 from ..spec_target import Verified
-from .target_adapter import STAGE_BOUNDARY, TargetAdapter
+from .target_adapter import (
+    STAGE_BOUNDARY,
+    SpecGraphTrace,
+    TargetAdapter,
+    TracedSpecGraph,
+)
 
 HISPARSE_INPUTS = "hisparse_inputs"
 """The key of a driver batch's ``extra`` that holds the target's HiSparse
@@ -60,6 +65,8 @@ does, because its latent and indexer stay fully resident."""
 __all__ = [
     "HISPARSE_INPUTS",
     "STAGE_BOUNDARY",
+    "SpecGraphTrace",
+    "TracedSpecGraph",
     "VerifyFn",
     "batch_distributed_buffers",
     "batch_replay_buffers",
@@ -72,6 +79,7 @@ __all__ = [
     "ep_tail",
     "extra",
     "fold_index_glue",
+    "graph_trace",
     "has_adapter",
     "hisparse_input_types",
     "host_token_domain",
@@ -235,6 +243,7 @@ def verify_for(
     target_config: Any,
     hidden_states: ReturnHiddenStates,
     draft_config: Any,
+    method: str,
 ) -> VerifyFn:
     """Returns how a built target module verifies under a spec-decode driver.
 
@@ -244,8 +253,11 @@ def verify_for(
         target_config: The config it was built from.
         hidden_states: The hidden states it was built to return.
         draft_config: The config the draft was built from.
+        method: The speculative method the driver builds, which selects
+            the target's per-method adapter when it has one (the dfly
+            verify, say, over the trunk's DSpark form).
     """
-    return _target_adapter(target_arch).verify(
+    return _adapter(target_arch, method).verify(
         target, target_config, hidden_states, draft_config
     )
 
@@ -321,7 +333,9 @@ def check(
     target_arch: str, speculative: SpeculativeConfig, structured_output: bool
 ) -> None:
     """Raises if the target can't verify under the speculative config."""
-    _adapter(target_arch).check(speculative, structured_output)
+    _adapter(target_arch, speculative.speculative_method).check(
+        speculative, structured_output
+    )
 
 
 def relaxed_thinking_acceptance(target_arch: str) -> bool:
@@ -347,6 +361,16 @@ def host_token_domain(target_arch: str) -> bool:
     Its drafts and sampling parameters go with them.
     """
     return _adapter(target_arch).host_token_domain
+
+
+def graph_trace(
+    target_arch: str, pipeline_config: Any, max_batch_size: int
+) -> SpecGraphTrace | None:
+    """Returns how the target traces the fused ModuleV3 graph itself.
+
+    ``None`` for a target whose graph traces once over symbolic dims.
+    """
+    return _adapter(target_arch).graph_trace(pipeline_config, max_batch_size)
 
 
 def prepares_every_batch(target_arch: str) -> bool:
@@ -396,6 +420,7 @@ def verifies_per_row(
     data_parallel_degree: int = 1,
     hisparse: bool = False,
     decode_context_parallel_degree: int = 1,
+    n_devices: int = 1,
 ) -> bool:
     """Returns whether ``method``'s verify wires per-row prefix selection.
 
@@ -412,6 +437,7 @@ def verifies_per_row(
             data_parallel_degree=data_parallel_degree,
             hisparse=hisparse,
             decode_context_parallel_degree=decode_context_parallel_degree,
+            n_devices=n_devices,
         )
         is None
     )
@@ -445,6 +471,7 @@ def per_row_verify_layout_error(
     data_parallel_degree: int,
     hisparse: bool,
     decode_context_parallel_degree: int,
+    n_devices: int,
 ) -> str | None:
     """Returns why the target cannot serve per-row verify on this layout.
 
@@ -455,7 +482,10 @@ def per_row_verify_layout_error(
     if adapter is None or adapter.per_row_verify_layout_error is None:
         return None
     return adapter.per_row_verify_layout_error(
-        data_parallel_degree, hisparse, decode_context_parallel_degree
+        data_parallel_degree,
+        hisparse,
+        decode_context_parallel_degree,
+        n_devices,
     )
 
 
@@ -648,7 +678,7 @@ def block_proposer(
 
     ``None`` for every other draft, which its method's proposer runs.
     """
-    return _adapter(target_arch).block_proposer(
+    return _adapter(target_arch, speculative.speculative_method).block_proposer(
         verify, draft, draft_config, speculative
     )
 
@@ -666,6 +696,6 @@ def sequential_proposer(
 
     ``None`` for every other draft, which its method's proposer runs.
     """
-    return _adapter(target_arch).sequential_proposer(
-        verify, draft, draft_config, speculative
-    )
+    return _adapter(
+        target_arch, speculative.speculative_method
+    ).sequential_proposer(verify, draft, draft_config, speculative)

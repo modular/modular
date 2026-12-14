@@ -20,17 +20,17 @@
 from std.builtin.globals import global_constant
 
 
-__union Flag(ImplicitlyCopyable):
+union Flag(ImplicitlyCopyable):
     case value(Bool)
     case none()
 
 
-__union Word(ImplicitlyCopyable):
+union Word(ImplicitlyCopyable):
     case value(Int)
     case none()
 
 
-__union Uneven(ImplicitlyCopyable):
+union Uneven(ImplicitlyCopyable):
     case aligned(SIMD[DType.int64, 4])
     case wide(Int64, Int64, Int64, Int64, Int64)
 
@@ -93,7 +93,7 @@ def print_uneven(value: Uneven):
             print("wide", a, b, c, d, e)
 
 
-__union NamedEvent(ImplicitlyCopyable):
+union NamedEvent(ImplicitlyCopyable):
     case aligned(SIMD[DType.float32, 4])
     case wide(UInt32, UInt32, UInt32, UInt32, UInt32)
     case named(StaticString)
@@ -117,13 +117,13 @@ struct Callback(ImplicitlyCopyable):
     var b: Int
 
 
-__union Event(ImplicitlyCopyable):
+union Event(ImplicitlyCopyable):
     case aligned(SIMD[DType.int64, 2])
     case callback(Callback)
     case bytes(Int64, Int64, Int64)
 
 
-__union Action(ImplicitlyCopyable):
+union Action(ImplicitlyCopyable):
     case number(Int)
     case named(Int, StaticString)
     case call(Int, Callback)
@@ -146,7 +146,7 @@ def read_named() abi(.mojo) -> Pointer[Action, ImmStaticOrigin]:
 
 
 # LLVM-DAG: @global_constant{{(_[0-9]+)?}} = internal constant <{{.*}}i8 5{{.*}}ptr @{{.*}}::add{{.*}}align 8
-# TYPE-DAG: getelementptr { { i64, [3 x i64] }, i8 }
+# TYPE-DAG: getelementptr { { i64, ptr, i64, i64 }, i8 }
 @export
 def read_action() abi(.mojo) -> Pointer[Action, ImmStaticOrigin]:
     return Pointer(to=global_constant[Action.call(5, Callback(add, 11, 23))]())

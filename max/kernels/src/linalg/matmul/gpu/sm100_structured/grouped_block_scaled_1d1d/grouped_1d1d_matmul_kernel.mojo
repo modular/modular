@@ -41,7 +41,7 @@ from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.collections import Array, Optional
 from std.bit import count_trailing_zeros
 from std.math import align_up, ceildiv
-from std.memory import Pointer, bitcast
+from std.memory import MutOpaquePointer, Pointer, bitcast
 from max.gpu.compute.mma import st_matrix
 from std.math.uutils import ufloordiv, umod
 from std.sys import align_of, get_defined_int, size_of

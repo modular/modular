@@ -684,12 +684,19 @@ class Attention(Module[..., Tensor]):
         self,
         swa: PagedCacheValues,
         comp: PagedCacheValues | None,
-        layer_swa: Tensor,
+        layer_swa: Tensor | None,
         layer_comp: Tensor,
         rows: RaggedRows,
         swa_begin: Tensor,
         comp_indices: Tensor | None,
     ) -> Tensor:
+        """Builds this step's index list.
+
+        ``layer_swa=None`` builds the leaf's layer-0 list, which every layer
+        of the leaf reads at its own page offset.
+        """
+        if layer_swa is None:
+            layer_swa = F.constant(0, DType.uint32, device=DeviceRef.CPU())
         positions = live_positions(rows)
         none = F.constant(-1, DType.int32, rows.positions.mapping)
         selected = None
@@ -710,6 +717,27 @@ class Attention(Module[..., Tensor]):
             comp,
             layer_comp,
             self.compress_ratio,
+        )
+
+    def index_list(
+        self,
+        swa: PagedCacheValues,
+        comp: PagedCacheValues | None,
+        layer_comp: Tensor,
+        rows: RaggedRows,
+        swa_begin: Tensor,
+        comp_indices: Tensor | None,
+    ) -> Tensor:
+        """The list this layer's selection group shares.
+
+        One launch builds the window leaf's layer-0 slots and this selection's
+        compressed slots; every layer of the group, this one included, reads
+        the window part at its own page offset (``Attention.forward``'s
+        ``window_offset``). Only the selection's owner builds it: a reuse
+        layer receives it from its source.
+        """
+        return self._index_list(
+            swa, comp, None, layer_comp, rows, swa_begin, comp_indices
         )
 
     def _folds_inverse_rope(self, o: Tensor) -> bool:
@@ -773,8 +801,16 @@ class Attention(Module[..., Tensor]):
         rope_table: Tensor | None = None,
         projected: Tensor | None = None,
         query: Tensor | None = None,
+        index_list: Tensor | None = None,
+        window_offset: Tensor | None = None,
     ) -> Tensor:
-        """Run attention over ragged rows, reusing staged projections when provided."""
+        """Run attention over ragged rows, reusing staged projections when provided.
+
+        ``index_list`` is this step's list from the selection's source layer
+        (:meth:`index_list` builds one when absent), and ``window_offset`` a
+        host ``[1]`` int64 of this layer's window records' byte offset into
+        the window leaf, for a list hoisted over the leaf's layers.
+        """
         swa, comp = kv
         layer_swa, layer_comp = layer_idx
         total = h_normed.shape[0]
@@ -809,14 +845,12 @@ class Attention(Module[..., Tensor]):
                 window_store_slots(swa, rows, layer_swa),
                 block_stride=swa.page_stride,
             )
-        idx = self._index_list(
-            swa,
-            comp,
-            layer_swa,
-            layer_comp,
-            rows,
-            swa_begin,
-            comp_indices,
+        idx = (
+            index_list
+            if index_list is not None
+            else self.index_list(
+                swa, comp, layer_comp, rows, swa_begin, comp_indices
+            )
         )
         kv_comp = None if comp is None else comp.kv_blocks
         comp_stride = None if comp is None else comp.page_stride
@@ -839,6 +873,7 @@ class Attention(Module[..., Tensor]):
                 prefill=prefill,
                 max_distinct_rows=PREFILL_ROWS,
                 rope_q=self.ropes_query_in_attention(q),
+                window_offset=window_offset,
             )
             return self._project_grouped(
                 self.wo_a.forward_quantized(
@@ -860,6 +895,7 @@ class Attention(Module[..., Tensor]):
             compressed_rows=self.index_topk,
             prefill=prefill,
             max_distinct_rows=PREFILL_ROWS,
+            window_offset=window_offset,
         )
         # The rule-less ``F.functional`` wrapper leaves the attention's
         # output Unknown-placed; every rank computed the same rows'

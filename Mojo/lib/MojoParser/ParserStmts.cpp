@@ -120,7 +120,9 @@ static bool isStatementThatMightHaveDecorators(Token::Kind tokenKind) {
   case Token::kw_def:
   case Token::kw_fn:
   case Token::kw_struct:
+  case Token::kw_enum:
   case Token::kw___enum:
+  case Token::kw_union:
   case Token::kw___union:
   case Token::kw_class:
   case Token::kw_from:
@@ -1091,7 +1093,9 @@ ParseResult StmtParser::parseStmt(bool onlySimpleStmt, bool &parsedCompound,
     rejectSimpleStmt(); // Not a simple_stmt.
     return parseDefFnStmt(startCursor, stmtIndent);
   case Token::kw_struct:
+  case Token::kw_enum:
   case Token::kw___enum:
+  case Token::kw_union:
   case Token::kw___union:
     rejectSimpleStmt(); // Not a simple_stmt.
     return parseStructStmt(startCursor, stmtIndent);
@@ -1707,8 +1711,9 @@ ParseResult StmtParser::parseRaiseStmt(size_t raiseIndent) {
     // A bare raise uses the error caught by the enclosing except clause. This
     // isn't correct Python semantics; see the caveat above.
     if (!caughtErrorVarDecl) {
-      emitError(loc.Start, "'raise' must live within an 'except' block or a "
-                           "function marked 'raises'")
+      emitError(loc.Start, "a bare 'raise' can only re-raise an error in an "
+                           "'except' block; raise an explicit error value "
+                           "instead")
           << loc;
       dest.resetForError(emitter);
       return success();
@@ -5757,7 +5762,7 @@ ParseResult StmtParser::parseVarStmt(LexerCursor startCursor,
       structDecl && structDecl->getOp().isEnumOrUnion()) {
     rejectDecorator();
     emitError(loc, structDecl->getOp().isEnum()
-                       ? "enums do not support 'var' fields; use '__union' to "
+                       ? "enums do not support 'var' fields; use 'union' to "
                          "store case payloads"
                        : "unions do not support 'var' fields; store state in "
                          "a case payload");
@@ -5987,13 +5992,13 @@ ParseResult StmtParser::parseAliasDeclStmtBody(LexerCursor startCursor,
   return success();
 }
 
-/// Parse a `struct`, a `__union` or an `__enum` declaration. Union and enum
+/// Parse a `struct`, an `enum` or a `union` declaration. Union and enum
 /// cases declare the state of their struct.
 ParseResult StmtParser::parseStructStmt(LexerCursor startCursor,
                                         size_t curIndent) {
   Token::Kind keyword = getToken().getKind();
-  bool isEnum = keyword == Token::kw___enum;
-  bool isUnion = keyword == Token::kw___union;
+  bool isEnum = keyword == Token::kw_enum || keyword == Token::kw___enum;
+  bool isUnion = keyword == Token::kw_union || keyword == Token::kw___union;
   StringRef kind = isUnion ? "union" : isEnum ? "enum" : "struct";
 
   // We don't support non-top level structs (yet?).
@@ -6007,6 +6012,16 @@ ParseResult StmtParser::parseStructStmt(LexerCursor startCursor,
   } else if (isa<DefASTDecl>(getParentDecl())) {
     emitTokenError(kind + " inside a function not supported here");
     nestFailure = true;
+  }
+  if (keyword == Token::kw___enum) {
+    SMLoc enumLoc = getToken().getLoc();
+    shared.emitWarning(enumLoc, "'__enum' is deprecated; use 'enum'")
+        << FixIt::replaceToken(enumLoc, "enum");
+  }
+  if (keyword == Token::kw___union) {
+    SMLoc unionLoc = getToken().getLoc();
+    shared.emitWarning(unionLoc, "'__union' is deprecated; use 'union'")
+        << FixIt::replaceToken(unionLoc, "union");
   }
   consumeToken(keyword);
 

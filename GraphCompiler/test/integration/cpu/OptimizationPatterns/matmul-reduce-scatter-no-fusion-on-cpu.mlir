@@ -1,8 +1,12 @@
 // COM: Negative case: the matmul + reduce_scatter fusion must NOT fire on
-// CPU. The fused kernel only exists for SM100 (B200) today, so on CPU
-// the original `matmul + reducescatter` decomposition must stay in the
-// graph and run via the existing standalone kernels.
+// CPU. The fused kernel is declared for GPUs only, so on CPU the original
+// `matmul + reducescatter` decomposition must stay in the graph and run via
+// the existing standalone kernels.
 // RUN: mo-opt %s --mo-pattern-fusion='target-device=cpu' | FileCheck %s
+
+!pred = !kgen.generator<!lit.generator<<"label": string, "api": string, "arch": string, "model": string>scalar<bool>>>
+#kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
+mogg.kernel.decl @matmul_reduce_scatter_sum registration = "mo.composite.distributed.matmul_reduce_scatter.sum" platform_predicate = #kgen.gen<identical(:string *(0,0), "gpu")> : !pred execute = #kf struct_params = [] is_user_defined = false
 
 mo.graph @matmul_reduce_scatter_no_fusion_on_cpu(
   %a0: !mo.tensor<[1024, 4096], bf16, cpu:0>,

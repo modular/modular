@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any, cast
@@ -34,14 +36,27 @@ from max.pipelines.architectures.wan.weight_adapters import (
     is_wan_fp8_checkpoint,
 )
 from max.pipelines.context import PixelContext, TokenBuffer
+from max.pipelines.context.exceptions import InputError
 from max.pipelines.lib.config.model_config import MAXModelConfig
 from max.pipelines.lib.model_manifest import ModelManifest
-from max.pipelines.lib.pixel_tokenizer import PixelGenerationTokenizer
+from max.pipelines.lib.pixel_tokenizer import (
+    PipelineClassName,
+    PixelGenerationTokenizer,
+)
 from max.pipelines.modeling.types import RequestID
+from max.pipelines.request import (
+    InputImageContent,
+    InputMessage,
+    InputTextContent,
+    OpenResponsesRequest,
+    OpenResponsesRequestBody,
+    UserMessage,
+)
 from max.pipelines.request.provider_options import (
     ImageProviderOptions,
     VideoProviderOptions,
 )
+from PIL import Image
 
 
 @pytest.fixture(autouse=True)
@@ -483,3 +498,78 @@ def test_wan_tokenizer_flow_shift_override_does_not_leak_across_requests(
     # Request 1 passes 7.0; request 2 falls back to the config default (3.0),
     # not the 7.0 from request 1.
     assert captured == [7.0, 3.0]
+
+
+def _png_data_uri() -> str:
+    buffer = io.BytesIO()
+    Image.new("RGB", (2, 2)).save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(
+        buffer.getvalue()
+    ).decode("ascii")
+
+
+def _responses_request(image_url: str | None) -> OpenResponsesRequest:
+    message_input: str | list[InputMessage] = "A cat"
+    if image_url is not None:
+        message_input = [
+            UserMessage(
+                content=[
+                    InputImageContent(image_url=image_url),
+                    InputTextContent(text="A cat"),
+                ]
+            )
+        ]
+    return OpenResponsesRequest(
+        request_id=RequestID(),
+        body=OpenResponsesRequestBody(model="wan", input=message_input),
+    )
+
+
+def _pixel_tokenizer(class_name: PipelineClassName) -> Any:
+    # Skips __init__, which loads the checkpoint's tokenizer and configs; the
+    # media checks run before anything else ``new_context`` touches.
+    tokenizer = cast(Any, object.__new__(PixelGenerationTokenizer))
+    tokenizer._pipeline_class_name = class_name
+    return tokenizer
+
+
+@pytest.mark.parametrize(
+    "class_name,image_url,message",
+    [
+        pytest.param(
+            PipelineClassName.WAN,
+            _png_data_uri(),
+            "text-to-video and doesn't accept an input image",
+            id="t2v_with_image",
+        ),
+        pytest.param(
+            PipelineClassName.WAN_I2V,
+            None,
+            "image-to-video and requires an input_image",
+            id="i2v_without_image",
+        ),
+        pytest.param(
+            PipelineClassName.WAN_I2V,
+            "data:image/png;base64," + base64.b64encode(b"text").decode(),
+            "couldn't be decoded as an image",
+            id="bytes_not_an_image",
+        ),
+        pytest.param(
+            PipelineClassName.WAN_I2V,
+            "data:image/png;base64,<base64-encoded-image>",
+            "couldn't be decoded as an image",
+            id="malformed_data_uri",
+        ),
+    ],
+)
+def test_pixel_tokenizer_rejects_media_the_model_cannot_use(
+    class_name: PipelineClassName, image_url: str | None, message: str
+) -> None:
+    """Media the model can't use is an InputError, which serves as a 400.
+
+    Regression: these requests reached the model worker and failed there,
+    so ``/v1/responses`` returned a bare 500 (MXSERV-1210).
+    """
+    tokenizer = _pixel_tokenizer(class_name)
+    with pytest.raises(InputError, match=message):
+        asyncio.run(tokenizer.new_context(_responses_request(image_url)))

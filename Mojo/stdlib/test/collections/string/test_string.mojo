@@ -71,7 +71,7 @@ def test_constructors() raises:
 def test_copy() raises:
     var s0 = "find"
     var s1 = String(s0)
-    s1.unsafe_as_bytes_mut().unsafe_ptr()[unsafe_offset=3] = Byte(ord("e"))
+    s1.unsafe_as_bytes_mut().unsafe_ptr().unsafe_offset(3)[] = Byte(ord("e"))
     assert_equal("find", s0)
     assert_equal("fine", s1)
 
@@ -1425,8 +1425,8 @@ def test_string_char_slices_iter() raises:
             var byte_len = v.byte_length()
             for i in range(byte_len):
                 assert_equal(
-                    ptr[unsafe_offset=byte_idx + i],
-                    v.as_bytes().unsafe_ptr()[unsafe_offset=i],
+                    ptr.unsafe_offset(byte_idx + i)[],
+                    v.as_bytes().unsafe_ptr().unsafe_offset(i)[],
                 )
             byte_idx += byte_len
             amnt_characters += 1
@@ -1750,7 +1750,7 @@ def test_as_c_string_span_empty() raises:
     assert_true(string.capacity_bytes() > 0)
     # Safe to index `string.byte_length()` as this has a nul terminator
     assert_equal(
-        string.as_bytes().unsafe_ptr()[unsafe_offset=string.byte_length()], 0
+        string.as_bytes().unsafe_ptr().unsafe_offset(string.byte_length())[], 0
     )
     assert_true(string.as_bytes() == cslice.as_bytes())
 
@@ -1760,7 +1760,7 @@ def test_as_c_string_span_inlined() raises:
     var cslice = string.as_c_string_span()
     # Safe to index `string.byte_length()` as this has a nul terminator
     assert_equal(
-        string.as_bytes().unsafe_ptr()[unsafe_offset=string.byte_length()], 0
+        string.as_bytes().unsafe_ptr().unsafe_offset(string.byte_length())[], 0
     )
     assert_true(string.as_bytes() == cslice.as_bytes())
 
@@ -1770,7 +1770,7 @@ def test_as_c_string_span_heap() raises:
     var cslice = string.as_c_string_span()
     # Safe to index `string.byte_length()` as this has a nul terminator
     assert_equal(
-        string.as_bytes().unsafe_ptr()[unsafe_offset=string.byte_length()], 0
+        string.as_bytes().unsafe_ptr().unsafe_offset(string.byte_length())[], 0
     )
     assert_true(string.as_bytes() == cslice.as_bytes())
 
@@ -1795,7 +1795,7 @@ def test_sso() raises:
     assert_equal(s.byte_length(), 5)
     assert_equal(s._is_inline(), False)
     assert_equal(s._has_nul_terminator(), True)
-    assert_equal(s.as_bytes().unsafe_ptr()[unsafe_offset=s.byte_length()], 0)
+    assert_equal(s.as_bytes().unsafe_ptr().unsafe_offset(s.byte_length())[], 0)
 
     # Adding a single char should remove the nul terminator and inline it.
     s += "f"
@@ -1812,7 +1812,7 @@ def test_sso() raises:
     assert_equal(s.capacity_bytes(), 55)
     assert_equal(s._is_inline(), False)
     assert_equal(s._has_nul_terminator(), True)
-    assert_equal(s.as_bytes().unsafe_ptr()[unsafe_offset=s.byte_length()], 0)
+    assert_equal(s.as_bytes().unsafe_ptr().unsafe_offset(s.byte_length())[], 0)
 
     # Modifying it should remove the nul terminator.
     s += "f"

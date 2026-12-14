@@ -2,6 +2,9 @@ load("//bazel:api.bzl", "modular_py_binary", "modular_py_library", "pkg_files", 
 
 package(default_visibility = ["//max:consumers"])
 
+# Ruff reads this config from the file system; no rule consumes it.
+exports_files(["ruff.toml"])
+
 modular_py_library(
     name = "benchmark_serving_lib",
     srcs = glob(

@@ -95,8 +95,10 @@ ASTType LIT::getBoundCoroutineType(ASTDecl &declScope, const ExprNode *expr,
                                    FnTypeGeneratorType sig, TypedAttr origin) {
   auto &shared = declScope.getShared();
   SMLoc loc = expr->getLoc();
-  ASTDecl *decl = sig.isThrows() ? shared.getBuiltinRaisingCoroutineType(loc)
-                                 : shared.getBuiltinCoroutineType(loc);
+  // Async functions may not raise (the parser rejects `__async def ...
+  // raises`), so `Coroutine` is the only type a call site can materialize.
+  assert(!sig.isThrows() && "'__async' functions may not 'raise'");
+  ASTDecl *decl = shared.getBuiltinCoroutineType(loc);
   if (!decl) {
     shared.emitError(loc,
                      "internal error: could not find builtin 'Coroutine' type");

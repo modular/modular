@@ -48,7 +48,6 @@ from .optional import Optional
 # ===-----------------------------------------------------------------------===#
 
 
-@fieldwise_init
 struct _ListIter[
     mut: Bool,
     //,
@@ -75,26 +74,41 @@ struct _ListIter[
     var _data: Pointer[Self.T, Self.origin]
     var _length: Int
 
+    # Written out instead of `@fieldwise_init` so that creating an iterator does
+    # not count as an access to the list's elements.
     @inline(.always)
-    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        return self.copy()
+    def __init__(
+        out self, index: Int, data: Pointer[Self.T, Self.origin], length: Int
+    ) __accesses(none Self.origin):
+        self._index = index
+        self._data = data
+        self._length = length
+
+    @inline(.always)
+    def __iter__(
+        ref self,
+    ) -> Self.IteratorType[origin_of(self)] __accesses(none Self.origin):
+        # `self.copy()` counts as an access through `Self.origin`.
+        return Self(self._index, self._data, self._length)
 
     def __next__(
         mut self,
-    ) raises StopIteration -> ref[Self.origin] Self.Element:
+    ) raises StopIteration -> ref[Self.origin] Self.Element __accesses(
+        none Self.origin
+    ):
         comptime if Self.forward:
             if self._index >= self._length:
                 raise StopIteration()
             self._index += 1
-            return self._data[unsafe_offset=self._index - 1]
+            return self._data.unsafe_offset(self._index - 1)[]
         else:
             if self._index <= 0:
                 raise StopIteration()
             self._index -= 1
-            return self._data[unsafe_offset=self._index]
+            return self._data.unsafe_offset(self._index)[]
 
     @inline(.always)
-    def bounds(self) -> Tuple[Int, Optional[Int]]:
+    def bounds(self) -> Tuple[Int, Optional[Int]] __accesses(none Self.origin):
         var iter_len: Int
 
         comptime if Self.forward:
@@ -640,15 +654,7 @@ struct List[T: AnyType, /](
         print("x and y are equal" if x == y else "x and y are not equal")
         ```
         """
-        if len(self) != len(other):
-            return False
-
-        var index = 0
-        for element in self:
-            if element != other[index]:
-                return False
-            index += 1
-        return True
+        return Span(self) == Span(other)
 
     @stable(since="1.3")
     def __hash__[
@@ -1241,7 +1247,7 @@ struct List[T: AnyType, /](
         _ = (
             self._storage.storage()
             ._unchecked_subspan(start=self._len, end=new_length)
-            .unsafe_init_with(lambda (_i: Int) -> Self.T: fill.copy())
+            .unsafe_init_with(lambda _i: fill.copy())
         )
         self._len = new_length
 
@@ -1479,7 +1485,7 @@ struct List[T: AnyType, /](
         var allocation = list.unsafe_take_allocation() # list is now empty
         var ptr = allocation.unsafe_ptr()
         for idx in range(4):
-            print(ptr[unsafe_offset=idx], end=" ")
+            print(ptr.unsafe_offset(idx)[], end=" ")
         print() # Output: 1 2 3 4
         # Free the storage.
         dealloc(allocation^)
@@ -1527,9 +1533,7 @@ struct List[T: AnyType, /](
 
         return Self(
             length=len(r),
-            fill_with=lambda (idx: Int) -> Self.T: self[
-                start + idx * step
-            ].copy(),
+            fill_with=lambda idx: self[start + idx * step].copy(),
         )
 
     @stable(since="1.0")

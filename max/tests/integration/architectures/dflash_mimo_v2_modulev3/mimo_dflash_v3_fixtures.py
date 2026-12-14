@@ -23,18 +23,21 @@ so a build needs no accelerator and runs anywhere bazel does.
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Iterator
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
+import pytest
 from max import functional as F
 from max.driver import Buffer
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.type import Shape
 from max.graph.weights import WeightData, Weights
+from max.nn import _graph_ops as kernels
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
@@ -88,6 +91,23 @@ TAPS = [1, 3]
 SAMPLEABLE = 448
 DRAFT_HIDDEN = 4096
 """The drafter config's ``hidden_size``, which the mask embedding shares."""
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _sm10x_pin() -> Iterator[None]:
+    """Pins the SM100 shape paths for the importing module, then restores
+    them.
+
+    The builds and stages trace under the pin, and the pin is
+    process-wide state on the kernels module, so it is restored rather
+    than left for every later test in the process.
+    """
+    real = kernels._is_sm10x_gpu
+    kernels._is_sm10x_gpu = lambda: True
+    try:
+        yield
+    finally:
+        kernels._is_sm10x_gpu = real
 
 
 class _FakeAttrConfig:
@@ -449,7 +469,10 @@ def build_parts(
 
 
 def pipeline_config(
-    *, structured_output: bool, data_parallel_degree: int = 1
+    *,
+    structured_output: bool,
+    data_parallel_degree: int = 1,
+    speculative: SpeculativeConfig | None = None,
 ) -> PipelineConfig:
     """What the pairing reads of a served config that prefers ModuleV3."""
     return cast(
@@ -462,7 +485,8 @@ def pipeline_config(
                     architectures=["DFlashDraftModel"]
                 )
             ),
-            speculative=SpeculativeConfig(
+            speculative=speculative
+            or SpeculativeConfig(
                 speculative_method="dflash", num_speculative_tokens=DRAFTS
             ),
             needs_bitmask_constraints=structured_output,
@@ -494,6 +518,7 @@ def build_module(
     kv_tree: MultiKVCacheParams,
     *,
     structured_output: bool,
+    speculative: SpeculativeConfig | None = None,
 ) -> _SpecDecodeModule:
     """The fused module the pairing compiles, traced on ``config``'s devices.
 
@@ -529,6 +554,7 @@ def build_module(
             pipeline_config(
                 structured_output=structured_output,
                 data_parallel_degree=dp_degree,
+                speculative=speculative,
             ),
             kv_tree,
             list(config.devices),

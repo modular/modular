@@ -8,7 +8,7 @@
 // A kernel taking `ctx: DeviceContext` and no `target` parameter is handed the
 // stub's context as is: the stub's own context is generic over its target, so
 // the caller picks it (see `unpack_device_ctx`).
-// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: OpaquePointer[MutAnyOrigin], {{.*}}: OpaquePointer[MutAnyOrigin], [[PC:.*]]: {{.*}}DeviceContext) raises:
+// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: std.memory.OpaquePointer[MutAnyOrigin], {{.*}}: std.memory.OpaquePointer[MutAnyOrigin], [[PC:.*]]: {{.*}}DeviceContext) raises:
 // CHECK-NOT: assert_cpu_target
 // CHECK:   {{.*}}.MapLowerGenericContext.execute({{.*}}, {{.*}}, [[PC]])
 mo.graph @cpu(%a: !mo.tensor<[2, 2], f32>) -> !mo.tensor<[2, 2], f32> {
@@ -17,7 +17,7 @@ mo.graph @cpu(%a: !mo.tensor<[2, 2], f32>) -> !mo.tensor<[2, 2], f32> {
 }
 
 // A bare `ctx: DeviceContext` is generic over its target as well.
-// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: OpaquePointer[MutAnyOrigin], {{.*}}: OpaquePointer[MutAnyOrigin], [[PC2:.*]]: {{.*}}DeviceContext) raises:
+// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: std.memory.OpaquePointer[MutAnyOrigin], {{.*}}: std.memory.OpaquePointer[MutAnyOrigin], [[PC2:.*]]: {{.*}}DeviceContext) raises:
 // CHECK-NOT: assert_cpu_target
 // CHECK:   {{.*}}.MapLowerOnePlainOutput.execute({{.*}}, {{.*}}, [[PC2]])
 mo.graph @bare(%a: !mo.tensor<[2, 2], f32>) -> !mo.tensor<[2, 2], f32> {

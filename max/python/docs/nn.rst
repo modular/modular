@@ -143,6 +143,17 @@ Mesh axes
    :template: autosummary/function.rst
 
    ~max.nn.common_layers.mesh_axis.dcp_axis
+   ~max.nn.common_layers.mesh_axis.replica_size
+
+Parallelism modes
+-----------------
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/class.rst
+
+   ~max.nn.parallelism.ParallelismMode
 
 Context parallelism
 -------------------
@@ -175,12 +186,21 @@ Context parallelism
 Mixture of experts
 ------------------
 
+Layers passed to ``moe_forward`` declare their accepted input layouts with
+``accepts_input_mapping``. Return additive contributions with a ``Partial``
+placement on each axis that needs summation. For a custom combination, perform
+it in ``forward`` and return the completed tensor with its resulting mapping.
+
 .. autosummary::
    :nosignatures:
    :toctree: generated
    :template: autosummary/class.rst
 
-   ~max.nn.common_layers.moe_exchange.SumsOverDevices
+   ~max.nn.common_layers.stored_experts.StackedExpertWeights
+   ~max.nn.common_layers.stored_experts.StoredExpert
+   ~max.nn.common_layers.stored_experts.StoredExpertProjection
+   ~max.nn.common_layers.stored_experts.StoredExperts
+   ~max.nn.common_layers.moe_exchange.SupportsInputMapping
 
 .. autosummary::
    :nosignatures:

@@ -18,16 +18,19 @@ from std.builtin.device_passable import (
 )
 from std.format import Writer
 from std.ffi import external_call
-from std.memory import ArcPointer, Pointer, alloc
+from std.memory import ArcPointer, MutOpaquePointer, Pointer, alloc
 from std.os import abort
 from std.sys import is_gpu, size_of
 from std.utils import Variant
 
 from max._driver.max_license.hal import Buffer
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsHostPointerV1,
-    SupportsTensorMapV1,
+from max._driver.max_license.hal.extensions.tensor_map import (
+    RawPluginTensorMap,
 )
+from max._driver.max_license.hal.extensions.traits import (
+    buffer_unsafe_host_ptr,
+)
+from max._driver.max_license.hal.plugins import ContextHandle, load_optional
 from max.gpu.host._driver_handles import (
     _DeviceBufferPtr as _HALDeviceBufferPtr,
 )
@@ -230,22 +233,28 @@ struct DeviceBuffer[dtype: DType](
         var byte_size = UInt64(size * size_of[Self.dtype]())
         var addr = UInt64(Int(ptr))
         try:
-            # The plugin rejects wrapping a null address; give the empty buffer
-            # the null memory handle that a zero-byte allocation has.
-            var buffer = ctx._impl._context[].alloc_sync(
-                0
-            ) if addr == 0 else ctx._impl._context[].wrap_memory(
+            # Plugins reject wrapping a null address, and some (Metal) wrap
+            # only memory they allocated, so an empty or null buffer takes the
+            # null memory handle of a zero-byte allocation instead.
+            var wraps = addr != 0 and byte_size != 0
+            ref hal = ctx._impl._context[]
+            var buffer = hal.wrap_memory(
                 addr, byte_size, owning=owning
-            )
-            # The plugin may give the wrapped region an address of its own.
-            # If it can't report one, keep the address we were given.
-            if addr != 0:
+            ) if wraps else hal.alloc_sync(0)
+            # As in legacy, the pointer of an empty or null buffer (an absent
+            # tensor's) stays as given: TMA descriptors and kernels take its
+            # address as is.
+            var device_ptr = rebind[Self._DevicePtr](ptr)
+            if wraps:
+                # The plugin may give the wrapped region an address of its
+                # own. If it can't report one, keep the address we were given.
                 try:
-                    addr = ctx._impl._context[].memory_get_address(buffer)
+                    addr = hal.memory_get_address(buffer)
                 except:
                     pass
+                device_ptr = Self._DevicePtr(unsafe_from_address=Int(addr))
             self._impl = Self._HAL(
-                Self._DevicePtr(unsafe_from_address=Int(addr)),
+                device_ptr,
                 ctx.copy().into_unknown_target(),
                 ArcPointer(
                     _HALBufferInner(buffer^.into_unknown_target(), addr, None)
@@ -272,8 +281,8 @@ struct DeviceBuffer[dtype: DType](
         comptime guard not use_legacy_backend() else:
             return Self(_impl=Self._Legacy.empty(context._impl))
 
-        # `empty` has no error channel, and only a broken plugin refuses to
-        # wrap zero bytes.
+        # `empty` has no error channel, and only a broken plugin refuses a
+        # zero-byte allocation.
         try:
             return Self(
                 context, Self._DevicePtr.unsafe_dangling(), 0, owning=False
@@ -298,12 +307,15 @@ struct DeviceBuffer[dtype: DType](
             self._impl._to_device_type(encoder, target)
             return
 
-        # `device_ptr` raises an error for an empty buffer, so nothing is
-        # encoded.
+        # An empty buffer has no `DevicePointer`. Pass the address that the
+        # backend gives it, so that the argument slot is always written.
+        if len(self) == 0:
+            self._impl._device_ptr._to_device_type(encoder, target)
+            return
         try:
             encoder.encode_device_ptr(self.device_ptr(), target)
-        except:
-            pass
+        except e:
+            abort(t"DeviceBuffer: failed to encode a kernel argument: {e}")
 
     @staticmethod
     def get_type_name() -> String:
@@ -431,13 +443,13 @@ struct DeviceBuffer[dtype: DType](
             size_of[view_type](),
             self._impl._inner[]._buffer._core.byte_size,
         )
+        # Offset the parent's pointer rather than rebuild one from its
+        # address, which is 0 for a wrapped null pointer.
         var view = DeviceBuffer[view_type](
             self.context_unknown(),
-            Pointer[Scalar[view_type], MutUntrackedOrigin](
-                unsafe_from_address=Int(
-                    self._impl._inner[]._device_addr + UInt64(byte_range[0])
-                )
-            ),
+            self._impl._device_ptr.unsafe_bitcast[UInt8]()
+            .unsafe_offset(byte_range[0])
+            .unsafe_bitcast[Scalar[view_type]](),
             size,
             owning=False,
         )
@@ -466,11 +478,13 @@ struct DeviceBuffer[dtype: DType](
                 self._impl.unsafe_ptr()
             )
 
-        # The HAL reports an untracked origin; rebuild it against the caller's
-        # borrow so the result behaves like the legacy pointer.
-        return Pointer[Scalar[Self.dtype], origin](
-            unsafe_from_address=Int(self._impl._device_ptr)
-        )
+        # The HAL reports an untracked origin; rebind it to the caller's
+        # borrow so the result behaves like the legacy pointer. A cast, not a
+        # rebuild from the address, so a wrapped null pointer is returned as
+        # legacy returns it.
+        return self._impl._device_ptr.unsafe_mut_cast[mut]().unsafe_origin_cast[
+            origin
+        ]()
 
     def unsafe_host_ptr[
         mut: Bool, //, origin: Origin[mut=mut]
@@ -497,24 +511,14 @@ struct DeviceBuffer[dtype: DType](
         comptime assert not use_legacy_backend()  # TODO(MOCO-5393)
 
         comptime assert not is_gpu(), "DeviceBuffer is not supported on GPUs"
-        # A backend without the extension raises rather than failing to
-        # compile, matching the legacy `DeviceContext`.
-        # The buffer's own context has its target erased, so it has no
-        # extensions. The buffer's `DeviceContext` still has them.
-        comptime Ext = type_of(self._impl._ctx._impl._context[].extensions())
-        comptime if conforms_to(Ext, SupportsHostPointerV1):
-            ref ext = self._impl._ctx._impl._context[].extensions()
-            var host_ptr = ext.unsafe_host_ptr(self._impl._inner[]._buffer)
-            return (
-                host_ptr.unsafe_bitcast[Scalar[Self.dtype]]()
-                .unsafe_mut_cast[mut]()
-                .unsafe_origin_cast[origin]()
-            )
-        else:
-            raise Error(
-                "DeviceBuffer.unsafe_host_ptr: this device's HAL plugin does"
-                " not support host pointers"
-            )
+        # The buffer's context has its target erased, so it has no extension
+        # set; whether the memory maps is the plugin's per-allocation answer.
+        var host_ptr = buffer_unsafe_host_ptr(self._impl._inner[]._buffer)
+        return (
+            host_ptr.unsafe_bitcast[Scalar[Self.dtype]]()
+            .unsafe_mut_cast[mut]()
+            .unsafe_origin_cast[origin]()
+        )
 
     def context_unknown(self) raises -> DeviceContext.Unknown:
         """Returns the device context associated with this buffer, with its
@@ -551,18 +555,18 @@ struct DeviceBuffer[dtype: DType](
 
         # Ownership of the underlying allocation transfers to the caller: the
         # wrapper handle (freed when the last reference drops) no longer frees
-        # the memory.
-        try:
-            _ = (
-                self._impl._inner[]
-                ._buffer._context[]
-                .unwrap_memory(self._impl._inner[]._buffer)
-            )
-        except e:
-            abort("DeviceBuffer.take_ptr: failed to release ownership")
-        return Self._DevicePtr(
-            unsafe_from_address=Int(self._impl._inner[]._device_addr)
-        )
+        # the memory. Every empty buffer holds the null handle of a zero-byte
+        # allocation, which owns nothing and which plugins refuse to unwrap.
+        if self._impl._inner[]._buffer._core.byte_size != 0:
+            try:
+                _ = (
+                    self._impl._inner[]
+                    ._buffer._context[]
+                    .unwrap_memory(self._impl._inner[]._buffer)
+                )
+            except e:
+                abort("DeviceBuffer.take_ptr: failed to release ownership")
+        return self._impl._device_ptr
 
     def enqueue_copy_to(self, dst: DeviceBuffer[Self.dtype]) raises:
         """Enqueues an asynchronous copy from this buffer to another device
@@ -594,7 +598,7 @@ struct DeviceBuffer[dtype: DType](
         Raises:
             If the operation fails.
         """
-        dst.context().enqueue_copy(dst, self)
+        dst.context_unknown().enqueue_copy(dst, self)
 
     def enqueue_copy_to(
         self, dst_ptr: Pointer[mut=True, Scalar[Self.dtype], _]
@@ -796,28 +800,25 @@ struct DeviceBuffer[dtype: DType](
             return
 
         ref ctx = self._impl._ctx._impl._context[]
-        comptime Ext = type_of(ctx.extensions())
-        comptime if conforms_to(Ext, SupportsTensorMapV1):
-            # Same-width reinterpret of the callers' signed arrays to the C
-            # ABI's unsigned element types.
-            ctx.extensions().encode_tensor_map_tiled(
-                ctx.raw_driver()[],
-                ctx.handle(),
-                tensor_map,
-                data_type,
-                rank,
-                self._impl._inner[]._device_addr,
-                global_dim.unsafe_bitcast[UInt64](),
-                global_strides.unsafe_bitcast[UInt64](),
-                box_dim.unsafe_bitcast[UInt32](),
-                element_strides.unsafe_bitcast[UInt32](),
-                interleave,
-                swizzle,
-                l2_promotion,
-                oob_fill,
-            )
-        else:
-            raise Error("this device's plugin has no tensor map encoder")
+        var raw_driver = ctx.raw_driver()
+        # Same-width reinterpret of the callers' signed arrays to the C ABI's
+        # unsigned element types.
+        self._tensor_map_group().encode_tiled(
+            raw_driver[],
+            rebind[ContextHandle](ctx.handle()),
+            tensor_map,
+            data_type,
+            rank,
+            self._impl._inner[]._device_addr,
+            global_dim.unsafe_bitcast[UInt64](),
+            global_strides.unsafe_bitcast[UInt64](),
+            box_dim.unsafe_bitcast[UInt32](),
+            element_strides.unsafe_bitcast[UInt32](),
+            interleave,
+            swizzle,
+            l2_promotion,
+            oob_fill,
+        )
 
     def _tensor_map_encode_im2col(
         self,
@@ -860,29 +861,43 @@ struct DeviceBuffer[dtype: DType](
             return
 
         ref ctx = self._impl._ctx._impl._context[]
-        comptime Ext = type_of(ctx.extensions())
-        comptime if conforms_to(Ext, SupportsTensorMapV1):
-            ctx.extensions().encode_tensor_map_im2col(
-                ctx.raw_driver()[],
-                ctx.handle(),
-                tensor_map,
-                data_type,
-                rank,
-                self._impl._inner[]._device_addr,
-                global_dim.unsafe_bitcast[UInt64](),
-                global_strides.unsafe_bitcast[UInt64](),
-                pixel_box_lower_corner,
-                pixel_box_upper_corner,
-                channels_per_pixel,
-                pixels_per_column,
-                element_strides.unsafe_bitcast[UInt32](),
-                interleave,
-                swizzle,
-                l2_promotion,
-                oob_fill,
-            )
-        else:
-            raise Error("this device's plugin has no tensor map encoder")
+        var raw_driver = ctx.raw_driver()
+        self._tensor_map_group().encode_im2col(
+            raw_driver[],
+            rebind[ContextHandle](ctx.handle()),
+            tensor_map,
+            data_type,
+            rank,
+            self._impl._inner[]._device_addr,
+            global_dim.unsafe_bitcast[UInt64](),
+            global_strides.unsafe_bitcast[UInt64](),
+            pixel_box_lower_corner,
+            pixel_box_upper_corner,
+            channels_per_pixel,
+            pixels_per_column,
+            element_strides.unsafe_bitcast[UInt32](),
+            interleave,
+            swizzle,
+            l2_promotion,
+            oob_fill,
+        )
+
+    def _tensor_map_group(self) raises -> RawPluginTensorMap:
+        """Resolves the plugin's tensor map encoders for this buffer.
+
+        The buffer's context has its target erased, so its extension set is
+        empty; the encoders come from the plugin library instead.
+        """
+        comptime assert not use_legacy_backend()  # TODO(MOCO-5393)
+        # TODO(MSTDL-3329): This looks up the plugin's symbols on every encode.
+        # Cache the group per context if encoding shows up in host profiles.
+        var raw_driver = self._impl._ctx._impl._context[].raw_driver()
+        ref raw = raw_driver[]._raw
+        if case .some(group) = load_optional[RawPluginTensorMap](
+            raw._lib, raw.so_path
+        ):
+            return group
+        raise Error("this device's plugin has no tensor map encoder")
 
     def map_to_host(
         self,

@@ -63,9 +63,15 @@ from max.nn.norm import RMSNorm
 from max.nn.outputs import ReturnLogits
 from max.nn.sequential import ModuleList
 from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.module_registration import decoder_vision_input_types
+from max.pipelines.lib.role_contracts import (
+    DecoderInputs,
+    DecoderOutputs,
+    VisionInputs,
+)
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.tensor import Tensor
+from max.tensor.sharding import DeviceMesh, TensorLayout
 
 from .layers.conv import Lfm2ShortConv
 from .layers.transformer_block import Lfm2VlTransformerBlock
@@ -100,8 +106,8 @@ class Lfm2VlTextModel(
             RecurrentStateInputsPerDevice[Tensor, Tensor],
             Tensor,
             Tensor,
-            Tensor,
-            Tensor,
+            Tensor | None,
+            Tensor | None,
         ],
         ModuleV3Outputs,
     ]
@@ -210,10 +216,13 @@ class Lfm2VlTextModel(
         state: RecurrentStateInputsPerDevice[Tensor, Tensor],
         return_n_logits: Tensor,
         input_row_offsets: Tensor,
-        image_embeddings: Tensor,
-        image_token_indices: Tensor,
+        image_embeddings: Tensor | None,
+        image_token_indices: Tensor | None,
     ) -> ModuleV3Outputs:
-        """Decode a ragged batch, merging image rows before layer 0."""
+        """Decode a ragged batch, merging image rows before layer 0.
+
+        A text-only graph (no vision tower) takes no image rows.
+        """
         conv = state.leaves[0]
         conv_pool = conv.pool
         conv_rows = conv.live_row_ids
@@ -233,9 +242,10 @@ class Lfm2VlTextModel(
         # The image rows replace the placeholder rows (an empty index
         # list is a no-op: the batch processor sends one for a
         # text-only step).
-        h = F_merge_multimodal_embeddings(
-            h, image_embeddings, image_token_indices
-        ).rebind_mapping(h.mapping)
+        if image_embeddings is not None and image_token_indices is not None:
+            h = F_merge_multimodal_embeddings(
+                h, image_embeddings, image_token_indices
+            ).rebind_mapping(h.mapping)
 
         conv_idx = 0
         for i, layer in enumerate(self.layers):
@@ -332,6 +342,21 @@ class Lfm2VlDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
         self.language_model = Lfm2VlTextModel(config)
         self.kv_params = config.kv_params
 
+    @classmethod
+    def vision_input_types(
+        cls, config: Lfm2VlConfig, mesh: DeviceMesh
+    ) -> VisionInputs[TensorLayout] | None:
+        """Declares the image inputs, or none without a vision tower.
+
+        Without a tower the pipeline encodes no images, so it has no image
+        rows to pass.
+        """
+        if config.vision is None:
+            return None
+        return decoder_vision_input_types(
+            mesh, config.dtype, config.hidden_size
+        )
+
     def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
         """Unflatten the KV tree and run the decoder.
 
@@ -342,7 +367,6 @@ class Lfm2VlDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
         """
         tokens = inputs.tokens
         vision = inputs.vision
-        assert vision is not None  # consumes_vision: the graph always takes it
         kv_tree: Any = self.kv_params.unflatten_kv_inputs(
             iter(tree.leaves(inputs.kv))
         )
@@ -361,6 +385,6 @@ class Lfm2VlDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             state_leaves[0],
             inputs.return_n_logits,
             inputs.input_row_offsets,
-            vision.embeddings,
-            vision.scatter_indices,
+            vision.embeddings if vision is not None else None,
+            vision.scatter_indices if vision is not None else None,
         )

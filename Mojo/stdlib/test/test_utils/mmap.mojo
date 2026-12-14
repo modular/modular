@@ -15,6 +15,7 @@ for the pages a test touches."""
 
 from std.ffi import _null, c_size_t, get_errno
 from std.io import IOError
+from std.memory import MutOpaquePointer
 from std.sys._libc import (
     MAP_ANONYMOUS,
     MAP_PRIVATE,

@@ -13,21 +13,19 @@
 """This module implements the low level concurrency library.
 
 Mojo's async support is unfinished. The task primitives here — `create_task`,
-`Task`, `RaisingTask`, `TaskGroup` — are the substrate that `parallelize()` is
-built on, not a general-purpose async runtime, and their design is expected to
-change substantially. This module is private for that reason; code outside the
+`Task`, `TaskGroup` — are the substrate that `parallelize()` is built on, not a
+general-purpose async runtime, and their design is expected to change
+substantially. This module is private for that reason; code outside the
 standard library and the kernel library should not depend on it.
 """
 
 from std.os import abort
 from std.atomic import Atomic
 from std.ffi import external_call
-from std.memory.alloc import alloc, dealloc, ThinAllocation, Layout
 
 from std.builtin._coroutine import (
     AnyCoroutine,
     Coroutine,
-    RaisingCoroutine,
     _coro_resume_fn,
     _suspend_async,
 )
@@ -172,27 +170,6 @@ def _create_task(
     _async_execute[handle.T](task._handle._handle, desired_worker_id)
 
 
-@inline(.always)
-def _run(var handle: Coroutine[...], out result: handle.T):
-    """Executes a coroutine and waits for its completion.
-    This function runs the given coroutine on the async runtime and blocks until
-    it completes. The result of the coroutine is stored in the output parameter.
-    Args:
-        handle: The coroutine to execute. Ownership is transferred.
-    Returns:
-        The `result` output parameter is initialized with the coroutine's result.
-    """
-    var ctx = handle._get_ctx[_AsyncContext]()
-    _init_asyncrt_chain(_AsyncContext.get_chain(ctx))
-    ctx[].callback = _AsyncContext.complete
-    __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(result))
-    handle._set_result_slot(Pointer(to=result))
-    _async_execute[handle.T](handle._handle, -1)
-    _async_wait(_AsyncContext.get_chain(ctx))
-    _del_asyncrt_chain(_AsyncContext.get_chain(ctx))
-    handle^._unsafe_force_deinit()
-
-
 # ===-----------------------------------------------------------------------===#
 # Task
 # ===-----------------------------------------------------------------------===#
@@ -286,168 +263,6 @@ struct Task[T: Deinitable, origins: OriginSet](not Movable):
             _AsyncContext.get_chain(self._handle._get_ctx[_AsyncContext]())
         )
         return self.get()
-
-
-# ===-----------------------------------------------------------------------===#
-# RaisingTask
-# ===-----------------------------------------------------------------------===#
-
-
-def create_raising_task[
-    T: Movable, origins: OriginSet
-](var handle: RaisingCoroutine[T, origins], out task: RaisingTask[T, origins],):
-    """Run a raising coroutine as a task on the AsyncRT Runtime.
-
-    Creates a task from a raising coroutine and schedules it for execution.
-    The task may raise an error when waited on, propagating any error from
-    the coroutine.
-
-    Parameters:
-        T: The result type, which must be `Movable` to extract the result.
-        origins: The origin set from the coroutine's captures.
-
-    Args:
-        handle: The raising coroutine to execute as a task. Ownership is
-            transferred.
-
-    Returns:
-        The `task` output parameter is initialized with the created task.
-    """
-    var ctx = handle._get_ctx[_AsyncContext]()
-    _init_asyncrt_chain(_AsyncContext.get_chain(ctx))
-    ctx[].callback = _AsyncContext.complete
-    task = RaisingTask(handle^)
-    _async_execute[T](task._handle._handle, desired_worker_id=-1)
-
-
-struct RaisingTask[T: Movable, origins: OriginSet](
-    not Deinitable,
-):
-    """Represents an async task that may raise an error upon completion.
-
-    Wraps a `RaisingCoroutine` that executes asynchronously and either
-    produces a result value or raises an error. The error is propagated
-    to the caller when `wait()` is called.
-
-    This type does not conform to `Deinitable` because only one of the
-    result or error slots is valid after completion. The caller must call
-    `wait()` to consume the task.
-
-    Parameters:
-        T: The type of value produced on success.
-        origins: The set of origins for the coroutine wrapped by this task.
-    """
-
-    var _handle: RaisingCoroutine[Self.T, Self.origins]
-    """The underlying raising coroutine."""
-
-    var _result_alloc: ThinAllocation[Self.T]
-    """Heap-allocated storage for the result value."""
-
-    var _error_alloc: ThinAllocation[Error]
-    """Heap-allocated storage for the error value."""
-
-    def __init__(out self, var handle: RaisingCoroutine[Self.T, Self.origins]):
-        """Initialize a raising task with a raising coroutine.
-
-        Args:
-            handle: The raising coroutine to execute. Ownership is transferred.
-        """
-        self._handle = handle^
-        self._result_alloc = alloc(Layout[Self.T].single()).into_thin()
-        self._error_alloc = alloc(Layout[Error].single()).into_thin()
-        self._handle._set_result_slot(
-            self._result_alloc.unsafe_ptr(), self._error_alloc.unsafe_ptr()
-        )
-
-    def _has_error(self) -> Bool:
-        """Check whether the coroutine raised an error.
-
-        Reads the error flag from the coroutine's continuation struct via
-        the `co.get_results` MLIR op. Only valid after the task completes.
-
-        Returns:
-            True if the coroutine raised an error, False if it succeeded.
-        """
-        return __mlir_op.`co.get_results`[_type=__mlir_type.i1](
-            self._handle._handle
-        )
-
-    def _into_result(deinit self, out result: Self.T) raises:
-        """Consumes the finished task, returning its result or raising its error.
-
-        Tears down the coroutine and the async-runtime chain, releases the heap
-        storage for both the result and error slots, and then moves the produced
-        value into `result` — or, if the coroutine failed, raises the stored
-        error. The task must already have completed; callers block or suspend
-        (via `wait` or `__await__`) before invoking this.
-
-        Returns:
-            The `result` output parameter receives the task's value on success.
-
-        Raises:
-            The error produced by the coroutine, if it raised.
-        """
-        var has_error = self._has_error()
-
-        var ctx = self._handle._get_ctx[_AsyncContext]()
-        _del_asyncrt_chain(_AsyncContext.get_chain(ctx))
-        self._handle^._unsafe_force_deinit()
-
-        if has_error:
-            var err = self._error_alloc.unsafe_ptr().unsafe_take_pointee()
-            dealloc(self._error_alloc^.unsafe_with_layout({length = 1}))
-            dealloc(self._result_alloc^.unsafe_with_layout({length = 1}))
-            raise err^
-        result = self._result_alloc.unsafe_ptr().unsafe_take_pointee()
-        dealloc(self._error_alloc^.unsafe_with_layout({length = 1}))
-        dealloc(self._result_alloc^.unsafe_with_layout({length = 1}))
-
-    @inline(.always)
-    def __await__(deinit self, out result: Self.T) raises:
-        """Suspend the current async function until the task completes.
-
-        Consumes the task. On success, moves the result out. On failure,
-        raises the error from the coroutine.
-
-        This enables `__await task^` syntax in async functions.
-
-        Returns:
-            The `result` output parameter receives the task's result value.
-
-        Raises:
-            If the underlying coroutine raised an error.
-        """
-
-        var ctx = self._handle._get_ctx[_AsyncContext]()
-
-        @inline(.always)
-        def await_body(cur_hdl: AnyCoroutine) {var}:
-            _async_and_then(cur_hdl, _AsyncContext.get_chain(ctx))
-
-        _suspend_async(await_body)
-        result = self^._into_result()
-
-    def wait(deinit self, out result: Self.T) raises:
-        """Block until the task completes and return the result or raise.
-
-        Consumes the task. On success, moves the result out. On failure,
-        raises the error from the coroutine.
-
-        Returns:
-            The `result` output parameter receives the task's result value.
-
-        Raises:
-            If the underlying coroutine raised an error.
-        """
-        _async_wait(
-            _AsyncContext.get_chain(self._handle._get_ctx[_AsyncContext]())
-        )
-        result = self^._into_result()
-
-    # TODO: Add force_destroy() when we have a trait that combines
-    # Movable and Deinitable. Currently, the caller must
-    # call wait() to consume the task.
 
 
 # ===-----------------------------------------------------------------------===#

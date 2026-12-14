@@ -120,6 +120,9 @@ class MiMoV2BlockTarget:
             ep=ep,
             host_merged_offsets=batch.host_merged_offsets,
             data_parallel_splits=batch.data_parallel_splits,
+            verify_lengths=batch.verify_lengths,
+            merged_live_ends=batch.merged_live_ends,
+            data_parallel_degree=batch.data_parallel_degree,
         )
         n_devices = batch.n_devs
         # Device-major, as the graph-API target's capture tail is: the
@@ -188,12 +191,14 @@ def block_proposer(
     """
     assert isinstance(verify, MiMoV2BlockTarget)
     assert isinstance(draft, DFlashMiMoV2)
-    return DFlashMiMoV2Proposer(
+    proposer = DFlashMiMoV2Proposer(
         draft,
         verify.target,
         num_speculative_tokens=speculative.draft_width,
         sampleable_vocab_size=draft_config.sampleable_vocab_size,
     )
+    proposer.confidence_outputs = speculative.per_row_verify
+    return proposer
 
 
 ADAPTER = TargetAdapter(
@@ -204,4 +209,7 @@ ADAPTER = TargetAdapter(
     # Where Mach binds them for the graph-API pairing's export too.
     signal_buffer_index=_SIGNAL_BUFFER_INDEX,
     verify_takes_prefill_rows=always_takes_prefill_rows,
+    # The per-row width read needs the merged-rows host marker to pin
+    # merged_seq_len.
+    merged_rows_marker_methods=frozenset({"dflash"}),
 )

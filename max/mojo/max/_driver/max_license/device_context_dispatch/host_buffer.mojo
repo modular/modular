@@ -113,16 +113,15 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
 
         var byte_size = UInt64(size * size_of[Self.dtype]())
         var buffer = ctx._impl._context[].alloc_host_pinned(byte_size)
-        var addr = UInt64(0)
-        var host_ptr: Pointer[UInt8, MutUntrackedOrigin]
+        # `Pointer` is non-nullable, so an empty buffer gets a dangling
+        # address, as an empty `DeviceBuffer` does.
+        # SAFETY: Nothing reads or writes through the pointer of an empty
+        # buffer.
+        var host_ptr = Self._HostPtr.unsafe_dangling().unsafe_bitcast[UInt8]()
         if byte_size > 0:
             host_ptr = ctx._impl._context[].memory_get_host_address[
                 MutUntrackedOrigin
             ](buffer)
-        else:
-            host_ptr = Pointer[UInt8, MutUntrackedOrigin](
-                unsafe_from_address=Int(addr)
-            )
         self._impl = Self._HAL(
             ctx.copy().into_unknown_target(),
             ArcPointer(
@@ -322,6 +321,25 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
 
         return rebind_var[DeviceContext[]](self._impl._ctx)
 
+    def context_unknown(self) raises -> DeviceContext.Unknown:
+        """Returns the device context associated with this buffer, with its
+        static target erased.
+
+        A `HostBuffer` carries no target, so its context has none to give.
+
+        Returns:
+            The device context that owns this buffer.
+
+        Raises:
+            If the query fails.
+        """
+        comptime guard not use_legacy_backend() else:
+            return rebind_var[DeviceContext.Unknown](
+                DeviceContext[](_impl=self._impl.context())
+            )
+
+        return rebind_var[DeviceContext.Unknown](self._impl._ctx)
+
     def create_sub_buffer[
         view_type: DType
     ](self, offset: Int, size: Int) raises -> HostBuffer[view_type]:
@@ -357,15 +375,16 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         var host_ptr = self._impl._inner[]._host_ptr.unsafe_offset(
             byte_range[0]
         )
-        var addr = UInt64(Int(host_ptr))
         # The view's buffer is a non-owning wrapper over the parent's pinned
-        # memory. The plugin rejects wrapping a null address, so an empty
-        # parent's view uses a zero-byte allocation instead, as `DeviceBuffer`
-        # does; both are released with `free_sync`.
+        # memory. An empty view has no memory to wrap, so it takes a zero-byte
+        # allocation instead, as `DeviceBuffer` does; both are released with
+        # `free_sync`.
         var context = self._impl._inner[]._buffer._context
         var buffer = context[].alloc_sync(
             0
-        ) if addr == 0 else context[].wrap_memory(addr, UInt64(byte_size))
+        ) if byte_size == 0 else context[].wrap_memory(
+            UInt64(Int(host_ptr)), UInt64(byte_size)
+        )
         return HostBuffer[view_type](
             _impl=_HALHostBuffer[view_type](
                 self._impl._ctx,
@@ -390,7 +409,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
 
         # The HAL host buffer copies through spans; it has no direct
         # host-to-host overload.
-        self.context().enqueue_copy(dst, self.as_span())
+        self.context_unknown().enqueue_copy(dst, self.as_span())
 
     def enqueue_copy_to(self, dst: DeviceBuffer[Self.dtype]) raises:
         """Enqueues an asynchronous copy from this buffer to a device buffer.
@@ -419,7 +438,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(dst_ptr, self)
+        self.context_unknown().enqueue_copy(dst_ptr, self)
 
     def enqueue_copy_from(self, src: HostBuffer[Self.dtype]) raises:
         """Enqueues an asynchronous copy from another host buffer.
@@ -436,7 +455,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
 
         # The HAL host buffer copies through spans; it has no direct
         # host-to-host overload.
-        self.context().enqueue_copy(self, src.as_span())
+        self.context_unknown().enqueue_copy(self, src.as_span())
 
     def enqueue_copy_from(self, src: DeviceBuffer[Self.dtype]) raises:
         """Enqueues an asynchronous copy from a device buffer to this buffer.
@@ -451,7 +470,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(self, src)
+        self.context_unknown().enqueue_copy(self, src)
 
     def enqueue_copy_from(
         self, src_ptr: Pointer[mut=False, Scalar[Self.dtype], _]
@@ -464,7 +483,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(self, src_ptr)
+        self.context_unknown().enqueue_copy(self, src_ptr)
 
     def enqueue_copy_from(
         self, src: Span[mut=False, Scalar[Self.dtype], _]
@@ -477,7 +496,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(self, src)
+        self.context_unknown().enqueue_copy(self, src)
 
     def enqueue_copy_to(
         self, dst: Span[mut=True, Scalar[Self.dtype], _]
@@ -490,7 +509,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(dst, self)
+        self.context_unknown().enqueue_copy(dst, self)
 
     def enqueue_fill(self, val: Scalar[Self.dtype]) raises:
         """Enqueues an operation to fill this buffer with a specified value.
@@ -501,7 +520,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_memset(self, val)
+        self.context_unknown().enqueue_memset(self, val)
 
     def take_ptr(deinit self) -> Self._HostPtr:
         """Takes ownership of the host pointer from this buffer.

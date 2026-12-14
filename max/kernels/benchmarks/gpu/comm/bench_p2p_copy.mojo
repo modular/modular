@@ -57,7 +57,7 @@ from max.gpu import (
 )
 from max.gpu.host import DeviceContext, get_gpu_target
 from internal_utils import arg_parse, human_readable_size
-from std.memory import dealloc
+from std.memory import alloc, dealloc
 from std.utils import StaticTuple
 
 comptime BLOCK_SIZE = 256

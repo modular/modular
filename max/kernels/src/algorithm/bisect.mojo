@@ -122,7 +122,7 @@ def bisect_left[
         `len(values)` when every value is below `x`.
     """
 
-    return _bisect[True](len(values), x, lambda (i: Int) -> T: values[i].copy())
+    return _bisect[True](len(values), x, lambda i: values[i].copy())
 
 
 @inline(.always)
@@ -204,9 +204,7 @@ def bisect_right[
         `len(values)` when no value exceeds `x`.
     """
 
-    return _bisect[False](
-        len(values), x, lambda (i: Int) -> T: values[i].copy()
-    )
+    return _bisect[False](len(values), x, lambda i: values[i].copy())
 
 
 @inline(.always)

@@ -24,7 +24,10 @@ What is pinned:
   drafter's paged K/V stores and windowed attention, and the verify path's
   variable-logits range and argmax head;
 - the SUBGRAPH COUNT: a refactor extracting more or fewer bodies must
-  update this test consciously.
+  update this test consciously;
+- the per-row signature's inputs and flags, read off the built driver
+  without a stage: the five outputs are the GPU compile gate's, and the
+  trace's scheduling the DP staging gate's.
 
 The 2-device input-tree parity check from the reference script needs a
 mesh whose devices carry distinct accelerator ids (the trace inserts the
@@ -36,10 +39,11 @@ suite's GPU lane, not here.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import pytest
 from max import functional as F
@@ -52,8 +56,7 @@ from max.driver import (
     set_virtual_device_target_arch,
 )
 from max.dtype import DType
-from max.graph import DeviceRef
-from max.nn import _graph_ops as kernels
+from max.graph import DeviceRef, Dim, TensorType
 from max.nn.kv_cache import KVCacheParams, KVConnectorType, MultiKVCacheParams
 from max.nn.legacy.comm import Signals
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
@@ -65,6 +68,9 @@ from max.pipelines.architectures.mimo_v2_modulev3.dflash.arch import (
 )
 from max.pipelines.architectures.mimo_v2_modulev3.dflash.model import (
     DFlashMiMoV2ModuleV3DraftArchConfig,
+)
+from max.pipelines.architectures.mimo_v2_modulev3.dflash.model_config import (
+    DFlashMiMoV2Config,
 )
 from max.pipelines.architectures.mimo_v2_modulev3.model_config import (
     MiMoV2Config,
@@ -78,6 +84,7 @@ from max.pipelines.lib.module_registration import RegisteredDecoderBuilder
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _kv_tree,
     _Pairing,
+    _SpecDecodeModule,
 )
 from max.pipelines.speculative import SpeculativeConfig
 from max.pipelines.weights import HuggingFaceRepo
@@ -85,7 +92,9 @@ from max.tensor import default_device, default_dtype
 from max.tensor.compilation import StagedGraph
 from mimo_dflash_v3_fixtures import (
     DFLASH_CONFIG,
+    DRAFTS,
     _FakeAttrConfig,
+    _sm10x_pin,  # noqa: F401
     build_module,
     build_parts,
     fused_weights,
@@ -116,6 +125,16 @@ _DRAFTER_LAYER_TYPES = DFLASH_CONFIG["layer_types"]
 assert isinstance(_DRAFTER_LAYER_TYPES, list)
 DRAFTER_ATTENTIONS = len(_DRAFTER_LAYER_TYPES)
 """The drafter's attention ops: only the block forward attends."""
+
+
+class Staged(NamedTuple):
+    """The fused module staged at 1 device, its trace text and the module."""
+
+    graph: StagedGraph[Any, Any]
+    text: str
+    module: _SpecDecodeModule
+    config: MiMoV2Config
+    draft: DFlashMiMoV2Config
 
 
 def test_construct_kv_params_builds_a_tree_the_dkv_connector_serves(
@@ -209,12 +228,21 @@ class _PastTheCheck(Exception):
     """Raised where the target's build reads its config, past the check."""
 
 
+@pytest.fixture
+def _reset_virtual_devices() -> Iterator[None]:
+    """Resets the process-wide virtual device count after the test."""
+    yield
+    # Left on, every later eager test inherits compile-only mode.
+    set_virtual_device_count(0)
+
+
 @pytest.mark.parametrize(("block", "refused"), [(8, False), (9, True)])
 def test_a_drafter_block_past_the_split_decode_route_is_refused(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     block: int,
     refused: bool,
+    _reset_virtual_devices: None,
 ) -> None:
     """A verify step runs the drafter's block, whatever
     ``num_speculative_tokens`` says.
@@ -331,20 +359,21 @@ def test_a_drafter_block_past_the_split_decode_route_is_refused(
 
 
 @pytest.fixture(scope="module")
-def staged() -> tuple[StagedGraph[Any, Any], str]:
-    """The fused module staged at 1 device, and its trace text.
+def staged() -> Staged:
+    """The fused module staged at 1 device, its trace text and the module.
 
     Built once per module: the stage is the expensive step (the trace
     realizes every adapter output), and every check below only reads it.
+    The config and draft ride along so the weight-name check reuses
+    this pair instead of building its own.
     """
     one = [DeviceRef.CPU()]
     config, draft, kv_tree = build_parts(one)
     weights = fused_weights(config, draft)
     module = build_module(config, draft, kv_tree, structured_output=False)
     # The W4A8 kernels have no CPU dispatch; the stage only emits the ops,
-    # so pin the SM100 shape paths the GPU build will compile, exactly as
-    # the ModuleV3 MiMo CPU harness does.
-    kernels._is_sm10x_gpu = lambda: True
+    # so the autouse pin holds the SM100 shape paths the GPU build will
+    # compile, exactly as the ModuleV3 MiMo CPU harness does.
     with default_dtype(DType.bfloat16), default_device(CPU()):
         with F.lazy():
             graph, _registry = module.stage(
@@ -354,72 +383,67 @@ def staged() -> tuple[StagedGraph[Any, Any], str]:
                 allow_subgraphs=True,
             )
             text = str(graph)
-    return graph, text
+    return Staged(graph, text, module, config, draft)
 
 
 def test_the_graph_stages_under_the_engine_binding_name(
-    staged: tuple[StagedGraph[Any, Any], str],
+    staged: Staged,
 ) -> None:
     """Mach's block-spec executor binds the graph by the constant
     ``unified_dflash_mimo_v2`` -- the V2 build's name -- so the ModuleV3
     export must stage under it or every deployed MEF is stranded."""
-    graph, _ = staged
-    assert graph.graph.name == GRAPH_NAME
+    assert staged.graph.graph.name == GRAPH_NAME
 
 
 def test_the_input_count_matches_the_v2_signature(
-    staged: tuple[StagedGraph[Any, Any], str],
+    staged: Staged,
 ) -> None:
     """The engine binds the inputs positionally; the count is the
     signature's. At 1 device the trace declares its own signal buffer at
     the engine's slot, so the count holds with the V2 graph's."""
-    graph, _ = staged
-    assert len(graph.graph.inputs) == N_INPUTS_1DEV
+    assert len(staged.graph.graph.inputs) == N_INPUTS_1DEV
 
 
 def test_the_signal_buffer_takes_the_engines_slot(
-    staged: tuple[StagedGraph[Any, Any], str],
+    staged: Staged,
 ) -> None:
     """Mach binds the signal buffers after the tokens, row offsets and logit
     count, where the graph-API pairing declares them."""
-    graph, _ = staged
     (signal,) = Signals(devices=[DeviceRef.CPU()]).input_types()
-    assert graph.graph.inputs[3].type == signal
+    assert staged.graph.graph.inputs[3].type == signal
 
 
-def test_the_weight_name_contract_holds_both_directions() -> None:
+def test_the_weight_name_contract_holds_both_directions(
+    staged: Staged,
+) -> None:
     """``Module.compile`` silently drops a weights entry no parameter
     matches and initializes that parameter to its default, so the fused
     module's parameters and the adapted ``target.``/``draft.``-prefixed
     checkpoint must be asserted equal as sets, and the strict load pins
     shape and backing dtype."""
-    one = [DeviceRef.CPU()]
-    config, draft, kv_tree = build_parts(one)
-    module = build_module(config, draft, kv_tree, structured_output=False)
-    weights = fused_weights(config, draft)
-    names = {name for name, _ in module.parameters}
+    weights = fused_weights(staged.config, staged.draft)
+    names = {name for name, _ in staged.module.parameters}
     assert names == set(weights), (
         f"module lacks {sorted(set(weights) - names)[:8]}; no parameter "
         f"matches {sorted(names - set(weights))[:8]}"
     )
     with default_dtype(DType.bfloat16), default_device(CPU()):
         with F.lazy():
-            module.load_state_dict(weights, strict=True)
+            staged.module.load_state_dict(weights, strict=True)
 
 
 def test_the_trace_carries_the_shared_moe_subgraph(
-    staged: tuple[StagedGraph[Any, Any], str],
+    staged: Staged,
 ) -> None:
     """The target's 3 MoE layers share one extracted body and call it once
     each; layer 0's dense MLP stays inline. Pin the counts so an extraction
     of another body -- or a fusion folding a call away -- must update this
     test consciously, not slip past it."""
-    _, text = staged
-    assert text.count("mo.graph @mimo_v2_moe") == 1
-    assert text.count("mo.call @mimo_v2_moe") == 3
+    assert staged.text.count("mo.graph @mimo_v2_moe") == 1
+    assert staged.text.count("mo.call @mimo_v2_moe") == 3
     # The MoE body is the only shared extraction; the top-level graph makes
     # the other one. Pin the total.
-    assert text.count("mo.graph @") == 2
+    assert staged.text.count("mo.graph @") == 2
 
 
 def _nested_ops(
@@ -436,7 +460,7 @@ def _nested_ops(
 
 
 def test_the_trace_carries_the_w4a8_chain(
-    staged: tuple[StagedGraph[Any, Any], str],
+    staged: Staged,
 ) -> None:
     """The experts run the MXFP4 chain: the input quantize and two grouped
     matmuls, all inside the shared body; the dense MLPs run the W8A8 FP8
@@ -447,7 +471,6 @@ def test_the_trace_carries_the_w4a8_chain(
     nor a second grouped quantize appears, and the grouped matmul count is
     two.
     """
-    graph, text = staged
     for op, expected in (
         ("moe.create.indices.with.scales.offset", 1),
         (
@@ -465,15 +488,15 @@ def test_the_trace_carries_the_w4a8_chain(
         ("f8e4m3fn", None),
         ("f8e8m0fnu", None),
     ):
-        n = text.count(op)
+        n = staged.text.count(op)
         assert n > 0, f"missing {op}"
         if expected is not None:
             assert n == expected, f"{op}: expected {expected}, got {n}"
-    assert "ep.fused_silu" not in text, "the chained SiLU is gone"
+    assert "ep.fused_silu" not in staged.text, "the chained SiLU is gone"
     # The fused epilogue rounds its SwiGLU output through the bfloat16 the
     # chained activation stored before it quantizes, which keeps the layer's
     # output bit-identical to the chained path's.
-    ops = _nested_ops(graph.graph._mlir_op.block.owner)
+    ops = _nested_ops(staged.graph.graph._mlir_op.block.owner)
     (gate_up,) = [op for op in ops if op.name == GATE_UP_OP]
     activation = mlir.StringAttr(gate_up.attributes["activation"]).value
     assert activation == "silu_bf16", (
@@ -488,7 +511,7 @@ def test_the_trace_carries_the_w4a8_chain(
 
 
 def test_the_trace_carries_the_drafter_kernels(
-    staged: tuple[StagedGraph[Any, Any], str],
+    staged: Staged,
 ) -> None:
     """The drafter's 2 layers write context and block K/V through one
     rotation-and-store launch each -- the context rows through the
@@ -496,7 +519,6 @@ def test_the_trace_carries_the_drafter_kernels(
     too -- not the paged stores plus a separate fused QK kernel, and attend
     through the sinked windowed kernel; the target's 4 layers keep their own
     8 stores."""
-    _, text = staged
     for op, expected in (
         ("kv_cache.store.paged.ragged", 8),
         ("kv_cache.fused_qk_rope.ragged.paged", 4),
@@ -505,20 +527,21 @@ def test_the_trace_carries_the_drafter_kernels(
         ("attention.mha.ragged.paged.sink_weights", 5),
         ("attention.mha.ragged.paged", 6),
     ):
-        n = text.count(op)
+        n = staged.text.count(op)
         assert n == expected, f"{op}: expected {expected}, got {n}"
 
 
 def test_only_the_target_attention_reads_the_split_record(
-    staged: tuple[StagedGraph[Any, Any], str],
+    staged: Staged,
 ) -> None:
     """The drafter must not split on the target's record: the driver strips
     the record before every draft forward, so the drafter's attention reads
     a zeros constant while the target's reads the leaf's graph argument."""
-    graph, _ = staged
     attention = [
         source
-        for symbol, source in record_sources(graph.graph._mlir_op.block.owner)
+        for symbol, source in record_sources(
+            staged.graph.graph._mlir_op.block.owner
+        )
         if symbol
         in (
             "attention.mha.ragged.paged",
@@ -531,23 +554,89 @@ def test_only_the_target_attention_reads_the_split_record(
 
 
 def test_the_target_layers_read_the_split_cache(
-    staged: tuple[StagedGraph[Any, Any], str],
+    staged: Staged,
 ) -> None:
     """The target's layers, sliding and full, store, rotate and attend over
     the split cache by its value width; the drafter's ops do not."""
-    _, text = staged
     # The K store, V store, RoPE and attention of each of the 4 target
     # layers; the full-attention layer alone was 4.
-    assert text.count("v_head_dim = 128") == 4 * 4
-    assert "v_head_dim = " not in text.replace("v_head_dim = 128", "")
+    assert staged.text.count("v_head_dim = 128") == 4 * 4
+    assert "v_head_dim = " not in staged.text.replace("v_head_dim = 128", "")
 
 
 def test_the_trace_carries_the_verify_path(
-    staged: tuple[StagedGraph[Any, Any], str],
+    staged: Staged,
 ) -> None:
     """The verify path scores the trailing rows of each request through a
     host-counted range, and the drafter's proposals come out of the target
     head's argmax."""
-    _, text = staged
     for op in ("mo.range", "arg_max"):
-        assert text.count(op) > 0, f"missing {op}"
+        assert staged.text.count(op) > 0, f"missing {op}"
+
+
+def _graph_outputs(
+    graph: StagedGraph[Any, Any],
+) -> dict[str, tuple[DType, tuple[Dim, ...]]]:
+    """The staged graph's outputs, pinned by name, dtype and shape."""
+    return {
+        name: (layout.dtype, tuple(layout.shape))
+        for name, layout in zip(
+            graph.out_tree.leaf_paths, graph.out_layouts, strict=True
+        )
+    }
+
+
+def test_the_per_row_signature_declares_the_per_row_inputs() -> None:
+    """The per-row build declares its three extra inputs and both flags.
+
+    Read off the built driver, without a stage: the per-row config
+    builds a different driver, so its graph cannot ride the flag-off
+    fixture's. The five outputs the signature returns are the GPU
+    compile gate's pin, and the trace the per-row inputs schedule is
+    the DP staging gate's.
+    """
+    one = [DeviceRef.CPU()]
+    config, draft, kv_tree = build_parts(one)
+    module = build_module(
+        config,
+        draft,
+        kv_tree,
+        structured_output=False,
+        speculative=SpeculativeConfig(
+            speculative_method="dflash",
+            num_speculative_tokens=DRAFTS,
+            per_row_verify=True,
+        ),
+    )
+    driver = module.driver_call().driver
+    assert driver.input_spec.include_per_row_verify
+    assert driver.input_spec.include_merged_rows_marker
+    assert getattr(driver._proposer, "confidence_outputs", False)
+    # 38 flag-off inputs plus the scores, the coefficients and the
+    # merged-rows marker.
+    assert len(module.driver_call().input_types) == N_INPUTS_1DEV + 3
+    # The tail's last three slots are the per-row inputs: the scores,
+    # the calibrator coefficients and the merged-rows marker.
+    assert list(module.driver_call().input_types[-3:]) == [
+        TensorType(DType.float32, ["batch_size", DRAFTS], DeviceRef.CPU()),
+        TensorType(DType.float32, [DRAFTS + 1], DeviceRef.CPU()),
+        TensorType(DType.uint8, ["merged_seq_len"], DeviceRef.CPU()),
+    ]
+
+
+def test_the_flag_off_signature_declares_no_per_row_inputs(
+    staged: Staged,
+) -> None:
+    """The flag-off build the existing pins hold declares neither
+    per-row flag, so the per-row inputs and outputs stay out of its
+    signature and the proposer keeps its class default off."""
+    driver = staged.module.driver_call().driver
+    assert not driver.input_spec.include_per_row_verify
+    assert not driver.input_spec.include_merged_rows_marker
+    assert not getattr(driver._proposer, "confidence_outputs", False)
+    batch = Dim("batch_size")
+    assert _graph_outputs(staged.graph) == {
+        "spec.num_accepted": (DType.int64, (batch,)),
+        "spec.next_tokens": (DType.int64, (batch,)),
+        "spec.next_draft_tokens": (DType.int64, (batch, Dim(DRAFTS))),
+    }

@@ -1717,17 +1717,23 @@ def BufferPlanOp : MGP_Op<"buffer.plan", [
     Given the size and sharing information for a list of allocations, returns
     the high watermark size and offsets for each allocation.
 
-    canShare is a flat NxN matrix (row-major) where canShare[i*N+j]=1 iff
+    canShare is a flat NxN bit matrix (row-major) where bit i*N+j is set iff
     allocations i and j can share the same memory slot (i.e. their lifetimes
     do not overlap). The matrix is symmetric with a zero diagonal.
-    N = len(staticSizes) + len(runtimeSizes).
+    N = len(sizes).
+
+    staticOffsets holds the offsets of allocations planned at compile time,
+    which occupy the first staticSize bytes of the pool. Their offsets come
+    first in the results, followed by the offsets for `sizes`, which are
+    placed after the static allocations and never share memory with them.
   }];
 
   let arguments = (ins
-    Variadic<Index>:$runtimeSizes,
-    UI64ArrayElementsAttr:$alignments,
-    UI8ArrayElementsAttr:$canShare,
-    OptionalAttr<SI64ArrayElementsAttr>:$staticSizes
+    Variadic<Index>:$sizes,
+    DenseI64ArrayAttr:$alignments,
+    M_BitVectorAttr:$canShare,
+    DefaultValuedAttr<DenseI64ArrayAttr, "{}">:$staticOffsets,
+    DefaultValuedAttr<I64Attr, "0">:$staticSize
   );
 
   let results = (outs
@@ -1736,11 +1742,7 @@ def BufferPlanOp : MGP_Op<"buffer.plan", [
   );
 
   let assemblyFormat = [{
-    `(` $runtimeSizes `)`
-      `<` `alignments` `=` qualified($alignments) `,`
-      `canShare` `=` qualified($canShare)
-      (`,` `staticSizes` `=` qualified($staticSizes)^)? `>`
-      attr-dict `:` functional-type($runtimeSizes, results)
+    `(` $sizes `)` prop-dict attr-dict `:` functional-type($sizes, results)
   }];
 
   let hasVerifier = 1;

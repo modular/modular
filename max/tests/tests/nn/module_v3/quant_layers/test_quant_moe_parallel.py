@@ -50,6 +50,7 @@ from max.nn.common_layers.stacked_quant_moe import StackedExpertParallelMoE
 from max.nn.ep.init import payload_buffers, payload_types
 from max.nn.ep_config import EPConfig
 from max.nn.kernels import moe_create_indices
+from max.nn.parallelism import ParallelismMode
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.deepseekV3_2_modulev3.layers.mlp import (
     DeepseekV3_2MLP,
@@ -67,9 +68,6 @@ from max.pipelines.architectures.deepseekV3_2_modulev3.layers.transformer_block 
 )
 from max.pipelines.architectures.deepseekV3_2_modulev3.model_config import (
     DeepseekV3_2Config,
-)
-from max.pipelines.architectures.deepseekV3_modulev3.layers.transformer_block import (
-    ParallelismMode,
 )
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import (
@@ -151,6 +149,27 @@ def test_moe_create_indices_forwards_keyword_only_args(
         )
         assert len(with_offsets) == 6
         assert with_offsets[-1].mapping.mesh == mesh
+
+
+@pytest.mark.parametrize("layer_cls", [QuantizedMoE, TensorParallelMoE])
+def test_single_device_layer_accepts_its_traced_input(
+    mock_accelerator: MagicMock, layer_cls: type[QuantizedMoE]
+) -> None:
+    gpu = mock_accelerator(0)
+    named = DeviceMesh((gpu,), (1,), (TP,))
+    local = DeviceMesh.single(gpu)
+    other = DeviceMesh.single(mock_accelerator(1))
+    with F.lazy(), default_device(named):
+        layer = layer_cls(
+            hidden_dim=_HIDDEN_DIM,
+            num_experts=_NUM_EXPERTS,
+            num_experts_per_token=_NUM_EXPERTS_PER_TOKEN,
+            moe_dim=_MOE_DIM,
+        )
+
+    assert layer.accepts_input_mapping(DeviceMapping.replicated(local))
+    assert not layer.accepts_input_mapping(DeviceMapping.replicated(other))
+    assert not layer.accepts_input_mapping(DeviceMapping(local, (Sharded(1),)))
 
 
 # --------------------------------------------------------------------------- #
@@ -577,6 +596,7 @@ def test_expert_parallel_moe_allreduce_shared_expert_on_side_stream(
             ir = str(Graph.current._mlir_op)
 
     assert list(out.shape) == [_SEQ_LEN, _HIDDEN_DIM]
+    assert out.placements == (Partial(),)
     # One region, fed by exactly one shard. The MOGG->MGP lowering derives its
     # side-stream views from the region's operands and results, so a single
     # rank-0 operand keeps it to one view instead of one per device.

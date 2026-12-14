@@ -182,7 +182,7 @@ def test_unsafepointer_unsafe_write() raises:
 def test_unsafepointer_unsafe_write_closure() raises:
     var x = 66
     var ptr = Pointer(to=x)
-    ptr.unsafe_write(init_with=lambda () -> Int: 42)
+    ptr.unsafe_write(init_with=lambda (): 42)
     assert_equal(ptr[], 42)
 
 
@@ -213,9 +213,9 @@ def test_refitem_offset() raises:
     var allocation = alloc[Int]({length = 5}).into_managed()
     var ptr = allocation.unsafe_ptr()
     for i in range(5):
-        ptr[unsafe_offset=i] = i
+        ptr.unsafe_offset(i)[] = i
     for i in range(5):
-        assert_equal(ptr[unsafe_offset=i], i)
+        assert_equal(ptr.unsafe_offset(i)[], i)
 
 
 def test_address_of() raises:
@@ -362,7 +362,7 @@ def test_unsafepointer_alloc_origin() raises:
 
     # The pointee access keeps all mutable origins alive through this point.
     assert_false(did_del_1)
-    ptr_1[unsafe_offset=0] = 0
+    ptr_1.unsafe_offset(0)[] = 0
 
     dealloc(
         Allocation(
@@ -410,34 +410,34 @@ def test_indexing() raises:
     var allocation = alloc[Int]({length = 4}).into_managed()
     var ptr = allocation.unsafe_ptr()
     for i in range(4):
-        ptr[unsafe_offset=i] = i
+        ptr.unsafe_offset(i)[] = i
 
-    assert_equal(ptr[unsafe_offset=Int(1)], 1)
-    assert_equal(ptr[unsafe_offset=3], 3)
+    assert_equal(ptr.unsafe_offset(Int(1))[], 1)
+    assert_equal(ptr.unsafe_offset(3)[], 3)
 
 
 def test_indexing_simd() raises:
     var allocation = alloc[Int]({length = 4}).into_managed()
     var ptr = allocation.unsafe_ptr()
     for i in range(4):
-        ptr[unsafe_offset=UInt8(i)] = i
+        ptr.unsafe_offset(UInt8(i))[] = i
 
-    assert_equal(ptr[unsafe_offset=UInt8(1)], 1)
-    assert_equal(ptr[unsafe_offset=UInt8(3)], 3)
-    assert_equal(ptr[unsafe_offset=UInt16(1)], 1)
-    assert_equal(ptr[unsafe_offset=UInt16(3)], 3)
-    assert_equal(ptr[unsafe_offset=UInt32(1)], 1)
-    assert_equal(ptr[unsafe_offset=UInt32(3)], 3)
-    assert_equal(ptr[unsafe_offset=UInt64(1)], 1)
-    assert_equal(ptr[unsafe_offset=UInt64(3)], 3)
-    assert_equal(ptr[unsafe_offset=Int8(1)], 1)
-    assert_equal(ptr[unsafe_offset=Int8(3)], 3)
-    assert_equal(ptr[unsafe_offset=Int16(1)], 1)
-    assert_equal(ptr[unsafe_offset=Int16(3)], 3)
-    assert_equal(ptr[unsafe_offset=Int32(1)], 1)
-    assert_equal(ptr[unsafe_offset=Int32(3)], 3)
-    assert_equal(ptr[unsafe_offset=Int64(1)], 1)
-    assert_equal(ptr[unsafe_offset=Int64(3)], 3)
+    assert_equal(ptr.unsafe_offset(UInt8(1))[], 1)
+    assert_equal(ptr.unsafe_offset(UInt8(3))[], 3)
+    assert_equal(ptr.unsafe_offset(UInt16(1))[], 1)
+    assert_equal(ptr.unsafe_offset(UInt16(3))[], 3)
+    assert_equal(ptr.unsafe_offset(UInt32(1))[], 1)
+    assert_equal(ptr.unsafe_offset(UInt32(3))[], 3)
+    assert_equal(ptr.unsafe_offset(UInt64(1))[], 1)
+    assert_equal(ptr.unsafe_offset(UInt64(3))[], 3)
+    assert_equal(ptr.unsafe_offset(Int8(1))[], 1)
+    assert_equal(ptr.unsafe_offset(Int8(3))[], 3)
+    assert_equal(ptr.unsafe_offset(Int16(1))[], 1)
+    assert_equal(ptr.unsafe_offset(Int16(3))[], 3)
+    assert_equal(ptr.unsafe_offset(Int32(1))[], 1)
+    assert_equal(ptr.unsafe_offset(Int32(3))[], 3)
+    assert_equal(ptr.unsafe_offset(Int64(1))[], 1)
+    assert_equal(ptr.unsafe_offset(Int64(3))[], 3)
 
 
 def test_alignment() raises:
@@ -458,7 +458,7 @@ def test_offset() raises:
     var ptr_allocation = alloc[Int]({length = 5}).into_managed()
     var ptr = ptr_allocation.unsafe_ptr()
     for i in range(5):
-        ptr[unsafe_offset=i] = i
+        ptr.unsafe_offset(i)[] = i
     var x = UInt(3)
     var y = Int(4)
     assert_equal(ptr.unsafe_offset(x)[], 3)
@@ -509,7 +509,7 @@ def test_load_and_store_simd() raises:
     var ptr_allocation = alloc[Int8]({length = 16}).into_managed()
     var ptr = ptr_allocation.unsafe_ptr()
     for i in range(16):
-        ptr[unsafe_offset=i] = Int8(i)
+        ptr.unsafe_offset(i)[] = Int8(i)
     for i in range(0, 16, 4):
         var vec = ptr.unsafe_load[width=4](i)
         assert_equal(
@@ -522,7 +522,7 @@ def test_load_and_store_simd() raises:
     for i in range(0, 16, 4):
         ptr2.unsafe_store(i, SIMD[.int8, 4](i))
     for i in range(16):
-        assert_equal(ptr2[unsafe_offset=i], Int8(i // 4 * 4))
+        assert_equal(ptr2.unsafe_offset(i)[], Int8(i // 4 * 4))
 
 
 def test_load_and_store_simd_bool() raises:
@@ -531,18 +531,18 @@ def test_load_and_store_simd_bool() raises:
     var allocation = alloc[Scalar[.bool]]({length = 4}).into_managed()
     var p = allocation.unsafe_ptr()
     p.unsafe_store(0, SIMD[.bool, 2](True, False))
-    assert_true(p[unsafe_offset=0])
-    assert_false(p[unsafe_offset=1])
+    assert_true(p.unsafe_offset(0)[])
+    assert_false(p.unsafe_offset(1)[])
     for i in range(2):
-        assert_equal(p.unsafe_load[width=2](0)[i], p[unsafe_offset=i])
+        assert_equal(p.unsafe_load[width=2](0)[i], p.unsafe_offset(i)[])
 
     p.unsafe_store(0, SIMD[.bool, 4](False, True, True, False))
-    assert_false(p[unsafe_offset=0])
-    assert_true(p[unsafe_offset=1])
-    assert_true(p[unsafe_offset=2])
-    assert_false(p[unsafe_offset=3])
+    assert_false(p.unsafe_offset(0)[])
+    assert_true(p.unsafe_offset(1)[])
+    assert_true(p.unsafe_offset(2)[])
+    assert_false(p.unsafe_offset(3)[])
     for i in range(4):
-        assert_equal(p.unsafe_load[width=4](0)[i], p[unsafe_offset=i])
+        assert_equal(p.unsafe_load[width=4](0)[i], p.unsafe_offset(i)[])
 
 
 def test_unsafe_methods_on_safe_pointer() raises:
@@ -553,7 +553,7 @@ def test_unsafe_methods_on_safe_pointer() raises:
     var ptr = data.unsafe_ptr()
 
     assert_equal(ptr.unsafe_offset(2)[], Int32(2))
-    assert_equal(ptr[unsafe_offset=3], Int32(3))
+    assert_equal(ptr.unsafe_offset(3)[], Int32(3))
 
     ptr.unsafe_store(4, SIMD[.int32, 4](10, 11, 12, 13))
     assert_equal(ptr.unsafe_load[width=4](4), SIMD[.int32, 4](10, 11, 12, 13))
@@ -566,7 +566,7 @@ def test_volatile_load_and_store_simd() raises:
     var ptr_allocation = alloc[Int8]({length = 16}).into_managed()
     var ptr = ptr_allocation.unsafe_ptr()
     for i in range(16):
-        ptr[unsafe_offset=i] = Int8(i)
+        ptr.unsafe_offset(i)[] = Int8(i)
     for i in range(0, 16, 4):
         var vec = ptr.unsafe_load[width=4, volatile=True](i)
         assert_equal(
@@ -579,7 +579,7 @@ def test_volatile_load_and_store_simd() raises:
     for i in range(0, 16, 4):
         ptr2.unsafe_store[volatile=True](i, SIMD[.int8, 4](i))
     for i in range(16):
-        assert_equal(ptr2[unsafe_offset=i], Int8(i // 4 * 4))
+        assert_equal(ptr2.unsafe_offset(i)[], Int8(i // 4 * 4))
 
 
 # Test pointer merging with ternary operation.

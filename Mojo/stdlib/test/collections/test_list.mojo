@@ -1131,6 +1131,14 @@ def test_list_eq_ne() raises:
     assert_false(l1 == l3)
     assert_true(l1 != l3)
 
+    # Comparing a list with itself takes the identical-storage fast path.
+    assert_true(l1 == l1)
+
+    # Equal length but differing content.
+    var l3b: List = [1, 2, 4]
+    assert_false(l1 == l3b)
+    assert_true(l1 != l3b)
+
     var l4 = List[Int]()
     var l5 = List[Int]()
     assert_true(l4 == l5)
@@ -1267,12 +1275,12 @@ def test_list_fill_constructor() raises:
 
 
 def test_list_fill_with_constructor() raises:
-    var squares = List(length=5, fill_with=lambda (i: Int) -> Int: i * i)
+    var squares = List[Int](length=5, fill_with=lambda i: i * i)
     assert_equal(len(squares), 5)
     for i in range(5):
         assert_equal(squares[i], i * i)
 
-    var strs = List(length=3, fill_with=lambda (i: Int) -> String: String(i))
+    var strs = List[String](length=3, fill_with=lambda i: String(i))
     assert_equal(len(strs), 3)
     for i in range(3):
         assert_equal(strs[i], String(i))
@@ -1291,25 +1299,23 @@ def test_list_fill_with_named_function() raises:
 def test_list_fill_with_non_movable() raises:
     # `fill_with=` constructs each element in place, so it works even for a
     # non-`Movable` element type -- no constraint on `T` at all.
-    var l = List(
-        length=3, fill_with=lambda (i: Int) -> NonMovable: NonMovable(i * 10)
-    )
+    var l = List[NonMovable](length=3, fill_with=lambda i: NonMovable(i * 10))
     assert_equal(l[0].value, 0)
     assert_equal(l[1].value, 10)
     assert_equal(l[2].value, 20)
 
 
 def test_list_fill_with_non_raising_closure_constructs_in_place() raises:
-    var squares = List(
+    var squares = List[MoveCounter[Int]](
         length=3,
-        fill_with=lambda (i: Int) -> MoveCounter[Int]: MoveCounter(i * i),
+        fill_with=lambda i: MoveCounter(i * i),
     )
     for i in range(3):
         assert_equal(squares[i].move_count, 0)
 
 
 def test_list_fill_with_raising_closure() raises:
-    var squares = List(length=3, fill_with=lambda (i: Int) raises -> Int: i * i)
+    var squares = List[Int](length=3, fill_with=lambda (i) raises: i * i)
     assert_equal(len(squares), 3)
     for i in range(3):
         assert_equal(squares[i], i * i)

@@ -41,12 +41,63 @@
 #include "client/settings.h"
 #include "client/simulate_crash.h" // IWYU pragma: keep (CRASHPAD_SIMULATE_CRASH)
 
+#ifdef __APPLE__
+#include <mach/exception_types.h>
+#include <mach/mach_init.h>
+#include <mach/mach_port.h>
+#include <mach/port.h>
+#include <mach/task.h>
+#include <mach/thread_status.h>
+#endif
+
+#ifdef __linux__
+#include <csignal>
+#include <iterator>
+#endif
+
 using namespace M;
 
 static constexpr llvm::StringLiteral kHandlerProgramName =
     "modular-crashpad-handler";
 static constexpr llvm::StringLiteral kDefaultURL =
     "https://crash-reporting.modular.com";
+
+static bool crashpadStarted = false;
+
+#ifdef __APPLE__
+namespace {
+struct ExceptionPorts {
+  exception_mask_t masks[EXC_TYPES_COUNT];
+  mach_port_t ports[EXC_TYPES_COUNT];
+  exception_behavior_t behaviors[EXC_TYPES_COUNT];
+  thread_state_flavor_t flavors[EXC_TYPES_COUNT];
+  mach_msg_type_number_t count;
+};
+} // namespace
+
+static ExceptionPorts suspendedExceptionPorts;
+#endif
+
+#ifdef __linux__
+// The signals Crashpad handles on Linux (`kCrashSignals` in Crashpad's
+// `util/posix/signals.cc`).
+static constexpr int kCrashSignals[] = {SIGABRT, SIGBUS,  SIGFPE, SIGILL,
+                                        SIGQUIT, SIGSEGV, SIGSYS, SIGTRAP,
+                                        SIGXCPU, SIGXFSZ};
+using CrashSignalActions = struct sigaction[std::size(kCrashSignals)];
+static CrashSignalActions actionsBeforeCrashpad;
+static CrashSignalActions crashpadActions;
+
+static void getCrashSignalActions(CrashSignalActions &actions) {
+  for (size_t i = 0; i < std::size(kCrashSignals); ++i)
+    sigaction(kCrashSignals[i], nullptr, &actions[i]);
+}
+
+static void setCrashSignalActions(const CrashSignalActions &actions) {
+  for (size_t i = 0; i < std::size(kCrashSignals); ++i)
+    sigaction(kCrashSignals[i], &actions[i], nullptr);
+}
+#endif
 
 std::filesystem::path
 M::getCrashDatabasePath(const std::filesystem::path &dataFolder) {
@@ -121,6 +172,9 @@ static ErrorOrSuccess tryInitCrashpad(StringRef program, StringRef machineID,
   annotations["sessionid"] = std::string(sessionID);
 
   // Launch Crashpad handler.
+#ifdef __linux__
+  getCrashSignalActions(actionsBeforeCrashpad);
+#endif
   crashpad::CrashpadClient client;
   if (!client.StartHandler(
           base::FilePath(handlerPath), base::FilePath(databasePath),
@@ -129,7 +183,49 @@ static ErrorOrSuccess tryInitCrashpad(StringRef program, StringRef machineID,
           /*arguments=*/{"--no-rate-limit"}, /*restartable=*/true,
           /*asynchronous_start=*/false))
     return Error("crashpad failed to start handler");
+#ifdef __linux__
+  getCrashSignalActions(crashpadActions);
+#endif
+  crashpadStarted = true;
   return success();
+}
+
+void M::suspendCrashReporting() {
+  if (!crashpadStarted)
+    return;
+#ifdef __APPLE__
+  // A swap, not a set: the old ports come back as send rights, kept until
+  // resumeCrashReporting(). Crashpad's handler exits when it loses its last
+  // sender, and Crashpad's restart thread in this process would then start a
+  // new handler.
+  ExceptionPorts &saved = suspendedExceptionPorts;
+  saved.count = EXC_TYPES_COUNT;
+  if (task_swap_exception_ports(
+          mach_task_self(), EXC_MASK_CRASH | EXC_MASK_RESOURCE | EXC_MASK_GUARD,
+          MACH_PORT_NULL, EXCEPTION_STATE_IDENTITY | MACH_EXCEPTION_CODES,
+          THREAD_STATE_NONE, saved.masks, &saved.count, saved.ports,
+          saved.behaviors, saved.flavors) != KERN_SUCCESS)
+    saved.count = 0;
+#elif defined(__linux__)
+  setCrashSignalActions(actionsBeforeCrashpad);
+#endif
+}
+
+void M::resumeCrashReporting() {
+  if (!crashpadStarted)
+    return;
+#ifdef __APPLE__
+  ExceptionPorts &saved = suspendedExceptionPorts;
+  for (mach_msg_type_number_t i = 0; i < saved.count; ++i) {
+    task_set_exception_ports(mach_task_self(), saved.masks[i], saved.ports[i],
+                             saved.behaviors[i], saved.flavors[i]);
+    if (MACH_PORT_VALID(saved.ports[i]))
+      mach_port_deallocate(mach_task_self(), saved.ports[i]);
+  }
+  saved.count = 0;
+#elif defined(__linux__)
+  setCrashSignalActions(crashpadActions);
+#endif
 }
 
 void M::initCrashpadForProgram(StringRef program, StringRef machineID,

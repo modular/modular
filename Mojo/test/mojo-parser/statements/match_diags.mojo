@@ -17,6 +17,9 @@
 # 1. Diagnose pattern shapes, bindings and exhaustiveness.
 # 2. Reject invalid consuming and compile-time matches.
 
+from std.builtin._enum import EnumLike
+
+
 struct SomeLinearType(Movable):
     def __init__(out self):
         pass
@@ -366,7 +369,7 @@ def match_errored_case_names(value: ErroredCaseNames):
         pass
 
 
-__union Tok(ImplicitlyCopyable):
+union Tok(ImplicitlyCopyable):
     case eof()
     case word(String)
     case span(Int, Int)
@@ -473,12 +476,12 @@ struct BoolPair:
     var b: Bool
 
 
-__enum OpenColor(ImplicitlyCopyable):
+enum OpenColor(ImplicitlyCopyable):
     case red
     case green
     comptime _enum_is_exhaustive = False
 
-__enum ParametricExhaustivityColor[
+enum ParametricExhaustivityColor[
     is_exhaustive: Bool
 ](ImplicitlyCopyable):
     case red
@@ -944,7 +947,7 @@ struct SourceRange:
         return True
 
 
-__union Token:
+union Token:
     case eof()
     case source_range(SourceRange)
 

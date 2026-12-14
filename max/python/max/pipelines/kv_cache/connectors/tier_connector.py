@@ -1052,6 +1052,10 @@ class TierConnector(KVConnector):
     ) -> None:
         """Refreshes each leaf's recency in the tiers.
 
+        The host tier is refreshed before this returns. The disk tier is
+        refreshed on the connector's disk-write lane, so the scheduler thread
+        does not wait on the disk index.
+
         Does not raise. A missed touch costs a later refetch.
         """
         del replica_idx

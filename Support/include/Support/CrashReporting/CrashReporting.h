@@ -64,6 +64,17 @@ void initCrashpadForProgram(StringRef program, StringRef machineID,
                             StringRef machineIDSource, StringRef sessionID,
                             Config *settings = nullptr);
 
+/// Stops Crashpad from reporting a crash of this process, or of a process it
+/// forks, until resumeCrashReporting(). On macOS this clears the `EXC_CRASH`,
+/// `EXC_RESOURCE` and `EXC_GUARD` exception ports; on Linux the crash signals
+/// get back the actions they had before Crashpad started. Does nothing if
+/// Crashpad did not start. Not thread-safe. Calls must alternate, starting with
+/// suspendCrashReporting().
+void suspendCrashReporting();
+
+/// Undoes the last suspendCrashReporting().
+void resumeCrashReporting();
+
 /// Record the llvm::report_fatal_error diagnostic in a Crashpad annotation.
 ///
 /// LLVM writes it to stderr only, so what the report needs to be actionable -

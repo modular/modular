@@ -191,10 +191,15 @@ class ReasoningParser(ABC):
         state machine and decide whether grammar enforcement should be
         suspended for the first generated tokens.
 
+        A prompt that no chat template rendered, such as a raw
+        ``/v1/completions`` prompt, has no pre-filled reasoning opener, so it
+        returns ``False``. Decide from the prompt's own tokens rather than
+        assuming the template's pre-fill.
+
         The default implementation delegates to :meth:`stream`, which
-        scans left-to-right and returns ``is_still_reasoning``.
-        Architectures should override this when they have a more
-        reliable signal (such as a dedicated think-enable token).
+        scans left-to-right from the content state and returns
+        ``is_still_reasoning``. Architectures should override this when they
+        have a more reliable signal (such as a dedicated think-enable token).
 
         Args:
             prompt_token_ids: The full prompt token id sequence.
@@ -203,7 +208,9 @@ class ReasoningParser(ABC):
             ``True`` if the model will start with reasoning tokens;
             ``False`` otherwise.
         """
-        return self.stream(prompt_token_ids).is_still_reasoning
+        return self.stream(
+            prompt_token_ids, is_currently_reasoning=False
+        ).is_still_reasoning
 
     def may_reason_after_prompt(
         self,

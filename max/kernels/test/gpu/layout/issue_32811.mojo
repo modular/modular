@@ -33,12 +33,8 @@ def gpu_kernel[
 
 def main() raises:
     with DeviceContext() as ctx:
-        var vec_a_ptr = List(
-            length=16, fill_with=lambda (i: Int) -> Float32: Float32(i)
-        )
-        var vec_b_ptr = List(
-            length=16, fill_with=lambda (i: Int) -> Float32: Float32(i)
-        )
+        var vec_a_ptr = List[Float32](length=16, fill_with=lambda i: Float32(i))
+        var vec_b_ptr = List[Float32](length=16, fill_with=lambda i: Float32(i))
         var vec_c_ptr = List(length=16, fill=Float32(0))
 
         var vec_a_dev = ctx.enqueue_create_buffer[.float32](16)

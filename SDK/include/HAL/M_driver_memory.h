@@ -104,7 +104,8 @@ typedef M_driver_status_t (*M_driver_memory_free_sync_func_ptr_t)(
  *
  * @param[in] context The context the region belongs to.
  * @param[in] address Base address of the region, in the address space the
- *            plugin uses for device memory. Must be non-zero; a zero
+ *            plugin uses for device memory, or its host address when that
+ *            memory is host-visible (Metal). Must be non-zero; a zero
  *            address is rejected with M_DRIVER_STATUS_INVALID_ARG.
  * @param[in] size Size in bytes of the region.
  * @param[in] owning Whether freeing the handle should free the region.

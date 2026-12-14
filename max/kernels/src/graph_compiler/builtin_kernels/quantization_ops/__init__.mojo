@@ -1407,12 +1407,25 @@ struct Struct_moe_sort_gather_quantize_dynamic_block_scaled:
                 )
                 fused_served = True
         if not fused_served:
+            # The large-P arm: quantize each unique token row once and fan
+            # the bytes out through `restore_token_order` -- one bf16 read
+            # per token instead of one per sorted row -- and round the
+            # trailing window in the same CTA, saving the separate cast
+            # launch the sorted-row arm still needs. Rows too wide for the
+            # source-major CTA keep the sorted-row kernel.
+            # 1024 is the device's max block size: the source-scatter
+            # kernel's one-CTA-per-source-row launch cannot stride columns.
+            comptime source_arm = (
+                NUM_COLS // 8 <= 1024
+                and moe_source_scatter_quantize_supported(NUM_COLS)
+            )
             comptime if CAST_COLS > 0:
-                moe_cast_window_bf16[
-                    in_dtype=type_of(input).dtype,
-                    num_cols=NUM_COLS,
-                    cast_cols=CAST_COLS,
-                ](context, window_tt, input_tt)
+                comptime if not source_arm:
+                    moe_cast_window_bf16[
+                        in_dtype=type_of(input).dtype,
+                        num_cols=NUM_COLS,
+                        cast_cols=CAST_COLS,
+                    ](context, window_tt, input_tt)
             moe_create_indices[input_type=DType.int32](
                 order_tt,
                 start_tt,
@@ -1422,33 +1435,18 @@ struct Struct_moe_sort_gather_quantize_dynamic_block_scaled:
                 topk_ids_tt,
                 context,
             )
-            # The large-P arm: quantize each unique token row once and fan
-            # the bytes out through `restore_token_order` -- one bf16 read
-            # per token instead of one per sorted row. Rows too wide for
-            # the source-major CTA keep the sorted-row kernel.
-            # 1024 is the device's max block size: the source-scatter
-            # kernel's one-CTA-per-source-row launch cannot stride columns.
-            comptime if NUM_COLS // 8 <= 1024:
-                if moe_source_scatter_quantize_supported(NUM_COLS):
-                    moe_source_scatter_quantize_mx_amd[num_cols=NUM_COLS](
-                        context,
-                        output_tt,
-                        scales_tt,
-                        input_tt,
-                        restore_token_order.to_tile_tensor[
-                            .uint32, mut=False
-                        ](),
-                        TOPK,
-                    )
-                else:
-                    moe_gather_quantize_mx_amd(
-                        context,
-                        output_tt,
-                        scales_tt,
-                        input_tt,
-                        token_expert_order.to_tile_tensor[.uint32, mut=False](),
-                        TOPK,
-                    )
+            comptime if source_arm:
+                moe_source_scatter_quantize_mx_amd[
+                    num_cols=NUM_COLS, cast_cols=CAST_COLS
+                ](
+                    context,
+                    output_tt,
+                    scales_tt,
+                    input_tt,
+                    restore_token_order.to_tile_tensor[.uint32, mut=False](),
+                    TOPK,
+                    window=window_p,
+                )
             else:
                 moe_gather_quantize_mx_amd(
                     context,

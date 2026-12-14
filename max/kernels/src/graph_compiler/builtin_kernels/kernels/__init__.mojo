@@ -118,6 +118,7 @@ from nn.moe import (
     sink_gate_router,
     single_group_router,
     single_group_router_eplb,
+    topk_router,
 )
 from nn.nms import non_max_suppression, non_max_suppression_shape_func
 from nn.pool import max_pool, pool_shape, pool_shape_ceil
@@ -208,7 +209,7 @@ from extensibility import (
 from extensibility import (
     _MutableInputVariadicTensors as MutableInputVariadicTensors,
 )
-from std.memory import unsafe_memcpy
+from std.memory import OpaquePointer, unsafe_memcpy
 from std.time import sleep
 from std.logger import Logger
 
@@ -3084,6 +3085,53 @@ struct Struct_moe_sink_gate_router:
         )
 
 
+@extensibility.register("moe.topk.router")
+struct Struct_moe_topk_router:
+    """Registers the `moe.topk.router` graph op with the graph compiler."""
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        n_routed_experts: Int,
+        n_experts_per_tok: Int,
+        scoring: StaticString,
+        norm_weights: Bool,
+    ](
+        expert_indices: Some[Output & Tensor],
+        expert_weights: Some[Output & Tensor],
+        logits: Some[Input & Tensor],
+        expert_bias: Some[Input & Tensor],
+        expert_scale: Some[Input & Tensor],
+        routed_scaling_factor: Float32,
+        context: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(expert_indices), TileTensorable)
+        comptime assert conforms_to(type_of(expert_weights), TileTensorable)
+        comptime assert conforms_to(type_of(logits), TileTensorable)
+        comptime assert conforms_to(type_of(expert_bias), TileTensorable)
+        comptime assert conforms_to(type_of(expert_scale), TileTensorable)
+        comptime dtype = type_of(expert_weights).dtype
+        comptime assert type_of(expert_indices).rank == 2
+        comptime assert type_of(expert_weights).rank == 2
+        comptime assert type_of(logits).rank == 2
+        comptime assert type_of(expert_bias).rank == 1
+        comptime assert type_of(expert_scale).rank == 1
+        topk_router[
+            n_routed_experts,
+            n_experts_per_tok,
+            scoring,
+            norm_weights,
+        ](
+            expert_indices.to_tile_tensor[.int32](),
+            expert_weights.to_tile_tensor(),
+            logits.to_tile_tensor[dtype, mut=False](),
+            expert_bias.to_tile_tensor[mut=False](),
+            expert_scale.to_tile_tensor[mut=False](),
+            routed_scaling_factor,
+            context,
+        )
+
+
 @extensibility.register("moe.eplb.remap")
 struct Struct_moe_eplb_remap:
     """Registers the `moe.eplb.remap` graph op with the graph compiler."""
@@ -5017,6 +5065,7 @@ struct GatedDeltaConvReplay:
         ](
             Int32(batch_size),
             Int32(conv_dim),
+            Int32(Int(row_indices.shape()[0].value())),
             window_ptrs,
             conv_pool_tt,
             conv_rows_tt,
@@ -5365,7 +5414,9 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
     into a verify batch, records nothing and commits its state at its last
     real token, so the graph folds it with zero. With `skip_long_rows` such
     a row writes zeros over its outputs and leaves the state to the
-    caller's chunked forward.
+    caller's chunked forward. With `ragged_rows`, rows may hold fewer than
+    `K + 1` tokens, so the launch never infers from the token count that no
+    row is long.
 
     Tensor Shapes:
         - recurrence_output  : [total_seq_len, value_dim]                 (OUT)
@@ -5384,6 +5435,7 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
     @staticmethod
     def execute[
         skip_long_rows: Bool = False,
+        ragged_rows: Bool = False,
     ](
         recurrence_output: Some[Output & Tensor],
         qkv_conv_output: Some[Input & Tensor],
@@ -5485,11 +5537,11 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
             ctx.target.is_gpu()
         ), "gated_delta_recurrence_verify_ring_fwd is only supported on GPU."
 
-        # Every verify row holds at least one token and its drafts, so a
-        # window of exactly that many tokens per row has no long row.
+        # A step of exactly one token and its drafts per row has no long row,
+        # unless rows can be narrower than that, where the sum proves nothing.
         var total_seq_len = Int(qkv_conv_output_tt.dim[0]())
-        var records_only = total_seq_len == shape.batch_size * (
-            num_draft_tokens + 1
+        var records_only = not ragged_rows and (
+            total_seq_len == shape.batch_size * (num_draft_tokens + 1)
         )
         var dispatched = False
         if shape.key_head_dim == 128 and shape.value_head_dim == 128:

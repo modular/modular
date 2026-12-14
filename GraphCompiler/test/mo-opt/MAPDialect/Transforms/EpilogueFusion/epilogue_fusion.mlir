@@ -7,7 +7,7 @@
 // CHECK-NEXT:  outputs (%{{.*}} : !mo.tensor<[8, 8], f32>) {
 // CHECK-NEXT:  %[[EPI:.*]] = map.iter.epilogue (%[[VAL:.*]] : f32, %{{.*}} : !map.index<2>) capturing {%[[CAP0:.*]] = %{{.*}} : !mo.tensor<[8, 8], f32>, %[[CAP1:.*]] = %[[Z]] : !mo.tensor<[8, 8], f32>}
 // CHECK-NEXT:  %[[ZV:.*]] = map.load %[[CAP1]][%{{.*}}] : !mo.tensor<[8, 8], f32>
-// CHECK-NEXT:  %[[ADD:.*]] = map.call.elementwise @{{.*}}.Add(%{{.*}}, %[[VAL]], %[[ZV]])
+// CHECK-NEXT:  %[[ADD:.*]] = map.call.elementwise @{{.*}}.Add(%[[VAL]], %[[ZV]])
 // CHECK-NEXT:  map.store %[[CAP0]][%{{.*}}] = %[[ADD]] : !mo.tensor<[8, 8], f32>
 // CHECK:       map.call.opaque @{{.*}}.Matmul{{.*}} inputs(%[[X]], %[[Y]]) outputs(%[[EPI]])
 // CHECK:       fusionInfo = #mogg.fusion<#mogg.fusion_epilogue<[#mogg.fusion_leaf<"mo.matmul"{{.*}}, #mogg.fusion_leaf<"mo.add"{{.*}}], operandIndices = [0]>>
@@ -112,7 +112,7 @@ mo.graph @no_fuse_across_blocks(
 // CHECK:      %[[DST:.*]] = map.iter.opaque
 // CHECK:        outputs (%[[OUT:.*]] : !mo.tensor<[4], si32>) {
 // CHECK-NEXT:   map.iter.epilogue (%[[VAL:.*]] : f32, %[[IDX:.*]] : !map.index<1>) capturing {%[[CAP:.*]] = %[[OUT]] : !mo.tensor<[4], si32>}
-// CHECK-NEXT:   map.call.elementwise @{{.*}}.Cast(%[[IDX]], %[[VAL]]) : !map.index<1>, f32 -> si32
+// CHECK-NEXT:   map.call.elementwise @{{.*}}.Cast(%[[VAL]]) : f32 -> si32
 // CHECK-NEXT:   map.store %[[CAP]][%[[IDX]]] = %{{.*}} : !mo.tensor<[4], si32>
 // CHECK:      } {device = #M.device_ref<"cpu", 0>, fusionInfo = #mogg.fusion<#mogg.fusion_epilogue<[#mogg.fusion_leaf<"custom__map_lower_one_fused_output"
 // CHECK-SAME: #mogg.fusion_leaf<"mo.cast"
@@ -132,7 +132,7 @@ mo.graph @cast_fused(%a: !mo.tensor<[4], f32>) -> !mo.tensor<[4], si32> {
 // CHECK:      %[[DST:.*]] = map.iter.opaque
 // CHECK:        outputs (%[[OUT:.*]] : !mo.tensor<[8, 8], si32>) {
 // CHECK-NEXT:   map.iter.epilogue (%[[VAL:.*]] : f32, %[[IDX:.*]] : !map.index<2>) capturing {%[[CAP:.*]] = %[[OUT]] : !mo.tensor<[8, 8], si32>}
-// CHECK-NEXT:   map.call.elementwise @{{.*}}.Cast(%[[IDX]], %[[VAL]]) : !map.index<2>, f32 -> si32
+// CHECK-NEXT:   map.call.elementwise @{{.*}}.Cast(%[[VAL]]) : f32 -> si32
 // CHECK-NEXT:   map.store %[[CAP]][%[[IDX]]] = %{{.*}} : !mo.tensor<[8, 8], si32>
 // CHECK:      map.call.opaque @{{.*}}.Matmul{{.*}} outputs(%{{.*}})
 // CHECK:      #mogg.fusion_epilogue<[#mogg.fusion_leaf<"mo.matmul"

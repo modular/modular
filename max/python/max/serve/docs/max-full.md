@@ -63,7 +63,7 @@ docker run \
 
 You can run a [MAX model](https://builds.modular.com/?category=models) by
 referencing its HuggingFace model ID. For example,
-[`google/gemma-3-1b-it`](https://builds.modular.com/models/gemma-3-it/1B).
+[`google/gemma-4-12B-it`](https://huggingface.co/google/gemma-4-12B-it).
 
 For more information on deploying popular models with MAX, see the [model
 support](https://max.modular.com/model-formats) documentation.

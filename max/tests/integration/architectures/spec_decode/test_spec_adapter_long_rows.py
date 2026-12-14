@@ -33,6 +33,9 @@ from max.pipelines.speculative import proposers, spec_adapters
         ("NemotronHForCausalLM_ModuleV3", "dspark"),
         # Its recurrent leaf is the artifact's Engram lookback history.
         ("DeepseekV41ForCausalLM", "dspark"),
+        # Its KDA layers commit a prompt row on the SM100 prefill, and the
+        # rollback seeds its indexer tail rings from the row's real tokens.
+        ("Glm5NextForConditionalGeneration_ModuleV3", "mtp"),
     ],
 )
 def test_a_recurrent_target_commits_long_rows(
@@ -44,8 +47,6 @@ def test_a_recurrent_target_commits_long_rows(
 @pytest.mark.parametrize(
     ("target_arch", "method"),
     [
-        # Its indexer tail ring has no proof for a long row.
-        ("Glm5NextForConditionalGeneration_ModuleV3", "mtp"),
         ("LlamaForCausalLM", "eagle"),
         ("HYV4ForCausalLM", "mtp"),
         # Kimi K3's KDA verify takes one token and its drafts, so it records

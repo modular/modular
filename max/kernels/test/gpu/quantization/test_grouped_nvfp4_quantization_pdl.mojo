@@ -154,14 +154,10 @@ struct Routing(Movable):
         var n = len(counts)
         self.row_offsets = List(length=n + 1, fill=UInt32(0))
         self.scales_offsets = List(length=n, fill=UInt32(0))
-        self.expert_ids = List(
-            length=n, fill_with=lambda (i: Int) -> Int32: Int32(i)
-        )
-        self.sf_tensor = List(
+        self.expert_ids = List[Int32](length=n, fill_with=lambda i: Int32(i))
+        self.sf_tensor = List[Float32](
             length=n,
-            fill_with=lambda (i: Int) -> Float32: Float32(
-                1.5 + 0.5 * Float64(i)
-            ),
+            fill_with=lambda i: Float32(1.5 + 0.5 * Float64(i)),
         )
         var tile_start = 0
         for i in range(n):

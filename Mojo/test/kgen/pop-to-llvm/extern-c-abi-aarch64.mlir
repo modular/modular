@@ -664,3 +664,18 @@ kgen.func @variadic_empty_fixed_darwin(%a: !kgen.scalar<si32>, %e: !kgen.struct<
 }
 // CHECK: llvm.func @c_z3(i32, ...)
 }
+
+// -----
+
+// Z4: the data layout cannot size an !llvm.target type, so the classifier
+// must not ask it. As an argument it takes no GPR.
+module attributes {M.target_info = #M.target<triple="aarch64-apple-macosx12.0.0", arch="", features="", data_layout="e-m:o-i64:64-i128:128-n32:64-S128", simd_bit_width=128>} {
+// CHECK-LABEL: @target_ext_darwin
+kgen.func @target_ext_darwin(%h: !llvm.target<"example.opaque">, %a: !kgen.scalar<si32>) {
+  // CHECK: llvm.call @c_z4(%{{[^,]*}}, %{{[^)]*}}) : (!llvm.target<"example.opaque">, i32) -> !llvm.target<"example.opaque">
+  %r = pop.external_call @c_z4(%h, %a)
+    : (!llvm.target<"example.opaque">, !kgen.scalar<si32>) -> !llvm.target<"example.opaque">
+  hlcf.return
+}
+// CHECK: llvm.func @c_z4(!llvm.target<"example.opaque">, i32) -> !llvm.target<"example.opaque">
+}

@@ -384,10 +384,16 @@ class Glm5NextConfig(
 
         Any layer may start a stage: a KDA layer's state and a sparse
         layer's caches are each their own layer's, and no layer reads a
-        selection an earlier layer made.
+        selection an earlier layer made. A speculating last stage holds the
+        MTP layers' latents past its own.
         """
         return PartitionSpec(
-            num_layers=hybrid_layout.get_num_layers(huggingface_config)
+            num_layers=hybrid_layout.get_num_layers(huggingface_config),
+            draft_slots=getattr(
+                hybrid_layout.get_text_config(huggingface_config),
+                "num_nextn_predict_layers",
+                1,
+            ),
         )
 
     @override
@@ -415,9 +421,10 @@ class Glm5NextConfig(
         """Sizes the expert-parallel buffers for ``runtime``.
 
         Tokens dispatch in the checkpoint's FP8 or NVFP4 format when every
-        routed expert loaded is quantized, else in bf16: the NVFP4
-        checkpoint's MTP experts are bf16, and the MTP layer's config, built
-        first, sizes the buffers the target shares. The shared expert fuses
+        routed expert loaded is quantized, else in bf16: NVIDIA's NVFP4
+        export keeps its MTP experts in bf16 (an ``mtp_quantization_config``
+        makes them FP8), and the MTP layer's config, built first, sizes the
+        buffers the target shares. The shared expert fuses
         with the routed ones only when it has their shape and weight layout,
         which a bf16 exchange's experts and the bf16 shared expert share.
         Under tensor-parallel attention the ranks' token counts differ by at
@@ -578,16 +585,21 @@ class Glm5NextConfig(
         )
         return self.quant_scheme.config if self.quant_scheme else None
 
+    @property
+    def devices_per_replica(self) -> int:
+        """Returns the devices one replica splits its heads over.
+
+        That is every device under tensor parallelism, one under data
+        parallelism.
+        """
+        return len(self.devices) // max(1, self.data_parallel_degree)
+
     def per_request_state_bytes(self) -> int:
         """Returns the GPU bytes one request's recurrent state occupies.
 
-        The count is summed over the devices of the request's replica: every
-        device under tensor parallelism, one under data parallelism.
+        The count is summed over the devices of the request's replica.
         """
-        devices_per_replica = len(self.devices) // max(
-            1, self.data_parallel_degree
-        )
-        return recurrent_state_bytes(self.kv_params, devices_per_replica)
+        return recurrent_state_bytes(self.kv_params, self.devices_per_replica)
 
     @override
     @classmethod

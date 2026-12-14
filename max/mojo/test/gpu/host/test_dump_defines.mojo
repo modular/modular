@@ -43,7 +43,7 @@ def _dump[dumps: _KernelDumps]() raises:
         compile_options=_AMD.default_compile_options(),
         link_options="",
         dumps=dumps,
-    ]("module")
+    ]()
 
 
 def test_define_overrides_a_requested_dump() raises:

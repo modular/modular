@@ -19,8 +19,9 @@ Each op has a ``{op}_rule`` function that returns the
 There is no decorator, DSL, or registration step: override an op's rule by
 reassigning ``op.rule = my_rule``.
 
-This module is internal: callers interact with sharding through placements and
-``auto_reshard``, not by calling rule functions directly.
+Most code reaches these rules through placements and
+:func:`~max.tensor.sharding.auto_reshard`. To give a custom op the rule of an
+existing op, pass that rule to :func:`~max.functional.functional` as ``rule``.
 """
 
 from .buffer import (

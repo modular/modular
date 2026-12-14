@@ -1,362 +1,402 @@
 ---
 title: Testing
-description: Testing Mojo programs.
-github_url: https://github.com/modular/modular/tree/main/Mojo/examples/testing
+description: >
+  Write, run, and organize unit tests for Mojo code with the standard
+  library's testing package.
 ---
 
-Mojo includes a framework for developing and executing unit tests. The Mojo
-testing framework consists of a set of assertions defined as part of the [Mojo
-standard library](/docs/std) and the
-[`TestSuite`](/docs/std/testing/suite/TestSuite/) struct for automatic test
-discovery and execution.
+{/* VERIFIED: code/tools/testing/ (tests.mojo, test_testing.sh);
+     Mojo/stdlib/std/testing/suite.mojo, testing.mojo;
+     Mojo/stdlib/std/random/_rng.mojo; Mojo/stdlib/test/test_utils/types.mojo
+     Compiler verified: 2026-12-10, Mojo 1.3.0.dev2026120805 (c785b827)
+     Tested on macOS arm64 (2026-12-10) and Linux aarch64 (2026-11-24,
+     before the lowercase report change). Not tested on Linux x86-64.
+     Last updated: 2026-12-10 (assert_raises overloads)
+     PARKED: assertion levels (`-D ASSERT`) and their effect on test runs.
+     Wait for the assertion rework (strict mode) to land, then add a section
+     on which level to test at. */}
 
-## Get started
+Mojo has no separate test runner. A test file is a Mojo program: its
+`main()` function collects the file's test functions into a
+[`TestSuite`](/docs/std/testing/suite/TestSuite/), runs them, and reports the
+results. You run the file with `mojo run`, the same way you run any other
+program, and the exit status tells you whether every test passed.
 
-Let's start with a simple example of writing and running Mojo tests.
+The [`std.testing`](/docs/std/testing/) package supplies the suite and a set
+of assertion functions. For the exact behavior of each API, flag, and
+message, see the [Testing reference](/docs/tools/testing-reference/).
 
-### 1. Write tests
+## Write a test file
 
-For your first example of using the Mojo testing framework, create a file named
-`test_quickstart.mojo` containing the following code:
+Keep the code under test and its tests in separate directories. The examples
+on this page use this layout:
+
+```text
+src/netutil/port.mojo
+test/test_port.mojo
+```
+
+The code under test parses a network port number:
+
+```mojo title="src/netutil/port.mojo"
+def parse_port(text: StringSpan) raises -> Int:
+    if text.byte_length() == 0:
+        raise Error("empty port")
+    var port = 0
+    for byte in text.as_bytes():
+        if byte < UInt8(ord("0")) or byte > UInt8(ord("9")):
+            raise Error(t"not a digit in port: {text}")
+        port = port * 10 + Int(byte) - ord("0")
+        if port > 65535:
+            raise Error(t"port out of range: {text}")
+    if port == 0:
+        raise Error(t"port out of range: {text}")
+    return port
+```
+
+The test file imports `parse_port()`, defines one function per test, and runs
+them from `main()`:
+
+```mojo title="test/test_port.mojo"
+from netutil.port import parse_port
+from std.testing import assert_equal, assert_raises, TestSuite
+
+
+def test_parses_decimal_port() raises:
+    assert_equal(parse_port("8080"), 8080)
+
+
+def test_rejects_port_zero() raises:
+    with assert_raises(contains="out of range"):
+        _ = parse_port("0")
+
+
+def test_rejects_non_digits() raises:
+    with assert_raises(contains="not a digit"):
+        _ = parse_port("80a")
+
+
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()]().run()
+```
+
+`__functions_in_module()` lists every function in the file, and
+`discover_tests()` registers the ones whose names start with `test_`. Each
+test function must:
+
+- Have a name that starts with `test_`.
+- Take no arguments and return nothing.
+- Be marked `raises`, even if its body can't raise.
+- Be defined at module scope, not inside a struct.
+
+A test fails when it raises an error. The assertion functions raise when
+their check fails, so a test stops at its first failed assertion.
+
+:::caution
+
+A discovered module-scope `test_` function with an invalid signature stops
+the whole suite. A missing `raises` is a common cause: discovery reports the
+function's "nonconforming signature," and no test runs. Struct methods are
+ignored rather than rejected.
+
+:::
+
+## Run the tests
+
+Pass the source directory with `-I` so the test file can import from it:
+
+```bash
+mojo run -I src test/test_port.mojo
+```
+
+The suite runs the tests in the order the file defines them, one after
+another, in a single process. A failed test doesn't stop the tests after it.
+
+The report lists each test with its result (`pass`, `fail`, or `skip`), its
+run time in milliseconds, and its name, followed by a summary line with the
+counts. A failed assertion adds the file, line, and column of the assertion,
+the two values it compared, and your message, if you gave one.
+
+Where the report goes depends on the result:
+
+- When every test passes, the suite prints the report to standard output and
+  the program exits with status 0.
+- When any test fails, the suite raises an error that contains the report.
+  The report then appears on standard error, after Mojo's message about an
+  unhandled error, and the program exits with status 1.
+
+The failure output also starts with a hint about
+`MODULAR_DEBUG=stack-trace-on-error`. A test failure doesn't need a stack
+trace, because the report already gives the location of the failed assertion.
+
+## Check values
+
+[`assert_equal()`](/docs/std/testing/testing/assert_equal/) compares two
+values and, when they differ, prints both in the report. To print them, it
+needs a type that's both `Equatable` and `Writable`. For a type that's only
+`Equatable`, the call doesn't compile. Either add `Writable` to the type, or
+compare with
+[`assert_true()`](/docs/std/testing/testing/assert_true/), which reports only
+that the condition was false:
 
 ```mojo
-# Content of test_quickstart.mojo
+assert_true(parse_port("443") == 443, "HTTPS port")
+```
+
+For floating-point results, use
+[`assert_almost_equal()`](/docs/std/testing/testing/assert_almost_equal/),
+which takes an absolute tolerance (`atol`) and a relative tolerance (`rtol`).
+It works on floating-point scalars and SIMD vectors, and every lane must
+pass.
+
+Every assertion except `assert_raises()` takes an optional message after the
+values it checks. The report prints the message as the reason for the
+failure.
+
+## Test errors
+
+[`assert_raises()`](/docs/std/testing/testing/assert_raises/) is a context
+manager. The test passes when the code inside the `with` block raises, and
+fails when it doesn't. With `contains=`, the error's text must also include
+the string you give; an error that doesn't match propagates out of the block
+and fails the test.
+
+To check more than the text, give `assert_raises()` the error you expect:
+
+- `assert_raises[ParseError]()` checks only the type.
+- `assert_raises(error=ParseError(3))` checks that the error equals a value.
+  The type must be `Equatable`.
+- `assert_raises(check=...)` takes a function that returns `True` for the
+  expected error. Use it to check the fields of a type that isn't
+  `Equatable`.
+
+Each form matches the block's static error type. A function declared with
+plain `raises` raises `Error`, so a `ParseError` it raises doesn't match
+`assert_raises[ParseError]()`. Declare the function `raises ParseError` to
+test the type.
+
+In every form, the error type must be `Writable`. With an error type that
+isn't `Writable`, the `with` block doesn't compile. To test that error, catch
+it with `try` and `except`, and check its fields in the `except` block.
+
+### Aborts end the run
+
+A raised error fails one test. An abort, such as a call to
+[`abort()`](/docs/std/os/os/abort/), ends the process. The suite never prints
+its report, so you don't see the results of the tests that already ran, and the
+program exits with a nonzero status. The testing package has no way to check
+that code aborts.
+
+## Choose which tests run
+
+A test file accepts one of three flags after the file name:
+
+- `--only <names>`: runs only the named tests.
+- `--skip <names>`: runs every test except the named ones.
+- `--skip-all`: runs nothing and lists every test as skipped.
+
+```bash
+mojo run -I src test/test_port.mojo --only test_rejects_port_zero
+```
+
+Separate test names with spaces. The suite reports every test it didn't run
+as `skip`.
+
+The flag must be the first argument after the file name, and the suite
+accepts only one flag per run. Any other argument fails the suite before a
+test runs: an unknown flag, a test name that doesn't exist, or a second flag.
+This also means a test file can't read arguments of its own unless its
+`main()` gives the suite a separate argument list. The
+[reference](/docs/tools/testing-reference/#command-line-flags) shows how.
+
+To keep a test from running regardless of the flags, skip it in `main()`:
+
+```mojo
+def main() raises:
+    var suite = TestSuite.discover_tests[__functions_in_module()]()
+    suite.skip[test_rejects_non_digits]()
+    suite^.run()
+```
+
+A skip in code wins over `--only`: a test you skip in `main()` stays skipped
+even when you name it on the command line. `run()` consumes the suite, so
+transfer it with `^`.
+
+## Run every test file
+
+Mojo has no command that finds and runs all your test files. Run each file
+yourself and treat any nonzero exit status as a failure. In a shell script or
+CI job:
+
+```bash
+status=0
+for file in test/test_*.mojo; do
+    mojo run -I src "$file" || status=1
+done
+exit $status
+```
+
+The suite prints colors only when its standard output is a terminal, so CI
+logs get plain text. The suite produces no machine-readable report, such as
+JUnit XML; CI reads the exit status.
+
+## Replace a dependency with a test double
+
+Mojo has no mocking library, and a test can't replace a function or method
+while the program runs: calls resolve at compile time. Instead, write the
+code under test against a trait, and give the test its own type that conforms
+to the trait.
+
+Here, `is_expired()` reads the time through a `Clock` trait. The program
+passes a real clock, and the tests pass a `FixedClock` that returns whatever
+time the test needs:
+
+```mojo title="test/test_session.mojo"
+from std.testing import assert_false, assert_true, TestSuite
+from std.time import perf_counter_ns
+
+
+trait Clock:
+    def now_seconds(self) -> Int:
+        ...
+
+
+struct MonotonicClock(Clock):
+    def __init__(out self):
+        pass
+
+    def now_seconds(self) -> Int:
+        return Int(perf_counter_ns() // 1_000_000_000)
+
+
+struct FixedClock(Clock):
+    var seconds: Int
+
+    def __init__(out self, seconds: Int):
+        self.seconds = seconds
+
+    def now_seconds(self) -> Int:
+        return self.seconds
+
+
+def is_expired(clock: Some[Clock], expires_at: Int) -> Bool:
+    return clock.now_seconds() >= expires_at
+
+
+def test_session_expires_at_deadline() raises:
+    assert_true(is_expired(FixedClock(1_800), expires_at=1_800))
+
+
+def test_session_is_live_before_deadline() raises:
+    assert_false(is_expired(FixedClock(1_799), expires_at=1_800))
+
+
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()]().run()
+```
+
+`Some[Clock]` makes `is_expired()` generic: it accepts any type that conforms
+to `Clock`.
+
+To fake a Python dependency, use Python's own tools. `unittest.mock` works on
+Python objects that Mojo code calls through `PythonObject`.
+
+## Count copies and destructions
+
+For code that stores or passes values, such as a container or a generic
+algorithm, the behavior you often need to check is what the code does to the
+values: whether it copies them, and whether it destroys each one exactly
+once. Test this with a type that records its own lifecycle.
+
+`CopyCounter` increments a counter that the test owns each time something
+copies it. The test then checks that `reverse_queue()` moves its elements
+instead of copying them:
+
+```mojo title="test/test_queue.mojo"
 from std.testing import assert_equal, TestSuite
 
-def inc(n: Int) -> Int:
-    return n + 1
 
-def test_inc_zero() raises:
-    # This test contains an intentional logical error to show an example of
-    # what a test failure looks like at runtime.
-    assert_equal(inc(0), 0)
+struct CopyCounter[origin: MutOrigin](Copyable):
+    var copies: Pointer[Int, Self.origin]
 
-def test_inc_one() raises:
-    assert_equal(inc(1), 2)
+    def __init__(out self, copies: Pointer[Int, Self.origin]):
+        self.copies = copies
 
-def main() raises:
-    TestSuite.discover_tests[__functions_in_module()]().run()
-```
+    def __init__(out self, *, copy: Self):
+        self.copies = copy.copies
+        self.copies[] += 1
 
-In this file, the `inc()` function is the test *target*. The functions whose
-names begin with `test_` are the tests. Usually you should define the target in
-a separate source file from its tests, but you can define them in the same file
-for this simple example.
 
-A test function *fails* if it raises an error when executed, otherwise it
-*passes*. The two tests in this example use the `assert_equal()` function,
-which raises an error if the two values provided are not equal.
+def reverse_queue[T: Movable & Deinitable](var queue: List[T]) -> List[T]:
+    var reversed = List[T](capacity=len(queue))
+    while len(queue) > 0:
+        reversed.append(queue.pop())
+    return reversed^
 
-:::note
 
-The implementation of `test_inc_zero()` contains an intentional logical error
-so that you can see an example of a failed test when you execute it in the
-next step of this tutorial.
+def test_reverse_queue_moves_without_copying() raises:
+    var copies = 0
+    var queue = List[CopyCounter[origin_of(copies)]]()
+    queue.append(CopyCounter(Pointer(to=copies)))
+    queue.append(CopyCounter(Pointer(to=copies)))
+    var reversed = reverse_queue(queue^)
+    assert_equal(copies, 0)
+    assert_equal(len(reversed), 2)
 
-:::
-
-### 2. Execute tests
-
-Then in the directory containing the file, execute the following command in your
-shell:
-
-```bash
-mojo run test_quickstart.mojo
-```
-
-You should see output similar to this (note that this example elides the full
-filesystem paths from the output shown):
-
-```output
-Unhandled exception caught during execution:
-Running 2 tests for ROOT_DIR/test_quickstart.mojo
-    FAIL [ 0.009 ] test_inc_zero
-      At ROOT_DIR/test_quickstart.mojo:40:5: AssertionError: `left == right` comparison failed:
-         left: 1
-        right: 0
-    PASS [ 0.001 ] test_inc_one
---------
-Summary [ 0.009 ] 2 tests run: 1 passed , 1 failed , 0 skipped
-Test suite 'ROOT_DIR/test_quickstart.mojo' failed!
-
-mojo: error: execution exited with a non-zero result: 1
-```
-
-The output shows each test as it runs with PASS or FAIL status and execution
-time, followed by a summary of tests run, passed, failed, and skipped. Failed
-tests display their error messages inline.
-
-### Next steps
-
-- [Using Mojo assertion functions](#using-mojo-assertion-functions) describes
-  the assertion functions available to help implement tests.
-- [Writing unit tests](#writing-unit-tests) shows how to write unit tests and
-  organize them into test files.
-- Our GitHub repo contains an [example
-  project](https://github.com/modular/modular/tree/main/Mojo/examples/testing)
-  to demonstrate unit testing. Several of the examples shown later are based on
-  this project.
-
-## Using Mojo assertion functions
-
-The Mojo standard library includes a [`testing`](/docs/std/testing/testing/)
-module that defines several assertion functions for implementing tests. Each
-assertion returns `None` if its condition is met or raises an error if it isn't.
-
-- [`assert_true()`](/docs/std/testing/testing/assert_true/):
-  Asserts that the input value is `True`.
-- [`assert_false()`](/docs/std/testing/testing/assert_false/):
-  Asserts that the input value is `False`.
-- [`assert_equal()`](/docs/std/testing/testing/assert_equal/):
-  Asserts that the input values are equal.
-- [`assert_not_equal()`](/docs/std/testing/testing/assert_not_equal/):
-  Asserts that the input values are not equal.
-- [`assert_almost_equal()`](/docs/std/testing/testing/assert_almost_equal/):
-  Asserts that the input values are equal up to a tolerance.
-
-The boolean assertions report a basic error message when they fail.
-
-```mojo
-from std.testing import *
-assert_true(False)
-```
-
-```output
-Unhandled exception caught during execution
-
-Error: At Expression [1] wrapper:14:16: AssertionError: condition was unexpectedly False
-```
-
-Each function also accepts an optional `msg` keyword argument for providing a
-custom message to include if the assertion fails.
-
-```mojo
-assert_true(False, msg="paradoxes are not allowed")
-```
-
-```output
-Unhandled exception caught during execution
-
-Error: At Expression [2] wrapper:14:16: AssertionError: paradoxes are not allowed
-```
-
-For comparing floating-point values, you should use `assert_almost_equal()`,
-which allows you to specify either an absolute or relative tolerance.
-
-```mojo
-var result = 10 / 3
-assert_almost_equal(result, 3.33, atol=0.001, msg="close but no cigar")
-```
-
-```output
-Unhandled exception caught during execution
-
-Error: At Expression [3] wrapper:15:24: AssertionError: 3.3333333333333335 is not close to 3.3300000000000001 with a diff of 0.0033333333333334103 (close but no cigar)
-```
-
-The testing module also defines a [context
-manager](/docs/manual/errors#use-a-context-manager),
-[`assert_raises()`](/docs/std/testing/testing/assert_raises/), to assert that
-a given code block correctly raises an expected error.
-
-```mojo
-def inc(n: Int) raises -> Int:
-    if n == Int.max:
-        raise Error("inc overflow")
-    return n + 1
-
-print("Test passes because the error is raised")
-with assert_raises():
-    _ = inc(Int.max)
-
-print("Test fails because the error isn't raised")
-with assert_raises():
-    _ = inc(Int.min)
-```
-
-```output
-Unhandled exception caught during execution
-
-Test passes because the error is raised
-Test fails because the error isn't raised
-Error: AssertionError: Didn't raise at Expression [4] wrapper:18:23
-```
-
-:::note
-
-The example above assigns the return value from `inc()` to a
-[*discard pattern*](/docs/manual/lifecycle/death/#explicit-lifetime-extension).
-Without it, the Mojo compiler reports a warning that the return value is unused.
-
-:::
-
-You can also provide an optional `contains` argument to `assert_raises()` to
-indicate that the test passes only if the error message contains the substring
-specified. Other errors are propagated, failing the test.
-
-```mojo
-print("Test passes because the error contains the substring")
-with assert_raises(contains="required"):
-    raise Error("missing required argument")
-
-print("Test fails because the error doesn't contain the substring")
-with assert_raises(contains="required"):
-    raise Error("invalid value")
-```
-
-```output
-Unhandled exception caught during execution
-
-Test passes because the error contains the substring
-Test fails because the error doesn't contain the substring
-Error: invalid value
-```
-
-## Writing unit tests
-
-A Mojo unit test is simply a function that fulfills all of these requirements:
-
-- Has a name that starts with `test_` for automatic discovery.
-- Accepts no arguments.
-- Returns `None`.
-- Raises an error to indicate test failure.
-- Is defined at the module scope, not as a Mojo struct method.
-
-Generally, you should use the assertion utilities from the Mojo standard library
-[`testing`](/docs/std/testing/testing/) module to implement your tests.
-You can include multiple related assertions in the same test function. However,
-if an assertion raises an error during execution, then the test function returns
-immediately, skipping any subsequent assertions.
-
-## Running tests with TestSuite
-
-To run your tests, each test file must include a `main()` function that uses
-[`TestSuite.discover_tests()`](/docs/std/testing/suite/TestSuite/#discover_tests)
-to automatically discover and execute all test functions in the module. The
-`__functions_in_module()` compiler intrinsic provides a list of all functions
-defined in the current module, which `discover_tests()` filters to find those
-with the `test_` prefix.
-
-Here is an example of a test file containing three tests for functions defined
-in a source module named `my_target_module` (which is not shown here).
-
-```mojo
-# File: test_my_target_module.mojo
-
-from my_target_module import convert_input, validate_input
-from std.testing import assert_equal, assert_false, assert_raises, assert_true, TestSuite
-
-def test_validate_input() raises:
-    assert_true(validate_input("good"), msg="'good' should be valid input")
-    assert_false(validate_input("bad"), msg="'bad' should be invalid input")
-
-def test_convert_input() raises:
-    assert_equal(convert_input("input1"), "output1")
-    assert_equal(convert_input("input2"), "output2")
-
-def test_convert_input_error() raises:
-    with assert_raises():
-        _ = convert_input("garbage")
 
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
 ```
 
-You can then use `mojo run test_my_target_module.mojo` to run the tests and
-report the results.
+The counter's `origin` parameter ties the pointer to the test's `copies`
+variable, so the compiler knows the counter refers to it. To count
+destructions instead, increment the counter in `__deinit__()`.
 
-## Filtering tests
+## Use random inputs
 
-By default, a `TestSuite` runs every test discovered in a test file. You can
-filter which tests run, either from the command line or programmatically. This
-is useful when you want to focus on a single failing test, exclude a
-known-broken or flaky test, or list the tests in a file without running them.
+A test that checks a property over many random inputs finds cases that
+hand-picked examples miss. This test checks that `parse_port()` reads back
+every port it receives in text form:
 
-The examples in this section use the test files from the [example
-project](https://github.com/modular/modular/tree/main/Mojo/examples/testing),
-which defines the tests `test_inc_valid()` and `test_inc_max()` in
-`test/my_math/test_inc.mojo`.
+```mojo title="test/test_port_random.mojo"
+from netutil.port import parse_port
+from std.random import random_si64, seed
+from std.testing import assert_equal, TestSuite
 
-### Filter tests from the command line
 
-A test file that uses `TestSuite` accepts the following command line flags:
+def test_round_trips_random_ports() raises:
+    seed(20261124)
+    for _ in range(1000):
+        var port = Int(random_si64(1, 65535))
+        assert_equal(parse_port(String(port)), port)
 
-- `--skip <names>`: Run all tests *except* the named ones (a skip-list).
-- `--only <names>`: Run *only* the named tests (an allow-list).
-- `--skip-all`: Skip every test, collecting and listing the tests without
-  running any of them.
 
-For example, to run every test in `test_inc.mojo` except `test_inc_max()`:
-
-```bash
-mojo run -I src test/my_math/test_inc.mojo --skip test_inc_max
-```
-
-Skipped tests appear in the output with `SKIP` status:
-
-```output
-Running 2 tests for test/my_math/test_inc.mojo
-    PASS [ 0.001 ] test_inc_valid
-    SKIP [ 0.001 ] test_inc_max
---------
-Summary [ 0.001 ] 2 tests run: 1 passed , 0 failed , 1 skipped
-```
-
-To run only `test_inc_valid()`, use the `--only` flag:
-
-```bash
-mojo run -I src test/my_math/test_inc.mojo --only test_inc_valid
-```
-
-To collect and list the tests without running any of them, use `--skip-all`.
-This is handy when you want to see which tests a file contains:
-
-```bash
-mojo run -I src test/my_math/test_inc.mojo --skip-all
-```
-
-A few things to note about these flags:
-
-- The `--skip` and `--only` flags each accept multiple test names as separate,
-  space-separated arguments. For example, `--skip test_inc_valid test_inc_max`
-  skips both tests. Don't combine the names into a single quoted argument.
-- Test names must match exactly. If you pass a name that doesn't correspond to a
-  discovered test, the suite raises an error and exits with a non-zero status.
-- You can use only one of these flags per command. The `--skip-all` flag takes
-  no test names.
-
-### Skip tests programmatically
-
-Instead of, or in addition to, filtering from the command line, you can skip
-specific tests in the test file itself. Capture the suite returned by
-`discover_tests()` in a variable and call
-[`skip()`](/docs/std/testing/suite/TestSuite/#skip) before running the suite:
-
-```mojo
 def main() raises:
-    var suite = TestSuite.discover_tests[__functions_in_module()]()
-    suite.skip[test_inc_max]()
-    suite^.run()
+    TestSuite.discover_tests[__functions_in_module()]().run()
 ```
 
-Note the `^` transfer sigil in the call to
-[`run()`](/docs/std/testing/suite/TestSuite/#run): the method consumes the
-suite, so you must transfer ownership of the suite to it.
+Call [`seed()`](/docs/std/random/random/seed/) at the start of each test that
+uses random numbers. All the tests in a file draw from one random number
+generator, so without the call, the values a test sees depend on which tests
+ran before it. Running a test alone with `--only` then gives it different
+values than the full run did, and a failure can disappear when you try to
+reproduce it.
 
-To skip more than one test, call `skip()` once for each test you want to skip:
+Without any call to `seed()`, the generator starts from the same state on
+every run, so a program draws the same values each time. That makes a failing
+run repeatable, but it isn't random across runs.
 
-```mojo
-def main() raises:
-    var suite = TestSuite.discover_tests[__functions_in_module()]()
-    suite.skip[test_broken]()
-    suite.skip[test_flaky]()
-    suite^.run()
-```
+## If you know another test framework
 
-A programmatic skip always takes effect, even when you use `--only` to allow a
-test that's also skipped in the code. This makes `skip()` a good fit for tests
-that you want to keep disabled regardless of the command line filters, such as a
-test that's broken, flaky, or that depends on an unavailable environment.
-
-For more information, see the
-[`TestSuite`](/docs/std/testing/suite/TestSuite/) API reference.
+| You might expect                         | In Mojo                                                                                                   |
+|------------------------------------------|-----------------------------------------------------------------------------------------------------------|
+| A test command that finds tests          | A test file is a program. Run each file with `mojo run`.                                                  |
+| Setup and teardown, or fixtures          | Not provided. Call helper functions, and let values clean up in their destructors.                        |
+| Parameterized tests                      | Not provided. Loop over the cases in one test, or write a helper that each test calls.                    |
+| Mocks and monkeypatching                 | Not provided. Use a trait and a test double.                                                              |
+| Doctests                                 | Not provided. Nothing compiles the examples in docstrings; copy an example into a test to check it.       |
+| An "expect exception" helper             | `assert_raises()`, which can match on the error's text, type, value, or fields.                           |
+| Expected-failure or "expect crash" tests | Not provided. An abort ends the whole run.                                                                |
+| Output capture, timeouts, parallel runs  | Not provided.                                                                                             |
+| Code coverage                            | Not provided.                                                                                             |
+| Access rules for private helpers         | A leading underscore is a naming convention. A test file can import `_helper()` from the code under test. |

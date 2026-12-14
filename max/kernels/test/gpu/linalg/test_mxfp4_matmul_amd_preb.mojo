@@ -23,7 +23,7 @@ Usage:
 """
 
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, global_idx
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, dump_kernel
 from max.gpu.memory import CacheOperation
 from max.gpu.host.info import MI355X
 from std.math import ceildiv
@@ -372,7 +372,8 @@ def _test_case[
         sfa_tt.origin,
         sfb_tt.origin,
     ]
-    ctx.enqueue_function[kernel, dump_asm=DUMP_ASM](
+    dump_kernel[kernel, asm=DUMP_ASM]()
+    ctx.enqueue_function[kernel](
         c_tt,
         a_tt,
         b_pre_tt,

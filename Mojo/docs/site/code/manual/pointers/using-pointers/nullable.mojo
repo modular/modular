@@ -15,7 +15,7 @@ from std.memory.alloc import alloc, dealloc, Layout, ThinAllocation
 
 def test_unsafe_dangling():
     # start-unsafe-dangling
-    var ptr = Pointer[Int, MutUntrackedOrigin].unsafe_dangling()
+    var ptr = Pointer[Int, MutUnsafeUntrackedOrigin].unsafe_dangling()
     # end-unsafe-dangling
 
     _ = ptr
@@ -23,7 +23,7 @@ def test_unsafe_dangling():
 
 def main():
     # start-optional-pointer
-    var ptr = Optional[Pointer[Int, MutUntrackedOrigin]]()
+    var ptr = Optional[Pointer[Int, MutUnsafeUntrackedOrigin]]()
     # end-optional-pointer
 
     # Optional is initially None; if block is skipped.
@@ -34,7 +34,9 @@ def main():
     # untracked raw pointer, so leak the allocation and pair the pointer back
     # with its layout to release it.
     comptime layout = Layout[Int].single()
-    var x_ptr: Pointer[Int, MutUntrackedOrigin] = alloc(layout).unsafe_leak()
+    var x_ptr: Pointer[Int, MutUnsafeUntrackedOrigin] = alloc(
+        layout
+    ).unsafe_leak()
     x_ptr.unsafe_write(42)
     ptr = x_ptr
     if case .some(p) = ptr:

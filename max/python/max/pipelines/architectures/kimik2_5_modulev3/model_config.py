@@ -198,12 +198,7 @@ class KimiK2_5TextConfig(
             cache_dtype=cache_dtype,
         )
 
-        if pipeline_config.runtime.pipeline_role == "prefill_only":
-            graph_mode = "prefill"
-        elif pipeline_config.runtime.pipeline_role == "decode_only":
-            graph_mode = "decode"
-        else:
-            graph_mode = "auto"
+        graph_mode = "auto"
 
         return cls(
             dtype=dtype,

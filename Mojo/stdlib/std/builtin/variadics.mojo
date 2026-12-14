@@ -1260,15 +1260,11 @@ struct VariadicList[
         Args:
             value: The raw reference to the array of element pointers.
         """
-        # Convert the !lit.ref to a pointer, then cast to a pointer to
-        # the first element.
+        # Reinterpret the array address as a pointer to its first element.
         var array_up = Pointer(to=Pointer(_mlir_value=value)[])
-        var elt_ptr = Pointer[_, ImmUntrackedOrigin](
-            _mlir_value=__mlir_op.`pop.array.gep`(
-                array_up._get_kgen_pointer(),
-                Int(0)._mlir_value,
-            )
-        ).unsafe_bitcast[Self._EltPointerType]()
+        var elt_ptr = array_up.unsafe_bitcast[
+            Self._EltPointerType
+        ]().unsafe_origin_cast[ImmUntrackedOrigin]()
         self._value = Span(unsafe_ptr=elt_ptr, length=Int(mlir_value=size))
 
     # The destructor for this type is trivial if not an "owned" list.
@@ -1363,7 +1359,7 @@ struct VariadicList[
             A low-level pointer to the element on the list corresponding to the
             given index.
         """
-        return self._value.unsafe_ptr()[unsafe_offset=idx][]
+        return self._value.unsafe_ptr().unsafe_offset(idx)[][]
 
     def _write_elements[
         is_repr: Bool = False

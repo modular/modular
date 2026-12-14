@@ -22,7 +22,12 @@ from std.collections import Span
 from std.builtin.builtin_slice import ContiguousSlice
 from std.reflection import reflect
 from std.bit.mask import splat
-from std.memory import unsafe_uninit_copy_n, unsafe_memcpy, MaybeUninit
+from std.memory import (
+    unsafe_uninit_copy_n,
+    unsafe_memcpy,
+    MaybeUninit,
+    MutOpaquePointer,
+)
 from std.collections import check_bounds, check_slice_bounds
 from std.builtin.rebind import downcast
 from std.sys.info import simd_width_of
@@ -144,12 +149,12 @@ struct _SpanIter[
 
             var curr = self.index
             self.index += 1
-            return self.src._data[unsafe_offset=curr]
+            return self.src._data.unsafe_offset(curr)[]
         else:
             if self.index <= 0:
                 raise StopIteration()
             self.index -= 1
-            return self.src._data[unsafe_offset=self.index]
+            return self.src._data.unsafe_offset(self.index)[]
 
     @inline(.always)
     def __len__(self) -> Int __accesses(none Self.origin):
@@ -315,26 +320,31 @@ struct Span[
         self._data = unsafe_ptr
         self._len = length
 
-    # Without this, building a mutable span counts as a write to the list and
-    # invalidates its existing pointers and views. This is safe because
-    # forming a span does not change the list or its elements.
+    # `list_origin` takes its mutability from the target span, so that a
+    # conversion to `ImmSpan[T, _]` can infer the origin from a mutable list.
     @inline(.always)
     @stable(since="1.3")
     @implicit
-    def __init__(
-        out self,
-        ref[Self.origin] list: List[Self.T],
+    def __init__[
+        list_origin: Origin[mut=Self.mut], //
+    ](
+        ref[list_origin] list: List[Self.T],
         /,
+        out self: Span[Self.T, List[Self.T]._InteriorOrigin[list_origin]],
     ):
         """Construct a `Span` from a `List`.
+
+        The span carries the list's interior origin. Mutating or reassigning
+        the list can move its storage, so the compiler rejects any use of the
+        span after that.
+
+        Parameters:
+            list_origin: The origin of the list.
 
         Args:
             list: The list to which the span refers.
         """
-        # TODO: This should carry the List's interior origin and should not
-        # need a rebind.
-        self._data = rebind[type_of(self._data)](list._storage_ptr())
-        self._len = len(list)
+        self = {unsafe_ptr = list.unsafe_ptr(), length = len(list)}
 
     @inline(.always)
     @stable(since="1.3")
@@ -357,7 +367,7 @@ struct Span[
         self,
         index: Int,
     ) -> ref[Self.origin, Self.address_space] Self.T:
-        return self._data[unsafe_offset=index]
+        return self._data.unsafe_offset(index)[]
 
     @inline(.always)
     def _unchecked_subspan(
@@ -392,7 +402,7 @@ struct Span[
         """
         # FIXME(accesses): Use len() once it preserves no-access contracts.
         check_bounds(idx, length=self._len)
-        return self._data[unsafe_offset=idx]
+        return self._data.unsafe_offset(idx)[]
 
     @inline(.always)
     def __getitem__(
@@ -410,7 +420,7 @@ struct Span[
         """
         # FIXME(accesses): Use len() once it preserves no-access contracts.
         check_bounds(index(idx), length=self._len)
-        return self._data[unsafe_offset=idx]
+        return self._data.unsafe_offset(idx)[]
 
     @inline(.always)
     def __getitem__(
@@ -432,7 +442,7 @@ struct Span[
         )
         # FIXME(accesses): Use len() once it preserves no-access contracts.
         check_bounds(idx, length=self._len)
-        return self._data[unsafe_offset=idx]
+        return self._data.unsafe_offset(idx)[]
 
     @inline(.always)
     @stable(since="1.3")
@@ -562,7 +572,7 @@ struct Span[
                     processed += width
 
         for i in range(length - processed):
-            if ptr[unsafe_offset=processed + i] == value:
+            if ptr.unsafe_offset(processed + i)[] == value:
                 return True
         return False
 
@@ -758,7 +768,7 @@ struct Span[
         """
         # FIXME(accesses): Use len() once it preserves no-access contracts.
         check_bounds[cpu_default=False](index(idx), length=self._len)
-        return self._data[unsafe_offset=idx]
+        return self._data.unsafe_offset(idx)[]
 
     @always_inline("builtin")
     def unsafe_ptr(
@@ -934,7 +944,7 @@ struct Span[
         comptime if conforms_to(Self.T, TrivialRegisterPassable):
             for i in range(len(self)):
                 # TODO(MOCO-4220) once fixed update body to:
-                # self._data[unsafe_offset=i]= value
+                # self._data.unsafe_offset(i)[]= value
                 var p = self._data.unsafe_offset(i).unsafe_mut_cast[True]()
                 p[] = value
         else:
@@ -1099,7 +1109,7 @@ struct Span[
 
         for i in range(length - processed):
             ptr.unsafe_offset(processed + i).unsafe_write(
-                func(ptr[unsafe_offset=processed + i])
+                func(ptr.unsafe_offset(processed + i)[])
             )
 
     @__allow_legacy_custom_self_type
@@ -1139,7 +1149,7 @@ struct Span[
                     processed += w
 
         for i in range(length - processed):
-            var vec = ptr[unsafe_offset=processed + i]
+            var vec = ptr.unsafe_offset(processed + i)[]
             if cond(vec):
                 ptr.unsafe_offset(processed + i).unsafe_write(func(vec))
 
@@ -1158,9 +1168,7 @@ struct Span[
         self: Span[Scalar[dtype], _, address_space=_],
         map_fn: MapFn,
         reduce_fn: ReduceFn,
-        accum_fn: AccumFn = lambda (
-            lhs: Scalar[accum_dtype], rhs: Scalar[accum_dtype]
-        ) -> Scalar[accum_dtype]: (lhs + rhs),
+        accum_fn: AccumFn = lambda lhs, rhs: (lhs + rhs),
         *,
         start: Scalar[accum_dtype] = 0,
     ) -> Scalar[accum_dtype]:
@@ -1233,7 +1241,7 @@ struct Span[
         """
 
         return self.map_reduce(
-            func, lambda (mask: SIMD[.bool, _]) -> Int: mask.reduce_bit_count()
+            func, lambda mask -> Int: mask.reduce_bit_count()
         )
 
     @inline(.always)
@@ -1496,9 +1504,7 @@ struct Span[
         # `unsafe_assume_init`.
         var data = self._data.unsafe_bitcast[U]()
         for i in range(len(self)):
-            data.unsafe_offset(i).unsafe_write(
-                init_with=lambda () {ref} -> U: f(i)
-            )
+            data.unsafe_offset(i).unsafe_write(init_with=lambda () {ref}: f(i))
         return {unsafe_ptr = data, length = len(self)}
 
     @inline(.always)
@@ -1556,7 +1562,7 @@ struct Span[
         else:
             for i in range(len(self)):
                 self._data.unsafe_offset(i)[].unsafe_write(
-                    init_with=lambda () -> U: copy_from._data.unsafe_offset(
+                    init_with=lambda (): copy_from._data.unsafe_offset(
                         i
                     )[].copy()
                 )
@@ -1622,7 +1628,7 @@ struct Span[
         else:
             for i in range(len(self)):
                 self._data.unsafe_offset(i)[].unsafe_write(
-                    init_with=lambda () -> U: move_from._data.unsafe_offset(
+                    init_with=lambda (): move_from._data.unsafe_offset(
                         i
                     ).unsafe_take_pointee()
                 )

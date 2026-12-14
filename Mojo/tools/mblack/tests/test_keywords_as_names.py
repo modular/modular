@@ -36,6 +36,7 @@ KEYWORDS = [
     "del",
     "elif",
     "else",
+    "enum",
     "__enum",
     "escaping",
     "except",
@@ -69,6 +70,7 @@ KEYWORDS = [
     "trait",
     "try",
     "unified",  # Used to be a keyword
+    "union",
     "__union",
     "var",
     "where",
@@ -145,6 +147,28 @@ def test_keyword_as_trait_name(kw):
         "        pass\n"
     )
     assert_mojo_format(source, expected)
+
+
+def test_keyword_after_declaration_keyword_attribute():
+    """A keyword can follow a declaration keyword used as an attribute."""
+    source = (
+        "@fieldwise_init\n"
+        "struct Foo:\n"
+        "    var `struct`: Int\n"
+        "    var `trait`: Int\n"
+        "    var `enum`: Int\n"
+        "    var `union`: Int\n"
+        "\n"
+        "\n"
+        "def main():\n"
+        "    var x = Foo(1, 2, 3, 4)\n"
+        "    var c = True\n"
+        "    var y = x.struct if c else x.trait\n"
+        "    var z = x.enum if c else x.struct\n"
+        "    var u = x.union if c else x.enum\n"
+        "    print(y, z, u)\n"
+    )
+    assert_mojo_format(source, source)
 
 
 def test_async_await_keywords():

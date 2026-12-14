@@ -27,6 +27,8 @@ libc = "0.2.186"
 libloading = "0.8"
 max-profiler = { path = "../max-profiler" }
 parking_lot = { workspace = true }
+# AES-256-GCM for the disk tier's opt-in encryption at rest.
+ring = "0.17"
 thiserror = { workspace = true }
 tracing = { workspace = true }
 

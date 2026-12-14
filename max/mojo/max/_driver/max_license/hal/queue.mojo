@@ -30,6 +30,7 @@ from max._driver.max_license.device_context_dispatch.device_function import (
 )
 from .status import (
     STATUS_SUCCESS,
+    STATUS_UNKNOWN_ERROR,
     HALError,
 )
 from std.collections import Array, OptionalReg
@@ -45,6 +46,7 @@ from max.gpu.host import (
 )
 from max.gpu.host import LaunchAttribute
 from max.gpu.host._launch_args import DeviceFunctionWrapper
+from .execution_config import _config_dumps
 from .execution_config.gpu_execution_config import GPUExecutionConfiguration
 from .kernel_args import _is_kernel_arg, UntypedKernelArgsSpan
 
@@ -313,6 +315,20 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             ]()
         except e:
             raise HALError(e.status, message=loc.prefix(e.message))
+        try:
+            # Dump the caller's kernel, not the plugin's entry wrapper, as
+            # `DeviceFunction` does.
+            self._context[]._dump_once[
+                kernel,
+                compile_options=Self.target.default_compile_options(),
+                link_options="",
+                dumps=_config_dumps[ExecutionConfigType](),
+            ]()
+        except e:
+            raise HALError(
+                STATUS_UNKNOWN_ERROR,
+                message=loc.prefix(String(t"failed to dump the kernel: {e}")),
+            )
         self.execute[kernel](
             *args,
             function=func,
@@ -359,6 +375,10 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             has_cluster_dim=_,
             has_launch_attributes=_,
             has_constant_memory=_,
+            has_asm=_,
+            has_vendor_ir=_,
+            has_ptxas_info=_,
+            dumps=_,
         ],
         args: UntypedKernelArgsSpan,
     ) raises HALError:
@@ -422,6 +442,11 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Enqueues on this queue. Totally ordered with respect to other
         operations within this queue if backed by a stream.
         """
+        # As in `copy`: an empty buffer's view may hold the null memory
+        # handle of a zero-byte allocation, and plugins that predate the
+        # size-zero contract may reject it.
+        if dst.byte_size() == 0:
+            return
         self._raw[].copy_to_device(self._handle, dst._view, src)
 
     def copy_from_device(
@@ -434,6 +459,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Enqueues on this queue. Totally ordered with respect to other
         operations within this queue if backed by a stream.
         """
+        if src.byte_size() == 0:
+            return
         self._raw[].copy_from_device(self._handle, dst, src._view)
 
     def copy_intra_device(
@@ -450,6 +477,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             src.byte_size() >= dst.byte_size(),
             "copy_intra_device source view smaller than destination",
         )
+        if dst.byte_size() == 0:
+            return
         self._raw[].copy_intra_device(self._handle, dst._view, src._view)
 
     def copy_inter_device(
@@ -466,6 +495,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             src.byte_size() >= dst.byte_size(),
             "copy_inter_device source view smaller than destination",
         )
+        if dst.byte_size() == 0:
+            return
         self._raw[].copy_inter_device(
             self._handle, dst._view, src._view, src_context
         )
@@ -489,6 +520,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Set every byte of `dst` to `value`. Enqueues on this queue. Sets
         `dst.byte_size` bytes.
         """
+        if dst.byte_size() == 0:
+            return
         self._raw[].set_memory(self._handle, dst._view, value)
 
     def fill(
@@ -502,6 +535,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         queue. Fills `dst.byte_size` bytes. `value_size` must be one of 1, 2, 4,
         or 8; a `value_size` of 1 is equivalent to `set_memory`.
         """
+        if dst.byte_size() == 0:
+            return
         self._raw[].fill(self._handle, dst._view, value, value_size)
 
     # ===-------------------------------------------------------------------===#
@@ -575,9 +610,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             return
 
         var handles = Array[EventHandle, n](
-            fill_with_unrolled=lambda [i: Int]() -> EventHandle: events[
-                i
-            ]._handle()
+            fill_with_unrolled=lambda [i](): events[i]._handle()
         )
         self._raw[].wait_for_events(
             self._handle, handles.unsafe_ptr(), UInt32(n)

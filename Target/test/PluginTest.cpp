@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <future>
 #include <optional>
@@ -1322,6 +1323,114 @@ TEST_F(DriverPluginContextTest, PeerAccessNullArgs) {
 }
 
 namespace {
+struct HostRegisterSymbols {
+  M_driver_memory_host_register_func_ptr_t host_register;
+  M_driver_memory_host_unregister_func_ptr_t host_unregister;
+};
+
+HostRegisterSymbols lookupHostRegister(void *soHandle) {
+  return {(M_driver_memory_host_register_func_ptr_t)dlsym(
+              soHandle, "M_driver_memory_host_register"),
+          (M_driver_memory_host_unregister_func_ptr_t)dlsym(
+              soHandle, "M_driver_memory_host_unregister")};
+}
+
+constexpr size_t kHostRegisterBytes = 1 << 16;
+
+struct AlignedHostRange {
+  AlignedHostRange() {
+    if (posix_memalign(&data, kHostRegisterBytes, kHostRegisterBytes) != 0)
+      data = nullptr;
+  }
+  ~AlignedHostRange() { free(data); }
+  uint8_t *bytes() const { return static_cast<uint8_t *>(data); }
+  void *data = nullptr;
+};
+} // namespace
+
+TEST_F(DriverPluginContextTest, HostRegisterRefusesOverlap) {
+  auto [host_register, host_unregister] = lookupHostRegister(soHandle);
+  if (host_register == nullptr)
+    GTEST_SKIP() << "plugin does not export host registration";
+  ASSERT_NE(host_unregister, nullptr)
+      << "a plugin exports both host registration symbols or neither";
+
+  constexpr size_t kHalf = kHostRegisterBytes / 2;
+  for (M_driver_context_t context : contexts) {
+    AlignedHostRange range;
+    ASSERT_NE(range.data, nullptr);
+    M_driver_memory_t registered = nullptr;
+    ASSERT_SUCCESS(
+        host_register(context, range.data, kHostRegisterBytes, &registered));
+    M_driver_memory_t refused = nullptr;
+    EXPECT_NE(host_register(context, range.data, kHostRegisterBytes, &refused),
+              M_DRIVER_STATUS_SUCCESS);
+    EXPECT_NE(host_register(context, range.bytes() + kHalf, kHalf, &refused),
+              M_DRIVER_STATUS_SUCCESS);
+    ASSERT_SUCCESS(host_unregister(context, registered));
+    ASSERT_SUCCESS(
+        host_register(context, range.data, kHostRegisterBytes, &registered));
+    ASSERT_SUCCESS(host_unregister(context, registered));
+  }
+}
+
+TEST_F(DriverPluginContextTest, HostRegisterCopyRoundTrip) {
+  auto [host_register, host_unregister] = lookupHostRegister(soHandle);
+  if (host_register == nullptr)
+    GTEST_SKIP() << "plugin does not export host registration";
+
+  for (M_driver_context_t context : contexts) {
+    AlignedHostRange range;
+    ASSERT_NE(range.data, nullptr);
+    for (size_t i = 0; i < kHostRegisterBytes; i++)
+      range.bytes()[i] = static_cast<uint8_t>(i * 7);
+    std::vector<uint8_t> expected(range.bytes(),
+                                  range.bytes() + kHostRegisterBytes);
+
+    M_driver_memory_t registered = nullptr;
+    ASSERT_SUCCESS(
+        host_register(context, range.data, kHostRegisterBytes, &registered));
+    M_driver_queue_t queue = nullptr;
+    ASSERT_SUCCESS(queue_create(context, &queue));
+    M_driver_memory_t memory = nullptr;
+    ASSERT_SUCCESS(memory_alloc_sync(context, kHostRegisterBytes, &memory));
+
+    M_driver_memory_view view{memory, /*offset=*/0, kHostRegisterBytes};
+    ASSERT_SUCCESS(queue_copy_to_device(queue, &view, range.data));
+    ASSERT_SUCCESS(queue_synchronize(queue));
+    std::memset(range.data, 0, kHostRegisterBytes);
+    ASSERT_SUCCESS(queue_copy_from_device(queue, range.data, &view));
+    ASSERT_SUCCESS(queue_synchronize(queue));
+    EXPECT_TRUE(std::equal(expected.begin(), expected.end(), range.bytes()));
+
+    ASSERT_SUCCESS(memory_free_sync(context, memory));
+    ASSERT_SUCCESS(queue_destroy(context, queue));
+    EXPECT_EQ(memory_free_sync(context, registered),
+              M_DRIVER_STATUS_BAD_MEMORY);
+    ASSERT_SUCCESS(host_unregister(context, registered));
+  }
+}
+
+TEST_F(DriverPluginContextTest, HostRegisterRejectsBadArgs) {
+  auto [host_register, host_unregister] = lookupHostRegister(soHandle);
+  if (host_register == nullptr)
+    GTEST_SKIP() << "plugin does not export host registration";
+  AlignedHostRange range;
+  ASSERT_NE(range.data, nullptr);
+  M_driver_memory_t registered = nullptr;
+  EXPECT_EQ(host_register(nullptr, range.data, kHostRegisterBytes, &registered),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(
+      host_register(contexts[0], nullptr, kHostRegisterBytes, &registered),
+      M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(host_register(contexts[0], range.data, 0, &registered),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(host_register(contexts[0], range.data, kHostRegisterBytes, nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(host_unregister(contexts[0], nullptr), M_DRIVER_STATUS_BAD_MEMORY);
+}
+
+namespace {
 // Optional, so loaded apart from the fixture's core symbols.
 struct FlagApi {
   M_driver_flag_create_func_ptr_t create;
@@ -1636,4 +1745,199 @@ TEST_F(DriverPluginContextTest, TraceCaptureRoundTrip) {
     GTEST_SKIP() << "the plugin cannot capture in this process";
   ASSERT_SUCCESS(startStatus);
   EXPECT_SUCCESS(trace_capture_stop(contexts[0]));
+}
+
+TEST_F(DriverPluginContextTest, DevicePrintNullArgs) {
+  if (!device_print_group.present())
+    GTEST_SKIP() << "plugin does not export device print";
+  bool enabled = false;
+  EXPECT_EQ(device_print_set_enabled(nullptr, true),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(device_print_is_enabled(nullptr, &enabled),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(device_print_is_enabled(contexts[0], nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+}
+
+TEST_F(DriverPluginContextTest, DevicePrintToggleRoundTrip) {
+  if (!device_print_group.present())
+    GTEST_SKIP() << "plugin does not export device print";
+  bool initial = false;
+  ASSERT_SUCCESS(device_print_is_enabled(contexts[0], &initial));
+  auto restore = llvm::scope_exit(
+      [&]() { device_print_set_enabled(contexts[0], initial); });
+  for (bool want : {!initial, initial}) {
+    ASSERT_SUCCESS(device_print_set_enabled(contexts[0], want));
+    bool enabled = !want;
+    ASSERT_SUCCESS(device_print_is_enabled(contexts[0], &enabled));
+    EXPECT_EQ(enabled, want);
+  }
+}
+
+TEST_F(DriverPluginVmmTest, MapRoundTrip) {
+  M_driver_memory_t range = reserve(granularity);
+  ASSERT_NE(range, nullptr);
+  M_driver_physical_t physical = create();
+  ASSERT_NE(physical, nullptr);
+  ASSERT_SUCCESS(mapAndGrant(range, 0, physical));
+
+  std::vector<uint8_t> src(granularity);
+  for (size_t i = 0; i < src.size(); ++i)
+    src[i] = static_cast<uint8_t>(i * 7 + 3);
+  M_driver_memory_view view{range, 0, granularity};
+  ASSERT_SUCCESS(queue_copy_to_device(queues[0], &view, src.data()));
+  std::vector<uint8_t> dst(granularity, 0);
+  ASSERT_SUCCESS(queue_copy_from_device(queues[0], dst.data(), &view));
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  EXPECT_EQ(src, dst);
+}
+
+TEST_F(DriverPluginVmmTest, ChunksShareOneContiguousRange) {
+  constexpr uint64_t chunks = 4;
+  M_driver_memory_t range = reserve(chunks * granularity);
+  ASSERT_NE(range, nullptr);
+  for (uint64_t i = 0; i < chunks; ++i) {
+    M_driver_physical_t physical = create();
+    ASSERT_NE(physical, nullptr);
+    ASSERT_SUCCESS(
+        memory_map(contexts[0], range, i * granularity, granularity, physical));
+    mappings.push_back({range, i * granularity, granularity});
+  }
+  ASSERT_SUCCESS(
+      memory_set_access(contexts[0], range, 0, chunks * granularity));
+
+  const uint64_t size = chunks * granularity;
+  std::vector<uint32_t> src(size / sizeof(uint32_t));
+  for (size_t i = 0; i < src.size(); ++i)
+    src[i] = static_cast<uint32_t>(i);
+  M_driver_memory_view all{range, 0, size};
+  ASSERT_SUCCESS(queue_copy_to_device(queues[0], &all, src.data()));
+  std::vector<uint32_t> dst(src.size(), 0);
+  const size_t perChunk = granularity / sizeof(uint32_t);
+  for (uint64_t i = 0; i < chunks; ++i) {
+    M_driver_memory_view chunk{range, i * granularity, granularity};
+    ASSERT_SUCCESS(
+        queue_copy_from_device(queues[0], dst.data() + i * perChunk, &chunk));
+  }
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  EXPECT_EQ(src, dst);
+}
+
+TEST_F(DriverPluginVmmTest, OneGranuleMapsAtTwoOffsets) {
+  M_driver_memory_t range = reserve(2 * granularity);
+  ASSERT_NE(range, nullptr);
+  M_driver_physical_t physical = create();
+  ASSERT_NE(physical, nullptr);
+  ASSERT_SUCCESS(mapAndGrant(range, 0, physical));
+  ASSERT_SUCCESS(mapAndGrant(range, granularity, physical));
+
+  M_driver_memory_view first{range, 0, granularity};
+  ASSERT_SUCCESS(queue_set_memory(queues[0], &first, 0x5A));
+  std::vector<uint8_t> dst(granularity, 0);
+  M_driver_memory_view second{range, granularity, granularity};
+  ASSERT_SUCCESS(queue_copy_from_device(queues[0], dst.data(), &second));
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  EXPECT_EQ(dst, std::vector<uint8_t>(granularity, 0x5A));
+}
+
+TEST_F(DriverPluginVmmTest, OversizedReserveIsOutOfMemory) {
+  // Far past any GPU's virtual address space.
+  const uint64_t size = (uint64_t{1} << 62) / granularity * granularity;
+  M_driver_memory_t range = nullptr;
+  EXPECT_EQ(memory_reserve(contexts[0], size, &range),
+            M_DRIVER_STATUS_OUT_OF_MEMORY);
+  EXPECT_EQ(range, nullptr);
+}
+
+TEST_F(DriverPluginVmmTest, MisalignedOrOutOfRangeSpansAreRejected) {
+  M_driver_memory_t range = reserve(2 * granularity);
+  ASSERT_NE(range, nullptr);
+  M_driver_physical_t physical = create();
+  ASSERT_NE(physical, nullptr);
+  const uint64_t g = granularity;
+  M_driver_memory_t unused = nullptr;
+  M_driver_physical_t unusedPhysical = nullptr;
+
+  EXPECT_EQ(memory_reserve(contexts[0], 0, &unused),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(memory_reserve(contexts[0], g + g / 2, &unused),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(memory_physical_create(contexts[0], g / 2, &unusedPhysical),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(memory_map(contexts[0], range, g / 2, g, physical),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(memory_map(contexts[0], range, 0, g / 2, physical),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(memory_map(contexts[0], range, 2 * g, g, physical),
+            M_DRIVER_STATUS_INVALID_ARG);
+  // Larger than the granule.
+  EXPECT_EQ(memory_map(contexts[0], range, 0, 2 * g, physical),
+            M_DRIVER_STATUS_INVALID_ARG);
+  // offset + size wraps past 2^64.
+  EXPECT_EQ(memory_map(contexts[0], range, UINT64_MAX / g * g, g, physical),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(memory_set_access(contexts[0], range, g / 2, g),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(memory_unmap(contexts[0], range, 0, g / 2),
+            M_DRIVER_STATUS_INVALID_ARG);
+}
+
+// The contract allows either status for a repeated unmap.
+TEST_F(DriverPluginVmmTest, RemapFailsAndRepeatedUnmapLeavesRangeUsable) {
+  M_driver_memory_t range = reserve(granularity);
+  ASSERT_NE(range, nullptr);
+  M_driver_physical_t physical = create();
+  ASSERT_NE(physical, nullptr);
+  ASSERT_SUCCESS(memory_map(contexts[0], range, 0, granularity, physical));
+  EXPECT_NE(memory_map(contexts[0], range, 0, granularity, physical),
+            M_DRIVER_STATUS_SUCCESS);
+  ASSERT_SUCCESS(memory_unmap(contexts[0], range, 0, granularity));
+  M_driver_status_t again = memory_unmap(contexts[0], range, 0, granularity);
+  EXPECT_TRUE(again == M_DRIVER_STATUS_SUCCESS ||
+              again == M_DRIVER_STATUS_INVALID_ARG)
+      << getStatusMessage(again);
+
+  ASSERT_SUCCESS(mapAndGrant(range, 0, physical));
+  M_driver_memory_view view{range, 0, granularity};
+  ASSERT_SUCCESS(queue_set_memory(queues[0], &view, 0x3C));
+  std::vector<uint8_t> dst(granularity, 0);
+  ASSERT_SUCCESS(queue_copy_from_device(queues[0], dst.data(), &view));
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  EXPECT_EQ(dst, std::vector<uint8_t>(granularity, 0x3C));
+}
+
+TEST_F(DriverPluginVmmTest, OrdinaryAllocationIsNotARange) {
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], granularity, &memory));
+  auto cleanup = llvm::scope_exit(
+      [&] { EXPECT_SUCCESS(memory_free_sync(contexts[0], memory)); });
+  M_driver_physical_t physical = create();
+  ASSERT_NE(physical, nullptr);
+  EXPECT_EQ(memory_map(contexts[0], memory, 0, granularity, physical),
+            M_DRIVER_STATUS_INVALID_ARG);
+}
+
+TEST_F(DriverPluginVmmTest, NullArgs) {
+  uint64_t value = 0;
+  M_driver_memory_t range = nullptr;
+  M_driver_physical_t physical = create();
+  ASSERT_NE(physical, nullptr);
+  EXPECT_EQ(memory_vmm_granularity(nullptr, &value),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(memory_vmm_granularity(contexts[0], nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(memory_reserve(nullptr, granularity, &range),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(memory_reserve(contexts[0], granularity, nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(memory_physical_create(contexts[0], granularity, nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(memory_physical_release(contexts[0], nullptr),
+            M_DRIVER_STATUS_SUCCESS);
+  EXPECT_EQ(memory_map(contexts[0], nullptr, 0, granularity, physical),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(memory_unmap(nullptr, nullptr, 0, granularity),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(memory_set_access(contexts[0], nullptr, 0, granularity),
+            M_DRIVER_STATUS_INVALID_ARG);
 }

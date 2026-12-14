@@ -621,9 +621,9 @@ Status MojoExpressionParser::prepareForExecution(
   //
   // In REPL mode, always persist the execution unit to keep JIT-section memory
   // alive. String literals constructed from `StringLiteral` store a raw pointer
-  // into the JIT data section (via `pop.string.address`) without heap-copying,
-  // so freeing the execution unit's JIT sections would leave persisted String
-  // variables with dangling data pointers.
+  // into the JIT data section without heap-copying, so freeing the execution
+  // unit's JIT sections would leave persisted String variables with dangling
+  // data pointers.
   std::shared_ptr<JITExecutionUnit> persistedExecutionUnit;
   if (executionUnit &&
       (impl->options.GetExecutionPolicy() == eExecutionPolicyTopLevel ||

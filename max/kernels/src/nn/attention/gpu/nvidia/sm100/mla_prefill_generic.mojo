@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.builtin._enum import EnumLike
 from std.sys import size_of, get_defined_bool
 from std.math import ceildiv
 from nn.attention.mha_operand import MHAOperand

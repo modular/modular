@@ -1027,22 +1027,11 @@ LogicalResult declVerifyElementwiseFunction(KernelDeclOp decl,
       !elemwiseFn.outputResult->isScalarType())
     return decl->emitError() << "Elementwise kernels must return an SIMD value";
 
-  size_t operandsCount = 0;
-  for (size_t i = 0, inputsCount = elemwiseFn.inputArguments.size();
-       i < inputsCount; ++i) {
-    // The last argument might be the `Coord` index. Skip it -- it is an
-    // elementwise-only concept.
-    if (i + 1 == inputsCount && elemwiseFn.takesIndex())
-      continue;
-    ++operandsCount;
-    const KernelDeclOperandAdaptor &arg = elemwiseFn.inputArguments[i];
-    // A trailing `IndexList` is the index's old type: name the fix rather
-    // than report a non-SIMD operand.
-    if (i + 1 == inputsCount && arg.isUnsupportedStructNamed(
-                                    kMojoInternalDpsIndexListTypeQualifiedName))
-      return decl->emitError()
-             << "Elementwise kernels take the element's index as a trailing "
-                "`Coord`, not an `IndexList`";
+  if (elemwiseFn.inputArguments.empty())
+    return decl->emitError()
+           << "Elementwise kernels must have at least one operand";
+
+  for (const KernelDeclOperandAdaptor &arg : elemwiseFn.inputArguments) {
     if (!arg.isScalarType())
       return decl->emitError() << "Elementwise kernels must have SIMD operands";
     // Fused consumers of a load share its value, so an operand must not be
@@ -1057,10 +1046,6 @@ LogicalResult declVerifyElementwiseFunction(KernelDeclOp decl,
              << position << " uses '"
              << KGEN::stringifyArgConvention(convention) << "')";
   }
-
-  if (!operandsCount)
-    return decl->emitError()
-           << "Elementwise kernels must have at least one operand";
 
   return success();
 }

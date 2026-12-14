@@ -27,9 +27,17 @@ from typing import Generic, NamedTuple, TypeVar
 
 from max import functional as F
 from max import tree
-from max.driver import CPU
+from max.driver import CPU, accelerator_api
 from max.dtype import DType
-from max.graph import DeviceRef, Dim, DimLike, TensorType
+from max.graph import (
+    DeviceRef,
+    Dim,
+    DimLike,
+    Graph,
+    TensorType,
+    TensorValue,
+    ops,
+)
 from max.nn import Linear, Module, RMSNorm
 from max.nn._graph_ops.state_space.kimi_delta import (
     STATE_LAYOUT,
@@ -38,6 +46,7 @@ from max.nn._graph_ops.state_space.kimi_delta import (
     kda_chunk_predicate,
     kda_chunk_servable,
     kda_gate_mode,
+    kda_sm100_long_rows_servable,
 )
 from max.nn.common_layers.linear import col_parallel, row_parallel
 from max.nn.common_layers.mesh_axis import TP
@@ -49,9 +58,11 @@ from max.nn.kernels import (
     kda_decode,
     kda_gate_up,
     kda_gate_up_servable,
+    kda_mixed_conv,
     kda_verify_ring,
     kda_verify_ring_kgroup_conv,
     kda_verify_ring_kgroup_conv_servable,
+    kda_verify_ring_mixed,
 )
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, NamedMapping
@@ -67,6 +78,7 @@ __all__ = [
     "KimiDeltaAttention",
     "kda_core",
     "layer_rows",
+    "verify_commits_prompt_rows",
     "verify_width_operand",
 ]
 
@@ -128,6 +140,9 @@ class KdaVerify:
     captures: list[list[KdaReplayInputs]]
     """Per-device sink every KDA layer appends its replay inputs to, in
     schedule order."""
+    mixed_step_split: Tensor | None = None
+    """The step's host split record (``kv_cache.mixed_step_split``), which
+    names the rows a mixed verify's prompt rows lie in; ``None`` for none."""
 
 
 def verify_width_operand(num_draft_tokens: DimLike) -> Tensor:
@@ -160,6 +175,44 @@ def layer_rows(
 
 
 _chunk_predicate = F.functional(kda_chunk_predicate)
+
+
+def verify_commits_prompt_rows(
+    num_heads: int, head_dim: int, gate_mode: KdaGateMode, pool_dtype: DType
+) -> bool:
+    """Returns whether a KDA verify with drafts commits a prompt row riding it.
+
+    Only the K-group verify, which serves the ``"safe"`` gate over a float32
+    pool, routes a mixed step to ``kda_mixed_conv`` and
+    ``kda_verify_ring_mixed``, whose SM100 prefill commits the row at the
+    head counts it is built for. The spec adapter declares prompt rows from
+    this too, so the export and the layer agree. Every KDA op ships in one
+    kernel package, so this skips the K-group op's kernel-library check and
+    holds outside a graph.
+
+    Args:
+        num_heads: KDA heads one device runs.
+        head_dim: Key and value head width.
+        gate_mode: The layer's forget-gate form.
+        pool_dtype: Dtype of the recurrent state pool.
+    """
+    return (
+        gate_mode == "safe"
+        and pool_dtype == DType.float32
+        and kda_sm100_long_rows_servable(num_heads, head_dim)
+    )
+
+
+def _carries_prompt_row(
+    verify_width: Tensor, total_tokens: Tensor, batch_size: Tensor
+) -> Tensor:
+    """Returns whether a verify with drafts carries a prompt row.
+
+    Every decode row is one token and its ``K`` drafts, so a step with more
+    tokens than that mixes in a prompt chunk.
+    """
+    k = F.shape_to_tensor(verify_width.shape)[0]
+    return F.logical_and(k > 0, total_tokens > batch_size * (k + 1))
 
 
 class _KdaOperands(NamedTuple):
@@ -200,6 +253,81 @@ def _kda_operands(
             DType.int32
         ),
     )
+
+
+_IN_PROJ_OP = "glm5_next.kda_in_proj"
+
+
+def _in_proj_servable(*tensors: Tensor) -> bool:
+    """Whether the build runs a layer's six input projections as one op."""
+    return (
+        accelerator_api() == "cuda"
+        and all(t.dtype == DType.bfloat16 for t in tensors)
+        and _IN_PROJ_OP in Graph.current._kernel_library
+    )
+
+
+def _in_proj_op(
+    x: TensorValue, weight: TensorValue, rank: int, heads: int
+) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue, TensorValue]:
+    """Runs ``x @ weight.T`` with each column run stored as its own output.
+
+    The outputs are q|k|v, the two gate down projections and the float32
+    beta logits. ``weight`` holds the q, k, v, forget-gate down, output-gate
+    down and beta rows in that order; ``rank`` and ``heads`` are the widths
+    of the gate and beta runs.
+    """
+    rows = x.shape[0]
+    width = int(weight.shape[0])
+
+    def out(dtype: DType, columns: int) -> TensorType:
+        return TensorType(dtype, [rows, columns], x.device)
+
+    qkv, f_down, g_down, beta, product = ops.custom(
+        _IN_PROJ_OP,
+        x.device,
+        [x, weight],
+        [
+            out(DType.bfloat16, width - 2 * rank - heads),
+            out(DType.bfloat16, rank),
+            out(DType.bfloat16, rank),
+            out(DType.float32, heads),
+            # The GEMM output the copy reads.
+            out(DType.bfloat16, width),
+        ],
+    )
+    return (
+        qkv.tensor,
+        f_down.tensor,
+        g_down.tensor,
+        beta.tensor,
+        product.tensor,
+    )
+
+
+_in_proj = F.functional(_in_proj_op)
+
+
+def _project(
+    x: Tensor,
+    q: Tensor,
+    k: Tensor,
+    v: Tensor,
+    f_a: Tensor,
+    g_a: Tensor,
+    b: Tensor,
+) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
+    """Runs one device's six input projections as one GEMM.
+
+    The op writes every output from one GEMM and one copy kernel; the
+    compiler's own merge of the six adds three slice kernels.
+    """
+    weight = F.concat([q, k, v, f_a, g_a, b], axis=0)
+    qkv, f_down, g_down, beta, _ = _in_proj(
+        x, weight, int(f_a.shape[0]), int(b.shape[0])
+    )
+    q_out, k_out, v_out = qkv.split([int(q.shape[0])] * 3, axis=-1)
+    return q_out, k_out, v_out, f_down, g_down, beta
 
 
 def _split_heads(
@@ -308,6 +436,7 @@ def _kgroup_conv_verify(
     norm_gate: Tensor,
     norm_weight: Tensor,
     norm_eps: float,
+    mixed_step_split: Tensor | None,
 ) -> Tensor:
     """Runs a verify's conv, recurrence and gated norm on the K-group conv op.
 
@@ -316,8 +445,12 @@ def _kgroup_conv_verify(
     too. A draft-free prefill takes the chunk kernel, whose bf16 q, k and v
     come out of one ``kda_chunk_conv`` launch, then :func:`_gated_norm`'s
     norm. Both ops take ``qkv`` in the model dtype and widen it themselves,
-    which is exact, so the layer casts none of it. Returns the normalized
-    readout, ``[total_tokens, heads * head_dim]`` in ``qkv``'s dtype.
+    which is exact, so the layer casts none of it. Where
+    :func:`verify_commits_prompt_rows` holds, a verify that carries a prompt
+    row takes ``kda_mixed_conv`` and ``kda_verify_ring_mixed`` instead, whose
+    SM100 prefill commits the rows of ``mixed_step_split``'s prefill view.
+    Returns the normalized readout, ``[total_tokens, heads * head_dim]`` in
+    ``qkv``'s dtype.
     """
     operands = _kda_operands(
         raw_gate,
@@ -348,6 +481,14 @@ def _kgroup_conv_verify(
             out.reshape([-1, head_shape[1] * head_shape[2]]),
             normed_shape,
             "kda verify output rebind",
+        )
+
+    def gated_norm(core: Tensor) -> Tensor:
+        # The norm the K-group op fuses, for the branches that run unfused.
+        return normed(
+            _gated_norm(
+                core, norm_weight, norm_eps, gate, head_shape, qkv.dtype
+            )
         )
 
     def ring() -> list[Tensor]:
@@ -387,44 +528,78 @@ def _kgroup_conv_verify(
         core = _chunk_core(
             q, k, v, operands, recurrent_pool, gate_mode, out_shape
         )
+        return [gated_norm(core), window]
+
+    def mixed() -> list[Tensor]:
+        # The K-group op takes no prompt row.
+        prompt_qkv, verify_qkv, window = kda_mixed_conv(
+            qkv,
+            conv_weight,
+            conv_pool,
+            conv_slots,
+            conv_offsets,
+            verify_width,
+            num_key_heads=head_shape[1],
+            num_value_heads=head_shape[1],
+            head_dim=head_shape[2],
+        )
+        core = kda_verify_ring_mixed(
+            *verify_qkv,
+            *prompt_qkv,
+            raw_gate,
+            beta_logits,
+            a_log,
+            dt_bias,
+            cu_seqlens,
+            recurrent_pool,
+            state_indices,
+            ring_pool,
+            ring_indices,
+            verify_width,
+            output_dtype=DType.float32,
+            gate_mode=gate_mode,
+            mixed_step_split=mixed_step_split,
+        )
         return [
-            normed(
-                (
-                    F.rms_norm(
-                        core,
-                        norm_weight.cast(DType.float32),
-                        norm_eps,
-                        multiply_before_cast=False,
-                    )
-                    * gate
-                ).cast(qkv.dtype)
-            ),
+            gated_norm(F.rebind(core, out_shape, "kda mixed verify rebind")),
             window,
         ]
+
+    total_tokens = F.shape_to_tensor(qkv.shape)[0]
+    batch_size = F.shape_to_tensor(input_row_offsets.shape)[0] - 1
+    device = DeviceRef.from_device(qkv.device)
+    window_rows = Dim(conv_slots.shape[0]) * (Dim(verify_width.shape[0]) + 1)
+    out_types = [
+        TensorType(qkv.dtype, normed_shape, device),
+        TensorType(DType.float32, [window_rows, qkv.shape[1]], device),
+    ]
+
+    def verify() -> list[Tensor]:
+        if not verify_commits_prompt_rows(
+            head_shape[1], head_shape[2], gate_mode, recurrent_pool.dtype
+        ):
+            return ring()
+        return F.cond(
+            _carries_prompt_row(verify_width, total_tokens, batch_size),
+            out_types,
+            mixed,
+            ring,
+        )
 
     if kda_chunk_servable(head_shape[2], gate_mode, recurrent_pool.dtype):
         # As in `kda_core`: a draft-free prefill takes the chunk kernel.
         no_drafts = F.equal(F.shape_to_tensor(verify_width.shape)[0], 0)
-        total_tokens = F.shape_to_tensor(qkv.shape)[0]
-        batch_size = F.shape_to_tensor(input_row_offsets.shape)[0] - 1
-        device = DeviceRef.from_device(qkv.device)
-        window_rows = Dim(conv_slots.shape[0]) * (
-            Dim(verify_width.shape[0]) + 1
-        )
         out, window = F.cond(
             F.logical_and(
                 no_drafts,
                 _chunk_predicate(total_tokens, batch_size),
             ),
-            [
-                TensorType(qkv.dtype, normed_shape, device),
-                TensorType(DType.float32, [window_rows, qkv.shape[1]], device),
-            ],
+            out_types,
             chunk,
-            ring,
+            verify,
         )
     else:
-        out, window = ring()
+        out, window = verify()
     _capture_replay(capture, qkv, conv_weight, operands, window)
     return out
 
@@ -456,6 +631,7 @@ def kda_core(
     verify_width: Tensor | None = None,
     capture: CaptureSink[KdaReplayInputs] | None = None,
     position: int | None = None,
+    mixed_step_split: Tensor | None = None,
 ) -> Tensor:
     """Runs one device's heads: conv, recurrence, gated norm.
 
@@ -466,7 +642,8 @@ def kda_core(
     input of the row-parallel ``o_proj``. Both pools are mutated in place,
     except under a verify (``verify_width`` set), which records the
     recurrence into ``ring_pool`` and appends its replay inputs to
-    ``capture`` for the rollback.
+    ``capture`` for the rollback. ``mixed_step_split`` is the step's split
+    record, which names a mixed verify's prompt rows.
     """
     dtype = q.dtype
     qkv_dim = int(q.shape[-1])
@@ -509,6 +686,7 @@ def kda_core(
             norm_gate,
             norm_weight,
             norm_eps,
+            mixed_step_split,
         )
     qkv = qkv.cast(DType.float32)
     qkv_window: Tensor | None = None
@@ -724,7 +902,28 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
             else x.mapping
         )
         verify = self.verify
-        raw_gate, norm_gate = self._gates(x, head_split)
+        weights = [
+            proj.weight
+            for proj in (
+                self.q_proj,
+                self.k_proj,
+                self.v_proj,
+                self.f_a_proj,
+                self.g_a_proj,
+                self.b_proj,
+            )
+        ]
+        if _in_proj_servable(x, *weights):
+            q, k, v, f_down, g_down, beta = F.call_on_mesh(
+                _project,
+                x.mesh,
+                out_specs=[head_split] * 3 + [x.mapping] * 2 + [head_split],
+            )(x, *weights)
+        else:
+            q, k, v = self.q_proj(x), self.k_proj(x), self.v_proj(x)
+            f_down, g_down = self.f_a_proj(x), self.g_a_proj(x)
+            beta = self.b_proj(x)
+        raw_gate, norm_gate = self._gates(f_down, g_down, head_split)
         core = functools.partial(
             kda_core,
             head_dim=self.head_dim,
@@ -733,16 +932,16 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
             position=state.position,
         )
         normed = F.call_on_mesh(core, x.mesh, out_specs=head_split)(
-            self.q_proj(x),
-            self.k_proj(x),
-            self.v_proj(x),
+            q,
+            k,
+            v,
             self.q_conv1d,
             self.k_conv1d,
             self.v_conv1d,
             state.conv_pool,
             state.conv_rows,
             raw_gate,
-            self.b_proj(x),
+            beta,
             norm_gate,
             self.A_log,
             self.dt_bias,
@@ -759,11 +958,14 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
                 if verify is None
                 else PerShard(CaptureSink(c) for c in verify.captures)
             ),
+            mixed_step_split=None
+            if verify is None
+            else verify.mixed_step_split,
         )
         return self.o_proj(normed)
 
     def _gates(
-        self, x: Tensor, head_split: DeviceMapping
+        self, f_down: Tensor, g_down: Tensor, head_split: DeviceMapping
     ) -> tuple[Tensor, Tensor]:
         """Returns the raw forget gate and the output gate after its sigmoid.
 
@@ -771,8 +973,6 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
         build serves :func:`~max.nn.kernels.kda_gate_up`, both up-projections
         take one op, which a verify's few tokens run as one launch.
         """
-        f_down = self.f_a_proj(x)
-        g_down = self.g_a_proj(x)
         f_up = self.f_b_proj.weight
         g_up = self.g_b_proj.weight
         if all(
@@ -780,7 +980,7 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
             for t in (f_down, g_down, f_up, g_up)
         ):
             raw_gate, norm_gate = F.call_on_mesh(
-                kda_gate_up, x.mesh, out_specs=[head_split, head_split]
+                kda_gate_up, f_down.mesh, out_specs=[head_split, head_split]
             )(f_down, g_down, f_up, g_up)
             return raw_gate, norm_gate
         return (

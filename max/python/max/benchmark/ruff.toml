@@ -1,0 +1,16 @@
+# Every random draw in the benchmark comes from a keyed seed, so a value does
+# not depend on draw order, scheduling or the sample size. Only seeds.py may
+# build a random stream.
+extend = "../../../../pyproject.toml"
+
+[lint]
+extend-select = ["TID251"]
+
+[lint.flake8-tidy-imports.banned-api]
+"random".msg = "Draw from a seed in benchmark_shared.seeds."
+"numpy.random".msg = "Draw from a seed in benchmark_shared.seeds."
+"uuid.uuid1".msg = "Draw from a seed in benchmark_shared.seeds."
+"uuid.uuid4".msg = "Draw from a seed in benchmark_shared.seeds."
+
+[lint.extend-per-file-ignores]
+"benchmark_shared/seeds.py" = ["TID251"]

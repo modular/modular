@@ -74,7 +74,7 @@ class QwenImageModelInputs:
     )
     """Initial latent noise tensor."""
 
-    latent_image_ids: npt.NDArray[np.float32] = field(
+    latent_image_ids: npt.NDArray[np.float32] | npt.NDArray[np.int64] = field(
         default_factory=lambda: np.array([], dtype=np.float32)
     )
     """Latent image positional identifiers."""
@@ -589,7 +589,7 @@ class QwenImagePipeline(DiffusionPipeline):
     def preprocess_latents(
         self,
         latents: npt.NDArray[np.float32],
-        latent_image_ids: npt.NDArray[np.float32],
+        latent_image_ids: npt.NDArray[np.float32] | npt.NDArray[np.int64],
     ) -> tuple[Buffer, Buffer]:
         """Packs the latents and their position ids into the graph's input."""
         latents_np = np.asarray(latents)

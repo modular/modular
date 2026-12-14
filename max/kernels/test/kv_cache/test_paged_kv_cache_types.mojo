@@ -70,7 +70,7 @@ comptime _ScaledScales[origin: MutOrigin] = _ScaledCollection[
 
 def _zeroed_blocks_pool[
     num_blocks: Int
-](mut pool: List[Float32]) -> _ScaledBlocks[origin_of(pool)]:
+](mut pool: List[Float32]) -> _ScaledBlocks[type_of(Span(pool)).origin]:
     """Fills `pool` with a zeroed value pool and returns a view of it.
 
     The collection keeps a view of the pool, so the caller owns it.
@@ -84,7 +84,7 @@ def _zeroed_blocks_pool[
         _rows_view_kv_params.head_size,
     )
     pool = List(length=shape.flattened_length(), fill=Float32(0))
-    return rebind[_ScaledBlocks[origin_of(pool)]](
+    return rebind[_ScaledBlocks[type_of(Span(pool)).origin]](
         TileTensor(Span(pool), row_major(shape.flattened_length())).reshape(
             Coord(
                 Int64(shape[0]),
@@ -100,7 +100,7 @@ def _zeroed_blocks_pool[
 
 def _scales_pool[
     num_scale_blocks: Int
-](mut pool: List[Float32]) -> _ScaledScales[origin_of(pool)]:
+](mut pool: List[Float32]) -> _ScaledScales[type_of(Span(pool)).origin]:
     """Fills `pool` with a scale pool and returns a view of it.
 
     The collection keeps a view of the pool, so the caller owns it; each
@@ -115,7 +115,7 @@ def _scales_pool[
         1,
     )
     pool = List(length=shape.flattened_length(), fill=Float32(0))
-    return rebind[_ScaledScales[origin_of(pool)]](
+    return rebind[_ScaledScales[type_of(Span(pool)).origin]](
         TileTensor(Span(pool), row_major(shape.flattened_length())).reshape(
             Coord(
                 Int64(shape[0]),
@@ -184,10 +184,10 @@ def do_test[
         .float32,
         kv_params,
         page_size,
-        origin_of(blocks_ptr),
-        ImmOrigin(origin_of(cache_lengths_ptr)),
-        ImmOrigin(origin_of(lookup_table_ptr)),
-        origin_of(scales_ptr),
+        type_of(Span(blocks_ptr)).origin,
+        ImmOrigin(type_of(Span(cache_lengths_ptr)).origin),
+        ImmOrigin(type_of(Span(lookup_table_ptr)).origin),
+        type_of(Span(scales_ptr)).origin,
         scale_dtype_=scale_dtype,
     ]
 
@@ -466,10 +466,10 @@ def test_scales_resolve_through_their_own_lookup_table() raises:
 
     var scales_pool = List[Float32]()
     comptime Collection = _ScaledCollection[
-        origin_of(blocks_pool),
-        ImmOrigin(origin_of(cache_lengths_ptr)),
-        ImmOrigin(origin_of(tables)),
-        origin_of(scales_pool),
+        type_of(Span(blocks_pool)).origin,
+        ImmOrigin(type_of(Span(cache_lengths_ptr)).origin),
+        ImmOrigin(type_of(Span(tables)).origin),
+        type_of(Span(scales_pool)).origin,
     ]
 
     # Scales resolve through block 2 -- distinct from what lookup_table
@@ -528,10 +528,10 @@ def _build_rows_view_collection[
     mut tables: List[UInt32],
     mut scales_pool: List[Float32],
 ) raises -> _ScaledCollection[
-    origin_of(blocks_pool),
-    ImmOrigin(origin_of(cache_lengths_ptr)),
-    ImmOrigin(origin_of(tables)),
-    origin_of(scales_pool),
+    type_of(Span(blocks_pool)).origin,
+    ImmOrigin(type_of(Span(cache_lengths_ptr)).origin),
+    ImmOrigin(type_of(Span(tables)).origin),
+    type_of(Span(scales_pool)).origin,
 ]:
     """Builds a scaled collection whose rows resolve distinct value and
     scale pages, so a row view can be checked against the whole collection.
@@ -558,10 +558,10 @@ def _build_rows_view_collection[
     # value id.
     comptime scale_id_base = num_value_blocks if distinct_scale_lut else 0
     comptime Collection = _ScaledCollection[
-        origin_of(blocks_pool),
-        ImmOrigin(origin_of(cache_lengths_ptr)),
-        ImmOrigin(origin_of(tables)),
-        origin_of(scales_pool),
+        type_of(Span(blocks_pool)).origin,
+        ImmOrigin(type_of(Span(cache_lengths_ptr)).origin),
+        ImmOrigin(type_of(Span(tables)).origin),
+        type_of(Span(scales_pool)).origin,
     ]
 
     var blocks = _zeroed_blocks_pool[num_value_blocks](blocks_pool)
@@ -573,11 +573,9 @@ def _build_rows_view_collection[
                 1000 + row * 10 + col
             )
 
-    cache_lengths_ptr = List(
+    cache_lengths_ptr = List[UInt32](
         length=num_rows,
-        fill_with=lambda (row: Int) -> UInt32: UInt32(
-            _rows_view_page_size * (row + 1)
-        ),
+        fill_with=lambda row: UInt32(_rows_view_page_size * (row + 1)),
     )
     var cache_lengths = (
         TileTensor(Span(cache_lengths_ptr), row_major(num_rows))
@@ -907,9 +905,9 @@ def _build_continuous_batching_rows_view_collection[
     mut lookup_table_ptr: List[UInt32],
 ) raises -> _ContinuousBatchingCollection[
     kv_params_small,
-    origin_of(blocks_ptr),
-    ImmOrigin(origin_of(cache_lengths_ptr)),
-    ImmOrigin(origin_of(lookup_table_ptr)),
+    type_of(Span(blocks_ptr)).origin,
+    ImmOrigin(type_of(Span(cache_lengths_ptr)).origin),
+    ImmOrigin(type_of(Span(lookup_table_ptr)).origin),
 ]:
     """Returns a whole continuous-batching collection over the caller's
     lists, which this fills.
@@ -932,9 +930,9 @@ def _build_continuous_batching_rows_view_collection[
     )
     comptime Collection = _ContinuousBatchingCollection[
         kv_params_small,
-        origin_of(blocks_ptr),
-        ImmOrigin(origin_of(cache_lengths_ptr)),
-        ImmOrigin(origin_of(lookup_table_ptr)),
+        type_of(Span(blocks_ptr)).origin,
+        ImmOrigin(type_of(Span(cache_lengths_ptr)).origin),
+        ImmOrigin(type_of(Span(lookup_table_ptr)).origin),
     ]
     blocks_ptr = List(length=blocks_shape.flattened_length(), fill=Float32(0))
     var blocks = TileTensor(
@@ -950,17 +948,17 @@ def _build_continuous_batching_rows_view_collection[
         )
     )
 
-    cache_lengths_ptr = List(
+    cache_lengths_ptr = List[UInt32](
         length=batch_size,
-        fill_with=lambda (i: Int) -> UInt32: UInt32(i + 1),
+        fill_with=lambda i: UInt32(i + 1),
     )
     var cache_lengths = TileTensor(
         Span(cache_lengths_ptr), row_major(batch_size)
     ).reshape(Coord(Int64(batch_size)))
 
     # Row `i` resolves through physical block `i`.
-    lookup_table_ptr = List(
-        length=batch_size, fill_with=lambda (i: Int) -> UInt32: UInt32(i)
+    lookup_table_ptr = List[UInt32](
+        length=batch_size, fill_with=lambda i: UInt32(i)
     )
     var lookup_table = TileTensor(
         Span(lookup_table_ptr), row_major(batch_size)

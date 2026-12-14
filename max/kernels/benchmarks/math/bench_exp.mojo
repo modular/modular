@@ -30,6 +30,7 @@ from layout import Coord, TileTensor, row_major
 from std.builtin.range import _StridedRange
 from std.compile import compile_info
 from std.memory import (
+    alloc,
     Alignment,
     Layout as AllocLayout,
     bitcast,

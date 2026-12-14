@@ -14,13 +14,18 @@
 """Provides :func:`call_on_mesh`, which runs a function on each mesh device.
 
 Functional ops, collectives, creation ops and per-device model code all run
-through it.
+through it. An op is a function whose calls go through the interpreter stack:
+each call goes to the topmost interpreter that owns one of its tensors, and
+eval, at the bottom of every stack, runs the op's body.
 """
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable, Sequence
-from typing import Any
+from contextvars import ContextVar, Token
+from types import TracebackType
+from typing import Any, TypeVar, cast
 
 from max import tree
 from max.driver import CPU
@@ -35,6 +40,83 @@ from max.tensor.sharding import (
 from max.tensor.sharding.action import PerShard
 from max.tensor.sharding.per_shard_dim import PerShardDim
 from max.tensor.tensor import Tensor, default_device
+
+
+class _Interpreter:
+    """One level of the interpreter stack.
+
+    It owns the tensors whose ``_interpreter`` attribute is itself. Entering
+    it as a context pushes it onto the stack. The base class is eval: it runs
+    the op's body.
+    """
+
+    below: _Interpreter | None = None
+    _token: Token[_Interpreter]
+
+    def handle(
+        self, op: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> Any:
+        """Handles one call of ``op``."""
+        return op._body(*args, **kwargs)
+
+    def __enter__(self) -> _Interpreter:
+        self.below = _top.get()
+        self._token = _top.set(self)
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        _top.reset(self._token)
+
+
+_EVAL = _Interpreter()
+_top: ContextVar[_Interpreter] = ContextVar("max_interpreter", default=_EVAL)
+
+_Body = TypeVar("_Body", bound=Callable[..., Any])
+
+
+def _op(body: _Body) -> _Body:
+    """Makes ``body`` an op: every call goes through the interpreter stack.
+
+    A call goes to the topmost interpreter that owns one of its tensors, or
+    to eval when none does.
+    """
+
+    @functools.wraps(body)
+    def call(*args: Any, **kwargs: Any) -> Any:
+        top = _top.get()
+        if top is _EVAL:
+            # No transform is running: nothing can intercept the call.
+            return body(*args, **kwargs)
+        tensors = tree.leaves((args, kwargs), leaf=Tensor)
+        owners = {getattr(t, "_interpreter", None) for t in tensors} - {None}
+        stack: list[_Interpreter] = []
+        level: _Interpreter | None = top
+        while level is not None:
+            stack.append(level)
+            level = level.below
+        # An owner off the stack returned before its tensor was used, or sits
+        # above a function that read its tensor without receiving it.
+        if not owners <= set(stack):
+            raise ValueError(
+                f"{call.__name__}: an argument is a tensor of a transform "
+                "that is no longer running"
+            )
+        handler = next((i for i in stack if i in owners), _EVAL)
+        # The handler runs with the interpreter below it on top, so the ops
+        # its rule calls start one level further down.
+        token = _top.set(handler.below or _EVAL)
+        try:
+            return handler.handle(call, args, kwargs)
+        finally:
+            _top.reset(token)
+
+    call.__dict__["_body"] = body
+    return cast(_Body, call)
 
 
 def call_on_mesh(

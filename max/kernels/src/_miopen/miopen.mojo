@@ -11,6 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.memory import OpaquePointer
+
 from max.gpu.host import hipStream_t
 
 from .types import (

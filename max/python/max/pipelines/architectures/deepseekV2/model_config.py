@@ -205,13 +205,6 @@ class DeepseekV2Config(ArchConfigWithKVCache):
             cache_dtype=cache_dtype,
         )
 
-        if pipeline_config.runtime.pipeline_role == "prefill_only":
-            graph_mode = "prefill"
-        elif pipeline_config.runtime.pipeline_role == "decode_only":
-            graph_mode = "decode"
-        else:
-            graph_mode = "auto"
-
         return cls(
             attention_bias=huggingface_config.attention_bias,
             attention_dropout=huggingface_config.attention_dropout,
@@ -254,6 +247,6 @@ class DeepseekV2Config(ArchConfigWithKVCache):
             dtype=supported_encoding_dtype(quantization_encoding),
             kv_params=kv_params,
             devices=devices,
-            graph_mode=graph_mode,
+            graph_mode="auto",
             quantization_encoding=quantization_encoding,
         )

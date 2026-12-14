@@ -47,7 +47,7 @@ from max.gpu import (
     lane_id,
     warp_id,
 )
-from max.gpu.host import DeviceContext, GridBlockLaunchConfig
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig, dump_kernel
 from max.gpu.host.info import MI355X
 from max.gpu.intrinsics import AMDBufferResource, readfirstlane
 from max.gpu.sync import schedule_barrier, s_waitcnt
@@ -2400,7 +2400,8 @@ def _structured_4wave_matmul_impl[
                 host_args=(compute_fn,),
             )
         elif dump_asm_path != "":
-            ctx.enqueue_function[kernel, dump_asm=dump_asm_path](
+            dump_kernel[kernel, target=type_of(ctx).target, asm=dump_asm_path]()
+            ctx.enqueue_function[kernel](
                 a,
                 b,
                 c,

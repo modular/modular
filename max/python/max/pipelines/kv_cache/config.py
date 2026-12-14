@@ -268,6 +268,16 @@ class KVConnectorConfig(ConfigFileModel):
         ),
     )
     """Whether the disk tier's reads and writes bypass the page cache (O_DIRECT)."""
+    use_disk_encryption: bool = Field(
+        default=False,
+        description=(
+            "Encrypt the rust_tiered disk tier with AES-256-GCM under a "
+            "per-process key that is held only in memory, so no KV cache "
+            "bytes reach the disk in the clear. Only the Mach engine honors "
+            "this."
+        ),
+    )
+    """Whether the disk tier encrypts the blocks it writes."""
 
     sequence_major_striping: bool = Field(
         default=False,
@@ -427,21 +437,38 @@ class KVCacheConfig(ConfigModel):
     )
     """Optional 32-byte hex seed for KV-cache hashing."""
 
-    sparse_offload: bool = Field(
+    hisparse_offload: bool = Field(
         default=False,
         description=(
             "Build the graph for Hybrid HiSparse, which lets a decoding "
             "request give up the GPU copy of its older latent pages to a "
             "pinned host mirror and read back only the rows its indexer "
             "selects, through a per-request hot buffer. Only the GLM-5.x "
-            "ModuleV3 architecture reads it, and only with an FP8 latent "
-            "at data-parallel degree 1; everything else ignores it."
+            "and DeepSeek-V3.2 ModuleV3 architectures read it, with an FP8 "
+            "latent and no context parallelism. ``max serve`` takes it with "
+            "``--hisparse-host-gb``, and ``max generate`` refuses it."
         ),
     )
     """Whether the graph takes Hybrid HiSparse's host and hot tables.
 
-    The exporter's ``--hisparse`` sets it; the sizes it implies are recorded
-    in the export's input-spec sidecar, which the engine checks at boot.
+    ``max export --hisparse-offload`` and gen-mef's ``--hisparse`` set it.
+    gen-mef records the sizes it implies in the input-spec sidecar; a
+    pipeline artifact marks the offloaded pool leaf, and its hot table's
+    width carries the hot pages.
+    """
+
+    hisparse_host_gb: float | None = Field(
+        default=None,
+        description=(
+            "The GiB of pinned host memory Hybrid HiSparse offloads latent "
+            "pages to, which ``--hisparse-offload`` needs on ``max serve``. "
+            "``max serve`` pins it at startup."
+        ),
+    )
+    """The size of Hybrid HiSparse's pinned host mirror, in GiB.
+
+    Read at engine boot, not by the graph, so it is no part of an exported
+    artifact.
     """
 
     _config_file_section_name: str = PrivateAttr(default="kv_cache_config")
@@ -472,6 +499,7 @@ class KVCacheConfig(ConfigModel):
         int32_value_row_ids: bool = True,
         *,
         request_private: bool = False,
+        replayed_window: bool = False,
         mha_num_q_heads: int | None = None,
         mha_attention_mask_window: int | None = None,
     ) -> KVCacheParams:
@@ -534,6 +562,9 @@ class KVCacheConfig(ConfigModel):
             request_private: Whether a prefix hit rebuilds the window cache's
                 pages instead of sharing them (see
                 :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.request_private`).
+            replayed_window: Whether the window cache is a drafter's, which a
+                prefix hit rebuilds by replay (see
+                :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.replayed_window`).
 
         Returns:
             The constructed KV cache parameters.
@@ -567,6 +598,7 @@ class KVCacheConfig(ConfigModel):
             v_head_dim=v_head_dim,
             int32_value_row_ids=int32_value_row_ids,
             request_private=request_private,
+            replayed_window=replayed_window,
         )
         if is_mla:
             if num_q_heads is None:

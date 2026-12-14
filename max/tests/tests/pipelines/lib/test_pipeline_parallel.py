@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import pickle
+from collections import OrderedDict
 from dataclasses import replace
 from typing import Any
 from unittest.mock import Mock
@@ -34,6 +35,7 @@ from max.graph import (
     ops,
 )
 from max.nn.legacy import LayerList, MissingLayer, Module
+from max.nn.legacy.graph_groups import StageBoundary
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
     MAXModelConfig,
@@ -53,6 +55,7 @@ from max.pipelines.lib.pipeline_parallel import (
     raise_stage_traced,
     split_layers,
     stage_graph,
+    stage_input_types,
     stage_layers,
     stage_outputs,
     stage_pipeline_config,
@@ -263,6 +266,16 @@ def test_pipeline_stage_is_not_a_config_field() -> None:
     assert pickle.loads(pickle.dumps(config)).pipeline_stage == stage
 
 
+def test_a_pickled_model_config_keeps_its_set_fields() -> None:
+    # A spawned exporter rebuilds the serve config from pickled args and
+    # reads which draft-model fields the user set.
+    # A field with no repo to resolve, so the test needs no network.
+    config = MAXModelConfig(trust_remote_code=True)
+    restored = pickle.loads(pickle.dumps(config))
+    assert restored.model_fields_set == config.model_fields_set
+    assert "trust_remote_code" in restored.model_fields_set
+
+
 def test_even_split_puts_the_remainder_first() -> None:
     assert split_layers(PartitionSpec(num_layers=10), 4) == [3, 3, 2, 2]
 
@@ -294,6 +307,15 @@ def test_given_split_must_avoid_forbidden_cuts() -> None:
 def test_given_split_must_cover_every_layer() -> None:
     with pytest.raises(ValueError, match="covers 7"):
         split_layers(PartitionSpec(num_layers=8), 2, [3, 4])
+
+
+def test_every_stage_holds_the_models_mix_of_layer_kinds() -> None:
+    # Gemma 4 26B-A4B's pattern: a full layer after every five sliding ones.
+    kinds = tuple("full" if i % 6 == 5 else "sliding" for i in range(30))
+    spec = PartitionSpec(num_layers=30, layer_kinds=kinds)
+    assert split_layers(spec, 2, [12, 18]) == [12, 18]
+    with pytest.raises(ValueError, match="stage 0 2 full, 13 sliding"):
+        split_layers(spec, 2, [15, 15])
 
 
 def test_pipeline_stages_cover_the_partition_in_order() -> None:
@@ -362,6 +384,14 @@ def test_a_traced_stage_carries_its_boundary_types() -> None:
     assert len(second["trail"]) == 3
     graph, _ = ToyModel(2, 3, second).build()
     assert len(list(graph.inputs)) == 4 + len(INPUT_TYPES)
+
+
+def test_a_later_stage_takes_its_boundary_in_its_one_input_tree() -> None:
+    hidden = TensorType(DType.float32, ["seq", HIDDEN], CPU_REF)
+    stage = replace(pipeline_stages([2, 2])[1], boundary_types=(hidden,))
+    (named,) = stage_input_types(stage, [OrderedDict(tokens=INPUT_TYPES[0])])
+    assert list(named) == ["tokens", "stage_boundary"]
+    assert named["stage_boundary"] == StageBoundary(values=(hidden,))
 
 
 def test_a_later_stage_needs_boundary_types() -> None:

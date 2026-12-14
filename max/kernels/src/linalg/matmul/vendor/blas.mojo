@@ -18,9 +18,11 @@ types that abstract over the NVIDIA and AMD vendor libraries so callers can
 dispatch GEMM operations without binding to a specific vendor API.
 """
 
+from std.builtin._enum import EnumLike
 from std.sys import get_defined_bool, size_of
 from std.math import ceildiv
 from std.ffi import _get_global_or_null, external_call
+from std.memory import OpaquePointer
 
 import _rocblas
 from _cublas.cublas import (
@@ -105,6 +107,7 @@ from layout.tile_tensor import (
 )
 from std.memory.alloc import Layout as AllocLayout
 from std.utils.variant import Variant
+from std.memory import alloc
 from max.gpu.host.info import B200, _is_sm10x_gpu, _is_sm12x_gpu
 
 from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id, trace_arg

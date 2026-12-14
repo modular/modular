@@ -162,7 +162,7 @@ kgen.generator @ref_types(%arg0: !lit.ref<index, imm #lit.any.origin, 4>) {
 // FIXME: This isn't valid IR!
 // CHECK-LABEL: kgen.generator @escape_meta_type_param_names<type: meta<!lit.struct<@Trait>>>()
 kgen.generator @escape_meta_type_param_names<type: meta<!lit.struct<@Trait>>>() {
-  // CHECK: kgen.param.declare T: meta<!lit.struct<@Trait>> = <type>
+  // CHECK: kgen.param.declare T: meta<!lit.struct<@Trait>> = <*"type">
   kgen.param.declare T: meta<!lit.struct<@Trait>> = <*"type">
   hlcf.return
 }

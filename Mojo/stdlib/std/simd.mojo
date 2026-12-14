@@ -65,6 +65,7 @@ from std.sys import (
 from std.sys.info import is_32bit
 
 from std.bit import bit_width, byte_swap, log2_floor, pop_count
+from std.builtin._enum import EnumLike
 from std.builtin._format_float import _write_float
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.format_int import _write_int
@@ -72,7 +73,7 @@ from std.builtin.simd_length import SIMDLength
 from std.builtin.int import _FromInt
 from std.ffi import c_double, c_long, c_size_t, c_ssize_t
 from std.math import DivModable
-from std.memory import bitcast, unsafe_memcpy, pack_bits
+from std.memory import bitcast, unsafe_memcpy, pack_bits, MutOpaquePointer
 from std.os import abort
 from std.python import (
     ConvertibleToPython,
@@ -2998,7 +2999,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         ), "size of the mask must match the output SIMD size"
 
         comptime array = Array[SIMDLength, output_size](
-            fill_with_unrolled=lambda [i: Int]() -> SIMDLength: mask[i]
+            fill_with_unrolled=lambda [i](): mask[i]
         )
         return self._shuffle_list[output_size, array](other)
 
@@ -3282,7 +3283,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         """
 
         comptime indices = Array[SIMDLength, 2 * Int(Self.length)](
-            fill_with=lambda (i: Int) -> SIMDLength: i
+            fill_with=lambda i: i
         )
         return self._shuffle_list[2 * Self.length, indices](other)
 
@@ -4344,8 +4345,12 @@ def _floor(x: SIMD) -> type_of(x):
     var e = ((bits & BitsType(mask)) >> BitsType(mantissa_width)) - BitsType(
         bias
     )
+    var shift = BitsType(shift_factor) - e
+    # Only the comptime interpreter rejects out-of-range shifts.
+    if __is_run_in_comptime_interpreter:
+        shift = shift.clamp(0, BitsType(shift_factor))
     bits = e.lt(BitsType(shift_factor)).select(
-        bits & type_of(bits)(~((1 << (BitsType(shift_factor) - e)) - 1)),
+        bits & type_of(bits)(~((1 << shift) - 1)),
         bits,
     )
     return type_of(x)(from_bits=bits)

@@ -27,6 +27,7 @@ Submodules
    max.pipelines.lib.log_probabilities
    max.pipelines.lib.module_registration
    max.pipelines.lib.pipeline_parallel
+   max.pipelines.lib.registration_dfly
    max.pipelines.lib.registration_draft
    max.pipelines.lib.registration_encoder
    max.pipelines.lib.registration_graph_api
@@ -49,6 +50,7 @@ Submodules
    pipelines.lib.log_probabilities
    pipelines.lib.module_registration
    pipelines.lib.pipeline_parallel
+   pipelines.lib.registration_dfly
    pipelines.lib.registration_draft
    pipelines.lib.registration_encoder
    pipelines.lib.registration_graph_api
@@ -177,19 +179,7 @@ Expert load balancing
    :toctree: generated
    :template: autosummary/class.rst
 
-   ~max.pipelines.lib.eplb_stats.EplbStatsAccumulator
-   ~max.pipelines.lib.eplb_stats.EplbStatsMetadata
-   ~max.pipelines.lib.eplb_stats.EplbStatsSnapshot
-
-.. autosummary::
-   :nosignatures:
-   :toctree: generated
-   :template: autosummary/function.rst
-
-   ~max.pipelines.lib.eplb_rebalance.balanced_packing
-   ~max.pipelines.lib.eplb_rebalance.rebalance_experts
-   ~max.pipelines.lib.eplb_rebalance.rebalance_experts_hierarchical
-   ~max.pipelines.lib.eplb_rebalance.replicate_experts
+   ~max.pipelines.lib.eplb_runtime.EplbStatsMetadata
 
 Output parsers
 --------------

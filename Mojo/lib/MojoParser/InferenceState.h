@@ -95,12 +95,14 @@ public:
     return dischargedBodyConstraints;
   }
 
-  /// Specialize a struct declaration with the verified bindings.
-  TypedAttr specializeStructType(StructDeclOp structOp) const;
+  /// Specialize a struct declaration with the verified bindings. Emits any
+  /// deferred bindings first; returns null if that fails.
+  TypedAttr specializeStructType(StructDeclOp structOp);
 
   /// Specialize a generator value (handles `StructMetaType` specially as the
-  /// previous `InferenceState::getSpecializedGenerator` did).
-  TypedAttr specializeGenerator(TypedAttr generator) const;
+  /// previous `InferenceState::getSpecializedGenerator` did). Emits any
+  /// deferred bindings first; returns null if that fails.
+  TypedAttr specializeGenerator(TypedAttr generator);
 
   /// Specialize a generator type via the type-level
   /// `GeneratorType::getSpecializedGenerator` API.

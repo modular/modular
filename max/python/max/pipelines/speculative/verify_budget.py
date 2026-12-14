@@ -23,6 +23,7 @@ __all__ = [
     "SCORE_LIMIT",
     "draft_survival",
     "floored_survival",
+    "merged_draft_counts",
     "replica_row_bounds",
     "rows_without_proposals",
     "select_replica_verify_lengths",
@@ -399,6 +400,40 @@ def select_replica_verify_lengths(
     )
     budget = live_per_replica * width
     return select_verify_lengths(survival, budget, replica_ids)
+
+
+def merged_draft_counts(
+    verify_lengths: TensorValue,
+    no_proposals: TensorValue,
+    width: TensorValue,
+    num_draft_positions: int,
+) -> TensorValue:
+    """Returns how many draft slots each row merges on a per-row step.
+
+    A row with proposals merges its verify length. A no-proposal row
+    merges all ``K`` slots on a full-width step, as the fixed-width merge
+    does, and none on a narrower step.
+
+    Args:
+        verify_lengths: Per-row verify lengths, ``[B]`` int32, from
+            :func:`select_replica_verify_lengths`.
+        no_proposals: ``[B]`` bool, from :func:`rows_without_proposals`.
+        width: The step's uniform verify width, a scalar int32 tensor on
+            the lengths' device.
+        num_draft_positions: The bound draft width ``K``.
+
+    Returns:
+        Per-row merged draft counts, ``[B]`` int32.
+    """
+    # A verify that commits long rows reads a row's last K tokens as its
+    # drafts, so a prompt row needs all K filler slots to commit its prompt.
+    device = verify_lengths.device
+    batch = verify_lengths.shape[0]
+    k = ops.constant(num_draft_positions, DType.int32, device)
+    full_width = (width == k).broadcast_to([batch])
+    return ops.where(
+        no_proposals & full_width, k.broadcast_to([batch]), verify_lengths
+    )
 
 
 def unverified_draft_placeholders(

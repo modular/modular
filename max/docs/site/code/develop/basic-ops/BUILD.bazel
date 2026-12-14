@@ -265,3 +265,25 @@ modular_run_binary_test(
         "//conditions:default": [],
     }),
 )
+
+# einsum.py
+modular_py_binary(
+    name = "einsum",
+    srcs = ["einsum.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max:tensor",
+    ],
+)
+
+modular_run_binary_test(
+    name = "einsum_test",
+    size = "large",
+    binary = "einsum",
+    tags = ["skip-ci-asan"],
+    # Incompatible with macOS: these doc-example tests time out on remote macOS CI workers; Linux CI provides equivalent coverage.
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)

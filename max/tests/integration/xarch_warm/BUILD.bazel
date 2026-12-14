@@ -8,10 +8,11 @@ load(":interp_cache.bzl", "warm_interp_cache")
 # visibility here. This local directive extends the inherited //max/tests
 # default so gazelle (run by `//:format`) keeps the extra entries below instead
 # of regenerating them back to the parent directive's list.
-# gazelle:default_visibility //max/tests:__subpackages__,//:__pkg__,//max/internal/driver/test:__pkg__,//max/python/max:__pkg__,//max/python/max/nn:__pkg__,//oss/modular/max/tests:__subpackages__,//max_private:__subpackages__,//utils/benchmarking/kepler:__pkg__
+# gazelle:default_visibility //max/tests:__subpackages__,//:__pkg__,//max/contrib/python/max_contrib/tests:__pkg__,//max/internal/driver/test:__pkg__,//max/python/max:__pkg__,//max/python/max/nn:__pkg__,//oss/modular/max/tests:__subpackages__,//max_private:__subpackages__,//utils/benchmarking/kepler:__pkg__
 
 package(default_visibility = [
     "//:__pkg__",
+    "//max/contrib/python/max_contrib/tests:__pkg__",
     "//max/internal/driver/test:__pkg__",
     "//max/python/max:__pkg__",
     "//max/python/max/nn:__pkg__",

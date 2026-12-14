@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """This module includes utilities for working with the SM100 MMA instructions."""
 
+from std.builtin._enum import EnumLike
 from std.os import abort
 from std.sys import size_of
 from std.sys._assembly import inlined_assembly

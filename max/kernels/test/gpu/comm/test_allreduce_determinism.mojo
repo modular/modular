@@ -117,9 +117,9 @@ def hash_positive_control() raises -> None:
     runs (and gives evidence) even on a single-GPU box.
     """
     comptime n = 4096
-    var buf = List(
+    var buf = List[Float32](
         length=n,
-        fill_with=lambda (j: Int) -> Float32: Float32(j) * 0.5 - 1024.0,
+        fill_with=lambda j: Float32(j) * 0.5 - 1024.0,
     )
 
     var h0 = hash_output(buf.unsafe_ptr(), n)
@@ -169,17 +169,13 @@ def allreduce_determinism_test[
 
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var host_in = List(
+    var host_in = List[List[Scalar[dtype]]](
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
-            length=length, fill=Scalar[dtype](0)
-        ),
+        fill_with=lambda _i: List(length=length, fill=Scalar[dtype](0)),
     )
-    var host_out = List(
+    var host_out = List[List[Scalar[dtype]]](
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
-            length=length, fill=Scalar[dtype](0)
-        ),
+        fill_with=lambda _i: List(length=length, fill=Scalar[dtype](0)),
     )
 
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
@@ -209,17 +205,15 @@ def allreduce_determinism_test[
         )
         list_of_ctx[i].enqueue_copy(in_dev[i], host_in[i])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     comptime InTensorType = TileTensor[
         dtype, type_of(row_major(length)), ImmAnyOrigin
     ]
-    var in_tensors = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InTensorType: TileTensor(
+    var in_tensors = Array[InTensorType, ngpus](
+        fill_with=lambda i: TileTensor(
             in_dev[i].unsafe_ptr(),
             row_major(length),
         )
@@ -228,10 +222,8 @@ def allreduce_determinism_test[
     comptime OutTensorType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
     ]
-    var out_tensors = Array[_, ngpus](
-        fill_with=lambda (i: Int) {
-            mut out_dev, imm
-        } -> OutTensorType: TileTensor(
+    var out_tensors = Array[OutTensorType, ngpus](
+        fill_with=lambda i {mut out_dev, imm}: TileTensor(
             out_dev[i], row_major(length)
         ).as_unsafe_any_origin()
     )
@@ -422,22 +414,18 @@ def fused_rmsnorm_determinism_test[
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var gamma_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var scales_dev = List[DeviceBuffer[.float32]](capacity=ngpus)
-    var host_out = List(
+    var host_out = List[List[Scalar[dtype]]](
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
-            length=length, fill=Scalar[dtype](0)
-        ),
+        fill_with=lambda _i: List(length=length, fill=Scalar[dtype](0)),
     )
     var sigs_lamport = List[DeviceBuffer[.uint8]](capacity=ngpus)
     var sigs_fused = List[DeviceBuffer[.uint8]](capacity=ngpus)
     var sig_bytes = size_of[Signal]() + ngpus * size_of[dtype]() * length
 
     var h_in = List(length=length, fill=Scalar[dtype](0))
-    var h_gamma = List(
+    var h_gamma = List[Scalar[dtype]](
         length=cols,
-        fill_with=lambda (c: Int) -> Scalar[dtype]: Scalar[dtype](
-            0.75 + Float64(c % 97) * 0.00390625
-        ),
+        fill_with=lambda c: Scalar[dtype](0.75 + Float64(c % 97) * 0.00390625),
     )
     for i in range(ngpus):
         var ctx = list_of_ctx[i]
@@ -459,22 +447,16 @@ def fused_rmsnorm_determinism_test[
         init_signal_buffer(sigs_fused[i], ctx)
         ctx.synchronize()
 
-    var rank_sigs_lamport = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(sigs_lamport[i])
+    var rank_sigs_lamport = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(sigs_lamport[i])
     )
-    var rank_sigs_fused = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(sigs_fused[i])
+    var rank_sigs_fused = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(sigs_fused[i])
     )
     comptime in_layout = row_major(Idx[rows], Idx[cols])
     comptime InTile = TileTensor[dtype, type_of(in_layout), ImmAnyOrigin]
-    var in_tiles = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InTile: TileTensor(
-            in_dev[i], in_layout
-        ).as_imm()
+    var in_tiles = Array[InTile, ngpus](
+        fill_with=lambda i: TileTensor(in_dev[i], in_layout).as_imm()
     )
 
     # Run both kernels before failing, so one run reports every divergence.
@@ -583,37 +565,29 @@ def fused_fp8_residual_determinism_test[
     var out_dev = List[DeviceBuffer[out_dtype]](capacity=ngpus)
     var gamma_dev = List[DeviceBuffer[in_dtype]](capacity=ngpus)
     var scales_dev = List[DeviceBuffer[.float32]](capacity=ngpus)
-    var host_residual_out = List(
+    var host_residual_out = List[List[Scalar[in_dtype]]](
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Scalar[in_dtype]]: List(
-            length=length, fill=Scalar[in_dtype](0)
-        ),
+        fill_with=lambda _i: List(length=length, fill=Scalar[in_dtype](0)),
     )
-    var host_out = List(
+    var host_out = List[List[Scalar[out_dtype]]](
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Scalar[out_dtype]]: List(
-            length=length, fill=Scalar[out_dtype](0)
-        ),
+        fill_with=lambda _i: List(length=length, fill=Scalar[out_dtype](0)),
     )
-    var host_scales = List(
+    var host_scales = List[List[Float32]](
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Float32]: List(
-            length=rows, fill=Float32(0)
-        ),
+        fill_with=lambda _i: List(length=rows, fill=Float32(0)),
     )
     var sigs = List[DeviceBuffer[.uint8]](capacity=ngpus)
     var sig_bytes = size_of[Signal]() + ngpus * size_of[in_dtype]() * length
 
     var h_in = List(length=length, fill=Scalar[in_dtype](0))
-    var h_residual = List(
+    var h_residual = List[Scalar[in_dtype]](
         length=length,
-        fill_with=lambda (j: Int) -> Scalar[in_dtype]: Scalar[in_dtype](
-            Float64(j % 61 - 30) * 0.0078125
-        ),
+        fill_with=lambda j: Scalar[in_dtype](Float64(j % 61 - 30) * 0.0078125),
     )
-    var h_gamma = List(
+    var h_gamma = List[Scalar[in_dtype]](
         length=cols,
-        fill_with=lambda (c: Int) -> Scalar[in_dtype]: Scalar[in_dtype](
+        fill_with=lambda c: Scalar[in_dtype](
             0.75 + Float64(c % 97) * 0.00390625
         ),
     )
@@ -638,17 +612,13 @@ def fused_fp8_residual_determinism_test[
         init_signal_buffer(sigs[i], ctx)
         ctx.synchronize()
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(sigs[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(sigs[i])
     )
     comptime in_layout = row_major(Idx[rows], Idx[cols])
     comptime InTile = TileTensor[in_dtype, type_of(in_layout), ImmAnyOrigin]
-    var in_tiles = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InTile: TileTensor(
-            in_dev[i], in_layout
-        ).as_imm()
+    var in_tiles = Array[InTile, ngpus](
+        fill_with=lambda i: TileTensor(in_dev[i], in_layout).as_imm()
     )
 
     var ok = True

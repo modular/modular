@@ -35,6 +35,7 @@ from std.os import PathLike, listdir, stat_result
 from std.ffi import c_char, external_call
 from std.io import IOError
 from std.sys import CompilationTarget
+from std.utils._nicheable import _FieldNicheable
 
 from std.reflection import call_location
 
@@ -108,11 +109,14 @@ struct Path(
     KeyElement,
     PathLike,
     Writable,
+    _FieldNicheable,
 ):
     """The Path object."""
 
     var path: String
     """The underlying path string representation."""
+
+    comptime _kgen_niched_field_name = "path".value
 
     def __init__(out self) raises:
         """Initializes a path with the current directory.
@@ -260,14 +264,14 @@ struct Path(
         """
         return self.path < other.path
 
-    def stat(self) raises -> stat_result:
+    def stat(self) raises IOError -> stat_result:
         """Returns the stat information on the path.
 
         Returns:
           A stat_result object containing information about the path.
 
         Raises:
-            If the operation fails.
+            An `IOError` carrying the OS error code, with the path attached.
 
         Example:
 
@@ -279,7 +283,7 @@ struct Path(
         """
         return std.os.stat(self)
 
-    def lstat(self) raises -> stat_result:
+    def lstat(self) raises IOError -> stat_result:
         """Returns the lstat information on the path. This is similar to stat,
         but if the file is a symlink then it gives you information about the
         symlink rather than the target.
@@ -288,7 +292,7 @@ struct Path(
           A stat_result object containing information about the path.
 
         Raises:
-            If the operation fails.
+            An `IOError` carrying the OS error code, with the path attached.
         """
         return std.os.lstat(self)
 
@@ -424,14 +428,15 @@ struct Path(
         """
         return std.os.path.isfile(self)
 
-    def read_text(self) raises -> String:
+    def read_text(self) raises IOError -> String:
         """Returns content of the file.
 
         Returns:
           Contents of file as string.
 
         Raises:
-            If the operation fails.
+            `IOError` if the operation fails, or with kind `invalid_data` if
+            the file isn't valid UTF-8.
 
         Example:
 
@@ -446,7 +451,10 @@ struct Path(
         ```
         """
         with open(self, "r") as f:
-            return f.read()
+            try:
+                return f.read()
+            except e:
+                raise e._with_subject(.path(self.path))
 
     def read_bytes(self) raises IOError -> List[Byte]:
         """Returns content of the file as bytes.
@@ -626,7 +634,7 @@ struct Path(
         """
 
         var ls = listdir(self)
-        return List(length=len(ls), fill_with=lambda (i: Int) -> Path: ls[i])
+        return List[Path](length=len(ls), fill_with=lambda i: ls[i])
 
     def name(self) -> String:
         """Returns the name of the path.

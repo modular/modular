@@ -19,6 +19,7 @@ Attention
    :toctree: generated
    :template: autosummary/function.rst
 
+   cross_attention_ragged
    flash_attention
    flash_attention_gpu
    flash_attention_ragged
@@ -29,6 +30,7 @@ Attention
    fused_rope_qkv_store_ragged
    rms_norm_key_cache
    rope_ragged
+   rope_ragged_with_position_ids
    rope_split_store_ragged
    store_k_cache_ragged
    store_k_scale_cache_ragged
@@ -44,6 +46,8 @@ Hyper-connections
 
    hyper_connection_gates
    ~max.nn.kernels.hyper_connection.ihc_pre
+   ~max.nn.kernels.hyper_connection.ihc_pre_fused
+   ~max.nn.kernels.hyper_connection.ihc_pre_write_back
    mega_mhc
    mhc_post
    mhc_pre
@@ -72,8 +76,10 @@ Multi-head latent attention
    flare_mla_prefill_plan
    hisparse_gather_group
    hisparse_resolve
+   indexer_k_norm_quant_store
    indexer_k_quantize_store
    indexer_q_rope_quantize
+   indexer_q_rope_weights_quantize
    indexer_q_ssmax_rope_quantize
    kv_cache_pack_owned_rows
    kv_cache_row_bytes
@@ -87,6 +93,7 @@ Multi-head latent attention
    mla_kpool_append
    mla_kpool_compress
    mla_kpool_expand_topk
+   mla_kpool_pool_store
    mla_kpool_ring_close
    mla_kpool_seed_tail
    mla_prefill_decode_graph
@@ -114,6 +121,7 @@ Mixture of experts
    moe_sigmoid_gemv_group_limited_router_packed
    moe_sigmoid_gemv_router
    moe_single_group_router_packed
+   moe_topk_router
    router_gate_mixed_gemv
 
 Normalization
@@ -187,6 +195,7 @@ State space
    kda_chunk_conv
    kda_chunk_rows
    kda_decode
+   kda_gate_up
    kda_state_fold
    kda_verify_ring
    kda_verify_ring_kgroup_conv

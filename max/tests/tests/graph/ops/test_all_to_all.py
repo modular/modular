@@ -26,6 +26,7 @@ def _build(
     concat_axis: int,
     group_size: int | None = None,
     devices: list[DeviceRef] | None = None,
+    split_sizes: list[int] | None = None,
 ) -> list[list[str]]:
     """Stages an all-to-all and returns each output's dims as strings."""
     devices = devices or [DeviceRef.GPU(id=i) for i in range(len(shapes))]
@@ -47,6 +48,7 @@ def _build(
             split_axis=split_axis,
             concat_axis=concat_axis,
             group_size=group_size,
+            split_sizes=split_sizes,
         )
         graph.output(*outputs)
         for output, device in zip(outputs, devices, strict=True):
@@ -75,6 +77,20 @@ def test_groups_exchange_within_themselves() -> None:
         ["10", "4"],
         ["10", "4"],
     ]
+
+
+def test_split_sizes_size_each_chunk() -> None:
+    """Rows split unevenly come back to their owners, an empty chunk too."""
+    assert _build([[6, 8]] * 3, 0, 1, split_sizes=[2, 0, 4]) == [
+        ["2", "24"],
+        ["0", "24"],
+        ["4", "24"],
+    ]
+
+
+def test_split_sizes_must_tile_the_split_axis() -> None:
+    with pytest.raises(ValueError, match="do not tile axis 0"):
+        _build([[6, 8]] * 2, 0, 1, split_sizes=[2, 3])
 
 
 def test_an_indivisible_split_axis_is_refused() -> None:

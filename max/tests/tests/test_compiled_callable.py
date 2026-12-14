@@ -15,6 +15,7 @@ artifact serialization."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections import OrderedDict, namedtuple
 from collections.abc import Mapping
 from pathlib import Path
@@ -38,8 +39,12 @@ from max.nn.legacy.graph_groups import GraphGroup
 from max.tensor import Tensor
 from max.tensor.compilation import (
     CompiledCallable,
+    LayoutTree,
+    SignalBuffers,
+    Signature,
     _with_signal_inputs,
     compile,
+    stage,
 )
 from max.tensor.sharding import (
     BufferLayout,
@@ -85,14 +90,11 @@ def _wrap(
     out_layouts = [as_layout(t) for t in output_types]
     _, in_tree = tree.flatten((tuple(in_layouts), {}), leaf=TensorLayout)
     _, out_tree = tree.flatten(tuple(out_layouts), leaf=TensorLayout)
-    return CompiledCallable.from_compiled(
-        compiled,
-        session.init(compiled),
-        in_layouts,
-        in_tree,
-        out_layouts,
-        out_tree,
+    signature = Signature(
+        LayoutTree(tuple(in_layouts), in_tree),
+        LayoutTree(tuple(out_layouts), out_tree),
     )
+    return CompiledCallable(signature, compiled, session.init(compiled))
 
 
 def _serialize(
@@ -113,7 +115,7 @@ def _ones() -> Tensor:
     return Tensor(storage=Buffer.from_numpy(np.ones((2, 4), np.float32)))
 
 
-def test_from_compiled_runs_like_a_staged_graph(
+def test_a_wrapped_graph_runs_like_a_staged_graph(
     session: InferenceSession,
 ) -> None:
     run = _wrap(session, _graph("scale", 3.0))
@@ -178,8 +180,12 @@ def test_layouts_round_trip(
     compiled = session.compile(_graph("scale", 3.0))
     _, in_tree = tree.flatten(((layout,), {}), leaf=TensorLayout)
     _, out_tree = tree.flatten((layout,), leaf=TensorLayout)
-    run = CompiledCallable.from_compiled(
-        compiled, None, [layout], in_tree, [layout], out_tree
+    run: CompiledCallable[..., Any] = CompiledCallable(
+        Signature(
+            LayoutTree((layout,), in_tree), LayoutTree((layout,), out_tree)
+        ),
+        compiled,
+        None,
     )
     loaded: CompiledCallable[..., Any] = CompiledCallable.__deserialize__(
         _serialize(run, tmp_path)
@@ -197,8 +203,12 @@ def test_a_sharded_layout_records_its_mesh(
     )
     compiled = session.compile(_graph("scale", 3.0))
     _, in_tree = tree.flatten(((layout,), {}), leaf=TensorLayout)
-    run = CompiledCallable.from_compiled(
-        compiled, None, [layout], in_tree, [], tree.flatten(())[1]
+    run: CompiledCallable[..., Any] = CompiledCallable(
+        Signature(
+            LayoutTree((layout,), in_tree), LayoutTree((), tree.flatten(())[1])
+        ),
+        compiled,
+        None,
     )
     layouts = _serialize(run, tmp_path)["in_layouts"]
     assert isinstance(layouts, list)
@@ -225,6 +235,50 @@ def test_a_sharded_layout_records_its_mesh(
 def test_treedef_json_round_trip(value: Any) -> None:
     _, treedef = tree.flatten(value, leaf=int)
     assert treedef_from_json(treedef_to_json(treedef)) == treedef
+
+
+def test_signature_json_round_trip() -> None:
+    staged = stage(_scale)(TensorLayout(DType.float32, ["batch", 4], CPU()))
+    signature = staged.signature
+    assert signature.signals is None
+    assert Signature.__deserialize__(signature.__serialize__()) == signature
+    with_signals = dataclasses.replace(
+        signature, signals=SignalBuffers((DeviceRef.GPU(1),), 2)
+    )
+    restored = Signature.__deserialize__(with_signals.__serialize__())
+    assert restored == with_signals
+
+
+def test_signal_buffers_off_gpu_do_not_serialize() -> None:
+    with pytest.raises(ValueError, match="only GPU signal buffers"):
+        SignalBuffers((DeviceRef.CPU(),), 0).__serialize__()
+
+
+def _signature_of(
+    layouts: list[TensorLayout],
+    in_value: Any,
+    out_value: Any,
+    signals: SignalBuffers | None = None,
+) -> Signature:
+    _, in_tree = tree.flatten(in_value, leaf=TensorLayout)
+    _, out_tree = tree.flatten(out_value, leaf=TensorLayout)
+    return Signature(
+        LayoutTree(tuple(layouts), in_tree),
+        LayoutTree(tuple(layouts), out_tree),
+        signals,
+    )
+
+
+def test_a_callable_from_a_staged_signature_runs_like_the_staged_graph(
+    session: InferenceSession,
+) -> None:
+    staged = stage(_scale)(TensorLayout(DType.float32, [2, 4], CPU()))
+    artifact = session.compile(staged.graph)
+    run: CompiledCallable[..., Any] = CompiledCallable(
+        staged.signature, artifact, session.init(artifact)
+    )
+    assert run.signature == staged.signature
+    np.testing.assert_allclose(run(_ones()).to_numpy(), np.full((2, 4), 2.0))
 
 
 @tree.dataclass
@@ -302,6 +356,26 @@ def test_malformed_tree_is_rejected(tmp_path: Path) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "signals",
+    [
+        {"gpu_ids": [0], "index": True},
+        {"gpu_ids": [True], "index": 0},
+        {"gpu_ids": ["gpu"], "index": 0},
+        {"gpu_ids": 0, "index": 0},
+        {"gpu_ids": [0]},
+        {"gpu_ids": [0], "index": 0, "kind": "tp"},
+    ],
+)
+def test_malformed_signal_buffers_raise_artifact_error(
+    signals: dict[str, Any],
+) -> None:
+    layout = TensorLayout(DType.float32, [4], CPU())
+    value = _signature_of([layout], ((layout,), {}), (layout,)).__serialize__()
+    with pytest.raises(ArtifactError):
+        Signature.__deserialize__({**value, "signals": signals})
+
+
 class _Signals(GraphGroup[str, tuple[TensorLayout, ...]]):
     """Stands in for the serving engine's allreduce signal group."""
 
@@ -330,7 +404,7 @@ def _call(*args: Any) -> tuple[list[TensorLayout], tree.TreeDef]:
     return tree.flatten((args, {}), leaf=TensorLayout)
 
 
-def _signature(
+def _signature_with_signals(
     args: tuple[Any, ...], at: int | None
 ) -> tuple[list[TensorLayout], Any]:
     layouts, treedef = _with_signal_inputs(*_call(*args), _SIGNALS, at)
@@ -350,7 +424,7 @@ def test_signals_join_a_named_root_where_the_graph_takes_them(
     at: int | None, keys: list[str]
 ) -> None:
     root = _Inputs(tokens=_cpu("a"), offsets=_cpu("b"), kv=_cpu("c"))
-    layouts, (rebuilt,) = _signature((root,), at)
+    layouts, (rebuilt,) = _signature_with_signals((root,), at)
     assert type(rebuilt) is _Inputs
     assert list(rebuilt) == keys
     assert rebuilt["signals"] == _SIGNALS
@@ -360,19 +434,21 @@ def test_signals_join_a_named_root_where_the_graph_takes_them(
 
 
 def test_signals_keep_a_plain_dict_roots_key_order() -> None:
-    _, (rebuilt,) = _signature(({"b": _cpu("b"), "a": _cpu("a")},), 1)
+    _, (rebuilt,) = _signature_with_signals(
+        ({"b": _cpu("b"), "a": _cpu("a")},), 1
+    )
     assert list(rebuilt) == ["a", "signals", "b"]
 
 
 def test_signals_are_a_positional_argument_of_a_positional_call() -> None:
-    layouts, args = _signature((_cpu("a"), _cpu("b")), 1)
+    layouts, args = _signature_with_signals((_cpu("a"), _cpu("b")), 1)
     assert args[1] == _SIGNALS
     assert layouts[1:3] == list(_SIGNALS["signal"])
 
 
 def test_signals_that_split_an_argument_are_refused() -> None:
     with pytest.raises(ArtifactError, match="split an argument"):
-        _signature(((_cpu("a"), _cpu("b")),), 1)
+        _signature_with_signals(((_cpu("a"), _cpu("b")),), 1)
 
 
 def test_signals_group_survives_serialization() -> None:

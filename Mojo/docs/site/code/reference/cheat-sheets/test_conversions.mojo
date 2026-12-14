@@ -24,7 +24,7 @@
 #     mixed-width arithmetic): compile errors can't be asserted at runtime
 #   - Python conversions (need the Python runtime); Float8 (needs a GPU)
 from std.ffi import external_call
-from std.memory import bitcast, dealloc
+from std.memory import OpaquePointer, bitcast, dealloc
 from std.reflection import reflect
 from std.sys.info import size_of
 from std.testing import assert_equal, assert_true, assert_false, assert_raises
@@ -129,7 +129,9 @@ def test_numeric_creation() raises:
     assert_true(int_default == 42 and float_default > 3.0)
     assert_true(Float16(3.14) > 3.1)  # a literal takes the type you name
     assert_equal(size_of[Float64](), 8)  # Float64 is always 64 bits
-    assert_equal(size_of[Int](), size_of[OpaquePointer[MutUntrackedOrigin]]())
+    assert_equal(
+        size_of[Int](), size_of[OpaquePointer[MutUnsafeUntrackedOrigin]]()
+    )
     var i32 = Int32(42)  # a literal becomes the type you name
     var f32 = Float32(3.14)
     assert_equal(i32, 42)
@@ -228,9 +230,10 @@ def test_pointers() raises:
     var r = List(range(4))
     var vec = r.unsafe_ptr().unsafe_load[width=4]()  # 4 elements -> one SIMD
     assert_equal(vec.reduce_add(), 6)  # 0+1+2+3
-    assert_equal(r.unsafe_ptr()[unsafe_offset=0], 0)  # deref one element
     assert_equal(r.unsafe_ptr().unsafe_offset(2)[], 2)  # arithmetic, then deref
-    var none = Optional[Pointer[Int, MutUntrackedOrigin]]()  # nullable pointer
+    var none = Optional[
+        Pointer[Int, MutUnsafeUntrackedOrigin]
+    ]()  # nullable pointer
     assert_false(Bool(none))
 
 
@@ -358,7 +361,7 @@ def test_dict() raises:
     var d = Dict[Int, String]()
     d[1] = "one"  # fill with d[k] = v
     d[2] = "two"
-    assert_equal(d.get_or_insert(3, "three"), "three")  # insert-if-absent
+    assert_equal(d.setdefault(3, "three"), "three")  # insert-if-absent
     assert_true(d.get(1))  # Optional[V]
     assert_false(d.get(99))
     assert_true(1 in d)
@@ -366,7 +369,7 @@ def test_dict() raises:
     with assert_raises():
         _ = d.pop(2)  # already removed
     assert_equal(len(List(d.values())), 2)  # materialize the iterator
-    ref slot = d.get_or_insert(4, "four")  # a ref into the Dict
+    ref slot = d.setdefault(4, "four")  # a ref into the Dict
     slot = "FOUR"
     assert_equal(d[4], "FOUR")
     assert_equal(d.find(1).value(), "one")  # find is Optional[V] too

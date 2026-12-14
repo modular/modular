@@ -112,7 +112,7 @@ struct _DefaultNicheStorage[T: AnyType](
     Defaultable, not Movable, _NicheStorage
 ):
     """Default niche backing: stores the value in `MaybeUninit[T]`
-    (lowers to `pop.array<1, T>`)."""
+    (lowers to `kgen.untagged_union<T>`)."""
 
     var _memory: MaybeUninit[Self.T]
 
@@ -368,7 +368,7 @@ struct _DefaultVariantStorage[*Ts: AnyType](
             _type=__mlir_type.`!kgen.pointer<scalar<ui8>>`
         ](Pointer(to=self._impl)._get_kgen_pointer())
         return Pointer[_, origin_of(self)](
-            _mlir_value=discr_ptr
+            kgen_pointer=discr_ptr
         ).unsafe_bitcast[UInt8]()[]
 
     @inline(.nodebug)
@@ -399,7 +399,7 @@ struct _DefaultVariantStorage[*Ts: AnyType](
         # The op checks the payload type and index, but not the active tag.
         # The caller must check the tag before reading through this pointer.
         return {
-            _mlir_value = __mlir_op.`pop.variant.bitcast`[
+            kgen_pointer = __mlir_op.`pop.variant.bitcast`[
                 _type=Pointer[
                     T, origin, address_space=address_space
                 ]._mlir_kgen_pointer_type,
@@ -968,7 +968,7 @@ struct Variant[*Ts: AnyType](
         self._storage = Self._Storage(unsafe_uninitialized=())
         self._storage.unsafe_set_active[T]()
         self._storage.unsafe_ptr[T]().unsafe_write(
-            init_with=lambda () {ref} -> T: init_with()
+            init_with=lambda () {ref}: init_with()
         )
 
     def isa[T: AnyType](self) -> Bool:

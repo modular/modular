@@ -15,6 +15,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "KGENToLLVM/Target/max_license/NVPTX/NVPTXLowering.h"
+
 #include "Target/TargetLowering.h"
 #include "Target/max_license/NVPTX/NVPTXTraits.h"
 
@@ -545,4 +547,10 @@ RegisterTargetLowering<NVPTXLowering> registerNVPTXLowering;
 #pragma GCC diagnostic pop
 
 } // namespace
+
+const TargetLowering &getNVPTXLowering() {
+  static const NVPTXLowering lowering;
+  return lowering;
+}
+
 } // namespace M::KGEN

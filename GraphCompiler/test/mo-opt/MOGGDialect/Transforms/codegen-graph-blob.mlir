@@ -1,7 +1,7 @@
 // RUN: rm -rf %t && mkdir -p %t
 // RUN: env MODULAR_DEBUG=ir-output-dir=%t mo-opt %s \
 // RUN:   --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" \
-// RUN:   --mo-to-map --map-fuse-kernels --map-allocate-accumulating-buffers \
+// RUN:   --mo-to-map --map-fuse-kernels \
 // RUN:   --map-outline-structured-kernel-bodies \
 // RUN:   --canonicalize --cse --map-to-mogg --mogg-conform-call-operands \
 // RUN:   --mogg-form-graph-blobs="max-calls=100" \
@@ -17,7 +17,7 @@
 // bias its epilogue captures inside it. The second and third calls both read
 // the first call's buffer, which crosses once.
 
-// CHECK:      def {{__[A-Za-z0-9_]+}}([[A:[A-Za-z0-9_]+]]: OpaquePointer[MutAnyOrigin], [[BIAS:[A-Za-z0-9_]+]]: OpaquePointer[MutAnyOrigin], [[C:[A-Za-z0-9_]+]]: OpaquePointer[MutAnyOrigin], [[D:[A-Za-z0-9_]+]]: OpaquePointer[MutAnyOrigin], [[E:[A-Za-z0-9_]+]]: OpaquePointer[MutAnyOrigin], [[CTX:[A-Za-z0-9_]+]]: {{.*}}DeviceContext) raises:
+// CHECK:      def {{__[A-Za-z0-9_]+}}([[A:[A-Za-z0-9_]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[BIAS:[A-Za-z0-9_]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[C:[A-Za-z0-9_]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[D:[A-Za-z0-9_]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[E:[A-Za-z0-9_]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[CTX:[A-Za-z0-9_]+]]: {{.*}}DeviceContext) raises:
 // CHECK:        var [[FUSED:[A-Za-z0-9_]+]] = _MoggOutputStoreFusionTensor[
 // CHECK:        var [[CONFIG0:[A-Za-z0-9_]+]] = {{.*}}.MapLowerDeclarativeFusedStore.execute_configuration(
 // CHECK-NEXT:   var [[CONFIG1:[A-Za-z0-9_]+]] = {{.*}}.MapLowerDeclarative.execute_configuration(

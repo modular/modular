@@ -163,7 +163,6 @@ struct AddressEncoding(Equatable, TrivialRegisterPassable, Writable):
             writer.write("tmem")
 
 
-@fieldwise_init
 struct OperandMap(Equatable, TrivialRegisterPassable, Writable):
     """The part of an instruction's index map the hardware fixes for one
     operand."""
@@ -178,6 +177,40 @@ struct OperandMap(Equatable, TrivialRegisterPassable, Writable):
     var avoid: UInt64
     """The address bits no free index bit may reach, such as the bytes
     within one vector access."""
+
+    var align: Int
+    """The alignment, in address units, the instruction requires of each
+    address it is given: a vector access's own width, or 16 bytes for
+    `cp.async.bulk` whatever its length. 1 when it requires none.
+
+    `copy` checks this, and the `tiled_load` and `tiled_store` planner
+    checks `avoid`, so a map states both."""
+
+    def __init__(
+        out self,
+        encoding: AddressEncoding,
+        fixed: BitLayout,
+        avoid: UInt64,
+        align: Int,
+    ):
+        """Builds an operand map.
+
+        Args:
+            encoding: How `fixed` and `avoid` encode the addresses.
+            fixed: The index bits the hardware fixes, each to the address
+                bits it reaches.
+            avoid: The address bits no free index bit may reach.
+            align: The alignment the instruction requires of each address,
+                a power of two: 1 when it requires none.
+        """
+        debug_assert(
+            align > 0 and align & (align - 1) == 0,
+            "OperandMap: align must be a power of two",
+        )
+        self.encoding = encoding
+        self.fixed = fixed
+        self.avoid = avoid
+        self.align = align
 
     def free(self, index: UInt64) -> UInt64:
         """Returns the index bits among `index` the hardware leaves to the
@@ -198,21 +231,31 @@ struct OperandMap(Equatable, TrivialRegisterPassable, Writable):
             other: The map to compare with.
 
         Returns:
-            True when encoding, fixed bits and avoided bits agree.
+            True when encoding, fixed bits, avoided bits and alignment
+            agree.
         """
         return (
             self.encoding == other.encoding
             and self.fixed == other.fixed
             and self.avoid == other.avoid
+            and self.align == other.align
         )
 
     def write_to(self, mut writer: Some[Writer]):
-        """Writes the map as `encoding fixed avoid=mask`.
+        """Writes the map as `encoding fixed avoid=mask align=n`.
 
         Args:
             writer: The writer to write to.
         """
-        writer.write(self.encoding, " ", self.fixed, " avoid=", hex(self.avoid))
+        writer.write(
+            self.encoding,
+            " ",
+            self.fixed,
+            " avoid=",
+            hex(self.avoid),
+            " align=",
+            self.align,
+        )
 
 
 def _log2(n: Int) -> Int:
@@ -238,10 +281,13 @@ def registers_map(values: Int, lanes: Int = 1) -> OperandMap:
         .run(INDEX_VALUE, _log2(values), INDEX_VALUE)
         .run(INDEX_LANE, _log2(lanes), INDEX_LANE),
         0,
+        1,
     }
 
 
-def vector_map(values: Int, element_bytes: Int) -> OperandMap:
+def vector_map(
+    values: Int, element_bytes: Int, align: Optional[Int] = None
+) -> OperandMap:
     """Returns a memory operand of a per-lane vector access: value `v` is
     `v * element_bytes` bytes past the address the lane supplies.
 
@@ -251,6 +297,9 @@ def vector_map(values: Int, element_bytes: Int) -> OperandMap:
     Args:
         values: The elements one access moves, a power of two.
         element_bytes: The bytes per element, a power of two.
+        align: The alignment the instruction requires of the address, in
+            bytes, a power of two; by default the whole access, as a
+            vector load or store requires.
 
     Returns:
         A map that fixes the value bits.
@@ -260,6 +309,7 @@ def vector_map(values: Int, element_bytes: Int) -> OperandMap:
         AddressEncoding.BYTES,
         BitLayout().run(INDEX_VALUE, _log2(values), _log2(element_bytes)),
         (UInt64(1) << UInt64(unit)) - 1,
+        align.or_else(values * element_bytes),
     }
 
 

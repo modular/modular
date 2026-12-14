@@ -90,16 +90,6 @@ class TokenGenerationSchedulerConfig:
     """Most drafts a decode row verifies on a mixed prefill+decode step,
     which the batch constructor reserves before it admits prompt tokens."""
 
-    decode_stall_timeout_s: float | None = None
-    """Seconds of no-batch-activity after which the decode worker exits to trigger a pod restart. None disables the watchdog."""
-
-    decode_request_ttl_s: float | None = None
-    """Per-request TTL (seconds) for entries in the decode scheduler's
-    ``prefill_reqs`` and ``inflight_transfers`` dicts. Expired entries are
-    evicted individually (KV blocks released, failure surfaced to the
-    client) so a stuck PD pipeline does not force the stall watchdog to
-    kill the whole engine. ``None`` disables eviction."""
-
     dp_ce_balance_timeout_ms: float = -1.0
     """Max time (ms) a CE request's work may be deferred, from arrival,
     while awaiting token-balanced scheduling across DP replicas. -1 disables
@@ -246,8 +236,6 @@ class TokenGenerationSchedulerConfig:
                 pipeline_config.runtime.prefill_schedule_interval
             ),
             data_parallel_degree=pipeline_config.model.data_parallel_degree,
-            decode_stall_timeout_s=pipeline_config.runtime.decode_stall_timeout_s,
-            decode_request_ttl_s=pipeline_config.runtime.decode_request_ttl_s,
             dp_ce_balance_timeout_ms=pipeline_config.runtime.dp_ce_balance_timeout_ms,
             dp_ce_balance_threshold=pipeline_config.runtime.dp_ce_balance_threshold,
             dp_ce_balance_enable_dynamic_chunk_size=pipeline_config.runtime.dp_ce_balance_enable_dynamic_chunk_size,

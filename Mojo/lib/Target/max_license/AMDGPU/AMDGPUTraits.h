@@ -14,6 +14,8 @@
 #ifndef KGEN_TARGET_AMDGPU_AMDGPUTRAITS_H
 #define KGEN_TARGET_AMDGPU_AMDGPUTRAITS_H
 
+#include "Support/SymbolExport.h"
+
 #include "Target/TargetTraits.h"
 
 #include "llvm/TargetParser/Triple.h"
@@ -46,7 +48,7 @@ struct AMDGPUTraits final : TargetTraits {
   bool isBaseTarget() const override { return false; }
 
   /// Shared stateless instance for the backend/lowering `traits()`.
-  static const AMDGPUTraits &get();
+  MODULAR_CXX_EXPORT static const AMDGPUTraits &get();
 };
 
 } // namespace M::KGEN

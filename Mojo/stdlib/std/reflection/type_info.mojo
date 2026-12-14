@@ -65,14 +65,14 @@ def get_linkage_name[
     Returns:
         Symbol name.
     """
-    var res = __mlir_attr[
+    comptime res = __mlir_attr[
         `#kgen.get_linkage_name<`,
         target._mlir_value,
         `,`,
         func,
         `> : !kgen.string`,
     ]
-    return StaticString(res)
+    return StringLiteral[res]().as_string_slice()
 
 
 def get_function_name[FuncType: AnyType, //, func: FuncType]() -> StaticString:
@@ -89,8 +89,10 @@ def get_function_name[FuncType: AnyType, //, func: FuncType]() -> StaticString:
     Returns:
         The function's name as declared in the source code.
     """
-    var res = __mlir_attr[`#kgen.get_source_name<`, func, `> : !kgen.string`]
-    return StaticString(res)
+    comptime res = __mlir_attr[
+        `#kgen.get_source_name<`, func, `> : !kgen.string`
+    ]
+    return StringLiteral[res]().as_string_slice()
 
 
 # TODO: This currently does not strip the module name from the inner type name.

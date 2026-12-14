@@ -33,7 +33,7 @@ from .stream import Stream
 from .status import STATUS_SUCCESS, HALError
 
 from std.atomic import Atomic
-from std.collections import Dict
+from std.collections import Dict, Set
 from std.collections.optional import OptionalReg
 from std.memory import (
     ImmPointer,
@@ -47,16 +47,12 @@ from std.memory import (
 )
 from std.utils.lock import SpinWaiter
 
-from std.compile import CompiledFunctionInfo
-
-from std.compile.compile import _Info, _get_emission_kind_id
-
-from std.reflection import get_linkage_name
-
-from std.collections.string.string_span import _get_kgen_string
+from std.compile import CompiledFunctionInfo, compile_info
 
 from std.sys.info import CompilationTarget
 from std.os import abort
+from max.gpu.host._dump import _any_dump_requested, _dump_forms, _KernelDumps
+from std.reflection import get_linkage_name
 
 
 #
@@ -125,6 +121,9 @@ struct _ContextCore(Movable):
     # code and name are static and a cached handle stays loaded until teardown,
     # so an address cannot come to name another function.
     var _function_alias: Dict[_FunctionAlias, FunctionHandle]
+    # The dump keys `_dump_once` has seen, so each kernel dumps once per
+    # context rather than on every launch.
+    var _dump_keys: Set[String]
     var _function_cache_lock: Pointer[Int64, MutUntrackedOrigin]
 
     def __deinit__(deinit self):
@@ -224,6 +223,7 @@ struct Context[target: CompilationTarget](
                 # context.
                 _function_cache=Dict[String, _CachedFunction](),
                 _function_alias=Dict[_FunctionAlias, FunctionHandle](),
+                _dump_keys=Set[String](),
                 _function_cache_lock=function_cache_lock,
             )
         )
@@ -353,6 +353,9 @@ struct Context[target: CompilationTarget](
     ) raises HALError:
         """Copies `dst.byte_size` bytes from host memory into `dst`, blocking
         until complete."""
+        # As in `Queue.copy_to_device`.
+        if dst.byte_size() == 0:
+            return
         self._core[]._raw[].copy_to_device_sync(
             self._core[]._handle, dst._view, src
         )
@@ -364,6 +367,8 @@ struct Context[target: CompilationTarget](
     ) raises HALError:
         """Copies `src.byte_size` bytes from `src` into host memory, blocking
         until complete."""
+        if src.byte_size() == 0:
+            return
         self._core[]._raw[].copy_from_device_sync(
             self._core[]._handle, dst, src._view
         )
@@ -379,12 +384,16 @@ struct Context[target: CompilationTarget](
             src.byte_size() >= dst.byte_size(),
             "copy_intra_device source view smaller than destination",
         )
+        if dst.byte_size() == 0:
+            return
         self._core[]._raw[].copy_intra_device_sync(
             self._core[]._handle, dst._view, src._view
         )
 
     def set_memory(self, dst: BufferView, value: UInt8) raises HALError:
         """Sets every byte of `dst` to `value`, blocking until complete."""
+        if dst.byte_size() == 0:
+            return
         self._core[]._raw[].set_memory_sync(
             self._core[]._handle, dst._view, value
         )
@@ -394,6 +403,8 @@ struct Context[target: CompilationTarget](
     ) raises HALError:
         """Fills `dst` with a repeated `value_size`-byte `value`, blocking until
         complete. `value_size` must be one of 1, 2, 4, or 8."""
+        if dst.byte_size() == 0:
+            return
         self._core[]._raw[].fill_sync(
             self._core[]._handle, dst._view, value, value_size
         )
@@ -406,25 +417,13 @@ struct Context[target: CompilationTarget](
         compile_options: StaticString = (Self.target.default_compile_options()),
         link_options: StaticString = "",
     ](self) -> CompiledFunctionInfo[fn_type, func, Self.target,]:
-        comptime emission_kind_id = _get_emission_kind_id[
-            "object"
-        ]().__mlir_index__()
-
-        var offload = __mlir_op.`kgen.compile_offload`[
-            target_type=Self.target._mlir_value,
-            emission_kind=emission_kind_id,
-            emission_option=_get_kgen_string[compile_options](),
-            emission_link_option=_get_kgen_string[link_options](),
-            func=func,
-            _type=_Info,
-        ]()
-
-        return CompiledFunctionInfo[fn_type, func, Self.target](
-            asm=StaticString(offload.asm),
-            function_name=get_linkage_name[func, target=Self.target](),
-            module_name=StaticString(offload.module_name),
+        return compile_info[
+            func,
             emission_kind="object",
-        )
+            target=Self.target,
+            compile_options=compile_options,
+            link_options=link_options,
+        ]()
 
     @inline(.always)
     def compile[
@@ -839,6 +838,57 @@ struct Context[target: CompilationTarget](
         """
         var info = self._compile_inner[type_of(func), func]()
         return self.get_or_load_function(info.asm, info.function_name)
+
+    @inline(.always)
+    def _dump_once[
+        func: Some[TrivialRegisterPassable],
+        *,
+        compile_options: StaticString,
+        link_options: StaticString,
+        dumps: _KernelDumps,
+    ](self) raises:
+        """Dumps the forms of `func` that `dumps` and the `DUMP_GPU_*` defines
+        request, the first time this context is asked to.
+
+        Every launch of a kernel asks again, and would write the same output.
+        A request for other dumps of the same kernel is a separate first time,
+        and a dump that raises is tried again by the next launch.
+
+        Parameters:
+            func: The kernel to dump.
+            compile_options: The compile options `func` is compiled with.
+            link_options: The link options `func` is compiled with.
+            dumps: Where to dump each form, and whether to print the `ptxas -v`
+                output.
+
+        Raises:
+            If a dump file can't be written, or a CUDA toolkit tool fails.
+        """
+        comptime dump = _dump_forms[
+            func,
+            target=Self.target,
+            compile_options=compile_options,
+            link_options=link_options,
+            dumps=dumps,
+        ]
+        comptime if _any_dump_requested[Self.target, dumps]():
+            # The symbol of `dump` names both the kernel and the dumps it asks
+            # for.
+            comptime key = get_linkage_name[dump]()
+            self._function_cache_lock_acquire()
+            var first = key not in self._core[]._dump_keys
+            if first:
+                self._core[]._dump_keys.add(String(key))
+            self._function_cache_lock_release()
+            if first:
+                try:
+                    dump()
+                except e:
+                    # A failed dump wrote nothing, so a later launch tries again.
+                    self._function_cache_lock_acquire()
+                    self._core[]._dump_keys.discard(String(key))
+                    self._function_cache_lock_release()
+                    raise e^
 
     def unload_function(self, func: FunctionHandle) raises HALError:
         self._core[]._raw[].unload_function(self._core[]._handle, func)

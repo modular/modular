@@ -7,7 +7,7 @@ GPUs are essential for high-performance computation, but programming them has
 historically been a highly specialized skill. Mojo represents a chance to
 rethink GPU programming and make it more approachable. But if you've never
 programmed a GPU before, you first need to understand how the GPU hardware and
-execution model is different from a CPU. That's what this page is all
+execution model are different from a CPU. That's what this page is all
 about—there's no code here, so if you already understand GPU hardware, you can
 skip to the [Get started tutorial](/gpu/intro-tutorial/) or [GPU
 programming fundamentals](/gpu/fundamentals/).
@@ -18,118 +18,154 @@ Graphics Processing Units (GPUs) and Central Processing Units (CPUs) represent
 fundamentally different approaches to computation. While CPUs feature a few
 powerful cores optimized for sequential processing and complex decision making,
 GPUs contain thousands of smaller, simpler cores designed for parallel
-processing. These simpler cores lack sophisticated features like branch
-prediction or deep instruction pipelines, but excel at performing the same
+processing. These simpler cores lack features such as branch prediction and
+out-of-order execution, but excel at performing the same
 operation across large datasets simultaneously.
 
 Modern systems take advantage of both CPU and GPU processors' strengths by
 having the CPU handle primary program flow and complex logic, while offloading
 parallel computations to the GPU through specialized APIs. Figure 1 illustrates
-some of the architectural differences between the two, which we'll discuss
+some of the architectural differences between the two, which this page discusses
 further below.
 
 <figure>
 
-![](../images/gpu/cpu-gpu-architecture.png#light)
-![](../images/gpu/cpu-gpu-architecture-dark.png#dark)
+![Diagram comparing a CPU, with a few large cores and large caches, to a GPU, with many small SMs and a shared L2 cache](../images/gpu/cpu-gpu-architecture.svg#light)
+![Diagram comparing a CPU, with a few large cores and large caches, to a GPU, with many small SMs and a shared L2 cache](../images/gpu/cpu-gpu-architecture-dark.svg#dark)
 
-<figcaption><b>Figure 1.</b> High-level comparison of CPU vs GPU architecture,
-based on <cite><a
-href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/">CUDA
-C++ Programming Guide</a></cite>.</figcaption>
+<figcaption><b>Figure 1.</b> A CPU has a few large cores, each with its own
+control logic (blue), backed by large caches (orange). A GPU has many smaller
+SMs that share an L2 cache.</figcaption>
 
 </figure>
 
-The basic building block of a GPU is called a *streaming multiprocessor* (SM)
-on NVIDIA GPUs or a *compute unit* (CU) on AMD GPUs (they're the same idea and
-we'll refer to them both as SM). SMs sit between the high-level GPU control
-logic and the individual execution units, acting as self-contained processing
-factories that can operate independently and in parallel.
+The basic building block of a GPU is called a *streaming multiprocessor* (SM) on
+NVIDIA GPUs, a *compute unit* (CU) on AMD GPUs, or a *GPU core* on Apple GPUs
+(they're the same idea, and these docs refer to them all as SM). SMs sit
+between the high-level GPU control logic and the individual execution units,
+acting as self-contained processing factories that can operate independently
+and in parallel.
 
-:::note
+Vendors use different names for the same hardware and programming concepts.
+These docs use NVIDIA's terms because they're the most widely used. Table 1
+maps them to the AMD and Apple terms.
 
-AMD and NVIDIA use different terminology to describe their GPU hardware and
-programming models. For simplicity, we typically use the NVIDIA terminology
-throughout the Mojo Manual because it's used more widely in the industry.
+| Concept                             | NVIDIA                        | AMD                                               | Apple                                                  |
+|-------------------------------------|-------------------------------|---------------------------------------------------|--------------------------------------------------------|
+| Compute unit                        | Streaming multiprocessor (SM) | Compute unit (CU)                                 | GPU core                                               |
+| Thread                              | Thread                        | Work-item                                         | Thread                                                 |
+| Group of threads that share memory  | Thread block                  | Workgroup                                         | Threadgroup                                            |
+| Threads that execute in lockstep    | Warp (32 threads)             | Wavefront (64 threads on CDNA2–CDNA4, 32 on RDNA) | SIMD group (32 threads)                                |
+| Memory shared within a thread block | Shared memory                 | Local data share (LDS)                            | Threadgroup memory                                     |
+| Matrix unit                         | Tensor Core                   | Matrix Core (CDNA); WMMA instructions (RDNA)      | SIMD-group matrix operations; neural accelerators (M5) |
 
-:::
+**Table 1**. GPU terminology by vendor.
 
-Multiple SMs are arranged on a single GPU chip, with each SM capable of handling
+A single GPU chip contains multiple SMs, with each SM capable of handling
 multiple workloads simultaneously. The GPU's global scheduler assigns work to
 individual SMs, while the memory controller manages data flow between the SMs
 and various memory hierarchies (global memory, L2 cache, etc.).
 
-The number of SMs in a GPU can vary significantly based on the model and
-intended use case, from a handful in entry-level GPUs to dozens or even hundreds
-in high-end professional cards. This scalable architecture enables GPUs to
-maintain excellent performance across different workload sizes and types.
+The number of SMs in a GPU varies widely with the model and intended use case,
+from 7 GPU cores in the smallest Apple M-series chip to 148 SMs in an NVIDIA
+B200 and 256 CUs in an AMD MI355X.
 
 Each SM contains several essential components:
 
-- **CUDA Cores (NVIDIA)/Stream Processors (AMD):** These are the basic
+- **CUDA Cores (NVIDIA)/stream processors (AMD)**: These are the basic
   arithmetic logic units (ALUs) that perform integer and floating-point
-  calculations. A single SM can contain dozens or hundreds of these cores.
-- **Tensor Cores (NVIDIA)/Matrix Cores (AMD):** Specialized units optimized for
-  matrix multiplication and convolution operations. For how they execute, see
-  [Matrix units](#matrix-units).
-- **Special Function Units (SFUs):** Handle complex mathematical operations like
+  calculations. A single SM typically contains 64 to 128 of these cores.
+- **Tensor Cores (NVIDIA)/Matrix Cores (AMD)**: Specialized units for matrix
+  multiply-accumulate operations. Apple GPUs run matrix operations on their
+  SIMD units, and M5 GPUs add a neural accelerator to each GPU core. For how
+  they execute, see [Matrix units](#matrix-units).
+- **Special function units (SFUs)**: Handle complex mathematical operations like
   trigonometry, square roots, and exponential functions.
-- **Register Files:** Ultra-fast storage that holds intermediate results and
+- **Register files**: Ultra-fast storage that holds intermediate results and
   thread-specific data. Modern SMs can have hundreds of kilobytes of register
   space shared among active threads.
-- **Shared Memory/L1 Cache:** A programmable, low-latency memory space that
-  enables data sharing between threads. This memory is typically configurable
-  between shared memory and L1 cache functions. For how kernels use registers
-  and shared memory, see [GPU memory hierarchy](/gpu/memory/).
-- **Load/Store Units:** Manage data movement between different memory spaces,
+- **Shared memory/L1 cache**: A programmable, low-latency memory space that
+  enables data sharing between threads. On NVIDIA GPUs, shared memory and the L1
+  cache share the same on-chip memory, and the split is configurable. AMD GPUs
+  keep shared memory (the LDS) separate from L1. On Apple M3 and later GPUs,
+  Dynamic Caching shares one pool of on-chip memory among registers, threadgroup
+  memory, and cache, allocated as each kernel needs it. For how kernels use
+  registers and shared memory, see [GPU memory hierarchy](/gpu/memory/).
+- **Load/store units**: Manage data movement between different memory spaces,
   handling memory access requests from threads.
+- **Warp schedulers**: Each SM has several. Each scheduler issues instructions
+  from warps that are ready to run, switching between warps as they stall.
 
 <figure>
 
-![](../images/gpu/sm-architecture.png#light)
-![](../images/gpu/sm-architecture-dark.png#dark)
+![Diagram of a streaming multiprocessor with warp schedulers, a register file, cores, matrix units, special function units, load and store units, and shared memory](../images/gpu/sm-architecture.svg#light)
+![Diagram of a streaming multiprocessor with warp schedulers, a register file, cores, matrix units, special function units, load and store units, and shared memory](../images/gpu/sm-architecture-dark.svg#dark)
 
-<figcaption><b>Figure 2.</b> High-level architecture of a streaming
-multiprocessor (SM). (Click to enlarge.)</figcaption>
+<figcaption><b>Figure 2.</b> A simplified streaming multiprocessor (SM),
+grouped by role. Warp schedulers (blue) issue instructions, execution units
+(gray) carry them out, and the register file and shared memory (orange) hold
+data on chip. All SMs share the L2 cache and GPU memory. Real SMs divide these
+units among several partitions, each with its own warp scheduler.</figcaption>
 
 </figure>
+
+## Differences between GPU families
+
+GPUs from different vendors share the architecture described above, but some
+differences affect how you write kernels:
+
+- **Unified memory**: Apple silicon GPUs, and integrated AMD GPUs such as Strix
+  Halo, share physical memory with the CPU. Discrete GPUs have their own memory.
+  For what this means for your buffers, see
+  [Unified memory](/gpu/memory-management/#unified-memory).
+- **Scale**: Apple chips have 7 to 40 GPU cores (up to 80 on Ultra chips),
+  compared with 132 SMs on an NVIDIA H100, 148 on a B200, 304 CUs on an AMD
+  MI300X, and 256 on an MI355X.
+- **Shared memory per block**: Apple GPUs provide 32 KiB of threadgroup memory
+  per threadgroup, compared with up to 227 KiB of shared memory on NVIDIA Hopper
+  and Blackwell GPUs and 160 KiB on the AMD MI355X. For more GPUs, see
+  [Shared memory limits](/gpu/memory/#shared-memory-limits).
+- **Wavefront width**: AMD CDNA2 through CDNA4 GPUs execute 64-thread
+  wavefronts, so code that
+  assumes 32-thread warps needs adjusting. For warp-level operations, see
+  [GPU block and warp operations and synchronization](/gpu/block-and-warp/).
 
 ## GPU execution model
 
 A GPU *kernel* is simply a function that runs on a GPU, executing a specific
 computation on a large dataset in parallel across thousands or millions of
-*threads* (also known as *work items* on AMD GPUs). You might already be
+*threads* (called *work-items* on AMD GPUs). You might already be
 familiar with threads when programming for a CPU, but GPU threads are different.
-On a CPU, threads are managed by the operating system and can perform completely
+On a CPU, the operating system manages threads, which can perform completely
 independent tasks, such as managing a user interface, fetching data from a
-database, and so on. But on a GPU, threads are managed by the GPU itself. For a
+database, and so on. But on a GPU, the GPU itself manages threads. For a
 given kernel function, all the threads on a GPU execute the same function, but
 they each work on a different part of the data.
 
 A *grid* is the top-level organizational structure of the threads executing a
-kernel function on a GPU. A grid consists of multiple *thread blocks* (or
-*workgroups* on AMD GPUs), which are further divided into individual threads
-that execute the kernel function concurrently.
+kernel function on a GPU. A grid consists of multiple *thread blocks*
+(*workgroups* on AMD GPUs and *threadgroups* on Apple GPUs), and each thread
+block consists of individual threads that execute the kernel function
+concurrently.
 
 <figure>
 
-![](../images/gpu/grid-hierarchy.png#light)
-![](../images/gpu/grid-hierarchy-dark.png#dark)
+![Diagram of a grid of thread blocks, with one thread block divided into warps of threads](../images/gpu/grid-hierarchy.svg#light)
+![Diagram of a grid of thread blocks, with one thread block divided into warps of threads](../images/gpu/grid-hierarchy-dark.svg#dark)
 
-<figcaption><b>Figure 3.</b> Hierarchy of threads running on a GPU, showing the
-relationship of the grid, thread blocks, warps, and individual threads, based
-on <cite><a
-href="https://rocm.docs.amd.com/projects/HIP/en/latest/understand/programming_model.html">HIP
-Programming Guide</a></cite>.</figcaption>
+<figcaption><b>Figure 3.</b> A grid of thread blocks, and one thread block
+divided into warps. A warp has 32 threads, or 64 on AMD CDNA2 through CDNA4
+GPUs. The dots stand for threads and warps not shown, and the blue square is
+one thread.</figcaption>
 
 </figure>
 
 The division of a grid into thread blocks serves multiple purposes:
 
 - It breaks down the overall workload—managed by the grid—into smaller, more
-  manageable portions that can be processed independently. This division allows
-  for better resource utilization and scheduling flexibility across multiple SMs
-  in the GPU.
+  manageable portions that the GPU can process independently. This division
+  allows for better resource utilization and scheduling flexibility across
+  multiple SMs in the GPU.
 - Thread blocks provide a scope for threads to collaborate through shared memory
   and synchronization primitives, enabling efficient parallel algorithms and
   data sharing patterns.
@@ -137,7 +173,7 @@ The division of a grid into thread blocks serves multiple purposes:
   efficiently across different GPU architectures, as the hardware can
   automatically distribute blocks based on available resources.
 
-You must specify the number of thread blocks in a grid and how they are arranged
+You must specify the number of thread blocks in a grid and how to arrange them
 across one, two, or three dimensions. Typically, you determine the dimensions of
 the grid based on the dimensionality of the data to process. For example, you
 might choose a 1-dimensional grid for processing large vectors, a 2-dimensional
@@ -146,15 +182,18 @@ of a video. The GPU assigns each block within the grid a unique *block index*
 that determines its position within the grid.
 
 Similarly, you also must specify the number of threads per thread block and how
-they are arranged across one, two, or three dimensions. The GPU also assigns
+to arrange them across one, two, or three dimensions. The GPU also assigns
 each thread within a block a unique *thread index* that determines its position
 within the block. The combination of block index and thread index uniquely
-identify the position of a thread within the overall grid.
+identifies the position of a thread within the overall grid.
 
-When a GPU assigns a thread block to execute on an SM, the SM divides the thread
-block into subsets of threads called a *warp* (or *wavefront* on AMD GPUs). The
-size of a warp depends on the GPU architecture, but most modern GPUs currently
-use a warp size of 32 or 64 threads.
+When a GPU assigns a thread block to execute on an SM, the block stays on that
+SM until it finishes. That's why the threads in a block can share the SM's
+shared memory, and why a block's resource use limits how many blocks fit on an
+SM at once. The SM divides the thread block into subsets of threads called
+*warps* (*wavefronts* on AMD GPUs and *SIMD groups* on Apple GPUs). The warp
+size depends on the GPU: 32 threads on NVIDIA GPUs, 64 on AMD CDNA2 through
+CDNA4 GPUs, 32 on AMD RDNA GPUs, and 32 on Apple GPUs.
 
 If a thread block contains a number of threads not evenly divisible by the warp
 size, the SM creates a partially filled final warp that still consumes the full
@@ -216,23 +255,31 @@ bfloat16 or float8, and the accumulator is usually float32.
 
 The unit of issue varies by GPU:
 
-- **NVIDIA GPUs:** a 32-thread warp issues `mma` instructions.
-- **NVIDIA Hopper GPUs:** a *warpgroup* of four warps can also issue `wgmma`
-  instructions, which read operands from shared memory.
-- **NVIDIA Blackwell GPUs:** a single thread can also issue `tcgen05`
+- **NVIDIA GPUs**: a 32-thread warp issues `mma` instructions.
+- **NVIDIA Hopper GPUs**: a *warpgroup* of four warps can also issue `wgmma`
+  instructions, which read the B operand, and optionally A, directly from
+  shared memory.
+- **NVIDIA Blackwell GPUs**: a single thread can also issue `tcgen05`
   instructions on behalf of the whole thread block. The accumulator lives in a
   dedicated *tensor memory* instead of registers.
-- **AMD GPUs:** a 64-thread wavefront issues MFMA instructions on CDNA GPUs,
-  and a 32-thread wave issues WMMA instructions on RDNA GPUs.
+- **AMD GPUs**: a 64-thread wavefront issues MFMA instructions on CDNA2 through
+  CDNA4 GPUs, and a 32-thread wave issues WMMA instructions on RDNA GPUs.
+- **Apple GPUs**: a 32-thread SIMD group issues SIMD-group matrix operations, on
+  8 × 8 tiles in M1 through M4 GPUs. M5 GPUs add a neural accelerator to each
+  GPU core, used for larger tiles.
 
 To use matrix units from a Mojo kernel, see
 [Tensor cores and matrix engines](/gpu/tensor-cores/).
 
 ## Next steps
 
-So far, we've explained some basic concepts about the GPU hardware and how the
-GPU executes parallel processes using threads, but without showing any code. To
-start programming a GPU with Mojo, you can either read [GPU programming
+So far, this page has explained some basic concepts about the GPU hardware and
+how the GPU executes parallel processes using threads, but without showing any
+code. To start programming a GPU with Mojo, you can either read [GPU programming
 fundamentals](/gpu/fundamentals/) for an overview of the Mojo
 programming model, or jump right into a project with the tutorial to [Get
 started with GPU programming](/gpu/intro-tutorial/).
+
+To go deeper into the topics on this page, see
+[GPU memory hierarchy](/gpu/memory/) and
+[GPU block and warp operations and synchronization](/gpu/block-and-warp/).

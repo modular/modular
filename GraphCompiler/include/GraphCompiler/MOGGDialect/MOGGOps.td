@@ -2290,7 +2290,6 @@ def MOGG_CallWorkspaceSizeOp : MOGG_Op<"call.workspace_size", [
 
 def MOGG_CallElementwiseOp : MOGG_Op<"call.elementwise", [
   MOGG_CallLike,
-  AttrSizedOperandSegments,
   DeclareOpInterfaceMethods<EmitsMojoInterface>,
   DeclareOpInterfaceMethods<MOGG_KernelCallInterface>,
   DeclareOpInterfaceMethods<SymbolUserOpInterface>,
@@ -2298,8 +2297,7 @@ def MOGG_CallElementwiseOp : MOGG_Op<"call.elementwise", [
 ]> {
   let summary = "Call the registered `::elementwise` function for a particular kernel";
   let description = [{
-    Calls the `::elementwise` function of the kernel named by `$callee`,
-    taking the iteration index as an explicit operand.
+    Calls the `::elementwise` function of the kernel named by `$callee`.
 
     Example:
     ```mlir
@@ -2310,7 +2308,6 @@ def MOGG_CallElementwiseOp : MOGG_Op<"call.elementwise", [
     FlatSymbolRefAttr:$callee,
     StrAttr:$moOpName,
     Variadic<AnyType>:$inputs,
-    Optional<AnyType>:$index,
     OptionalAttr<DictionaryAttr>:$kernel_param
   );
   let results = (outs Variadic<AnyType>:$outputs);
@@ -2318,8 +2315,8 @@ def MOGG_CallElementwiseOp : MOGG_Op<"call.elementwise", [
 
   let assemblyFormat = [{
     $callee `` custom<OptionalKernelParams>($kernel_param) ``
-    `(` $inputs (`,` $index^)? `)` `moOpName` `=` $moOpName
-    attr-dict `:` type($inputs) (`,` type($index)^)? `->` type($outputs)
+    `(` $inputs `)` `moOpName` `=` $moOpName
+    attr-dict `:` type($inputs) `->` type($outputs)
   }];
 }
 

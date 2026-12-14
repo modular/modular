@@ -43,7 +43,6 @@ from pathlib import Path
 
 import pytest
 from max import functional as F
-from max import tree
 from max.driver import (
     Accelerator,
     set_virtual_device_api,
@@ -51,7 +50,7 @@ from max.driver import (
     set_virtual_device_target_arch,
 )
 from max.dtype import DType
-from max.graph import BufferType, DeviceRef, TensorType
+from max.graph import DeviceRef
 from max.nn.common_layers import quant_ops
 from max.nn.common_layers.quant_moe import (
     ExpertParallelMoE,
@@ -59,9 +58,11 @@ from max.nn.common_layers.quant_moe import (
     TensorParallelMoE,
 )
 from max.nn.common_layers.quant_tensor import FP8BlockTensor, NVFP4Tensor
-from max.nn.ep.init import payload_types
 from max.nn.ep_config import EPConfig
-from max.nn.kv_cache import MultiKVCacheParams
+from max.nn.legacy.graph_groups import (
+    BatchContext,
+    DecoderGraphInputs,
+)
 from max.nn.legacy.quant_config import QuantConfig
 from max.nn.legacy.transformer import ReturnHiddenStates
 from max.pipelines.architectures.mistral_large4_modulev3.config import (
@@ -77,16 +78,21 @@ from max.pipelines.architectures.mistral_large4_modulev3.layers.mega_moe_tp impo
     MAX_FUSED_TOKENS,
     MEGA_MOE_TP_ENV,
 )
-from max.pipelines.architectures.mistral_large4_modulev3.mistral_large4 import (
-    MistralLarge4,
-)
 from max.pipelines.architectures.mistral_large4_modulev3.model_config import (
     ML4_DSPARK_VERIFY_ROWS,
     MistralLarge4NormalizedConfig,
 )
+from max.pipelines.architectures.mistral_large4_modulev3.modules import (
+    MistralLarge4Decoder,
+)
 from max.pipelines.lib import KVCacheConfig
-from max.pipelines.lib.interfaces.batch_processor import (
-    modulev3_ragged_kv_symbolic_inputs,
+from max.pipelines.lib.module_registration import (
+    _DecoderGraph,
+    decoder_input_types,
+)
+from max.pipelines.lib.registration_runtime import (
+    batch_context_length_types,
+    ep_input_tree,
 )
 from max.tensor import Tensor, default_device
 from max.tensor.sharding import (
@@ -181,8 +187,8 @@ def _build(
     taps: tuple[int, ...] = (),
     graph_mode: str = "decode",
     expert_parallel: bool = False,
-) -> tuple[MistralLarge4, list[BufferType | TensorType]]:
-    """The module and the decode graph's symbolic inputs.
+) -> tuple[MistralLarge4Decoder, DecoderGraphInputs]:
+    """The registered decoder and its graph's named inputs.
 
     ``ep_config`` stays ``None`` unless ``expert_parallel`` is set, which is
     what an export without ``--ep-size`` leaves behind, so every sparse layer
@@ -194,13 +200,13 @@ def _build(
             builds the non-speculative graph, which emits none.
         graph_mode: ``"decode"`` for a decode-only worker's graph, ``"auto"``
             for the combined prefill/decode graph Mach serves.
-        expert_parallel: Whether to build the EP8 arm instead, for the input
-            list its dispatch and combine add.
+        expert_parallel: Whether to build the EP8 arm instead, for the
+            ``ep`` group its dispatch and combine add.
     """
     normalized = MistralLarge4NormalizedConfig.from_params_json(_params())
-
-    def cache_tree() -> MultiKVCacheParams:
-        return build_kv_params(
+    config = MistralLarge4Config.from_normalized(
+        normalized,
+        kv_params=build_kv_params(
             rope_layers=list(normalized.layers.rope),
             kv_source_layers=list(normalized.layers.kv_source),
             indexer_types=[
@@ -213,17 +219,14 @@ def _build(
             devices=devices,
             kv_cache_config=KVCacheConfig(kv_cache_page_size=128),
             cache_dtype=DType.float8_e4m3fn,
-        )
-
-    kv_params = cache_tree()
-    config = MistralLarge4Config.from_normalized(
-        normalized,
-        kv_params=cache_tree(),
+        ),
         devices=devices,
         max_seq_len=MAX_SEQ_LEN,
         graph_mode=graph_mode,
     )
     config.target_layer_ids = list(taps)
+    if taps:
+        config.return_hidden_states = ReturnHiddenStates.SELECTED_LAYERS
     n_devices = len(devices)
     config.mesh = DeviceMesh(
         tuple(Accelerator(i) for i in range(n_devices)), (n_devices,), ("tp",)
@@ -233,34 +236,45 @@ def _build(
         # The served EP arm: the same graph plus the dispatch and combine tail.
         config.ep_config = _ep_config(config, config.nvfp4_config)
     with F.lazy(), default_device(config.mesh):
-        module = MistralLarge4(config, kv_params, config.ep_config)
-    if taps:
-        module.language_model.return_hidden_states = (
-            ReturnHiddenStates.SELECTED_LAYERS
-        )
-    inputs: list[BufferType | TensorType] = list(
-        modulev3_ragged_kv_symbolic_inputs(
-            kv_params=kv_params, device_refs=devices
-        )
+        decoder = MistralLarge4Decoder(config)
+    # Built after the decoder, which pins the verify split on the cache tree
+    # the graph's inputs are declared from.
+    inputs = decoder_input_types(
+        config.kv_params,
+        devices[0],
+        batch_context_lengths=BatchContext(
+            length=batch_context_length_types(1)
+        ),
+        ep=(
+            None
+            if config.ep_config is None
+            else ep_input_tree(config, config.ep_config)
+        ),
+        input_layout=MistralLarge4Decoder.input_layout,
     )
-    # `MistralLarge4.forward` peels one host `batch_context_length` off its
-    # variadic arguments before the cache tree.
-    inputs.insert(3, TensorType(DType.int32, shape=[1], device=DeviceRef.CPU()))
-    if config.ep_config is not None:
-        inputs.extend(tree.leaves(payload_types(config.ep_config)))
-    return module, inputs
+    return decoder, inputs
+
+
+def _trace(decoder: MistralLarge4Decoder, inputs: DecoderGraphInputs) -> str:
+    """Stages the registered decoder graph as the framework does."""
+    graph = _DecoderGraph(
+        decoder,
+        return_hidden_states=decoder.model.language_model.return_hidden_states,
+        ep_mesh=decoder.model.config.mesh,
+    )
+    return str(graph.trace(inputs))
 
 
 @pytest.fixture(scope="module")
-def tp8() -> tuple[MistralLarge4, str, list[BufferType | TensorType]]:
-    """The TP8 module, its staged decode graph and that graph's inputs."""
+def tp8() -> tuple[MistralLarge4Decoder, str]:
+    """The TP8 module and its staged decode graph."""
     with (
         _virtual_devices(DEVICES),
         _overlap_arm(False),
         _mega_moe_tp_flag(False),
     ):
         module, inputs = _build([DeviceRef.GPU(i) for i in range(DEVICES)])
-        return module, str(module.trace(*inputs)), inputs
+        return module, _trace(module, inputs)
 
 
 @pytest.fixture(scope="module")
@@ -281,7 +295,7 @@ def tp8_dspark() -> str:
             taps=TAPS,
             graph_mode="auto",
         )
-        return str(module.trace(*inputs))
+        return _trace(module, inputs)
 
 
 def _vocab_size() -> int:
@@ -291,15 +305,15 @@ def _vocab_size() -> int:
     return vocab
 
 
-def _moe(module: MistralLarge4) -> MistralLarge4TensorParallelMoE:
+def _moe(module: MistralLarge4Decoder) -> MistralLarge4TensorParallelMoE:
     """Layer 1's MoE, typed."""
-    moe = module.language_model.layers[1].mlp
+    moe = module.model.language_model.layers[1].mlp
     assert isinstance(moe, MistralLarge4TensorParallelMoE)
     return moe
 
 
 def test_tp_tp_builds_the_tensor_parallel_moe(
-    tp8: tuple[MistralLarge4, str, list[BufferType | TensorType]],
+    tp8: tuple[MistralLarge4Decoder, str],
 ) -> None:
     """A multi-device layer without an ep_size splits the experts' width."""
     moe = _moe(tp8[0])
@@ -309,7 +323,7 @@ def test_tp_tp_builds_the_tensor_parallel_moe(
 
 
 def test_the_shared_expert_splits_by_weight_mapping(
-    tp8: tuple[MistralLarge4, str, list[BufferType | TensorType]],
+    tp8: tuple[MistralLarge4Decoder, str],
 ) -> None:
     """The shared expert shards its projections like a dense TP MLP."""
     moe = _moe(tp8[0])
@@ -329,7 +343,7 @@ def test_the_shared_expert_splits_by_weight_mapping(
 
 
 def test_the_routed_experts_stay_whole_until_the_stack(
-    tp8: tuple[MistralLarge4, str, list[BufferType | TensorType]],
+    tp8: tuple[MistralLarge4Decoder, str],
 ) -> None:
     """A routed expert's weights are unsharded on the host, sliced in the graph.
 
@@ -350,7 +364,7 @@ def test_the_routed_experts_stay_whole_until_the_stack(
 
 
 def test_the_layer_still_lands_one_allreduce(
-    tp8: tuple[MistralLarge4, str, list[BufferType | TensorType]],
+    tp8: tuple[MistralLarge4Decoder, str],
 ) -> None:
     """Each layer keeps its two residual collectives, and the MoE adds none.
 
@@ -366,7 +380,7 @@ def test_the_layer_still_lands_one_allreduce(
 
 
 def test_the_graph_holds_no_expert_parallel_collectives(
-    tp8: tuple[MistralLarge4, str, list[BufferType | TensorType]],
+    tp8: tuple[MistralLarge4Decoder, str],
 ) -> None:
     """TP moves no tokens: the dispatch and combine kernels are absent."""
     offenders = sorted(
@@ -376,7 +390,7 @@ def test_the_graph_holds_no_expert_parallel_collectives(
 
 
 def test_the_row_invariant_pins_survive_the_layout(
-    tp8: tuple[MistralLarge4, str, list[BufferType | TensorType]],
+    tp8: tuple[MistralLarge4Decoder, str],
 ) -> None:
     """The decode pins are attention-side and do not read the MoE layout."""
     layers = MistralLarge4NormalizedConfig.from_params_json(_params()).layers
@@ -420,7 +434,7 @@ def test_the_split_rows_pin_survives_the_layout(tp8_dspark: str) -> None:
 
 
 def test_the_layout_stages_only_the_head_allgather(
-    tp8: tuple[MistralLarge4, str, list[BufferType | TensorType]],
+    tp8: tuple[MistralLarge4Decoder, str],
 ) -> None:
     """No FFN path gathers: the graph's one all-gather is the LM head's.
 
@@ -442,38 +456,8 @@ def test_the_layout_stages_only_the_head_allgather(
     assert f", {vocab_shard}], bf16" in gathers[0], gathers[0].strip()[:300]
 
 
-def test_the_export_declares_no_expert_parallel_tail(
-    tp8: tuple[MistralLarge4, str, list[BufferType | TensorType]],
-) -> None:
-    """The TP export is the EP one minus exactly the 22 dispatch/combine slots.
-
-    Mach's registry entry for this arm declares no extra inputs and appends the
-    same 8 signal buffers, so its slot count is the EP entry's 228 against 250
-    for the same 72-layer checkpoint the export is made from. The 22 slots are
-    ``ep_atomic_counters`` and ``ep_pointer_tensors``, which the export only
-    creates when ``ep_size > 1``; the fixture's own counts scale with its two
-    layers, so the anchor is the difference rather than either total.
-    """
-    with (
-        _virtual_devices(DEVICES),
-        _overlap_arm(False),
-        _mega_moe_tp_flag(False),
-    ):
-        _, ep_inputs = _build(
-            [DeviceRef.GPU(i) for i in range(DEVICES)], expert_parallel=True
-        )
-    tp_inputs = tp8[2]
-    assert len(ep_inputs) - len(tp_inputs) == 22, (
-        f"EP declares {len(ep_inputs)} inputs against TP's {len(tp_inputs)}; "
-        "expected the 22-slot EP tail"
-    )
-    assert [str(t) for t in ep_inputs[: len(tp_inputs)]] == [
-        str(t) for t in tp_inputs
-    ], "the EP arm's inputs are not the TP arm's plus the tail"
-
-
 def test_the_decode_step_issues_no_cross_device_transfer(
-    tp8: tuple[MistralLarge4, str, list[BufferType | TensorType]],
+    tp8: tuple[MistralLarge4Decoder, str],
 ) -> None:
     """Every rank builds its own copy of what it needs; nothing is shipped."""
     offenders = CROSS_DEVICE.findall(tp8[1])
@@ -481,14 +465,14 @@ def test_the_decode_step_issues_no_cross_device_transfer(
 
 
 def test_the_shared_expert_runs_inline(
-    tp8: tuple[MistralLarge4, str, list[BufferType | TensorType]],
+    tp8: tuple[MistralLarge4Decoder, str],
 ) -> None:
     """No side-stream region is staged for the shared expert."""
     assert "mo.sequence" not in tp8[1]
 
 
 def test_the_routed_experts_keep_the_unfused_chain(
-    tp8: tuple[MistralLarge4, str, list[BufferType | TensorType]],
+    tp8: tuple[MistralLarge4Decoder, str],
 ) -> None:
     """The fused SwiGLU epilogue belongs to the EP dispatch, not this layout.
 
@@ -501,7 +485,7 @@ def test_the_routed_experts_keep_the_unfused_chain(
 
 
 def test_the_staged_expert_stacks_are_per_rank_slices(
-    tp8: tuple[MistralLarge4, str, list[BufferType | TensorType]],
+    tp8: tuple[MistralLarge4Decoder, str],
 ) -> None:
     """Each rank holds all 128 experts at 1/8 width, not 16 of them whole.
 
@@ -746,10 +730,10 @@ def _stage(arm: str) -> tuple[str, int]:
         )
     else:
         raise AssertionError(f"unknown arm {arm}")
-    graph = str(module.trace(*inputs))
+    graph = _trace(module, inputs)
     blocks = {
-        module.language_model._block_name(layer)
-        for layer in module.language_model.layers
+        module.model.language_model._block_name(layer)
+        for layer in module.model.language_model.layers
         if isinstance(
             layer.mlp,
             (MistralLarge4TensorParallelMoE, MistralLarge4ExpertParallelMoE),
@@ -1043,7 +1027,7 @@ def _stage_fused(
             graph_mode=graph_mode,
             expert_parallel=expert_parallel,
         )
-        return str(module.trace(*inputs))
+        return _trace(module, inputs)
 
 
 @pytest.fixture(scope="module")
@@ -1060,7 +1044,7 @@ FUSED_TOKENS = re.compile(r"max_fused_tokens = (\d+)")
 
 
 def test_the_flag_off_stages_no_fused_op(
-    tp8: tuple[MistralLarge4, str, list[BufferType | TensorType]],
+    tp8: tuple[MistralLarge4Decoder, str],
 ) -> None:
     """Without ``MODULAR_MEGA_MOE_TP`` the routed experts keep today's chain."""
     assert not FUSED_OP.search(tp8[1])
@@ -1117,21 +1101,6 @@ def test_the_flag_permutes_the_gate_up_bundle(
     assert re.search(
         r"!mo\.tensor<\[128, 2, 768, 3072\], ui8", tp8_fused["auto"]
     )
-
-
-def test_the_flag_keeps_the_exports_inputs(
-    tp8: tuple[MistralLarge4, str, list[BufferType | TensorType]],
-) -> None:
-    """The op's counters are minted inside the graph, so the flagged export
-    declares exactly today's inputs and Mach's ``-tp`` registry entry (228
-    slots) serves it unchanged."""
-    with (
-        _mega_moe_tp_flag(True),
-        _overlap_arm(False),
-        _virtual_devices(DEVICES),
-    ):
-        _, fused_inputs = _build([DeviceRef.GPU(i) for i in range(DEVICES)])
-    assert [str(t) for t in fused_inputs] == [str(t) for t in tp8[2]]
 
 
 def test_the_flag_leaves_the_expert_parallel_graph_alone() -> None:

@@ -1,13 +1,13 @@
 ---
 title: Supported models
-description: See all the model architectures supported by MAX.
+description: See the model architectures built into MAX.
 ---
 
-The table below lists all the model architectures currently supported by MAX.
+The table below lists the model architectures built into MAX.
 
 Each model architecture represents a family of different models, as defined by
 Hugging Face Transformers. The example model names are Hugging Face repository
-IDs, such as `google/gemma-3-27b-it` for the `Gemma3ForConditionalGeneration`
+IDs, such as `google/gemma-4-31B-it` for the `Gemma4ForConditionalGeneration`
 architecture, but you can use any model from Hugging Face that's based on an
 architecture below.
 
@@ -19,19 +19,6 @@ architectures](/develop/serve-custom-model-architectures/).
 
 You can also see the
 [model source code in GitHub](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures).
-
-Qwen3 text generation (`Qwen3ForCausalLM`, `Qwen3MoeForCausalLM`) ships in the
-`max[contrib]` package instead of in the built-in tree below; install it with
-`pip install "max[contrib]"` and pass the model name to `max serve` as usual.
-Gemma 3 text generation also ships in `max[contrib]`, but only serves from that
-package when ModuleV3 is not preferred (`--no-prefer-module-v3`) or the
-ModuleV3 implementation cannot serve the checkpoint's encoding; otherwise the
-built-in `Gemma3ForCausalLM_ModuleV3` serves it. Without the extra, `max serve`
-stops with an error naming `max[contrib]` rather than loading another task's
-architecture. Qwen3 embedding checkpoints such as
-`Qwen/Qwen3-Embedding-8B` share the `Qwen3ForCausalLM` name, so pass
-`--task embeddings_generation` to serve them. See [Contribute a model to MAX
-Contrib](/develop/contrib-models/).
 
 {/*********** CAUTION *************
 
@@ -52,6 +39,15 @@ Contrib](/develop/contrib-models/).
     </tr>
   </thead>
   <tbody>
+    <tr>
+      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/beam_modulev3"><code>BeamForCausalLM</code></a></td>
+      <td className='models'>
+        <a href="https://huggingface.co/reflection/Beam-1.0-501B-A23B-NVFP4">reflection/Beam-1.0-501B-A23B-NVFP4</a>
+      </td>
+      <td className='modality'>text-to-text</td>
+      <td className='encodings'>bfloat16, float4_e2m1fnx2</td>
+      <td className='gpus'>Yes</td>
+    </tr>
     <tr>
       <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/bert"><code>BertModel</code></a></td>
       <td className='models'>
@@ -120,33 +116,6 @@ Contrib](/develop/contrib-models/).
       <td className='gpus'>Yes</td>
     </tr>
     <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/dflash2_qwen3_5"><code>DFlash2DraftModel</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2">z-lab/Qwen3.8-27B-DFlash2</a>
-      </td>
-      <td className='modality'>text-to-text</td>
-      <td className='encodings'>bfloat16, float32</td>
-      <td className='gpus'>No</td>
-    </tr>
-    <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/dflash_llama3"><code>DFlashDraftModel</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/z-lab/LLaMA3.1-8B-Instruct-DFlash-UltraChat">z-lab/LLaMA3.1-8B-Instruct-DFlash-UltraChat</a>
-      </td>
-      <td className='modality'>text-to-text</td>
-      <td className='encodings'>bfloat16, float32</td>
-      <td className='gpus'>No</td>
-    </tr>
-    <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/dflash_kimi_k25"><code>DFlashKimiK25DraftModel</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/nvidia/Kimi-K2.5-NVFP4">nvidia/Kimi-K2.5-NVFP4</a>
-      </td>
-      <td className='modality'>text-to-text</td>
-      <td className='encodings'>bfloat16</td>
-      <td className='gpus'>Yes</td>
-    </tr>
-    <tr>
       <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/diffusion_gemma"><code>DiffusionGemmaForBlockDiffusion</code></a></td>
       <td className='models'>
         <a href="https://huggingface.co/nvidia/diffusiongemma-26B-A4B-it-NVFP4">nvidia/diffusiongemma-26B-A4B-it-NVFP4</a>,<br/>
@@ -154,34 +123,6 @@ Contrib](/develop/contrib-models/).
       </td>
       <td className='modality'>text-to-text</td>
       <td className='encodings'>bfloat16, float4_e2m1fnx2</td>
-      <td className='gpus'>No</td>
-    </tr>
-    <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/dspark_deepseekV41"><code>DSparkDeepseekV41DraftModel</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/nvidia/DeepSeek-V4.1-Flash-NVFP4">nvidia/DeepSeek-V4.1-Flash-NVFP4</a>,<br/>
-        <a href="https://huggingface.co/nvidia/DeepSeek-V4.1-Flash-1017-NVFP4">nvidia/DeepSeek-V4.1-Flash-1017-NVFP4</a>
-      </td>
-      <td className='modality'>text-to-text</td>
-      <td className='encodings'>float4_e2m1fnx2, float8_e4m3fn</td>
-      <td className='gpus'>Yes</td>
-    </tr>
-    <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/dspark_deepseekV4"><code>DSparkDeepseekV4DraftModel</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731">deepseek-ai/DeepSeek-V4-Flash-0731</a>
-      </td>
-      <td className='modality'>text-to-text</td>
-      <td className='encodings'>float32, float8_e4m3fn</td>
-      <td className='gpus'>Yes</td>
-    </tr>
-    <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/dspark_draft"><code>DSparkDraftModel</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/RedHatAI/gemma-4-31B-it-speculator.dspark">RedHatAI/gemma-4-31B-it-speculator.dspark</a>
-      </td>
-      <td className='modality'>text-to-text</td>
-      <td className='encodings'>bfloat16</td>
       <td className='gpus'>No</td>
     </tr>
     <tr>
@@ -218,20 +159,6 @@ Contrib](/develop/contrib-models/).
       <td className='gpus'>No</td>
     </tr>
     <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/gemma3multimodal"><code>Gemma3ForConditionalGeneration</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/google/gemma-3-4b-it">google/gemma-3-4b-it</a>,<br/>
-        <a href="https://huggingface.co/google/gemma-3-4b-pt">google/gemma-3-4b-pt</a>,<br/>
-        <a href="https://huggingface.co/google/gemma-3-12b-it">google/gemma-3-12b-it</a>,<br/>
-        <a href="https://huggingface.co/google/gemma-3-12b-pt">google/gemma-3-12b-pt</a>,<br/>
-        <a href="https://huggingface.co/google/gemma-3-27b-it">google/gemma-3-27b-it</a>,<br/>
-        <a href="https://huggingface.co/google/gemma-3-27b-pt">google/gemma-3-27b-pt</a>
-      </td>
-      <td className='modality'>image-to-text,<br/>text-to-text</td>
-      <td className='encodings'>bfloat16, float8_e4m3fn</td>
-      <td className='gpus'>Yes</td>
-    </tr>
-    <tr>
       <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/gemma4_assistant"><code>Gemma4AssistantForCausalLM</code></a></td>
       <td className='models'>
         <a href="https://huggingface.co/google/gemma-4-31B-it-assistant">google/gemma-4-31B-it-assistant</a>,<br/>
@@ -240,15 +167,6 @@ Contrib](/develop/contrib-models/).
       <td className='modality'>text-to-text</td>
       <td className='encodings'>bfloat16</td>
       <td className='gpus'>Yes</td>
-    </tr>
-    <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/dspark_gemma4"><code>Gemma4DSparkModel</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/deepseek-ai/dspark_gemma4_12b_block7">deepseek-ai/dspark_gemma4_12b_block7</a>
-      </td>
-      <td className='modality'>text-to-text</td>
-      <td className='encodings'>bfloat16</td>
-      <td className='gpus'>No</td>
     </tr>
     <tr>
       <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/gemma4"><code>Gemma4ForConditionalGeneration</code></a></td>
@@ -268,6 +186,15 @@ Contrib](/develop/contrib-models/).
       </td>
       <td className='modality'>text-to-text</td>
       <td className='encodings'>bfloat16, float16, float4_e2m1fnx2</td>
+      <td className='gpus'>Yes</td>
+    </tr>
+    <tr>
+      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/glm5_next"><code>Glm5NextForConditionalGeneration</code></a></td>
+      <td className='models'>
+        <a href="https://huggingface.co/zai-org/GLM-5.3-Flash">zai-org/GLM-5.3-Flash</a>
+      </td>
+      <td className='modality'>image-to-text,<br/>text-to-text,<br/>video-to-text</td>
+      <td className='encodings'>float4_e2m1fnx2, float8_e4m3fn</td>
       <td className='gpus'>Yes</td>
     </tr>
     <tr>
@@ -359,6 +286,24 @@ Contrib](/develop/contrib-models/).
       </td>
       <td className='modality'>image-to-text,<br/>text-to-text</td>
       <td className='encodings'>bfloat16, float4_e2m1fnx2, float8_e4m3fn</td>
+      <td className='gpus'>Yes</td>
+    </tr>
+    <tr>
+      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/kimi_k3_modulev3"><code>KimiK31ForConditionalGeneration</code></a></td>
+      <td className='models'>
+        <a href="https://huggingface.co/moonshotai/Kimi-K3.1-Pro">moonshotai/Kimi-K3.1-Pro</a>
+      </td>
+      <td className='modality'>image-to-text,<br/>text-to-text</td>
+      <td className='encodings'>bfloat16, float4_e2m1fnx2</td>
+      <td className='gpus'>Yes</td>
+    </tr>
+    <tr>
+      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/kimi_k3_modulev3"><code>KimiK3ForConditionalGeneration</code></a></td>
+      <td className='models'>
+        <a href="https://huggingface.co/inference-optimization/Kimi-K3-0.40B">inference-optimization/Kimi-K3-0.40B</a>
+      </td>
+      <td className='modality'>image-to-text,<br/>text-to-text</td>
+      <td className='encodings'>bfloat16, float4_e2m1fnx2</td>
       <td className='gpus'>Yes</td>
     </tr>
     <tr>
@@ -488,6 +433,15 @@ Contrib](/develop/contrib-models/).
       <td className='gpus'>No</td>
     </tr>
     <tr>
+      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/mimo_v2_modulev3"><code>MiMoV2ForCausalLM</code></a></td>
+      <td className='models'>
+        <a href="https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Flash-RL">XiaomiMiMo/MiMo-V2.6-Flash-RL</a>
+      </td>
+      <td className='modality'>text-to-text</td>
+      <td className='encodings'>float4_e2m1fnx2</td>
+      <td className='gpus'>Yes</td>
+    </tr>
+    <tr>
       <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/minimax_m2"><code>MiniMaxM2ForCausalLM</code></a></td>
       <td className='models'>
         <a href="https://huggingface.co/MiniMaxAI/MiniMax-M2.7">MiniMaxAI/MiniMax-M2.7</a>,<br/>
@@ -527,6 +481,15 @@ Contrib](/develop/contrib-models/).
       <td className='gpus'>Yes</td>
     </tr>
     <tr>
+      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/mistral_large4_modulev3"><code>MistralLarge4ForConditionalGeneration</code></a></td>
+      <td className='models'>
+        <a href="https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B-NVFP4">mistralai/Mistral-Large-4-1T-A52B-NVFP4</a>
+      </td>
+      <td className='modality'>image-to-text,<br/>text-to-text</td>
+      <td className='encodings'>float4_e2m1fnx2</td>
+      <td className='gpus'>Yes</td>
+    </tr>
+    <tr>
       <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/mpnet"><code>MPNetForMaskedLM</code></a></td>
       <td className='models'>
         <a href="https://huggingface.co/sentence-transformers/all-mpnet-base-v2">sentence-transformers/all-mpnet-base-v2</a>
@@ -536,33 +499,6 @@ Contrib](/develop/contrib-models/).
       <td className='gpus'>No</td>
     </tr>
     <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/mtp_deepseekV3"><code>MTPDeepseekV3DraftModel</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/deepseek-ai/DeepSeek-V3">deepseek-ai/DeepSeek-V3</a>
-      </td>
-      <td className='modality'>text-to-text</td>
-      <td className='encodings'>bfloat16, float4_e2m1fnx2, float8_e4m3fn</td>
-      <td className='gpus'>Yes</td>
-    </tr>
-    <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/mtp_inkling"><code>MTPInklingDraftModel</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/thinkingmachines/Inkling">thinkingmachines/Inkling</a>
-      </td>
-      <td className='modality'>text-to-text</td>
-      <td className='encodings'>bfloat16, float4_e2m1fnx2</td>
-      <td className='gpus'>Yes</td>
-    </tr>
-    <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/mtp_qwen3_5"><code>MTPQwen3_5DraftModel</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/RadixArk/Qwen3.8-27B-NVFP4">RadixArk/Qwen3.8-27B-NVFP4</a>
-      </td>
-      <td className='modality'>text-to-text</td>
-      <td className='encodings'>bfloat16, float32, float4_e2m1fnx2, float8_e4m3fn</td>
-      <td className='gpus'>Yes</td>
-    </tr>
-    <tr>
       <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/muse_glimmer"><code>MuseGlimmerForConditionalGeneration</code></a></td>
       <td className='models'>
         <a href="https://huggingface.co/meta-models/Muse-Glimmer-30B">meta-models/Muse-Glimmer-30B</a>
@@ -570,15 +506,6 @@ Contrib](/develop/contrib-models/).
       <td className='modality'>image-to-text,<br/>text-to-text</td>
       <td className='encodings'>bfloat16</td>
       <td className='gpus'>No</td>
-    </tr>
-    <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/dspark_muse_spark"><code>MuseSparkDSparkModel</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/Inferact/Muse-Spark-Open-DSpark">Inferact/Muse-Spark-Open-DSpark</a>
-      </td>
-      <td className='modality'>text-to-text</td>
-      <td className='encodings'>bfloat16</td>
-      <td className='gpus'>Yes</td>
     </tr>
     <tr>
       <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/nemotron_h"><code>NemotronHForCausalLM</code></a></td>
@@ -670,15 +597,6 @@ Contrib](/develop/contrib-models/).
       </td>
       <td className='modality'>image-to-text,<br/>text-to-text,<br/>video-to-text</td>
       <td className='encodings'>bfloat16, float32, float4_e2m1fnx2, float8_e4m3fn</td>
-      <td className='gpus'>Yes</td>
-    </tr>
-    <tr>
-      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/dspark_qwen3"><code>Qwen3DSparkModel</code></a></td>
-      <td className='models'>
-        <a href="https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4-DSpark">nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4-DSpark</a>
-      </td>
-      <td className='modality'>text-to-text</td>
-      <td className='encodings'>bfloat16, float4_e2m1fnx2</td>
       <td className='gpus'>Yes</td>
     </tr>
     <tr>
@@ -777,6 +695,16 @@ Contrib](/develop/contrib-models/).
       </td>
       <td className='modality'>text-to-video</td>
       <td className='encodings'>bfloat16, float32, float8_e4m3fn</td>
+      <td className='gpus'>No</td>
+    </tr>
+    <tr>
+      <td className='arch'><a href="https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/z_image_modulev3"><code>ZImagePipeline</code></a></td>
+      <td className='models'>
+        <a href="https://huggingface.co/Tongyi-MAI/Z-Image">Tongyi-MAI/Z-Image</a>,<br/>
+        <a href="https://huggingface.co/Zyphra/Z-Image">Zyphra/Z-Image</a>
+      </td>
+      <td className='modality'>image-to-image,<br/>text-to-image</td>
+      <td className='encodings'>bfloat16</td>
       <td className='gpus'>No</td>
     </tr>
   </tbody>

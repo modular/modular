@@ -77,11 +77,9 @@ def post_norm_residual_test[
     for i in range(size):
         residual_host[i] = random_float64(min=-2.0, max=2.0).cast[dtype]()
     var mix_host: List[Float32] = [mix_normed, mix_residual]
-    var act_host = List(
+    var act_host = List[List[Scalar[dtype]]](
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
-            length=size, fill=Scalar[dtype](0)
-        ),
+        fill_with=lambda _i: List(length=size, fill=Scalar[dtype](0)),
     )
 
     for g in range(ngpus):
@@ -244,10 +242,8 @@ def run_all[ngpus: Int]() raises:
     for g in range(ngpus):
         sigs.append(ctx[g].create_buffer_sync[.uint8](size_of[Signal]()))
         init_signal_buffer(sigs[g], ctx[g])
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(sigs[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(sigs[i])
     )
     for g in range(ngpus):
         ctx[g].synchronize()

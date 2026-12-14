@@ -13,6 +13,7 @@
 from std.testing import *
 from test_utils.reflection import SimplePoint, NestedStruct, EmptyStruct
 from std.benchmark import keep
+from std.builtin._enum import EnumLike
 from std.compile import compile_info
 from std.collections.string.format import _FormatUtils
 from std.format._utils import write_sequence_to

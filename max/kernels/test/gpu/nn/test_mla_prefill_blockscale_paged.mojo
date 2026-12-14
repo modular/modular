@@ -131,13 +131,13 @@ def run_test_paged_prefill_blockscale[
     # ------------------------------------------------------------------
     # Step 2: Build the row-offset tables.
     # ------------------------------------------------------------------
-    var input_row_offsets_host = List(
+    var input_row_offsets_host = List[UInt32](
         length=batch_size + 1,
-        fill_with=lambda (i: Int) -> UInt32: UInt32(i * seq_len),
+        fill_with=lambda i: UInt32(i * seq_len),
     )
-    var cache_row_offsets_host = List(
+    var cache_row_offsets_host = List[UInt32](
         length=batch_size + 1,
-        fill_with=lambda (i: Int) -> UInt32: UInt32(i * num_keys),
+        fill_with=lambda i: UInt32(i * num_keys),
     )
 
     # ------------------------------------------------------------------

@@ -123,5 +123,5 @@ def add_raw_fastcall(
     # Read directly from the borrowed `PyObject *const *` array, matching the
     # METH_FASTCALL convention CPython uses to invoke the callee.
     var ai = cpy.PyLong_AsSsize_t(args[])
-    var bi = cpy.PyLong_AsSsize_t(args[unsafe_offset=1])
+    var bi = cpy.PyLong_AsSsize_t(args.unsafe_offset(1)[])
     return cpy.PyLong_FromSsize_t(ai + bi)

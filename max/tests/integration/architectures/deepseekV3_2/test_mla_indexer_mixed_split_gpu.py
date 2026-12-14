@@ -24,7 +24,9 @@ The arms are the ``.paged`` registration, which writes the logical positions
 only, and the three the sparse path uses: ``.remap`` over an FP8 MLA cache,
 ``.remap.nvfp4`` over an NVFP4 one, whose rows carry each selection's
 scale-pool row after its value row, and ``.remap`` with ``write_logical``
-off, which writes only the physical rows.
+off, which writes only the physical rows. A last arm runs ``.paged`` over
+pooled keys, as GLM-5.3-Flash's indexer does: its selections are pools, so
+only the sets are compared, not how many slots a token fills.
 
 The score of a key position is that position's f32 key scale by construction,
 so a row's selections are its last ``top_k`` positions and no tie decides
@@ -82,7 +84,8 @@ KV_LORA_RANK = 512
 QK_ROPE_HEAD_DIM = 64
 PAGE_SIZE = 128
 TOPK = 64
-# The own-group graph's pool size and pools selected per query.
+# The pooled arm's and the own-group graph's pool size and pools selected per
+# query.
 KPOOL = 4
 POOL_TOPK = 8
 OWN_GROUP = "own_group"
@@ -144,18 +147,28 @@ class Arm:
     name: str
     mla_dtype: DType | None
     writes_logical: bool = True
+    kpool: int = 1
+    """Tokens a key row pools; above 1 the op selects pools."""
 
     @property
     def writes_physical(self) -> bool:
         """Returns whether the op writes each selection's MLA row too."""
         return self.mla_dtype is not None
 
+    @property
+    def top_k(self) -> int:
+        """Returns the selections a query makes: tokens, or pools."""
+        return TOPK if self.kpool == 1 else POOL_TOPK
 
+
+PAGED = Arm("paged", None)
 ARMS: tuple[Arm, ...] = (
     Arm("remap", DType.float8_e4m3fn),
     Arm("remap_nvfp4", DType.uint8),
     Arm("physical", DType.float8_e4m3fn, writes_logical=False),
-    Arm("paged", None),
+    PAGED,
+    # GLM-5.3-Flash's pooled indexer, whose rows each pool KPOOL tokens.
+    Arm("paged_pooled", None, kpool=KPOOL),
 )
 
 
@@ -232,9 +245,9 @@ def _graph(arm: Arm) -> Graph:
                     row_offsets,
                     index_cache,
                     layer,
-                    TOPK,
+                    arm.top_k,
                     INDEX_HEAD_DIM,
-                    kpool=1,
+                    kpool=arm.kpool,
                 )
             )
         else:
@@ -556,12 +569,13 @@ def _row_blocks(
     outputs: Sequence[np.ndarray],
     start: int,
     tokens: int,
+    top_k: int,
 ) -> list[np.ndarray]:
     """Returns each output's blocks over one row range."""
     return [
         values[start : start + tokens]
         for output in outputs
-        for values in _blocks(output, TOPK)
+        for values in _blocks(output, top_k)
     ]
 
 
@@ -570,14 +584,19 @@ def _assert_row_matches(
     alone: Sequence[np.ndarray],
     rows: Sequence[RowKind],
     row: RowKind,
+    arm: Arm,
     why: str,
 ) -> None:
-    """Pins that ``row`` in a batch selects what the row selects alone."""
+    """Pins that ``row`` in a batch selects what the row selects alone.
+
+    A token arm's token also fills one slot per visible token, up to the
+    top-k; a pooled arm's selections are pools, which that count does not fit.
+    """
     start = sum(POOL[earlier].tokens for earlier in rows[: rows.index(row)])
     tokens = POOL[row].tokens
     prefix = POOL[row].prefix
-    got_blocks = _row_blocks(got, start, tokens)
-    alone_blocks = _row_blocks(alone, 0, tokens)
+    got_blocks = _row_blocks(got, start, tokens, arm.top_k)
+    alone_blocks = _row_blocks(alone, 0, tokens, arm.top_k)
     for block, (got_block, alone_block) in enumerate(
         zip(got_blocks, alone_blocks, strict=True)
     ):
@@ -588,22 +607,24 @@ def _assert_row_matches(
                 _live(alone_block[token]),
                 err_msg=f"{why}: block {block}, token {token}",
             )
-            assert len(got_live) == min(TOPK, prefix + token + 1), (
-                f"{why}: block {block}, token {token} fills "
-                f"{len(got_live)} slots"
+            assert arm.kpool > 1 or len(got_live) == min(
+                TOPK, prefix + token + 1
+            ), (
+                f"{why}: block {block}, token {token} fills {len(got_live)} slots"
             )
 
 
 def _assert_same_run(
     got: Sequence[np.ndarray],
     want: Sequence[np.ndarray],
+    top_k: int,
     why: str,
 ) -> None:
     """Pins that two runs of one batch select the same sets, per token."""
     tokens = got[0].shape[0]
     for got_block, want_block in zip(
-        _row_blocks(got, 0, tokens),
-        _row_blocks(want, 0, tokens),
+        _row_blocks(got, 0, tokens, top_k),
+        _row_blocks(want, 0, tokens, top_k),
         strict=True,
     ):
         for token in range(tokens):
@@ -657,6 +678,7 @@ def test_a_mixed_batch_selects_what_its_rows_select_alone(
                 alone[row],
                 order,
                 row,
+                step.arm,
                 f"{step.arm.name}: the {row} row of {order}",
             )
 
@@ -671,7 +693,7 @@ def test_the_refused_records_keep_the_unsplit_launch(
     )
     refused = _run(model, step, POOL_ORDER, _refused_record(POOL_ORDER))
     why = f"{step.arm.name}: the refused record took another route"
-    _assert_same_run(zeros, refused, why)
+    _assert_same_run(zeros, refused, step.arm.top_k, why)
 
 
 def test_own_group_selects_strictly_before_the_own_group(
@@ -683,7 +705,7 @@ def test_own_group_selects_strictly_before_the_own_group(
     ends its group does not pick it; the row is those pools' positions, the
     own group through the query, then ``-1``.
     """
-    step = _step(ARMS[-1])
+    step = _step(PAGED)
     pools, rows = _run(
         models[OWN_GROUP],
         step,

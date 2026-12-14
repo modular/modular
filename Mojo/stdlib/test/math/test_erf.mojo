@@ -15,6 +15,7 @@ from std.math import erf
 from std.random import randn, seed
 
 from test_utils.math import compare, libm_call
+from std.memory import alloc
 from std.testing import assert_almost_equal, assert_equal, TestSuite
 
 
@@ -53,7 +54,7 @@ def test_erf_libm() raises:
     var y32_allocation = alloc[Scalar[test_dtype]]({length = N}).into_managed()
     var y32 = y32_allocation.unsafe_ptr()
     for i in range(N):
-        y32[unsafe_offset=i] = erf(x32[unsafe_offset=i])  # math.erf
+        y32.unsafe_offset(i)[] = erf(x32.unsafe_offset(i)[])  # math.erf
 
     ####################
     ## libm erf result
@@ -69,7 +70,7 @@ def test_erf_libm() raises:
     ).into_managed()
     var libm_out = libm_out_allocation.unsafe_ptr()
     for i in range(N):
-        libm_out[unsafe_offset=i] = erf_libm(x32[unsafe_offset=i])
+        libm_out.unsafe_offset(i)[] = erf_libm(x32.unsafe_offset(i)[])
 
     # abs_rel_err = (abs_min, abs_max, rel_min, rel_max)
     var abs_rel_err = SIMD[test_dtype, 4](

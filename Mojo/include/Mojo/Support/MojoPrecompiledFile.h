@@ -165,7 +165,8 @@ struct MojoPrecompiledFileHeader {
 /// Write the bytecode for the given operation to the provided output stream as
 /// a Mojo package file. For streams where it matters, the given stream should
 /// be in "binary" mode.
-LogicalResult writePrecompiledFile(Operation *op, raw_ostream &os);
+MODULAR_CXX_EXPORT LogicalResult writePrecompiledFile(Operation *op,
+                                                      raw_ostream &os);
 
 /// Write the bytecode for the given operation to the provided output stream as
 /// a Mojo package file. For streams where it matters, the given stream should

@@ -16,6 +16,7 @@
 #include "LowerKGENToLLVMRewriteCABIFns.h"
 #include "LowerKGENToLLVMUtils.h"
 #include "Mojo/HLCFDialect/HLCFOps.h"
+#include "Mojo/Interpreter/InterpreterAttrs.h"
 #include "Mojo/KGENDialect/KGENAttrs.h"
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/KGENDialect/KGENTypes.h"
@@ -413,7 +414,7 @@ static LogicalResult convertLLVMMetadata(LLVM::LLVMFuncOp func, FuncType sig,
                                          DictionaryAttr metadata,
                                          ArrayAttr argMetadata,
                                          const AttributeIdentifiers &ids,
-                                         const TypeConverter *tc,
+                                         const POPToLLVMTypeConverter *tc,
                                          TargetInfoAttr target) {
   NamedAttrList attrs = func->getAttrDictionary();
   SmallVector<Attribute> passthrough =
@@ -565,14 +566,15 @@ static LogicalResult convertLLVMMetadata(LLVM::LLVMFuncOp func, FuncType sig,
     case ArgConvention::Ref:
       // We know the pointers that back in-memory arguments are nonnull.
       list.set(ids.nonnull, b.getUnitAttr());
-      [[fallthrough]];
+      list.set(ids.noundef, b.getUnitAttr());
+      break;
 
     case ArgConvention::ImmReg:
     case ArgConvention::OwnedReg:
-      // The only thing we can say about values passed in-register is `noundef`,
-      // which is equivalent to saying that they are known initialized. This
-      // also applies to all the pointers passed for in-memory arguments.
-      list.set(ids.noundef, b.getUnitAttr());
+      // An initialized value is `noundef` unless it has bits that are never
+      // written.
+      if (tc->canBeNoUndef(type))
+        list.set(ids.noundef, b.getUnitAttr());
       break;
     case ArgConvention::PackImmMem:
     case ArgConvention::PackMut:
@@ -769,7 +771,7 @@ public:
     if (failed(convertLLVMMetadata(funcOp,
                                    func.getFuncTypeGenerator().getBody(),
                                    func.getFnAttrsAttr(), func.getFnArgAttrs(),
-                                   ids, typeConverter, target)))
+                                   ids, getTypeConverter(), target)))
       return failure();
 
     if (func.getCoroutineType()) {
@@ -1081,8 +1083,8 @@ handleConstantLoweringError(ErrorOr<Value> &value, Operation *op,
 
   // FIXME: the pattern rewrite infra really sucks, we should move off it.
   auto type = typeConverter.convertType(op->getResult(0).getType());
-  // Type lowering can fail with things like !kgen.intliteral which should never
-  // have been a runtime type in the first place (MOCO-1628)
+  // Compile-time-only types such as !pop.int_literal and !kgen.string have no
+  // LLVM type to use for a placeholder.
   if (!type)
     return failure();
 
@@ -1188,12 +1190,16 @@ struct ConvertKGENSourceLoc : ConvertPOPToLLVMPattern<SourceLocOp> {
     Value col = ParamConstantOp::create(
         rewriter, loc, op.getCol().getType(),
         rewriter.getIndexAttr(frame ? frame.getColumn() : 0));
+    StringAttr fileName = frame ? frame.getFilename()
+                                : rewriter.getStringAttr("<unknown location>");
     Value file = ParamConstantOp::create(
-        rewriter, loc, op.getFileName().getType(),
-        StringAttr::get(frame ? frame.getFilename().getValue()
-                              : StringRef("<unknown location>"),
-                        rewriter.getType<StringType>()));
-    rewriter.replaceOp(op, {line, col, file});
+        rewriter, loc,
+        MemRefAttr::getConstGlobal(
+            MemoryHandleAttr::getNullTerminated(fileName),
+            op.getFileName().getType()));
+    Value fileSize = ParamConstantOp::create(
+        rewriter, loc, rewriter.getIndexAttr(fileName.size()));
+    rewriter.replaceOp(op, {line, col, file, fileSize});
     return success();
   }
 };
@@ -1261,17 +1267,35 @@ struct ConvertKGENStructCreate : ConvertPOPToLLVMPattern<StructCreateOp> {
 // ConvertKGENStructReplace
 //===----------------------------------------------------------------------===//
 
+/// Maps each level of a struct index chain to its LLVM field position.
+/// `getRemappedFieldIndex` requires a level to be converted first, and
+/// converting the outermost struct converts every struct nested in it.
+static FailureOr<SmallVector<int64_t>>
+remappedFieldIndices(const POPToLLVMTypeConverter *converter,
+                     Type containerType, ArrayRef<Attribute> indices) {
+  FailureOr<StructIndexChain> chain = walkStructIndices(containerType, indices);
+  if (failed(chain))
+    return failure();
+  SmallVector<int64_t> positions;
+  positions.reserve(chain->indices.size());
+  for (auto [level, index] : llvm::zip_equal(chain->levels, chain->indices))
+    positions.push_back(converter->getRemappedFieldIndex(level, index));
+  return positions;
+}
+
 struct ConvertKGENStructReplace : ConvertPOPToLLVMPattern<StructReplaceOp> {
   using ConvertPOPToLLVMPattern::ConvertPOPToLLVMPattern;
 
   LogicalResult matchAndRewrite(StructReplaceOp op,
                                 StructReplaceOpAdaptor adaptor,
                                 DirectRewriter &rewriter) const override {
-    auto kgenStructType = cast<StructType>(op.getContainer().getType());
-    int64_t llvmIdx = getTypeConverter()->getRemappedFieldIndex(
-        kgenStructType, op.getIndexAttr().getInt());
+    FailureOr<SmallVector<int64_t>> positions =
+        remappedFieldIndices(getTypeConverter(), op.getContainer().getType(),
+                             op.getIndices().getValue());
+    if (failed(positions))
+      return op.emitError("index chain does not walk concrete struct types");
     rewriter.replaceOpWithNewOp<LLVM::InsertValueOp>(
-        op, adaptor.getContainer(), adaptor.getValue(), llvmIdx);
+        op, adaptor.getContainer(), adaptor.getValue(), *positions);
     return success();
   }
 };
@@ -1286,14 +1310,13 @@ struct ConvertKGENStructGet : ConvertPOPToLLVMPattern<StructExtractOp> {
   LogicalResult matchAndRewrite(StructExtractOp op,
                                 StructExtractOpAdaptor adaptor,
                                 DirectRewriter &rewriter) const override {
-    auto indexAttr = dyn_cast<IntegerAttr>(op.getIndexAttr());
-    if (!indexAttr)
-      return op.emitOpError("expected constant index for LLVM lowering");
-    auto kgenStructType = cast<StructType>(op.getContainer().getType());
-    int64_t llvmIdx = getTypeConverter()->getRemappedFieldIndex(
-        kgenStructType, indexAttr.getInt());
+    FailureOr<SmallVector<int64_t>> positions =
+        remappedFieldIndices(getTypeConverter(), op.getContainer().getType(),
+                             op.getIndices().getValue());
+    if (failed(positions))
+      return op.emitError("index chain does not walk concrete struct types");
     rewriter.replaceOpWithNewOp<LLVM::ExtractValueOp>(
-        op, adaptor.getContainer(), llvmIdx);
+        op, adaptor.getContainer(), *positions);
     return success();
   }
 };
@@ -1308,18 +1331,29 @@ struct ConvertKGENStructGEP : ConvertPOPToLLVMPattern<StructGEPOp> {
   LogicalResult matchAndRewrite(StructGEPOp op, StructGEPOpAdaptor adaptor,
                                 DirectRewriter &rewriter) const override {
     PointerType ptrType = cast<PointerType>(op.getContainer().getType());
-    auto kgenStructType = cast<StructType>(ptrType.getElementType());
-    Type elementType = convertType(kgenStructType);
+    FailureOr<StructIndexChain> chain =
+        walkStructIndices(ptrType.getElementType(), op.getIndices().getValue());
+    if (failed(chain))
+      return op.emitError("index chain does not walk concrete struct types");
+
+    // Converting the outermost struct converts every struct below it, so each
+    // level's padding-aware field index is in the converter's cache.
+    Type elementType = convertType(chain->levels.front());
     if (!elementType)
       return op.emitError("failed to convert result type");
-    auto indexAttr = cast<IntegerAttr>(op.getIndex());
-    int64_t llvmIdx = getTypeConverter()->getRemappedFieldIndex(
-        kgenStructType, indexAttr.getInt());
+
+    SmallVector<LLVM::GEPArg> gepArgs;
+    gepArgs.reserve(chain->indices.size() + 1);
+    gepArgs.emplace_back(0);
+    for (auto [level, index] : llvm::zip_equal(chain->levels, chain->indices)) {
+      gepArgs.emplace_back(static_cast<int32_t>(
+          getTypeConverter()->getRemappedFieldIndex(level, index)));
+    }
+
     unsigned addrSpace = ptrType.getAddrSpaceOrZero();
     auto opaquePtr = LLVM::LLVMPointerType::get(getContext(), addrSpace);
-    rewriter.replaceOpWithNewOp<LLVM::GEPOp>(
-        op, opaquePtr, elementType, adaptor.getContainer(),
-        ArrayRef<LLVM::GEPArg>{0, static_cast<int32_t>(llvmIdx)});
+    rewriter.replaceOpWithNewOp<LLVM::GEPOp>(op, opaquePtr, elementType,
+                                             adaptor.getContainer(), gepArgs);
     return success();
   }
 };

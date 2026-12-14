@@ -43,7 +43,7 @@ These kernels use the traits. `kLegacyTileRegistrations` in
 ## Code to revert
 
 Revert each item in `GraphCompiler/` and, where the overlay has a copy, in
-`plugins/internal-trainium/GraphCompiler/`.
+`plugins/internal/trainium/GraphCompiler/`.
 
 - The two access forms and four vocabulary rows in `KernelDeclAdaptor.h`,
   `KernelDeclAdaptor.cpp`, and `MOGGEnums.td`.

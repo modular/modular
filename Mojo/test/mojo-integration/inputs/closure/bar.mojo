@@ -11,6 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.memory import alloc
+
 
 @no_inline
 def takeIt[F: def[width: Int](idx: Int) -> Int](impl: F):

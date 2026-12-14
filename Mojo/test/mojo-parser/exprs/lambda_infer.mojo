@@ -122,3 +122,122 @@ def infer():
 
     take_raising_lambda(lambda (x) raises: x)
     take_raising_lambda(lambda (x): x)
+
+
+# Lambda uses reduced from the standard library.
+
+# COM: An argument written without a convention matches a `var` argument in the
+# COM: contextual type (`Optional.map`).
+
+
+def take[To: Movable, //, F: def(var String) -> To](f: F) -> Int:
+    return 0
+
+
+def convention_from_context():
+    _ = take(lambda (s: String) -> String: s)
+
+# COM: A lambda passed as a parameter whose type uses a parameter inferred from a
+# COM: later argument.
+
+
+def apply[T: Copyable, //, f: def(T) thin -> Int](x: T) -> Int:
+    return f(x)
+
+
+def param_inferred_from_argument():
+    _ = apply[lambda (v: Int) -> Int: v](1)
+
+# COM: As above, where an origin parameter is inferred only from a lambda's
+# COM: result type (`_to_string_list`).
+
+
+def apply_spans[
+    origin: ImmOrigin,
+    T: Copyable,
+    //,
+    len_fn: def(T) thin -> Int,
+    span_fn: def(T) thin -> StringSpan[origin],
+](items: List[T]) -> Int:
+    return 0
+
+
+def origin_inferred_from_lambda[origin: ImmOrigin](
+    items: List[StringSpan[origin]],
+):
+    _ = apply_spans[
+        lambda (v: StringSpan[origin]) -> Int: 0,
+        lambda (v: StringSpan[origin]) -> StringSpan[origin]: v,
+    ](items)
+
+# COM: A lambda as the default value of an argument whose type is an inferred
+# COM: parameter (`Span.map_reduce`).
+
+
+def reduce[
+    F: def(Int, Int) -> Int, //
+](x: Int, f: F = lambda (a, b): a + b) -> Int:
+    return f(x, x)
+
+
+def default_argument():
+    _ = reduce(1)
+
+
+# COM: An untyped argument with a result type that names an enclosing origin.
+def apply_span[
+    o: ImmOrigin, //, f: def(StringSpan[o]) thin -> StringSpan[o]
+]():
+    pass
+
+
+def untyped_arg_with_origin_result[origin: ImmOrigin]():
+    apply_span[lambda (v) -> StringSpan[origin]: v]()
+
+
+# COM: Unparenthesized arguments end at `->` or `{`, with or without a trailing
+# COM: comma.
+def bare_args_before_result_or_captures():
+    take_lambda_arg(lambda x -> Int: x)
+    take_lambda_arg(lambda x, -> Int: x)
+    take_lambda_arg(lambda x {}: x)
+    take_lambda_arg(lambda x, {}: x)
+    _ = reduce(1, lambda a, b, -> Int: a + b)
+
+
+# COM: The lambdas above are emitted after every function, in source order.
+
+# COM: A fully typed lambda keeps its own signature, here an `imm` argument,
+# COM: and converts to the `var` argument of the contextual type.
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::String)`
+# CHECK-SAME: %s: !lit.ref<!String, imm {{.*}}> imm_mem, ?, %__result__: !lit.ref<!String, {{.*}}> byref_result) -> !kgen.none
+
+# COM: Fully typed lambdas passed as parameters keep their own signatures.
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::SIMD[DType.int, 1])`
+# CHECK-SAME: (%v: !Int) -> !alias_Int1
+
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::StringSpan[origin._mlir_origin`, origin])`
+# CHECK-SAME: (%v: !lit.struct<#StringSpan {{.*}}) -> !alias_Int1
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::StringSpan[origin._mlir_origin`, origin])`
+# CHECK-SAME: (%v: !lit.struct<#StringSpan {{.*}}) -> !lit.struct<#StringSpan
+
+# COM: The untyped default takes its argument and result types from `F`.
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::SIMD[DType.int, 1],::SIMD[DType.int, 1])`
+# CHECK-SAME: !Int, {{.*}}!Int, |) -> !Int
+
+# COM: The untyped argument takes its type from the contextual type.
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::StringSpan[origin._mlir_origin`, origin])`
+# CHECK-SAME: (%0[*""]: !lit.struct<#StringSpan {{.*}}, |) -> !lit.struct<#StringSpan
+
+# COM: Each unparenthesized form takes its argument types from the contextual
+# COM: type.
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::SIMD[DType.int, 1])`
+# CHECK-SAME: (%0[*""]: !Int, |) -> !Int
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::SIMD[DType.int, 1])`
+# CHECK-SAME: (%0[*""]: !Int, |) -> !Int
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::SIMD[DType.int, 1])`
+# CHECK-SAME: (%0[*""]: !Int, |) -> !Int
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::SIMD[DType.int, 1])`
+# CHECK-SAME: (%0[*""]: !Int, |) -> !Int
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::SIMD[DType.int, 1],::SIMD[DType.int, 1])`
+# CHECK-SAME: (%0[*""]: !Int, %1[*""]: !Int, |) -> !Int

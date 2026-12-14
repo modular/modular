@@ -336,8 +336,8 @@ int64_t getStructSize(mlir::LLVM::LLVMStructType type,
 
 /// Walk the unconverted `type` as a tree and call `callback` for each leaf
 /// with its LLVM type and byte offset, in the order a C compiler sees the
-/// members. Leaves are as for LLVMDataLayout::forEachLeaf(). `offset` is the
-/// byte offset of `type` in the struct; pass 0 at the top.
+/// members. Leaves are as for LLVMDataLayout::forEachLeaf() with open arrays.
+/// `offset` is the byte offset of `type` in the struct; pass 0 at the top.
 /// Arrays are visited once per element, so bound the size of `type` first.
 void forEachMember(mlir::Type type, int64_t offset,
                    const POPToLLVMTypeConverter &typeConverter,

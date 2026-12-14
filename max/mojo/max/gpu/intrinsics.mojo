@@ -26,6 +26,7 @@ underlying GPU architecture.
 """
 
 from std.atomic import Ordering
+from std.builtin._enum import EnumLike
 from std.ffi import external_call
 from std.sys import (
     is_amd_gpu,

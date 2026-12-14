@@ -148,6 +148,117 @@ def _hash_gather(
 _hash_gather_op = F.functional(_hash_gather)
 
 
+def _hash_gather_side_stream(
+    ids: TensorValue,
+    positions: TensorValue,
+    query_start_loc: TensorValue,
+    dead_mask: TensorValue,
+    lookback: TensorValue,
+    lookback_dead: TensorValue,
+    weight_0: TensorValue,
+    scale_0: TensorValue,
+    weight_1: TensorValue,
+    scale_1: TensorValue,
+    *,
+    lookup: EngramLookup,
+) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue]:
+    """Runs ``EngramLookup.full_on_side_stream`` for both Engram layers."""
+    device = DeviceRef.from_device(ids.device)
+    tokens = EngramTokens(
+        ids=ids,
+        positions=positions,
+        query_start_loc=query_start_loc,
+        dead_mask=dead_mask,
+        lookback=lookback,
+        lookback_dead=lookback_dead,
+    )
+    pending = lookup.full_on_side_stream(
+        tokens, [weight_0, scale_0, weight_1, scale_1], device
+    )
+    return (
+        pending.codes[0],
+        pending.codes[1],
+        pending.scales[0],
+        pending.scales[1],
+    )
+
+
+_hash_gather_side_stream_op = F.functional(_hash_gather_side_stream)
+
+
+def _hash_gather_project_side_stream(
+    ids: TensorValue,
+    positions: TensorValue,
+    query_start_loc: TensorValue,
+    dead_mask: TensorValue,
+    lookback: TensorValue,
+    lookback_dead: TensorValue,
+    weight_0: TensorValue,
+    scale_0: TensorValue,
+    weight_1: TensorValue,
+    scale_1: TensorValue,
+    wkv_weight_0: TensorValue,
+    wkv_b_scales_0: TensorValue,
+    wkv_weight_1: TensorValue,
+    wkv_b_scales_1: TensorValue,
+    *,
+    lookup: EngramLookup,
+) -> tuple[TensorValue, TensorValue]:
+    """Runs ``hash_gather`` and both ``wkv`` GEMMs on the Engram side stream."""
+    device = DeviceRef.from_device(ids.device)
+    tokens = EngramTokens(
+        ids=ids,
+        positions=positions,
+        query_start_loc=query_start_loc,
+        dead_mask=dead_mask,
+        lookback=lookback,
+        lookback_dead=lookback_dead,
+    )
+    return lookup.full_and_project_on_side_stream(
+        tokens,
+        [weight_0, scale_0, weight_1, scale_1],
+        [wkv_weight_0, wkv_weight_1],
+        [wkv_b_scales_0, wkv_b_scales_1],
+        device,
+    )
+
+
+_hash_gather_project_side_stream_op = F.functional(
+    _hash_gather_project_side_stream
+)
+
+
+def _engram_join(
+    anchor: TensorValue,
+    scales_0: TensorValue,
+    scales_1: TensorValue,
+) -> tuple[TensorValue, TensorValue]:
+    """Synchronizes the Engram side stream once ``anchor`` exists."""
+    out = ops.custom(
+        "engram.join",
+        device=anchor.device,
+        values=[anchor, scales_0, scales_1],
+        out_types=[scales_0.type, scales_1.type],
+    )
+    return out[0].tensor, out[1].tensor
+
+
+_engram_join_op = F.functional(_engram_join)
+
+
+def join_engram_side_stream(
+    anchor: Tensor,
+    scales_0: Tensor,
+    scales_1: Tensor,
+) -> tuple[Tensor, Tensor]:
+    """Makes the main stream wait for the Engram side stream at ``anchor``."""
+    joined_0, joined_1 = _engram_join_op(anchor, scales_0, scales_1)
+    return (
+        claim_replicated(joined_0, anchor),
+        claim_replicated(joined_1, anchor),
+    )
+
+
 def _select_ordinal(
     codes: TensorValue, scales: TensorValue, ordinal: TensorValue
 ) -> tuple[TensorValue, TensorValue]:
@@ -448,6 +559,19 @@ class Engram(Module[..., list[Tensor]]):
             claim_replicated(scales, ids),
         )
 
+    def _b_scales_2d(self) -> Tensor:
+        rows, cols = (int(d) for d in self.wkv.scale.shape)
+        return (
+            self.wkv.scale.reshape([rows, 1, cols])
+            .broadcast_to([rows, _SF_VECTOR_SIZE, cols])
+            .reshape([rows * _SF_VECTOR_SIZE, cols])
+        )
+
+    def _interleaved_b_scales(self) -> Tensor:
+        return _interleave_op(
+            self._b_scales_2d(), sf_vector_size=_SF_VECTOR_SIZE
+        )
+
     def _project(self, codes: Tensor, scales: Tensor) -> Tensor:
         """``wkv``: the MXFP8 GEMM from the gathered row to ``[T,25600]``.
 
@@ -466,16 +590,12 @@ class Engram(Module[..., list[Tensor]]):
         # [800,192] -> broadcast each block scale across its 32 output rows
         # -> [25600,192], which SM100 then interleaves into the
         # [200,48,32,4,4] atoms.
-        rows, cols = (int(d) for d in self.wkv.scale.shape)
-        b_scales_2d = (
-            self.wkv.scale.reshape([rows, 1, cols])
-            .broadcast_to([rows, _SF_VECTOR_SIZE, cols])
-            .reshape([rows * _SF_VECTOR_SIZE, cols])
-        )
         if _is_amd_gpu():
-            kv = _gemm_amd_op(codes, self.wkv.weight, scales, b_scales_2d)
+            kv = _gemm_amd_op(
+                codes, self.wkv.weight, scales, self._b_scales_2d()
+            )
             return claim_replicated(kv, codes)
-        b_scales = _interleave_op(b_scales_2d, sf_vector_size=_SF_VECTOR_SIZE)
+        b_scales = self._interleaved_b_scales()
         kv = _gemm_op(
             codes,
             self.wkv.weight,
@@ -486,6 +606,104 @@ class Engram(Module[..., list[Tensor]]):
         )
         # The GEMM wrapper has no sharding rule either.
         return claim_replicated(kv, codes)
+
+    def launch_side_stream(
+        self,
+        tokens: Tensor,
+        positions: Tensor,
+        query_start_loc: Tensor,
+        tables: list[Tensor],
+        lookback: Tensor,
+        lookback_dead: Tensor,
+        dead_mask: Tensor,
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        """Launches both layers' Engram lookup on the side stream."""
+        ids = tokens.cast(DType.int32)
+        qsl = query_start_loc.cast(DType.int32)
+        weight_0, scale_0, weight_1, scale_1 = tables
+        c0, c1, s0, s1 = _hash_gather_side_stream_op(
+            ids,
+            positions,
+            qsl,
+            F.not_equal(dead_mask, 0),
+            lookback,
+            F.not_equal(lookback_dead, 0),
+            weight_0,
+            scale_0,
+            weight_1,
+            scale_1,
+            lookup=self.lookup,
+        )
+        return (
+            claim_replicated(c0, ids),
+            claim_replicated(c1, ids),
+            claim_replicated(s0, ids),
+            claim_replicated(s1, ids),
+        )
+
+    def launch_project_side_stream(
+        self,
+        tokens: Tensor,
+        positions: Tensor,
+        query_start_loc: Tensor,
+        tables: list[Tensor],
+        lookback: Tensor,
+        lookback_dead: Tensor,
+        dead_mask: Tensor,
+        second: Engram,
+    ) -> tuple[Tensor, Tensor]:
+        """Launches both layers' lookup and ``wkv`` projection on the side stream."""
+        ids = tokens.cast(DType.int32)
+        qsl = query_start_loc.cast(DType.int32)
+        weight_0, scale_0, weight_1, scale_1 = tables
+        bs0 = self._interleaved_b_scales()
+        bs1 = second._interleaved_b_scales()
+        kv0, kv1 = _hash_gather_project_side_stream_op(
+            ids,
+            positions,
+            qsl,
+            F.not_equal(dead_mask, 0),
+            lookback,
+            F.not_equal(lookback_dead, 0),
+            weight_0,
+            scale_0,
+            weight_1,
+            scale_1,
+            self.wkv.weight,
+            bs0,
+            second.wkv.weight,
+            bs1,
+            lookup=self.lookup,
+        )
+        return claim_replicated(kv0, ids), claim_replicated(kv1, ids)
+
+    def apply_projected(
+        self,
+        hidden: Tensor,
+        kv: Tensor,
+        dead_mask: Tensor,
+    ) -> Tensor:
+        """Gates an already-projected Engram ``kv`` into ``hidden``."""
+        return engram_gate(
+            hidden,
+            kv,
+            self.q_weight,
+            self.k_weight,
+            dead_mask,
+            self.rms_norm_eps,
+        )
+
+    def apply_operand(
+        self,
+        hidden: Tensor,
+        codes: Tensor,
+        scales: Tensor,
+        dead_mask: Tensor,
+    ) -> Tensor:
+        """Projects and gates a pre-gathered Engram operand into ``hidden``."""
+        return self.apply_projected(
+            hidden, self._project(codes, scales), dead_mask
+        )
 
     def forward(
         self,

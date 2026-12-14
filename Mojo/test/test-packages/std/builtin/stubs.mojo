@@ -551,10 +551,6 @@ struct StringSpan[origin: ImmOrigin](TrivialRegisterPassable):
         self._slice = {}
 
     @always_inline
-    def __init__(out self: StaticString, _kgen: __mlir_type.`!kgen.string`):
-        pass
-
-    @always_inline
     def unsafe_ptr(
         self,
     ) -> Pointer[Byte, origin]:
@@ -633,7 +629,7 @@ def _get_kgen_string[
 def get_static_string[
     string: StaticString, *extra: StaticString
 ]() -> StaticString:
-    return StaticString(_get_kgen_string[string, *extra]())
+    return StaticString(StringLiteral[_get_kgen_string[string, *extra]()]())
 
 
 trait Stringable:
@@ -682,7 +678,7 @@ struct String(ErrorConversionTrait, ImplicitlyCopyable, KeyElement):
     def unsafe_ptr(
         self,
     ) -> Pointer[UInt8, origin_of(self)]:
-        return {}
+        return Pointer[UInt8, origin_of(self)].unsafe_dangling()
 
 
 @stable
@@ -1042,7 +1038,7 @@ trait EnumLike:
 
 # An enum declared in a module `std.builtin._enum` depends on: checking its
 # members resolves `_enum`, which imports this module.
-__enum _StubsEnum:
+enum _StubsEnum:
     case a
     case b
 
@@ -1376,15 +1372,11 @@ struct VariadicList[
             container_origin,
         ]._mlir_type,
     ):
-        # Convert the !lit.ref to a Pointer, then cast to a pointer to
-        # the first element.
+        # Reinterpret the array address as a pointer to its first element.
         var array_up = Pointer(to=Pointer(value)[])
-        var elt_ptr = Pointer[_, ImmUntrackedOrigin](
-            __mlir_op.`pop.array.gep`(
-                array_up._get_kgen_pointer(),
-                Int(0)._mlir_value,
-            )
-        ).unsafe_bitcast[Self._EltPointerType]()
+        var elt_ptr = array_up.unsafe_bitcast[
+            Self._EltPointerType
+        ]().unsafe_origin_cast[ImmUntrackedOrigin]()
         var size_tmp = size  # FIXME: Weird MLIR syntax error?
         self.value = Span(unsafe_ptr=elt_ptr, length=Int(mlir_value=size_tmp))
 
@@ -1509,7 +1501,7 @@ struct Pointer[
     origin: Origin[mut=mut],
     *,
     address_space: AddressSpace = .generic,
-](Defaultable, TrivialRegisterPassable):
+](TrivialRegisterPassable):
     comptime type = Self.T
 
     comptime _mlir_type = __mlir_type[
@@ -1534,17 +1526,11 @@ struct Pointer[
     def _get_kgen_pointer(self) -> Self._mlir_kgen_pointer_type:
         return __mlir_op.`lit.ref.to_pointer`(self._mlir_value)
 
-    def __init__(out self):
-        self = Self(
-            __mlir_attr[`#interp.pointer<0> : `, Self._mlir_kgen_pointer_type]
-        )
-
-    @implicit
     @always_inline("nodebug")
-    def __init__(out self, value: Self._mlir_kgen_pointer_type):
+    def __init__(out self, *, kgen_pointer: Self._mlir_kgen_pointer_type):
         self._mlir_value = __mlir_op.`lit.ref.from_kgen_ptr`[
             _type=Self._mlir_type
-        ](value)
+        ](kgen_pointer)
 
     @always_inline("builtin")
     @implicit
@@ -1577,7 +1563,11 @@ struct Pointer[
 
     @staticmethod
     def unsafe_dangling() -> Self:
-        return Self()
+        return Self(
+            kgen_pointer=__mlir_attr[
+                `#interp.pointer<0> : `, Self._mlir_kgen_pointer_type
+            ]
+        )
 
     def __getitem__(
         self,
@@ -1631,21 +1621,25 @@ struct Pointer[
     def unsafe_bitcast[
         U: AnyType
     ](self) -> Pointer[U, Self.origin, address_space=Self.address_space]:
-        return __mlir_op.`pop.pointer.bitcast`[
-            _type=Pointer[
-                U, Self.origin, address_space=Self.address_space
-            ]._mlir_kgen_pointer_type,
-        ](self._get_kgen_pointer())
+        return Pointer[U, Self.origin, address_space=Self.address_space](
+            kgen_pointer=__mlir_op.`pop.pointer.bitcast`[
+                _type=Pointer[
+                    U, Self.origin, address_space=Self.address_space
+                ]._mlir_kgen_pointer_type,
+            ](self._get_kgen_pointer())
+        )
 
     @always_inline("nodebug")
     def unsafe_address_space_cast[
         target_address_space: AddressSpace = Self.address_space,
     ](self) -> Pointer[Self.T, Self.origin, address_space=target_address_space]:
-        return __mlir_op.`pop.pointer.bitcast`[
-            _type=Pointer[
-                Self.T, Self.origin, address_space=target_address_space
-            ]._mlir_kgen_pointer_type,
-        ](self._get_kgen_pointer())
+        return Pointer[Self.T, Self.origin, address_space=target_address_space](
+            kgen_pointer=__mlir_op.`pop.pointer.bitcast`[
+                _type=Pointer[
+                    Self.T, Self.origin, address_space=target_address_space
+                ]._mlir_kgen_pointer_type,
+            ](self._get_kgen_pointer())
+        )
 
     comptime _OriginCastType[
         target_mut: Bool, //, target_origin: Origin[mut=target_mut]
@@ -1690,7 +1684,11 @@ struct Pointer[
         origin=origin_of(Self.origin, other_type.origin),
         address_space=Self.address_space,
     ]:
-        return {self._get_kgen_pointer()}  # allow kgen.pointer to convert.
+        return Pointer[
+            T=Self.T,
+            origin=origin_of(Self.origin, other_type.origin),
+            address_space=Self.address_space,
+        ](kgen_pointer=self._get_kgen_pointer())
 
 
 struct Tuple[*element_types: Movable](

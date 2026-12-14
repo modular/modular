@@ -107,7 +107,9 @@ def _virtual_devices(n_devices: int) -> Iterator[None]:
 
 
 def _dp_text_config(
-    replay: bool = False, lookback_history: bool = False
+    replay: bool = False,
+    lookback_history: bool = False,
+    engram_layer_ids: tuple[int, ...] = (0, 1),
 ) -> SimpleNamespace:
     """The synthetic text config, plus its two Engram layers.
 
@@ -140,6 +142,9 @@ def _dp_text_config(
         text.num_hidden_layers = 4
         text.compress_ratios = [0, 1, 0, 0]
         text.decoder_replay = True
+    elif max(engram_layer_ids) >= text.num_hidden_layers:
+        text.num_hidden_layers = max(engram_layer_ids) + 1
+        text.compress_ratios = [0, 1] + [0] * (text.num_hidden_layers - 2)
     if lookback_history:
         text.engram_lookback_history = True
     text.index_n_heads = 32
@@ -151,8 +156,8 @@ def _dp_text_config(
     text.o_groups = 8
     text.candidate_block_size = 8
     layout = EngramLayout(
-        layer_ids=(0, 1),
-        num_embeddings=(0, 0),
+        layer_ids=engram_layer_ids,
+        num_embeddings=(0,) * len(engram_layer_ids),
         max_ngram_size=4,
         n_heads=8,
         head_dim=256,
@@ -160,7 +165,7 @@ def _dp_text_config(
         pad_token_id=2,
         vocab_size=20_000,
     )
-    text.engram_layer_ids = [0, 1]
+    text.engram_layer_ids = list(engram_layer_ids)
     text.engram_num_embeddings = [int(p.sum()) for p in layout.primes]
     text.engram_max_ngram_size = 4
     text.engram_n_heads = 8
@@ -244,9 +249,10 @@ def _build_dp4_ep4(
     replay: bool = False,
     lookback_history: bool = False,
     image_token_id: int | None = None,
+    engram_layer_ids: tuple[int, ...] = (0, 1),
 ) -> tuple[DeepseekV41, V41Config, list[TensorType | BufferType]]:
     """The DP4+EP4 module, its interface config and its compile inputs."""
-    text = _dp_text_config(replay, lookback_history)
+    text = _dp_text_config(replay, lookback_history, engram_layer_ids)
     interface = V41Config.from_hf({"text_config": vars(text)})
     device_refs = [DeviceRef.GPU(i) for i in range(_DP)]
     kv = build_kv_params(
@@ -287,11 +293,12 @@ def _stage_dp4_ep4(
     replay: bool = False,
     lookback_history: bool = False,
     image_token_id: int | None = None,
+    engram_layer_ids: tuple[int, ...] = (0, 1),
 ) -> str:
     """Traces the DP4+EP4 graph and returns its staged text."""
     with _virtual_devices(_DP):
         module, _, inputs = _build_dp4_ep4(
-            replay, lookback_history, image_token_id
+            replay, lookback_history, image_token_id, engram_layer_ids
         )
         return str(module.trace(*inputs))
 
@@ -471,3 +478,34 @@ def test_dp4_ep4_graph_rotates_the_query_in_the_attention(
     assert attention
     assert all(name.endswith(".rope_q") for name in attention), attention
     assert sum(attention.values()) == layers * _DP
+
+
+def test_dp4_ep4_engram_side_stream_overlaps_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``MAX_DSV41_ENGRAM_SIDE_STREAM=1`` stages one side-stream lookup + join."""
+    from max.pipelines.architectures.deepseekV41.model_config import (
+        ENGRAM_SIDE_STREAM_ENV,
+    )
+
+    monkeypatch.delenv(ENGRAM_SIDE_STREAM_ENV, raising=False)
+    plain = _stage_dp4_ep4(engram_layer_ids=(1, 2))
+    monkeypatch.setenv(ENGRAM_SIDE_STREAM_ENV, "1")
+    overlapped = _stage_dp4_ep4(engram_layer_ids=(1, 2))
+
+    plain_ops = Counter(_CUSTOM_OP.findall(plain))
+    overlapped_ops = Counter(_CUSTOM_OP.findall(overlapped))
+    assert "mo.sequence" not in plain
+    assert plain_ops["engram.join"] == 0
+    assert "mo.sequence" in overlapped
+    assert overlapped_ops["engram.join"] == _DP
+    # One hash_gather per device instead of one per (device, engram_layer).
+    plain_gathers = (
+        plain_ops["engram.hash_gather"] + plain_ops["engram.hash_gather_host"]
+    )
+    ovl_gathers = (
+        overlapped_ops["engram.hash_gather"]
+        + overlapped_ops["engram.hash_gather_host"]
+    )
+    assert plain_gathers == 2 * _DP
+    assert ovl_gathers == _DP

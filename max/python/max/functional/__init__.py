@@ -105,7 +105,7 @@ from .creation_ops import (
     zeros,
     zeros_like,
 )
-from .dispatch import call_on_mesh
+from .dispatch import _op, call_on_mesh
 from .einsum import einsum
 from .print import print
 from .spmd_ops import (
@@ -222,6 +222,7 @@ from .spmd_ops import (
     transpose,
     trunc,
     unsqueeze,
+    vocab_shard_lookup,
     where,
     while_loop,
 )
@@ -380,6 +381,7 @@ __all__ = [
     "uniform",
     "uniform_like",
     "unsqueeze",
+    "vocab_shard_lookup",
     "where",
     "while_loop",
     "zeros",
@@ -426,6 +428,7 @@ def _load_custom_extensions(
     graph._import_kernels(paths)
 
 
+@_op
 def custom(
     name: str,
     device: Device | DeviceRef,
@@ -485,6 +488,7 @@ def custom(
         ]
 
 
+@_op
 def inplace_custom(
     name: str,
     device: Device | DeviceRef,

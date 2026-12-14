@@ -91,6 +91,8 @@ kgen.generator @FLIP() -> index {
   hlcf.return %0 : index
 } <linkageName = #kgen.linkage_name<"1bar" : !kgen.string, false>>
 
+// CHECK-DAG: #interp.memory_handle<{{.*}}ModuleID ={{.*}}define dso_local ptx_kernel void @bar_hello(
+// CHECK-DAG: #interp.memory_handle<{{.*}}ModuleID ={{.*}}define dso_local ptx_kernel void @_1bar_hello(
 // CHECK-LABEL: kgen.func export @entry
 kgen.generator export @entry() {
   kgen.param.declare *"foo()": () -> index = <@FOO>
@@ -110,22 +112,18 @@ kgen.generator export @entry() {
   // get_linkage_name call on "x" also produces no hash (mangle=false on @FOO),
   // so the outer name is just the concatenation of the sanitized inner name and
   // "_hello".
-  // CHECK: ModuleID =
-  // CHECK-SAME: define dso_local ptx_kernel void @bar_hello(
   %1 = kgen.compile_offload<
           nvptx, 2, "", "",
           :() -> !kgen.none @HELLO<:() -> index *"foo()">
-       > : !kgen.struct<(string, string)>
+       > : !kgen.struct<(pointer<none>, scalar<index>, pointer<none>, scalar<index>)>
 
   // Check that inside the offloaded module, the PTX kernel is given the right name.
   // @FLIP has mangle=false with a digit-leading name ("1bar"), which the
   // get_linkage_name sanitizer normalises to "_1bar". @HELLO (mangle=false)
   // concatenates that with "_hello" → "_1bar_hello", no hash suffix.
-  // CHECK: ModuleID =
-  // CHECK-SAME: define dso_local ptx_kernel void @_1bar_hello(
   %2 = kgen.compile_offload<
           nvptx, 2, "", "",
           :() -> !kgen.none @HELLO<:() -> index *"flip()">
-       > : !kgen.struct<(string, string)>
+       > : !kgen.struct<(pointer<none>, scalar<index>, pointer<none>, scalar<index>)>
   hlcf.return
 }

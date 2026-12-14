@@ -5,13 +5,6 @@ load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_mojo//mojo:providers.bzl", "MojoInfo", "MojoToolchainInfo")
 load("@rules_mojo//mojo/private:utils.bzl", "parse_env")  # buildifier: disable=bzl-visibility
 
-MojoBuildEnvInfo = provider(
-    doc = "Extra environment variables to merge into Mojo build-tool action envs.",
-    fields = {
-        "env": "dict[str, str] merged into the env of actions that invoke mojo as a build tool",
-    },
-)
-
 def _mojo_toolchain_impl(ctx):
     precompile_files = []
     for dep in ctx.attr.precompile_tools + [ctx.attr.mojo]:
@@ -53,12 +46,6 @@ def _mojo_toolchain_impl(ctx):
         build_env["MODULAR_COMPILER_PLUGINS"] = "$(location " + str(ctx.attr.compiler_plugin.label) + ")"
         build_files.append(depset([ctx.file.compiler_plugin]))
         build_targets.append(ctx.attr.compiler_plugin)
-
-    # Let a plugin contribute extra build-action env (e.g. a plugin-specific SDK
-    # lib path) so it reaches only mojo build actions, not a global --action_env
-    # that would pollute every action's cache key.
-    if ctx.attr.extra_build_env:
-        build_env.update(ctx.attr.extra_build_env[MojoBuildEnvInfo].env)
 
     # Expose driver plugins for test runtime.  The runtime_env and
     # extra_runfiles fields are merged by rules_mojo into RunEnvironmentInfo
@@ -173,13 +160,6 @@ mojo_toolchain = rule(
             cfg = "target",
             doc = "Optional driver plugins (.so) to set via MODULAR_DRIVER_PLUGINS at test runtime, each mapped to an optional name to register it under.",
         ),
-        # TODO: Unify with `build_env`
-        "extra_build_env": attr.label(
-            mandatory = False,
-            providers = [MojoBuildEnvInfo],
-            cfg = "target",
-            doc = "Optional target providing MojoBuildEnvInfo with extra build-action env vars.",
-        ),
         "_macos_constraint": attr.label(
             default = Label("@platforms//os:macos"),
         ),
@@ -189,17 +169,4 @@ mojo_toolchain = rule(
         config_common.toolchain_type("@rules_mojo//:gpu_toolchain_type", mandatory = False),
     ],
     fragments = ["cpp", "apple"],
-)
-
-def _mojo_build_env_impl(ctx):
-    return [MojoBuildEnvInfo(env = ctx.attr.env)]
-
-mojo_build_env = rule(
-    implementation = _mojo_build_env_impl,
-    attrs = {
-        "env": attr.string_dict(
-            doc = "Environment variables to merge into Mojo build-tool actions.",
-        ),
-    },
-    doc = "Vends extra build-action env vars to mojo_toolchain via MojoBuildEnvInfo.",
 )

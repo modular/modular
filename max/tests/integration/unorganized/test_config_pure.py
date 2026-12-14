@@ -1626,47 +1626,6 @@ def test_validate_and_resolve_overlap_scheduler__no_auto_enable_for_non_text_gen
 
 
 @mock_pipeline_config_resolve
-def test_validate_and_resolve_overlap_scheduler__no_device_graph_capture_for_prefill_only(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Device graph capture is not supported for prefill-only workers."""
-    arch_name = "LlamaForCausalLM"
-    monkeypatch.setattr(
-        MAXModelConfig, "architecture_name", property(lambda self: arch_name)
-    )
-    arch = _serve_optimization_arch(arch_name)
-    monkeypatch.setattr(
-        "max.pipelines.lib.config.config.accelerator_api",
-        Mock(return_value="cuda"),
-    )
-
-    config = PipelineConfig(
-        models=ModelManifest(
-            {
-                "main": MAXModelConfig(
-                    model_path="test/model",
-                    device_specs=[DeviceSpec.accelerator()],
-                )
-            }
-        ),
-        runtime=PipelineRuntimeConfig(
-            max_batch_size=16,
-            pipeline_role="prefill_only",
-        ),
-    )
-    device_graph_capture, enable_overlap_scheduler = (
-        _resolve_overlap_and_device_graph_capture(
-            config.runtime, config.sampling, config.lora, config.model, arch
-        )
-    )
-
-    # Overlap scheduling should be auto-enabled for prefill_only.
-    assert enable_overlap_scheduler is True
-    # But device graph capture should NOT be auto-enabled.
-    assert device_graph_capture is False
-
-
-@mock_pipeline_config_resolve
 def test_validate_and_resolve_overlap_scheduler__auto_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1770,30 +1729,6 @@ def test_validate_and_resolve_overlap_scheduler__auto_override(
     )
     assert enable_overlap_scheduler is False
 
-    # Auto-enable for DI pipeline roles (prefill_only, decode_only)
-    for role in ("prefill_only", "decode_only"):
-        config = PipelineConfig(
-            models=ModelManifest(
-                {
-                    "main": MAXModelConfig(
-                        model_path="test/model",
-                        device_specs=[DeviceSpec.accelerator()],
-                    )
-                }
-            ),
-            runtime=PipelineRuntimeConfig(pipeline_role=role),
-        )
-        _device_graph_capture, enable_overlap_scheduler = (
-            _resolve_overlap_and_device_graph_capture(
-                config.runtime,
-                config.sampling,
-                config.lora,
-                config.model,
-                llama_arch,
-            )
-        )
-        assert enable_overlap_scheduler is True
-
     # Don't auto-enable for unknown architectures that keep default support.
     other_arch = _serve_optimization_arch("SomeOtherArchitecture")
     config = PipelineConfig(
@@ -1892,28 +1827,6 @@ def test_validate_and_resolve_overlap_scheduler__validate(
         _resolve_overlap_and_device_graph_capture(
             config.runtime, config.sampling, config.lora, config.model, None
         )
-
-    # prefill_only with overlap scheduler is now allowed (experimental).
-    config = PipelineConfig(
-        models=ModelManifest(
-            {
-                "main": MAXModelConfig(
-                    model_path="test/model",
-                    device_specs=[DeviceSpec.accelerator()],
-                )
-            }
-        ),
-        runtime=PipelineRuntimeConfig(
-            pipeline_role="prefill_only",
-            enable_overlap_scheduler=True,
-        ),
-    )
-    _device_graph_capture, enable_overlap_scheduler = (
-        _resolve_overlap_and_device_graph_capture(
-            config.runtime, config.sampling, config.lora, config.model, None
-        )
-    )
-    assert enable_overlap_scheduler is True
 
     # Error out if user tries to enable overlap scheduler with variable logits
     config = PipelineConfig(

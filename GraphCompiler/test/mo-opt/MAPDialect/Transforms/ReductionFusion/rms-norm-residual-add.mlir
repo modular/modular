@@ -9,7 +9,7 @@
 // CHECK:         outputs (%[[Y:.*]]: !mo.tensor<[8, 4096], bf16>, %[[H:.*]]: !mo.tensor<[8, 4096], bf16>)
 // CHECK:         map.iter.reduce
 // CHECK:         %[[C:.*]] = map.iter.cache index (%[[K:.*]]: !map.index<2>) -> bf16 {
-// CHECK:           %[[HV:.*]] = map.call.elementwise @builtin_kernels.elementwise.Add(%[[K]],
+// CHECK:           %[[HV:.*]] = map.call.elementwise @builtin_kernels.elementwise.Add(%{{[[:alnum:]_]+}}, %{{[[:alnum:]_]+}}) : bf16, bf16 -> bf16
 // CHECK-NEXT:      map.store %[[H]][%[[K]]] = %[[HV]]
 // CHECK-NEXT:      map.yield %[[HV]] : bf16
 // CHECK:         map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%[[I:.*]]: !map.index<2>) -> f32 {
@@ -60,5 +60,22 @@ mo.graph @residualOfNextLayer(%x: !mo.tensor<[8, 128], f32>, %r: !mo.tensor<[8, 
   %y = mo.composite.reduce.rms_norm(%h, %w2) {epsilon = #M.dense_array<1.0e-05> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>, multiply_before_cast = true} : (!mo.tensor<[8, 128], f32>, !mo.tensor<[128], f32>) -> !mo.tensor<[8, 128], f32>
   %a = mo.custom [symbol = "map_lower_partial_fused_inputs", device = #M.device_ref<"cpu", 0>](%r, %y) : (!mo.tensor<[8, 128], f32>, !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], f32>
   %z = mo.add(%h, %a) : !mo.tensor<[8, 128], f32>
+  mo.output %z : !mo.tensor<[8, 128], f32>
+}
+
+// A scale between the two norms fuses too: both norms, the scale and the
+// residual add after them are one rowwise kernel.
+// CHECK-LABEL: mo.graph @residualScaled
+// CHECK:       map.iter.rowwise<[8, 128], axis = 1>
+// CHECK-NOT:   map.iter.rowwise
+// CHECK-NOT:   map.iter.elementwise
+// CHECK:       mo.output
+mo.graph @residualScaled(%x: !mo.tensor<[8, 128], f32>, %r: !mo.tensor<[8, 128], f32>, %s: !mo.tensor<[1], f32>, %w1: !mo.tensor<[128], f32>, %w2: !mo.tensor<[128], f32>) -> !mo.tensor<[8, 128], f32> {
+  %n1 = mo.composite.reduce.rms_norm(%x, %w1) {epsilon = #M.dense_array<1.0e-05> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>, multiply_before_cast = true} : (!mo.tensor<[8, 128], f32>, !mo.tensor<[128], f32>) -> !mo.tensor<[8, 128], f32>
+  %h = mo.add(%n1, %r) : !mo.tensor<[8, 128], f32>
+  %s_b = mo.static.broadcast_to(%s) : !mo.tensor<[1], f32> -> !mo.tensor<[8, 128], f32>
+  %hs = mo.mul(%h, %s_b) : !mo.tensor<[8, 128], f32>
+  %y = mo.composite.reduce.rms_norm(%hs, %w2) {epsilon = #M.dense_array<1.0e-05> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>, multiply_before_cast = true} : (!mo.tensor<[8, 128], f32>, !mo.tensor<[128], f32>) -> !mo.tensor<[8, 128], f32>
+  %z = mo.add(%y, %hs) : !mo.tensor<[8, 128], f32>
   mo.output %z : !mo.tensor<[8, 128], f32>
 }

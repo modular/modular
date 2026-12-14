@@ -1,9 +1,9 @@
 # Contributing new model architectures
 
 MAX comes with built-in support for many popular model architectures like
-`Gemma3ForCausalLM`, `Qwen2ForCausalLM`, and `LlamaForCausalLM`. You can also
-contribute new model architectures you can then serve natively with MAX
-using the `max serve` command.
+`Gemma4ForConditionalGeneration`, `Qwen2ForCausalLM`, and `LlamaForCausalLM`.
+You can also contribute new model architectures you can then serve natively
+with MAX using the `max serve` command.
 
 This document walks through the process to create a new model architecture and
 register it with MAX for serving. It's focused on the project setup and
@@ -24,11 +24,6 @@ An architecture ships in one of two places:
   generation ship this way. A config or layer that built-in architectures also
   read lives in a neutral built-in package, such as
   `architectures/gemma_common/`, which both trees import.
-
-[Contribute a model to MAX
-Contrib](https://max.modular.com/develop/contrib-models/) covers the community
-layout, the neutral packages that built-in consumers import, registration, and
-what MAX 27.1 requires of an architecture.
 
 ## 1. Set up your development environment
 
@@ -156,7 +151,7 @@ verification workflow:
 ./bazelw run //max/tests/integration/tools:generate_llm_logits -- \
   --device gpu \
   --framework max \
-  --pipeline gemma3-1b \
+  --pipeline meta-llama/Llama-3.1-8B-Instruct \
   --encoding bfloat16 \
   --output /tmp/max-logits.json
 
@@ -164,7 +159,7 @@ verification workflow:
 ./bazelw run //max/tests/integration/tools:generate_llm_logits -- \
   --device gpu \
   --framework torch \
-  --pipeline gemma3-1b \
+  --pipeline meta-llama/Llama-3.1-8B-Instruct \
   --encoding bfloat16 \
   --output /tmp/torch-logits.json
 
@@ -179,7 +174,7 @@ verification workflow:
 
 # Run verification pipeline directly (combines all steps)
 ./bazelw run //max/tests/integration/accuracy:verify_pipelines -- \
-  --pipeline Gemma-3-1B-bfloat16 \
+  --pipeline meta-llama/Llama-3.1-8B-Instruct-bfloat16 \
   --devices='gpu'
 ```
 

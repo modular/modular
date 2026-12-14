@@ -16,8 +16,9 @@ from std.collections import Optional
 from std.math import ceildiv, floor, gcd
 from std.os import getenv
 from std.sys import argv, get_defined_bool, get_defined_string
+from std.builtin._enum import EnumLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
-from std.memory import bitcast
+from std.memory import MutOpaquePointer, bitcast
 from std.benchmark import (
     Bench,
     Bencher,

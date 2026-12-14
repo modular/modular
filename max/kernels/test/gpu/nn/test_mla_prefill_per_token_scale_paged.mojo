@@ -293,13 +293,13 @@ def run_test_paged_prefill_per_token_scale[
     # values so per-batch col_offsets are 4-aligned for the q_scale and
     # k_scale FP32 TMA loads.
     # ------------------------------------------------------------------
-    var input_row_offsets_host = List(
+    var input_row_offsets_host = List[UInt32](
         length=batch_size + 1,
-        fill_with=lambda (i: Int) -> UInt32: UInt32(i * seq_len_padded),
+        fill_with=lambda i: UInt32(i * seq_len_padded),
     )
-    var cache_row_offsets_host = List(
+    var cache_row_offsets_host = List[UInt32](
         length=batch_size + 1,
-        fill_with=lambda (i: Int) -> UInt32: UInt32(i * num_keys_padded),
+        fill_with=lambda i: UInt32(i * num_keys_padded),
     )
 
     # ------------------------------------------------------------------

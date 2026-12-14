@@ -35,6 +35,8 @@ from max.nn.common_layers.quant_linear import QuantizedLinear, QuantizedMLP
 from max.nn.legacy.quant_config import QuantConfig
 from max.tensor import Tensor
 
+from .fp8_block import checkpoint_linear
+
 
 class MistralLarge4MLP(QuantizedMLP):
     """``w2(silu(w1(x)) * w3(x))``."""
@@ -64,23 +66,14 @@ class MistralLarge4MLP(QuantizedMLP):
         # the checkpoint's three instead.
         self.hidden_dim = hidden_dim
         self.feed_forward_length = feed_forward_length
-        self.w1 = QuantizedLinear(
-            in_dim=hidden_dim,
-            out_dim=feed_forward_length,
-            bias=False,
-            quant_config=quant_config,
+        self.w1 = checkpoint_linear(
+            hidden_dim, feed_forward_length, quant_config
         )
-        self.w3 = QuantizedLinear(
-            in_dim=hidden_dim,
-            out_dim=feed_forward_length,
-            bias=False,
-            quant_config=quant_config,
+        self.w3 = checkpoint_linear(
+            hidden_dim, feed_forward_length, quant_config
         )
-        self.w2 = QuantizedLinear(
-            in_dim=feed_forward_length,
-            out_dim=hidden_dim,
-            bias=False,
-            quant_config=quant_config,
+        self.w2 = checkpoint_linear(
+            feed_forward_length, hidden_dim, quant_config
         )
 
     def forward(self, x: Tensor) -> Tensor:

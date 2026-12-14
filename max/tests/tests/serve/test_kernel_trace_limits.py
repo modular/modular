@@ -22,7 +22,6 @@ import pytest
 from max.pipelines.lib import (
     PipelineArgs,
     PipelineConfig,
-    PipelineRole,
     ProfilingConfig,
 )
 from max.serve.config import Settings
@@ -112,7 +111,6 @@ def test_warns_once_per_raised_limit_in_use(
     with caplog.at_level(logging.WARNING, logger="max.serve"):
         model_worker._warn_raised_kernel_trace_limits(
             ProfilingConfig.model_validate(limits),
-            "prefill_and_decode",
             kernel_capture=capture,
         )
     assert [r.getMessage().split(" ")[0] for r in caplog.records] == [
@@ -130,41 +128,22 @@ def test_no_link_warning_without_exported_spans(
     with caplog.at_level(logging.WARNING, logger="max.serve"):
         model_worker._warn_raised_kernel_trace_limits(
             ProfilingConfig(kernel_trace_max_batch_links=129),
-            "prefill_and_decode",
-            kernel_capture=False,
-        )
-    assert caplog.records == []
-
-
-def test_no_link_warning_in_a_disaggregated_worker(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Disaggregated schedulers emit no ``max.batch`` spans."""
-    monkeypatch.setattr(_tracing, "batch_spans_enabled", lambda: True)
-    monkeypatch.setattr(_log_context, "tracing_enabled", lambda: True)
-    with caplog.at_level(logging.WARNING, logger="max.serve"):
-        model_worker._warn_raised_kernel_trace_limits(
-            ProfilingConfig(kernel_trace_max_batch_links=129),
-            "decode_only",
             kernel_capture=False,
         )
     assert caplog.records == []
 
 
 @pytest.mark.parametrize(
-    ("headers", "role", "permitted", "expected"),
+    ("headers", "permitted", "expected"),
     [
-        (False, "prefill_and_decode", True, False),
-        (True, "decode_only", True, False),
-        (True, "prefill_and_decode", False, False),
-        (True, "prefill_and_decode", True, True),
+        (False, True, False),
+        (True, False, False),
+        (True, True, True),
     ],
 )
 def test_worker_builds_a_capture_only_when_permitted(
     monkeypatch: pytest.MonkeyPatch,
     headers: bool,
-    role: PipelineRole,
     permitted: bool,
     expected: bool,
 ) -> None:
@@ -173,7 +152,7 @@ def test_worker_builds_a_capture_only_when_permitted(
         _kernel_capture, "configure_kernel_capture", lambda settings: permitted
     )
     limits = ProfilingConfig()
-    capture = model_worker._configure_kernel_capture(Settings(), role, limits)
+    capture = model_worker._configure_kernel_capture(Settings(), limits)
     assert (capture and capture._limits) is (limits if expected else None)
 
 

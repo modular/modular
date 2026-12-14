@@ -35,6 +35,30 @@ modular_py_test(
     ],
 )
 
+# The data-parallel shared expert with and without
+# MAX_DSV41_FUSED_SHARED_FFN: the same bits at decode M and past it.
+modular_py_test(
+    name = "test_fused_shared_ffn_gpu",
+    size = "large",
+    srcs = ["test_fused_shared_ffn_gpu.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "8",
+    },
+    gpu_constraints = ["//:b200_gpu"],
+    tags = [
+        "gpu",
+    ],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/pipelines/architectures/deepseekV41",
+        requirement("ml-dtypes"),
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
 # The grouped wo_a's group-rank requirements per arm: the 128-row
 # interleave constraint is the block-diagonal launch's alone, so a rank
 # that is a whole 32-row scale block traces (graph construction only,

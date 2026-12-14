@@ -28,16 +28,12 @@ def add_non_negative(acc: Int, x: Int) raises NegativeElement -> Int:
 
 # Compiles only if a non-raising folder makes `fold` non-raising.
 def scaled_sum(nums: List[Int], scale: Int) -> Int:
-    return iter(nums).fold(
-        0, lambda (acc: Int, x: Int) {scale} -> Int: acc + x * scale
-    )
+    return iter(nums).fold(0, lambda acc, x {scale}: acc + x * scale)
 
 
 def test_fold_visits_elements_in_order() raises:
     var digits = [1, 2, 3]
-    var number = iter(digits).fold(
-        0, lambda (acc: Int, x: Int) -> Int: acc * 10 + x
-    )
+    var number = iter(digits).fold(0, lambda acc, x: acc * 10 + x)
     assert_equal(number, 123)
 
 

@@ -187,7 +187,7 @@ def test_fused_qk_rope[
 
     # Create input_row_offsets tensor using TileTensor.
     var input_row_offsets_stack = Array[UInt32, batch_size + 1](
-        fill_with=lambda (i: Int) -> UInt32: UInt32(i * seq_len)
+        fill_with=lambda i: UInt32(i * seq_len)
     )
     var input_row_offsets = TileTensor(
         input_row_offsets_stack, input_row_offsets_layout

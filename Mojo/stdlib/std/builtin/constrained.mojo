@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Implements compile-time constraint helpers used by trait conformance checks.
 """
-from std.collections.string.string_span import _get_kgen_string
+from std.collections.string.string_span import get_static_string
 from std.reflection import reflect
 from std.reflection.type_info import _unqualified_type_name
 
@@ -36,18 +36,16 @@ def _constrained_conforms_to[
     # Construct a message like:
     #     List(Equatable) conformance requires Foo(Equatable) conformance, which
     #     is not satisfied.
-    comptime assert cond, StaticString(
-        _get_kgen_string[
-            parent_type_name,
-            "(",
-            parent_conforms_to_trait_name,
-            ") conformance requires ",
-            elem_type_name,
-            "(",
-            elem_conforms_to_trait_name,
-            ") conformance, which is not satisfied.",
-        ]()
-    )
+    comptime assert cond, get_static_string[
+        parent_type_name,
+        "(",
+        parent_conforms_to_trait_name,
+        ") conformance requires ",
+        elem_type_name,
+        "(",
+        elem_conforms_to_trait_name,
+        ") conformance, which is not satisfied.",
+    ]()
 
 
 @inline(.nodebug)
@@ -85,30 +83,26 @@ def _field_conforms_to_error[
     # can't handle non-struct types.
     comptime if reflect[FieldType].is_struct():
         comptime field_type_name = _unqualified_type_name[FieldType]()
-        return StaticString(
-            _get_kgen_string[
-                "Could not derive ",
-                parent_conforms_to,
-                " for ",
-                parent_type_name,
-                " - member field `",
-                field_name,
-                ": ",
-                field_type_name,
-                "` does not implement ",
-                field_conforms_to,
-            ]()
-        )
+        return get_static_string[
+            "Could not derive ",
+            parent_conforms_to,
+            " for ",
+            parent_type_name,
+            " - member field `",
+            field_name,
+            ": ",
+            field_type_name,
+            "` does not implement ",
+            field_conforms_to,
+        ]()
     else:
-        return StaticString(
-            _get_kgen_string[
-                "Could not derive ",
-                parent_conforms_to,
-                " for ",
-                parent_type_name,
-                " - member field `",
-                field_name,
-                "` does not implement ",
-                field_conforms_to,
-            ]()
-        )
+        return get_static_string[
+            "Could not derive ",
+            parent_conforms_to,
+            " for ",
+            parent_type_name,
+            " - member field `",
+            field_name,
+            "` does not implement ",
+            field_conforms_to,
+        ]()

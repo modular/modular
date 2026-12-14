@@ -38,11 +38,15 @@ from pydantic import (
 
 from .backend_names import Backend
 from .datasets import (
-    DatasetMode,
     DistributionParameter,
     TurnSelector,
 )
 from .goodput import GoodputTargets, goodput_tokens
+from .tasks import (
+    PIXEL_GENERATION_TASKS,
+    VIDEO_GENERATION_TASKS,
+    BenchmarkTask,
+)
 from .utils import int_or_none, parse_comma_separated
 from .video_schema import VideoRequestSchema, get_video_request_schema
 
@@ -139,28 +143,6 @@ CACHE_RESET_ENDPOINT_MAP: Mapping[Backend, str] = {
     "tokenspeed": "/flush_cache",
     "tokenspeed-chat": "/flush_cache",
 }
-
-BenchmarkTask = Literal[
-    "text-generation",
-    "text-to-image",
-    "image-to-image",
-    "text-to-video",
-    "image-to-video",
-]
-
-PIXEL_GENERATION_TASKS: tuple[BenchmarkTask, ...] = (
-    "text-to-image",
-    "image-to-image",
-    "text-to-video",
-    "image-to-video",
-)
-
-# Pixel-generation tasks that emit video. These route to the dedicated video
-# endpoints on backends that have one (see VIDEO_GEN_DEFAULT_ENDPOINT).
-VIDEO_GENERATION_TASKS: tuple[BenchmarkTask, ...] = (
-    "text-to-video",
-    "image-to-video",
-)
 
 # Default endpoint per backend for pixel generation tasks.
 # Backends not listed here do not support pixel generation.
@@ -319,11 +301,6 @@ class BaseBenchmarkConfig(ConfigFileModel):
     dataset_path: str | None = Field(
         default=None,
         description="Path to the dataset.",
-    )
-
-    dataset_mode: DatasetMode = Field(
-        default="huggingface",
-        description="Mode for loading the dataset: LOCAL (from local path/env var) or HUGGINGFACE (HuggingFace Hub).",
     )
 
     # Basic workload parameters
@@ -1296,6 +1273,12 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
     workload_stats_json: str | None = Field(
         default=None,
         description="Write the statistics of the requests the workload would send (lengths by turn, long-context shares, tool, image and structured-output shares) as JSON to this path. Combine with --dry-run to get them without a server. With --warmup-multiturn, describes the sampled workload before warmup picks drop candidate sessions, so the run sends fewer requests than reported. After a real run with a single --max-concurrency and --request-rate, the file is rewritten with the engine state the run measured (see --engine-state-json), unless more than 1% of the requests failed.",
+        json_schema_extra={"group": "Control Flags"},
+    )
+
+    workload_sessions_json: str | None = Field(
+        default=None,
+        description="With --dry-run on a multi-turn chat workload, write every session the client would start, in launch order, as JSON to this path: per turn the prompt as token spans (tool block, shared system prompt, own history, replies), the new input, the output budget and the delay, plus the warm-up picks and their pre-run request. Needs a single --max-concurrency and --request-rate, because the warm-up pick depends on the load.",
         json_schema_extra={"group": "Control Flags"},
     )
 

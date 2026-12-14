@@ -246,6 +246,9 @@ __async def invalid_sb_value_variadic(*value: SBValue):
 __async def borrowed_generic_arg[T: AnyType](value: T):
     pass
 
+# expected-error @+1 {{'raises' is not supported on an '__async' function; remove 'raises' and handle the error inside the function}}
+__async def async_cannot_raise() raises: pass
+
 def valid_sbvalue_borrow(value: SBValue):
     _ = borrowed_generic_arg(value)
 

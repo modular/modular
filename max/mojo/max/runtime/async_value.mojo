@@ -21,6 +21,7 @@ backing memory alive (for example, inside the `OwnedByteBuffer` and
 """
 
 from std.ffi import external_call
+from std.memory import OpaquePointer
 
 from max.gpu.host import DeviceBuffer
 

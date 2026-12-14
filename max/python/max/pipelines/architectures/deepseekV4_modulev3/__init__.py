@@ -13,5 +13,10 @@
 """DeepSeek-V4 on ModuleV3 (eager ``max.nn``), with tensor parallelism."""
 
 from .arch import deepseekV4_modulev3_arch
+from .model_config import DeepseekV4Config, KVLeafSpec
 
-__all__ = ["deepseekV4_modulev3_arch"]
+__all__ = [
+    "DeepseekV4Config",
+    "KVLeafSpec",
+    "deepseekV4_modulev3_arch",
+]

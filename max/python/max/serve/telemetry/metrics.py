@@ -300,60 +300,11 @@ SERVE_METRICS: dict[str, SupportedInstruments] = {
             "release and response publication; excludes batch construction."
         ),
     ),  # type: ignore
-    "max.di.decode_admission_queue_wait_time": _meter.create_histogram(
-        "max.di.decode_admission_queue_wait_time",
-        unit="ms",
-        description=(
-            "Time a request spends in the decode node's admission queue before dispatch to prefill."
-        ),
-    ),  # type: ignore
-    "max.di.decode_send_time": _meter.create_histogram(
-        "max.di.decode_send_time",
-        unit="ms",
-        description=(
-            "Time to build and send a prefill request on the decode side (struct construction, serialization, ZMQ enqueue)."
-        ),
-    ),  # type: ignore
-    "max.di.dispatch_rtt": _meter.create_histogram(
-        "max.di.dispatch_rtt",
-        unit="ms",
-        description=(
-            "Decode-clock round trip from sending a prefill request to receiving the prefill node's acknowledgment."
-        ),
-    ),  # type: ignore
-    "max.di.prefill_span": _meter.create_histogram(
-        "max.di.prefill_span",
-        unit="ms",
-        description=(
-            'Decode-clock time between the prefill node\'s "arrived" and "ce_done" acknowledgments for a request. Covers prefill queue wait plus CE execution plus the return hop.'
-        ),
-    ),  # type: ignore
-    "max.di.reply_rtt": _meter.create_histogram(
-        "max.di.reply_rtt",
-        unit="ms",
-        description=(
-            'Decode-clock time from the prefill node\'s "ce_done" acknowledgment to the actual prefill response arriving. Covers KV-transfer initiation, reply serialization, and network transit.'
-        ),
-    ),  # type: ignore
-    "max.di.prefill_queue_wait_time": _meter.create_histogram(
-        "max.di.prefill_queue_wait_time",
-        unit="ms",
-        description=(
-            "Prefill-local time a request spends enqueued before its first CE batch executes."
-        ),
-    ),  # type: ignore
     "max.ce_pool_wait_time": _meter.create_histogram(
         "max.ce_pool_wait_time",
         unit="ms",
         description=(
             "Time a CE request spends in the data-parallel balancer's unbound pool, from arrival until it is bound to a replica."
-        ),
-    ),  # type: ignore
-    "max.di.decode_postprocess_time": _meter.create_histogram(
-        "max.di.decode_postprocess_time",
-        unit="ms",
-        description=(
-            "Decode-local time from receiving a prefill response to handing the result off to the response queue."
         ),
     ),  # type: ignore
     "max.di.early_sync_time": _meter.create_histogram(
@@ -379,14 +330,6 @@ SERVE_METRICS: dict[str, SupportedInstruments] = {
             "API-local time from tokenize done to model-worker ZMQ put."
         ),
     ),  # type: ignore
-    "max.di.mw_queue_wait": _meter.create_histogram(
-        "max.di.mw_queue_wait",
-        unit="ms",
-        description=(
-            "Decode-worker time from first ZMQ pull of a request to "
-            "admission-queue enqueue (drain gap)."
-        ),
-    ),  # type: ignore
     "max.di.ce_preempted_tg_iteration_count": _meter.create_counter(
         "max.di.ce_preempted_tg_iteration_count",
         description=(
@@ -403,18 +346,6 @@ SERVE_METRICS: dict[str, SupportedInstruments] = {
             "one such preemption (paired with "
             "'max.di.ce_preempted_tg_iteration_count', which counts how "
             "often it happens; this measures how large each occurrence is)."
-        ),
-    ),  # type: ignore
-    "max.di.handoff_to_first_token_time": _meter.create_histogram(
-        "max.di.handoff_to_first_token_time",
-        unit="ms",
-        description=(
-            "Wall-clock time from a prefill-to-decode handoff landing (its "
-            "token discarded, re-queued as a one-token chunked-CE "
-            "continuation) to decode's own re-forward actually sending "
-            "token 1 to the API process. A TTFT contribution specific to "
-            "the handoff path; the ordinary path's token already arrives "
-            "with the 'PrefillResponse', so it has no equivalent wait."
         ),
     ),  # type: ignore
     "max.cache.num_used_blocks": _meter.create_gauge(
@@ -1786,72 +1717,10 @@ class _AsyncMetrics:
             MaxMeasurement("max.di.api_submit", ms, self.extra_attributes),
         )
 
-    def di_mw_queue_wait(self, ms: float) -> None:
-        """Decode-worker time from first ZMQ pull to admission enqueue."""
-        self.client.send_measurement(
-            MaxMeasurement("max.di.mw_queue_wait", ms, self.extra_attributes),
-        )
-
-    def di_decode_admission_queue_wait_time(self, ms: float) -> None:
-        """Decode-local wait in decode's own admission queue before dispatch."""
-        self.client.send_measurement(
-            MaxMeasurement(
-                "max.di.decode_admission_queue_wait_time",
-                ms,
-                self.extra_attributes,
-            ),
-        )
-
-    def di_decode_send_time(self, ms: float) -> None:
-        """Decode-side PrefillRequest build+serialize+send duration."""
-        self.client.send_measurement(
-            MaxMeasurement(
-                "max.di.decode_send_time", ms, self.extra_attributes
-            ),
-        )
-
-    def di_dispatch_rtt(self, ms: float) -> None:
-        """Decode-clock round trip to prefill's 'arrived' ack ping."""
-        self.client.send_measurement(
-            MaxMeasurement("max.di.dispatch_rtt", ms, self.extra_attributes),
-        )
-
-    def di_prefill_span(self, ms: float) -> None:
-        """Decode-clock span between prefill's 'arrived' and 'ce_done' pings."""
-        self.client.send_measurement(
-            MaxMeasurement("max.di.prefill_span", ms, self.extra_attributes),
-        )
-
-    def di_reply_rtt(self, ms: float) -> None:
-        """Decode-clock span from the 'ce_done' ping to the real reply."""
-        self.client.send_measurement(
-            MaxMeasurement("max.di.reply_rtt", ms, self.extra_attributes),
-        )
-
-    def di_prefill_queue_wait_time(self, ms: float) -> None:
-        """Prefill-local queue wait before a request's first CE batch."""
-        self.client.send_measurement(
-            MaxMeasurement(
-                "max.di.prefill_queue_wait_time",
-                ms,
-                self.extra_attributes,
-            ),
-        )
-
     def ce_pool_wait_time(self, ms: float) -> None:
         """Time from a CE request's arrival to its DP balancer binding."""
         self.client.send_measurement(
             MaxMeasurement("max.ce_pool_wait_time", ms, self.extra_attributes),
-        )
-
-    def di_decode_postprocess_time(self, ms: float) -> None:
-        """Decode-local time from PrefillResponse receipt to response queue."""
-        self.client.send_measurement(
-            MaxMeasurement(
-                "max.di.decode_postprocess_time",
-                ms,
-                self.extra_attributes,
-            ),
         )
 
     def di_early_sync_time(self, ms: float) -> None:
@@ -1886,24 +1755,6 @@ class _AsyncMetrics:
             MaxMeasurement(
                 "max.di.ce_preempted_tg_pending_count",
                 count,
-                self.extra_attributes,
-            ),
-        )
-
-    def di_handoff_to_first_token_time(self, ms: float) -> None:
-        """Wall-clock time from a prefill-to-decode handoff to token 1 at the API.
-
-        Starts when the handoff lands: its token is discarded, and the request is
-        re-queued as a one-token chunked-CE continuation. Ends when decode's own
-        re-forward sends token 1 to the API process.
-
-        A TTFT contribution specific to the handoff path; the ordinary path's token
-        already arrives with the ``PrefillResponse``, so it has no equivalent wait.
-        """
-        self.client.send_measurement(
-            MaxMeasurement(
-                "max.di.handoff_to_first_token_time",
-                ms,
                 self.extra_attributes,
             ),
         )

@@ -1145,7 +1145,7 @@ TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
 // The compiler declares a union's metadata, storage and case constructors.
 // Their implementations live in `std.builtin._enum`, found by module path.
 //
-//     __union Token(Copyable):
+//     union Token(Copyable):
 //         case eof()
 //         case ident(String)
 //         case span(Int, Int)
@@ -1176,7 +1176,7 @@ TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
 // traits read the metadata through EnumLike. `checkEnumMemberNames` and
 // `checkEnumCaseName` reserve those names.
 //
-// An `__enum` conforms to `__Enum` and stores only its scalar tag in
+// An `enum` conforms to `__Enum` and stores only its scalar tag in
 // `__enum_storage`. Each case is a `comptime` value initialized by
 // `__enum_init[index]()`, and its metadata lists `Tuple[]` as its payload.
 
@@ -1207,9 +1207,10 @@ ASTDecl *LIT::lookupEnumSupportDecl(SharedState &shared, StringRef name,
 
 /// Return the `EnumLike` trait, emitting an error if it is missing.
 static TraitASTDecl *lookupEnumLikeTrait(SharedState &shared, SMLoc loc) {
-  TraitASTDecl *traitDecl = shared.lookupBuiltinTrait("EnumLike", loc);
+  TraitASTDecl *traitDecl = shared.lookupEnumLikeTrait(loc);
   if (!traitDecl)
-    shared.emitError(loc) << "internal error: enums require 'EnumLike'";
+    shared.emitError(loc) << "internal error: enums require 'EnumLike' from "
+                             "'std.builtin._enum'";
   return traitDecl;
 }
 

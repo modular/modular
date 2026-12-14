@@ -86,7 +86,7 @@ mgp.model @different_alignments devices [#M.device_ref<"gpu", 0>] init (%arg0: !
   // CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.opaque<"weights_registry">, %[[GPU_DEV:.*]]: !mgp.device_context<<"gpu", 0>>, %[[SIZE:.*]]: index) -> !mef.chain {
   // Pool should use LCM alignment (64)
   // CHECK: %[[ALIGN_HIGH_WATER:.*]], %[[ALIGN_OFFSETS:.*]]:3 = mgp.buffer.plan
-  // CHECK-SAME: alignments = #M.dense_array<16, 32, 64>
+  // CHECK-SAME: alignments = [16, 32, 64]
   // CHECK: %[[ALIGN_POOL:.*]] = mgp.buffer.alloc %[[CHAIN]], %[[ALIGN_HIGH_WATER]], %[[GPU_DEV]], align 64 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
   // CHECK: %[[ALIGN_SLICES:.*]]:3 = mgp.buffer.bulk_slice %[[ALIGN_POOL]], %[[GPU_DEV]] offsets(%[[ALIGN_OFFSETS]]#0, %[[ALIGN_OFFSETS]]#1, %[[ALIGN_OFFSETS]]#2) sizes(%[[SIZE]], %[[SIZE]], %[[SIZE]]) : <<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
   %alloc1 = mgp.buffer.alloc %arg0, %arg4, %arg3, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
@@ -148,7 +148,7 @@ mgp.model @tensor_view_extends_lifetime devices [#M.device_ref<"gpu", 0>] init (
   mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
 } execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index) -> !mef.chain {
   // CHECK: mgp.buffer.plan
-  // CHECK-SAME: canShare = #M.dense_array<0, 0, 0, 0>
+  // CHECK-SAME: canShare = <"0000">
   %allocA = mgp.buffer.alloc %arg0, %arg4, %arg3, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
   %spec = mgp.tensor_spec.create : !mgp.tensor_spec<4xsi64>
   %tA = mgp.tensor.create %arg0, %allocA, %spec : !mgp.tensor<4xsi64, <"gpu", 0>>
@@ -403,4 +403,137 @@ mgp.model @branch_pool_ignores_chain_from_pool devices [#M.device_ref<"gpu", 0>]
     mef.output %arg0 : !mef.chain
   }
   mef.output %ifchain : !mef.chain
+}
+
+// -----
+
+// Two devices that run the same ops get the same plan, even though the join
+// lists GPU 0's uses in the opposite order from GPU 1's.
+// CHECK-LABEL: mgp.model @devices_get_identical_plans
+mgp.model @devices_get_identical_plans devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu", 1>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>, %arg2: !mgp.device_context<<"gpu", 1>>) {
+  %0 = grt.chain.create ()
+  %1 = mgp.context.create 2
+  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>, !mgp.device_context<<"gpu", 1>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: !mgp.device_context<<"gpu", 1>>, %arg5: index, %arg6: index) -> !mef.chain {
+  // CHECK: mgp.buffer.plan[[PLAN:\(.*]]
+  // CHECK: mgp.buffer.plan[[PLAN]]
+  %a0 = mgp.buffer.alloc %arg0, %arg5, %arg3, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
+  %b0 = mgp.buffer.alloc %arg0, %arg6, %arg3, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
+  %a1 = mgp.buffer.alloc %arg0, %arg5, %arg4, align 16 : !mgp.buffer<<"gpu", 1>>, !mgp.device_context<<"gpu", 1>>
+  %b1 = mgp.buffer.alloc %arg0, %arg6, %arg4, align 16 : !mgp.buffer<<"gpu", 1>>, !mgp.device_context<<"gpu", 1>>
+
+  %ca0 = "use"(%arg0, %a0) : (!mef.chain, !mgp.buffer<<"gpu", 0>>) -> !mef.chain
+  %cb0 = "use"(%arg0, %b0) : (!mef.chain, !mgp.buffer<<"gpu", 0>>) -> !mef.chain
+  %ca1 = "use"(%arg0, %a1) : (!mef.chain, !mgp.buffer<<"gpu", 1>>) -> !mef.chain
+  %cb1 = "use"(%arg0, %b1) : (!mef.chain, !mgp.buffer<<"gpu", 1>>) -> !mef.chain
+  %join = grt.chain.create (%cb0, %ca0, %ca1, %cb1)
+
+  mef.output %join : !mef.chain
+}
+
+// -----
+
+// A size computed by a routine from scalars alone is plannable: the routine
+// body is isolated, so the size does not depend on any buffer's contents.
+// CHECK-LABEL: mgp.model @routine_sized_alloc_planned
+mgp.model @routine_sized_alloc_planned devices [#M.device_ref<"cpu", 0>, #M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"cpu", 0>>, %arg2: !mgp.device_context<<"gpu", 0>>) {
+  %0 = grt.chain.create ()
+  %1 = mgp.context.create 2
+  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>, !mgp.device_context<<"gpu", 0>>
+} execute (
+  %arg0: !mef.chain,
+  %arg1: !mgp.context,
+  %arg2: !mgp.opaque<"weights_registry">,
+  %arg3: !mgp.device_context<<"cpu", 0>>,
+  %arg4: !mgp.device_context<<"gpu", 0>>,
+  %arg5: index
+) -> !mef.chain {
+  // CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.opaque<"weights_registry">, %[[CPU_DEV:.*]]: !mgp.device_context<<"cpu", 0>>, %[[GPU_DEV:.*]]: !mgp.device_context<<"gpu", 0>>, %[[SIZE:.*]]: index) -> !mef.chain {
+  // CHECK: %[[HIGH_WATER:.*]], %[[OFFSETS:.*]]:2 = mgp.buffer.plan
+  // CHECK: %[[POOL:.*]] = mgp.buffer.alloc %[[CHAIN]], %[[HIGH_WATER]], %[[GPU_DEV]], align 16
+  // CHECK: %[[SLICES:.*]]:2 = mgp.buffer.bulk_slice %[[POOL]], %[[GPU_DEV]] offsets(%[[OFFSETS]]#0, %[[OFFSETS]]#1) sizes(%[[SIZE]], %[[ROUTINE_SIZE:.*]]) : <<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
+  // CHECK: %[[ROUTINE:.*]]:2 = mogg.routine.async
+  // CHECK: %[[ROUTINE_SIZE]] = index.casts
+  // CHECK-NOT: mgp.buffer.alloc
+  %dim = index.casts %arg5 : index to si64
+  %scalar = pop.cast_from_builtin %dim : si64 to !kgen.scalar<si64>
+  %routine:2 = mogg.routine.async dispatch(deferred) <workspace_size>(%arg0, %scalar, %arg3) : (%a: !mef.chain, %b: !kgen.scalar<si64>, %c: !mgp.device_context<<"cpu", 0>>) -> (!mef.chain, !kgen.scalar<si64>) {
+    %u = mogg.async.unpack(%b) : !kgen.scalar<si64>
+    %ready = mogg.async.ready
+    %p = mogg.async.pack(%u) : !kgen.scalar<si64>
+    mogg.output %ready, %p : !mef.chain, !mogg.async<!kgen.scalar<si64>>
+  } inOutSignature = <"i.."> {device = #M.device_ref<"cpu", 0>}
+  %size_i64 = pop.cast_to_builtin %routine#1 : !kgen.scalar<si64> to si64
+  %size = index.casts %size_i64 : si64 to index
+
+  %alloc0 = mgp.buffer.alloc %arg0, %arg5, %arg4, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
+  %alloc1 = mgp.buffer.alloc %routine#0, %size, %arg4, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
+
+  %ch0 = "use"(%arg0, %alloc0) : (!mef.chain, !mgp.buffer<<"gpu", 0>>) -> !mef.chain
+  %ch1 = "use"(%ch0, %alloc1) : (!mef.chain, !mgp.buffer<<"gpu", 0>>) -> !mef.chain
+
+  mef.output %ch1 : !mef.chain
+}
+
+// -----
+
+// A routine that takes a buffer or tensor may read it, so its result is
+// data-dependent and the allocation it sizes stays out of the pool.
+// CHECK-LABEL: mgp.model @routine_with_buffer_operand_not_planned
+mgp.model @routine_with_buffer_operand_not_planned devices [#M.device_ref<"cpu", 0>, #M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"cpu", 0>>, %arg2: !mgp.device_context<<"gpu", 0>>) {
+  %0 = grt.chain.create ()
+  %1 = mgp.context.create 2
+  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"cpu", 0>>, %arg4: !mgp.device_context<<"gpu", 0>>, %arg5: index, %arg6: !mgp.buffer<<"gpu", 0>>) -> !mef.chain {
+  // CHECK-NOT: mgp.buffer.plan
+  %dim = index.casts %arg5 : index to si64
+  %scalar = pop.cast_from_builtin %dim : si64 to !kgen.scalar<si64>
+  %routine:2 = mogg.routine.async dispatch(deferred) <data_dependent_size>(%arg0, %scalar, %arg6) : (%a: !mef.chain, %b: !kgen.scalar<si64>, %c: !mgp.buffer<<"gpu", 0>>) -> (!mef.chain, !kgen.scalar<si64>) {
+    %u = mogg.async.unpack(%b) : !kgen.scalar<si64>
+    %ready = mogg.async.ready
+    %p = mogg.async.pack(%u) : !kgen.scalar<si64>
+    mogg.output %ready, %p : !mef.chain, !mogg.async<!kgen.scalar<si64>>
+  } inOutSignature = <"i.."> {device = #M.device_ref<"cpu", 0>}
+  %size_i64 = pop.cast_to_builtin %routine#1 : !kgen.scalar<si64> to si64
+  %size = index.casts %size_i64 : si64 to index
+
+  %alloc0 = mgp.buffer.alloc %arg0, %arg5, %arg4, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
+  %alloc1 = mgp.buffer.alloc %routine#0, %size, %arg4, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
+
+  %ch0 = "use"(%arg0, %alloc0) : (!mef.chain, !mgp.buffer<<"gpu", 0>>) -> !mef.chain
+  %ch1 = "use"(%ch0, %alloc1) : (!mef.chain, !mgp.buffer<<"gpu", 0>>) -> !mef.chain
+
+  mef.output %ch1 : !mef.chain
+}
+
+// -----
+
+// A routine whose result is a buffer or tensor does not count as trivial, so a
+// size derived from what it returns stays out of the pool.
+// CHECK-LABEL: mgp.model @routine_with_buffer_result_not_planned
+mgp.model @routine_with_buffer_result_not_planned devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>) {
+  %0 = grt.chain.create ()
+  %1 = mgp.context.create 2
+  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index) -> !mef.chain {
+  // CHECK-NOT: mgp.buffer.plan
+  %dim = index.casts %arg4 : index to si64
+  %scalar = pop.cast_from_builtin %dim : si64 to !kgen.scalar<si64>
+  %routine:2 = mogg.routine.async dispatch(deferred) <tensor_result>(%arg0, %scalar, %arg3) : (%a: !mef.chain, %b: !kgen.scalar<si64>, %c: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain, !mgp.tensor<2x3xf32, <"gpu", 0>>) {
+    %u = mogg.async.unpack(%b) : !kgen.scalar<si64>
+    %ready = mogg.async.ready
+    %t = "test.tensor"(%u) : (!kgen.scalar<si64>) -> !mgp.tensor<2x3xf32, <"gpu", 0>>
+    %p = mogg.async.pack(%t) : !mgp.tensor<2x3xf32, <"gpu", 0>>
+    mogg.output %ready, %p : !mef.chain, !mogg.async<!mgp.tensor<2x3xf32, <"gpu", 0>>>
+  } inOutSignature = <"i.."> {device = #M.device_ref<"gpu", 0>}
+  %spec = mgp.tensor.extract.tensor_spec %routine#1 : <2x3xf32, <"gpu", 0>>
+  %size = mgp.tensor_spec.get_dim[0] %spec : !mgp.tensor_spec<2x3xf32>
+
+  %alloc0 = mgp.buffer.alloc %arg0, %arg4, %arg3, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
+  %alloc1 = mgp.buffer.alloc %routine#0, %size, %arg3, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
+
+  %ch0 = "use"(%arg0, %alloc0) : (!mef.chain, !mgp.buffer<<"gpu", 0>>) -> !mef.chain
+  %ch1 = "use"(%ch0, %alloc1) : (!mef.chain, !mgp.buffer<<"gpu", 0>>) -> !mef.chain
+
+  mef.output %ch1 : !mef.chain
 }

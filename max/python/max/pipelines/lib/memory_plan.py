@@ -459,7 +459,6 @@ def plan_memory(
     capacity = max_seq_len_fitting_in_cache(
         params=params,
         available_cache_memory=kv_bytes,
-        is_di_enabled=runtime.is_disaggregated,
         model_name=model_config.model_name,
     )
     if capacity is not None and capacity < max_length:
@@ -480,7 +479,6 @@ def plan_memory(
             available_cache_memory=kv_bytes,
             max_batch_size=batch,
             max_seq_len=max_length,
-            is_di_enabled=runtime.is_disaggregated,
             model_name=model_config.model_name,
         )
     return finish(batch, max_length, kv_bytes, vision_plan)

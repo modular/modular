@@ -18,14 +18,14 @@
 # RUN: not %parse-mojo-isolated --diagnostic-format json --use-mlir-diagnostics=false %s -o /dev/null 2>&1 | FileCheck %s
 
 
-__union Maybe:
+union Maybe:
     # CHECK: "fixIts":[{"end":{"column":14,"line":[[#@LINE+2]]},"start":{"column":14,"line":[[#@LINE+2]]},"text":"()"}]
     # CHECK-SAME: "message":"union case 'none' must have parentheses; add '()' for a case without a payload"
     case none
     case some(Int)
 
 
-__union Tok:
+union Tok:
     case eof()
     case word(String)
     case span(Int, Int)

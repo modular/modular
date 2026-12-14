@@ -55,6 +55,7 @@ from max.pipelines.lib import (
     ModelInputs,
     ModelOutputs,
     PipelineConfig,
+    SupportedArchitecture,
     WeightEntry,
 )
 from max.pipelines.lib.graph_specs import (
@@ -590,6 +591,14 @@ class Qwen3_5Model(
     def empty_vision_embeddings(self, devices: list[Device]) -> list[Buffer]:
         """Returns the batch processor's embeddings for a batch with no new images."""
         return self._batching.empty_vision_embeddings(devices)
+
+    @classmethod
+    def names_decoder_weights(
+        cls, config: PipelineConfig, arch: SupportedArchitecture
+    ) -> bool:
+        """Returns ``True``: the checkpoint always loads through rules."""
+        del config, arch
+        return True
 
     def _load_state_dict(self) -> dict[str, Any]:
         self.state_dict = self._checkpoint = super()._load_state_dict()

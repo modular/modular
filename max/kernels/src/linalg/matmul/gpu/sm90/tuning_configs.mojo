@@ -19,6 +19,7 @@ pre-tuned BF16 lookup table of kernel hyperparameters for specific
 
 from ..tile_scheduler import MatmulSchedule, RasterOrder
 from internal_utils import TuningConfig
+from std.builtin._enum import EnumLike
 from std.collections import OptionalReg
 from max.gpu.host.info import H100
 

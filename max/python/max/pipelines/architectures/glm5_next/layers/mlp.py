@@ -28,12 +28,16 @@ from max import functional as F
 from max.driver import accelerator_architecture_name, accelerator_count
 from max.dtype import DType
 from max.graph import StaticDim
-from max.nn import Module
 from max.nn._graph_ops import _is_sm10x_gpu, moe_sigmoid_gemv_router_supports
 from max.nn.common_layers import quant_ops
 from max.nn.common_layers.moe import MoEGate
 from max.nn.common_layers.quant_linear import QuantizedMLP
-from max.nn.common_layers.quant_moe import ExpertParallelMoE, TensorParallelMoE
+from max.nn.common_layers.quant_moe import (
+    ExpertParallelMoE,
+    ExpertStacks,
+    TensorParallelMoE,
+)
+from max.nn.common_layers.quant_ops import EPDispatchPayload
 from max.nn.ep_config import EPConfig
 from max.nn.kernels import (
     moe_router_group_limited,
@@ -41,10 +45,12 @@ from max.nn.kernels import (
     router_gate_mixed_gemv,
 )
 from max.tensor import Tensor
+from max.tensor.realization_context import ensure_context
 from max.tensor.sharding import DeviceMapping
 from typing_extensions import override
 
 from ..model_config import Glm5NextConfig
+from .draft_moe import draft_grouped_matmul, draft_grouped_matmul_applies
 
 __all__ = [
     "Glm5NextExpertParallelMoE",
@@ -189,6 +195,47 @@ class Glm5NextMTPExpertParallelMoE(Glm5NextExpertParallelMoE):
         self, x: Tensor, devices: Sequence[int]
     ) -> list[Tensor]:
         return self._shared_experts_inline(x, devices)
+
+    @override
+    def _local_compute(
+        self,
+        payload: EPDispatchPayload,
+        global_scale: Tensor | None,
+        estimated_total_m: Tensor,
+        stacks: ExpertStacks | None = None,
+    ) -> list[Tensor]:
+        # The bf16 draft's experts run the draft's grouped matmul where it
+        # applies; the clamped SwiGLU between is the base chain's.
+        gate_up, down = self.gate_up_proj, self.down_proj
+        if (
+            stacks is not None
+            or payload.usage_stats is None
+            or not all(
+                draft_grouped_matmul_applies(w, payload.expert_ids[0])
+                for w in (gate_up[0], down[0])
+            )
+        ):
+            return super()._local_compute(
+                payload, global_scale, estimated_total_m, stacks
+            )
+        tokens = payload.per_device_tokens(nvfp4_global_scale=global_scale)
+        outputs: list[Tensor] = []
+        with ensure_context():
+            for i, t in enumerate(tokens):
+                group = (
+                    payload.expert_start[i],
+                    payload.expert_ids[i],
+                    payload.usage_stats[i],
+                    estimated_total_m,
+                )
+                h = draft_grouped_matmul(t, gate_up[i], *group)
+                h = quant_ops.grouped_silu(
+                    h,
+                    payload.expert_start[i],
+                    swiglu_limit=self.swiglu_limit,
+                )
+                outputs.append(draft_grouped_matmul(h, down[i], *group))
+        return outputs
 
 
 class Glm5NextTopKRouter(MoEGate):
@@ -352,7 +399,7 @@ def build_mlp(
     config: Glm5NextConfig,
     layer_idx: int,
     ep_config: EPConfig | None,
-) -> Module[..., Tensor]:
+) -> Glm5NextMLP | Glm5NextExpertParallelMoE | Glm5NextTensorParallelMoE:
     """Returns layer ``layer_idx``'s feed-forward block.
 
     Dense below ``first_k_dense_replace``, MoE from there on, quantized as

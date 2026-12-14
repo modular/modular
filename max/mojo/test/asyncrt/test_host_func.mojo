@@ -14,6 +14,7 @@
 
 from asyncrt_test_utils import create_test_device_context
 from std.atomic import Atomic
+from std.memory import OpaquePointer
 from std.testing import TestSuite, assert_equal
 
 

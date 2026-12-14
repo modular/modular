@@ -65,6 +65,7 @@ from max.nn.norm import LayerNorm
 from max.tensor import Tensor
 
 from ._dispatch import fused_fp32_gemv_applies
+from .fp8_block import checkpoint_linear
 from .ssmax import SSMaxScaling
 
 
@@ -175,11 +176,8 @@ class MistralLarge4Indexer(Module[..., Tensor]):
         self.q_input_norm = LayerNorm(
             dim=hidden_size, eps=norm_eps, keep_dtype=False
         )
-        self.wq_b = QuantizedLinear(
-            in_dim=hidden_size,
-            out_dim=n_heads * head_dim,
-            bias=False,
-            quant_config=quant_config,
+        self.wq_b = checkpoint_linear(
+            hidden_size, n_heads * head_dim, quant_config
         )
         self.wk = QuantizedLinear(
             in_dim=hidden_size, out_dim=head_dim, bias=False

@@ -26,7 +26,6 @@ from max.pipelines.lib import PipelineArgs, auto_model
 from max.pipelines.lib.arch_lookup import (
     ArchitectureTaskMismatch,
     ArchLookup,
-    ServeEngine,
     SupportedArchitecture,
 )
 from max.pipelines.lib.config import PipelineConfig
@@ -92,12 +91,17 @@ def register_lazy_module(
     lookup: ArchLookup,
     arch: SupportedArchitecture,
     module_name: str,
+    *,
+    builtin: bool = False,
 ) -> None:
     """Registers ``arch`` lazily behind a fake importable module."""
     module = types.ModuleType(module_name)
     monkeypatch.setattr(module, "ARCH", arch, raising=False)
     monkeypatch.setitem(sys.modules, module_name, module)
-    lookup.register_lazy(arch.name, module=module_name, symbol="ARCH")
+    if builtin:
+        lookup._register_builtin_lazy(arch.name, module_name, "ARCH")
+    else:
+        lookup.register_lazy(arch.name, module=module_name, symbol="ARCH")
 
 
 def test_materialize_imports_lazy_architecture(
@@ -147,6 +151,65 @@ def test_materialize_registers_lazy_arch_with_different_task(
         lookup.resolve("LlamaForCausalLM", PipelineTask.TEXT_GENERATION)
         is custom
     )
+
+
+def test_is_builtin_only_for_lazily_registered_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lookup = ArchLookup()
+    builtin = make_arch("LlamaForCausalLM", PipelineTask.TEXT_GENERATION)
+    register_lazy_module(
+        monkeypatch, lookup, builtin, "fake_builtin_llama", builtin=True
+    )
+    lookup.register(
+        make_arch("PrivateForCausalLM", PipelineTask.TEXT_GENERATION)
+    )
+
+    assert lookup.is_builtin("LlamaForCausalLM")
+    assert not lookup.is_builtin("PrivateForCausalLM")
+    assert not lookup.is_builtin("UnknownForCausalLM")
+
+
+def test_custom_override_of_builtin_name_is_not_builtin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lookup = ArchLookup()
+    builtin = make_arch("LlamaForCausalLM", PipelineTask.TEXT_GENERATION)
+    register_lazy_module(
+        monkeypatch, lookup, builtin, "fake_builtin_llama", builtin=True
+    )
+    custom_module = types.ModuleType("fake_custom_llama")
+    monkeypatch.setattr(
+        custom_module,
+        "ARCHITECTURES",
+        [make_arch("LlamaForCausalLM", PipelineTask.TEXT_GENERATION)],
+        raising=False,
+    )
+    monkeypatch.setitem(sys.modules, "fake_custom_llama", custom_module)
+
+    lookup.import_custom_architectures(["fake_custom_llama"])
+
+    assert not lookup.is_builtin("LlamaForCausalLM")
+
+
+def test_custom_override_after_materialize_is_not_builtin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lookup = ArchLookup()
+    builtin = make_arch("LlamaForCausalLM", PipelineTask.TEXT_GENERATION)
+    register_lazy_module(
+        monkeypatch, lookup, builtin, "fake_builtin_llama", builtin=True
+    )
+    assert lookup.resolve("LlamaForCausalLM") is builtin
+    custom = make_arch("LlamaForCausalLM", PipelineTask.TEXT_GENERATION)
+    custom_module = types.ModuleType("fake_custom_llama_late")
+    monkeypatch.setattr(custom_module, "ARCHITECTURES", [custom], raising=False)
+    monkeypatch.setitem(sys.modules, "fake_custom_llama_late", custom_module)
+
+    lookup.import_custom_architectures(["fake_custom_llama_late"])
+
+    assert lookup.resolve("LlamaForCausalLM") is custom
+    assert not lookup.is_builtin("LlamaForCausalLM")
 
 
 def test_task_lookup_rejects_another_tasks_architecture(
@@ -402,26 +465,55 @@ def test_auto_model_rewrites_a_task_mismatch(
     assert isinstance(info.value.__cause__, ArchitectureTaskMismatch)
 
 
-def _registry_config(engine: ServeEngine) -> tuple[PipelineRegistry, Any]:
+def _registry_config(
+    mach_only: bool = False, dcp: int = 1, hisparse: bool = False
+) -> tuple[PipelineRegistry, Any]:
     arch = make_arch("MachOnlyForCausalLM", PipelineTask.TEXT_GENERATION)
-    registry = PipelineRegistry([dataclasses.replace(arch, engine=engine)])
+    registry = PipelineRegistry(
+        [dataclasses.replace(arch, mach_only=mach_only)]
+    )
+    model = types.SimpleNamespace(
+        decode_context_parallel_degree=dcp,
+        prefill_context_parallel=None,
+        kv_cache=types.SimpleNamespace(hisparse_offload=hisparse),
+    )
     config = types.SimpleNamespace(
         models=types.SimpleNamespace(
-            main_architecture_name="MachOnlyForCausalLM"
+            main_architecture_name="MachOnlyForCausalLM",
+            get={"main": model}.get,
         ),
         runtime=types.SimpleNamespace(prefer_module_v3=False),
         speculative=None,
+        model=model,
     )
     return registry, config
 
 
-def test_max_serve_refuses_a_mach_only_architecture() -> None:
-    registry, config = _registry_config(ServeEngine.MACH_ONLY)
-    with pytest.raises(ValueError, match=r"runs only on Mach.*--no-cascade"):
-        registry.refuse_mach_only(config)
+@pytest.mark.parametrize(
+    ("config", "reason"),
+    [
+        ({"mach_only": True}, "MachOnlyForCausalLM runs only on Mach"),
+        ({"dcp": 2}, "context parallelism runs only on Mach"),
+        ({"hisparse": True}, "HiSparse offload runs only on Mach"),
+    ],
+)
+def test_max_serve_refuses_what_only_mach_serves(
+    config: dict[str, Any], reason: str
+) -> None:
+    registry, pipeline_config = _registry_config(**config)
+    with pytest.raises(ValueError, match=rf"{reason}.*--legacy"):
+        registry.refuse_mach_only(pipeline_config)
 
 
-@pytest.mark.parametrize("engine", [ServeEngine.PYTHON, ServeEngine.MACH])
-def test_max_serve_serves_any_other_architecture(engine: ServeEngine) -> None:
-    registry, config = _registry_config(engine)
+def test_max_serve_serves_any_other_architecture() -> None:
+    registry, config = _registry_config()
+    registry.refuse_mach_only(config)
+
+
+def test_max_serve_serves_a_pipeline_without_a_main_model() -> None:
+    # A diffusion pipeline's config names components, and reading its main
+    # model raises.
+    registry, config = _registry_config()
+    config.models.get = {}.get
+    del config.model
     registry.refuse_mach_only(config)

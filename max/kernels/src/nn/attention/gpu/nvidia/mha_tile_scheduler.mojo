@@ -19,6 +19,7 @@ blocks, along with supporting state and summary types used by the persistent
 attention kernel.
 """
 
+from std.builtin._enum import EnumLike
 from std.collections import OptionalReg
 
 from std.atomic import Atomic
@@ -32,6 +33,7 @@ from max.gpu.sync import barrier, named_barrier
 from nn.attention.gpu.nvidia.common import NullPointer, OptionalPointer
 
 from std.builtin.device_passable import DevicePassable
+from std.memory import MutOpaquePointer
 
 
 @fieldwise_init

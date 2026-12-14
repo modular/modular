@@ -100,13 +100,11 @@ def main() raises:
     var d_new_vertex_visited = ctx.enqueue_create_buffer[.uint32](1)
 
     # Copy graph to device
-    var h_src_ptrs = List(
+    var h_src_ptrs = List[UInt32](
         length=NUM_VERTICES + 1,
-        fill_with=lambda (i: Int) -> UInt32: src_ptrs[i],
+        fill_with=lambda i: src_ptrs[i],
     )
-    var h_dst = List(
-        length=num_edges, fill_with=lambda (i: Int) -> UInt32: dst[i]
-    )
+    var h_dst = List[UInt32](length=num_edges, fill_with=lambda i: dst[i])
 
     ctx.enqueue_copy(d_src_ptrs, h_src_ptrs)
     ctx.enqueue_copy(d_dst, h_dst)

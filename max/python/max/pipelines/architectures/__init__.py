@@ -210,6 +210,9 @@ def register_all_models() -> None:
             "LlamaForCausalLMEagle3", ".eagle_llama3", "eagle3_llama_arch"
         ),
         _LazyArch("LlamaForCausalLMEagle", ".eagle_llama3", "eagle_llama_arch"),
+        _LazyArch(
+            "ErgoForCausalLM_ModuleV3", ".ergo_modulev3", "ergo_modulev3_arch"
+        ),
         _LazyArch("FlintForCausalLM_ModuleV3", ".flint", "flint_arch"),
         _LazyArch(
             "RicursiveForCausalLM",
@@ -224,19 +227,9 @@ def register_all_models() -> None:
             "flux2_modulev3_arch",
         ),
         _LazyArch(
-            "Gemma3ForCausalLM_ModuleV3",
-            ".gemma3_modulev3",
-            "gemma3_modulev3_arch",
-        ),
-        _LazyArch(
-            "Gemma3ForConditionalGeneration",
-            ".gemma3multimodal",
-            "gemma3_multimodal_arch",
-        ),
-        _LazyArch(
-            "Gemma3ForConditionalGeneration_ModuleV3",
-            ".gemma3_modulev3",
-            "gemma3_multimodal_modulev3_arch",
+            "Flux2KleinPipeline_ModuleV3",
+            ".flux2_modulev3",
+            "flux2_klein_modulev3_arch",
         ),
         _LazyArch("Gemma4ForConditionalGeneration", ".gemma4", "gemma4_arch"),
         _LazyArch(
@@ -563,10 +556,10 @@ def register_all_models() -> None:
             raise
     else:
         for name, module, symbol in max_contrib.LAZY_ARCHITECTURES:
-            PIPELINE_REGISTRY.register_lazy(name, module, symbol)
+            PIPELINE_REGISTRY._register_builtin_lazy(name, module, symbol)
 
     for entry in lazy_architectures:
-        PIPELINE_REGISTRY.register_lazy(
+        PIPELINE_REGISTRY._register_builtin_lazy(
             entry.name,
             entry.module,
             entry.symbol,

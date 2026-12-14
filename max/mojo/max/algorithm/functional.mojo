@@ -328,7 +328,7 @@ def _elementwise_impl[
             return plugin.elementwise_fn[shape.rank, simd_width](
                 func,
                 shape,
-                context.assert_default_target(),
+                context,
             )
         elif context.target.is_gpu():
             _elementwise_impl_gpu[
@@ -337,7 +337,7 @@ def _elementwise_impl[
             ](
                 func,
                 shape=shape,
-                ctx=context.assert_default_target(),
+                ctx=context,
             )
         else:
             CompilationTarget.unsupported_target_error[

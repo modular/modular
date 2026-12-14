@@ -38,7 +38,7 @@ def randomize_list[
 def insertion_sort[dtype: DType](mut list: List[Scalar[dtype]]):
     _insertion_sort(
         list,
-        lambda (lhs: Scalar[dtype], rhs: Scalar[dtype]) -> Bool: lhs < rhs,
+        lambda lhs, rhs: lhs < rhs,
     )
 
 
@@ -46,7 +46,7 @@ def insertion_sort[dtype: DType](mut list: List[Scalar[dtype]]):
 def small_sort[size: Int, dtype: DType](mut list: List[Scalar[dtype]]):
     _small_sort[size](
         list,
-        lambda (lhs: Scalar[dtype], rhs: Scalar[dtype]) -> Bool: lhs < rhs,
+        lambda lhs, rhs: lhs < rhs,
     )
 
 
@@ -54,7 +54,7 @@ def small_sort[size: Int, dtype: DType](mut list: List[Scalar[dtype]]):
 def heap_sort[dtype: DType](mut list: List[Scalar[dtype]]):
     _heap_sort(
         list,
-        lambda (lhs: Scalar[dtype], rhs: Scalar[dtype]) -> Bool: lhs < rhs,
+        lambda lhs, rhs: lhs < rhs,
     )
 
 

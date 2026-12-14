@@ -226,10 +226,8 @@ def bench_rs_norm_gemm_pdl[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for i in range(ngpus):
@@ -259,23 +257,19 @@ def bench_rs_norm_gemm_pdl[
     ]
     var in_bufs = Array[InTensorType, ngpus](uninitialized=True)
     var normed_shards = Array[OutShardType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref normed, imm config
-        } -> OutShardType: OutShardType(
+        fill_with=lambda i {ref normed, imm config}: OutShardType(
             normed[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(Coord(config.rank_units(i), num_cols)),
         )
     )
     var sum_shards = Array[OutShardType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref fused_sum, imm config
-        } -> OutShardType: OutShardType(
+        fill_with=lambda i {ref fused_sum, imm config}: OutShardType(
             fused_sum[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(Coord(config.rank_units(i), num_cols)),
         )
     )
     var gamma_shards = Array[GammaShardType, ngpus](
-        fill_with=lambda (i: Int) -> GammaShardType: GammaShardType(
+        fill_with=lambda i: GammaShardType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 gamma_dev[i].unsafe_ptr()
             ),

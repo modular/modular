@@ -890,6 +890,7 @@ class InferenceSession:
         custom_extensions: CustomExtensionsType | None = None,
         weights_registry: Mapping[str, DLPackArray] | None = None,
         tile_based_fusion: bool = False,
+        k_major_matmul_weights: bool = True,
     ) -> Model:
         """Loads a trained model and compiles it for inference.
 
@@ -922,6 +923,13 @@ class InferenceSession:
                 Experimental: tile-based fusion is still in development, so
                 do not use it in new code.
 
+            k_major_matmul_weights: When ``False``, fusion keeps constant
+                matmul weights on accelerators in the graph's ``[K, N]``
+                layout instead of storing them transposed as ``[N, K]``. For
+                a device whose matmul kernels read ``[K, N]`` better. Only
+                applies when ``model`` is a :class:`Graph` or
+                :class:`max.graph.Module`. Defaults to ``True``.
+
         Returns:
             The loaded model, compiled and ready to execute.
 
@@ -933,6 +941,7 @@ class InferenceSession:
             custom_extensions=custom_extensions,
             weights_registry=weights_registry,
             tile_based_fusion=tile_based_fusion,
+            k_major_matmul_weights=k_major_matmul_weights,
         )
         if len(models) != 1:
             raise ValueError(
@@ -948,6 +957,7 @@ class InferenceSession:
         custom_extensions: CustomExtensionsType | None = None,
         weights_registry: Mapping[str, DLPackArray] | None = None,
         tile_based_fusion: bool = False,
+        k_major_matmul_weights: bool = True,
     ) -> dict[str, Model]:
         """Loads multiple models and compiles them for inference.
 
@@ -988,6 +998,13 @@ class InferenceSession:
                 Experimental: tile-based fusion is still in development, so
                 do not use it in new code.
 
+            k_major_matmul_weights: When ``False``, fusion keeps constant
+                matmul weights on accelerators in the graph's ``[K, N]``
+                layout instead of storing them transposed as ``[N, K]``. For
+                a device whose matmul kernels read ``[K, N]`` better. Only
+                applies when ``model`` is a :class:`Graph` or
+                :class:`max.graph.Module`. Defaults to ``True``.
+
         Returns:
             A mapping from each model's ``sym_name`` to its loaded
             :class:`Model`, ready to execute.
@@ -999,6 +1016,7 @@ class InferenceSession:
             model,
             custom_extensions=custom_extensions,
             tile_based_fusion=tile_based_fusion,
+            k_major_matmul_weights=k_major_matmul_weights,
         )
         return self.init_all(compiled, weights_registry=weights_registry)
 
@@ -1008,6 +1026,7 @@ class InferenceSession:
         *,
         custom_extensions: CustomExtensionsType | None = None,
         tile_based_fusion: bool = False,
+        k_major_matmul_weights: bool = True,
     ) -> CompiledModel:
         """Compiles ``model``, or reuses an artifact if the session has a store.
 
@@ -1035,6 +1054,8 @@ class InferenceSession:
                 this graph and raises.
             tile_based_fusion: As :meth:`compile`. An artifact built without it
                 does not answer for a graph asking for it, and raises.
+            k_major_matmul_weights: As :meth:`compile`. An artifact built with
+                the other value does not answer for this graph, and raises.
 
         Returns:
             The compiled artifact, ready for :meth:`init` or :meth:`init_all`.
@@ -1057,6 +1078,7 @@ class InferenceSession:
                 model,
                 custom_extensions=custom_extensions,
                 tile_based_fusion=tile_based_fusion,
+                k_major_matmul_weights=k_major_matmul_weights,
             )
 
         # An empty list means "none given", not "none load": the session's own
@@ -1064,7 +1086,9 @@ class InferenceSession:
         # not hide them from what the artifact records.
         extensions = custom_extensions or self._custom_extensions
 
-        digest = self._mef_digest(model, extensions, tile_based_fusion)
+        digest = self._mef_digest(
+            model, extensions, tile_based_fusion, k_major_matmul_weights
+        )
 
         if not store.exporting:
             artifact = store.claim_import(model, digest=digest)
@@ -1076,12 +1100,14 @@ class InferenceSession:
                 model,
                 custom_extensions=custom_extensions,
                 tile_based_fusion=tile_based_fusion,
+                k_major_matmul_weights=k_major_matmul_weights,
             )
 
         compiled = self.compile(
             model,
             custom_extensions=custom_extensions,
             tile_based_fusion=tile_based_fusion,
+            k_major_matmul_weights=k_major_matmul_weights,
         )
         compiled.export_mef(store.claim_export(model, digest=digest))
         store.write_manifest()
@@ -1093,6 +1119,7 @@ class InferenceSession:
         *,
         custom_extensions: CustomExtensionsType | None = None,
         tile_based_fusion: bool = False,
+        k_major_matmul_weights: bool = True,
     ) -> CompiledModel:
         """Compiles a model without blocking on the compilation finishing.
 
@@ -1123,6 +1150,13 @@ class InferenceSession:
                 paths. Defaults to ``False``.
                 Experimental: tile-based fusion is still in development, so
                 do not use it in new code.
+
+            k_major_matmul_weights: When ``False``, fusion keeps constant
+                matmul weights on accelerators in the graph's ``[K, N]``
+                layout instead of storing them transposed as ``[N, K]``. For
+                a device whose matmul kernels read ``[K, N]`` better. Only
+                applies when ``model`` is a :class:`Graph` or
+                :class:`max.graph.Module`. Defaults to ``True``.
 
         Returns:
             A :class:`CompiledModel` artifact wrapping the pending compilation.
@@ -1164,12 +1198,18 @@ class InferenceSession:
                 kernel_library._analysis.seed_kernel_decls(module.mlir_module)
 
             handle = self._compile_module(
-                module, custom_extensions_final, tile_based_fusion
+                module,
+                custom_extensions_final,
+                tile_based_fusion,
+                k_major_matmul_weights,
             )
         elif isinstance(model, Module):
             module = model
             handle = self._compile_module(
-                module, custom_extensions_final, tile_based_fusion
+                module,
+                custom_extensions_final,
+                tile_based_fusion,
+                k_major_matmul_weights,
             )
         else:
             raise RuntimeError("The model is not a valid path or module.")
@@ -1187,6 +1227,7 @@ class InferenceSession:
         *,
         custom_extensions: CustomExtensionsType | None = None,
         tile_based_fusion: bool = False,
+        k_major_matmul_weights: bool = True,
     ) -> CompiledModel:
         """Compiles a model without binding weights or device memory.
 
@@ -1217,6 +1258,13 @@ class InferenceSession:
                 Experimental: tile-based fusion is still in development, so
                 do not use it in new code.
 
+            k_major_matmul_weights: When ``False``, fusion keeps constant
+                matmul weights on accelerators in the graph's ``[K, N]``
+                layout instead of storing them transposed as ``[N, K]``. For
+                a device whose matmul kernels read ``[K, N]`` better. Only
+                applies when ``model`` is a :class:`Graph` or
+                :class:`max.graph.Module`. Defaults to ``True``.
+
         Returns:
             A :class:`CompiledModel` artifact ready to be initialized.
 
@@ -1229,6 +1277,7 @@ class InferenceSession:
                 model,
                 custom_extensions=custom_extensions,
                 tile_based_fusion=tile_based_fusion,
+                k_major_matmul_weights=k_major_matmul_weights,
             )
             handle = compiled._compiled
             assert isinstance(handle, _AsyncValue)
@@ -1398,6 +1447,7 @@ class InferenceSession:
         graph: Graph,
         custom_extensions: CustomExtensionsType | None,
         tile_based_fusion: bool,
+        k_major_matmul_weights: bool = True,
     ) -> str:
         """Returns what ``graph`` compiles to, as the store records it.
 
@@ -1411,6 +1461,8 @@ class InferenceSession:
             custom_extensions: The extensions the caller named, if any.
             tile_based_fusion: Whether this run asks for the tile-based
                 programming model.
+            k_major_matmul_weights: Whether this run lets fusion store constant
+                matmul weights as ``[N, K]``.
 
         Returns:
             The digest: the compiler's, then one hex digest per kernel library,
@@ -1424,6 +1476,7 @@ class InferenceSession:
             module.mlir_module._CAPIPtr,
             _final_extensions(graph, custom_extensions),
             tile_based_fusion,
+            k_major_matmul_weights,
         )
         # Two parts the compiler leaves to the store: what its kernel libraries
         # hold, which a caller names by path, and which MAX release built the
@@ -1437,6 +1490,7 @@ class InferenceSession:
         module: Module,
         custom_extensions_final: list[CustomExtensionType],
         tile_based_fusion: bool = False,
+        k_major_matmul_weights: bool = True,
     ) -> _AsyncValue[_CompiledModels]:
         """Compiles an MLIR module under the process-global compilation lock.
 
@@ -1455,6 +1509,7 @@ class InferenceSession:
                 custom_extensions_final,
                 _derive_pipeline_name(module),
                 tile_based_fusion,
+                k_major_matmul_weights,
             )
         except Exception as e:
             _COMPILATION_LOCK.release()

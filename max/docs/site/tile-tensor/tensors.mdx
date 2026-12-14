@@ -286,7 +286,7 @@ and free yourself. This gives you direct control over the allocation and how
 it's initialized:
 
 ```mojo
-from std.memory import dealloc, unsafe_memset
+from std.memory import alloc, dealloc, unsafe_memset
 from layout import TileTensor, row_major
 
 comptime rows = 1024

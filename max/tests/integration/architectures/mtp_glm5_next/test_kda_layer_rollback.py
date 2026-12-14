@@ -30,6 +30,16 @@ from typing import Any
 
 import numpy as np
 import pytest
+from kda_layer_fixtures import (
+    HIDDEN,
+    POOL_ROWS,
+    graph_value,
+    layer_config,
+    layer_pools,
+    layer_weights,
+    ring_row_shape,
+    row_offsets,
+)
 from max import functional as F
 from max.driver import CPU, Accelerator, Buffer
 from max.dtype import DType
@@ -40,7 +50,6 @@ from max.graph import (
     ops,
 )
 from max.nn import Module
-from max.nn.kv_cache import MLAKVCacheParams, MultiKVCacheParams
 from max.pipelines.architectures.glm5_next.layers.kda import (
     KdaStateAccess,
     KdaVerify,
@@ -50,28 +59,15 @@ from max.pipelines.architectures.glm5_next.layers.kda import (
 from max.pipelines.architectures.glm5_next.layers.kda_replay import (
     KdaReplayInputs,
 )
-from max.pipelines.architectures.glm5_next.model_config import (
-    Glm5NextConfig,
-)
 from max.pipelines.architectures.glm5_next.spec_state import (
     fold_kda_state_pools,
-)
-from max.pipelines.architectures.glm5_next.state_cache import (
-    VERIFY_RING_LEAF_ID,
-    state_regions,
-    with_verify_ring,
 )
 from max.pipelines.speculative.gated_delta_rollback import accepted_lengths
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
-HIDDEN = 256
 HEADS = 2
-HEAD_DIM = 128
-KERNEL = 4
-QKV_DIM = HEADS * HEAD_DIM
 NUM_DRAFTS = 3
-POOL_ROWS = 6
 READOUT_REL_RMS = 1e-4
 
 CONV_ROWS = (1, 4)
@@ -80,112 +76,8 @@ RING_ROWS = (3, 0)
 """Each leaf's rows for the batch, distinct per leaf."""
 
 
-def _ring_row_shape() -> tuple[int, ...]:
-    regions = with_verify_ring(
-        state_regions(
-            num_kda_layers=1,
-            num_heads=HEADS,
-            head_dim=HEAD_DIM,
-            conv_kernel_dim=KERNEL,
-            num_sparse_layers=1,
-            index_kpool=4,
-            index_head_dim=128,
-            dtype=DType.float32,
-            num_devices=1,
-        ),
-        4,
-    )
-    (ring,) = (r for r in regions if r.leaf_id == VERIFY_RING_LEAF_ID)
-    return ring.row_shape
-
-
-def _sparse(
-    rng: np.random.Generator, out_dim: int, in_dim: int, scale: float
-) -> np.ndarray:
-    """Returns a weight with four entries of ``+-scale`` per output row."""
-    weight = np.zeros((out_dim, in_dim), dtype=np.float32)
-    for row in range(out_dim):
-        cols = rng.choice(in_dim, size=4, replace=False)
-        weight[row, cols] = rng.choice([-scale, scale], size=4)
-    return weight
-
-
-def _weights() -> dict[str, np.ndarray]:
-    rng = np.random.default_rng(29)
-
-    def conv() -> np.ndarray:
-        # The checkpoint's depthwise `[channels, 1, kernel]`.
-        return (
-            (rng.integers(-4, 5, size=(QKV_DIM, KERNEL)) / 8)
-            .astype(np.float32)
-            .reshape(QKV_DIM, 1, KERNEL)
-        )
-
-    weights = {
-        "q_proj.weight": _sparse(rng, QKV_DIM, HIDDEN, 0.5),
-        "k_proj.weight": _sparse(rng, QKV_DIM, HIDDEN, 0.5),
-        "v_proj.weight": _sparse(rng, QKV_DIM, HIDDEN, 0.5),
-        "q_conv1d": conv(),
-        "k_conv1d": conv(),
-        "v_conv1d": conv(),
-        "f_a_proj.weight": _sparse(rng, HEAD_DIM, HIDDEN, 0.25),
-        "f_b_proj.weight": _sparse(rng, QKV_DIM, HEAD_DIM, 0.25),
-        "dt_bias": (rng.integers(-8, 9, size=QKV_DIM) / 16).astype(np.float32),
-        "A_log": (rng.integers(-4, 5, size=HEADS) / 8).astype(np.float32),
-        "b_proj.weight": _sparse(rng, HEADS, HIDDEN, 0.5),
-        "g_a_proj.weight": _sparse(rng, HEAD_DIM, HIDDEN, 0.25),
-        "g_b_proj.weight": _sparse(rng, QKV_DIM, HEAD_DIM, 0.25),
-        "o_norm.weight": np.ones(HEAD_DIM, dtype=np.float32),
-        "o_proj.weight": _sparse(rng, HIDDEN, QKV_DIM, 0.5),
-    }
-    return {f"layer.{name}": value for name, value in weights.items()}
-
-
-def _config() -> Glm5NextConfig:
-    devices = [DeviceRef.GPU()]
-    leaf = MLAKVCacheParams(
-        dtype=DType.bfloat16,
-        head_dim=576,
-        num_layers=1,
-        page_size=128,
-        devices=devices,
-        num_q_heads=8,
-    )
-    return Glm5NextConfig(
-        dtype=DType.float32,
-        kv_params=MultiKVCacheParams.from_params(
-            {"mla": leaf, "indexer": leaf}
-        ),
-        devices=devices,
-        max_seq_len=1024,
-        hidden_size=HIDDEN,
-        num_hidden_layers=1,
-        qk_rope_head_dim=0,
-        rms_norm_eps=1e-5,
-        linear_num_heads=HEADS,
-        linear_head_dim=HEAD_DIM,
-        linear_conv_kernel_dim=KERNEL,
-        linear_lower_bound=-5.0,
-        linear_conv_dtype=DType.float32,
-    )
-
-
-def _pools() -> dict[str, np.ndarray]:
-    rng = np.random.default_rng(13)
-    conv = rng.integers(-2, 3, size=(POOL_ROWS, 3 * QKV_DIM, KERNEL - 1))
-    recurrent = rng.standard_normal((POOL_ROWS, HEADS, HEAD_DIM, HEAD_DIM))
-    return {
-        "conv": conv.astype(np.float32),
-        "recurrent": (0.1 * recurrent).astype(np.float32),
-    }
-
-
 def _table(rows: tuple[int, ...]) -> np.ndarray:
     return np.array([rows], dtype=np.uint32)
-
-
-def _offsets(lengths: list[int]) -> np.ndarray:
-    return np.concatenate([[0], np.cumsum(lengths)]).astype(np.uint32)
 
 
 def _rel_rms(a: np.ndarray, b: np.ndarray) -> float:
@@ -193,11 +85,6 @@ def _rel_rms(a: np.ndarray, b: np.ndarray) -> float:
     return float(
         np.sqrt(((a64 - b64) ** 2).mean()) / (np.sqrt((a64**2).mean()) + 1e-12)
     )
-
-
-def _graph_value(value: Tensor) -> Any:
-    (graph_value,) = value.graph_values
-    return graph_value
 
 
 class _Rollback(Module[..., tuple[Tensor, ...]]):
@@ -215,7 +102,7 @@ class _Rollback(Module[..., tuple[Tensor, ...]]):
         mapping = DeviceMapping.replicated(mesh)
 
         def dist(value: Tensor) -> Tensor:
-            return Tensor.from_shard_values([_graph_value(value)], mapping)
+            return Tensor.from_shard_values([graph_value(value)], mapping)
 
         layer_idx = F.constant(0, DType.int64, device=CPU())
 
@@ -240,8 +127,8 @@ class _Rollback(Module[..., tuple[Tensor, ...]]):
         self.layer.verify = None
 
         gpu = DeviceRef.GPU()
-        offsets_v = _graph_value(offsets)
-        accepted_v = _graph_value(accepted)
+        offsets_v = graph_value(offsets)
+        accepted_v = graph_value(accepted)
         num_drafts = ops.constant(NUM_DRAFTS, DType.int64, device=gpu)
         fold_kda_state_pools(
             dist(rec),
@@ -278,8 +165,8 @@ def _compile(batch: int, num_steps: int) -> Any:
     device = Accelerator()
     gpu = DeviceRef.GPU()
     table = TensorType(DType.uint32, [1, "batch_size"], device=gpu)
-    pools = _pools()
-    ring_shape = (POOL_ROWS, *_ring_row_shape())
+    pools = layer_pools(HEADS)
+    ring_shape = (POOL_ROWS, *ring_row_shape(HEADS, NUM_DRAFTS + 1))
     types: list[TensorType | BufferType] = [
         TensorType(
             DType.float32, [(NUM_DRAFTS + 1) * batch, HIDDEN], device=gpu
@@ -307,8 +194,8 @@ def _compile(batch: int, num_steps: int) -> Any:
 
     mesh = DeviceMesh((device,), (1,), ("tp",))
     with F.lazy(), default_dtype(DType.float32), default_device(mesh):
-        module = _Rollback(KimiDeltaAttention(_config()), num_steps)
-    return module.compile(*types, weights=_weights())
+        module = _Rollback(KimiDeltaAttention(layer_config(HEADS)), num_steps)
+    return module.compile(*types, weights=layer_weights(HEADS))
 
 
 @functools.cache
@@ -322,7 +209,7 @@ def _run_spec_against_decode(
     """
     batch = len(accepted)
     window = NUM_DRAFTS + 1
-    offsets = _offsets([window] * batch)
+    offsets = row_offsets([window] * batch)
     rng = np.random.default_rng(31)
     x = rng.integers(-1, 2, size=(window * batch, HIDDEN)).astype(np.float32)
 
@@ -333,14 +220,14 @@ def _run_spec_against_decode(
         steps.append(
             (
                 x[[b * window + t for b in members]],
-                _offsets([int(t <= accepted[b]) for b in range(batch)]),
+                row_offsets([int(t <= accepted[b]) for b in range(batch)]),
                 members,
             )
         )
 
     device = Accelerator()
-    pools = _pools()
-    ring_shape = (POOL_ROWS, *_ring_row_shape())
+    pools = layer_pools(HEADS)
+    ring_shape = (POOL_ROWS, *ring_row_shape(HEADS, NUM_DRAFTS + 1))
     compiled = _compile(batch, len(steps))
 
     def put(value: np.ndarray) -> Buffer:

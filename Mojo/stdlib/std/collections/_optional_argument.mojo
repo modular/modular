@@ -14,7 +14,7 @@
 absence of a value is fixed at compile time.
 """
 
-from std.builtin.enum_like import EnumLike
+from std.builtin._enum import EnumLike
 from std.builtin.rebind import downcast, rebind_var
 from std.builtin.variadics import ParameterList, TypeList, _MLIR
 from std.collections.optional import _OptionalIter

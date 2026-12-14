@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""FLUX.2 ModuleV3 normalization layers."""
+"""FLUX.2 normalization layers."""
 
 from __future__ import annotations
 

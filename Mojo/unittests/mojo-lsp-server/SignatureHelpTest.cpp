@@ -182,3 +182,58 @@ def test():
                      })
       .execute();
 }
+
+// Signature help resolves only the declarations enclosing the cursor, so a
+// callee declared later in the file must still resolve lazily.
+TEST(SignatureHelpTest, testSignatureHelpForwardReference) {
+  Document doc("test:///foo.mojo", R"(
+def test():
+    later_function()
+
+def later_function(arg: Int) -> Int: # skip
+    return arg
+)");
+
+  createTestClient()
+      .open(doc)
+      .signatureHelp(doc, doc.findLastRange("later_function(")->end,
+                     [](const lsp::SignatureHelp2 &signatureHelp) {
+                       ASSERT_EQ((int)signatureHelp.signatures.size(), 1);
+                       EXPECT_EQ(signatureHelp.activeParameter, 0);
+                       EXPECT_EQ(signatureHelp.signatures[0].label,
+                                 "def later_function(arg: Int) -> Int");
+                     })
+      .execute();
+}
+
+// The cursor is in a method nested inside a struct, followed by an unrelated
+// function, so only the struct and method bodies on the cursor's chain are
+// resolved.
+TEST(SignatureHelpTest, testSignatureHelpInMethod) {
+  Document doc("test:///foo.mojo", R"(
+struct Calculator:
+    def __init__(out self):
+        pass
+
+    def add(self, a: Int, b: Int) -> Int: # skip
+        return a + b
+
+    def run(self) -> Int:
+        return self.add(1, )
+
+def unrelated() -> Int:
+    return 0
+)");
+
+  createTestClient()
+      .open(doc)
+      .signatureHelp(doc, doc.findLastRange("self.add(1, ")->end,
+                     [](const lsp::SignatureHelp2 &signatureHelp) {
+                       ASSERT_EQ((int)signatureHelp.signatures.size(), 1);
+                       // The label lists `self`, so `b` is parameter 2.
+                       EXPECT_EQ(signatureHelp.activeParameter, 2);
+                       EXPECT_EQ(signatureHelp.signatures[0].label,
+                                 "def add(self, a: Int, b: Int) -> Int");
+                     })
+      .execute();
+}

@@ -760,3 +760,18 @@ kgen.func @arg_attrs_empty(%a: !kgen.scalar<si32>, %e: !kgen.struct<()>, %p: !kg
 }
 // CHECK: llvm.func @c_z4(i32 {llvm.noundef}, !llvm.ptr {llvm.nonnull})
 }
+
+// -----
+
+// Z5: the data layout cannot size an !llvm.target type, so the classifier
+// must not ask it. As an argument it takes no GP or SSE register.
+module attributes {M.target_info = #M.target<triple="x86_64-unknown-linux-gnu", arch="", features="", data_layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128", simd_bit_width=128>} {
+// CHECK-LABEL: @target_ext
+kgen.func @target_ext(%h: !llvm.target<"example.opaque">, %a: !kgen.scalar<si32>) {
+  // CHECK: llvm.call @c_z5(%{{[^,]*}}, %{{[^)]*}}) : (!llvm.target<"example.opaque">, i32) -> !llvm.target<"example.opaque">
+  %r = pop.external_call @c_z5(%h, %a)
+    : (!llvm.target<"example.opaque">, !kgen.scalar<si32>) -> !llvm.target<"example.opaque">
+  hlcf.return
+}
+// CHECK: llvm.func @c_z5(!llvm.target<"example.opaque">, i32) -> !llvm.target<"example.opaque">
+}

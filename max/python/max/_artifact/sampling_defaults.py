@@ -26,6 +26,7 @@ from .value_types import (
     ArtifactError,
     ArtifactType,
     decode_field,
+    decode_float,
     decode_optional,
     expect,
     unknown_fields,
@@ -52,12 +53,15 @@ class SamplingDefaults:
         top_p: The nucleus-sampling probability mass.
         repetition_penalty: The penalty on tokens already in the sequence;
             ``1`` is none.
+        min_new_tokens: The fewest tokens a request generates before an EOS
+            token may end it; ``0`` is none.
     """
 
     temperature: float
     top_k: int | None
     top_p: float
     repetition_penalty: float
+    min_new_tokens: int = 0
 
     def __serialize__(self) -> Mapping[str, ArtifactType]:
         """Returns the defaults as a JSON object."""
@@ -66,6 +70,7 @@ class SamplingDefaults:
             "top_k": self.top_k,
             "top_p": self.top_p,
             "repetition_penalty": self.repetition_penalty,
+            "min_new_tokens": self.min_new_tokens,
         }
 
     @classmethod
@@ -77,21 +82,24 @@ class SamplingDefaults:
         """
         if unknown := unknown_fields(value, cls):
             raise ArtifactError(f"unknown fields {unknown}")
-        return cls(
-            temperature=decode_field(value, "temperature", _float),
-            top_k=decode_field(value, "top_k", decode_optional(_int)),
-            top_p=decode_field(value, "top_p", _float),
-            repetition_penalty=decode_field(
-                value, "repetition_penalty", _float
-            ),
+        min_new_tokens = (
+            decode_field(value, "min_new_tokens", _int)
+            if "min_new_tokens" in value
+            else 0
         )
-
-
-def _float(value: ArtifactType) -> float:
-    # JSON writes a whole float such as 1.0 as 1.
-    if isinstance(value, int) and not isinstance(value, bool):
-        return float(value)
-    return expect(value, float)
+        if min_new_tokens < 0:
+            raise ArtifactError(
+                f"min_new_tokens must be non-negative, got {min_new_tokens}"
+            )
+        return cls(
+            temperature=decode_field(value, "temperature", decode_float),
+            top_k=decode_field(value, "top_k", decode_optional(_int)),
+            top_p=decode_field(value, "top_p", decode_float),
+            repetition_penalty=decode_field(
+                value, "repetition_penalty", decode_float
+            ),
+            min_new_tokens=min_new_tokens,
+        )
 
 
 def _int(value: ArtifactType) -> int:

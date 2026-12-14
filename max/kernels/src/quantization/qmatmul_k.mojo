@@ -716,8 +716,8 @@ def _matmul_group_stream_neon_dotprod[
     var b_vals = Array[SIMD[.uint8, b_width], b_count](fill=0)
 
     comptime for k in range(0, group_size, 16):
-        var a_tile = Array[_, tile_m](
-            fill_with=lambda (row: Int) {imm a_q_bits_ptr} -> SIMD[.int8, 16]: (
+        var a_tile = Array[SIMD[.int8, 16], tile_m](
+            fill_with=lambda row {imm a_q_bits_ptr}: (
                 a_q_bits_ptr.unsafe_offset(row * group_size).unsafe_offset(k)
             ).unsafe_load[width=16]()
         )

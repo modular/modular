@@ -657,8 +657,13 @@ LogicalResult ListLiteralNode::buildCheckList(
     }
 
     LogicalResult eltRet = failure();
-    // Speculatively evaluating the expression to get the element type, such
-    // that recursive pattern is supported.
+    // If the subject is null, just use a fake one for speculatively inspecting
+    // the type of `subject[index]` below, the value does not really matter, we
+    // just want the type of each expression.
+    if (!subject)
+      subject = UnknownAttr::get(subjectType);
+    // Speculatively evaluating the expression to get the element type,
+    // such that recursive pattern is supported.
     SyntheticNode subjectExpr(getLoc(), subject);
     emitter.emitExpressionWithoutEvaluatingIt(
         &subjectExpr, EC_TypeOf,
@@ -686,14 +691,27 @@ LogicalResult ListLiteralNode::buildCheckList(
   return success();
 }
 
+/// True when `type` conforms to `EnumLike`.
+static bool isEnumLikeType(SharedState &shared, ASTType type, SMLoc loc,
+                           TypedAttr assumptions) {
+  TraitASTDecl *traitDecl = shared.lookupEnumLikeTrait(loc);
+  if (!traitDecl)
+    return false;
+  return type
+      .doesConformTo(
+          TraitType::get(getFullyResolvedSymbolRef(traitDecl->getOp())), shared,
+          assumptions)
+      .isTrue();
+}
+
 LogicalResult
 CallNode::buildCheckList(PatternMatchBuilder &builder, CValue subject,
                          const PatternPath *path,
                          SmallVectorImpl<const PatternCommand *> &out) const {
   ASTType subjectType = path->type;
 
-  if (subjectType.provenConformsToBuiltinTrait(
-          "EnumLike", getLoc(), builder.shared, builder.shared.noAssumptions))
+  if (isEnumLikeType(builder.shared, subjectType, getLoc(),
+                     builder.shared.noAssumptions))
     return buildEnumCheckList(builder, subject, path, out);
 
   IREmitter emitter = builder.getParamEmitter();
@@ -814,9 +832,8 @@ LogicalResult LIT::checkEnumCaseNamesReadable(PatternMatchBuilder &builder,
                                               const PatternPath *rootPath,
                                               SMLoc loc) {
   ASTType subjectType = rootPath->type;
-  if (!subjectType.provenConformsToBuiltinTrait(
-          "EnumLike", loc, builder.shared,
-          builder.declScope.getScopeAssumptions()))
+  if (!isEnumLikeType(builder.shared, subjectType, loc,
+                      builder.declScope.getScopeAssumptions()))
     return success();
   IREmitter emitter = builder.getParamEmitter();
   // A failed reading already reported its error.
@@ -1133,8 +1150,8 @@ LogicalResult AttributeRefNode::buildCheckList(
     PatternMatchBuilder &builder, CValue subject, const PatternPath *path,
     SmallVectorImpl<const PatternCommand *> &out) const {
   ASTType subjectType = path->type;
-  if (subjectType.provenConformsToBuiltinTrait(
-          "EnumLike", getLoc(), builder.shared, builder.shared.noAssumptions)) {
+  if (isEnumLikeType(builder.shared, subjectType, getLoc(),
+                     builder.shared.noAssumptions)) {
     IREmitter emitter = builder.getParamEmitter();
     if (subject && failed(checkEnumCaseTypeBase(emitter, subject, base, this)))
       return failure();
@@ -1156,8 +1173,8 @@ LogicalResult InferredAttributeRefNode::buildCheckList(
     PatternMatchBuilder &builder, CValue subject, const PatternPath *path,
     SmallVectorImpl<const PatternCommand *> &out) const {
   ASTType subjectType = path->type;
-  if (subjectType.provenConformsToBuiltinTrait(
-          "EnumLike", getLoc(), builder.shared, builder.shared.noAssumptions)) {
+  if (isEnumLikeType(builder.shared, subjectType, getLoc(),
+                     builder.shared.noAssumptions)) {
     IREmitter emitter = builder.getParamEmitter();
     auto caseIndex = lookupEnumCaseIndex(emitter, subjectType, *this, this);
     if (!caseIndex)
@@ -1452,7 +1469,7 @@ PatternEmitState::getConsumedBindingValues(IREmitter &emitter,
            "a payload subpattern on a `Tuple[*Ts]` payload is rejected when "
            "the pattern is built");
     // TODO(MOCO-5454): Move payload elements out once moving a part out of a
-    // value is sound. Until then the elements of a `__union` payload, and of a
+    // value is sound. Until then the elements of a `union` payload, and of a
     // multi-element payload of a hand-written EnumLike type, are copied, as the
     // elements of a tuple subpattern are.
     auto *subjectDecl = getStructDecl(emitter.shared, rootType);
@@ -2300,9 +2317,8 @@ static bool collectFiniteDims(PatternMatchBuilder &builder,
                               const PatternPath *path, SMLoc loc,
                               SmallVectorImpl<MatchCoveringDim> &dims) {
   ASTType type = path->type;
-  if (type.provenConformsToBuiltinTrait(
-          "EnumLike", loc, builder.shared,
-          builder.declScope.getScopeAssumptions())) {
+  if (isEnumLikeType(builder.shared, type, loc,
+                     builder.declScope.getScopeAssumptions())) {
     IREmitter emitter = builder.getParamEmitter();
     auto names = getEnumCaseNames(emitter, type, loc);
     auto isExhaustive = getEnumIsExhaustive(emitter, type, loc);
@@ -2364,9 +2380,8 @@ static MatchCoveringSpace *createRootCoveringSpace(PatternMatchBuilder &builder,
   ASTType subjectType = rootPath->type;
 
   // EnumLike root → closed or open constructor space.
-  if (subjectType.provenConformsToBuiltinTrait(
-          "EnumLike", matchLoc, builder.shared,
-          builder.declScope.getScopeAssumptions())) {
+  if (isEnumLikeType(builder.shared, subjectType, matchLoc,
+                     builder.declScope.getScopeAssumptions())) {
     IREmitter emitter = builder.getParamEmitter();
     auto names = getEnumCaseNames(emitter, subjectType, matchLoc);
     auto isExhaustive = getEnumIsExhaustive(emitter, subjectType, matchLoc);

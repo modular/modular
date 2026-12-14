@@ -24,8 +24,8 @@ There are a few main tools in this module:
     These are useful helpers to specialize for the general bytes implementation.
 """
 
+from std.builtin._enum import EnumLike
 from std.builtin.constrained import _field_conforms_to_error
-from std.builtin.enum_like import EnumLike
 from std.builtin.variadics import ParameterList, TypeList
 from std.os import abort
 from std.reflection import reflect
@@ -86,7 +86,7 @@ trait Hashable:
             hasher: The hasher instance to contribute to.
         """
         # An `EnumLike` type hashes its active case and that case's payload.
-        # Its fields are storage: an `__enum` has one field that holds the
+        # Its fields are storage: an `enum` has one field that holds the
         # payload of whichever case is active.
         comptime if conforms_to(Self, EnumLike):
             _enum_reflection_hash(self, hasher)

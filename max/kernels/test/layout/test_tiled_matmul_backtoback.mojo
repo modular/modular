@@ -301,9 +301,7 @@ def alloc_storage[
     )
     # SAFETY: The storage is fresh from `alloc`, so no element holds a value to
     # leak.
-    _ = allocation.storage().unsafe_init_with(
-        lambda (_i: Int) -> Scalar[elt]: 0
-    )
+    _ = allocation.storage().unsafe_init_with(lambda _i: 0)
     return allocation^.into_managed()
 
 

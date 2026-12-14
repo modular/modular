@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.benchmark import Bench, BenchConfig, Bencher, BenchId, keep
+from std.memory import alloc
 
 
 def bench_allocation(mut b: Bencher) raises:

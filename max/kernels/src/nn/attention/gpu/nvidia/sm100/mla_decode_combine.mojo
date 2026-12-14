@@ -45,6 +45,7 @@ from layout import TileTensor
 from std.sys import get_defined_int, size_of
 from std.utils.numerics import min_or_neg_inf
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 from nn.attention.mha_utils import (
     NullPointer,
@@ -391,12 +392,10 @@ def mla_combine_kernel[
     ).as_imm()
 
     # Prefetch first split's data into registers
-    var datas = Array[_, elems_per_thread](
-        fill_with_unrolled=lambda [i: Int]() -> SIMD[
-            output_type, vec_size
-        ]: oaccum_base.unsafe_load[width=vec_size](
-            head_dim_offset + lane_idx * vec_size + i * (WARP_SIZE * vec_size)
-        )
+    var datas = Array[SIMD[output_type, vec_size], elems_per_thread](
+        fill_with_unrolled=lambda [i](): oaccum_base.unsafe_load[
+            width=vec_size
+        ](head_dim_offset + lane_idx * vec_size + i * (WARP_SIZE * vec_size))
     )
 
     # Every split's partials, issued together ahead of the ragged exit. They
@@ -406,9 +405,7 @@ def mla_combine_kernel[
     comptime num_early = num_splits * elems_per_thread if early else 0
     comptime vec_align = vec_size * size_of[output_type]()
     var early_datas = Array[SIMD[output_type, vec_size], num_early](
-        fill_with_unrolled=lambda [j: Int]() -> SIMD[
-            output_type, vec_size
-        ]: oaccum_base.unsafe_load[
+        fill_with_unrolled=lambda [j](): oaccum_base.unsafe_load[
             width=vec_size,
             alignment=vec_align,
             volatile=True,

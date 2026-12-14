@@ -27,6 +27,7 @@ from std.sys import size_of
 from std.utils import StaticTuple
 from std.utils.coord import Coord, CoordLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer, OpaquePointer
 
 from max.gpu._utils import to_llvm_ptr
 

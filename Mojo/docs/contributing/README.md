@@ -44,7 +44,7 @@ guide on GitHub](https://github.com/modular/modular/blob/main/CONTRIBUTING.md).
 
 - [Standard library development](./stdlib/stdlib-development.md): Set up your
   environment, build the library, and run tests.
-- [Standard library code style](./stdlib/stdlib-code-style.md):
+- [Standard library code style](./stdlib/code-style.md):
   Conventions for writing standard library code.
 - [Mojo docstring style guide](./stdlib/docstring-style-guide.md): How to write
   API documentation in Mojo.

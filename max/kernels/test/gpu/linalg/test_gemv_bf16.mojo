@@ -27,18 +27,14 @@ def run_matvec(M: Int, N: Int, K: Int, *, ctx: DeviceContext[]) raises:
     print("== run_matvec kernel")
 
     var iterations = 100
-    var a_host = List(
-        length=M * K, fill_with=lambda (i: Int) -> BFloat16: BFloat16(i)
-    )
-    var b_host = List(
-        length=K * N, fill_with=lambda (i: Int) -> BFloat16: BFloat16(i + 1)
+    var a_host = List[BFloat16](length=M * K, fill_with=lambda i: BFloat16(i))
+    var b_host = List[BFloat16](
+        length=K * N, fill_with=lambda i: BFloat16(i + 1)
     )
     var c_host = List(length=M * N, fill=Float32(0))
-    var a_host_n = List(
-        length=M * K, fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
-    var b_host_n = List(
-        length=K * N, fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
+    var a_host_n = List[Float32](length=M * K, fill_with=lambda i: Float32(i))
+    var b_host_n = List[Float32](
+        length=K * N, fill_with=lambda i: Float32(i + 1)
     )
     var c_host_n = List(length=M * N, fill=Float32(0))
 

@@ -139,7 +139,10 @@ from std.utils.numerics import get_accum_type
 # ===-----------------------------------------------------------------------===#
 
 
-@extensibility.register("mo.composite.matmul_fused_partial_rms_norm")
+@extensibility.register(
+    "mo.composite.matmul_fused_partial_rms_norm",
+    extensibility.CUDA | extensibility.HIP | extensibility.METAL,
+)
 struct MatmulFusedPartialRMSNorm:
     """Fuses GEMV (M=1 matmul) with partial RMS normalization.
 
@@ -711,7 +714,10 @@ def batch_matmul_shape(
     )
 
 
-@extensibility.register("mo.composite.matmul_add")
+@extensibility.register(
+    "mo.composite.matmul_add",
+    extensibility.CUDA & extensibility.arch("sm_100a"),
+)
 struct FusedMatmulAdd:
     """Registers the `mo.composite.matmul_add` graph op with the graph compiler.
     """
@@ -1365,8 +1371,8 @@ struct Struct_grouped_matmul_swiglu_nvfp4:
         comptime assert type_of(a_row_scales).rank == 1
         comptime assert type_of(c_input_scales).rank == 1
         comptime assert (
-            context.target.is_gpu()
-        ), "fused SwiGLU+NVFP4 grouped matmul only supports GPUs"
+            context.target._has_blackwell_tcgen05()
+        ), "fused SwiGLU grouped matmul requires an NVIDIA GPU with tcgen05"
         if num_active_experts == 0:
             return
         comptime act = get_swiglu_activation[
@@ -3104,7 +3110,10 @@ struct MatmulSwiGLUBias:
         )
 
 
-@extensibility.register("mo.composite.matmul_swiglu", extensibility.ACCELERATOR)
+@extensibility.register(
+    "mo.composite.matmul_swiglu",
+    extensibility.CUDA & extensibility.arch("sm_100a"),
+)
 struct CompositeMatmulSwiGLU:
     @staticmethod
     def execute(
@@ -3117,7 +3126,8 @@ struct CompositeMatmulSwiGLU:
 
 
 @extensibility.register(
-    "mo.composite.matmul_swiglu_bias", extensibility.ACCELERATOR
+    "mo.composite.matmul_swiglu_bias",
+    extensibility.CUDA & extensibility.arch("sm_100a"),
 )
 struct CompositeMatmulSwiGLUBias:
     @staticmethod

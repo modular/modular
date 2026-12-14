@@ -1,0 +1,46 @@
+load("//bazel:api.bzl", "modular_py_test")
+load("//bazel:config.bzl", "REQUIRES_INTERNAL_KERNELS")
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+# Pins the Hy4 VL fused dfly graph's op sequence, so a change to the shared
+# DFly2 module that alters it fails here; staged on a virtual SM100 device,
+# never compiled or run.
+
+#   ./bazelw test --config=remote-intel \
+#     //max/tests/integration/architectures/hy_v4/dfly:test_hy4_vl_op_golden
+modular_py_test(
+    name = "test_hy4_vl_op_golden",
+    size = "large",
+    srcs = ["test_hy4_vl_op_golden.py"],
+    data = glob(["testdata/*.txt"]),
+    ignore_extra_deps = [
+        # The registry hydrates only when the ``max.pipelines`` and
+        # ``max.pipelines.architectures`` __init__ run; no import names them.
+        "//max/python/max/pipelines",
+        "//max/python/max/pipelines/architectures",
+    ],
+    imports = ["."],
+    target_compatible_with = select({
+        # No NVPTX target for the staged sm_100a virtual devices.
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines",
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/hy_v4",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+    ],
+)

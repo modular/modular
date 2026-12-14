@@ -36,10 +36,6 @@ RopeType = Literal["none", "normal", "neox", "longrope", "yarn"]
 """The rotary position embedding (RoPE) implementation a model configures."""
 
 
-PipelineRole = Literal["prefill_and_decode", "prefill_only", "decode_only"]
-"""Indicates whether the pipeline should do prefill and/or decode."""
-
-
 class EagerValidatorMode(str, Enum):
     """Configures when the eager usage validator runs."""
 

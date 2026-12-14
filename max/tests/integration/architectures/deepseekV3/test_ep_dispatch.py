@@ -27,7 +27,6 @@ from max.pipelines.architectures.deepseekV3.ep_dispatch import (
 )
 from max.pipelines.lib import (
     PipelineConfig,
-    PipelineRole,
     SupportedEncoding,
 )
 
@@ -36,7 +35,6 @@ NUM_RANKS = 8
 
 
 def mock_pipeline_config(
-    pipeline_role: PipelineRole,
     quantization_encoding: SupportedEncoding = "float8_e4m3fn",
 ) -> NonCallableMock:
     pipeline_config = NonCallableMock(spec=PipelineConfig)
@@ -50,7 +48,6 @@ def mock_pipeline_config(
     ]
 
     # Pipeline config attributes
-    pipeline_config.runtime.pipeline_role = pipeline_role
     pipeline_config.model.max_length = 1024 * 1024  # ~million tokens
     pipeline_config.runtime.max_batch_total_tokens = None
     pipeline_config.runtime.ep_size = NUM_RANKS
@@ -84,31 +81,27 @@ def mock_huggingface_config() -> MagicMock:
 
 
 @pytest.mark.parametrize(
-    ("pipeline_role", "encoding", "explicit", "expected"),
+    ("encoding", "explicit", "expected"),
     [
-        # Unset: on for anything that serves prefill, off for decode-only.
-        # One graph serves both phases under the default role, so it gets the
-        # send for decode batches too -- deliberate, not an oversight. The
-        # first row is the shipping NVFP4 MoE recipes: they set neither the
-        # role nor the flag, so the whole gate rides on these two defaults.
-        ("prefill_and_decode", "float4_e2m1fnx2", None, True),
-        ("prefill_only", "float4_e2m1fnx2", None, True),
-        ("decode_only", "float4_e2m1fnx2", None, False),
-        # An explicit setting wins over the role, but NOT over a config the
-        # send cannot serve.
-        ("decode_only", "float4_e2m1fnx2", True, True),
-        ("prefill_only", "float4_e2m1fnx2", False, False),
-        ("prefill_only", "float8_e4m3fn", True, False),
+        # Unset: on. One graph serves both phases, so it gets the send for
+        # decode batches too -- deliberate, not an oversight. The first row is
+        # the shipping NVFP4 MoE recipes: they don't set the flag, so the
+        # whole gate rides on this default.
+        ("float4_e2m1fnx2", None, True),
+        # An explicit setting wins, but NOT over a config the send cannot
+        # serve.
+        ("float4_e2m1fnx2", True, True),
+        ("float4_e2m1fnx2", False, False),
+        ("float8_e4m3fn", True, False),
     ],
 )
-def test_ep_fuse_ffn_combine_send_follows_role_and_capability(
-    pipeline_role: PipelineRole,
+def test_ep_fuse_ffn_combine_send_follows_flag_and_capability(
     encoding: SupportedEncoding,
     explicit: bool | None,
     expected: bool,
 ) -> None:
-    """On for prefill, and only where the graph can actually elide the tensor."""
-    pipeline_config = mock_pipeline_config(pipeline_role, encoding)
+    """On by default, and only where the graph can actually elide the tensor."""
+    pipeline_config = mock_pipeline_config(encoding)
     pipeline_config.runtime.ep_fuse_ffn_combine_send = explicit
     assert (
         ep_fuse_ffn_combine_send_for_pipeline(
@@ -129,7 +122,7 @@ def test_ep_fuse_ffn_combine_send_off_without_peer_buffers(
     attr: str, value: bool
 ) -> None:
     """A runtime setting the send cannot serve turns it off, not on."""
-    pipeline_config = mock_pipeline_config("prefill_only", "float4_e2m1fnx2")
+    pipeline_config = mock_pipeline_config("float4_e2m1fnx2")
     pipeline_config.runtime.ep_fuse_ffn_combine_send = True
     setattr(pipeline_config.runtime, attr, value)
     assert not ep_fuse_ffn_combine_send_for_pipeline(
@@ -143,7 +136,7 @@ def test_ep_fuse_ffn_combine_send_needs_an_unfused_shared_expert() -> None:
     The EP forward takes that split path only when a shared expert gives it
     something to overlap, so a model without one keeps the staging buffer.
     """
-    pipeline_config = mock_pipeline_config("prefill_only", "float4_e2m1fnx2")
+    pipeline_config = mock_pipeline_config("float4_e2m1fnx2")
     pipeline_config.runtime.ep_fuse_ffn_combine_send = True
     huggingface_config = mock_huggingface_config()
     huggingface_config.n_shared_experts = 0
@@ -154,7 +147,7 @@ def test_ep_fuse_ffn_combine_send_needs_an_unfused_shared_expert() -> None:
 
 def test_ep_max_rank_send_tokens_divides_the_chunk_by_the_tp_degree() -> None:
     """Each rank holds its share of the chunk for the EP dispatch."""
-    pipeline_config = mock_pipeline_config("prefill_and_decode")
+    pipeline_config = mock_pipeline_config()
     # DP8 over EP8 is TP1: every rank holds its whole chunk.
     assert (
         ep_max_rank_send_tokens_for_pipeline(pipeline_config)
@@ -170,7 +163,7 @@ def test_ep_max_rank_send_tokens_divides_the_chunk_by_the_tp_degree() -> None:
 
 
 def _mtp_config(encoding: SupportedEncoding) -> NonCallableMock:
-    pipeline_config = mock_pipeline_config("prefill_and_decode", encoding)
+    pipeline_config = mock_pipeline_config(encoding)
     pipeline_config.speculative = MagicMock()
     pipeline_config.speculative.is_mtp.return_value = True
     pipeline_config.draft_model = None
@@ -187,7 +180,7 @@ def test_mtp_draft_dispatches_in_bfloat16_beside_an_fp4_target() -> None:
 
 def test_mtp_draft_dispatch_dtype_only_overrides_an_fp4_target() -> None:
     assert mtp_draft_ep_dispatch_dtype(_mtp_config("float8_e4m3fn")) is None
-    no_spec = mock_pipeline_config("prefill_and_decode", "float4_e2m1fnx2")
+    no_spec = mock_pipeline_config("float4_e2m1fnx2")
     assert mtp_draft_ep_dispatch_dtype(no_spec) is None
     not_mtp = _mtp_config("float4_e2m1fnx2")
     not_mtp.speculative.is_mtp.return_value = False

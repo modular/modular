@@ -45,6 +45,7 @@ from layout.layout import Layout, TensorLayout, row_major, col_major
 import std.sys
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math.uutils import udivmod_unchecked
+from std.memory import MutOpaquePointer
 
 from layout.coord import (
     ComptimeInt,
@@ -330,6 +331,7 @@ struct Layout[
     shape_types: TypeList[Trait=CoordLike, ...],
     stride_types: TypeList[Trait=CoordLike, ...],
 ](
+    Defaultable,
     DevicePassable,
     ImplicitlyCopyable,
     TensorLayout,

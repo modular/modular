@@ -44,8 +44,10 @@ after the storage conversion, the ``weight_scale`` block rows with them: every
 fp8 projection's N is a multiple of the 128-row scale block, so block ``i`` of
 the second projection lands at block ``N1 / 128 + i``, as its rows do.
 
-The adapter keys on the *stored* dtypes, so a dequantized f32 copy of the
-checkpoint passes through untouched and drives the dense f32 modules.
+On the artifact path the checkpoint loads as stored, through
+``deepseek_v4_weight_rules`` below: those rules only rename, relabel and
+drop, and the data changes this converter makes run as graph ops in the
+modules (see the module docstrings in ``layers/``).
 
 Note the scale rename is a suffix match on ``.scale`` and must stay one: the
 mHC mixing parameters (``hc_attn_scale``, ``hc_ffn_scale``, ``hc_head_scale``)
@@ -55,7 +57,7 @@ are underscore-suffixed tensors of their own, not scales of a ``weight``.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 from max.driver import (
@@ -67,6 +69,12 @@ from max.driver import (
 from max.dtype import DType
 from max.graph.type import Shape
 from max.graph.weights import WeightData, Weights
+from max.pipelines.lib.weight_transform import (
+    Bitcast,
+    Ignore,
+    WeightRenaming,
+    WeightRule,
+)
 from transformers.configuration_utils import PretrainedConfig
 
 _SCALE_SUFFIX = ".scale"
@@ -323,8 +331,6 @@ def convert_weight_data(
 
 
 _DSPARK_PREFIX = "mtp."
-# Read only by adaptive verification, which the draft does not run.
-_UNUSED_DSPARK = (".confidence_head.",)
 
 
 def convert_safetensor_state_dict(
@@ -345,24 +351,29 @@ def convert_safetensor_state_dict(
     )
 
 
-def convert_dspark_safetensor_state_dict(
-    state_dict: dict[str, Weights],
-    huggingface_config: PretrainedConfig,
-    **unused_kwargs,
-) -> dict[str, WeightData]:
-    """The DSpark stages' weights (``mtp.*``), under the trunk's rules.
+def deepseek_v4_weight_rules(
+    huggingface_config: object,
+) -> Sequence[WeightRule]:
+    """Returns name and dtype rules for raw target checkpoint tensors.
 
-    For the draft beside the trunk, which loads the same checkpoint through
-    :func:`convert_safetensor_state_dict`. The stages' projections need no
-    rule of their own: ``mtp.0.main_proj`` is an fp8 weight with a 128x128
-    block scale like the attention projections, in the minimized checkpoint
-    as in the real one.
+    The data changes the converter makes (the e8m0 scale widening, the
+    bf16 upcasts, the expert and projection stacking) run as graph ops on
+    the rules path; see the module docstring.
     """
-    return convert_weight_data(
-        {
-            name: value.data()
-            for name, value in state_dict.items()
-            if name.startswith(_DSPARK_PREFIX)
-            and not any(part in name for part in _UNUSED_DSPARK)
-        }
+    del huggingface_config
+    return (
+        Ignore(
+            r"^mtp\.",
+            reason="the artifact serves no draft, so the mtp tensors are unused",
+        ),
+        # ``hc_head_*`` is not a HyperConnection and keeps its name.
+        WeightRenaming(
+            r"^(.*)\.hc_(attn|ffn)_(fn|base|scale)$", r"\1.hc_\2.hc_\3"
+        ),
+        WeightRenaming(r"^(.*)\.scale$", r"\1.weight_scale"),
+        Bitcast(
+            r"\.ffn\.experts\.\d+\.w[123]\.weight$",
+            DType.int8,
+            DType.uint8,
+        ),
     )

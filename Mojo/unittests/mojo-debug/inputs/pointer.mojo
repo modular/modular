@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from debug_test_utils import keep_alive
+from std.memory import alloc
 
 
 def main():

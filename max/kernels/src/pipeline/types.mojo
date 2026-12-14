@@ -17,6 +17,7 @@ OpCost, TargetCostModel, OpDesc, DepKind, DepEdge, EdgeRule, and
 the annotate_ops helper.
 """
 
+from std.builtin._enum import EnumLike
 from std.collections import Array
 from std.collections import List
 

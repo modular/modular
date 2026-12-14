@@ -150,5 +150,25 @@ M_DRIVER_HAL_GROUP(trace_capture, 0)
 M_DRIVER_HAL_SYMBOL(trace_capture, trace_capture_start)
 M_DRIVER_HAL_SYMBOL(trace_capture, trace_capture_stop)
 
+// M_driver_host_register.h
+M_DRIVER_HAL_GROUP(host_register, 0)
+M_DRIVER_HAL_SYMBOL(host_register, memory_host_register)
+M_DRIVER_HAL_SYMBOL(host_register, memory_host_unregister)
+
+// M_driver_device_print.h
+M_DRIVER_HAL_GROUP(device_print, 0)
+M_DRIVER_HAL_SYMBOL(device_print, device_print_set_enabled)
+M_DRIVER_HAL_SYMBOL(device_print, device_print_is_enabled)
+
+// M_driver_vmm.h
+M_DRIVER_HAL_GROUP(vmm, 0)
+M_DRIVER_HAL_SYMBOL(vmm, memory_vmm_granularity)
+M_DRIVER_HAL_SYMBOL(vmm, memory_reserve)
+M_DRIVER_HAL_SYMBOL(vmm, memory_physical_create)
+M_DRIVER_HAL_SYMBOL(vmm, memory_physical_release)
+M_DRIVER_HAL_SYMBOL(vmm, memory_map)
+M_DRIVER_HAL_SYMBOL(vmm, memory_unmap)
+M_DRIVER_HAL_SYMBOL(vmm, memory_set_access)
+
 #undef M_DRIVER_HAL_GROUP
 #undef M_DRIVER_HAL_SYMBOL

@@ -26,9 +26,15 @@ To use structured output, serve a text generation model with the
 
 ```bash
 max serve \
-  --model "google/gemma-4-31B-it" \
+  --model "Qwen/Qwen3.8-27B" \
   --enable-structured-output
 ```
+
+By default, the model can add whitespace, such as newlines and indentation,
+between JSON tokens. If you start the server with the `--legacy` flag, MAX
+constrains responses to compact JSON instead. To let the model add whitespace
+with `--legacy`, also pass the `--structured-output-any-whitespace` flag.
+Qwen3.8 writes more accurate JSON when it can add whitespace.
 
 Once the server is running, you can request structured output through the
 [`/v1/chat/completions`](/rest-api/create-chat-completion/) endpoint in the
@@ -67,61 +73,53 @@ output specifications in your system prompt.
 
 ### JSON Schema
 
-The following example sends a request for structured output with a JSON schema
-in the `response_format` field:
+The following example extracts event details from a sentence. It sends a JSON
+schema in the `response_format` field:
 
 <Tabs>
 
 <TabItem value="python" label="Python">
 
-```python title="structured-image-description.py"
+```python title="extract-event-json-schema.py"
 from openai import OpenAI
 
 client = OpenAI(base_url="http://localhost:8000/v1", api_key="EMPTY")
 
 response = client.chat.completions.create(
-    model="google/gemma-4-31B-it",
+    model="Qwen/Qwen3.8-27B",
     messages=[
         {
             "role": "system",
-            "content": "You are an assistant that analyzes images and returns structured descriptions.",
+            "content": "You are an assistant that extracts event details from text and returns them as JSON.",
         },
         {
             "role": "user",
-            "content": [
-                {
-                    "type": "text",
-                    "text": "Analyze this image and describe what you see.",
-                },
-                {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/0052a70beed5bf71b92610a43a52df6d286cd5f3/diffusers/rabbit.jpg"
-                    },
-                },
-            ],
+            "content": "Extract the event details from this text: The design review moved to Thursday at 3 PM in room 4B. It runs 45 minutes, and Ana, Raj, and Mei are attending.",
         },
     ],
-    max_completion_tokens=300,
+    max_completion_tokens=1024,
+    extra_body={"reasoning": {"enabled": False}},
     response_format={
         "type": "json_schema",
         "json_schema": {
-            "name": "ImageAnalysis",
+            "name": "EventDetails",
             "schema": {
                 "type": "object",
                 "properties": {
-                    "description": {"type": "string"},
-                    "subjects": {"type": "array", "items": {"type": "string"}},
-                    "colors": {"type": "array", "items": {"type": "string"}},
-                    "setting": {"type": "string"},
-                    "mood": {"type": "string"},
+                    "title": {"type": "string"},
+                    "day": {"type": "string"},
+                    "time": {"type": "string"},
+                    "location": {"type": "string"},
+                    "duration_minutes": {"type": "integer"},
+                    "attendees": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": [
-                    "description",
-                    "subjects",
-                    "colors",
-                    "setting",
-                    "mood",
+                    "title",
+                    "day",
+                    "time",
+                    "location",
+                    "duration_minutes",
+                    "attendees",
                 ],
                 "additionalProperties": False,
             },
@@ -139,49 +137,37 @@ print(response.choices[0].message.content)
 curl http://localhost:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "google/gemma-4-31B-it",
+    "model": "Qwen/Qwen3.8-27B",
     "messages": [
       {
         "role": "system",
-        "content": "You are an assistant that analyzes images and returns structured descriptions."
+        "content": "You are an assistant that extracts event details from text and returns them as JSON."
       },
       {
         "role": "user",
-        "content": [
-          {
-            "type": "text",
-            "text": "Analyze this image and describe what you see."
-          },
-          {
-            "type": "image_url",
-            "image_url": {
-              "url": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/0052a70beed5bf71b92610a43a52df6d286cd5f3/diffusers/rabbit.jpg"
-            }
-          }
-        ]
+        "content": "Extract the event details from this text: The design review moved to Thursday at 3 PM in room 4B. It runs 45 minutes, and Ana, Raj, and Mei are attending."
       }
     ],
-    "max_completion_tokens": 300,
+    "max_completion_tokens": 1024,
+    "reasoning": {"enabled": false},
     "response_format": {
       "type": "json_schema",
       "json_schema": {
-        "name": "ImageAnalysis",
+        "name": "EventDetails",
         "schema": {
           "type": "object",
           "properties": {
-            "description": { "type": "string" },
-            "subjects": {
+            "title": { "type": "string" },
+            "day": { "type": "string" },
+            "time": { "type": "string" },
+            "location": { "type": "string" },
+            "duration_minutes": { "type": "integer" },
+            "attendees": {
               "type": "array",
               "items": { "type": "string" }
-            },
-            "colors": {
-              "type": "array",
-              "items": { "type": "string" }
-            },
-            "setting": { "type": "string" },
-            "mood": { "type": "string" }
+            }
           },
-          "required": ["description", "subjects", "colors", "setting", "mood"],
+          "required": ["title", "day", "time", "location", "duration_minutes", "attendees"],
           "additionalProperties": false
         }
       }
@@ -198,26 +184,16 @@ following:
 
 ```output
 {
-  "description": "A full-body shot of Peter Rabbit, the fictional character, standing on a dirt path. He is dressed in a blue jacket with brass buttons over a white shirt and a small yellow tie. He also wears brown pants and appears to be holding a small basket. The background consists of a rustic stone house with a thatched roof, a winding dirt road, green fields, and rolling hills under a bright sky. Wildflowers in shades of purple and white line the path in the foreground.",
-  "subjects": [
-    "rabbit",
-    "house",
-    "path",
-    "fields",
-    "hills",
-    "flowers",
-    "basket"
-  ],
-  "colors": [
-    "blue",
-    "brown",
-    "green",
-    "white",
-    "yellow",
-    "purple"
-  ],
-  "setting": "Rural countryside",
-  "mood": "Whimsical, charming, idyllic"
+  "title": "Design review",
+  "day": "Thursday",
+  "time": "3 PM",
+  "location": "room 4B",
+  "duration_minutes": 45,
+  "attendees": [
+    "Ana",
+    "Raj",
+    "Mei"
+  ]
 }
 ```
 
@@ -229,53 +205,51 @@ attribute access and automatic validation instead of manually parsing JSON
 strings.
 
 Here's an example using a Pydantic
-[`BaseModel`](https://docs.pydantic.dev/latest/api/base_model/) to analyze an
-image and return a validated response:
+[`BaseModel`](https://docs.pydantic.dev/latest/api/base_model/) to extract
+event details and return a validated response:
 
-```python title="structured-image-analysis.py"
+```python title="extract-event-pydantic.py"
 from openai import OpenAI
 from pydantic import BaseModel
 
 client = OpenAI(base_url="http://localhost:8000/v1", api_key="EMPTY")
 
 
-class ImageAnalysis(BaseModel):
-    description: str
-    subjects: list[str]
-    colors: list[str]
-    setting: str
-    mood: str
+class EventDetails(BaseModel):
+    title: str
+    day: str
+    time: str
+    location: str
+    duration_minutes: int
+    attendees: list[str]
 
 
 completion = client.chat.completions.parse(
-    model="google/gemma-4-31B-it",
+    model="Qwen/Qwen3.8-27B",
     messages=[
         {
             "role": "system",
-            "content": "You are an assistant that analyzes images and returns structured descriptions.",
+            "content": "You are an assistant that extracts event details from text and returns them as JSON.",
         },
         {
             "role": "user",
-            "content": [
-                {
-                    "type": "text",
-                    "text": "Analyze this image and describe what you see.",
-                },
-                {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/0052a70beed5bf71b92610a43a52df6d286cd5f3/diffusers/rabbit.jpg"
-                    },
-                },
-            ],
+            "content": "Extract the event details from this text: The design review moved to Thursday at 3 PM in room 4B. It runs 45 minutes, and Ana, Raj, and Mei are attending.",
         },
     ],
-    max_completion_tokens=300,
-    response_format=ImageAnalysis,
+    max_completion_tokens=1024,
+    extra_body={"reasoning": {"enabled": False}},
+    response_format=EventDetails,
 )
 
-analysis = completion.choices[0].message.parsed
-print(analysis)
+event = completion.choices[0].message.parsed
+print(event)
+```
+
+The `parsed` field holds an `EventDetails` instance, with `duration_minutes` as
+an integer:
+
+```output
+title='Design Review' day='Thursday' time='3 PM' location='Room 4B' duration_minutes=45 attendees=['Ana', 'Raj', 'Mei']
 ```
 
 ### JSON object
@@ -289,35 +263,25 @@ prompt.
 
 <TabItem value="python" label="Python">
 
-```python title="json-object-image-description.py"
+```python title="extract-event-json-object.py"
 from openai import OpenAI
 
 client = OpenAI(base_url="http://localhost:8000/v1", api_key="EMPTY")
 
 response = client.chat.completions.create(
-    model="google/gemma-4-31B-it",
+    model="Qwen/Qwen3.8-27B",
     messages=[
         {
             "role": "system",
-            "content": "You are an assistant that analyzes images and returns structured descriptions as JSON.",
+            "content": "You are an assistant that extracts event details from text and returns them as JSON.",
         },
         {
             "role": "user",
-            "content": [
-                {
-                    "type": "text",
-                    "text": "Analyze this image. Include a description, a list of subjects, and a list of colors.",
-                },
-                {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/0052a70beed5bf71b92610a43a52df6d286cd5f3/diffusers/rabbit.jpg"
-                    },
-                },
-            ],
+            "content": "Extract the title, day, and attendees from this text: The design review moved to Thursday at 3 PM in room 4B. It runs 45 minutes, and Ana, Raj, and Mei are attending.",
         },
     ],
-    max_completion_tokens=300,
+    max_completion_tokens=1024,
+    extra_body={"reasoning": {"enabled": False}},
     response_format={"type": "json_object"},
 )
 
@@ -331,29 +295,19 @@ print(response.choices[0].message.content)
 curl http://localhost:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "google/gemma-4-31B-it",
+    "model": "Qwen/Qwen3.8-27B",
     "messages": [
       {
         "role": "system",
-        "content": "You are an assistant that analyzes images and returns structured descriptions as JSON."
+        "content": "You are an assistant that extracts event details from text and returns them as JSON."
       },
       {
         "role": "user",
-        "content": [
-          {
-            "type": "text",
-            "text": "Analyze this image. Include a description, a list of subjects, and a list of colors."
-          },
-          {
-            "type": "image_url",
-            "image_url": {
-              "url": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/0052a70beed5bf71b92610a43a52df6d286cd5f3/diffusers/rabbit.jpg"
-            }
-          }
-        ]
+        "content": "Extract the title, day, and attendees from this text: The design review moved to Thursday at 3 PM in room 4B. It runs 45 minutes, and Ana, Raj, and Mei are attending."
       }
     ],
-    "max_completion_tokens": 300,
+    "max_completion_tokens": 1024,
+    "reasoning": {"enabled": false},
     "response_format": { "type": "json_object" }
   }'
 ```
@@ -387,10 +341,11 @@ If a response doesn't meet your expectations, check the following:
 Now that you can constrain model responses to a schema, explore these related
 features:
 
-- [Function calling](/serve/function-calling): Learn how to integrate tool
+- [Tool calling](/serve/tool-calling/): Learn how to integrate tool
   calls into agentic workflows.
 - [Decisions](/serve/decisions): Classify input or assign a score with a
   probability for every option, without generating text.
 - [Image and video to text](/serve/image-to-text): Use the MAX chat
   completions endpoint with image or video input to generate descriptions and
-  answer questions about visual content.
+  answer questions about visual content. You can request structured output for
+  these inputs too.

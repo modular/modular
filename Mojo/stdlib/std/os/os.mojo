@@ -28,6 +28,7 @@ from std.io import IOError, RawFileDescriptor
 from std.ffi import c_char, c_int, external_call
 from std.reflection import SourceLocation, call_location
 from std._gpu import thread_idx, block_idx
+from std.memory import OpaquePointer
 from std.sys import CompilationTarget, is_gpu, is_apple_gpu
 
 from .path import isdir, split, exists

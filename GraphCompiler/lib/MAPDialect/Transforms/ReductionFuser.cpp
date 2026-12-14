@@ -183,7 +183,7 @@ bool canFuseProducer(IterRowwiseOp dst, IterElementwiseOp src) {
   for (auto [input, arg] : llvm::zip(dst.getInputs(), dst.getInputBlockArgs()))
     if (input == result &&
         (!llvm::all_of(arg.getUsers(), llvm::IsaPred<LoadOp>) ||
-         crossesFusionBarrier(src, arg)))
+         crossesFusionBarrier(arg)))
       return false;
   // A concat select fuses only into a phase reading it at the phase's own
   // index: a transformed index would break the vector it picks its input for.

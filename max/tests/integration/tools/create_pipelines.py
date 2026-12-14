@@ -1409,26 +1409,6 @@ PIPELINE_ORACLES: Mapping[str, PipelineOracle] = {
             "gpu": ["float32", "bfloat16", "gptq"],
         },
     ),
-    "google/gemma-3-1b-it": GenericOracle(
-        model_path="google/gemma-3-1b-it",
-        config_params={"max_length": 8192, "trust_remote_code": True},
-        device_encoding_map={"gpu": ["bfloat16"]},
-    ),
-    "google/gemma-3-27b-it": GenericOracle(
-        model_path="google/gemma-3-27b-it",
-        config_params={"max_length": 8192, "trust_remote_code": True},
-        device_encoding_map={"gpu": ["bfloat16"]},
-    ),
-    "google/gemma-3-12b-it": GenericOracle(
-        model_path="google/gemma-3-12b-it",
-        config_params={"max_length": 8192},
-        device_encoding_map={"gpu": ["bfloat16"]},
-    ),
-    "RedHatAI/gemma-3-27b-it-FP8-dynamic": GenericOracle(
-        model_path="RedHatAI/gemma-3-27b-it-FP8-dynamic",
-        config_params={"max_length": 8192, "trust_remote_code": True},
-        device_encoding_map={"gpu": ["float8_e4m3fn"]},
-    ),
     "kathywu95/deepseek-v3-small-random": GenericOracle(
         model_path="kathywu95/deepseek-v3-small-random",
         config_params={

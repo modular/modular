@@ -34,7 +34,8 @@ into rows, columns, and higher dimensions.
 
 Tensors in MAX differ from tensors in PyTorch or NumPy in ways that change your
 code. Many math operations use the functional API (`F.sqrt()` where PyTorch has
-`.sqrt()`), and reduction operations keep dimensions by default.
+`.sqrt()`), and reductions keep the reduced dimension at size 1, with no option
+to drop it.
 Check the [MAX Python API](/api/python/) reference to see the exact behavior
 of MAX tensors.
 

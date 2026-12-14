@@ -262,13 +262,6 @@ class DeepseekV3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             cache_dtype=cache_dtype,
         )
 
-        if pipeline_config.runtime.pipeline_role == "prefill_only":
-            graph_mode = "prefill"
-        elif pipeline_config.runtime.pipeline_role == "decode_only":
-            graph_mode = "decode"
-        else:
-            graph_mode = "auto"
-
         return cls(
             dtype=dtype,
             kv_params=kv_params,
@@ -307,7 +300,7 @@ class DeepseekV3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             scoring_func=config.scoring_func,
             attention_bias=config.attention_bias,
             attention_dropout=config.attention_dropout,
-            graph_mode=graph_mode,
+            graph_mode="auto",
             data_parallel_degree=model_config.data_parallel_degree,
             quantization_encoding=quantization_encoding,
         )

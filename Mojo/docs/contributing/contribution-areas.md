@@ -80,7 +80,7 @@ documents:
 
 - [Standard library development](stdlib/stdlib-development.md) covers building,
   testing, and other information you need to work in the standard library.
-- [Standard library code style](stdlib/stdlib-code-style.md) provides
+- [Standard library code style](stdlib/code-style.md) provides
   guidelines for writing standard library code.
 
 ## Our priorities

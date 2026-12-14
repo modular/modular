@@ -874,6 +874,14 @@ def test_real_fused_dspark_named_history_virtual_sm100(
             verify_rows=True,
             artifact=True,
         )
+        speculative = SpeculativeConfig.model_construct(
+            speculative_method="dspark",
+            verify_widths=5,
+            draft_proposal="sampled",
+            use_greedy_acceptance=False,
+            draft_probs_layout="replica" if dp > 1 else "device0",
+            draft_head_parallelism="replica" if dp > 1 else "device0",
+        )
         config = DeepseekV41Config(
             dtype=DType.bfloat16,
             kv_params=kv,
@@ -883,19 +891,8 @@ def test_real_fused_dspark_named_history_virtual_sm100(
             raw_checkpoint_weights=True,
             artifact_export=True,
             data_parallel_degree=dp,
-            # As the pipeline config derives it from the per-replica draft
-            # head below.
-            replicate_spec_head=dp > 1,
             dspark_trailing_inputs=declarations,
             **DeepseekV41Config.resolve_text_fields(text),
-        )
-        speculative = SpeculativeConfig.model_construct(
-            speculative_method="dspark",
-            verify_widths=5,
-            draft_proposal="sampled",
-            use_greedy_acceptance=False,
-            draft_probs_layout="replica" if dp > 1 else "device0",
-            draft_head_parallelism="replica" if dp > 1 else "device0",
         )
         pipeline: Any = SimpleNamespace(
             models=SimpleNamespace(
@@ -960,6 +957,10 @@ def test_real_fused_dspark_named_history_virtual_sm100(
         call = fused.driver_call()
         staged = fused.trace(*call.arguments)
         assert "SpecDecodeOutputs" in str(staged.out_tree)
+        # The verify and the draft head each hand their replicas their rows.
+        assert str(staged).count("mo.distributed.all_to_all") == (
+            2 if dp > 1 else 0
+        )
         probabilities = [
             layout for layout in staged.out_layouts if len(layout.shape) == 3
         ]

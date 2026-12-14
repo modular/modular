@@ -38,6 +38,7 @@ Cache configuration
    KVCacheMemory
    MultiKVCacheBuffer
    MultiKVCacheParams
+   StaticKVPages
 
 Cache inputs
 ------------

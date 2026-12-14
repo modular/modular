@@ -9,7 +9,10 @@ package(default_visibility = [
 # TODO(SERVOPT-957): Re-enable on macOS once test timeout issue is fixed.
 modular_py_test(
     name = "tests",
-    srcs = glob(["*.py"]),
+    srcs = glob(
+        ["*.py"],
+        exclude = ["test_serve_api_hooks.py"],
+    ),
     data = [
         "//AsyncRT:JemallocPreload",
         "//max/tests/tests/serve/testdata",
@@ -39,6 +42,18 @@ modular_py_test(
         "//max/python/max/serve/telemetry",
         "//max/python/max/serve/worker_interface",
         requirement("pytest-asyncio"),
+        requirement("fastapi"),
+        requirement("uvicorn"),
+    ],
+)
+
+modular_py_test(
+    name = "test_serve_api_hooks",
+    srcs = ["test_serve_api_hooks.py"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//max/python/max/_entrypoints",
+        "//max/python/max/serve:config",
         requirement("fastapi"),
         requirement("uvicorn"),
     ],

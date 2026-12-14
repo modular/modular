@@ -73,11 +73,11 @@ print(repr(p)) # Point: x=1.5, y=2.7
 ```
 """
 
-from std.builtin._enum import __Union
+# Imported as a module: binding `EnumLike` would make `std.format` export it.
+from std.builtin import _enum
+from std.builtin._enum import __TupleLike, __Union
 from std.builtin.constrained import _field_conforms_to_error
-from std.builtin.enum_like import EnumLike
 from std.builtin.rebind import downcast
-from std.builtin.tuple import __TupleLike
 from std.builtin.variadics import ParameterList, TypeList
 from std.collections import Span
 from std.reflection import reflect
@@ -203,10 +203,10 @@ trait Writable:
 
         The default implementation uses reflection to format all fields as
         `TypeName(field1=value1, field2=value2, ...)`, calling `write_to()`
-        on each field. All fields must conform to `Writable`. `EnumLike` types
-        are instead formatted as `TypeName.case`, followed for a case with a
-        payload by the payload's elements in parentheses, as in
-        `Token.span(1, 2)`.
+        on each field. All fields must conform to `Writable`. Enums, unions
+        and `Optional` are instead formatted as `TypeName.case`, followed
+        for a case with a payload by the payload's elements in parentheses,
+        as in `Token.span(1, 2)`.
 
         Args:
             writer: The destination for formatted output.
@@ -242,10 +242,10 @@ trait Writable:
 
         The default implementation uses reflection to format all fields as
         `TypeName(field1=value1, field2=value2, ...)`, calling `write_repr_to()`
-        on each field. All fields must conform to `Writable`. `EnumLike` types
-        are instead formatted as `TypeName.case`, followed for a case with a
-        payload by the payload's elements in parentheses, each written with
-        `write_repr_to()`.
+        on each field. All fields must conform to `Writable`. Enums, unions
+        and `Optional` are instead formatted as `TypeName.case`, followed
+        for a case with a payload by the payload's elements in parentheses,
+        each written with `write_repr_to()`.
 
         Args:
             writer: The destination for formatted output.
@@ -286,7 +286,7 @@ def _reflection_write_to[
     //,
     f: def[FieldType: Writable](field: FieldType, mut writer: W) thin,
 ](this: T, mut writer: W,):
-    comptime if conforms_to(T, EnumLike):
+    comptime if conforms_to(T, _enum.EnumLike):
         _enum_reflection_write_to[f=f](this, writer)
         return
 
@@ -320,7 +320,7 @@ def _reflection_write_to[
 
 @inline(.always)
 def _enum_reflection_write_to[
-    T: EnumLike & Writable,
+    T: _enum.EnumLike & Writable,
     W: Writer,
     //,
     f: def[FieldType: Writable](field: FieldType, mut writer: W) thin,
@@ -336,7 +336,7 @@ def _enum_reflection_write_to[
     var discriminant = this._get_enum_discriminant()
     comptime for i in range(names.length):
         if discriminant == i:
-            writer.write_string(StaticString(names[i]))
+            writer.write_string(StringLiteral[names[i]]().as_string_slice())
 
             # Enum value cases omit the constructor's parentheses.
             comptime if not conforms_to(T, __Union) and types[i] == Tuple[]:

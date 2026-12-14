@@ -522,7 +522,6 @@ class Glm5NextTokenizer(GlmTokenizer):
             ),
             sampling_params=request.sampling_params,
             model_name=request.model_name,
-            target_endpoint=request.target_endpoint,
             dkv_cache_hint=encode_dkv_cache_hint(request.dkv_cache_hint),
             cache_salt=request.cache_salt,
             images=images,

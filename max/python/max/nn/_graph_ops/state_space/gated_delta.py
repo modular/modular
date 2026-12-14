@@ -485,6 +485,7 @@ def gated_delta_recurrence_verify_ring_fwd(
     verify_width: TensorValue,
     *,
     skip_long_rows: bool = False,
+    ragged_rows: bool = False,
 ) -> TensorValue:
     """Runs the recurrence over a speculative verify window into a ring.
 
@@ -517,12 +518,18 @@ def gated_delta_recurrence_verify_ring_fwd(
         skip_long_rows: Whether to leave a row longer than the verify window
             to the caller: its outputs are zeros and its state is not
             written. Defaults to ``False``.
+        ragged_rows: Whether a row may hold fewer than ``K + 1`` tokens, as
+            in a per-row verify. The kernel then never infers from the token
+            count that no row is long. Defaults to ``False``.
 
     Returns:
         The float32 recurrence output, ``[total_seq_len, nv * VD]``.
     """
     device = qkv_conv_output.device
     value_dim = decay_per_token.shape[1] * recurrent_state.shape[3]
+    parameters: dict[str, bool] = {"skip_long_rows": skip_long_rows}
+    if ragged_rows:
+        parameters["ragged_rows"] = True
     results = ops.inplace_custom(
         "gated_delta_recurrence_verify_ring_fwd",
         device,
@@ -542,7 +549,7 @@ def gated_delta_recurrence_verify_ring_fwd(
                 DType.float32, [qkv_conv_output.shape[0], value_dim], device
             )
         ],
-        parameters={"skip_long_rows": skip_long_rows},
+        parameters=parameters,
     )
     return cast(TensorValue, results[0])
 

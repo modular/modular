@@ -217,9 +217,7 @@ struct Ipv6Addr(Equatable, Hashable, ImplicitlyCopyable, Writable):
             writer: The writer to write to.
         """
         var segments = Array[UInt16, 8](
-            fill_with=lambda (i: Int) -> UInt16: (
-                self._octets[2 * i].cast[.uint16]() << 8
-            )
+            fill_with=lambda i: (self._octets[2 * i].cast[.uint16]() << 8)
             | (self._octets[2 * i + 1].cast[.uint16]())
         )
 
@@ -261,7 +259,7 @@ struct Ipv6Addr(Equatable, Hashable, ImplicitlyCopyable, Writable):
             writer.write("::")
 
 
-__union IpAddr(Equatable, Hashable, ImplicitlyCopyable, Writable):
+union IpAddr(Equatable, Hashable, ImplicitlyCopyable, Writable):
     """Represents either an IPv4 or an IPv6 address."""
 
     case v4(Ipv4Addr)
@@ -435,7 +433,7 @@ struct SocketAddrV6(Equatable, Hashable, ImplicitlyCopyable, Writable):
             t"[{self._ip}%{self._scope_id}]:{self._port}".write_to(writer)
 
 
-__union SocketAddr(Equatable, Hashable, ImplicitlyCopyable, Writable):
+union SocketAddr(Equatable, Hashable, ImplicitlyCopyable, Writable):
     """Represents either an IPv4 or an IPv6 socket address."""
 
     case v4(SocketAddrV4)

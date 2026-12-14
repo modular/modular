@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import enum
 import functools
 from collections.abc import Callable
 from typing import Any
@@ -42,6 +41,7 @@ from max.nn.common_layers.quant_moe import (
 )
 from max.nn.ep import EPBuffers
 from max.nn.norm import RMSNorm
+from max.nn.parallelism import ParallelismMode
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Partial
 
@@ -53,7 +53,7 @@ def _get_mlp(
     config: DeepseekV3Config,
     mode: ParallelismMode,
     layer_idx: int,
-) -> Module[[Tensor], Tensor]:
+) -> QuantizedMLP | QuantizedMoE:
     """Returns either an MoE or MLP module for the given layer index.
 
     The MoE variant is selected by the parallelism strategy: expert
@@ -112,25 +112,6 @@ def _get_mlp(
     ):
         return tensor_parallel_mlp(mlp)
     return mlp
-
-
-class ParallelismMode(enum.Enum):
-    """Parallelism strategy for a DeepseekV3 decoder layer.
-
-    Each mode determines which attention/MoE implementations are used and which
-    collective communication ops run after attention and after the MoE/MLP.
-    """
-
-    DP_EP = "dp_ep"
-    """DP attention + EP MoE.  No inter-device collectives in the residual path."""
-
-    TP_EP = "tp_ep"
-    """TP attention (skip allreduce) + EP MoE.  Reduce-scatter after attention
-    puts hidden states in sequence-parallel ``[S/P, H]`` form; allgather after
-    MoE restores ``[S, H]``."""
-
-    TP_TP = "tp_tp"
-    """TP attention (with allreduce) + TP MoE.  Standard allreduce after MoE."""
 
 
 class DeepseekV3TransformerBlock(Module[..., Tensor]):

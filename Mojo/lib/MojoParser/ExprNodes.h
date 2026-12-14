@@ -395,6 +395,9 @@ struct CallNode final : public ExprNode {
     return {callee->getRangeStart(), rparenLoc};
   }
   SourceRange getParenRange() const { return {lparenLoc, rparenLoc}; }
+  ELVIITResult
+  emitLValueIfImplicitlyTyped(IREmitter &emitter, PatternDeclKind kind,
+                              bool hasInferrableRHS) const override;
   AnyValue emitIR(ExprDest &dest, IREmitter &emitter) const override;
   LogicalResult
   buildCheckList(PatternMatchBuilder &builder, CValue subject,

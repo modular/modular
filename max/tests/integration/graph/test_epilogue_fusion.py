@@ -61,12 +61,9 @@ def test_reduce_max_epilogue_fuses_cast(session: InferenceSession) -> None:
 
 
 def test_matmul_epilogue_fuses_cast(session: InferenceSession) -> None:
-    """`cast(matmul(a, b))` fuses the cast into the matmul's epilogue. A
-    dtype-changing (mixed-precision) accumulating kernel: the matmul must
-    accumulate in f32, so `AllocateAccumulatingBuffers` gives the epilogue a
-    pre-cast f32 scratch buffer to accumulate through while the store lands in
-    the si32 output. Without it the kernel would accumulate f32 through the si32
-    buffer. Mirrors `matmul-cast-epilogue-fusion.mlir`.
+    """`cast(matmul(a, b))` fuses the cast into the matmul's epilogue. The
+    matmul accumulates in f32 and the epilogue casts each value as it stores it
+    to the si32 output, so the kernel never accumulates through the si32 buffer.
     """
     with Graph(
         "matmul_epilogue_fuses_cast",

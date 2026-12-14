@@ -33,3 +33,22 @@ kgen.func @ret_struct_identity() {
 }
 // CHECK: llvm.func @c_ret() -> !llvm.struct<(i32, i32)>
 }
+
+// -----
+
+//===----------------------------------------------------------------------===//
+// I3: Target extension type — identity
+//
+// The data layout cannot size an !llvm.target type, so the classifier must not
+// ask it.
+//===----------------------------------------------------------------------===//
+
+module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
+// CHECK-LABEL: @target_ext_identity
+kgen.func @target_ext_identity(%h: !llvm.target<"example.opaque">) {
+  // CHECK: llvm.call @c_target(%{{.*}}) : (!llvm.target<"example.opaque">) -> !llvm.target<"example.opaque">
+  %0 = pop.external_call @c_target(%h) : (!llvm.target<"example.opaque">) -> !llvm.target<"example.opaque">
+  hlcf.return
+}
+// CHECK: llvm.func @c_target(!llvm.target<"example.opaque">) -> !llvm.target<"example.opaque">
+}

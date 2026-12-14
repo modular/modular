@@ -20,9 +20,9 @@ their last use.
 
 Most origins are inferred automatically—from `ref` arguments, from parametric
 types like `Pointer` and `Span`, or from `origin_of()`. Reach for `Origin` and
-its aliases (`ImmOrigin`, `MutOrigin`, `ImmUntrackedOrigin`,
-`MutUntrackedOrigin`, `ImmStaticOrigin`) when an API needs to name an origin
-explicitly.
+its aliases (`ImmOrigin`, `MutOrigin`, `ImmUnsafeUntrackedOrigin`,
+`MutUnsafeUntrackedOrigin`, `ImmStaticOrigin`) when an API needs to name an
+origin explicitly.
 
 For the full picture, see the
 [lifetimes guide](https://mojolang.org/docs/manual/values/lifetimes/).
@@ -97,32 +97,64 @@ comptime MutUnsafeAnyOrigin = UnsafeAnyOrigin[mut=True]
 This is an unsafe escape hatch slated for removal. See `UnsafeAnyOrigin`.
 """
 
-comptime UntrackedOrigin[*, mut: Bool] = Origin[
+comptime UnsafeUntrackedOrigin[*, mut: Bool] = Origin[
     _mlir_origin=__mlir_attr[
         `#lit.origin.union<> : !lit.origin<`,
         +mut._mlir_value,
         `>`,
     ],
 ]()
-"""An origin the lifetime checker does not track, because it aliases no
-existing value.
+"""The empty origin, which keeps no value alive.
 
 Parameters:
     mut: Whether the origin is mutable.
 
-An untracked origin is the empty origin: it promises the reference aliases no
-value the compiler is managing, so there is nothing for the lifetime checker to
-track or extend. That is exactly the behavior you want when interfacing with
-memory from outside the Mojo program. For example, the pointer returned by
-`alloc()` carries an untracked origin, because the allocated block aliases no
-Mojo-owned value.
+An origin is the set of values that a reference might point into. While the
+reference is in use, the compiler keeps every value in that set alive, and
+checks mutable exclusivity against them. This origin is the empty set, the
+same origin as `origin_of()`. A reference with this origin keeps no value
+alive, and the compiler checks nothing about the memory it points to.
+
+Use it for memory that no Mojo value owns, such as memory that a C library
+returns, a fixed hardware address, or heap allocated memory.
+
+**Safety:** The compiler can't check that the memory behind a reference with
+this origin is still valid. You must make sure that:
+
+- The memory outlives every use of the reference. Mojo destroys a value after
+  its last use, and a use through an untracked reference isn't a use of the
+  value, so Mojo can destroy the value while the reference is still in use.
+- No other reference accesses the memory in a way that conflicts with this
+  one, because the compiler can't enforce mutable exclusivity for it.
+
+The `Unsafe` prefix marks each place where your code, not the compiler,
+guarantees these things.
 """
 
-comptime ImmUntrackedOrigin = UntrackedOrigin[mut=False]
-"""An immutable origin the lifetime checker does not track."""
+comptime ImmUnsafeUntrackedOrigin = UnsafeUntrackedOrigin[mut=False]
+"""The immutable empty origin, which keeps no value alive.
 
-comptime MutUntrackedOrigin = UntrackedOrigin[mut=True]
-"""A mutable origin the lifetime checker does not track."""
+See `UnsafeUntrackedOrigin` for why this origin is unsafe.
+"""
+
+comptime MutUnsafeUntrackedOrigin = UnsafeUntrackedOrigin[mut=True]
+"""The mutable empty origin, which keeps no value alive.
+
+See `UnsafeUntrackedOrigin` for why this origin is unsafe.
+"""
+
+comptime UntrackedOrigin[*, mut: Bool] = UnsafeUntrackedOrigin[mut=mut]
+"""The previous name of `UnsafeUntrackedOrigin`. Prefer the new name.
+
+Parameters:
+    mut: Whether the origin is mutable.
+"""
+
+comptime ImmUntrackedOrigin = ImmUnsafeUntrackedOrigin
+"""The previous name of `ImmUnsafeUntrackedOrigin`. Prefer the new name."""
+
+comptime MutUntrackedOrigin = MutUnsafeUntrackedOrigin
+"""The previous name of `MutUnsafeUntrackedOrigin`. Prefer the new name."""
 
 # Static constants are a named subset of the global origin.
 comptime ImmStaticOrigin = Origin[

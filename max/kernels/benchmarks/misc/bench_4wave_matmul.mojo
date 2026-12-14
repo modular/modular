@@ -29,7 +29,7 @@ from std.benchmark import (
 from max.gpu import global_idx, grid_dim, block_dim, thread_idx, block_idx
 from max.gpu.host import DeviceContext
 from max.gpu.primitives import block
-from std.memory import dealloc
+from std.memory import alloc, dealloc
 from internal_utils import (
     CacheBustingBuffer,
     arg_parse,

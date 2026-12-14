@@ -8,7 +8,10 @@ package(default_visibility = [
 
 # Tests outside this package check their vision layouts against this snapshot.
 exports_files(
-    ["testdata/vision_metadata.json"],
+    [
+        "testdata/minimax_m3_vision_metadata.json",
+        "testdata/vision_metadata.json",
+    ],
     visibility = [
         "//max/mach:__subpackages__",
         "//orchestrator/crates/orchestrator:__pkg__",
@@ -76,6 +79,7 @@ modular_py_test(
             "spec_step_stubs.py",
             "test_flag_off_op_golden.py",
             "test_block_flag_off_op_golden.py",
+            "test_dfly_shared.py",
         ],
     ),
     data = glob(
@@ -118,11 +122,10 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/deepseekV3_2",
         "//max/python/max/pipelines/architectures/deepseekV3_modulev3",
         "//max/python/max/pipelines/architectures/deepseekV41",
+        "//max/python/max/pipelines/architectures/deepseekV4_modulev3",
         "//max/python/max/pipelines/architectures/eagle_common",
         "//max/python/max/pipelines/architectures/flux2",
         "//max/python/max/pipelines/architectures/flint",
-        "//max/python/max/pipelines/architectures/gemma3_modulev3",
-        "//max/python/max/pipelines/architectures/gemma3multimodal",
         "//max/python/max/pipelines/architectures/gemma4",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/architectures/glm5_next",
@@ -312,6 +315,26 @@ modular_py_test(
     ],
 )
 
+modular_py_test(
+    name = "test_dfly_shared",
+    srcs = ["test_dfly_shared.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/pipelines/context",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+        requirement("transformers"),
+    ],
+)
+
 # Parses tokenizer sources with `ast` instead of importing them, so the test
 # itself stays fast, but it still needs each architecture's sources in the
 # runfiles and a bazel glob cannot reach across package boundaries. Hence the
@@ -391,7 +414,7 @@ exports_files(
 exports_files(
     ["testdata/partial_block_speculative.json"],
     visibility = [
-        "//max/mach/crates/engine-executor:__pkg__",
+        "//max/mach/crates/engine-driver:__pkg__",
         "//max/tests/tests/pipelines/muse_spark:__pkg__",
     ],
 )

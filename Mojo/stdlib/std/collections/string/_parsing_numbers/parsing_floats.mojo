@@ -304,7 +304,7 @@ def _load_up_to_eight(bytes: ImmSpan[Byte, _], pos: Int) -> UInt64:
     var word: UInt64 = 0
     var ptr = bytes.unsafe_ptr()
     for j in range(end - pos):
-        word |= UInt64(ptr[unsafe_offset=pos + j]) << UInt64(8 * j)
+        word |= UInt64(ptr.unsafe_offset(pos + j)[]) << UInt64(8 * j)
     return word
 
 
@@ -439,7 +439,7 @@ struct DecimalParts(TrivialRegisterPassable):
                 return pos - start
         var ptr = bytes.unsafe_ptr()
         while pos < end:
-            var byte = ptr[unsafe_offset=pos]
+            var byte = ptr.unsafe_offset(pos)[]
             if byte < ord_0 or byte > ord_9:
                 break
             self.push_digit(byte - ord_0, in_fraction)
@@ -567,7 +567,7 @@ def scan_short_decimal(bytes: ImmSpan[Byte, _], start: Int) -> FastDecimal:
         mantissa = _digit_prefix_value(lead, int_digits)
     pos += int_digits
     var frac_digits = -1
-    if pos < end and ptr[unsafe_offset=pos] == ord_dot:
+    if pos < end and ptr.unsafe_offset(pos)[] == ord_dot:
         pos += 1
         comptime pow10: Array[UInt64, 9] = [
             1,
@@ -607,7 +607,7 @@ def scan_short_decimal(bytes: ImmSpan[Byte, _], start: Int) -> FastDecimal:
         return _fast_fail
     var terminator: Byte = 0
     if pos < end:
-        terminator = ptr[unsafe_offset=pos]
+        terminator = ptr.unsafe_offset(pos)[]
     return FastDecimal(
         mantissa,
         -fraction,
@@ -803,9 +803,9 @@ def _is_nan(stripped: StringSpan) -> Bool:
     comptime `a` = Byte(ord("a"))
     var ptr = stripped.as_bytes().unsafe_ptr()
     return stripped.byte_length() == 3 and (
-        (ptr[unsafe_offset=0] | _ascii_lower == `n`)
-        and (ptr[unsafe_offset=1] | _ascii_lower == `a`)
-        and (ptr[unsafe_offset=2] | _ascii_lower == `n`)
+        (ptr.unsafe_offset(0)[] | _ascii_lower == `n`)
+        and (ptr.unsafe_offset(1)[] | _ascii_lower == `a`)
+        and (ptr.unsafe_offset(2)[] | _ascii_lower == `n`)
     )
 
 
@@ -817,8 +817,8 @@ def _is_inf(stripped: StringSpan) -> Bool:
     comptime `t` = Byte(ord("t"))
     comptime `y` = Byte(ord("y"))
     var ptr = stripped.as_bytes().unsafe_ptr()
-    var in_start = (ptr[unsafe_offset=0] | _ascii_lower == `i`) and (
-        ptr[unsafe_offset=1] | _ascii_lower == `n`
+    var in_start = (ptr.unsafe_offset(0)[] | _ascii_lower == `i`) and (
+        ptr.unsafe_offset(1)[] | _ascii_lower == `n`
     )
     # f was removed previously
     var is_in = stripped.byte_length() == 2 and in_start
@@ -826,12 +826,12 @@ def _is_inf(stripped: StringSpan) -> Bool:
         is_in
         or (
             stripped.byte_length() == 8
-            and (ptr[unsafe_offset=2] | _ascii_lower == `f`)
-            and (ptr[unsafe_offset=3] | _ascii_lower == `i`)
-            and (ptr[unsafe_offset=4] | _ascii_lower == `n`)
-            and (ptr[unsafe_offset=5] | _ascii_lower == `i`)
-            and (ptr[unsafe_offset=6] | _ascii_lower == `t`)
-            and (ptr[unsafe_offset=7] | _ascii_lower == `y`)
+            and (ptr.unsafe_offset(2)[] | _ascii_lower == `f`)
+            and (ptr.unsafe_offset(3)[] | _ascii_lower == `i`)
+            and (ptr.unsafe_offset(4)[] | _ascii_lower == `n`)
+            and (ptr.unsafe_offset(5)[] | _ascii_lower == `i`)
+            and (ptr.unsafe_offset(6)[] | _ascii_lower == `t`)
+            and (ptr.unsafe_offset(7)[] | _ascii_lower == `y`)
         )
     )
 
@@ -851,16 +851,16 @@ def _parse_exponent(
     pos += 1
     var negative = False
     if pos < end and (
-        ptr[unsafe_offset=pos] == ord_plus
-        or ptr[unsafe_offset=pos] == ord_minus
+        ptr.unsafe_offset(pos)[] == ord_plus
+        or ptr.unsafe_offset(pos)[] == ord_minus
     ):
-        negative = ptr[unsafe_offset=pos] == ord_minus
+        negative = ptr.unsafe_offset(pos)[] == ord_minus
         pos += 1
     if pos >= end:
         raise Error(t"Invalid character(s) in the number: '{text}'")
     var value = 0
     while pos < end:
-        var byte = ptr[unsafe_offset=pos]
+        var byte = ptr.unsafe_offset(pos)[]
         if byte < ord_0 or byte > ord_9:
             raise Error(t"Invalid character(s) in the number: '{text}'")
         if value < 100000:
@@ -880,7 +880,7 @@ def _parse_decimal_text(text: StringSpan) raises -> Float64:
     var end = len(bytes)
     var ptr = bytes.unsafe_ptr()
     if end == 0 or not (
-        _is_digit(ptr[unsafe_offset=0]) or ptr[unsafe_offset=0] == ord_dot
+        _is_digit(ptr.unsafe_offset(0)[]) or ptr.unsafe_offset(0)[] == ord_dot
     ):
         raise Error(
             (
@@ -888,7 +888,7 @@ def _parse_decimal_text(text: StringSpan) raises -> Float64:
                 t" convert it to a float."
             ),
         )
-    var last = ptr[unsafe_offset=end - 1]
+    var last = ptr.unsafe_offset(end - 1)[]
     if not (_is_digit(last) or last == ord_dot):
         raise Error(
             "The last character of '",
@@ -908,8 +908,8 @@ def _parse_decimal_text(text: StringSpan) raises -> Float64:
             var exponent = 0
             if pos < end:
                 if not (
-                    ptr[unsafe_offset=pos] == ord_e
-                    or ptr[unsafe_offset=pos] == ord_E
+                    ptr.unsafe_offset(pos)[] == ord_e
+                    or ptr.unsafe_offset(pos)[] == ord_E
                 ):
                     raise Error(
                         "Invalid character(s) in the number: '", text, "'"
@@ -921,7 +921,7 @@ def _parse_decimal_text(text: StringSpan) raises -> Float64:
     var parts = DecimalParts()
     var pos = 0
     var digits = parts.scan_digits(bytes, pos, False)
-    if pos < end and ptr[unsafe_offset=pos] == ord_dot:
+    if pos < end and ptr.unsafe_offset(pos)[] == ord_dot:
         pos += 1
         digits += parts.scan_digits(bytes, pos, True)
     if digits == 0:
@@ -930,7 +930,8 @@ def _parse_decimal_text(text: StringSpan) raises -> Float64:
     var explicit_exponent = 0
     if pos < end:
         if not (
-            ptr[unsafe_offset=pos] == ord_e or ptr[unsafe_offset=pos] == ord_E
+            ptr.unsafe_offset(pos)[] == ord_e
+            or ptr.unsafe_offset(pos)[] == ord_E
         ):
             raise Error(t"Invalid character(s) in the number: '{text}'")
         explicit_exponent = _parse_exponent(text, bytes, pos)

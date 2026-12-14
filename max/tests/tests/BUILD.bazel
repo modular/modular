@@ -20,6 +20,7 @@ modular_py_test(
             "test_compile_pool.py",
             "test_compiled_callable.py",
             "test_compile_pool_gpu.py",
+            "test_core_telemetry.py",
             "test_dim_substitute.py",
             "test_eager_cold_start_policy.py",
             "test_executor.py",
@@ -234,6 +235,12 @@ modular_py_test(
         "//max/python/max/graph",
         requirement("numpy"),
     ],
+)
+
+modular_py_test(
+    name = "test_core_telemetry",
+    srcs = ["test_core_telemetry.py"],
+    deps = ["//max/python/max:_core"],
 )
 
 modular_py_test(

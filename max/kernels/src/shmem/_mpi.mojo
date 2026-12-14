@@ -20,6 +20,7 @@ from std.ffi import (
     c_int,
     RTLD,
 )
+from std.memory import OpaquePointer
 from max.gpu.host import default_accelerator
 
 # ===-----------------------------------------------------------------------===#

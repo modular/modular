@@ -25,10 +25,12 @@ import json
 from pathlib import Path
 
 from max.pipelines.architectures.hf_config_shims import LagunaHFConfig
-from max.pipelines.architectures.laguna.model_config import LagunaConfig
 from max.pipelines.architectures.laguna_modulev3.layers.transformer_block import (
     LagunaLayerShape,
     layer_shapes,
+)
+from max.pipelines.architectures.laguna_modulev3.model_config import (
+    read_layer_schedule,
 )
 
 TESTDATA = Path(__file__).parents[1] / "laguna" / "testdata"
@@ -40,7 +42,7 @@ _S21_NVFP4_LAYERS = set(range(1, 40))
 def _shapes(config_name: str, quantized: set[int]) -> list[LagunaLayerShape]:
     with (TESTDATA / config_name).open() as f:
         hf_config = LagunaHFConfig(**json.load(f))
-    return layer_shapes(LagunaConfig.read_layer_schedule(hf_config), quantized)
+    return layer_shapes(read_layer_schedule(hf_config), quantized)
 
 
 def test_s21_resolves_five_block_shapes() -> None:

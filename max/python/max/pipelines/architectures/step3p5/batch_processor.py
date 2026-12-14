@@ -19,13 +19,12 @@ from typing import TYPE_CHECKING
 
 from max.driver import Buffer
 from max.nn.kv_cache import KVCacheInputs
+from max.nn.parallelism import ParallelismMode
 from max.pipelines.architectures.llama3.batch_processor import (
     Llama3BatchProcessor,
     Llama3EpBatchProcessor,
 )
 from max.pipelines.context import TextContext
-
-from .step3p5 import ParallelismMode
 
 if TYPE_CHECKING:
     from ..llama3.model import Llama3Inputs

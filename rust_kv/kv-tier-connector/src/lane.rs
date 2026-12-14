@@ -92,14 +92,21 @@ impl TransferLane {
 
     /// Enqueues a unit of work without blocking. `run` issues the work and
     /// returns its [`Pollable`]; `on_complete` runs on the lane thread once the
-    /// pollable is ready. A no-op after shutdown.
-    pub fn submit(&self, run: RunFn, on_complete: CompleteFn) {
-        if let Some(tx) = self.tx.lock().unwrap().as_ref() {
-            self.pending.fetch_add(1, Ordering::AcqRel);
-            if tx.send(Some(Work { run, on_complete })).is_err() {
-                self.pending.fetch_sub(1, Ordering::AcqRel);
-            }
+    /// pollable is ready. Returns whether the work was queued: after shutdown
+    /// it is dropped and this returns `false`.
+    pub fn submit(&self, run: RunFn, on_complete: CompleteFn) -> bool {
+        // The lock is held across `send` so that `shutdown`'s sentinel cannot
+        // overtake this work.
+        let tx = self.tx.lock().unwrap();
+        let Some(tx) = tx.as_ref() else {
+            return false;
+        };
+        self.pending.fetch_add(1, Ordering::AcqRel);
+        if tx.send(Some(Work { run, on_complete })).is_err() {
+            self.pending.fetch_sub(1, Ordering::AcqRel);
+            return false;
         }
+        true
     }
 
     /// Blocks until every submitted work item has completed, without stopping

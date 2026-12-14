@@ -584,12 +584,12 @@ struct GraphemeSliceIter[
             # (GB999), and the first in such a run is a break start provided
             # the previous codepoint's GBP is not Prepend (GB9b). Runs of
             # safe-ASCII bytes are therefore one-grapheme-per-byte.
-            if _is_safe_ascii_for_grapheme(ptr[unsafe_offset=pos]) and (
+            if _is_safe_ascii_for_grapheme(ptr.unsafe_offset(pos)[]) and (
                 state.prev_gbp != gbp_prepend
             ):
                 var run_start = pos
                 while pos < total and _is_safe_ascii_for_grapheme(
-                    ptr[unsafe_offset=pos]
+                    ptr.unsafe_offset(pos)[]
                 ):
                     pos += 1
                 count += pos - run_start

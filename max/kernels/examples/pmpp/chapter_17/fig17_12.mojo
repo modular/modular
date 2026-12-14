@@ -99,17 +99,15 @@ def main() raises:
         current_nnz[r] += 1
 
     # Prepare host pointers
-    var h_colIdx_ptr = List(
+    var h_colIdx_ptr = List[UInt32](
         length=rows * max_nnz,
-        fill_with=lambda (i: Int) -> UInt32: h_ell_colIdx[i],
+        fill_with=lambda i: h_ell_colIdx[i],
     )
-    var h_value_ptr = List(
+    var h_value_ptr = List[Float32](
         length=rows * max_nnz,
-        fill_with=lambda (i: Int) -> Float32: h_ell_value[i],
+        fill_with=lambda i: h_ell_value[i],
     )
-    var h_x_ptr = List(
-        length=cols, fill_with=lambda (i: Int) -> Float32: h_x[i]
-    )
+    var h_x_ptr = List[Float32](length=cols, fill_with=lambda i: h_x[i])
     var h_y_ptr = List(length=rows, fill=Float32(0))
 
     var ctx = DeviceContext()

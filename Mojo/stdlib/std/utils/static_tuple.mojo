@@ -22,6 +22,7 @@ from std.utils import StaticTuple
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.rebind import downcast
 import std.format._utils as fmt
+from std.memory import MutOpaquePointer
 from std.reflection import reflect
 from std.traits import (
     is_trivially_copyable,
@@ -255,11 +256,8 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
 
     @inline(.nodebug)
     def _unsafe_ref(ref self, idx: Int) -> ref[self] Self.T:
-        var ptr = __mlir_op.`pop.array.gep`(
-            Pointer(to=self._mlir_value)._get_kgen_pointer(),
-            idx._mlir_value,
-        )
-        return Pointer[origin=origin_of(self)](_mlir_value=ptr)[]
+        var ptr = Pointer(to=self._mlir_value).unsafe_bitcast[Self.T]()
+        return ptr.unsafe_offset(idx)[]
 
     @inline(.nodebug)
     def _replace[idx: Int](self, val: Self.T) -> Self:

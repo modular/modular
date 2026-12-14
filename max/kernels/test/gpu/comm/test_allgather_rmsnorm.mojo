@@ -178,11 +178,11 @@ def _run_case[
     var ag_ref = List[DeviceBuffer[in_dtype]](capacity=ngpus)
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
-    var gamma_host = List(
+    var gamma_host = List[Scalar[in_dtype]](
         length=num_cols,
-        fill_with=lambda (c: Int) -> Scalar[in_dtype]: (
-            Float64(c + num_cols) / Float64(num_cols)
-        ).cast[in_dtype](),
+        fill_with=lambda c: (Float64(c + num_cols) / Float64(num_cols)).cast[
+            in_dtype
+        ](),
     )
 
     for i in range(ngpus):
@@ -221,10 +221,8 @@ def _run_case[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for i in range(ngpus):
@@ -246,8 +244,8 @@ def _run_case[
     comptime GammaType = TileTensor[
         in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
-    var in_shards = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> ShardType: ShardType(
+    var in_shards = Array[ShardType, ngpus](
+        fill_with=lambda i: ShardType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
@@ -592,11 +590,11 @@ def _run_prod_oracle_case[
     var prod = List[DeviceBuffer[in_dtype]](capacity=ngpus)
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
-    var gamma_host = List(
+    var gamma_host = List[Scalar[in_dtype]](
         length=num_cols,
-        fill_with=lambda (c: Int) -> Scalar[in_dtype]: (
-            Float64(c + num_cols) / Float64(num_cols)
-        ).cast[in_dtype](),
+        fill_with=lambda c: (Float64(c + num_cols) / Float64(num_cols)).cast[
+            in_dtype
+        ](),
     )
 
     for i in range(ngpus):
@@ -636,10 +634,8 @@ def _run_prod_oracle_case[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for i in range(ngpus):
@@ -664,7 +660,7 @@ def _run_prod_oracle_case[
     # device rank); it does its own group-local slicing internally from
     # `group_size` + `my_rank`. `rank_sigs` is already world-view above.
     var world_shards = Array[ShardType, ngpus](
-        fill_with=lambda (i: Int) -> ShardType: ShardType(
+        fill_with=lambda i: ShardType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
@@ -924,11 +920,11 @@ def _run_interleaved_barrier_case[
     var world_out = List[DeviceBuffer[in_dtype]](capacity=ngpus)
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
-    var gamma_host = List(
+    var gamma_host = List[Scalar[in_dtype]](
         length=num_cols,
-        fill_with=lambda (c: Int) -> Scalar[in_dtype]: (
-            Float64(c + num_cols) / Float64(num_cols)
-        ).cast[in_dtype](),
+        fill_with=lambda c: (Float64(c + num_cols) / Float64(num_cols)).cast[
+            in_dtype
+        ](),
     )
 
     for i in range(ngpus):
@@ -968,10 +964,8 @@ def _run_interleaved_barrier_case[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # ONE init for the whole run: continuously advancing shared counters are
@@ -994,8 +988,8 @@ def _run_interleaved_barrier_case[
         in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
 
-    var world_shards = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> ShardType: ShardType(
+    var world_shards = Array[ShardType, ngpus](
+        fill_with=lambda i: ShardType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
@@ -1172,11 +1166,11 @@ def _run_asymmetric_fuse_gate_case[
     var scale_dev = List[DeviceBuffer[.float8_e8m0fnu]](capacity=ngpus)
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
-    var gamma_host = List(
+    var gamma_host = List[Scalar[in_dtype]](
         length=num_cols,
-        fill_with=lambda (c: Int) -> Scalar[in_dtype]: (
-            Float64(c + num_cols) / Float64(num_cols)
-        ).cast[in_dtype](),
+        fill_with=lambda c: (Float64(c + num_cols) / Float64(num_cols)).cast[
+            in_dtype
+        ](),
     )
 
     for i in range(ngpus):
@@ -1217,10 +1211,8 @@ def _run_asymmetric_fuse_gate_case[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for i in range(ngpus):
@@ -1253,8 +1245,8 @@ def _run_asymmetric_fuse_gate_case[
         MutAnyOrigin,
     ]
 
-    var world_shards = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> ShardType: ShardType(
+    var world_shards = Array[ShardType, ngpus](
+        fill_with=lambda i: ShardType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
@@ -1458,10 +1450,8 @@ def _run_rank_validation_case[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var sigs = Array[_, group_size](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var sigs = Array[MutPointer[Signal, MutAnyOrigin], group_size](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     var gamma_dev = list_of_ctx[0].enqueue_create_buffer[in_dtype](num_cols)
@@ -1488,8 +1478,8 @@ def _run_rank_validation_case[
         in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
 
-    var shards = Array[_, group_size](
-        fill_with=lambda (k: Int) -> ShardType: ShardType(
+    var shards = Array[ShardType, group_size](
+        fill_with=lambda k: ShardType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[k].unsafe_ptr()
             ),

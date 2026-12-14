@@ -694,6 +694,9 @@ static LogicalResult emitOperandsNeedingReEmission(
       LambdaUValue lambdaUValue = operands[operandIdx].ir.getIfLambda();
       operands.values[operandIdx].ir =
           lambdaUValue.emitAsCValue(emitter, ctx.ctxSig, ctx.isThin);
+      // The lambda already reported why it could not be emitted.
+      if (!operands.values[operandIdx].ir)
+        return failure();
     } else if (info.isNeedingOrigins()) {
       if (failed(emitOperandNeedingOrigins(info.getNeedingOrigins(), operandIdx,
                                            operands, emitter)))

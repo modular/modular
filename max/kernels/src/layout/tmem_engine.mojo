@@ -53,6 +53,7 @@ column this thread's element occupies.
 The design is written up in `Mojo/docs/stdlib/internal/gpua/tmem_engine.md`.
 """
 
+from std.builtin._enum import EnumLike
 from std.math import ceildiv
 from std.sys import align_of, bit_width_of, size_of
 from std.sys.info import is_gpu

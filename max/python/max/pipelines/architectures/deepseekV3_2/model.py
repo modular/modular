@@ -105,13 +105,6 @@ class DeepseekV3_2Model(DeepseekV3Model):
         # PipelineConfig would automatically resolve it if not set by user.
         assert max_batch_total_tokens is not None, "max_length must be set"
 
-        if pipeline_config.runtime.pipeline_role == "prefill_only":
-            graph_mode = "prefill"
-        elif pipeline_config.runtime.pipeline_role == "decode_only":
-            graph_mode = "decode"
-        else:
-            graph_mode = "auto"
-
         dtype = model_config.dtype
         if dtype in (DType.float8_e4m3fn, DType.uint8, DType.float4_e2m1fn):
             quant_config = parse_quant_config(config, state_dict, dtype)
@@ -192,7 +185,7 @@ class DeepseekV3_2Model(DeepseekV3Model):
         model_config.max_batch_context_length = max_batch_total_tokens
         model_config.quant_config = quant_config
         model_config.ep_config = ep_config
-        model_config.graph_mode = graph_mode
+        model_config.graph_mode = "auto"
         model_config.data_parallel_degree = data_parallel_degree
         model_config.return_logits = return_logits
         model_config.return_hidden_states = return_hidden_states

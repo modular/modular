@@ -13,6 +13,7 @@
 
 from std.collections import Array
 from std.ffi import external_call
+from std.io import IOError
 from std.time.time import _CTimeSpec
 
 from .fstat import stat_result
@@ -112,22 +113,22 @@ struct _CStat(Copyable, Defaultable, Writable):
 
 
 @inline(.always)
-def _stat(var path: String) raises -> _CStat:
+def _stat(var path: String) raises IOError -> _CStat:
     var stat = _CStat()
     var err = external_call["stat", Int32](
         path.as_c_string_span(), Pointer(to=stat)
     )
     if err == -1:
-        raise Error("unable to stat '", path, "'")
+        raise IOError.last_os_error("stat")._with_subject(.path(path))
     return stat^
 
 
 @inline(.always)
-def _lstat(var path: String) raises -> _CStat:
+def _lstat(var path: String) raises IOError -> _CStat:
     var stat = _CStat()
     var err = external_call["lstat", Int32](
         path.as_c_string_span(), Pointer(to=stat)
     )
     if err == -1:
-        raise Error("unable to lstat '", path, "'")
+        raise IOError.last_os_error("lstat")._with_subject(.path(path))
     return stat^

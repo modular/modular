@@ -63,6 +63,14 @@ class KVPoolLeaf:
             leaf's pages by replaying the window below it instead of sharing
             them. An artifact recorded before the field existed reads as
             ``False``.
+        replayed_window: Whether the ``sliding_window`` leaf is a drafter's
+            window, which a prefix hit rebuilds exactly by replaying the
+            target below it. Absent from the record when ``False``.
+        sparse_offload: Whether a decoding request may give up the leaf's
+            older pages to a pinned host mirror (Hybrid HiSparse), as MAX's
+            ``MLAKVCacheParams.sparse_offload`` sets it. At most one leaf of
+            an artifact sets it, a ``full`` one. An artifact recorded before
+            the field existed reads as ``False``.
     """
 
     leaf_id: str
@@ -71,6 +79,8 @@ class KVPoolLeaf:
     bytes_per_page: int
     stride_alignment: int | None
     request_private: bool = False
+    replayed_window: bool = False
+    sparse_offload: bool = False
 
 
 @dataclass(frozen=True)
@@ -200,6 +210,9 @@ class MHAKVCache:
             replica holds them all.
         dispatch: What the cache's decode dispatch reads, or ``None`` for
             a cache whose params state none.
+        held_layers: On a pipeline stage whose ``num_layers`` pads to the
+            widest stage's, the layers the stage holds in its first slots;
+            ``None`` when every slot holds a layer.
     """
 
     kind: ClassVar[str] = "mha"
@@ -224,6 +237,7 @@ class MHAKVCache:
     dispatch: CacheDispatch | None = None
     num_q_heads: int | None = None
     attention_mask_window: int | None = None
+    held_layers: int | None = None
 
 
 @dataclass(frozen=True)
@@ -285,6 +299,7 @@ class MLAKVCache:
             replica holds them all.
         dispatch: What the cache's decode dispatch reads, or ``None`` for
             a cache whose params state none.
+        held_layers: As for :class:`MHAKVCache`.
     """
 
     kind: ClassVar[str] = "mla"
@@ -308,6 +323,7 @@ class MLAKVCache:
     sparse_kv_form: SparseKVForm | None = None
     context_parallel: ContextParallel | None = None
     dispatch: CacheDispatch | None = None
+    held_layers: int | None = None
 
 
 @dataclass(frozen=True)
@@ -323,6 +339,7 @@ class StateRegion:
         dtype: The dtype of the state.
         scratch: Whether the state is per-request scratch rather than a
             checkpoint.
+        held_layers: As for :class:`MHAKVCache`.
     """
 
     leaf_id: str
@@ -330,6 +347,7 @@ class StateRegion:
     row_shape: tuple[int, ...]
     dtype: DType
     scratch: bool
+    held_layers: int | None = None
 
 
 @dataclass(frozen=True)
@@ -369,16 +387,40 @@ class KVCacheLayout:
     theirs does. Each cache records its ``kind``, every parameter its graphs
     were built with, and the pool leaves MAX computes for it.
 
+    An artifact of a decoder cut into pipeline stages records each stage's
+    caches in ``stage_caches`` in place of ``caches``.
+
     Args:
         page_size: The tokens one page holds, which every cache shares.
         caches: The caches, in the order the graphs take them as inputs.
+        stage_caches: Each pipeline stage's caches, in stage order, each in
+            the order the stage's graphs take them as inputs.
+
+    Raises:
+        ArtifactError: If the layout records both ``caches`` and
+            ``stage_caches``, or fewer than two stages.
     """
 
     page_size: int
     caches: tuple[KVCache, ...]
+    stage_caches: tuple[tuple[KVCache, ...], ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.stage_caches and (self.caches or len(self.stage_caches) < 2):
+            raise ArtifactError(
+                "a layout records its caches, or two or more stages' caches"
+            )
 
     def __serialize__(self) -> Mapping[str, ArtifactType]:
         """Returns the layout as a JSON object."""
+        if self.stage_caches:
+            return {
+                "page_size": self.page_size,
+                "stage_caches": [
+                    [_serialize_cache(cache) for cache in caches]
+                    for caches in self.stage_caches
+                ],
+            }
         return {
             "page_size": self.page_size,
             "caches": [_serialize_cache(cache) for cache in self.caches],
@@ -394,9 +436,17 @@ class KVCacheLayout:
         """
         if unknown := unknown_fields(value, cls):
             raise ArtifactError(f"unknown fields {unknown}")
+        staged = "stage_caches" in value
         return cls(
             page_size=decode_field(value, "page_size", _int),
-            caches=decode_field(value, "caches", _tuple(_cache)),
+            caches=decode_field(value, "caches", _tuple(_cache))
+            if "caches" in value or not staged
+            else (),
+            stage_caches=decode_field(
+                value, "stage_caches", _tuple(_tuple(_cache))
+            )
+            if staged
+            else (),
         )
 
 
@@ -415,16 +465,7 @@ def _serialize_cache(cache: KVCache) -> dict[str, ArtifactType]:
     }
     if isinstance(cache, RecurrentStateCache):
         return common | {
-            "regions": [
-                {
-                    "leaf_id": region.leaf_id,
-                    "num_layers": region.num_layers,
-                    "row_shape": list(region.row_shape),
-                    "dtype": region.dtype.name,
-                    "scratch": region.scratch,
-                }
-                for region in cache.regions
-            ],
+            "regions": [_serialize_region(region) for region in cache.regions],
         }
     attention: dict[str, ArtifactType] = {
         "dtype": cache.dtype.name,
@@ -443,6 +484,9 @@ def _serialize_cache(cache: KVCache) -> dict[str, ArtifactType]:
         "context_parallel": _serialize_context_parallel(cache.context_parallel),
         "dispatch": _serialize_dispatch(cache.dispatch),
     }
+    # Written only when set, so an artifact of a whole decoder is unchanged.
+    if cache.held_layers is not None:
+        attention["held_layers"] = cache.held_layers
     if isinstance(cache, MLAKVCache):
         return (
             common
@@ -466,6 +510,19 @@ def _serialize_cache(cache: KVCache) -> dict[str, ArtifactType]:
             "allow_kv_head_replication": cache.allow_kv_head_replication,
         }
     )
+
+
+def _serialize_region(region: StateRegion) -> dict[str, ArtifactType]:
+    value: dict[str, ArtifactType] = {
+        "leaf_id": region.leaf_id,
+        "num_layers": region.num_layers,
+        "row_shape": list(region.row_shape),
+        "dtype": region.dtype.name,
+        "scratch": region.scratch,
+    }
+    if region.held_layers is not None:
+        value["held_layers"] = region.held_layers
+    return value
 
 
 def _serialize_dispatch(
@@ -495,6 +552,10 @@ def _serialize_leaf(leaf: KVPoolLeaf) -> dict[str, ArtifactType]:
     # it did before the field existed.
     if leaf.request_private:
         fields["request_private"] = True
+    if leaf.replayed_window:
+        fields["replayed_window"] = True
+    if leaf.sparse_offload:
+        fields["sparse_offload"] = True
     return fields
 
 
@@ -599,6 +660,7 @@ def _mha(value: dict[str, ArtifactType], cls: type[MHAKVCache]) -> MHAKVCache:
             obj["context_parallel"]
         ),
         dispatch=decode_optional(_dispatch)(obj["dispatch"]),
+        held_layers=decode_optional(_int)(obj.get("held_layers")),
     )
 
 
@@ -629,6 +691,7 @@ def _mla(value: dict[str, ArtifactType]) -> MLAKVCache:
             obj["context_parallel"]
         ),
         dispatch=decode_optional(_dispatch)(obj["dispatch"]),
+        held_layers=decode_optional(_int)(obj.get("held_layers")),
     )
 
 
@@ -667,6 +730,7 @@ def _region(value: ArtifactType) -> StateRegion:
         row_shape=_tuple(_int)(obj["row_shape"]),
         dtype=_dtype(obj["dtype"]),
         scratch=_bool(obj["scratch"]),
+        held_layers=decode_optional(_int)(obj.get("held_layers")),
     )
 
 
@@ -682,6 +746,8 @@ def _leaf(value: ArtifactType) -> KVPoolLeaf:
         bytes_per_page=_int(obj["bytes_per_page"]),
         stride_alignment=decode_optional(_int)(obj["stride_alignment"]),
         request_private=_bool(obj.get("request_private", False)),
+        replayed_window=_bool(obj.get("replayed_window", False)),
+        sparse_offload=_bool(obj.get("sparse_offload", False)),
     )
 
 

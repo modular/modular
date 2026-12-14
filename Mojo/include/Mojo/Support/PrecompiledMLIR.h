@@ -14,6 +14,8 @@
 #ifndef KGEN_SUPPORT_PRECOMPILEDMLIR_H
 #define KGEN_SUPPORT_PRECOMPILEDMLIR_H
 
+#include "Support/SymbolExport.h"
+
 #include "Support/ML/DType.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Operation.h"
@@ -108,9 +110,9 @@ public:
   // The built-in snippets: conversions a target may have no instruction for
   // (fp8 <-> f32 today), keyed by dtype pair and form. Empty or null means the
   // pair has no snippet, so callers need no separate query.
-  static llvm::StringRef getFloatConversionSymbolName(DType from, DType to,
-                                                      FloatConversionForm form);
-  static mlir::FailureOr<mlir::Operation *>
+  MODULAR_CXX_EXPORT static llvm::StringRef
+  getFloatConversionSymbolName(DType from, DType to, FloatConversionForm form);
+  MODULAR_CXX_EXPORT static mlir::FailureOr<mlir::Operation *>
   insertFloatConversion(DType from, DType to, FloatConversionForm form,
                         mlir::ModuleOp module);
 
@@ -148,7 +150,7 @@ private:
 class PrecompiledMLIRCache {
 public:
   explicit PrecompiledMLIRCache(mlir::MLIRContext *ctx) : ctx(ctx) {}
-  ~PrecompiledMLIRCache();
+  MODULAR_CXX_EXPORT ~PrecompiledMLIRCache();
   PrecompiledMLIRCache(const PrecompiledMLIRCache &) = delete;
   PrecompiledMLIRCache &operator=(const PrecompiledMLIRCache &) = delete;
 

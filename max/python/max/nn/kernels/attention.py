@@ -38,6 +38,9 @@ from max.nn._graph_ops import (
 from max.nn._graph_ops import rms_norm_key_cache as _rms_norm_key_cache
 from max.nn._graph_ops import rope_ragged as _rope_ragged
 from max.nn._graph_ops import (
+    rope_ragged_with_position_ids as _rope_ragged_with_position_ids,
+)
+from max.nn._graph_ops import (
     rope_split_store_ragged as _rope_split_store_ragged,
 )
 from max.nn._graph_ops import store_k_cache_ragged as _store_k_cache_ragged
@@ -53,6 +56,7 @@ flash_attention_ragged_gpu = F.functional(_flash_attention_ragged_gpu)
 rope_split_store_ragged = F.functional(_rope_split_store_ragged)
 rms_norm_key_cache = F.functional(_rms_norm_key_cache)
 rope_ragged = F.functional(_rope_ragged)
+rope_ragged_with_position_ids = F.functional(_rope_ragged_with_position_ids)
 store_k_cache_ragged = F.functional(_store_k_cache_ragged)
 store_k_scale_cache_ragged = F.functional(_store_k_scale_cache_ragged)
 store_v_cache_ragged = F.functional(_store_v_cache_ragged)
@@ -79,6 +83,7 @@ __all__ = [
     "fused_rope_qkv_store_ragged",
     "rms_norm_key_cache",
     "rope_ragged",
+    "rope_ragged_with_position_ids",
     "rope_split_store_ragged",
     "store_k_cache_ragged",
     "store_k_scale_cache_ragged",

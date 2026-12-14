@@ -406,8 +406,8 @@ def test_result_optimization():
   # CHECK-NEXT: lifetime.end %__call_result_tmp___0
 
   # Mutating self through a reference forces a temporary.
-  # CHECK-NEXT: [[IMMREF:%.*]] = lit.ref.immut %example
   # CHECK-NEXT: [[RETREF:%.*]] = lit.call {{.*}}return_ref{{.*}}(%example)
+  # CHECK-NEXT: [[IMMREF:%.*]] = lit.ref.immut %example
   # CHECK-NEXT: [[TMPVAR:%.*]] = lit.var.decl
   # CHECK-NEXT: lifetime.start [[TMPVAR]]
   # CHECK-NEXT: lit.call {{.*}}use_and_return{{.*}}([[IMMREF]], [[TMPVAR]])
@@ -1150,7 +1150,7 @@ def test_ref_field(var mem: MemPair):
   # CHECK: lit.call {{.*}}__eq__
 
 def get_inner_ptr(s: String) -> Pointer[UInt8, AnyOrigin[mut=True]]:
-  return {}
+  return Pointer[UInt8, AnyOrigin[mut=True]].unsafe_dangling()
 def use_inner_pointer[origin: Origin[mut=True]](ptr: Pointer[UInt8, origin]): pass
 
 # CHECK-LABEL: lit.fn @"handleAnyLifetime1

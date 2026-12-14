@@ -29,6 +29,7 @@ from .attention import (
     fused_rope_qkv_store_ragged,
     rms_norm_key_cache,
     rope_ragged,
+    rope_ragged_with_position_ids,
     rope_split_store_ragged,
     store_k_cache_ragged,
     store_k_scale_cache_ragged,
@@ -86,6 +87,7 @@ from .moe import (
     moe_sigmoid_gemv_group_limited_router_packed,
     moe_sigmoid_gemv_router,
     moe_single_group_router_packed,
+    moe_topk_router,
     router_gate_mixed_gemv,
 )
 from .norm import mtp_eh_norm
@@ -132,10 +134,12 @@ from .state_space import (
     kda_decode,
     kda_gate_up,
     kda_gate_up_servable,
+    kda_mixed_conv,
     kda_state_fold,
     kda_verify_ring,
     kda_verify_ring_kgroup_conv,
     kda_verify_ring_kgroup_conv_servable,
+    kda_verify_ring_mixed,
 )
 from .vision import spatial_merge
 
@@ -187,10 +191,12 @@ __all__ = [
     "kda_decode",
     "kda_gate_up",
     "kda_gate_up_servable",
+    "kda_mixed_conv",
     "kda_state_fold",
     "kda_verify_ring",
     "kda_verify_ring_kgroup_conv",
     "kda_verify_ring_kgroup_conv_servable",
+    "kda_verify_ring_mixed",
     "kv_cache_pack_owned_rows",
     "kv_cache_row_bytes",
     "kv_cache_unpack_prefix_rows",
@@ -222,6 +228,7 @@ __all__ = [
     "moe_sigmoid_gemv_group_limited_router_packed",
     "moe_sigmoid_gemv_router",
     "moe_single_group_router_packed",
+    "moe_topk_router",
     "mtp_eh_norm",
     "mxfp4_dequant",
     "mxfp8_dequant",
@@ -237,6 +244,7 @@ __all__ = [
     "rms_norm_quantize_dynamic_scaled_float8",
     "rms_norm_quantize_dynamic_scaled_float8_dual",
     "rope_ragged",
+    "rope_ragged_with_position_ids",
     "rope_split_store_ragged",
     "router_gate_mixed_gemv",
     "row_invariant_matmul",

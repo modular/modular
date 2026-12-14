@@ -47,6 +47,7 @@ from std.sys.info import is_32bit
 
 from std.bit import count_leading_zeros
 from std.memory import (
+    alloc,
     Layout,
     MaybeUninit,
     ThinAllocation,
@@ -413,9 +414,12 @@ struct String(
     @inline(.nodebug)
     def __init__(out self):
         """Construct an empty string."""
-        # this is UB if we ever touch the pointer, but so is
-        # an uninitialized pointer
-        self._ptr_or_data = {unsafe_from_address = Int(0)}
+        # An empty inline string stores all-zero bytes in this field, which
+        # `unsafe_from_address` would reject as a null address.
+        var zero = 0
+        self._ptr_or_data = Pointer(to=zero).unsafe_bitcast[
+            Pointer[UInt8, MutUntrackedOrigin]
+        ]()[]
         self._len_or_data = 0
         self._capacity_or_data = Self._flag_is_inline
 
@@ -465,12 +469,12 @@ struct String(
         Args:
             data: The static constant string to refer to.
         """
-        self._len_or_data = Int(
-            mlir_value=__mlir_op.`pop.string.size`(data.value)
+        self._len_or_data = data.byte_length()
+        self._ptr_or_data = (
+            data.ptr()
+            .unsafe_mut_cast[True]()
+            .unsafe_origin_cast[MutUntrackedOrigin]()
         )
-        self._ptr_or_data = Pointer[_, MutUntrackedOrigin](
-            _mlir_value=__mlir_op.`pop.string.address`(data.value)
-        ).unsafe_bitcast[Byte]()
         # Always use static constant representation initially, defer inlining
         # decision until mutation to avoid unnecessary unsafe_memcpy.
         self._capacity_or_data = Self._flag_has_nul_terminator
@@ -880,7 +884,7 @@ struct String(
 
         # Initialize the Atomic refcount into the header.
         ptr.unsafe_bitcast[Atomic[Int]]().unsafe_write(
-            init_with=lambda () -> Atomic[Int]: Atomic[Int](1)
+            init_with=lambda (): Atomic[Int](1)
         )
 
         # Return a pointer to right after the header, which is where the string
@@ -1628,7 +1632,7 @@ struct String(
         if not self._has_nul_terminator():
             var ptr = self.unsafe_ptr_mut(capacity=self.byte_length() + 1)
             var len = self.byte_length()
-            ptr[unsafe_offset=len] = 0
+            ptr.unsafe_offset(len)[] = 0
             self._capacity_or_data |= Self._flag_has_nul_terminator
 
         # Safety: we ensure the string is null-terminated above.
@@ -2475,7 +2479,7 @@ struct String(
         var dst = Pointer(to=new_string).unsafe_bitcast[Byte]()
         var src = self.unsafe_ptr()
         for i in range(length):
-            dst[unsafe_offset=i] = src[unsafe_offset=i]
+            dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
         self = new_string^
 
     # Moves the bytes into a new buffer that only this string owns. Growth at
@@ -2797,7 +2801,7 @@ def atol(str_slice: StringSpan, base: Int = 10) raises -> Int:
     # underscores under the conditions they have a prefix
     var was_last_digit_underscore = not (real_base in (2, 8, 16) and has_prefix)
     for pos in range(start, str_len):
-        var ord_current = Int(buff[unsafe_offset=pos])
+        var ord_current = Int(buff.unsafe_offset(pos)[])
         if ord_current == ord_underscore:
             if was_last_digit_underscore:
                 raise Error(_str_to_base_error(base, str_slice))
@@ -2829,7 +2833,7 @@ def atol(str_slice: StringSpan, base: Int = 10) raises -> Int:
 
         if (
             pos + 1 < str_len
-            and not Codepoint(buff[unsafe_offset=pos + 1]).is_posix_space()
+            and not Codepoint(buff.unsafe_offset(pos + 1)[]).is_posix_space()
         ):
             if result > mul_cutoff:
                 raise Error(_str_to_base_error(base, str_slice), too_large)
@@ -2840,7 +2844,7 @@ def atol(str_slice: StringSpan, base: Int = 10) raises -> Int:
 
     if has_space_after_number:
         for pos in range(start, str_len):
-            if not Codepoint(buff[unsafe_offset=pos]).is_posix_space():
+            if not Codepoint(buff.unsafe_offset(pos)[]).is_posix_space():
                 raise Error(_str_to_base_error(base, str_slice))
     if is_negative:
         if result == UInt(Int.max) + 1:
@@ -2867,13 +2871,13 @@ def _trim_and_handle_sign(
     var start: Int = 0
     while (
         start < str_len
-        and Codepoint(buff[unsafe_offset=start]).is_posix_space()
+        and Codepoint(buff.unsafe_offset(start)[]).is_posix_space()
     ):
         start += 1
     if start == str_len:
         return start, False
-    var p: Bool = buff[unsafe_offset=start] == UInt8(ord("+"))
-    var n: Bool = buff[unsafe_offset=start] == UInt8(ord("-"))
+    var p: Bool = buff.unsafe_offset(start)[] == UInt8(ord("+"))
+    var n: Bool = buff.unsafe_offset(start)[] == UInt8(ord("-"))
     return start + (Int(p) or Int(n)), n
 
 
@@ -2901,8 +2905,8 @@ def _handle_base_prefix(
     if start + 1 < str_len:
         # `| 0x20` lower-cases ASCII letters, and no other byte lands on
         # `b`, `o` or `x`.
-        var prefix = buff[unsafe_offset=start + 1] | 0x20
-        if buff[unsafe_offset=start] == Byte(ord("0")) and (
+        var prefix = buff.unsafe_offset(start + 1)[] | 0x20
+        if buff.unsafe_offset(start)[] == Byte(ord("0")) and (
             (base == 2 and prefix == Byte(ord("b")))
             or (base == 8 and prefix == Byte(ord("o")))
             or (base == 16 and prefix == Byte(ord("x")))
@@ -2930,11 +2934,11 @@ def _identify_base(str_slice: StringSpan, start: Int) -> Tuple[Int, Int]:
     # Work off raw bytes: `str_slice[byte=i]` builds a one-byte `StringSpan`
     # and compares it with a `memcmp` call.
     var buff = str_slice.unsafe_ptr()
-    var first = buff[unsafe_offset=start]
+    var first = buff.unsafe_offset(start)[]
     if first == Byte(ord("0")):
         # `| 0x20` lower-cases ASCII letters, and no other byte lands on
         # `b`, `o` or `x`.
-        var second = buff[unsafe_offset=start + 1] | 0x20
+        var second = buff.unsafe_offset(start + 1)[] | 0x20
         if second == Byte(ord("b")):
             return 2, start + 2
         if second == Byte(ord("o")):
@@ -2944,7 +2948,7 @@ def _identify_base(str_slice: StringSpan, start: Int) -> Tuple[Int, Int]:
         # checking for special case of all "0", "_" are also allowed
         var was_last_character_underscore = False
         for i in range(start + 1, length):
-            var byte = buff[unsafe_offset=i]
+            var byte = buff.unsafe_offset(i)[]
             if byte == Byte(ord("_")):
                 if was_last_character_underscore:
                     return -1, -1

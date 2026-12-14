@@ -14,33 +14,13 @@
 
 from __future__ import annotations
 
-import enum
-
 from max import functional as F
 from max.nn.common_layers.mesh_axis import TP
+from max.nn.parallelism import ParallelismMode
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Partial
 
 from ..model_config import Glm5_1Config
-
-
-class ParallelismMode(enum.Enum):
-    """Parallelism strategy for a GLM-5.x decoder layer.
-
-    Each mode determines which attention/MoE implementations are used and which
-    collective communication ops run after attention and after the MoE/MLP.
-    """
-
-    DP_EP = "dp_ep"
-    """DP attention + EP MoE.  No inter-device collectives in the residual path."""
-
-    TP_EP = "tp_ep"
-    """TP attention (skip allreduce) + EP MoE.  Reduce-scatter after attention
-    puts hidden states in sequence-parallel ``[S/P, H]`` form; allgather after
-    MoE restores ``[S, H]``."""
-
-    TP_TP = "tp_tp"
-    """TP attention (with allreduce) + TP MoE.  Standard allreduce after MoE."""
 
 
 def attention_tp_axis(mesh: DeviceMesh) -> int:

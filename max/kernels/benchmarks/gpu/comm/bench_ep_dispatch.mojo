@@ -193,7 +193,7 @@ def fill_topk_ids[
             bisect_left(
                 n_experts - 1,
                 u,
-                lambda (i: Int) {cdf} -> Float64: cdf[i],
+                lambda i {cdf}: cdf[i],
             )
         )
 
@@ -634,7 +634,7 @@ def bench_dispatch_common[
     var recv_count_bufs_list = List[DeviceBuffer[.uint64]](capacity=n_ranks)
     var atomic_counters_list = List[DeviceBuffer[.int32]](capacity=n_ranks)
 
-    var host_topk_ids_list = List(length=n_ranks, fill_with=lambda (_i: Int) -> List[Int32]: List(length=n_slots * n_tokens_per_rank * top_k, fill=Int32(0)))
+    var host_topk_ids_list = List[List[Int32]](length=n_ranks, fill_with=lambda _i: List(length=n_slots * n_tokens_per_rank * top_k, fill=Int32(0)))
 
     var device_topk_bufs_list = List[DeviceBuffer[.int32]](capacity=n_ranks)
     var device_input_bufs_list = List[DeviceBuffer[input_type]](capacity=n_ranks)

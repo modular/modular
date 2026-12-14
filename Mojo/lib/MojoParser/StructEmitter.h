@@ -143,7 +143,7 @@ public:
   synthesizeEnumOrUnionCaseListsAndStorage(ParamListAttr caseNames,
                                            ParamListAttr caseTypes);
   /// Synthesize the static method that constructs case `caseName` of a
-  /// `__union` from its `payload` types, documented by the case's
+  /// `union` from its `payload` types, documented by the case's
   /// `docString`.
   LogicalResult synthesizeEnumCaseConstructor(StringRef caseName,
                                               ArrayRef<Type> payload,

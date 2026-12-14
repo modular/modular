@@ -18,11 +18,13 @@ from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
+import requests
 from max.benchmark.benchmark_shared.backend_names import Backend
 from max.benchmark.benchmark_shared.metrics import (
     BenchmarkResult,
     PrefillDecodeStats,
     RatePercentileMetrics,
+    RunTokenRates,
     SpecDecodeMetrics,
     SpecDecodeStats,
     StandardPercentileMetrics,
@@ -178,8 +180,6 @@ def test_parse_metrics_success(sample_metrics: str) -> None:
 @patch("max.benchmark.benchmark_shared.prometheus_fetch.requests.get")
 def test_fetch_and_parse_http_error(mock_get: MagicMock) -> None:
     """Test that HTTP errors raise HTTPError."""
-    import requests
-
     mock_response = type("Response", (), {"status_code": 500})()
     mock_get.return_value = mock_response
 
@@ -1308,6 +1308,21 @@ def test_run_cache_hit_rate_is_not_part_of_the_serialized_result() -> None:
     assert result.run_cache_hit_rate == 0.4
     assert "_run_cache_hit_rate" not in result.model_dump()
     assert "run_cache_hit_rate" not in result.to_result_dict()
+
+
+def test_run_token_rates_are_not_part_of_the_serialized_result() -> None:
+    result = _make_metrics({})
+    assert result.run_token_rates is None
+
+    result.record_run_token_rates(
+        RunTokenRates(uncached_input=1000.0, output=200.0)
+    )
+
+    assert result.run_token_rates == RunTokenRates(
+        uncached_input=1000.0, output=200.0
+    )
+    assert "_run_token_rates" not in result.model_dump()
+    assert "run_token_rates" not in result.to_result_dict()
 
 
 class _FakeClock:

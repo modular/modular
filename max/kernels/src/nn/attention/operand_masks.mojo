@@ -18,7 +18,7 @@ fuse an operand's producer into it. The view parameters default to `NoView`;
 """
 
 from std.math import align_down, ceildiv
-from std.memory import bitcast
+from std.memory import MutOpaquePointer, bitcast
 from std.sys import is_gpu, is_nvidia_gpu, llvm_intrinsic
 from std.utils import StaticTuple
 
@@ -352,9 +352,7 @@ struct SegmentMask[
         return bisect_right(
             length,
             id,
-            lambda (offset: Int) {self, start} -> Int32: self._id_at(
-                start + offset
-            ),
+            lambda offset {self, start}: self._id_at(start + offset),
         )
 
     @inline(.always)

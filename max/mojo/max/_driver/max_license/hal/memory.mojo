@@ -266,6 +266,8 @@ def set_memory[
         dst: Destination buffer.
         value: The byte value to write.
     """
+    if dst._core.byte_size == 0:
+        return
     dst._context[]._core[]._raw[].set_memory_sync(
         dst._context[]._core[]._handle, dst.view()._view, value
     )
@@ -289,6 +291,8 @@ def fill[
         value: The value to fill with; the low `value_size` bytes are used.
         value_size: Width of the value in bytes; one of 1, 2, 4, or 8.
     """
+    if dst._core.byte_size == 0:
+        return
     dst._context[]._core[]._raw[].fill_sync(
         dst._context[]._core[]._handle, dst.view()._view, value, value_size
     )

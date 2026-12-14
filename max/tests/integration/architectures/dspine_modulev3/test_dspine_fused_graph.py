@@ -255,6 +255,7 @@ class _SampledHead(Module[..., tuple[Tensor, Tensor]]):
             Mock(spec=Accepted, next_tokens=anchors),
             sampler,
         )
+        assert isinstance(tokens, Tensor)
         return tokens, Tensor.from_graph_value(sampler.distributions())
 
 
@@ -423,6 +424,7 @@ def test_load_model_builds_the_fused_pair(tmp_path: Path) -> None:
     model.pipeline_config = config
     model.devices = [device]
     model.device_refs = [DeviceRef.from_device(device)]
+    model.max_batch_size = 1
     model.weights = SafetensorWeights([target_ckpt])
     model.adapter = None
     model.memory_plan = MemoryPlan(

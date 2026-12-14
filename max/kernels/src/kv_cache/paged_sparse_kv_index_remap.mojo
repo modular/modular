@@ -28,7 +28,7 @@ the output slot is written ``-1``.
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import ceildiv
-from std.memory import bitcast
+from std.memory import MutOpaquePointer, bitcast
 from max.gpu import block_dim, block_idx, thread_idx
 from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from max.gpu.host.info import is_cpu

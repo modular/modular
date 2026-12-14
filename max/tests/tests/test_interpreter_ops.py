@@ -4655,6 +4655,28 @@ class TestGatherNdOp:
         np.testing.assert_array_almost_equal(np.from_dlpack(y), expected)
 
 
+class TestVocabShardLookupOp:
+    """Tests for vocab_shard_lookup via MO interpreter."""
+
+    @pytest.mark.parametrize("index_dtype", [DType.int64, DType.int32])
+    def test_vocab_shard_lookup(self, index_dtype: DType) -> None:
+        """Rows 4 to 6 of a 10-row table: indices below, inside and above."""
+        table = np.arange(1, 41, dtype=np.float32).reshape(10, 4)
+        idx_np = np.array([[0, 3, 4], [6, 7, 9]], dtype=index_dtype.to_numpy())
+
+        weight = Tensor.from_dlpack(np.ascontiguousarray(table[4:7]))
+        idx = Tensor.from_dlpack(idx_np)
+        with (
+            rc.EagerRealizationContext() as ctx,
+            realization_context(ctx),
+        ):
+            y = F.vocab_shard_lookup(weight, idx, 4, 7)
+
+        in_shard = ((idx_np >= 4) & (idx_np < 7))[..., None]
+        expected = np.where(in_shard, table[idx_np], 0).astype(table.dtype)
+        np.testing.assert_array_equal(np.from_dlpack(y), expected)
+
+
 class TestGatherNdFusedModel:
     """Tests for gather_gc's fused flatten-index + real gather_nd graph.
 

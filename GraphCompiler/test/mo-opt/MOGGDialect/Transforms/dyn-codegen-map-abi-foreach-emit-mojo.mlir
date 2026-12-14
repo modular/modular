@@ -1,6 +1,6 @@
 // RUN: mo-opt %s --gc-pipeline-pre-jit="dump-mojo-text=true" -o /dev/null 2>&1 | FileCheck %s
 
-// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: OpaquePointer[MutAnyOrigin], {{.*}}: OpaquePointer[MutAnyOrigin], {{.*}}: OpaquePointer[MutAnyOrigin], [[DIM0:.*]]: Int, [[DIM1:.*]]: Int, {{.*}}: Int, [[CTX:.*]]: {{.*}}DeviceContext) raises:
+// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: std.memory.OpaquePointer[MutAnyOrigin], {{.*}}: std.memory.OpaquePointer[MutAnyOrigin], {{.*}}: std.memory.OpaquePointer[MutAnyOrigin], [[DIM0:.*]]: Int, [[DIM1:.*]]: Int, {{.*}}: Int, [[CTX:.*]]: {{.*}}DeviceContext) raises:
 // CHECK:   var [[SHAPE:.*]] = layout.Coord(Scalar[DType.int]([[DIM0]]), Scalar[DType.int]([[DIM1]]))
 // CHECK:   var {{.*}} = layout.row_major([[SHAPE]])
 // CHECK:   var [[MTS0:.*]] = {{.*}}mogg_tensor_init[DType.float32, 2, False, extensibility.IO.Input, {{[0-9]+}}]({{.*}}, {{.*}})

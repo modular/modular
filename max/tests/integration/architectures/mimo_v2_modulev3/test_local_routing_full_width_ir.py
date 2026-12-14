@@ -66,6 +66,7 @@ from replica_probe import (
     fused_allreduces,
     stage_replica_trace,
 )
+from test_common.mef_callables import mef_callable_bodies
 from transformers.configuration_utils import PretrainedConfig
 
 NUM_DEVICES = 4
@@ -171,14 +172,8 @@ def _assert_gate_cast_runs_at_init(ir_dir: Path) -> None:
     ``$init``, and ``$exec`` runs no such kernel and fuses no cast into the
     GEMV.
     """
-    (path,) = ir_dir.glob("*.mgp.mlir")
-    chunks: dict[str, list[str]] = {"$init": [], "$exec": []}
-    for chunk in re.split(r"(?m)^(?=\s*mef\.callable @)", path.read_text()):
-        header = re.match(r"\s*mef\.callable @[^(]*?(\$init|\$exec)\(", chunk)
-        if header:
-            chunks[header.group(1)].append(chunk)
-    assert chunks["$init"] and chunks["$exec"], "no init or exec callable"
-    init, exec_ = "".join(chunks["$init"]), "".join(chunks["$exec"])
+    bodies = mef_callable_bodies(ir_dir)
+    init, exec_ = bodies["$init"], bodies["$exec"]
     cast_kernel = 'dSummary = "mo.cast"'
     moe_layers = sum(first_four_layer_config().moe_layer_freq)
     assert init.count(cast_kernel) == moe_layers * NUM_DEVICES, (

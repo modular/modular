@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import pickle
+import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from types import SimpleNamespace
@@ -38,8 +40,14 @@ from max.nn.legacy.graph_groups import (
     BatchContext,
     DecoderGraphInputs,
     DecoderGraphScratch,
+    HiddenStates,
+    HiSparseTables,
     MRoPEPositions,
+    StageBoundary,
     VisionMerge,
+)
+from max.nn.legacy.graph_groups import (
+    DecoderOutputs as GroupedDecoderOutputs,
 )
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.context import TextContext
@@ -66,6 +74,7 @@ from max.pipelines.lib.module_registration import (
     _DecoderGraph,
     _max_canvas_batch,
     _registered_weight_naming,
+    _returned_types,
     bind_decoder_scratch,
     consumes_vision,
     decoder_input_types,
@@ -82,6 +91,10 @@ from max.pipelines.lib.pipeline_parallel import PipelinedModel, StageTraced
 from max.pipelines.lib.pipeline_stage import PipelineStage
 from max.pipelines.lib.pipeline_variants.block_diffusion_text_generation import (
     BlockDiffusionTextGenerationPipeline,
+)
+from max.pipelines.lib.registration_draft import (
+    draft_context_architecture,
+    draft_context_pipeline_model,
 )
 from max.pipelines.lib.registration_graph_api import registered_pipeline_model
 from max.pipelines.lib.registration_runtime import (
@@ -532,6 +545,33 @@ def test_optional_decoder_inputs_take_their_canonical_place() -> None:
         "lora",
         "state",
     ]
+
+
+def test_decoder_takes_hisparse_as_a_kinded_group_in_graph_order() -> None:
+    kv_params = NonCallableMock(get_symbolic_inputs=lambda: (X,))
+    gpus = [DeviceRef.GPU(i) for i in range(2)]
+    host = [TensorType(DType.int32, ["batch", 12], device=d) for d in gpus]
+    hot = [TensorType(DType.uint32, ["batch", 113], device=d) for d in gpus]
+    mirror = TensorType(DType.uint8, ["mirror_bytes"], device=DeviceRef.CPU())
+    types = decoder_input_types(
+        kv_params, DeviceRef.CPU(), hisparse=(*host, *hot, mirror)
+    )
+    group = types["hisparse"]
+    assert isinstance(group, HiSparseTables)
+    # The leaves keep the order the graph declares, so the model reads them
+    # as it did before they were grouped.
+    assert tree.leaves(group) == [*host, *hot, mirror]
+    _, treedef = tree.flatten(group)
+    encoded = treedef_to_json(treedef)
+    assert (encoded["type"], encoded["keys"]) == (
+        "hisparse",
+        ["host_table", "hot_table", "host_mirror"],
+    )
+
+
+def test_hisparse_tables_refuse_a_count_with_no_mirror() -> None:
+    with pytest.raises(ValueError, match="one host mirror"):
+        HiSparseTables.of([X, X])
 
 
 def test_a_decoder_keeps_its_existing_input_layout() -> None:
@@ -1085,6 +1125,49 @@ def test_a_registration_reads_lora_and_data_parallel_support() -> None:
 def test_a_registered_pipeline_model_pickles_as_its_registration() -> None:
     model = _arch(modules={GraphRole.DECODER: ToyDecoder}).pipeline_model
     assert pickle.loads(pickle.dumps(model)) is model
+
+
+def test_a_draft_context_pipeline_model_pickles_as_its_rebuild() -> None:
+    model = _arch(modules={GraphRole.DECODER: ToyDecoder}).pipeline_model
+    assert isinstance(model, type)
+    assert issubclass(model, ModuleV3DecoderPipelineModel)
+    writing = draft_context_pipeline_model(model)
+    assert writing is draft_context_pipeline_model(model)
+    assert issubclass(writing, model)
+    assert writing.__qualname__ == model.__qualname__
+    assert pickle.loads(pickle.dumps(writing)) is writing
+
+
+def test_a_config_with_no_main_model_keeps_its_architecture() -> None:
+    """A diffusion manifest has no main model, so the architecture stays what
+    the registry resolved."""
+
+    class DiffusionConfig:
+        @property
+        def model(self) -> Any:
+            raise ValueError(
+                "No main model configured. For diffusion pipelines, access "
+                "component models via pipeline_config.models[<role>]."
+            )
+
+    class DiffusionPipelineModel(PipelineModel[Any]):
+        pass
+
+    arch = _arch(pipeline_model=DiffusionPipelineModel)
+    pipeline_config: Any = DiffusionConfig()
+    assert draft_context_architecture(arch, pipeline_config) is arch
+
+
+@pytest.mark.parametrize(
+    "module",
+    ["module_registration", "registration_draft", "arch_lookup", "registry"],
+)
+def test_each_registration_module_imports_first(module: str) -> None:
+    """The framework modules import in any order."""
+    subprocess.run(
+        [sys.executable, "-c", f"import max.pipelines.lib.{module}"],
+        check=True,
+    )
 
 
 def test_a_derived_architecture_keeps_its_own_pipeline_model() -> None:
@@ -1799,7 +1882,9 @@ def _staged_model(
     )
     model = cls.__new__(cls)
     pipeline_config: Any = SimpleNamespace(
-        model=SimpleNamespace(pipeline_stage=stage, data_parallel_degree=1)
+        model=SimpleNamespace(pipeline_stage=stage, data_parallel_degree=1),
+        draft_model=None,
+        speculative=None,
     )
     model.pipeline_config = pipeline_config
     model.return_hidden_states = ReturnHiddenStates.NONE
@@ -1838,6 +1923,33 @@ def test_a_stage_before_the_last_traces_what_it_hands_on() -> None:
     assert traced.value.boundary_types == (X,)
 
 
+def test_a_stage_whose_class_resolves_no_draft_refuses_its_draft_model() -> (
+    None
+):
+    stage = PipelineStage(1, 2, range(1, 2), boundary_types=(X,))
+    model = _staged_model(StagedDecoder, stage)
+    model.pipeline_config.draft_model = SimpleNamespace()
+    with pytest.raises(ValueError, match="architecture_for_config"):
+        model.graph_specs(StagedConfig(layers=stage.layers))
+
+
+def test_a_data_parallel_stage_refuses_to_write_a_draft_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stage that runs replicas can't write a draft's context."""
+    stage = PipelineStage(1, 2, range(1, 2), boundary_types=(X,))
+    model = _staged_model(StagedDecoder, stage)
+    model.pipeline_config.draft_model = SimpleNamespace()
+    model.pipeline_config.model.data_parallel_degree = 2
+    monkeypatch.setattr(
+        type(model),
+        "draft_context_builder",
+        classmethod(lambda cls, pipeline_config: object()),
+    )
+    with pytest.raises(ValueError, match="data parallelism"):
+        model.graph_specs(StagedConfig(layers=stage.layers))
+
+
 def test_a_later_stage_starts_from_the_boundary_with_its_own_weights() -> None:
     stage = PipelineStage(1, 2, range(1, 2), boundary_types=(X,))
     model = _staged_model(StagedDecoder, stage)
@@ -1848,7 +1960,8 @@ def test_a_later_stage_starts_from_the_boundary_with_its_own_weights() -> None:
     assert isinstance(inputs, DecoderGraphInputs)
     # The boundary comes after every other input.
     assert list(inputs)[-1] == "stage_boundary"
-    assert inputs["stage_boundary"] == (X,)
+    assert isinstance(inputs["stage_boundary"], StageBoundary)
+    assert inputs["stage_boundary"] == StageBoundary(values=(X,))
     assert set(spec.weights) == {"layer_1.weight"}
     run = spec.module.compile(*spec.input_types, weights=spec.weights)
     (logits,) = run.execute_raw(
@@ -1870,7 +1983,7 @@ def test_the_bound_inputs_keep_a_nested_stage_boundary_last() -> None:
         ),
         DeviceRef.CPU(),
     )
-    types["stage_boundary"] = {"h": X, "skip": (X,)}
+    types["stage_boundary"] = StageBoundary(values=(X, X))
     processor = _batch_processor(1)
     processor.bind_input_tree(types)
     kv_buffer, h, skip = (
@@ -1882,8 +1995,22 @@ def test_the_bound_inputs_keep_a_nested_stage_boundary_last() -> None:
     inputs = processor.prepare_initial_token_inputs(
         [[_context(1)]], kv_cache_inputs=(kv,)
     )
-    inputs.stage_boundary = {"skip": (skip,), "h": h}
+    inputs.stage_boundary = StageBoundary(values=(h, skip))
     assert inputs.buffers[-2:] == (h, skip)
+
+
+def test_an_exported_stage_before_the_last_hands_on_a_hidden_states_group() -> (
+    None
+):
+    stage = PipelineStage(0, 2, range(1))
+    model = _staged_model(StagedDecoder, stage)
+    spec = model.graph_specs(StagedConfig(layers=stage.layers))[
+        GraphRole.DECODER
+    ]
+    outputs = _returned_types(spec)
+    assert isinstance(outputs, GroupedDecoderOutputs)
+    assert isinstance(outputs["hidden_states"], HiddenStates)
+    assert outputs["hidden_states"]["stage_boundary"] == (X,)
 
 
 class DeclaredVisionDecoder(StagedVisionDecoder):

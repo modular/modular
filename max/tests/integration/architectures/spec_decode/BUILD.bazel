@@ -66,6 +66,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/glm5_next",
         "//max/python/max/pipelines/architectures/inkling",
         "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
         "//max/python/max/pipelines/architectures/mtp_glm5_next",
         "//max/python/max/pipelines/architectures/mtp_inkling",
@@ -84,6 +85,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/glm5_next",
         "//max/python/max/pipelines/architectures/inkling",
         "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
         "//max/python/max/pipelines/architectures/mtp_glm5_next",
         "//max/python/max/pipelines/architectures/mtp_inkling",
@@ -115,6 +117,9 @@ modular_py_test(
     srcs = ["test_spec_adapter_prefill_rows.py"],
     ignore_extra_deps = ALL_ARCHITECTURES,
     deps = [
+        "//max/python/max/dtype",
+        # GLM-5.3-Flash's condition asks the KDA ops for the accelerator.
+        "//max/python/max/nn/_graph_ops",
         # The registry imports each architecture's module and adapter by name.
         "//max/python/max/pipelines/architectures",
         # The guard test materializes every registered architecture.
@@ -150,6 +155,7 @@ modular_py_test(
         "//max/python/max/nn",
         "//max/python/max/nn:core",
         "//max/python/max/pipelines/architectures/dspark_mistral_large4_modulev3",
+        "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/speculative",
         requirement("numpy"),

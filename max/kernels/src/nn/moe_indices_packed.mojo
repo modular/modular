@@ -32,6 +32,7 @@ ops call the helpers below.
 from std.bit import pop_count
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import align_up, ceildiv
+from std.memory import MutOpaquePointer
 
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,

@@ -14,14 +14,13 @@
 """Qwen3 community architectures for text generation."""
 
 from .arch import qwen3_arch, qwen3_moe_arch
-from .decoder import Qwen3Decoder
-from .inputs import Qwen3Inputs
-from .model import Qwen3Model
+from .decoder import Qwen3Decoder, Qwen3MoeDecoder
+from .model_config import Qwen3Config
 
 __all__ = [
+    "Qwen3Config",
     "Qwen3Decoder",
-    "Qwen3Inputs",
-    "Qwen3Model",
+    "Qwen3MoeDecoder",
     "qwen3_arch",
     "qwen3_moe_arch",
 ]

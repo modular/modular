@@ -13,7 +13,7 @@
 
 from asyncrt_test_utils import create_test_device_context
 from max.gpu.host import DeviceBuffer, DeviceContext
-from std.memory import Allocation, Layout, dealloc
+from std.memory import alloc, Allocation, Layout, dealloc
 from std.testing import TestSuite
 
 

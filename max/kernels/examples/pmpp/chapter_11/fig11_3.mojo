@@ -14,6 +14,7 @@
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
+from std.memory import unsafe_stack_allocation
 
 from std.math import abs
 
@@ -35,9 +36,11 @@ def scan_kernel(
         N: Number of elements.
     """
     # Allocate shared memory
-    @__address_space(.shared)
-    var buffer_s_storage = Array[Float32, SEG_SIZE](uninitialized=True)
-    var buffer_s = buffer_s_storage.unsafe_ptr()
+    var buffer_s = unsafe_stack_allocation[
+        SEG_SIZE,
+        Float32,
+        address_space=.shared,
+    ]()
 
     var tx = thread_idx.x
     var idx = block_idx.x * SEG_SIZE + tx

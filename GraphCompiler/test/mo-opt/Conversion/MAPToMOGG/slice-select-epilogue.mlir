@@ -1,4 +1,4 @@
-// RUN: mo-opt %s --mogg-import-packages --mo-to-map --map-fuse-kernels --map-allocate-accumulating-buffers --map-to-mogg | FileCheck %s
+// RUN: mo-opt %s --mogg-import-packages --mo-to-map --map-fuse-kernels --map-to-mogg | FileCheck %s
 
 // A matmul read by two adds, one of them returned whole and as a strided
 // window. The adds pair as siblings and the relu of the window joins them in a

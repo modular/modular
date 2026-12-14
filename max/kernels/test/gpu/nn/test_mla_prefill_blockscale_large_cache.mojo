@@ -111,13 +111,13 @@ def run_finite_check[
 
     # Row-offset tables. input_row_offsets indexes the query rows (seq_len);
     # cache_row_offsets indexes the ragged K/V rows (num_keys total).
-    var input_row_offsets_host = List(
+    var input_row_offsets_host = List[UInt32](
         length=batch_size + 1,
-        fill_with=lambda (i: Int) -> UInt32: UInt32(i * seq_len),
+        fill_with=lambda i: UInt32(i * seq_len),
     )
-    var cache_row_offsets_host = List(
+    var cache_row_offsets_host = List[UInt32](
         length=batch_size + 1,
-        fill_with=lambda (i: Int) -> UInt32: UInt32(i * num_keys),
+        fill_with=lambda i: UInt32(i * num_keys),
     )
 
     var num_pages_per_batch = ceildiv(num_keys, page_size)

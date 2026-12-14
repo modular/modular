@@ -127,6 +127,10 @@ def KGEN_TypeType : KGENType<"Type", "type", [
   }];
 
   let assemblyFormat = "";
+
+  let extraClassDeclaration = [{
+    bool isMetaType() { return true; }
+  }];
 }
 
 //===----------------------------------------------------------------------===//
@@ -157,6 +161,8 @@ def KGEN_NonStructTypeType : KGENType<"NonStructType", "non_struct_type", [
   let assemblyFormat = "";
 
   let extraClassDeclaration = [{
+    bool isMetaType() { return true; }
+
     // If it is a non_struct_type, its has a kgen.type for metatype.
     Type getMetaType() { return TypeType::get(getContext()); }
   }];

@@ -85,8 +85,8 @@ class AutoProcessor:
 
         from PIL import Image
 
-        processor = AutoProcessor("google/gemma-3-4b-it")
-        model = AutoModel("google/gemma-3-4b-it", max_batch_size=2)
+        processor = AutoProcessor("google/gemma-4-31B-it")
+        model = AutoModel("google/gemma-4-31B-it", max_batch_size=2)
         conversations = [
             [{"role": "user", "content": [
                 {"type": "image", "image": Image.open("cat.png")},

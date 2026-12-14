@@ -2,6 +2,7 @@
 
 load(
     "//bazel:api.bzl",
+    "modular_py_library",
     "modular_py_test",
     "requirement",
 )
@@ -140,6 +141,21 @@ modular_py_test(
     ],
 )
 
+modular_py_library(
+    name = "kda_layer_fixtures",
+    testonly = True,
+    srcs = ["kda_layer_fixtures.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/glm5_next",
+        requirement("numpy"),
+    ],
+)
+
 modular_py_test(
     name = "test_kda_layer_rollback",
     size = "large",
@@ -152,12 +168,37 @@ modular_py_test(
     precompile_mefs = True,
     tags = ["gpu"],
     deps = [
+        ":kda_layer_fixtures",
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
         "//max/python/max/nn",
-        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/glm5_next",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "test_kda_mixed_verify",
+    size = "large",
+    srcs = ["test_kda_mixed_verify.py"],
+    # The fold must read each decode row's conv window where the mixed conv
+    # wrote it, at `b * (K + 1)` rather than at the row's verify offset, and
+    # the unfused norm must match the K-group op's fused one bit for bit:
+    # each op's own test passes when they disagree. The SM100 prefill that
+    # commits the prompt row needs a B200.
+    gpu_constraints = ["//:b200_gpu"],
+    precompile_mefs = True,
+    tags = ["gpu"],
+    deps = [
+        ":kda_layer_fixtures",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/pipelines/architectures/glm5_next",
         "//max/python/max/pipelines/speculative",
         requirement("numpy"),

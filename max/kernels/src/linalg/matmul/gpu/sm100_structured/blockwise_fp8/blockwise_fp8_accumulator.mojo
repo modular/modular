@@ -593,7 +593,7 @@ struct BlockwiseFP8SwapAccumulator[
     Parameters:
         accum_type: Accumulator data type (float32).
         MMA_M: Weight rows per tile (UMMA M), 64 or 128.
-        MMA_N: Activation rows per tile (UMMA N), 8 or 16.
+        MMA_N: Activation rows per tile (UMMA N), a multiple of 8 up to 64.
         cluster_size: CTAs per cluster (arrivals on the input stage).
     """
 

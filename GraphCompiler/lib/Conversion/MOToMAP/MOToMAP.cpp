@@ -83,12 +83,8 @@ MAP::IterEpilogueOp buildStoreEpilogue(OpBuilder &builder, Location loc,
   auto outType = cast<MO::TensorType>(out.getType());
   auto indexType = MAP::IndexType::get(builder.getContext(), outType.getRank());
 
-  // Pass a null `$intermediateTensor` explicitly; omitting it picks the
-  // generic builder, which does not set `operandSegmentSizes`.
-  // `AllocateAccumulatingBuffers` fills it in after fusion.
   auto epilogue =
-      MAP::IterEpilogueOp::create(builder, loc, out.getType(), ValueRange{out},
-                                  /*intermediateTensor=*/Value());
+      MAP::IterEpilogueOp::create(builder, loc, out.getType(), ValueRange{out});
 
   OpBuilder::InsertionGuard guard(builder);
   Block *body = builder.createBlock(&epilogue.getBody());
@@ -377,7 +373,7 @@ lowerElementwiseToForeach(Operation *op,
   if (params.empty())
     params = nullptr;
   Value scalar = MAP::CallElementwiseOp::create(
-      bodyBuilder, loc, elemTy, kernelSymbol, params, idxArg, scalarLoads);
+      bodyBuilder, loc, elemTy, kernelSymbol, params, scalarLoads);
 
   BlockArgument outputArg =
       body->getArgument(static_cast<unsigned>(op->getNumOperands()));
@@ -434,9 +430,8 @@ lowerMutableStoreToForeach(MO::MutableStoreOp op,
   DictionaryAttr params = inferParameters(op, builder);
   if (params.empty())
     params = nullptr;
-  Value scalar =
-      MAP::CallElementwiseOp::create(bodyBuilder, loc, elemTy, kernelSymbol,
-                                     params, idxArg, ValueRange{loaded});
+  Value scalar = MAP::CallElementwiseOp::create(
+      bodyBuilder, loc, elemTy, kernelSymbol, params, ValueRange{loaded});
 
   MAP::StoreOp::create(bodyBuilder, loc, bufferArg, idxArg, scalar);
 

@@ -375,7 +375,8 @@ def _check_eager(
             f"{arch.name} is a graph API architecture, so it can't run with"
             " eager=True (--eager). MAX picks the graph API version when"
             " prefer_module_v3 is off, or when the ModuleV3 version doesn't"
-            " support the checkpoint's encoding."
+            " support the checkpoint's encoding or can't pair with its"
+            " speculative draft."
         )
     conflicts = [
         name
@@ -450,8 +451,6 @@ def _resolve_overlap_and_device_graph_capture(
             and _is_eligible_for_overlap_serve_optimizations(
                 sampling, lora, model, arch
             )
-            # Device graph capture is not supported for prefill-only workers.
-            and runtime.pipeline_role != "prefill_only"
         ):
             device_graph_capture = True
             logger.info(
@@ -495,12 +494,6 @@ def _resolve_overlap_and_device_graph_capture(
 
     # Raise errors when we detect features that are not compatible with the overlap scheduler.
     if enable_overlap_scheduler:
-        if runtime.is_disaggregated:
-            logger.info(
-                "Overlap scheduling enabled for %s worker "
-                "(Disaggregated Inference). THIS IS EXPERIMENTAL.",
-                runtime.pipeline_role,
-            )
         if sampling.enable_variable_logits:
             raise ValueError(
                 "Variable logits are not supported with the Overlap scheduler. "
@@ -699,6 +692,7 @@ def _resolve_prefer_module_v3(
     models: Mapping[str, MAXModelConfig],
     arch_name: str | None,
     task: PipelineTask | None,
+    speculative: SpeculativeConfig | None = None,
 ) -> bool:
     """Returns the ModuleV3 preference a checkpoint can actually be served on.
 
@@ -707,8 +701,10 @@ def _resolve_prefer_module_v3(
     *registered*. A registered variant that does not list the checkpoint's
     encoding -- a ModuleV3 architecture is often brought up on bfloat16 before
     its quantized encodings -- would otherwise fail resolution outright rather
-    than fall back. Clearing the preference here keeps every later lookup, the
-    registry's included, on the variant that can serve the checkpoint.
+    than fall back. A ModuleV3 target that cannot pair with the speculative
+    draft would otherwise resolve with no pairing. Clearing the preference here
+    keeps every later lookup, the registry's included, on the variant that can
+    serve the checkpoint.
     """
     if not prefer_module_v3 or arch_name is None or "main" not in models:
         return prefer_module_v3
@@ -727,7 +723,16 @@ def _resolve_prefer_module_v3(
         )
         return prefer_module_v3
     if encoding in v3_arch.supported_encodings:
-        return prefer_module_v3
+        pairing = _graph_api_only_pairing(speculative, models)
+        if pairing is None or encoding not in pairing.supported_encodings:
+            return prefer_module_v3
+        logger.warning(
+            "'%s' cannot pair with the draft. Falling back to the graph API"
+            " architecture '%s'.",
+            v3_arch.name,
+            pairing.name,
+        )
+        return False
     graph_arch = find_architecture(arch_name, prefer_module_v3=False, task=task)
     if graph_arch is None or encoding not in graph_arch.supported_encodings:
         # Neither variant serves the encoding. Keep the preference so the
@@ -799,6 +804,27 @@ def _select_spec_decode_architecture(
         speculative.speculative_method,
         draft_archs[0] if draft_archs else None,
         prefer_module_v3=prefer_module_v3,
+    )
+
+
+def _graph_api_only_pairing(
+    speculative: SpeculativeConfig | None,
+    models: Mapping[str, MAXModelConfig],
+) -> SupportedArchitecture | None:
+    """Returns the target's graph API pairing if its ModuleV3 variant has none.
+
+    A ModuleV3 target and its draft compile into one module, so the target
+    pairs only with a draft that has a ModuleV3 module.
+    """
+    if (
+        _select_spec_decode_architecture(
+            speculative, models, prefer_module_v3=True
+        )
+        is not None
+    ):
+        return None
+    return _select_spec_decode_architecture(
+        speculative, models, prefer_module_v3=False
     )
 
 
@@ -1300,20 +1326,11 @@ class PipelineConfig(ConfigFileModel):
         of generated text, but no grammar is generated and the bitmask path is
         not needed on its account.
 
-        Always ``False`` on a ``prefill_only`` worker. Under disaggregated
-        inference the decode worker discards prefill's token for a
-        constrained request and re-samples it under its own matcher, so any grammar prefill
-        enforced would be discarded. Returning ``False`` here also keeps a
-        prefill worker launched without ``--enable-structured-output`` from
-        raising on a ``json_schema`` request the decode worker admitted.
-
         Drives whether model / sampler graphs are compiled with a bitmask
         input and whether the D2H pinned buffer is allocated. Distinct from
         ``sampling.enable_structured_output``, which is the user-facing
         flag and only gates honoring user-supplied JSON schemas.
         """
-        if self.runtime.pipeline_role == "prefill_only":
-            return False
         return self.sampling.enable_structured_output or (
             self.runtime.tool_parser is not None
             and self.sampling.tool_call_policy
@@ -1644,11 +1661,15 @@ class PipelineConfig(ConfigFileModel):
             )
         # Resolve the preference before the first lookup, so the denoising
         # arch, the arch below, and the registry all select the same variant.
+        # The draft's architecture is rewritten first, as the pairing it forms
+        # decides the preference.
+        _apply_speculative_draft_architecture(args.speculative, models)
         prefer_module_v3 = _resolve_prefer_module_v3(
             args.runtime.prefer_module_v3,
             models,
             denoising_arch_name,
             resolved_task,
+            args.speculative,
         )
         denoising_arch = find_architecture(
             denoising_arch_name,
@@ -1685,7 +1706,6 @@ class PipelineConfig(ConfigFileModel):
                 source_format=args.source_format,
             )
 
-        _apply_speculative_draft_architecture(args.speculative, models)
         # Must precede the arch lookups so every consumer resolves the
         # overridden arch (#88511).
         spec_arch: SupportedArchitecture | None = None
@@ -1856,10 +1876,13 @@ class PipelineConfig(ConfigFileModel):
                     config._validate_speculative_model_configs(
                         target_arch=arch, draft_arch=draft_arch
                     )
-                    config._validate_pipeline_config_for_speculative_decoding(
-                        target_arch=arch,
-                        draft_arch=draft_arch,
-                    )
+                    # A draft without a speculative config only has its
+                    # context written, by pipeline stages; nothing decodes.
+                    if config.speculative is not None:
+                        config._validate_pipeline_config_for_speculative_decoding(
+                            target_arch=arch,
+                            draft_arch=draft_arch,
+                        )
             else:
                 config._validate_model_config_against_arch(config.model, arch)
         return config

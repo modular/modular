@@ -1297,11 +1297,7 @@ LogicalResult RebindOp::canonicalize(RebindOp op,
     rewriter.replaceOp(op, op.getInput());
     return success();
   }
-  LogicalResult paramsResolved = materializeShapeInference(op, origRewriter);
-  // Likely already processed, or doesn't help shape inference.
-  if (op.getInput().getDefiningOp<RebindOp>())
-    return success(succeeded(paramsResolved));
-  return success(succeeded(paramsResolved));
+  return materializeShapeInference(op, origRewriter);
 }
 
 //===----------------------------------------------------------------------===//
@@ -1511,6 +1507,55 @@ void SequenceOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
 //===----------------------------------------------------------------------===//
 OpFoldResult SliceOp::fold(FoldAdaptor adaptor) {
   return foldSliceHelper(*this, adaptor);
+}
+
+// A slice of a static broadcast that keeps every dimension the broadcast
+// does not expand is a smaller broadcast of the same input. Every value along
+// an expanded dimension is the same, so the slice bounds there don't matter:
+//
+//   %b = mo.static.broadcast_to(%x) : !mo.tensor<[5], f32>
+//                                       -> !mo.tensor<[6, 5], f32>
+//   %s = mo.slice(%b, %start, %stop, %step) : (...) -> !mo.tensor<[2, 5], f32>
+//
+// becomes
+//
+//   %s = mo.static.broadcast_to(%x) : !mo.tensor<[5], f32>
+//                                       -> !mo.tensor<[2, 5], f32>
+LogicalResult SliceOp::canonicalize(SliceOp op, PatternRewriter &rewriter) {
+  auto bcast = op.getInput().getDefiningOp<Static::BroadcastToOp>();
+  if (!bcast)
+    return failure();
+
+  TensorType srcTy = bcast.getInput().getType();
+  TensorType inTy = op.getInput().getType();
+  TensorType resTy = op.getType();
+  if (!srcTy.hasStaticShape() || !inTy.hasStaticShape() ||
+      !resTy.hasStaticShape())
+    return failure();
+
+  auto steps = tryGetConstantIntVector(op.getStep());
+  if (!steps)
+    return failure();
+
+  SmallVector<int64_t> srcDims = srcTy.getIntDims();
+  SmallVector<int64_t> inDims = inTy.getIntDims();
+  SmallVector<int64_t> resDims = resTy.getIntDims();
+  if (resDims.size() != inDims.size() || steps->size() != inDims.size())
+    return failure();
+  size_t offset = inDims.size() - srcDims.size();
+  for (auto [i, inDim, resDim, step] :
+       llvm::enumerate(inDims, resDims, *steps)) {
+    size_t idx = i;
+    bool expanded = idx < offset || srcDims[idx - offset] != inDim;
+    if (!expanded && (resDim != inDim || step != 1))
+      return failure();
+  }
+
+  auto smaller = Static::BroadcastToOp::create(rewriter, op.getLoc(), resTy,
+                                               bcast.getInput());
+  rewriter.replaceOpWithNewOp<RebindOp>(op, resTy, smaller.getResult(),
+                                        op.getOutputParamDecls());
+  return success();
 }
 
 //===----------------------------------------------------------------------===//

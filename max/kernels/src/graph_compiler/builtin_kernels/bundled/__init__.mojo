@@ -750,7 +750,10 @@ struct BundledAllGather:
         )
 
 
-@extensibility.register("mo.composite.bundled.allreduce_add_rms_norm_quant_fp8")
+@extensibility.register(
+    "mo.composite.bundled.allreduce_add_rms_norm_quant_fp8",
+    extensibility.CUDA | extensibility.HIP | extensibility.METAL,
+)
 struct BundledAllReduceAddRMSNormQuantFP8:
     """Registers the `mo.composite.bundled.allreduce_add_rms_norm_quant_fp8` graph op with the graph compiler.
     """

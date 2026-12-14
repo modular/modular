@@ -27,7 +27,7 @@ from max.driver import (
     accelerator_architecture_name,
 )
 from max.dtype import DType
-from max.graph import DeviceRef, TensorValue
+from max.graph import DeviceRef, Dim, TensorValue
 from max.nn._graph_ops import _is_amd_gpu
 from max.nn._graph_ops import (
     grouped_matmul_blocked_swiglu as _grouped_matmul_blocked_swiglu,
@@ -989,7 +989,21 @@ def matmul(
     two, as DeepGEMM's UE8M0 recipe does. It runs the quantize as a custom
     op, which the graph compiler's norm and all-reduce fusions do not match.
     A pre-quantized FP8 activation rejects it; other formats ignore it.
+
+    Like :func:`max.functional.matmul`, ``x`` may have rank 3 or more. The
+    block-scaled kernels accept only rank 2, so a quantized weight flattens
+    ``x`` to ``[prod(leading), in_dim]`` and restores the leading dims on
+    the output.
     """
+    if isinstance(x, Tensor) and x.rank > 2 and not isinstance(weight, Tensor):
+        leading_dims = list(x.shape[:-1])
+        m_dim = Dim(1)
+        for d in leading_dims:
+            m_dim = m_dim * d
+        out = matmul(
+            x.reshape([m_dim, x.shape[-1]]), weight, pow2_scales=pow2_scales
+        )
+        return out.reshape([*leading_dims, out.shape[-1]])
     if isinstance(weight, FP8BlockTensor):
         return _matmul_fp8_block(x, weight, pow2_scales)
     # A pre-quantized activation is only meaningful for a block-scaled FP8

@@ -2105,7 +2105,43 @@ static Value lowerOp(StructInsertOp op, StructInsertOpAdaptor adaptor,
 
   int index = b.getField(op.getFieldAttr(), ref);
   return StructReplaceOp::create(b, op.getLoc(), adaptor.getValue(),
-                                 adaptor.getContainer(), index);
+                                 adaptor.getContainer(),
+                                 b.getArrayAttr({b.getIndexAttr(index)}));
+}
+
+/// True when another index can be appended to `parent`'s chain. `structType` is
+/// what `parent` reaches, and it must reach it by its own indices alone:
+///
+///   %p = kgen.struct.gep %s[0] : <struct<(struct<(i32)>)>>  // absorbed
+///   %p = kgen.struct.gep %s[I] : <struct<(T)>> -> <struct<(i32)>>  // not
+///
+/// The second spells its result type because `T` is a parameter, so it says
+/// what the chain reaches rather than walks there. Elaboration may specialize
+/// `T` to something with no field to walk into, and the merged chain would
+/// then index a type that has none. `kgen.struct.extract` spells a chain the
+/// same way, so it takes the same test.
+template <typename OpT>
+static bool absorbsParent(OpT parent, KGEN::StructType structType) {
+  return structType && OpT::inferResultType(parent.getContainer().getType(),
+                                            parent.getIndices().getValue()) ==
+                           parent.getType();
+}
+
+/// Build a `kgen.struct.extract` for `index` out of `container`, extending a
+/// parent extract's chain rather than starting a new one. A parent kept alive
+/// by other users still computes its own extraction, so absorbing it can at
+/// worst leave a duplicate, never a wrong value.
+static Value createStructExtract(LITTypeLowerer &b, Location loc,
+                                 Value container, TypedAttr index) {
+  SmallVector<Attribute> indices;
+  auto parent = container.getDefiningOp<KGEN::StructExtractOp>();
+  if (parent &&
+      absorbsParent(parent, dyn_cast<KGEN::StructType>(parent.getType()))) {
+    llvm::append_range(indices, parent.getIndices().getValue());
+    container = parent.getContainer();
+  }
+  indices.push_back(index);
+  return KGEN::StructExtractOp::create(b, loc, container, indices);
 }
 
 static Value lowerOp(LIT::StructExtractOp op,
@@ -2115,8 +2151,8 @@ static Value lowerOp(LIT::StructExtractOp op,
     return adaptor.getContainer();
 
   int index = b.getField(op.getFieldAttr(), ref);
-  return KGEN::StructExtractOp::create(b, op.getLoc(), adaptor.getContainer(),
-                                       b.getIndexAttr(index));
+  return createStructExtract(b, op.getLoc(), adaptor.getContainer(),
+                             b.getIndexAttr(index));
 }
 
 static TypedAttr getAlignmentFromType(Type type, LITTypeLowerer &b) {
@@ -2252,6 +2288,32 @@ static Value lowerOp(MemcpyOp op, MemcpyOpAdaptor adaptor, LITTypeLowerer &b) {
   return {};
 }
 
+/// Build a `kgen.struct.gep` for `index` into `container`, extending a parent
+/// gep's chain rather than starting a new one. Unlike the canonicalizer, this
+/// cannot ask whether every user of the parent absorbs it, because lowering is
+/// still adding them. A parent a later user keeps alive computes its own
+/// address anyway, so absorbing it can at worst leave a duplicate address
+/// computation, never a wrong one.
+static Value createStructGEP(LITTypeLowerer &b, Location loc, Value container,
+                             TypedAttr index, Type resultType = {}) {
+  if (!resultType) {
+    resultType = StructGEPOp::inferResultType(
+        cast<PointerType>(container.getType()), {index});
+    if (!resultType)
+      return nullptr;
+  }
+
+  SmallVector<Attribute> indices;
+  auto parent = container.getDefiningOp<StructGEPOp>();
+  if (parent && absorbsParent(parent, dyn_cast<KGEN::StructType>(
+                                          parent.getType().getElementType()))) {
+    llvm::append_range(indices, parent.getIndices().getValue());
+    container = parent.getContainer();
+  }
+  indices.push_back(index);
+  return StructGEPOp::create(b, loc, resultType, container, indices);
+}
+
 static Value lowerOp(RefStructGEROp op, RefStructGEROpAdaptor adaptor,
                      LITTypeLowerer &b) {
   if (op.usesFieldAccess()) {
@@ -2262,7 +2324,8 @@ static Value lowerOp(RefStructGEROp op, RefStructGEROpAdaptor adaptor,
       return adaptor.getContainer();
 
     int index = b.getField(op.getFieldAttr(), ref);
-    return StructGEPOp::create(b, op.getLoc(), adaptor.getContainer(), index);
+    return createStructGEP(b, op.getLoc(), adaptor.getContainer(),
+                           b.getIndexAttr(index));
   } else {
     // Index access: lower to kgen.struct.gep with parametric index
 
@@ -2302,8 +2365,8 @@ static Value lowerOp(RefStructGEROp op, RefStructGEROpAdaptor adaptor,
     if (isIdentity || isFlattenedNonStruct)
       return adaptor.getContainer();
 
-    return StructGEPOp::create(b, op.getLoc(), resultType,
-                               adaptor.getContainer(), *op.getIndex());
+    return createStructGEP(b, op.getLoc(), adaptor.getContainer(),
+                           *op.getIndex(), resultType);
   }
 }
 
@@ -2329,8 +2392,8 @@ static Value lowerOp(RefPackCreateOp op, RefPackCreateOpAdaptor adaptor,
 // lit.ref.pack.extract => kgen.struct.extract
 static Value lowerOp(RefPackExtractOp op, RefPackExtractOpAdaptor adaptor,
                      LITTypeLowerer &b) {
-  Value value = KGEN::StructExtractOp::create(b, op.getLoc(), adaptor.getPack(),
-                                              adaptor.getIndex());
+  Value value = createStructExtract(b, op.getLoc(), adaptor.getPack(),
+                                    adaptor.getIndex());
   // If the result didn't fold to a pointer type, we need to emit a rebind.
   FailureOr<Type> expectedOr = b.asType.replace(op.getType());
   if (failed(expectedOr))

@@ -18,13 +18,8 @@
 # RUN: %mojo %s | FileCheck %s
 
 from std.collections.string.string_span import StaticString, _get_kgen_string
+from std.compile.compile import _OffloadResult
 from std.sys.info import _TargetType
-
-
-@fieldwise_init
-struct _Info(TrivialRegisterPassable):
-    var kernel: __mlir_type.`!kgen.string`
-    var name: __mlir_type.`!kgen.string`
 
 
 @fieldwise_init
@@ -60,11 +55,11 @@ def _compile_llvm[
         emission_option=_get_kgen_string[compile_options](),
         emission_link_option=_get_kgen_string[""](),
         func=func,
-        _type=_Info,
+        _type=_OffloadResult,
     ]()
     return Info(
-        StaticString(info.kernel),
-        StaticString(info.name),
+        info.asm(),
+        info.module_name(),
     )
 
 

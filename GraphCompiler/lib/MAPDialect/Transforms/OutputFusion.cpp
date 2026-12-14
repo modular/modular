@@ -212,18 +212,6 @@ bool loadsReadAsOneRow(IterElementwiseOp src, MOSH::ShapeAttr loopShape,
   return !result.wasInterrupted();
 }
 
-// Whether `src` calls a kernel that reads the element's index. Moved onto the
-// epilogue behind a reshape, such a call would get the kernel's vectors with
-// the first lane's reshaped index, and derive the other lanes' as if they
-// stayed in one row of `src`'s shape: wrong for a vector crossing a row, as a
-// load of a broadcast tensor would be.
-bool callsIndexReadingKernel(IterElementwiseOp src) {
-  WalkResult result = src.getBody().walk([&](CallElementwiseOp call) {
-    return call.readsIndex() ? WalkResult::interrupt() : WalkResult::advance();
-  });
-  return result.wasInterrupted();
-}
-
 // The block arg of the single `src` input that reads `dstResult`.
 BlockArgument fusedInputArg(IterElementwiseOp src, Value dstResult) {
   auto it = llvm::find(src.getInputs(), dstResult);
@@ -302,9 +290,9 @@ findFusibleEdge(IterOpaqueOp dst, const OutputFusionConfig &config) {
     // The kernel calls its epilogue with vectors along its own output's rows.
     // Behind a reshape (this one, or one an earlier fusion moved onto the
     // epilogue), a vector can run across a row of `src`'s shape. A load is
-    // fused only if its tensor lays those rows out one after the other, and an
-    // index-reading call never is. A [3, 8] matmul reshaped to [4, 6], plus a
-    // bias broadcast over the rows:
+    // fused only if its tensor lays those rows out one after the other.
+    // Consider a [3, 8] matmul reshaped to [4, 6], with bias broadcast over
+    // the rows:
     //
     //   map.iter.epilogue (%val, %idx) {      // 8-wide vectors over [3, 8]
     //     %i = reshape<[4, 6] -> [3, 8]>(%idx)
@@ -322,8 +310,6 @@ findFusibleEdge(IterOpaqueOp dst, const OutputFusionConfig &config) {
     MOSH::ShapeAttr kernelShape =
         MO::castFromTensorLike(epilogueOp.getResult().getType()).getShape();
     if (loopShape != kernelShape) {
-      if (callsIndexReadingKernel(src))
-        continue;
       // `d` is the outermost dim whose rows a vector can cross, and every other
       // load must lay out dims [d, rank) as one row. Above, d = 0 (rows of 6
       // aren't a whole number of rows of 8), so the 8-wide vector at [1, 2]

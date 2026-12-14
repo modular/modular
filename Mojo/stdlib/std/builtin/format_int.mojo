@@ -332,7 +332,7 @@ def _write_int[
             # Write the char representing the value of the least significant
             # digit.
             buf.unsafe_ptr().unsafe_offset(offset).write(
-                digit_chars_array.unsafe_ptr()[unsafe_offset=Int(digit_value)]
+                digit_chars_array.unsafe_ptr().unsafe_offset(Int(digit_value))[]
             )
 
             # Position the offset to write the next digit.

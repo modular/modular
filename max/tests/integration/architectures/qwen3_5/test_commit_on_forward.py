@@ -47,6 +47,10 @@ from max.pipelines.architectures.qwen3_5.state_cache import (
     linear_state_regions,
     ring_len_for_window,
 )
+from max.pipelines.architectures.qwen3_5_modulev3.spec_adapters import (
+    _verify_width,
+)
+from max.pipelines.speculative.driver import SequentialBatch
 
 NUM_DRAFTS = 3
 HIDDEN = 32
@@ -268,6 +272,48 @@ class _Harness:
         return _host(spec_out), _host(base_out)
 
 
+def _per_row_context_width() -> int:
+    """Returns the width a per-row context step's batch carries."""
+    with Graph(
+        "per_row_context_step",
+        input_types=[
+            TensorType(DType.int64, [1, NUM_DRAFTS], device=DeviceRef.CPU()),
+            TensorType(DType.int32, [1], device=DeviceRef.CPU()),
+            TensorType(DType.bool, [], device=DeviceRef.CPU()),
+        ],
+    ) as graph:
+        drafts, lengths, prompt_chunk = (v.tensor for v in graph.inputs)
+        batch = SequentialBatch(
+            tokens=drafts,
+            input_row_offsets=lengths,
+            draft_tokens=drafts,
+            signal_buffers=[],
+            kv_collections=[],
+            draft_kv_collections=[],
+            passthrough_kv={},
+            draft_cache_lengths=[],
+            return_n_logits=lengths,
+            distributed=None,
+            batch_context_lengths=[],
+            ep_inputs=None,
+            devices=[DeviceRef.CPU()],
+            data_parallel_degree=1,
+            vision_embeddings=[],
+            vision_scatter_indices=[],
+            merged_tokens=drafts,
+            merged_offsets=lengths,
+            merged_offsets_per_dev=[lengths],
+            query_offsets_per_dev=[lengths],
+            extra={},
+            num_accepted=lengths,
+            verify_lengths=lengths,
+            prompt_chunk=prompt_chunk,
+            verify_width=Dim(0),
+        )
+        graph.output()
+    return int(_verify_width(batch))
+
+
 def _host(value: Any) -> np.ndarray:
     return np.array(value.to(CPU()).to_numpy())
 
@@ -324,6 +370,16 @@ def test_a_committed_step_matches_the_base_forward(
 ) -> None:
     """Checks the pools and readout equal the base forward's, bit for bit."""
     out = _run(chunks)
+    np.testing.assert_array_equal(out["conv"], out["base_conv"])
+    np.testing.assert_array_equal(out["recurrent"], out["base_recurrent"])
+    np.testing.assert_array_equal(out["readout"], out["base_readout"])
+
+
+def test_a_per_row_context_step_commits_at_width_zero() -> None:
+    """A context step packs no draft, so its width is 0."""
+    width = _per_row_context_width()
+    assert width == 0
+    out = _run([[64]], forward_width=width)
     np.testing.assert_array_equal(out["conv"], out["base_conv"])
     np.testing.assert_array_equal(out["recurrent"], out["base_recurrent"])
     np.testing.assert_array_equal(out["readout"], out["base_readout"])

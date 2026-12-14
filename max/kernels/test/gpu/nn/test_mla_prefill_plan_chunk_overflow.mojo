@@ -140,9 +140,9 @@ def test_chunk_overflow(ctx: DeviceContext) raises:
         UInt32(num_keys),
     )
 
-    var input_row_offsets_host = List(
+    var input_row_offsets_host = List[UInt32](
         length=batch_size + 1,
-        fill_with=lambda (b: Int) -> UInt32: UInt32(b * seq_len),
+        fill_with=lambda b: UInt32(b * seq_len),
     )
     var input_row_offsets_device = ctx.enqueue_create_buffer[.uint32](
         batch_size + 1

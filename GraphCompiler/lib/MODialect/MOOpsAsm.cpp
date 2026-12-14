@@ -224,20 +224,15 @@ void printMatmulAttrs(OpAsmPrinter &p, Operation *, BoolAttr transposeB,
                      nonDefault("packed_b", packedB, false)});
 }
 
-ParseResult parseAllGatherAttrs(OpAsmParser &p, IntegerAttr &groupSize,
-                                BoolAttr &sliceRows) {
+ParseResult parseAllGatherAttrs(OpAsmParser &p, IntegerAttr &groupSize) {
   Builder &b = p.getBuilder();
   return parseAttrGroup(
       p, {{"group_size",
-           [&] { return p.parseAttribute(groupSize, b.getIntegerType(64)); }},
-          {"slice_rows",
-           [&] { return p.parseAttribute(sliceRows, b.getIntegerType(1)); }}});
+           [&] { return p.parseAttribute(groupSize, b.getIntegerType(64)); }}});
 }
 
-void printAllGatherAttrs(OpAsmPrinter &p, Operation *, IntegerAttr groupSize,
-                         BoolAttr sliceRows) {
-  printAttrGroup(p, {nonDefault("group_size", groupSize, 0),
-                     nonDefault("slice_rows", sliceRows, false)});
+void printAllGatherAttrs(OpAsmPrinter &p, Operation *, IntegerAttr groupSize) {
+  printAttrGroup(p, {nonDefault("group_size", groupSize, 0)});
 }
 
 ParseResult parseAllGatherConcatAttrs(OpAsmParser &p, IntegerAttr &axis,

@@ -13,8 +13,8 @@
 """Mistral Large 4's Pixtral vision tower and projector (ModuleV3).
 
 The checkpoint's vision subtree is unquantized BF16 and carries Mistral's
-consolidated names, so every module below binds :mod:`.weight_contract`'s
-vision table directly: the tower under ``vision_encoder.*`` (conv patch
+consolidated names, so every module below binds the checkpoint's names, the
+conv patch embed's aside: the tower under ``vision_encoder.*`` (conv patch
 embed, ``ln_pre``, 30 blocks of ``attention.{wq,wk,wv,wo}`` /
 ``feed_forward.{w1,w2,w3}`` with axial 2D RoPE) and the projector's
 ``pre_mm_projector_norm``, ``patch_merger.merging_layer`` and
@@ -156,6 +156,32 @@ def rotate_half(x: TensorValue) -> TensorValue:
     return ops.concat((-x2, x1), axis=-1)
 
 
+def rotate_half_rows(weight: Tensor, n_heads: int) -> Tensor:
+    """Reorders a Q or K projection's rows from interleaved to rotate-half rope.
+
+    The checkpoint stores each head's rope rows interleaved, adjacent pairs
+    ``(x0, x1), (x2, x3), ...`` sharing one frequency, while the tower applies
+    rotate-half rope, so within every head the even rows move ahead of the odd
+    ones. This is transformers' ``PermuteForRope`` vision rule for this
+    checkpoint. The permutation reads only the weight, so the graph compiler
+    hoists it into ``$init``.
+
+    Args:
+        weight: A ``[heads * head_dim, hidden]`` projection, as stored.
+        n_heads: The tower's attention heads.
+
+    Returns:
+        The same rows, each head's even rows first.
+    """
+    rows, width = (int(dim) for dim in weight.shape)
+    half_head = rows // n_heads // 2
+    return (
+        weight.reshape([n_heads, half_head, 2, width])
+        .permute([0, 2, 1, 3])
+        .reshape([rows, width])
+    )
+
+
 class MistralLarge4VisionAttention(Module[..., Tensor]):
     """Block-diagonal bidirectional attention over each image's patches.
 
@@ -204,8 +230,10 @@ class MistralLarge4VisionAttention(Module[..., Tensor]):
             self.n_heads,
             self.head_dim,
         ]
-        xq = TensorValue(self.wq(x).reshape(shape))
-        xk = TensorValue(self.wk(x).reshape(shape))
+        wq = rotate_half_rows(self.wq.weight, self.n_heads)
+        wk = rotate_half_rows(self.wk.weight, self.n_heads)
+        xq = TensorValue((x.cast(wq.dtype) @ wq.T).reshape(shape))
+        xk = TensorValue((x.cast(wk.dtype) @ wk.T).reshape(shape))
         xv = TensorValue(self.wv(x).reshape(shape))
 
         # Axial 2D RoPE, broadcast over the heads.

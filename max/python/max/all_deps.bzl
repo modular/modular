@@ -1,5 +1,6 @@
 """Lists all of the MAX Python API subtargets"""
 
+load("//bazel:internal_deps.bzl", "internal_only")
 load("//max/python/max/pipelines/architectures:all_arches.bzl", "ALL_ARCHITECTURES")
 
 ALL_MAX_PYTHON_DEPS = ALL_ARCHITECTURES + [
@@ -19,10 +20,7 @@ ALL_MAX_PYTHON_DEPS = ALL_ARCHITECTURES + [
     "//max/python/max/engine",
     "//max/python/max/experimental",
     "//max/python/max/experimental/cascade",
-    "//max/python/max/experimental/cascade/deployment:context_config",
     "//max/python/max/experimental/cascade/deployment:routing",
-    "//max/python/max/experimental/cascade/grpc_runtime",
-    "//max/python/max/experimental/cascade/http_runtime",
     "//max/python/max/experimental/cascade/serve:main_lib",
     "//max/python/max/experimental/cascade/workers",
     "//max/python/max/nn",
@@ -38,5 +36,9 @@ ALL_MAX_PYTHON_DEPS = ALL_ARCHITECTURES + [
     "//max/python/max/profiler",
     "//max/python/max/serve",
     "//max/python/max/serve/mocks",
+    "//max/python/max/serve/telemetry:serve_run",
     "//max/python/max/support",
-]
+] + internal_only([
+    # Public once the export carries //tokenizer.
+    "//max/python/max/serve/fast_tokenizer",
+])

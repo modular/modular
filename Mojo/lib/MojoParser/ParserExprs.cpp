@@ -1521,16 +1521,12 @@ ParseResult ExprParser::parseLambda(ExprNode *&result) {
   // parentheses (otherwise the ":" introducing the body would be ambiguous).
   // A lambda may also take no arguments at all (e.g. `lambda: expr`), in which
   // case there is nothing to parse here.
-  if (getToken().is(Token::l_paren)) {
-    if (fnSignature.parseArgumentListAndEffects(*this, ArgListKind::kArgList))
+  if (getToken().is(Token::l_paren) || getToken().is(Token::identifier)) {
+    auto argListKind = getToken().is(Token::identifier)
+                           ? ArgListKind::kBareLambdaArgList
+                           : ArgListKind::kArgList;
+    if (fnSignature.parseArgumentListAndEffects(*this, argListKind))
       return failure();
-  } else if (getToken().is(Token::identifier)) {
-    // Python-style unparenthesized args (`lambda x, y: ...`) are not supported.
-    emitError(getToken().getLoc(),
-              "unparenthesized lambda arguments are not supported; write them "
-              "in parentheses, with types, e.g. "
-              "`lambda (x: Int, y: Int) -> Int: x + y`");
-    return failure();
   }
 
   // Capture list `{...}`, if present (no-op otherwise).

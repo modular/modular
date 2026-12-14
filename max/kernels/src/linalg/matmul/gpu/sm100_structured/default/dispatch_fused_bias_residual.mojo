@@ -147,8 +147,7 @@ def fused_bias_residual_matmul_dispatch_sm100[
     )
 
     comptime small_MN_gemms_configs = small_MN_gemms_table.find(
-        rule=lambda (x: TuningConfigSmallMNGemms) -> Bool: x.K == static_K
-        and x.N == static_N
+        rule=lambda x: x.K == static_K and x.N == static_N
     )
 
     comptime if small_MN_gemms_configs:

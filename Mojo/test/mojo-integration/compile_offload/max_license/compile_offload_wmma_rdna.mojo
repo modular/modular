@@ -20,15 +20,10 @@
 # RUN: %mojo %s | FileCheck %s
 
 from std.collections.string.string_span import StaticString, _get_kgen_string
+from std.compile.compile import _OffloadResult
 from max.gpu.compute.mma import mma
 from std.sys.info import _TargetType
 from max._plugin.hip.targets import _7900_target, _9070_target
-
-
-@fieldwise_init
-struct _Info(TrivialRegisterPassable):
-    var kernel: __mlir_type.`!kgen.string`
-    var name: __mlir_type.`!kgen.string`
 
 
 def gfx1201_target() -> _TargetType:
@@ -53,9 +48,9 @@ def _emit[
         emission_option=_get_kgen_string[""](),
         emission_link_option=_get_kgen_string[""](),
         func=func,
-        _type=_Info,
+        _type=_OffloadResult,
     ]()
-    return StaticString(info.kernel)
+    return info.asm()
 
 
 def f16_kernel(dst: Pointer[Float32, MutAnyOrigin]):

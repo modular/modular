@@ -56,9 +56,11 @@ struct amd_signal_t(Copyable):
 def update_mbox(sig: ImmPointer[amd_signal_t, ...]):
     var mb = sig[].event_mailbox_ptr
     if Int(mb) != Int(_Null[address_space=.global]()):
-        var mb_ptr = Pointer[
-            UInt64, UntrackedOrigin[mut=True], address_space=.global
-        ](unsafe_from_address=Int(mb))
+        # `print()` reaches this through the hostcall, so it can't use the
+        # checking constructor, whose abort calls `print()`.
+        var mb_ptr = Pointer(to=Int(mb)).unsafe_bitcast[
+            Pointer[UInt64, UntrackedOrigin[mut=True], address_space=.global]
+        ]()[]
         var id = sig[].event_id.cast[.uint64]()
         Atomic.store[ordering=.release](mb_ptr, id)
         sendmsg(1 | (0 << 4), readfirstlane(id.cast[.int32]()) & 0xFF)
@@ -521,14 +523,14 @@ struct Header(TrivialRegisterPassable):
             self._handle[].service = service_id
 
         var slot_ptr = payload.slot(me)
-        slot_ptr[unsafe_offset=0] = arg0
-        slot_ptr[unsafe_offset=1] = arg1
-        slot_ptr[unsafe_offset=2] = arg2
-        slot_ptr[unsafe_offset=3] = arg3
-        slot_ptr[unsafe_offset=4] = arg4
-        slot_ptr[unsafe_offset=5] = arg5
-        slot_ptr[unsafe_offset=6] = arg6
-        slot_ptr[unsafe_offset=7] = arg7
+        slot_ptr.unsafe_offset(0)[] = arg0
+        slot_ptr.unsafe_offset(1)[] = arg1
+        slot_ptr.unsafe_offset(2)[] = arg2
+        slot_ptr.unsafe_offset(3)[] = arg3
+        slot_ptr.unsafe_offset(4)[] = arg4
+        slot_ptr.unsafe_offset(5)[] = arg5
+        slot_ptr.unsafe_offset(6)[] = arg6
+        slot_ptr.unsafe_offset(7)[] = arg7
 
     def get_return_value(
         mut self, payload: Payload, me: UInt32, low: UInt32
@@ -570,8 +572,8 @@ struct Header(TrivialRegisterPassable):
             llvm_intrinsic["llvm.amdgcn.s.sleep", NoneType](Int32(1))
 
         var slot_ptr = payload.slot(me)
-        var value0 = slot_ptr[unsafe_offset=0]
-        var value1 = slot_ptr[unsafe_offset=1]
+        var value0 = slot_ptr.unsafe_offset(0)[]
+        var value1 = slot_ptr.unsafe_offset(1)[]
         return value0, value1
 
 
@@ -842,9 +844,13 @@ def hostcall(
     hostcall can be launched only on the ROCm release that it was
     compiled for, otherwise behaviour is undefined.
     """
-    var handle = implicitarg_ptr().unsafe_bitcast[
-        Pointer[buffer_t, MutUntrackedOrigin, address_space=.global]
-    ]()[unsafe_offset=10]
+    var handle = (
+        implicitarg_ptr()
+        .unsafe_bitcast[
+            Pointer[buffer_t, MutUntrackedOrigin, address_space=.global]
+        ]()
+        .unsafe_offset(10)[]
+    )
     var buffer = Buffer(
         handle,
         handle[].headers,

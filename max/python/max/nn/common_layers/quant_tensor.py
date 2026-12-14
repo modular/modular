@@ -1525,6 +1525,17 @@ quantizer, or activation wrappers in this module.
 """
 
 
+def weight_mapping(weight: QuantAwareTensor) -> DeviceMapping:
+    """Reads the underlying tensor layout without materializing quantized data."""
+    if isinstance(weight, _Quantizer):
+        return weight._weight.mapping
+    if isinstance(weight, _QuantizedWeight):
+        return weight.weight.mapping
+    if isinstance(weight, Tensor):
+        return weight.mapping
+    return weight.data.mapping
+
+
 def all_fp8_block(
     weights: Sequence[QuantAwareTensor],
 ) -> TypeGuard[Sequence[FP8BlockTensor]]:

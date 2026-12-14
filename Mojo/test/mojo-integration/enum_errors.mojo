@@ -19,6 +19,7 @@
 # 1. Diagnose payload requirements for derived equality and hashing.
 # 2. Format a hand-written tuple payload through EnumLike.
 
+from std.builtin._enum import EnumLike
 from std.sys import get_defined_int
 
 
@@ -29,7 +30,7 @@ struct Opaque(Copyable, Movable):
         self.x = x
 
 
-__union Compared(Equatable, Hashable):
+union Compared(Equatable, Hashable):
     case a()
     case b(Opaque)
 

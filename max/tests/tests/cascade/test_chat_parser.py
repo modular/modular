@@ -29,6 +29,7 @@ import pytest
 from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
     GenAIReasoningChunk,
+    GenAIStreamMetadata,
     GenAITextChunk,
     GenAIToolCall,
     RawTextChunk,
@@ -183,10 +184,32 @@ def test_tool_markers_are_not_parsed_without_tool_parser() -> None:
 def test_tool_markers_are_not_parsed_when_no_tools_offered() -> None:
     # A request that offers no tools disables the parser, so a stray marker in
     # ordinary prose stays ordinary prose.
-    parser = ChatChunkParser(TOOL_CONFIG, tools_enabled=False)
+    parser = ChatChunkParser(TOOL_CONFIG, tools_offered=False)
     chunks = parser.feed("<tool_call>a\n{}</tool_call>") + parser.finish()
     assert _text(chunks) == "<tool_call>a\n{}</tool_call>"
     assert _tool_calls(chunks) == {}
+
+
+@pytest.mark.parametrize("chunk_size", CHUNK_SIZES)
+def test_tool_choice_none_drops_the_calls_and_their_markup(
+    chunk_size: int,
+) -> None:
+    # tool_choice "none" with tools declared: the call is parsed, so its
+    # markup stays out of the content, and dropped, as on the FormatSpec path.
+    parser = ChatChunkParser(TOOL_CONFIG, report_tool_calls=False)
+    text = 'Sure. <tool_call>lookup\n{"q": 1}</tool_call>'
+    chunks: list[GenAIChunk] = []
+    for i in range(0, len(text), chunk_size):
+        chunks.extend(parser.feed(text[i : i + chunk_size], 1))
+    chunks.extend(parser.finish())
+    assert _text(chunks) == "Sure. "
+    assert _tool_calls(chunks) == {}
+    # The dropped call's tokens still count toward usage.
+    assert sum(
+        chunk.num_tokens
+        for chunk in chunks
+        if isinstance(chunk, GenAITextChunk)
+    ) == len(range(0, len(text), chunk_size))
 
 
 # --------------------------------------------------------------------------- #
@@ -313,7 +336,7 @@ def _parse_stream(
     # generator directly yields the async iterator itself.
     stream = cast(
         AsyncIterator[GenAIChunk],
-        worker.parse_stream(deltas(), True, {}, stops),
+        worker.parse_stream(deltas(), [], "auto", stops, 0, False),
     )
 
     async def collect() -> list[GenAIChunk]:
@@ -330,6 +353,31 @@ def test_parse_stream_emits_text_held_back_for_a_stop(chunk_size: int) -> None:
     assert _reasoning(chunks) == ""
 
 
+def test_parse_stream_closes_its_upstream_at_a_stop() -> None:
+    """A stop match ends the model's stream now, not when the request ends."""
+    closed: list[bool] = []
+
+    async def endless() -> AsyncIterator[RawTextChunk]:
+        try:
+            while True:
+                yield RawTextChunk(text="ab", num_tokens=1)
+        finally:
+            closed.append(True)
+
+    stream = cast(
+        AsyncIterator[GenAIChunk],
+        ChatParserWorker(REASONING_CONFIG).parse_stream(
+            endless(), [], "auto", ["b"], 0, False
+        ),
+    )
+
+    async def collect() -> tuple[str, list[bool]]:
+        text = _text([chunk async for chunk in stream])
+        return text, list(closed)
+
+    assert asyncio.run(collect()) == ("a", [True])
+
+
 @pytest.mark.parametrize("chunk_size", CHUNK_SIZES)
 def test_parse_stream_stops_inside_reasoning(chunk_size: int) -> None:
     """A match inside a reasoning span ends the response mid-thought.
@@ -342,3 +390,28 @@ def test_parse_stream_stops_inside_reasoning(chunk_size: int) -> None:
     )
     assert _reasoning(chunks) == "weigh options"
     assert _text(chunks) == ""
+
+
+def test_parse_stream_passes_the_metadata_packet_through() -> None:
+    """The detokenizer's metadata packet reaches the formatter as it is."""
+    metadata = GenAIStreamMetadata(cached_prompt_tokens=7)
+
+    async def deltas() -> AsyncIterator[RawTextChunk | GenAIStreamMetadata]:
+        yield RawTextChunk(text="hi", num_tokens=1)
+        yield metadata
+
+    stream = cast(
+        AsyncIterator[GenAIChunk],
+        ChatParserWorker(REASONING_CONFIG).parse_stream(
+            deltas(), [], "auto", None, 9, False
+        ),
+    )
+
+    async def collect() -> list[GenAIChunk]:
+        return [chunk async for chunk in stream]
+
+    chunks = asyncio.run(collect())
+    assert _text(chunks) == "hi"
+    assert [c for c in chunks if isinstance(c, GenAIStreamMetadata)] == [
+        metadata
+    ]

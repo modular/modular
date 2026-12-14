@@ -49,7 +49,9 @@ from std.sys.info import (
 )
 from std.sys.intrinsics import _RegisterPackType
 
+from std.builtin._enum import EnumLike
 from std.builtin.dtype import _uint_type_of_width
+from std.memory import OpaquePointer
 from std.memory.address_space import AddressSpace
 from std.memory.unsafe import bitcast
 
@@ -887,7 +889,7 @@ def external_memory[
         StaticTuple[dtype, 0], MutUntrackedOrigin, address_space=address_space
     ]
     var extern_ptr_symbol = PtrTy(
-        _mlir_value=__mlir_op.`pop.extern_ptr_symbol`[
+        kgen_pointer=__mlir_op.`pop.extern_ptr_symbol`[
             _type=PtrTy._mlir_kgen_pointer_type,
             name=_get_kgen_string[name](),
             alignment=alignment.__mlir_index__(),

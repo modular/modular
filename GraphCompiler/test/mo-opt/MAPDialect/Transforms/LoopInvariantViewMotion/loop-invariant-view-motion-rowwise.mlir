@@ -44,10 +44,10 @@ mo.graph @scaleByGamma(%x: !mo.tensor<[8, 128], f32>, %gamma: !mo.tensor<[128], 
       %gi = map.index.broadcast<#map.index.broadcast.spec<[128] -> [8, 128]>> (%i)
                 : !map.index<2> -> !map.index<1>
       %gv = map.load %gamma[%gi] : !mo.tensor<[128], f32>
-      %n = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %xv, %acc)
-               : !map.index<2>, f32, f32 -> f32
-      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %n, %gv)
-               : !map.index<2>, f32, f32 -> f32
+      %n = map.call.elementwise @builtin_kernels.elementwise.Mul(%xv, %acc)
+               : f32, f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%n, %gv)
+               : f32, f32 -> f32
       map.store %out[%i] = %y : !mo.tensor<[8, 128], f32>
     }
   }

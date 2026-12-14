@@ -120,12 +120,10 @@ void M::MO::registerMoPipeline() {
 }
 
 void M::MO::registerMapPipeline() {
-  mlir::PassPipelineRegistration<MapPipelineOptions>(
+  mlir::PassPipelineRegistration<>(
       "map-pipeline",
       "Passes between mo-to-map and mogg-to-mgp (both excluded).",
-      [](mlir::OpPassManager &pm, const MapPipelineOptions &opts) {
-        buildMapPipeline(pm, opts);
-      });
+      [](mlir::OpPassManager &pm) { buildMapPipeline(pm); });
 }
 
 void M::MO::registerMoggPipeline() {
@@ -280,20 +278,18 @@ void M::MO::buildMoPipeline(mlir::OpPassManager &pm,
     pm.addPass(MO::createConstantFoldPass(cacheDir, kernelLibraryPaths));
 
   pm.addPass(MO::createInferLayouts());
-  if (opts.usePatterns) {
-    MOGG::PatternFusionOptions patternFusionOpts;
-    patternFusionOpts.targetDevice = opts.defaultDeviceLabel;
-    patternFusionOpts.targetDeviceId = opts.defaultDeviceId;
-    pm.addPass(MOGG::createPatternFusion(patternFusionOpts));
+  MOGG::PatternFusionOptions patternFusionOpts;
+  patternFusionOpts.targetDevice = opts.defaultDeviceLabel;
+  patternFusionOpts.targetDeviceId = opts.defaultDeviceId;
+  pm.addPass(MOGG::createPatternFusion(patternFusionOpts));
 
-    InvokeShapePackingFunctionsOptions shapeFuncOptions;
-    shapeFuncOptions.sanityCheckShapeFuncs = opts.sanityCheckShapeFuncs;
+  InvokeShapePackingFunctionsOptions shapeFuncOptions;
+  shapeFuncOptions.sanityCheckShapeFuncs = opts.sanityCheckShapeFuncs;
 
-    pm.addPass(MO::createInvokeShapePackingFunctions(shapeFuncOptions));
-    pm.addPass(MO::createPropagateShapes());
-    pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
-    pm.addNestedPass<GraphOp>(mlir::createCSEPass());
-  }
+  pm.addPass(MO::createInvokeShapePackingFunctions(shapeFuncOptions));
+  pm.addPass(MO::createPropagateShapes());
+  pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
+  pm.addNestedPass<GraphOp>(mlir::createCSEPass());
 
   MO::ValidateDevicesPassOptions validateDevicesPassOpt;
   validateDevicesPassOpt.defaultDeviceTargetTriple =
@@ -314,24 +310,19 @@ void M::MO::buildMoPipeline(mlir::OpPassManager &pm,
   if (opts.constantFold)
     pm.addPass(MO::createConstantFoldPass(cacheDir, kernelLibraryPaths));
 
-  if (opts.fuseJitKernels) {
-    // Without fusion this can add extraneous copies.
-    pm.addPass(MO::createElideRedundantMutableOps());
-  }
+  pm.addPass(MO::createElideRedundantMutableOps());
 
   pm.addPass(MO::createHoistParameterExpressions());
   pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
   pm.addPass(MO::createRemoveUnusedOps());
 }
 
-void M::MO::buildMapPipeline(mlir::OpPassManager &pm,
-                             const MapPipelineOptions &opts) {
+void M::MO::buildMapPipeline(mlir::OpPassManager &pm) {
   pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
   pm.addNestedPass<GraphOp>(mlir::createCSEPass());
 
   pm.addNestedPass<GraphOp>(MAP::createFuseKernels());
-  if (opts.fuseMutableLoadStore)
-    pm.addNestedPass<GraphOp>(MAP::createFuseMutableLoads());
+  pm.addNestedPass<GraphOp>(MAP::createFuseMutableLoads());
   pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
   pm.addNestedPass<GraphOp>(mlir::createCSEPass());
   pm.addNestedPass<GraphOp>(MAP::createReductionLoopInvariantCodeMotion());
@@ -339,10 +330,6 @@ void M::MO::buildMapPipeline(mlir::OpPassManager &pm,
   pm.addNestedPass<GraphOp>(mlir::createCSEPass());
   pm.addNestedPass<GraphOp>(
       MAP::createReductionCommonSubexpressionElimination());
-
-  // After fusion settles, give every fused-output epilogue a real store pointer
-  // (plus a pre-cast accumulation buffer for mixed-precision accumulation).
-  pm.addNestedPass<GraphOp>(MAP::createAllocateAccumulatingBuffers());
 
   // An unfused reshape or contiguous slice would otherwise run as a copy
   // kernel. Raise both back to views, which MGP lowers without a copy, before
@@ -529,16 +516,11 @@ static void gcPipelineImpl(mlir::OpPassManager &pm,
   moOpts.symbolicNoUndefinedMath = opts.symbolicNoUndefinedMath;
   moOpts.kernelLibraryPaths = kernelLibraryPaths;
   moOpts.kernelDeclsPrePopulated = opts.kernelDeclsPrePopulated;
-  moOpts.usePatterns = opts.usePatterns;
   moOpts.sanityCheckShapeFuncs = opts.sanityCheckShapeFuncs;
   moOpts.defaultDeviceLabel = opts.defaultDeviceLabel;
   moOpts.defaultDeviceId = opts.defaultDeviceId;
   moOpts.defaultDeviceTargetTriple = opts.defaultDeviceTargetTriple;
   moOpts.defaultDeviceTargetArch = opts.defaultDeviceTargetArch;
-  moOpts.fuseJitKernels = opts.fuseJitKernels;
-
-  MapPipelineOptions mapOpts;
-  mapOpts.fuseMutableLoadStore = opts.fuseMutableLoadStore;
 
   MoggPipelineOptions moggOpts;
   moggOpts.graphBlobMaxCalls = opts.graphBlobMaxCalls;
@@ -592,7 +574,7 @@ static void gcPipelineImpl(mlir::OpPassManager &pm,
 
   buildStage(
       [&](auto &p) {
-        buildMapPipeline(p, mapOpts);
+        buildMapPipeline(p);
         // After MAP fusion so a check never fuses into the kernel it checks;
         // before map-to-mogg so the injected checks compile with the rest.
         if (opts.nanCheck)

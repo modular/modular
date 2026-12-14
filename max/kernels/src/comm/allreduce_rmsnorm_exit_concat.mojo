@@ -344,8 +344,8 @@ def _allreduce_rmsnorm_exit_concat_kernel[
     # columns `[p * slice_cols, (p + 1) * slice_cols)` of every row, laid out
     # `[rows, slice_cols]`. `unsafe_offset(1)` steps past the Signal header.
     comptime PtrType = MutPointer[Scalar[in_dtype], MutAnyOrigin]
-    var scratch_ptrs = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> PtrType: (
+    var scratch_ptrs = Array[PtrType, ngpus](
+        fill_with_unrolled=lambda [i](): (
             rank_sigs[i].unsafe_offset(1)
         ).unsafe_bitcast[Scalar[in_dtype]]()
     )
@@ -837,8 +837,8 @@ def allreduce_rmsnorm_exit_concat[
             )
 
         comptime PtrType = ImmPointer[Scalar[in_dtype], ImmAnyOrigin]
-        var src_ptrs = Array[_, ngpus](
-            fill_with=lambda (i: Int) -> PtrType: input_buffers[i]
+        var src_ptrs = Array[PtrType, ngpus](
+            fill_with=lambda i: input_buffers[i]
             ._storage.as_imm()
             .as_unsafe_any_origin()
         )
@@ -920,9 +920,9 @@ def allreduce_rmsnorm_exit_concat[
                     in_dtype, in_layout, ImmUntrackedOrigin
                 ]
                 var vendor_inputs = Array[VendorInput, ngpus](
-                    fill_with_unrolled=lambda [i: Int]() -> VendorInput: rebind[
-                        VendorInput
-                    ](input_buffers[i])
+                    fill_with_unrolled=lambda [i](): rebind[VendorInput](
+                        input_buffers[i]
+                    )
                 )
                 vendor_ccl.allreduce[ngpus=ngpus](
                     vendor_inputs, sum_tensor, rank_sigs, ctx

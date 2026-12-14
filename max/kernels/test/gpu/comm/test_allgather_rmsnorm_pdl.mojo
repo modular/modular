@@ -285,10 +285,8 @@ def _run_chain[
             ctxs[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
     # One init for the whole arm: the barrier counters advance across rounds,
     # as they do in a served process.
@@ -309,8 +307,8 @@ def _run_chain[
     comptime GammaType = TileTensor[
         T, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
-    var in_shards = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> ShardType: ShardType(
+    var in_shards = Array[ShardType, ngpus](
+        fill_with=lambda i: ShardType(
             rebind[ImmPointer[Scalar[T], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),

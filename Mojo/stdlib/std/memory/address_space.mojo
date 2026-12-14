@@ -20,6 +20,7 @@ from std.memory import AddressSpace
 """
 
 from std._plugin import CurrentPlugin
+from std.builtin._enum import EnumLike
 
 
 struct AddressSpace(

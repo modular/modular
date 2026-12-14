@@ -36,7 +36,10 @@ from max.pipelines.speculative.block_driver import (
     DraftSampler,
 )
 from max.pipelines.speculative.driver import gather_verify_prefix
-from max.pipelines.speculative.ragged_token_merger import RaggedTokenMerger
+from max.pipelines.speculative.ragged_token_merger import (
+    RaggedTokenMerger,
+    shape_to_scalar,
+)
 from max.pipelines.speculative.spec_input_types import SpecDecodeInputTypeSpec
 from max.pipelines.speculative.spec_target import Verified
 from max.tensor import Tensor
@@ -75,6 +78,9 @@ class _PerRowProposer:
 
     accepted: Accepted
     host_offsets: TensorValue | None
+    verify_width: TensorValue
+    merged_counts: TensorValue | None
+    prompt_chunk: TensorValue | None
 
     def materialize(self, *_args: object) -> None:
         return None
@@ -98,6 +104,11 @@ class _PerRowProposer:
     ) -> TensorValue:
         self.accepted = accepted
         self.host_offsets = batch.host_merged_offsets
+        self.verify_width = shape_to_scalar(
+            batch.verify_width, DeviceRef.CPU()
+        ).broadcast_to([1])
+        self.merged_counts = batch.verify_lengths
+        self.prompt_chunk = batch.prompt_chunk
         return batch.merged_tokens
 
 
@@ -191,6 +202,8 @@ def build_block_step(
     stochastic: bool = False,
     splits: bool = False,
     gather_logits: bool = False,
+    expose_verify: bool = False,
+    expose_prompt_chunk: bool = False,
 ) -> Model:
     """Compiles a block step that returns the stub's merged tokens.
 
@@ -204,6 +217,11 @@ def build_block_step(
         gather_logits: Whether the verify gathers its logit rows per row
             off the merged window, like a per-row adapter, instead of
             returning the logits input whole.
+        expose_verify: Whether to also return the verify width the
+            target reads and, under a per-row verify, each row's merged
+            draft count.
+        expose_prompt_chunk: Whether to also return the driver's
+            prompt-chunk flag, or -1 when the export leaves it unset.
 
     Returns:
         The compiled block step.
@@ -295,6 +313,32 @@ def build_block_step(
             *(
                 (proposer.host_offsets,)
                 if proposer.host_offsets is not None
+                else ()
+            ),
+            *(
+                (proposer.verify_width,)
+                + (
+                    (proposer.merged_counts,)
+                    if proposer.merged_counts is not None
+                    else ()
+                )
+                if expose_verify
+                else ()
+            ),
+            *(
+                (
+                    # -1 stands for the None a non-per-row export leaves.
+                    (
+                        proposer.prompt_chunk.cast(DType.int64).broadcast_to(
+                            [1]
+                        )
+                        if proposer.prompt_chunk is not None
+                        else ops.constant(-1, DType.int64, cpu).broadcast_to(
+                            [1]
+                        )
+                    ),
+                )
+                if expose_prompt_chunk
                 else ()
             ),
         )

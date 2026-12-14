@@ -1687,7 +1687,7 @@ DeclRefNode::emitUnqualLookup(StringRef spelling, const ExprNode *expr,
               emitter.shared, nearestEscapingDef, spelling, expr->getLoc());
           if (!decl)
             return {};
-        } else if (emitter.builder && dest.getContext() != EC_TypeOf) {
+        } else if (emitter.builder && !emitter.isSpeculativeEmitting) {
           // There is no default set nor this capture was registered already.
           // This is an error.
           emitter.shared.emitError(
@@ -3061,6 +3061,17 @@ static AnyValue emitMLIROperatorCall(const CallNode &call,
   return emitter.emitConstructorCall(tupleType, std::move(operands));
 }
 
+ExprNode::ELVIITResult
+CallNode::emitLValueIfImplicitlyTyped(IREmitter &emitter, PatternDeclKind kind,
+                                      bool /*hasInferrableRHS*/) const {
+  if (kind != PatternDeclKind::kNone)
+    return this;
+
+  if (auto lvalue = emitter.emitExprLValue(this, EC_Assignment))
+    return AnyValue(lvalue);
+  return {};
+}
+
 AnyValue CallNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   AnyValue calleeVal = emitter.emitExpr(callee, EC_CallCalleeValue);
   if (!calleeVal)
@@ -3130,9 +3141,14 @@ AnyValue CallNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
 
   // Concretize a lambda before emitting an indirect call.
   auto crVal = calleeVal.getIfCValue();
-  if (auto lambdaUVal = calleeVal.getIfLambda()) {
+  if (calleeVal.getIfLambda()) {
     crVal = emitter.emitCValue({calleeVal, callee},
                                ExprContext::EC_CallCalleeValue);
+    // The lambda already reported why it could not be resolved.
+    if (!crVal) {
+      operandsList.dest.resetForError(emitter);
+      return {};
+    }
   }
 
   // At this point, we must have a concrete RValue, emit an indirect call.
@@ -3987,18 +4003,8 @@ AnyValue BinOpNode::emitAssign(ExprDest &dest, IREmitter &emitter) const {
   //    y = []                  # infer type of [] from type of y.
   //    y : List[_] = [1, 2, 3] # infer type of List.T from type of [1, 2, 3].
   //
-  // This is handled by speculatively emitting the LHS to see if it has a
-  // context-free known LValue, and resolve the RHS to it if so.
-  //
-  // Note: Python always emits the RHS before the LHS, as seen in things like:
-  //
-  //     def test1(): print("test1"); return 0
-  //     def test2(): print("test2"); return 1
-  //     a[test1()] = test2()
-  //   ==> test2; test1
-  //
-
-  // Check out the LHS speculatively.
+  // Emit independently typed targets before the RHS so they can provide its
+  // contextual type. Leave targets that need the RHS type unresolved.
   ELVIITResult lhsResult = lhs->emitLValueIfImplicitlyTyped(
       emitter, PatternDeclKind::kNone, /*hasInferrableRHS=*/true);
   if (lhsResult.isFailure())
@@ -5023,16 +5029,12 @@ AnyValue LambdaNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   auto &signatureDecl = emitter.getDeclResolver().createFunctionTypeDecl(
       getLoc(), emitter.declScope);
   signatureDecl.setExplicitParamScope();
-  // TODO: Remove the environment toggle after lambdas are fully migrated to
-  // partial parsing.
-  static const bool doPartialParsing =
-      llvm::sys::Process::GetEnv("MOJO_LAMBDA_PARTIAL_PARSING") == "1";
 
   ParsedParamList parsedParamList;
   parsedParamList.params = llvm::to_vector(parsedParams);
   std::optional<TypeCheckedParamList> paramListOrError =
       TypeCheckedParamList::create(parsedParamList, signatureDecl,
-                                   /*partial=*/doPartialParsing);
+                                   /*partial=*/true);
   if (!paramListOrError)
     return {};
   TypeCheckedParamList &paramList = *paramListOrError;
@@ -5047,7 +5049,7 @@ AnyValue LambdaNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
 
   TypeCheckedFnSignature tcSignature(paramList, argList, /*originExpr=*/nullptr,
                                      /*fnDecl=*/nullptr, StringAttr(),
-                                     /*partial=*/doPartialParsing);
+                                     /*partial=*/true);
 
   FnTypeGeneratorType signature = tcSignature.getFnTypeGeneratorType();
   if (!signature)
@@ -5061,12 +5063,13 @@ AnyValue LambdaNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   auto lambda = LambdaUValue::create(
       getLoc(), signature, parsedParams, parsedArgs, &resultArg, body, captures,
       hasExplicitCaptureList, captureAllByConvention);
-  if (doPartialParsing)
-    return emitter.emitResult(lambda, this, dest);
 
-  return emitter.emitResult(
-      lambda.emitAsCValue(emitter, lambda.getPartialSignature(), false),
-      lambda.getBodyExpr(), dest);
+  if (auto ctxSig = lambda.finalizeWithoutCtxSig(emitter, nullptr)) {
+    // Already a fully typed lambda, emit against the fully specified type.
+    return emitter.emitResult(lambda.emitAsCValue(emitter, ctxSig, false),
+                              lambda.getBodyExpr(), dest);
+  }
+  return emitter.emitResult(lambda, this, dest);
 }
 
 AnyValue FunctionTypeNode::emitIR(ExprDest &dest, IREmitter &emitter) const {

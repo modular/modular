@@ -23,9 +23,7 @@ def test_ptr_at_offset_static_2d() raises:
     comptime layout = row_major[10, 20]()
     comptime total_elems = 10 * 20
 
-    var data = Array[Int32, total_elems](
-        fill_with=lambda (i: Int) -> Int32: Int32(i)
-    )
+    var data = Array[Int32, total_elems](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, layout)
 
@@ -44,9 +42,7 @@ def test_ptr_at_offset_static_3d() raises:
     comptime layout = row_major[5, 10, 20]()
     comptime total_elems = 5 * 10 * 20
 
-    var data = Array[Int32, total_elems](
-        fill_with=lambda (i: Int) -> Int32: Int32(i)
-    )
+    var data = Array[Int32, total_elems](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, layout)
 
@@ -61,9 +57,7 @@ def test_ptr_at_offset_static_4d() raises:
     comptime layout = row_major[2, 4, 8, 16]()
     comptime total_elems = 2 * 4 * 8 * 16
 
-    var data = Array[Int32, total_elems](
-        fill_with=lambda (i: Int) -> Int32: Int32(i)
-    )
+    var data = Array[Int32, total_elems](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, layout)
 
@@ -78,9 +72,7 @@ def test_ptr_at_offset_col_major() raises:
     comptime layout = col_major[10, 20]()
     comptime total_elems = 10 * 20
 
-    var data = Array[Int32, total_elems](
-        fill_with=lambda (i: Int) -> Int32: Int32(i)
-    )
+    var data = Array[Int32, total_elems](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, layout)
 
@@ -96,9 +88,7 @@ def test_ptr_at_offset_with_unknown_stride() raises:
 
     # Allocate test data
     comptime total_elems = 4 * d1 * d2  # 4 * 8 * 16 = 512
-    var data = Array[Int32, total_elems](
-        fill_with=lambda (i: Int) -> Int32: Int32(i)
-    )
+    var data = Array[Int32, total_elems](fill_with=lambda i: Int32(i))
 
     var runtime_stride_0 = d1 * d2
     var tensor = TileTensor(
@@ -122,9 +112,7 @@ def test_ptr_at_offset_view_tensor() raises:
     depends on dimensions in the parent tensor that aren't in the view's shape.
     """
     comptime total_elems = 24
-    var data = Array[Int32, total_elems](
-        fill_with=lambda (i: Int) -> Int32: Int32(i)
-    )
+    var data = Array[Int32, total_elems](fill_with=lambda i: Int32(i))
 
     # The parent row stride is larger than the view's row extent.
     var runtime_stride_0 = 8

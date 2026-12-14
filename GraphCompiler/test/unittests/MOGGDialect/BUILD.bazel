@@ -47,3 +47,24 @@ modular_cc_test(
         "@llvm-project//mlir:IR",
     ],
 )
+
+modular_cc_test(
+    name = "DeviceTargetTest",
+    srcs = ["DeviceTargetTest.cpp"],
+    dynamic_deps = [
+        "@llvm-project//clang:clangBasic",
+        "@llvm-project//llvm:LLVM",
+        "//AsyncRT:RuntimeGlobals",
+        "//Mojo:CompilerRT",
+        "//Support:Globals",
+        "//bazel/internal:MLIR",
+    ],
+    deps = [
+        "//GraphCompiler",
+        "//GraphCompiler:MOGGDialect",
+        "//GraphCompiler:Support",
+        "//MLRT:Driver/DeviceContextAPI",
+        "//Support:MDialect",
+        "@llvm-project//mlir:IR",
+    ],
+)

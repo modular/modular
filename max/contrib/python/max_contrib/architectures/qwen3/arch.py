@@ -13,16 +13,17 @@
 """Registers Qwen3 with the pipeline registry."""
 
 from max.graph.weights import WeightsFormat
-from max.pipelines.architectures.llama3 import weight_adapters
-from max.pipelines.architectures.qwen3_common.model_config import Qwen3Config
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
 
-from .batch_processor import Qwen3BatchProcessor
-from .decoder import Qwen3Decoder
-from .model import Qwen3Model
-from .weight_adapters import convert_qwen3_moe_state_dict
+from .decoder import Qwen3Decoder, Qwen3MoeDecoder
+from .model_config import Qwen3Config
+from .weight_adapters import (
+    convert_qwen3_moe_state_dict,
+    convert_safetensor_state_dict,
+    qwen3_moe_weight_rules,
+)
 
 qwen3_arch = SupportedArchitecture(
     name="Qwen3ForCausalLM",
@@ -35,16 +36,16 @@ qwen3_arch = SupportedArchitecture(
     tokenizer=TextTokenizer,
     context_type=TextContext,
     weight_adapters={
-        WeightsFormat.safetensors: weight_adapters.convert_safetensor_state_dict,
+        WeightsFormat.safetensors: convert_safetensor_state_dict,
     },
     config=Qwen3Config,
     multi_gpu_supported=True,
     supports_device_graph_capture=False,
 )
 
-# Qwen3MoE architecture - uses the same config as Qwen3, but with
-# MoE-specific weight adapter to handle expert weight stacking. It keeps its
-# pipeline model until registered decoders serve expert parallelism.
+# Qwen3MoE shares Qwen3's config and tokenizer. Its decoder runs
+# tensor-parallel attention, a tensor-parallel MLP and tensor-parallel
+# experts over the mesh's tp axis.
 qwen3_moe_arch = SupportedArchitecture(
     name="Qwen3MoeForCausalLM",
     task=PipelineTask.TEXT_GENERATION,
@@ -55,14 +56,18 @@ qwen3_moe_arch = SupportedArchitecture(
     default_weights_format=WeightsFormat.safetensors,
     default_encoding=Qwen3Config.DEFAULT_ENCODING,
     supported_encodings=Qwen3Config.SUPPORTED_ENCODINGS,
-    pipeline_model=Qwen3Model,
+    modules={GraphRole.DECODER: Qwen3MoeDecoder},
     tokenizer=TextTokenizer,
     context_type=TextContext,
     weight_adapters={
         WeightsFormat.safetensors: convert_qwen3_moe_state_dict,
     },
+    # A pipeline artifact records the rules for Mach to load the checkpoint
+    # by; serving keeps the adapter.
+    weight_rules=qwen3_moe_weight_rules,
+    use_weight_rules=True,
+    weight_rules_for_artifacts_only=True,
     config=Qwen3Config,
-    batching=Qwen3BatchProcessor,
     multi_gpu_supported=True,
     supports_device_graph_capture=False,
 )

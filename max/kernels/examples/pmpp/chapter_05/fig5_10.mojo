@@ -18,6 +18,7 @@ from std.math import ceildiv
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
+from std.memory import unsafe_stack_allocation
 
 # ========================== KERNEL CODE ==========================
 
@@ -41,12 +42,16 @@ def matrix_mul_tiled_kernel(
     comptime TILE_WIDTH = 16
 
     # Allocate shared memory tiles
-    @__address_space(.shared)
-    var sA_storage = Array[Float32, TILE_WIDTH * TILE_WIDTH](uninitialized=True)
-    var sA = sA_storage.unsafe_ptr()
-    @__address_space(.shared)
-    var sB_storage = Array[Float32, TILE_WIDTH * TILE_WIDTH](uninitialized=True)
-    var sB = sB_storage.unsafe_ptr()
+    var sA = unsafe_stack_allocation[
+        TILE_WIDTH * TILE_WIDTH,
+        Float32,
+        address_space=.shared,
+    ]()
+    var sB = unsafe_stack_allocation[
+        TILE_WIDTH * TILE_WIDTH,
+        Float32,
+        address_space=.shared,
+    ]()
 
     # Get global and shared indices
     var g_row = block_idx.y * TILE_WIDTH + thread_idx.y

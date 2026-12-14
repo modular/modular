@@ -11,16 +11,16 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+import os
 import subprocess
 import time
 from pathlib import Path
 from typing import Any
 
-import click
 import pytest
 import python.runfiles
 from click.testing import CliRunner, Result
-from max._entrypoints import pipelines, workers
+from max._entrypoints import pipelines
 from max._entrypoints.cli import serve as cli_serve
 from max.experimental.cascade.serve import main as cascade_main
 from max.pipelines.lib import PipelineArgs, serve_engine
@@ -84,166 +84,31 @@ def test_serve_no_device_graph_capture_flag() -> None:
     assert "--no-device-graph-capture" in result.output
 
 
-def test_serve_cascade_flag_published() -> None:
-    # ``max serve --cascade`` routes to the experimental Cascade server; the
-    # bool must publish both flag forms so callers can opt out.
+def test_serve_legacy_flag_published() -> None:
+    # --legacy is the one server flag; cascade is the default.
     runner = CliRunner()
     result = runner.invoke(pipelines.main, ["serve", "--help"])
     assert result.exit_code == 0
-    assert "--cascade" in result.output
-    assert "--no-cascade" in result.output
+    assert "--legacy" in result.output
+    assert "--cascade" not in result.output
 
 
-def test_serve_cascade_defaults_to_automatic_selection() -> None:
-    # Unset, --cascade lets max serve pick the engine per model; the flag
-    # forms force cascade or the standard server.
-    command = pipelines.main.get_command(click.Context(pipelines.main), "serve")
-    assert command is not None
-    [option] = [p for p in command.params if p.name == "cascade"]
-    assert option.default is None
-
-
-def test_serve_cascade_remote_options_are_hidden() -> None:
-    # The remote pool endpoints are experimental and have no users. They parse,
-    # but they stay out of the user-facing help.
-    runner = CliRunner()
-    result = runner.invoke(pipelines.main, ["serve", "--help"])
-    assert result.exit_code == 0
-    for flag in (
-        "--cascade-remote-cpu-workers",
-        "--cascade-remote-gpu-workers",
-    ):
-        assert flag not in result.output
-    for removed in (
+@pytest.mark.parametrize(
+    "flag",
+    [
         "--cascade-transport",
         "--cascade-local-cpu-workers",
         "--cascade-local-gpu-workers",
-    ):
-        assert removed not in result.output
-
-
-def test_serve_cascade_impl_flags_are_hidden() -> None:
-    # Internal builds inject their tokenizer and model workers through these
-    # imports, but they stay out of the user-facing help.
-    runner = CliRunner()
-    result = runner.invoke(pipelines.main, ["serve", "--help"])
-    assert result.exit_code == 0
-    assert "--model-worker-impl" not in result.output
-
-
-@pytest.mark.parametrize(
-    "flag",
-    [
-        "--cascade-remote-cpu-workers=a:9001",
-        "--cascade-remote-gpu-workers=a:9001",
-        "--model-worker-impl=pkg.mod:Worker",
+        "--cascade-remote-cpu-workers",
+        "--cascade-remote-gpu-workers",
     ],
 )
-def test_serve_cascade_only_flags_refused_with_no_cascade(flag: str) -> None:
-    # The Cascade deployment knobs are meaningless on the standard server; a
-    # per-option callback (with ``--cascade`` eager) rejects them before the
-    # server starts instead of silently dropping them.
-    runner = CliRunner()
-    result = runner.invoke(
-        pipelines.main, ["serve", "--no-cascade", "--model", "org/model", flag]
-    )
-    assert result.exit_code == 2  # Click UsageError -> exit code 2
-    assert "not supported with --no-cascade" in result.output
-
-
-@pytest.mark.parametrize(
-    "flag",
-    [
-        "--cascade-remote-cpu-workers=a:9001",
-        "--cascade-remote-gpu-workers=b:9001",
-        "--model-worker-impl=pkg.mod:Worker",
-    ],
-)
-def test_serve_cascade_only_flags_allowed_with_cascade(flag: str) -> None:
-    # With ``--cascade`` set, the same knobs must parse cleanly (i.e. the
-    # guard callbacks do not reject them). The server itself is not started:
-    # without ``--model`` the callback stops at the ``No model specified``
-    # check, which runs after parsing but before the cascade branch / any
-    # worker or network startup.
-    runner = CliRunner()
-    result = runner.invoke(pipelines.main, ["serve", "--cascade", flag])
-    # Parsing passed the guard; the failure (if any) is the missing-model
-    # check, never the cascade guard.
-    assert "not supported with --no-cascade" not in result.output
-    assert "No model specified" in result.output
-
-
-def test_serve_cascade_refuses_headless() -> None:
-    result = CliRunner().invoke(
-        pipelines.main,
-        ["serve", "--cascade", "--headless", "--model", "echo:org/model"],
-    )
+def test_serve_removed_cascade_options_are_rejected(flag: str) -> None:
+    # Cascade runs every worker in the server process, so it takes no worker
+    # pool or transport options.
+    result = CliRunner().invoke(pipelines.main, ["serve", f"{flag}=a:9001"])
     assert result.exit_code == 2
-    assert "--headless is not supported with --cascade" in result.output
-    assert "--no-cascade" in result.output
-
-
-def test_serve_cascade_refuses_eplb_stats(tmp_path: Path) -> None:
-    snapshot = tmp_path / "eplb.json"
-    snapshot.write_text("{}")
-    result = CliRunner().invoke(
-        pipelines.main,
-        [
-            "serve",
-            "--cascade",
-            "--eplb-stats",
-            str(snapshot),
-            "--model",
-            "echo:org/model",
-        ],
-    )
-    assert result.exit_code == 2
-    assert "--eplb-stats is not supported with --cascade" in result.output
-    assert "--no-cascade" in result.output
-
-
-def _write_cascade_recipe(tmp_path: Path) -> Path:
-    recipe = tmp_path / "cascade.yaml"
-    recipe.write_text("cascade: true\nmodel:\n  model_path: echo:org/model\n")
-    return recipe
-
-
-def test_serve_recipe_enables_cascade(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    served: list[str] = []
-
-    async def fake_serve(pipeline_args: PipelineArgs, **kwargs: object) -> None:
-        served.append(pipeline_args.model_path)
-
-    monkeypatch.setattr(cascade_main, "serve_deployed", fake_serve)
-    result = CliRunner().invoke(
-        pipelines.main,
-        ["serve", "--config-file", str(_write_cascade_recipe(tmp_path))],
-    )
-    assert result.exit_code == 0, result.output
-    assert served == ["echo:org/model"]
-
-
-def test_serve_no_cascade_flag_overrides_recipe(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    served: list[str] = []
-
-    async def fake_serve(**kwargs: object) -> None:
-        served.append("cascade")
-
-    monkeypatch.setattr(cascade_main, "serve_deployed", fake_serve)
-    CliRunner().invoke(
-        pipelines.main,
-        [
-            "serve",
-            "--no-cascade",
-            "--config-file",
-            str(_write_cascade_recipe(tmp_path)),
-        ],
-    )
-    assert served == []
+    assert "No such option" in result.output
 
 
 class _Served:
@@ -259,14 +124,10 @@ class _Served:
         def legacy(**kwargs: Any) -> None:
             self.calls.append(("legacy", kwargs))
 
-        def headless(**kwargs: Any) -> None:
-            self.calls.append(("headless", kwargs))
-
         monkeypatch.setattr(cascade_main, "serve_deployed", cascade)
         monkeypatch.setattr(
             cli_serve, "serve_api_server_and_model_worker", legacy
         )
-        monkeypatch.setattr(workers, "start_workers", headless)
 
     def pick(
         self, monkeypatch: pytest.MonkeyPatch, choice: EngineChoice
@@ -285,7 +146,7 @@ class _Served:
 _MACH = EngineChoice(
     "mach", "cascade", "artifact cached", Path("/cache/model.m")
 )
-_LEGACY = EngineChoice("python", "legacy", "not migrated to Mach")
+_LEGACY = EngineChoice("python", "legacy", "no MAX architecture for this model")
 
 
 def _serve(*flags: str) -> Result:
@@ -301,8 +162,7 @@ def test_serve_without_a_flag_boots_the_picked_artifact(
     served.pick(monkeypatch, _MACH)
     result = _serve()
     assert result.exit_code == 0, result.output
-    assert served.selected[0]["force_cascade"] is None
-    assert served.selected[0]["legacy_only"] is None
+    assert served.selected[0]["legacy"] is False
     [(server, kwargs)] = served.calls
     assert server == "cascade"
     assert kwargs["mach_artifact"] == _MACH.artifact
@@ -318,47 +178,40 @@ def test_serve_without_a_flag_falls_through_to_legacy(
     assert served.servers == ["legacy"]
 
 
-def test_serve_headless_without_a_flag_runs_the_standard_worker(
+def test_serve_legacy_serves_on_the_legacy_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The real select_engine: --headless needs the legacy model worker.
+    # The real select_engine: --legacy needs no probe or export.
     served = _Served(monkeypatch)
-    result = _serve("--headless")
-    assert result.exit_code == 0, result.output
-    assert served.servers == ["headless"]
-
-
-def test_serve_eplb_stats_without_a_flag_runs_on_legacy(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    snapshot = tmp_path / "eplb.json"
-    snapshot.write_text("{}")
-    served = _Served(monkeypatch)
-    result = _serve("--eplb-stats", str(snapshot))
+    result = _serve("--legacy")
     assert result.exit_code == 0, result.output
     assert served.servers == ["legacy"]
 
 
-def test_serve_cascade_knobs_follow_a_cascade_pick(
-    monkeypatch: pytest.MonkeyPatch,
+def test_serve_artifact_cache_dir_reaches_select_engine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    served = _Served(monkeypatch)
-    served.pick(monkeypatch, _MACH)
-    result = _serve("--cascade-remote-gpu-workers=a:9001")
-    assert result.exit_code == 0, result.output
-    [(server, kwargs)] = served.calls
-    assert server == "cascade"
-    assert kwargs["context_config"].remote_gpu_workers == ("a:9001",)
-
-
-def test_serve_cascade_knobs_refused_on_a_legacy_pick(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+    # Register the variable with monkeypatch so the CLI's write is undone.
+    monkeypatch.setenv(serve_engine.ARTIFACT_CACHE_ENV, "unset-me")
+    monkeypatch.delenv(serve_engine.ARTIFACT_CACHE_ENV)
     served = _Served(monkeypatch)
     served.pick(monkeypatch, _LEGACY)
-    result = _serve("--cascade-remote-gpu-workers=a:9001")
-    assert result.exit_code == 2, result.output
-    assert "--cascade-remote-gpu-workers configures Cascade" in result.output
-    assert "not migrated to Mach" in result.output
-    assert "Pass --cascade" in result.output
-    assert served.calls == []
+    cache_dir = tmp_path / "artifacts"
+    result = _serve("--artifact-cache-dir", str(cache_dir))
+    assert result.exit_code == 0, result.output
+    cache = served.selected[0]["cache"]
+    assert isinstance(cache, serve_engine.ArtifactCache)
+    assert cache.root == cache_dir
+    assert os.environ[serve_engine.ARTIFACT_CACHE_ENV] == str(cache_dir)
+
+
+def test_serve_without_artifact_cache_dir_leaves_the_cache_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(serve_engine.ARTIFACT_CACHE_ENV, raising=False)
+    served = _Served(monkeypatch)
+    served.pick(monkeypatch, _LEGACY)
+    result = _serve()
+    assert result.exit_code == 0, result.output
+    assert served.selected[0]["cache"] is None
+    assert serve_engine.ARTIFACT_CACHE_ENV not in os.environ

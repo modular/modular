@@ -86,6 +86,7 @@ def tmem_32x32b_map(cols: Int) -> OperandMap:
         .run(INDEX_WARP, 2, TMEM_LANE + _WARP_LANE_BITS)
         .run(INDEX_VALUE, _log2(cols), TMEM_COLUMN),
         bits(TMEM_LANE + _WARP_LANE_BITS, 2),
+        1,
     }
 
 

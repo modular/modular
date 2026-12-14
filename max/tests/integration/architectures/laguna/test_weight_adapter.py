@@ -19,15 +19,16 @@ import numpy as np
 from max.dtype import DType
 from max.graph.weights import WeightData
 from max.pipelines.architectures.laguna.weight_adapters import (
-    convert_safetensor_state_dict,
+    laguna_weight_rules,
 )
+from max.pipelines.lib.weight_transform import WeightTransform
 
 
 def _mock_weight(data: WeightData | None = None) -> NonCallableMock:
     """Builds a mock ``Weights`` whose ``.data()`` returns ``data``.
 
     When ``data`` is None the returned value is an opaque mock, which is fine
-    for keys whose tensor contents the adapter never inspects (structural
+    for keys whose tensor contents the rules never inspect (structural
     renames). Scale keys need real ``WeightData`` so the
     dtype-reinterpretation path can run.
     """
@@ -36,9 +37,9 @@ def _mock_weight(data: WeightData | None = None) -> NonCallableMock:
     return weight
 
 
-def test_convert_safetensor_state_dict() -> None:
+def test_rules_rename_relabel_and_drop() -> None:
     # Global scales are stored large by compressed-tensors (~5504); the layers
-    # invert them in the graph, so the adapter passes them through.
+    # invert them in the graph, so the rules pass them through.
     weight_global_scale = WeightData.from_numpy(
         np.array(5504.0, dtype=np.float32), "wgs"
     )
@@ -83,11 +84,7 @@ def test_convert_safetensor_state_dict() -> None:
         "model.layers.2.mlp.model.weight": _mock_weight(),
     }
 
-    out = convert_safetensor_state_dict(
-        state_dict,  # type: ignore[arg-type]
-        NonCallableMock(),
-        NonCallableMock(),
-    )
+    out = WeightTransform(laguna_weight_rules())(state_dict)
 
     # ``model.`` prefix stripped; structural renames applied.
     assert "layers.0.self_attn.q_proj.weight" in out

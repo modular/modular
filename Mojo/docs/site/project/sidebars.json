@@ -1,0 +1,11 @@
+{
+  "projectSidebar": [
+    {
+      "label": "Mojo project",
+      "type": "category",
+      "className": "sidebar-heading",
+      "collapsible": false,
+      "items": ["vision", "roadmap", "faq"]
+    }
+  ]
+}

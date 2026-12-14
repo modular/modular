@@ -34,7 +34,10 @@ modular_py_test(
 modular_py_test(
     name = "quant_mx_b200_gpu_tests",
     size = "large",
-    srcs = ["test_mxfp8_matmul_b200_gpu.py"],
+    srcs = [
+        "test_mxfp8_matmul_b200_gpu.py",
+        "test_quant_matmul_rank3_b200_gpu.py",
+    ],
     exec_properties = {
         "test.resources:gpu-memory": "1",
     },

@@ -27,7 +27,7 @@ Implementations:
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import ceildiv
-from std.memory import Pointer
+from std.memory import MutOpaquePointer, Pointer
 
 from max.gpu import WARP_SIZE
 import max.gpu.primitives.warp as warp

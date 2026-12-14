@@ -13,12 +13,10 @@
 
 # Not listed, on purpose:
 #
-# needle_prefix_cache:prefix_cache_hits fails on Mach only. The Mach registry
-# entry disables prefix caching for this model (max/mach/docs/models/
-# deepseek-v4-flash.md, "Known limits"), so every follow-up turn reports
-# cached_tokens=0. MAX Serve reuses the prefix (29 of 30 turns, INTERESTING)
-# and vLLM reports no cached_tokens (INTERESTING). It stays red until Mach
-# serves this model with prefix caching.
+# needle_prefix_cache:prefix_cache_hits fails on Mach only. It stays red
+# until a control run on the artifact-served boot (prefix caching is on by
+# default there) shows Mach and a reference agreeing on cached_tokens;
+# the fuzz gate owns the disposition.
 #
 # openrouter_tests:assistant-prefill fails on vLLM (empty content after the
 # trailing assistant message, which the reference encoder closes with EOS) and

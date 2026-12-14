@@ -14,9 +14,9 @@
 
 ``model_config`` turns the checkpoint's ``params.json`` into an explicit
 per-layer config and emits the HF-style ``config.json``; ``weight_adapters``
-owns the checkpoint-name-to-module-name table MAX and Mach must agree on;
-``config`` and ``mistral_large4`` build the model on the DeepSeek-V3.2 sparse
-MLA spine.
+holds the rules that name the checkpoint's weights; ``config`` and
+``mistral_large4`` build the model on the DeepSeek-V3.2 sparse MLA spine, and
+``modules`` registers it as a decoder beside its vision tower.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from .config import (
     mla_head_dim,
 )
 from .mistral_large4 import MistralLarge4
-from .model import MistralLarge4Model
+from .modules import MistralLarge4Decoder, MistralLarge4VisionTower
 
 __all__ = [
     "INDEXER_GROUP",
@@ -42,7 +42,8 @@ __all__ = [
     "ROPE_MLA_GROUP",
     "MistralLarge4",
     "MistralLarge4Config",
-    "MistralLarge4Model",
+    "MistralLarge4Decoder",
+    "MistralLarge4VisionTower",
     "build_kv_params",
     "indexer_slot_map",
     "kv_slot_map",

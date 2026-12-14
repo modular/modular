@@ -50,8 +50,16 @@ from max import functional as F
 from max import tree
 from max.driver import Buffer
 from max.dtype import DType
-from max.graph import BufferType, Dim, TensorType, TensorValue, Value, ops
+from max.graph import (
+    BufferType,
+    Dim,
+    TensorType,
+    TensorValue,
+    Value,
+    ops,
+)
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.common_layers.lm_head import vocab_parallel_logits
 from max.nn.ep import init as ep_init
 from max.nn.kv_cache import KVCacheInputsPerDevice, MultiKVCacheParams
 from max.nn.kv_cache import PagedCacheValues as UpstreamPagedCacheValues
@@ -66,6 +74,7 @@ from max.pipelines.speculative.block_driver import (
     Accepted,
     ArgmaxDraftSampler,
     BlockBatch,
+    DraftRowParameters,
     DraftSampler,
     SampledDraftSampler,
 )
@@ -358,6 +367,56 @@ def _context_store_origins_local(
     return F.gather(positions, starts, axis=0).cast(dtype)
 
 
+def _replica_rows(
+    values: Sequence[TensorValue],
+    splits: Tensor,
+    rows: Sequence[str],
+    mesh: DeviceMesh,
+) -> list[list[TensorValue]]:
+    """Sends each replica its rows of rank 0's ``[batch_size]`` values.
+
+    Returns one list per value, with each replica's rows on its own device,
+    in rank order.
+
+    Each broadcast is a barrier, and a rank can reach it before or after its
+    head GEMM, so the values share as few broadcasts as their dtypes allow.
+    All integers travel in one int64 matrix. ``mo.cast`` lowers to
+    ``SIMD.cast``, which widens exactly and wraps same-width casts in two's
+    complement, so a uint64 seed round-trips unchanged. The graph has no
+    bitcast, so the floats need their own matrix.
+    """
+    by_carrier: dict[DType, list[int]] = {}
+    for index, value in enumerate(values):
+        carrier = DType.int64 if value.dtype.is_integral() else value.dtype
+        by_carrier.setdefault(carrier, []).append(index)
+    placed: list[list[TensorValue]] = [[] for _ in values]
+    for carrier, members in by_carrier.items():
+        packed = F.stack(
+            [F.cast(as_tensors(values[index]), carrier) for index in members]
+        )
+        replicas = F.distributed_broadcast(packed, mesh).local_shards
+        for slot, index in enumerate(members):
+            placed[index] = [
+                as_graph_values(
+                    F.cast(
+                        F.slice_tensor(
+                            shard,
+                            [
+                                slot,
+                                (
+                                    slice(splits[rank], splits[rank + 1]),
+                                    rows[rank],
+                                ),
+                            ],
+                        ),
+                        values[index].dtype,
+                    )
+                )
+                for rank, shard in enumerate(replicas)
+            ]
+    return placed
+
+
 def _sample_next(
     sampler: DraftSampler, mesh: DeviceMesh
 ) -> Callable[[Tensor, int], Tensor]:
@@ -516,10 +575,12 @@ class DeepseekV41BlockTarget:
             )
         per_replica = (
             [
-                as_graph_values(value)
-                for value in target.logits_per_replica(var_h).local_shards
+                as_graph_values(logits)
+                for logits in vocab_parallel_logits(var_h, target.head.weight)
+                .cast(DType.float32)
+                .local_shards
             ]
-            if self.replica_logits
+            if self.replica_logits and dp > 1
             else None
         )
         return Verified(
@@ -944,34 +1005,25 @@ class DSparkDeepseekV41Proposer:
         assert batch.data_parallel_splits is not None
         splits = as_tensors(batch.data_parallel_splits)
         rows = [f"dspark_head_rows_{rank}" for rank in range(self.dp)]
-
-        def select(value: TensorValue) -> list[TensorValue]:
-            replicas = F.distributed_broadcast(as_tensors(value), self.mesh)
-            return [
-                as_graph_values(
-                    F.slice_tensor(
-                        shard,
-                        [(slice(splits[rank], splits[rank + 1]), rows[rank])],
-                    )
-                )
-                for rank, shard in enumerate(replicas.local_shards)
-            ]
-
+        values = [accepted.next_tokens]
+        if isinstance(sampler, SampledDraftSampler):
+            values.extend(sampler.row_parameters)
+        anchors, *parameters = _replica_rows(values, splits, rows, self.mesh)
         samplers: Sequence[DraftSampler] = (
-            sampler.split(select, rows)
+            sampler.split_placed(
+                [
+                    DraftRowParameters(*subset)
+                    for subset in zip(*parameters, strict=True)
+                ],
+                rows,
+            )
             if isinstance(sampler, SampledDraftSampler)
             else [sampler] * self.dp
         )
-        anchors = select(accepted.next_tokens)
-        weights = self.target.replicated_head_weight()
-        drafted = []
-        scored = []
-        for rank, (local_hidden, local_anchor, local_sampler) in enumerate(
-            zip(hidden.local_shards, anchors, samplers, strict=True)
-        ):
-            # Module is a pytree: each local view keeps the same code and
-            # selects that rank's parameter shards, without copying weights.
-            local = tree.map(
+        # Module is a pytree: each local view keeps the same code and
+        # selects that rank's parameter shards, without copying weights.
+        views = [
+            tree.map(
                 lambda tensor, index=rank: (
                     tensor.local_shards[index]
                     if tensor.is_distributed
@@ -980,7 +1032,20 @@ class DSparkDeepseekV41Proposer:
                 self.drafter,
                 leaf=Tensor,
             )
-            logits = local.logits(local_hidden, weights.local_shards[rank])
+            for rank in range(self.dp)
+        ]
+        replica_logits = (
+            vocab_parallel_logits(
+                self.drafter.norm(hidden), self.target.head.weight
+            )
+            .cast(DType.float32)
+            .local_shards
+        )
+        drafted = []
+        scored = []
+        for local, logits, local_anchor, local_sampler in zip(
+            views, replica_logits, anchors, samplers, strict=True
+        ):
             greedy = type(local_sampler) is ArgmaxDraftSampler
             local_ids, biased = local.draft(
                 logits,

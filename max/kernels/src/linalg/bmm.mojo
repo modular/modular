@@ -61,7 +61,7 @@ from layout.tma_async import TMATensorTile, create_tensor_tile
 from std.utils.coord import Coord, DynamicCoord
 from layout.layout import Layout
 from std.logger import Logger
-from std.memory import dealloc
+from std.memory import alloc, dealloc
 from std.memory.alloc import Alignment, Layout as AllocLayout
 from max.runtime.asyncrt import parallelism_level
 from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id, trace_arg

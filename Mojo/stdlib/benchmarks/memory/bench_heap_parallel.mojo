@@ -71,13 +71,13 @@ def bench_heap_alloc_parallel(mut b: Bencher) raises:
 
                 var k = 0
                 while k < n_elems:
-                    p[unsafe_offset=k] = seed ^ k
+                    p.unsafe_offset(k)[] = seed ^ k
                     k += 1
 
                 var fold = Int64(0)
                 k = 0
                 while k < n_elems:
-                    fold ^= Int64(p[unsafe_offset=k])
+                    fold ^= Int64(p.unsafe_offset(k)[])
                     k += 1
                 acc += fold
 

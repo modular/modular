@@ -136,8 +136,7 @@ class DeepseekV3BatchProcessorBase(Llama3EpBatchProcessorBase[InputsT]):
         device0 = self.runtime.devices[0]
         pinned = not device0.is_host
 
-        if self.runtime.pipeline_config.runtime.pipeline_role != "decode_only":
-            self._update_batch_context_lengths(replica_batches)
+        self._update_batch_context_lengths(replica_batches)
 
         context_batch = flatten2d(replica_batches)
 

@@ -44,7 +44,7 @@ owns each output, so the monoid state is already final after `reduce`.
 
 from std.atomic import Atomic
 from std.math import align_down, align_up, ceildiv, gcd
-from std.memory import Allocation, Layout, dealloc, unsafe_memset_zero
+from std.memory import alloc, Allocation, Layout, dealloc, unsafe_memset_zero
 from std.sys import size_of
 
 from std.utils.coord import Coord

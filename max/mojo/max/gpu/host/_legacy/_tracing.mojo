@@ -20,7 +20,7 @@ from std.sys.defines import get_defined_int
 
 from std.utils.variant import Variant
 
-from ..info import default_accelerator
+from ..info import default_accelerator, try_default_accelerator_succeeds
 
 # ===-----------------------------------------------------------------------===#
 # Library Load
@@ -393,10 +393,13 @@ def _has_annotation_library() -> Bool:
     # NVTX and roctx are the only backends here. Any other accelerator has no
     # range API to call, so annotation stays off rather than falling into the
     # roctx branch and failing its AMD-only assertions at compile time.
-    return (
-        default_accelerator().is_nvidia_gpu()
-        or default_accelerator().is_amd_gpu()
-    )
+    comptime if try_default_accelerator_succeeds():
+        return (
+            default_accelerator().is_nvidia_gpu()
+            or default_accelerator().is_amd_gpu()
+        )
+    else:
+        return False
 
 
 def _is_enabled_details() -> Bool:

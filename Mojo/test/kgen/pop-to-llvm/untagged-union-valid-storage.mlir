@@ -7,17 +7,17 @@
 
 module attributes {M.target_info = #M.target<triple="arm64-apple-darwin25.6.0", arch="", features="", data_layout="e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32", simd_bit_width=128>} {
 
-// CHECK-LABEL: define internal void @bare_storage({ i8 } noundef
+// CHECK-LABEL: define internal void @bare_storage({ i8 } %
 kgen.func @bare_storage(%arg: !kgen.untagged_union<i8>) {
   hlcf.return
 }
 
-// CHECK-LABEL: define internal void @array_storage([2 x { i8 }] noundef
+// CHECK-LABEL: define internal void @array_storage([2 x { i8 }] %
 kgen.func @array_storage(%arg: !pop.array<2, untagged_union<i8>>) {
   hlcf.return
 }
 
-// CHECK-LABEL: define internal void @nested_union_storage({ i8 } noundef
+// CHECK-LABEL: define internal void @nested_union_storage({ i8 } %
 kgen.func @nested_union_storage(%arg: !pop.union<untagged_union<i8>>) {
   hlcf.return
 }

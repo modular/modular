@@ -379,9 +379,10 @@ def test_every_kernel[
     test_matmul_buffers[dtype](ctx, queue)
 
 
-def main() raises:
+def run_e2e_driver_ukl_tests[target: CompilationTarget]() raises:
+    """Runs every kernel suite on the first device of `target`."""
     var driver = Driver.create(driver_plugins())
-    var device = driver[].get_device[0]()
+    var device = driver[].get_device[0, target]()
     var ctx = device[].get_context()
 
     var queue = ctx[].create_queue()

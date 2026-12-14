@@ -31,7 +31,10 @@ import pytest
 import pytest_mock
 import yaml
 from max.benchmark import sweep_benchmark_serving
-from max.benchmark.benchmark_serving import BenchmarkRunResult
+from max.benchmark.benchmark_serving import (
+    BenchmarkRunResult,
+    flush_prefix_cache,
+)
 from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
 from max.benchmark.benchmark_shared.metrics import (
     BenchmarkResult,
@@ -534,8 +537,6 @@ def test_flush_prefix_cache_soft_status_logs_warning_not_raises(
     response_text: str,
 ) -> None:
     """HTTP 400 (prefix caching disabled) and 404 (route not exposed) should warn, not raise."""
-    from max.benchmark.benchmark_serving import flush_prefix_cache
-
     mock_response = MagicMock()
     mock_response.status_code = status_code
     mock_response.text = response_text
@@ -550,8 +551,6 @@ def test_flush_prefix_cache_soft_status_logs_warning_not_raises(
 
 def test_flush_prefix_cache_other_errors_raise() -> None:
     """HTTP 500 should still raise RuntimeError."""
-    from max.benchmark.benchmark_serving import flush_prefix_cache
-
     mock_response = MagicMock()
     mock_response.status_code = 500
     mock_response.text = "Internal Server Error"
@@ -565,8 +564,6 @@ def test_flush_prefix_cache_proxy_wrapped_404_logs_warning_not_raises(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Mammoth proxy wraps engine 404s in 502; treat unanimous 404 children as skip."""
-    from max.benchmark.benchmark_serving import flush_prefix_cache
-
     proxy_body = {
         "status": "error",
         "results": [
@@ -596,8 +593,6 @@ def test_flush_prefix_cache_proxy_wrapped_404_logs_warning_not_raises(
 
 def test_flush_prefix_cache_proxy_wrapped_mixed_statuses_raises() -> None:
     """Proxy 502 with mixed children (not all 404) should still raise."""
-    from max.benchmark.benchmark_serving import flush_prefix_cache
-
     proxy_body = {
         "status": "error",
         "results": [
@@ -620,8 +615,6 @@ def test_flush_prefix_cache_base_url_uses_url_and_bearer_auth(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """--base-url targets the remote endpoint and carries bearer auth."""
-    from max.benchmark.benchmark_serving import flush_prefix_cache
-
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     mock_response = MagicMock()
     mock_response.status_code = 200
@@ -643,8 +636,6 @@ def test_flush_prefix_cache_base_url_uses_url_and_bearer_auth(
 
 def test_flush_prefix_cache_no_base_url_uses_host_port_without_auth() -> None:
     """Local servers keep the http://host:port URL and send no auth."""
-    from max.benchmark.benchmark_serving import flush_prefix_cache
-
     mock_response = MagicMock()
     mock_response.status_code = 200
 
@@ -1374,6 +1365,23 @@ def test_persist_sweep_closes_generator_before_exit(tmp_path: Path) -> None:
     assert events == ["server closed", "persist_sweep returned"]
 
 
+def _one_iteration_recording_close(
+    events: list[str],
+) -> Iterator[BenchmarkRunResult]:
+    """Yields one passing iteration, recording a draw past it and the close."""
+    try:
+        yield BenchmarkRunResult(
+            max_concurrency=1,
+            request_rate=float("inf"),
+            num_prompts=5,
+            result=_real_text_result(completed=5),
+            labels=_labels(),
+        )
+        events.append("drew past the failure")
+    finally:
+        events.append("generator closed")
+
+
 def test_persist_sweep_closes_generator_when_upload_raises(
     tmp_path: Path,
 ) -> None:
@@ -1387,24 +1395,11 @@ def test_persist_sweep_closes_generator_when_upload_raises(
     uploader.upload.side_effect = RuntimeError("callback failed")
     events: list[str] = []
 
-    def iterations() -> Iterator[BenchmarkRunResult]:
-        try:
-            yield BenchmarkRunResult(
-                max_concurrency=1,
-                request_rate=float("inf"),
-                num_prompts=5,
-                result=_real_text_result(completed=5),
-                labels=_labels(),
-            )
-            events.append("drew past the failure")
-        finally:
-            events.append("generator closed")
-
     with pytest.raises(RuntimeError, match="callback failed"):
         try:
             sweep_benchmark_serving.persist_sweep(
                 config,
-                iterations(),
+                _one_iteration_recording_close(events),
                 uploader=uploader,
             )
         finally:
@@ -1423,26 +1418,15 @@ def test_persist_sweep_closes_generator_when_report_result_raises_base_exception
     )
     events: list[str] = []
 
-    def iterations() -> Iterator[BenchmarkRunResult]:
-        try:
-            yield BenchmarkRunResult(
-                max_concurrency=1,
-                request_rate=float("inf"),
-                num_prompts=5,
-                result=_real_text_result(completed=5),
-                labels=_labels(),
-            )
-            events.append("drew past the failure")
-        finally:
-            events.append("generator closed")
-
     def report_result(run: BenchmarkRunResult) -> None:
         raise KeyboardInterrupt()
 
     with pytest.raises(KeyboardInterrupt):
         try:
             sweep_benchmark_serving.persist_sweep(
-                config, iterations(), report_result=report_result
+                config,
+                _one_iteration_recording_close(events),
+                report_result=report_result,
             )
         finally:
             events.append("persist_sweep returned")

@@ -218,8 +218,7 @@ SliceIndexOp matchSelectableSlice(BlockArgument fusionArg,
   if (store.getIndex() != loopIdx)
     return nullptr;
   if (llvm::any_of(loopIdx.getUsers(), [&](Operation *user) {
-        return user != slice.getOperation() && user != store.getOperation() &&
-               !isa<CallElementwiseOp>(user);
+        return user != slice.getOperation() && user != store.getOperation();
       }))
     return nullptr;
   if (!isStridedWindow(slice.getSpec()) ||

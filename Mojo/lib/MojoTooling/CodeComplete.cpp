@@ -559,9 +559,10 @@ std::vector<CodeCompletionResult>
 M::KGEN::Mojo::codeComplete(llvm::MemoryBufferRef buffer,
                             uint64_t completionPosition, MLIRContext *context,
                             const KGEN::CompilationOptions &options) {
-  return codeComplete(
-      buffer, completionPosition, context, options,
-      [](MojoParserContext &ctx, int fileID) { ctx.parseFileForLSP(fileID); });
+  return codeComplete(buffer, completionPosition, context, options,
+                      [completionPosition](MojoParserContext &ctx, int fileID) {
+                        ctx.parseFileForCompletion(fileID, completionPosition);
+                      });
 }
 
 std::vector<CodeCompletionResult> M::KGEN::Mojo::codeComplete(
@@ -584,9 +585,10 @@ std::optional<SignatureHelpResult>
 M::KGEN::Mojo::signatureHelp(llvm::MemoryBufferRef buffer, uint64_t position,
                              MLIRContext *context,
                              const KGEN::CompilationOptions &options) {
-  return signatureHelp(
-      buffer, position, context, options,
-      [](MojoParserContext &ctx, int fileID) { ctx.parseFileForLSP(fileID); });
+  return signatureHelp(buffer, position, context, options,
+                       [position](MojoParserContext &ctx, int fileID) {
+                         ctx.parseFileForCompletion(fileID, position);
+                       });
 }
 
 std::optional<SignatureHelpResult> M::KGEN::Mojo::signatureHelp(

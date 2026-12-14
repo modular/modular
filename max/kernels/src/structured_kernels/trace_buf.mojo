@@ -43,6 +43,7 @@ trace plumbing at all.
 """
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from std.sys import llvm_intrinsic
 from std.sys.info import is_nvidia_gpu
 from std.time import global_perf_counter_ns

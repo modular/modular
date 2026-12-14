@@ -16,6 +16,8 @@
 # reordering lines) requires updating the sibling file AND updating the
 # hardcoded line numbers in StdlibTypesTest.cpp / unsafe-pointer-formatter.lldb.
 
+from std.memory import alloc
+
 
 def keep_alive[*Ts: AnyType](*args: *Ts):
     pass

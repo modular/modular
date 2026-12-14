@@ -344,15 +344,14 @@ struct Reflected[T: AnyType]:
                 print(reflect[Point].name())  # "Point" (or module-qualified if defined)
             ```
         """
-        return StaticString(
-            __mlir_attr[
-                `#kgen.get_type_name<`,
-                Self.T,
-                `, `,
-                qualified_builtins._mlir_value,
-                `> : !kgen.string`,
-            ]
-        )
+        comptime name = __mlir_attr[
+            `#kgen.get_type_name<`,
+            Self.T,
+            `, `,
+            qualified_builtins._mlir_value,
+            `> : !kgen.string`,
+        ]
+        return StringLiteral[name]().as_string_slice()
 
     @staticmethod
     def base_name() -> StaticString:
@@ -377,13 +376,10 @@ struct Reflected[T: AnyType]:
                 print(reflect[Int].base_name())                # "Int"
             ```
         """
-        return StaticString(
-            __mlir_attr[
-                `#kgen.get_base_type_name<`,
-                Self.T,
-                `> : !kgen.string`,
-            ]
-        )
+        comptime name = __mlir_attr[
+            `#kgen.get_base_type_name<`, Self.T, `> : !kgen.string`
+        ]
+        return StringLiteral[name]().as_string_slice()
 
     @staticmethod
     @always_inline("builtin")
@@ -439,8 +435,8 @@ struct Reflected[T: AnyType]:
         comptime raw = _field_names_of[Self.T]()
 
         var result = Array[StaticString, count](
-            fill_with_unrolled=lambda [i: Int]() -> StaticString: comptime (
-                StaticString(raw[i])
+            fill_with_unrolled=lambda [i](): comptime (
+                StringLiteral[raw[i]]().as_string_slice()
             )
         )
 

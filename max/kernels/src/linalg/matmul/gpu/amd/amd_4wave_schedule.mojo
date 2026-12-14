@@ -59,6 +59,7 @@ calling kernel inserts an explicit bootstrap pair after the framework
 prologue to overwrite those quadrants with same-stage sub=0 data.
 """
 
+from std.builtin._enum import EnumLike
 from std.collections import List
 
 from .pipeline_body import PipelineBody

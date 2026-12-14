@@ -64,6 +64,7 @@ The filter comes in either of the layouts a caller holds (`conv2d_f192_dispatch`
 """
 
 from std.collections import Array, OptionalReg
+from std.memory import OpaquePointer
 from std.sys import size_of
 from std.utils.static_tuple import StaticTuple
 

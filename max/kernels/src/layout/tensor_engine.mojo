@@ -2680,9 +2680,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         ](
             storage,
             other,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): min(lhs, rhs),
+            lambda lhs, rhs: min(lhs, rhs),
         )
 
     @staticmethod
@@ -2737,9 +2735,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         ](
             storage,
             other,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): max(lhs, rhs),
+            lambda lhs, rhs: max(lhs, rhs),
         )
 
     @inline(.always)
@@ -2807,9 +2803,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         Self._elementwise_unary(
             storage,
             layout,
-            lambda (val: SIMD[dtype, Self.element_width]) -> type_of(val): abs(
-                val
-            ),
+            lambda val: abs(val),
         )
 
     @staticmethod
@@ -2839,9 +2833,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         Self._elementwise_unary(
             storage,
             layout,
-            lambda (val: SIMD[dtype, Self.element_width]) -> type_of(val): (
-                1 / val
-            ),
+            lambda val: (1 / val),
         )
 
     @staticmethod
@@ -3322,9 +3314,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
             dst,
             lhs,
             rhs,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): min(lhs, rhs),
+            lambda lhs, rhs: min(lhs, rhs),
         )
 
     @staticmethod
@@ -3399,9 +3389,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
             dst,
             lhs,
             rhs,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): max(lhs, rhs),
+            lambda lhs, rhs: max(lhs, rhs),
         )
 
     @staticmethod
@@ -3455,9 +3443,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         ](
             dst,
             src,
-            lambda (val: SIMD[dtype, Self.element_size]) -> type_of(val): abs(
-                val
-            ),
+            lambda val: abs(val),
         )
 
     @staticmethod
@@ -3514,9 +3500,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         ](
             dst,
             src,
-            lambda (val: SIMD[dtype, Self.element_size]) -> type_of(val): (
-                1 / val
-            ),
+            lambda val: (1 / val),
         )
 
     @staticmethod
@@ -4260,9 +4244,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         ](
             storage,
             other,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): min(lhs, rhs),
+            lambda lhs, rhs: min(lhs, rhs),
         )
 
     @staticmethod
@@ -4317,9 +4299,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         ](
             storage,
             other,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): max(lhs, rhs),
+            lambda lhs, rhs: max(lhs, rhs),
         )
 
     @inline(.always)
@@ -4395,9 +4375,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         Self._elementwise_unary(
             storage,
             layout,
-            lambda (val: SIMD[dtype, Self.element_width]) -> type_of(val): abs(
-                val
-            ),
+            lambda val: abs(val),
         )
 
     @staticmethod
@@ -4428,9 +4406,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         Self._elementwise_unary(
             storage,
             layout,
-            lambda (val: SIMD[dtype, Self.element_width]) -> type_of(val): (
-                1 / val
-            ),
+            lambda val: (1 / val),
         )
 
     @staticmethod
@@ -4913,9 +4889,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
             dst,
             lhs,
             rhs,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): min(lhs, rhs),
+            lambda lhs, rhs: min(lhs, rhs),
         )
 
     @staticmethod
@@ -4990,9 +4964,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
             dst,
             lhs,
             rhs,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): max(lhs, rhs),
+            lambda lhs, rhs: max(lhs, rhs),
         )
 
     @staticmethod
@@ -5046,9 +5018,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         ](
             dst,
             src,
-            lambda (val: SIMD[dtype, Self.element_size]) -> type_of(val): abs(
-                val
-            ),
+            lambda val: abs(val),
         )
 
     @staticmethod
@@ -5109,9 +5079,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         ](
             dst,
             src,
-            lambda (val: SIMD[dtype, Self.element_size]) -> type_of(val): (
-                1 / val
-            ),
+            lambda val: (1 / val),
         )
 
     @staticmethod

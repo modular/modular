@@ -15,11 +15,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import NonCallableMock
 
 import numpy as np
+import pytest
+from max import functional as F
+from max.driver import CPU
 from max.dtype import DType
+from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.outputs import ReturnLogits
 from max.nn.rope_scaling import YarnScalingParams
@@ -27,12 +32,15 @@ from max.pipelines.architectures.gpt_oss_modulev3 import (
     GptOss,
     gpt_oss_modulev3_arch,
 )
+from max.pipelines.architectures.gpt_oss_modulev3.layers.moe import GptOssMoE
 from max.pipelines.architectures.gpt_oss_modulev3.model_config import (
     GptOssConfig,
 )
 from max.pipelines.lib import GraphRole
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.module_registration import ModuleV3DecoderPipelineModel
+from max.tensor import default_device, default_dtype
+from max.tensor.sharding import DeviceMesh
 
 
 def _config() -> GptOssConfig:
@@ -109,3 +117,70 @@ def test_finalize_ties_embeddings_without_an_lm_head() -> None:
     )
 
     assert finalized.tie_word_embeddings
+
+
+def _finalize_over(
+    n_devices: int,
+    *,
+    heads: int = 8,
+    kv_heads: int = 2,
+    intermediate_size: int = 8,
+) -> GptOssConfig:
+    config = replace(
+        _config(),
+        num_attention_heads=heads,
+        num_key_value_heads=kv_heads,
+        intermediate_size=intermediate_size,
+        devices=[DeviceRef.GPU(i) for i in range(n_devices)],
+    )
+    return config.finalize(
+        SimpleNamespace(tie_word_embeddings=False), {}, ModelOutputConfig()
+    )
+
+
+@pytest.mark.parametrize(
+    ("n_devices", "kv_heads"),
+    [
+        pytest.param(2, 4, id="devices-divide-kv-heads"),
+        pytest.param(4, 2, id="devices-repeat-kv-heads"),
+        pytest.param(8, 8, id="one-kv-head-per-device"),
+    ],
+)
+def test_finalize_accepts_a_tensor_parallel_split(
+    n_devices: int, kv_heads: int
+) -> None:
+    finalized = _finalize_over(n_devices, kv_heads=kv_heads)
+    assert len(finalized.devices) == n_devices
+
+
+@pytest.mark.parametrize(
+    ("n_devices", "heads", "kv_heads"),
+    [
+        pytest.param(4, 6, 2, id="query-heads-not-divisible"),
+        pytest.param(2, 8, 3, id="kv-heads-neither-divide-nor-repeat"),
+    ],
+)
+def test_finalize_rejects_heads_that_do_not_split(
+    n_devices: int, heads: int, kv_heads: int
+) -> None:
+    with pytest.raises(ValueError, match="attention head"):
+        _finalize_over(n_devices, heads=heads, kv_heads=kv_heads)
+
+
+def test_finalize_rejects_an_intermediate_size_that_does_not_split() -> None:
+    with pytest.raises(ValueError, match="intermediate_size"):
+        _finalize_over(4, intermediate_size=6)
+
+
+def test_finalize_skips_the_split_checks_on_one_device() -> None:
+    finalized = _finalize_over(1, heads=6, kv_heads=3, intermediate_size=6)
+    assert len(finalized.devices) == 1
+
+
+def test_moe_clamps_to_the_config_swiglu_limit() -> None:
+    mesh = DeviceMesh((CPU(),), (1,), ("tp",))
+    config = replace(_config(), swiglu_limit=3.5)
+    with F.lazy(), default_dtype(DType.bfloat16), default_device(mesh):
+        moe = GptOssMoE(config)
+
+    assert moe.limit == 3.5
