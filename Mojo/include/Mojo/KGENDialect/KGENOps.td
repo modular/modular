@@ -1665,6 +1665,14 @@ def KGEN_CompileOffloadOp: KGENOp<"compile_offload">  {
     static constexpr llvm::StringLiteral getTargetAttrsForwardedAttrName() {
       return "kgen.target_attrs";
     }
+
+    /// Name of the discardable attribute that holds the host location that
+    /// requested an offload compilation. The offload compiler sets it on the
+    /// generator the compilation starts from. The elaborator reports an error
+    /// in that generator as called from this location.
+    static constexpr llvm::StringLiteral getLaunchLocAttrName() {
+      return "kgen.offload_launch_loc";
+    }
    }];
 }
 
