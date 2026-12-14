@@ -22,7 +22,13 @@ from std.tempfile import (
     mkdtemp,
 )
 
-from std.testing import assert_equal, assert_false, assert_true, TestSuite
+from std.testing import (
+    assert_equal,
+    assert_raises,
+    assert_false,
+    assert_true,
+    TestSuite,
+)
 
 
 def test_mkdtemp() raises:
@@ -246,6 +252,13 @@ def test_symlinks_are_cleaned_up_on_exit() raises:
         var keep = mkdtemp()
         std.os.symlink(keep, path)
     assert_false(exists(path), "path is cleaned up " + path)
+
+
+def test_raised_error_within_context_manager_is_not_discarded() raises:
+    with assert_raises(contains="this error should reach the caller"):
+        with TemporaryDirectory() as tmp:
+            print("in the block:", tmp != "")
+            raise Error("this error should reach the caller:")
 
 
 def test_optional_named_temporary_file_uses_niche() raises:

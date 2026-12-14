@@ -331,20 +331,23 @@ struct TemporaryDirectory:
         """
         _rmtree(self.name, ignore_errors=self._ignore_cleanup_errors)
 
-    def __exit__(self, err: Error) -> Bool:
+    def __exit__(self, err: Error) raises -> Bool:
         """Called when exiting the context with an error.
 
         Args:
             err: The error raised inside the context.
+
+        Raises:
+            If error is passed within the context manager.
 
         Returns:
             True if the temporary directory was removed successfully.
         """
         try:
             self.__exit__()
-            return True
+            raise err
         except:
-            return False
+            raise
 
 
 struct NamedTemporaryFile(Movable, _FieldNicheable):
