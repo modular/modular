@@ -797,7 +797,11 @@ def _glm5_next_vision() -> _InputTree:
 
 
 def _lfm2_vl_vision() -> _InputTree:
-    config = _fake(devices=[DeviceRef.GPU(0)], vision_patch_dim=768)
+    config = _fake(
+        devices=[DeviceRef.GPU(0)],
+        vision_patch_dim=768,
+        vision_num_patches=256,
+    )
     return Lfm2VlVision.input_types(_bare(Lfm2VlVision, config=config))
 
 
