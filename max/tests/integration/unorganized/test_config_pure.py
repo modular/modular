@@ -664,6 +664,48 @@ class TestDraftModelDefaultsInheritance:
         # quantization_encoding should NOT be inherited
         assert "quantization_encoding" not in draft_kwargs
 
+    @mock_hf_repo_access
+    def test_draft_subfolder_reads_from_target_model_path(self) -> None:
+        """A draft subfolder without a draft model path uses the target's."""
+        args = PipelineArgs.from_flat_kwargs(
+            model_path="test/model", draft_subfolder="draft"
+        )
+
+        assert args.draft_model is not None
+        assert args.draft_model.model_path == "test/model"
+        assert args.draft_model.subfolder == "draft"
+
+    @mock_hf_repo_access
+    def test_draft_subfolder_keeps_explicit_draft_model_path(self) -> None:
+        """An explicit draft model path wins over the target's."""
+        args = PipelineArgs.from_flat_kwargs(
+            model_path="test/model",
+            draft_model_path="test/draft",
+            draft_subfolder="draft",
+        )
+
+        assert args.draft_model is not None
+        assert args.draft_model.model_path == "test/draft"
+        assert args.draft_model.subfolder == "draft"
+
+    @mock_hf_repo_access
+    def test_draft_model_section_subfolder_reads_from_target_model_path(
+        self,
+    ) -> None:
+        """A config file's draft_model section can name only a subfolder."""
+        args = PipelineArgs.from_flat_kwargs(
+            model_path="test/model", draft_model={"subfolder": "draft"}
+        )
+
+        assert args.draft_model is not None
+        assert args.draft_model.model_path == "test/model"
+        assert args.draft_model.subfolder == "draft"
+
+    def test_draft_subfolder_without_any_model_path_raises(self) -> None:
+        """A draft subfolder with no model path to read it from is an error."""
+        with pytest.raises(ValueError, match="needs a model path"):
+            PipelineArgs._inherit_draft_model_path({"subfolder": "draft"}, None)
+
 
 class TestDraftModelQuantizationEncoding:
     """Tests that draft model quantization_encoding is independent from target."""
