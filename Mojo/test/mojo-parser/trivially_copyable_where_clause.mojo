@@ -107,6 +107,34 @@ def copy_out_unproven[T: ImplicitlyCopyable, AS: AddressSpace](ref[AS] x: T):
     take(x)
 
 
+struct Token(Movable, RegisterPassable):
+    var id: Int
+
+    def __init__(out self, id: Int):
+        self.id = id
+
+
+# MOCO-5726: Moving an owned register-passable value into a non-default address
+# space is a plain store, so it needs no copy.
+def move_in_concrete[
+    o: Origin[mut=True], AS: AddressSpace
+](ref[o, AS] dst: Token):
+    dst = Token(1)
+
+
+def move_in_generic[
+    T: RegisterPassable & Deinitable, o: Origin[mut=True], AS: AddressSpace
+](ref[o, AS] dst: T, var src: T) where T.__unsafe_is_trivially_deinitable:
+    dst = src^
+
+
+def copy_in_borrowed_register_passable[
+    T: RegisterPassable, o: Origin[mut=True], AS: AddressSpace
+](ref[o, AS] dst: T, src: T):
+    # expected-error @+1 {{cannot be copied or moved into a non-default address space}}
+    dst = src
+
+
 def copy_in_unproven[
     T: ImplicitlyCopyable, o: Origin[mut=True], AS: AddressSpace
 ](ref[o, AS] dst: T, src: T):

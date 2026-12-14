@@ -1445,11 +1445,15 @@ CValue IREmitter::emitStoreToLValue(ASTExprAnd<CValue> value, LValue destLV,
 
   bool isRegisterPassable = valueType.isRegisterPassable(exprLoc, shared);
   bool isDefaultAS = cast<RefType>(destRef.getType()).isDefaultAddrSpace();
+  bool isOwnedRValue = value.ir.getIfRValue() && !value.ir.getIfPValue();
 
-  // Verify that the result MLValue is in the right address space for a
-  // copy/move constructor call, if it would come down to that.
-  if (!isDefaultAS && !valueType.isProvablyImplicitlyTriviallyCopyable(
-                          exprLoc, shared, declScope)) {
+  // A copy or move constructor takes `self` in the default address space, so
+  // storing into another address space must not call one. Moving an owned
+  // register-passable value is a plain store; anything else is copied, which
+  // must be implicit and trivial.
+  if (!isDefaultAS && !(isOwnedRValue && isRegisterPassable) &&
+      !valueType.isProvablyImplicitlyTriviallyCopyable(exprLoc, shared,
+                                                       declScope)) {
     emitError(exprLoc, "value of type ")
         << valueType
         << " cannot be copied or moved into a non-default address space"
@@ -1460,8 +1464,7 @@ CValue IREmitter::emitStoreToLValue(ASTExprAnd<CValue> value, LValue destLV,
   // If the input is an LValue/BValue (incl PValue) that we don't own, or if it
   // has no move ctor, or it's invalid to use its move ctor, then copy it
   // into the destination.
-  if (!value.ir.getIfRValue() || value.ir.getIfPValue() ||
-      (!isDefaultAS && !isRegisterPassable)) {
+  if (!isOwnedRValue || (!isDefaultAS && !isRegisterPassable)) {
     ExprDest dest(destLV, context);
     auto result = emitCopyOfValue(value, dest);
     if (!result)
