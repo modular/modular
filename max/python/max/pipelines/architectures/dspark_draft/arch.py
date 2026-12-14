@@ -24,12 +24,12 @@ from max.pipelines.lib import (
 )
 from max.pipelines.modeling.types import PipelineTask
 
-from .draft import DSparkDrafter
-from .model import DSparkDraftArchConfig
-from .model_config import (
+from ..speculators_common.draft_config import (
     DSparkSpeculatorsDraftArchConfig,
     speculators_dspark_width,
 )
+from .draft import DSparkDrafter
+from .model import DSparkDraftArchConfig
 from .registration import dspark_draft_registration
 from .weight_rules import speculators_dspark_weight_rules
 
