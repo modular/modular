@@ -2839,9 +2839,11 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources[
 # A warp quantizes one row, and a block holds this many consecutive rows.
 # Small blocks spread decode's few hundred rows over many SMs.
 comptime _ROW_AMAX_ROWS_PER_BLOCK = 4
-# A lane loads 8 columns per chunk, so rows of up to 12 x 256 = 3072 columns
-# stay in registers between the amax and the quantize.
-comptime _ROW_AMAX_CACHED_CHUNKS = 12
+# A lane loads 8 columns per chunk, so rows of up to 24 x 256 = 6144 columns
+# stay in registers between the amax and the quantize. A wider row is read
+# twice, and its second pass is a chain of dependent loads that costs more
+# at decode than the registers the cache takes.
+comptime _ROW_AMAX_CACHED_CHUNKS = 24
 # The largest E2M1 value times the largest E4M3 value.
 comptime _NVFP4_ROW_RANGE = Float32(6.0 * 448.0)
 
