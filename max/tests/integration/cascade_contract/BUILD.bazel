@@ -45,9 +45,9 @@ modular_py_test(
     ],
 )
 
-# The GPU targets serve Mach. The presubmit one runs only the tests that
-# share the module's two servers; the full one, postsubmit, adds the tests
-# that boot servers of their own.
+# The GPU targets serve a safetensors checkpoint, so most tests run on Mach.
+# The presubmit one runs only the tests that share the module's two servers;
+# the full one, postsubmit, adds the tests that boot servers of their own.
 [
     modular_py_test(
         name = name,

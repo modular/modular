@@ -55,7 +55,6 @@ from max._artifact.export import (
     _warn_unhonored_context_parallel,
     batch_processor_dims,
     captured_host_inputs,
-    checkpoint_format_spec,
     checkpoint_tokenizer,
     engine_step_limits,
     model_artifact,
@@ -140,6 +139,7 @@ from max.pipelines.lib import (
     SupportedArchitecture,
     compile_and_init_graphs,
 )
+from max.pipelines.lib.arch_lookup import checkpoint_format_spec
 from max.pipelines.lib.graph_specs import compile_roles_separately
 from max.pipelines.lib.interfaces import BatchProcessorRuntime
 from max.pipelines.lib.model_manifest import ModelManifest

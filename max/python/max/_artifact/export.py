@@ -55,6 +55,7 @@ from max.nn.kv_cache import (
 from max.pipelines.context import SamplingParams, SamplingParamsInput
 from max.pipelines.kv_cache import PagedKVCacheManagerInterface
 from max.pipelines.lib import SupportedArchitecture, memory_ledger
+from max.pipelines.lib.arch_lookup import checkpoint_format_spec
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.graph_specs import (
     GraphRole,
@@ -1331,25 +1332,6 @@ def pipeline_sampling_defaults(
         repetition_penalty=float(params.repetition_penalty),
         min_new_tokens=params.min_new_tokens,
     )
-
-
-def checkpoint_format_spec(
-    arch: SupportedArchitecture | None, repo: HuggingFaceRepo
-) -> Path | None:
-    """Returns the FormatSpec document the architecture names for a checkpoint.
-
-    Args:
-        arch: The pipeline's architecture.
-        repo: The checkpoint.
-
-    Returns:
-        The document's path, or ``None`` when the architecture names none.
-    """
-    if arch is None or arch.format_spec is None:
-        return None
-    if callable(arch.format_spec):
-        return arch.format_spec(repo)
-    return arch.format_spec
 
 
 def checkpoint_tokenizer(

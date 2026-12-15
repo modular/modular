@@ -820,6 +820,25 @@ class SupportedArchitecture:
         return TextTokenizer
 
 
+def checkpoint_format_spec(
+    arch: SupportedArchitecture | None, repo: HuggingFaceRepo
+) -> Path | None:
+    """Returns the FormatSpec document the architecture names for a checkpoint.
+
+    Args:
+        arch: The pipeline's architecture.
+        repo: The checkpoint.
+
+    Returns:
+        The document's path, or ``None`` when the architecture names none.
+    """
+    if arch is None or arch.format_spec is None:
+        return None
+    if callable(arch.format_spec):
+        return arch.format_spec(repo)
+    return arch.format_spec
+
+
 def _other_variant(name: str) -> str:
     """Returns the other ``_ModuleV3`` variant name of ``name``."""
     if name.endswith("_ModuleV3"):
