@@ -40,7 +40,7 @@ from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from std.algorithm.functional import tile_and_unswitch, unswitch, vectorize
@@ -1558,10 +1558,12 @@ def flash_attention_dispatch[
                     kv_input_row_offsets,
                     sink_weights,
                     mask_functor,
-                    grid_dim=grid_dim,
-                    block_dim=(config.num_threads(), 1, 1),
-                    shared_mem_bytes=smem_use,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=grid_dim,
+                        block_dim=(config.num_threads(), 1, 1),
+                        shared_mem_bytes=smem_use,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
         # FA3 decoding impl only support half precision, while fp32 is supported
         # for fp32 as well.
@@ -1905,15 +1907,15 @@ def flash_attention_dispatch[
                                         valid_length.value(),
                                         sink_weights,
                                         mask_functor,
-                                        grid_dim=(
-                                            grid_x,
-                                            num_blocks_y,
-                                            batch_size,
-                                        ),
-                                        block_dim=(num_threads_S, 1, 1),
-                                        shared_mem_bytes=shared_mem_bytes if ctx.target.is_nvidia_gpu() else 0,
-                                        attributes=pdl_launch_attributes(
-                                            PDLLevel.ON
+                                        execution_config=pdl_launch_config(
+                                            grid_dim=(
+                                                grid_x,
+                                                num_blocks_y,
+                                                batch_size,
+                                            ),
+                                            block_dim=(num_threads_S, 1, 1),
+                                            shared_mem_bytes=shared_mem_bytes if ctx.target.is_nvidia_gpu() else 0,
+                                            pdl_level=PDLLevel.ON,
                                         ),
                                     )
                                     return True
@@ -2094,13 +2096,15 @@ def flash_attention_dispatch[
                             qk_max_device,
                             Int32(num_q_rows),
                             Int32(num_partitions_value),
-                            grid_dim=(
-                                1,
-                                num_heads,
-                                num_q_rows,
+                            execution_config=pdl_launch_config(
+                                grid_dim=(
+                                    1,
+                                    num_heads,
+                                    num_q_rows,
+                                ),
+                                block_dim=(warp_size, 1, 1),
+                                pdl_level=MHA_PDL_LEVEL,
                             ),
-                            block_dim=(warp_size, 1, 1),
-                            attributes=pdl_launch_attributes(MHA_PDL_LEVEL),
                         )
                         _ = exp_sum_qk_max_data^
                         _ = output_intermediate_data^
@@ -6317,13 +6321,15 @@ def mha_gpu_naive[
         Int32(depth),
         Int32(group),
         mask_functor,
-        grid_dim=(
-            ceildiv(num_keys, 32),
-            ceildiv(max_prompt_len, 16),
-            num_heads * batch_size,
+        execution_config=pdl_launch_config(
+            grid_dim=(
+                ceildiv(num_keys, 32),
+                ceildiv(max_prompt_len, 16),
+                num_heads * batch_size,
+            ),
+            block_dim=_NAIVE_BMM_BLOCK_DIM,
+            pdl_level=PDLLevel.ON,
         ),
-        block_dim=_NAIVE_BMM_BLOCK_DIM,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
     # FIXME: Softmax reads and writes this buffer in place, but origin tracking
@@ -6362,13 +6368,15 @@ def mha_gpu_naive[
         Int32(num_heads),
         Int32(depth),
         Int32(group),
-        grid_dim=(
-            ceildiv(depth, 32),
-            ceildiv(max_prompt_len, 16),
-            num_heads * batch_size,
+        execution_config=pdl_launch_config(
+            grid_dim=(
+                ceildiv(depth, 32),
+                ceildiv(max_prompt_len, 16),
+                num_heads * batch_size,
+            ),
+            block_dim=_NAIVE_BMM_BLOCK_DIM,
+            pdl_level=PDLLevel.ON,
         ),
-        block_dim=_NAIVE_BMM_BLOCK_DIM,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
     _ = p_device^

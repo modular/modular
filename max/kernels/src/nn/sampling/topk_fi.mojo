@@ -27,10 +27,10 @@ from max.gpu.primitives import block
 from max.gpu.primitives import warp
 from max.gpu.primitives.grid_controls import (
     PDL,
-    launch_dependent_grids,
-    pdl_launch_attributes,
-    wait_on_dependent_grids,
     PDLLevel,
+    launch_dependent_grids,
+    pdl_launch_config,
+    wait_on_dependent_grids,
 )
 from max.gpu.host import DeviceContext
 from max.gpu.memory import external_memory
@@ -2863,9 +2863,11 @@ def topk_topp_sampling_from_prob[
                 min_p_ptr,
                 coop_ptr,
                 hist_ptr,
-                grid_dim=batch_size * coop_size,
-                block_dim=block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=batch_size * coop_size,
+                    block_dim=block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
         # `vec_size = gcd(8, d)`, so 8 is the widest case.
@@ -3342,9 +3344,11 @@ def topk_topp_masked_probs[
                 Int32(d),
                 coop_ptr,
                 hist_ptr,
-                grid_dim=batch_size * coop_size,
-                block_dim=block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=batch_size * coop_size,
+                    block_dim=block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
         # `vec_size = gcd(8, d)`, so 8 is the widest case.

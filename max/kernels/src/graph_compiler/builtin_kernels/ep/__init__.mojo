@@ -18,7 +18,7 @@ Expert Parallelism (EP) Communication Kernel.
 
 import extensibility
 from comm.sync import is_p2p_enabled
-from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
+from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_config
 from max.gpu.host import DeviceBuffer, DeviceContext, DeviceContextArray
 from max.gpu.host.info import is_gpu
 from std.memory.pointer import pointer_to_int
@@ -4933,9 +4933,11 @@ struct Struct_ep_fused_silu:
                 output_tensor,
                 input_tensor,
                 row_offsets_tensor,
-                grid_dim=hw_info.sm_count,
-                block_dim=hw_info.max_thread_block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=hw_info.sm_count,
+                    block_dim=hw_info.max_thread_block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
 
@@ -5053,9 +5055,11 @@ struct Struct_ep_fused_silu_mxfp4:
                 input_tensor,
                 row_offsets_tensor,
                 Int32(max_padded_M),
-                grid_dim=hw_info.sm_count,
-                block_dim=hw_info.max_thread_block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=hw_info.sm_count,
+                    block_dim=hw_info.max_thread_block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
 
@@ -5210,9 +5214,11 @@ struct Struct_ep_fused_silu_mxfp6:
                 input_tensor,
                 row_offsets_tensor,
                 Int32(max_padded_M),
-                grid_dim=hw_info.sm_count,
-                block_dim=hw_info.max_thread_block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=hw_info.sm_count,
+                    block_dim=hw_info.max_thread_block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
 
@@ -5334,7 +5340,9 @@ struct Struct_ep_fused_silu_nvfp4:
                 row_offsets_tensor,
                 scales_offsets_tensor,
                 input_scales_tensor,
-                grid_dim=hw_info.sm_count,
-                block_dim=hw_info.max_thread_block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=hw_info.sm_count,
+                    block_dim=hw_info.max_thread_block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )

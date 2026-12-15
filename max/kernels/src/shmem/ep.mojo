@@ -16,7 +16,11 @@
 Helper functions for Expert Parallelism (EP) Communication Kernels.
 """
 
-from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
+from max.gpu.primitives.grid_controls import (
+    PDLLevel,
+    pdl_launch_attributes,
+    pdl_launch_config,
+)
 from max.gpu.host import (
     DeviceContext,
     FuncAttribute,
@@ -1971,12 +1975,13 @@ def ep_combine_wait_kernel_api[
             recv_count_ptr,
             ep_counters,
             my_rank,
-            host_args=(store_fn, router_weights_fn),
-            grid_dim=grid_dim_x,
-            block_dim=hw_info.max_thread_block_size,
-            attributes=pdl_launch_attributes(
-                PDLLevel.ON if n_ranks <= EP_PDL_MAX_RANKS else PDLLevel.OFF
+            execution_config=pdl_launch_config(
+                grid_dim=grid_dim_x,
+                block_dim=hw_info.max_thread_block_size,
+                pdl_level=PDLLevel.ON if n_ranks
+                <= EP_PDL_MAX_RANKS else PDLLevel.OFF,
             ),
+            host_args=(store_fn, router_weights_fn),
         )
 
 

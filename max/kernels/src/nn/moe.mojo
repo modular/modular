@@ -41,7 +41,7 @@ from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.gpu.host.info import is_gpu
@@ -681,9 +681,11 @@ def moe_create_indices[
                         topk_ids.unsafe_ptr(),
                         Int32(total_tokens),
                         Int32(num_experts),
-                        grid_dim=num_ctas,
-                        block_dim=block_threads,
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                        execution_config=pdl_launch_config(
+                            grid_dim=num_ctas,
+                            block_dim=block_threads,
+                            pdl_level=PDLLevel.ON,
+                        ),
                     )
                     comptime scatter = _moe_scatter_kernel[
                         input_type, block_threads, ept
@@ -700,9 +702,11 @@ def moe_create_indices[
                         Int32(total_tokens),
                         Int32(num_experts),
                         Int32(num_ctas),
-                        grid_dim=num_ctas,
-                        block_dim=block_threads,
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                        execution_config=pdl_launch_config(
+                            grid_dim=num_ctas,
+                            block_dim=block_threads,
+                            pdl_level=PDLLevel.ON,
+                        ),
                     )
                     return
 
@@ -739,9 +743,11 @@ def moe_create_indices[
             Optional[MutPointer[Float32, MutAnyOrigin]](),
             Optional[MutPointer[Int32, MutAnyOrigin]](),
             Int32(0),
-            grid_dim=1,
-            block_dim=block_threads,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=1,
+                block_dim=block_threads,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -862,9 +868,11 @@ def moe_create_indices_with_slots[
             Optional(slot_weight_p),
             Optional(scale_slot_p),
             Int32(scale_rows),
-            grid_dim=1,
-            block_dim=block_threads,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=1,
+                block_dim=block_threads,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -1114,9 +1122,11 @@ def _moe_finalize_gather[
             restore_order_rm,
             router_weight_rm,
             valid_rows_rm,
-            grid_dim=(ceildiv(num_tokens * row_chunks, block_threads),),
-            block_dim=(block_threads,),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(ceildiv(num_tokens * row_chunks, block_threads),),
+                block_dim=(block_threads,),
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -1906,10 +1916,12 @@ def router_group_limited[
             expert_bias,
             routed_scaling_factor,
             packed_p,
+            execution_config=pdl_launch_config(
+                grid_dim=num_tokens,
+                block_dim=num_threads,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(scores_input_fn,),
-            grid_dim=num_tokens,
-            block_dim=num_threads,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 
@@ -2922,10 +2934,12 @@ def single_group_router[
             Int32(num_tokens),
             routed_scaling_factor,
             packed_p,
+            execution_config=pdl_launch_config(
+                grid_dim=ceildiv(num_tokens, tokens_per_block),
+                block_dim=num_threads,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(scores_input_fn, bias_input_fn),
-            grid_dim=ceildiv(num_tokens, tokens_per_block),
-            block_dim=num_threads,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 
@@ -3397,9 +3411,14 @@ def sigmoid_gemv_single_group_router[
                     scores,
                     hidden,
                     gate_weight,
-                    grid_dim=(n_routed_experts // 8, ceildiv(num_tokens, 16)),
-                    block_dim=mma_threads,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=(
+                            n_routed_experts // 8,
+                            ceildiv(num_tokens, 16),
+                        ),
+                        block_dim=mma_threads,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
         else:
             _enqueue_router_gemv_partials[n_routed_experts, num_splits](
@@ -3611,9 +3630,11 @@ def _enqueue_router_gemv_partials[
             partials_by_split,
             hidden,
             gate_weight,
-            grid_dim=ceildiv(n_routed_experts * num_splits, warps),
-            block_dim=warp_threads,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=ceildiv(n_routed_experts * num_splits, warps),
+                block_dim=warp_threads,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         return
     comptime gemv = router_gemv_partials_kernel[
@@ -3633,13 +3654,15 @@ def _enqueue_router_gemv_partials[
         partials_by_split,
         hidden,
         gate_weight,
-        grid_dim=(
-            n_routed_experts // tile_experts,
-            num_splits,
-            ceildiv(num_tokens, tile_tokens),
+        execution_config=pdl_launch_config(
+            grid_dim=(
+                n_routed_experts // tile_experts,
+                num_splits,
+                ceildiv(num_tokens, tile_tokens),
+            ),
+            block_dim=gemv_threads,
+            pdl_level=PDLLevel.ON,
         ),
-        block_dim=gemv_threads,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 
@@ -3913,9 +3936,11 @@ def sink_gate_router[
             expert_bias,
             global_scale,
             route_scale,
-            grid_dim=logits.dim(0),
-            block_dim=num_threads,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=logits.dim(0),
+                block_dim=num_threads,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -4211,9 +4236,11 @@ def topk_router[
             expert_bias,
             expert_scale,
             routed_scaling_factor,
-            grid_dim=logits.dim(0),
-            block_dim=num_threads,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=logits.dim(0),
+                block_dim=num_threads,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -4424,10 +4451,12 @@ def single_group_router_eplb[
             log2phy,
             layer_idx,
             routed_scaling_factor,
+            execution_config=pdl_launch_config(
+                grid_dim=num_tokens,
+                block_dim=num_threads,
+                pdl_level=PDLLevel(1),
+            ),
             host_args=(scores_input_fn,),
-            grid_dim=num_tokens,
-            block_dim=num_threads,
-            attributes=pdl_launch_attributes(PDLLevel(1)),
         )
 
 
@@ -4677,7 +4706,9 @@ def eplb_remap[
             logcnt,
             log2phy,
             layer_idx,
-            grid_dim=ceildiv(Int(router_idx.dim(0)), tile_tokens),
-            block_dim=tile_tokens * K,
-            attributes=pdl_launch_attributes(PDLLevel(1)),
+            execution_config=pdl_launch_config(
+                grid_dim=ceildiv(Int(router_idx.dim(0)), tile_tokens),
+                block_dim=tile_tokens * K,
+                pdl_level=PDLLevel(1),
+            ),
         )

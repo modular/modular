@@ -33,7 +33,11 @@ from max.gpu import (
     warp_id,
 )
 from max.gpu.sync import barrier
-from max.gpu.primitives.grid_controls import PDL, pdl_launch_attributes
+from max.gpu.primitives.grid_controls import (
+    PDL,
+    pdl_launch_attributes,
+    pdl_launch_config,
+)
 from max.gpu.host import DeviceAttribute, DeviceContext, FuncAttribute
 from max.gpu.host.info import is_cpu
 from max.gpu.memory import external_memory
@@ -2349,9 +2353,11 @@ def _topk_gpu[
             input_buf_tmp,
             device_local_topk_vals.to_device_buffer(ctx),
             device_local_topk_idxs.to_device_buffer(ctx),
-            grid_dim=grid_dim_stage1,
-            block_dim=block_dim_stage1,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_dim_stage1,
+                block_dim=block_dim_stage1,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         _ = input_buf_tmp^
     else:
@@ -2364,9 +2370,11 @@ def _topk_gpu[
             input_buf.to_device_buffer(ctx),
             device_local_topk_vals.to_device_buffer(ctx),
             device_local_topk_idxs.to_device_buffer(ctx),
-            grid_dim=grid_dim_stage1,
-            block_dim=block_dim_stage1,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_dim_stage1,
+                block_dim=block_dim_stage1,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
     var shared_mem_bytes_2 = _topk_stage2_smem_bytes[dtype](
@@ -2709,9 +2717,11 @@ def topk_gpu[
                     internal_input.to_device_buffer(ctx),
                     internal_out_vals.to_device_buffer(ctx),
                     internal_out_idxs.to_device_buffer(ctx),
-                    grid_dim=internal_bs,
-                    block_dim=warp_size,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=internal_bs,
+                        block_dim=warp_size,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
 
@@ -3607,9 +3617,11 @@ def gumbel_sampling_fused_gpu[
                     counters_ptr,
                     sub_ptr,
                     fallback_ptr,
-                    grid_dim=batch_size * blocks_per_row,
-                    block_dim=block_size,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=batch_size * blocks_per_row,
+                        block_dim=block_size,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 _ = partials_buf^
                 _ = counters_buf^
@@ -3636,9 +3648,11 @@ def gumbel_sampling_fused_gpu[
             Optional[MutPointer[Int32, MutAnyOrigin]](None),
             sub_ptr,
             fallback_ptr,
-            grid_dim=batch_size,
-            block_dim=block_size,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=batch_size,
+                block_dim=block_size,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -3721,9 +3735,11 @@ def gumbel_sampling_gpu[
             input.as_imm(),
             temperature_ptr,
             seed_ptr,
-            grid_dim=hw_info.sm_count,
-            block_dim=hw_info.max_thread_block_size,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=hw_info.sm_count,
+                block_dim=hw_info.max_thread_block_size,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
         # Extract argmax after Gumbel noise application.

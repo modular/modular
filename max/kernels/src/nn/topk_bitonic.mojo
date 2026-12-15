@@ -36,11 +36,7 @@ from max.gpu import (
 )
 from max.gpu.memory import external_memory
 from max.gpu.sync import barrier
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 import max.gpu.primitives.block as block
 import max.gpu.primitives.warp as warp
 from max.gpu.host import DeviceContext, default_accelerator
@@ -4936,9 +4932,11 @@ def _histsel_split_topk[
         Int32(slices),
         Int32(slice_len),
         row_bounds,
-        grid_dim=rows * slices,
-        block_dim=_HSEL_RES_BLOCK,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=rows * slices,
+            block_dim=_HSEL_RES_BLOCK,
+            pdl_level=PDLLevel.ON,
+        ),
     )
     var c_scores = cand_scores.as_imm().as_unsafe_any_origin()
     var c_cols = cand_cols.as_imm().as_unsafe_any_origin()
@@ -4952,9 +4950,11 @@ def _histsel_split_topk[
             Int32(slices),
             Int32(slice_len),
             row_bounds,
-            grid_dim=rows,
-            block_dim=_HSEL_RES_BLOCK,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=rows,
+                block_dim=_HSEL_RES_BLOCK,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         return
     ctx.enqueue_function[_hsplit_merge_kernel[in_dtype, RB, False]](
@@ -4966,10 +4966,12 @@ def _histsel_split_topk[
         Int32(slices),
         Int32(slice_len),
         row_bounds,
-        grid_dim=rows,
-        block_dim=_PTOPK_BLOCK,
-        shared_mem_bytes=_HSEL_SMEM_BYTES,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=rows,
+            block_dim=_PTOPK_BLOCK,
+            shared_mem_bytes=_HSEL_SMEM_BYTES,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -5076,9 +5078,11 @@ def persistent_topk_block[
                 Int32(N),
                 Int32(K),
                 row_bounds,
-                grid_dim=total_seq_len,
-                block_dim=_PTOPK_BLOCK,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=total_seq_len,
+                    block_dim=_PTOPK_BLOCK,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
         else:
             ctx.enqueue_function[
@@ -5090,9 +5094,11 @@ def persistent_topk_block[
                 out_idxs,
                 Int32(N),
                 Int32(K),
-                grid_dim=total_seq_len,
-                block_dim=_PTOPK_BLOCK,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=total_seq_len,
+                    block_dim=_PTOPK_BLOCK,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
     else:
         if row_bounds:
@@ -5108,9 +5114,11 @@ def persistent_topk_block[
             out_idxs,
             Int32(N),
             Int32(K),
-            grid_dim=total_seq_len,
-            block_dim=_PTOPK_BLOCK,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=total_seq_len,
+                block_dim=_PTOPK_BLOCK,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -5672,9 +5680,11 @@ def _persistent_topk_block_split[
                         Int32(K),
                         row_bounds,
                         NullTrace(),
-                        grid_dim=total_seq_len,
-                        block_dim=_HSEL_RES_BLOCK,
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                        execution_config=pdl_launch_config(
+                            grid_dim=total_seq_len,
+                            block_dim=_HSEL_RES_BLOCK,
+                            pdl_level=PDLLevel.ON,
+                        ),
                     )
                     return
                 ctx.enqueue_function[
@@ -5695,9 +5705,11 @@ def _persistent_topk_block_split[
                     Int32(N),
                     Int32(K),
                     NullTrace(),
-                    grid_dim=total_seq_len,
-                    block_dim=_HSEL_RES_BLOCK,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=total_seq_len,
+                        block_dim=_HSEL_RES_BLOCK,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
 
@@ -5727,9 +5739,11 @@ def _persistent_topk_block_split[
                         Int32(K),
                         row_bounds,
                         NullTrace(),
-                        grid_dim=total_seq_len,
-                        block_dim=_HSEL_RES_BLOCK,
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                        execution_config=pdl_launch_config(
+                            grid_dim=total_seq_len,
+                            block_dim=_HSEL_RES_BLOCK,
+                            pdl_level=PDLLevel.ON,
+                        ),
                     )
                     return
                 ctx.enqueue_function[
@@ -5746,9 +5760,11 @@ def _persistent_topk_block_split[
                     Int32(N),
                     Int32(K),
                     NullTrace(),
-                    grid_dim=total_seq_len,
-                    block_dim=_HSEL_RES_BLOCK,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=total_seq_len,
+                        block_dim=_HSEL_RES_BLOCK,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             # Below the crossover the rank's runs would go wide, so this
@@ -5773,9 +5789,11 @@ def _persistent_topk_block_split[
                     Int32(K),
                     row_bounds,
                     NullTrace(),
-                    grid_dim=total_seq_len,
-                    block_dim=_HSEL_RES_BLOCK,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=total_seq_len,
+                        block_dim=_HSEL_RES_BLOCK,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             ctx.enqueue_function[
@@ -5793,9 +5811,11 @@ def _persistent_topk_block_split[
                 Int32(N),
                 Int32(K),
                 NullTrace(),
-                grid_dim=total_seq_len,
-                block_dim=_HSEL_RES_BLOCK,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=total_seq_len,
+                    block_dim=_HSEL_RES_BLOCK,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
         if not hsel_fills_gpu:
@@ -5893,10 +5913,12 @@ def _persistent_topk_block_split[
                         Int32(K),
                         row_bounds,
                         NullTrace(),
-                        grid_dim=total_seq_len,
-                        block_dim=_PTOPK_BLOCK,
-                        shared_mem_bytes=_HSEL_SMEM_BYTES,
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                        execution_config=pdl_launch_config(
+                            grid_dim=total_seq_len,
+                            block_dim=_PTOPK_BLOCK,
+                            shared_mem_bytes=_HSEL_SMEM_BYTES,
+                            pdl_level=PDLLevel.ON,
+                        ),
                     )
                     return
                 ctx.enqueue_function[
@@ -5918,10 +5940,12 @@ def _persistent_topk_block_split[
                     Int32(N),
                     Int32(K),
                     NullTrace(),
-                    grid_dim=total_seq_len,
-                    block_dim=_PTOPK_BLOCK,
-                    shared_mem_bytes=_HSEL_SMEM_BYTES,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=total_seq_len,
+                        block_dim=_PTOPK_BLOCK,
+                        shared_mem_bytes=_HSEL_SMEM_BYTES,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             if case .some(row_bounds) = row_bounds:
@@ -5945,10 +5969,12 @@ def _persistent_topk_block_split[
                     Int32(K),
                     row_bounds,
                     NullTrace(),
-                    grid_dim=total_seq_len,
-                    block_dim=_PTOPK_BLOCK,
-                    shared_mem_bytes=_HSEL_SMEM_BYTES,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=total_seq_len,
+                        block_dim=_PTOPK_BLOCK,
+                        shared_mem_bytes=_HSEL_SMEM_BYTES,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             ctx.enqueue_function[
@@ -5969,10 +5995,12 @@ def _persistent_topk_block_split[
                 Int32(N),
                 Int32(K),
                 NullTrace(),
-                grid_dim=total_seq_len,
-                block_dim=_PTOPK_BLOCK,
-                shared_mem_bytes=_HSEL_SMEM_BYTES,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=total_seq_len,
+                    block_dim=_PTOPK_BLOCK,
+                    shared_mem_bytes=_HSEL_SMEM_BYTES,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             return
 
@@ -5995,10 +6023,12 @@ def _persistent_topk_block_split[
                 Int32(K),
                 row_bounds,
                 NullTrace(),
-                grid_dim=total_seq_len,
-                block_dim=_PTOPK_BLOCK,
-                shared_mem_bytes=_HSEL_SMEM_BYTES,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=total_seq_len,
+                    block_dim=_PTOPK_BLOCK,
+                    shared_mem_bytes=_HSEL_SMEM_BYTES,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             return
         ctx.enqueue_function[
@@ -6017,10 +6047,12 @@ def _persistent_topk_block_split[
             Int32(N),
             Int32(K),
             NullTrace(),
-            grid_dim=total_seq_len,
-            block_dim=_PTOPK_BLOCK,
-            shared_mem_bytes=_HSEL_SMEM_BYTES,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=total_seq_len,
+                block_dim=_PTOPK_BLOCK,
+                shared_mem_bytes=_HSEL_SMEM_BYTES,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         return
 
@@ -6055,9 +6087,11 @@ def _persistent_topk_block_split[
         Int32(N),
         Int32(slice_len),
         Int32(S),
-        grid_dim=total_seq_len * S,
-        block_dim=_PTOPK_BLOCK,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=total_seq_len * S,
+            block_dim=_PTOPK_BLOCK,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
     # Phase 2: reduce the `S` partials per row toward `_MERGE_FANIN` via parallel
@@ -6093,9 +6127,11 @@ def _persistent_topk_block_split[
             Int32(count),
             Int32(count_out),
             Int32(_MERGE_FANIN),
-            grid_dim=total_seq_len * count_out,
-            block_dim=_PTOPK_BLOCK,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=total_seq_len * count_out,
+                block_dim=_PTOPK_BLOCK,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         var tv = src_v
         src_v = dst_v
@@ -6111,9 +6147,11 @@ def _persistent_topk_block_split[
         out_idxs,
         Int32(count),
         Int32(K),
-        grid_dim=total_seq_len,
-        block_dim=_PTOPK_BLOCK,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=total_seq_len,
+            block_dim=_PTOPK_BLOCK,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
     _ = buf_a_v

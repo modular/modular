@@ -54,7 +54,7 @@ from max.gpu.host import (
 )
 from layout.tile_tensor import row_major
 from max.gpu.host.info import is_cpu, is_gpu
-from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
+from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_config
 from kv_cache.types import KVCacheStaticParams, PagedKVCacheCollection
 from layout import (
     ComptimeInt,
@@ -4871,9 +4871,11 @@ struct GatedDeltaConv1dFwd[write_state: Bool = True, silu: Bool = False]:
                 input_row_offsets,
                 conv_output_ragged,
                 qkv_window,
-                grid_dim=(grid_dim_tokens, grid_dim_channels),
-                block_dim=(CONV1D_BLOCK_DIM,),
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=(grid_dim_tokens, grid_dim_channels),
+                    block_dim=(CONV1D_BLOCK_DIM,),
+                    pdl_level=PDLLevel.ON,
+                ),
             )
         else:
             raise Error(
@@ -5166,12 +5168,14 @@ struct GatedDeltaConvReplay:
             conv_rows_tt,
             row_indices_tt,
             replay_offsets_tt,
-            grid_dim=(
-                batch_size * NUM_LAYERS,
-                ceildiv(conv_dim, CONV_REPLAY_BLOCK_DIM),
+            execution_config=pdl_launch_config(
+                grid_dim=(
+                    batch_size * NUM_LAYERS,
+                    ceildiv(conv_dim, CONV_REPLAY_BLOCK_DIM),
+                ),
+                block_dim=(CONV_REPLAY_BLOCK_DIM,),
+                pdl_level=PDLLevel.ON,
             ),
-            block_dim=(CONV_REPLAY_BLOCK_DIM,),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 
@@ -5405,10 +5409,12 @@ struct GatedDeltaRecurrenceFwd:
                 decay_per_token_tt,
                 beta_per_token_tt,
                 input_row_offsets_tt,
-                # One CTA per (batch_item, value_head).
-                grid_dim=(shape.batch_size * shape.num_value_heads,),
-                block_dim=(kVD,),
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    # One CTA per (batch_item, value_head).
+                    grid_dim=(shape.batch_size * shape.num_value_heads,),
+                    block_dim=(kVD,),
+                    pdl_level=PDLLevel.ON,
+                ),
             )
         else:
             raise Error(
@@ -5707,11 +5713,13 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
                             input_row_offsets_tt,
                             ring_tt,
                             ring_slot_idx_tt,
-                            grid_dim=(
-                                shape.batch_size * shape.num_value_heads,
+                            execution_config=pdl_launch_config(
+                                grid_dim=(
+                                    shape.batch_size * shape.num_value_heads,
+                                ),
+                                block_dim=(128,),
+                                pdl_level=PDLLevel.ON,
                             ),
-                            block_dim=(128,),
-                            attributes=pdl_launch_attributes(PDLLevel.ON),
                         )
         if not dispatched:
             raise Error(
@@ -5899,9 +5907,13 @@ struct GatedDeltaStateFold:
                         ring_tt,
                         ring_row_ids_tt,
                         num_accepted_tt,
-                        grid_dim=(batch_size * num_layers * num_value_heads,),
-                        block_dim=(128,),
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                        execution_config=pdl_launch_config(
+                            grid_dim=(
+                                batch_size * num_layers * num_value_heads,
+                            ),
+                            block_dim=(128,),
+                            pdl_level=PDLLevel.ON,
+                        ),
                     )
         if not dispatched:
             raise Error(
@@ -6525,14 +6537,16 @@ def _mamba2_ssd_scan_launch[
                                 query_start_loc_tt,
                                 has_initial_state_tt,
                                 update_state_tt,
-                                host_args=(x_fn, dt_fn, b_fn, c_fn, slot_fn),
-                                grid_dim=(
-                                    ceildiv(head_dim, CH_PER_BLOCK),
-                                    nheads,
-                                    batch,
+                                execution_config=pdl_launch_config(
+                                    grid_dim=(
+                                        ceildiv(head_dim, CH_PER_BLOCK),
+                                        nheads,
+                                        batch,
+                                    ),
+                                    block_dim=(DSTATE_SPLIT, ROWS, 1),
+                                    pdl_level=PDLLevel.ON,
                                 ),
-                                block_dim=(DSTATE_SPLIT, ROWS, 1),
-                                attributes=pdl_launch_attributes(PDLLevel.ON),
+                                host_args=(x_fn, dt_fn, b_fn, c_fn, slot_fn),
                             )
 
     var dstate = Int(B.shape()[2].value())

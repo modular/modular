@@ -111,11 +111,7 @@ from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from max.gpu.host import HIP
 from max.gpu.host import CUDA
 from max.gpu.host.info import B200, _is_sm10x_gpu
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import (
     Coord,
     TensorEngine,
@@ -6413,10 +6409,12 @@ def conv_gpu[
                     _int_coord[2](dilation),
                     _int_coord[2](symmetric_padding),
                     Int32(num_groups),
+                    execution_config=pdl_launch_config(
+                        grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
+                        block_dim=(block_size, block_size),
+                        pdl_level=PDLLevel.ON,
+                    ),
                     host_args=(epilogue_fn,),
-                    grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
-                    block_dim=(block_size, block_size),
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
             else:
                 ctx.enqueue_function[conv_gpu_n](
@@ -6427,9 +6425,11 @@ def conv_gpu[
                     _int_coord[2](dilation),
                     _int_coord[2](symmetric_padding),
                     Int32(num_groups),
-                    grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
-                    block_dim=(block_size, block_size),
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
+                        block_dim=(block_size, block_size),
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 comptime if has_compute_fn:
                     _conv_compute_in_place(output, compute_fn, ctx)

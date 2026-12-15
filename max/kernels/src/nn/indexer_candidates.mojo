@@ -25,11 +25,7 @@ from max.gpu import (
 )
 from max.gpu.host import DeviceContext
 from max.gpu.sync import barrier
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 import max.gpu.primitives.block as block
 import max.gpu.primitives.warp as warp
 
@@ -217,9 +213,11 @@ def indexer_expand_candidates[
         Int32(stop_stride),
         Int32(output_stride),
         Int32(end_stride),
-        grid_dim=rows,
-        block_dim=128,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=rows,
+            block_dim=128,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -326,7 +324,9 @@ def indexer_remap_sparse_columns[
         Int32(block_stride),
         Int32(start_stride),
         Int32(output_stride),
-        grid_dim=(ceildiv(count, 128), rows),
-        block_dim=128,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=(ceildiv(count, 128), rows),
+            block_dim=128,
+            pdl_level=PDLLevel.ON,
+        ),
     )

@@ -32,10 +32,11 @@ from max.gpu.primitives.cluster import (
     cluster_sync,
 )
 from max.gpu.primitives.grid_controls import (
+    PDLLevel,
     launch_dependent_grids,
     pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
-    PDLLevel,
 )
 from max.gpu.host import DeviceContext, Dim, FuncAttribute
 from max.gpu.memory import external_memory
@@ -798,9 +799,11 @@ def topk_topp_masked_probs_cluster[
                 Int32(d),
                 Optional[MutPointer[Int32, MutAnyOrigin]](None),
                 Optional[MutPointer[UInt64, MutAnyOrigin]](None),
-                grid_dim=batch_size,
-                block_dim=block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=batch_size,
+                    block_dim=block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
         # `vec_size = gcd(8, d)`, so 8 is the widest case.
@@ -1735,9 +1738,11 @@ def topk_topp_sampling_from_prob_cluster[
                 min_p_ptr,
                 Optional[MutPointer[Int32, MutAnyOrigin]](None),
                 Optional[MutPointer[UInt64, MutAnyOrigin]](None),
-                grid_dim=batch_size,
-                block_dim=block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=batch_size,
+                    block_dim=block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
         # `vec_size = gcd(8, d)`, so 8 is the widest case.

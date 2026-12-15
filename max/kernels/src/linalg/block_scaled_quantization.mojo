@@ -110,12 +110,11 @@ from std.sys.intrinsics import llvm_intrinsic
 from linalg.matmul.gpu.sm100.block_scaled_dispatch import (
     heuristic_and_outliers_dispatch,
 )
-from max.gpu.primitives.grid_controls import PDLLevel
+from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_config
 from linalg.matmul.gpu.sm100_structured.default.dispatch import DISPATCH_HIT
 from max.gpu.primitives.grid_controls import (
     PDL,
     launch_dependent_grids,
-    pdl_launch_attributes,
     wait_on_dependent_grids,
 )
 from max.runtime.tracing import Trace, TraceLevel, trace_arg, get_safe_task_id
@@ -357,9 +356,11 @@ def quantize_dynamic_scaled_fp4fp8[
         tensor_sf,
         rope_freqs,
         block_amax,
-        block_dim=block_dim,
-        grid_dim=grid_dim,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -1522,14 +1523,16 @@ def quantize_dynamic_scaled_fp4_async[
         output_tma_op,
         scales_tma_op,
         tensor_sf,
-        grid_dim=(
-            ceildiv(M, SF_MN_GROUP_SIZE),
-            ceildiv(N, SF_K_GROUP_SIZE),
-            1,
+        execution_config=pdl_launch_config(
+            grid_dim=(
+                ceildiv(M, SF_MN_GROUP_SIZE),
+                ceildiv(N, SF_K_GROUP_SIZE),
+                1,
+            ),
+            block_dim=(SF_MN_GROUP_SIZE + 32),
+            shared_mem_bytes=smem_use,
+            pdl_level=PDLLevel.ON,
         ),
-        block_dim=(SF_MN_GROUP_SIZE + 32),
-        shared_mem_bytes=smem_use,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 
@@ -2245,13 +2248,15 @@ def grouped_quantize_dynamic_scaled_fp4_async[
             expert_ids,
             sf_tensor,
             row_indices,
-            grid_dim=(
-                Int(scales_tensor.dim[0]()),
-                uceildiv(Int(scales_tensor.dim[1]()), k_tiles_per_block),
-                1,
+            execution_config=pdl_launch_config(
+                grid_dim=(
+                    Int(scales_tensor.dim[0]()),
+                    uceildiv(Int(scales_tensor.dim[1]()), k_tiles_per_block),
+                    1,
+                ),
+                block_dim=(BLOCK_THREADS,),
+                pdl_level=PDLLevel.ON,
             ),
-            block_dim=(BLOCK_THREADS,),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
     if unbatched_blocks >= resident_blocks:
@@ -2826,9 +2831,11 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources[
         expert_ids,
         sf_tensor,
         restore,
-        grid_dim=(num_tokens + Int(scales_offsets.dim(0)), 1, 1),
-        block_dim=(block_threads,),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=(num_tokens + Int(scales_offsets.dim(0)), 1, 1),
+            block_dim=(block_threads,),
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -3398,9 +3405,11 @@ def grouped_quantize_nvfp4_row_amax[
         row_offsets,
         scales_offsets,
         row_indices,
-        grid_dim=(num_blocks, 1, 1),
-        block_dim=(rows_per_block * ctx.default_device_info.warp_size,),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=(num_blocks, 1, 1),
+            block_dim=(rows_per_block * ctx.default_device_info.warp_size,),
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -4923,9 +4932,11 @@ def rms_norm_quantize_mxfp8_q_kv(
         kv_gamma_device.as_unsafe_any_origin(),
         epsilon.cast[DType.bfloat16]().cast[.float32](),
         Int32(num_rows),
-        grid_dim=align_up(num_rows, SF_MN_GROUP_SIZE),
-        block_dim=(q_cols + kv_cols) // 8,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=align_up(num_rows, SF_MN_GROUP_SIZE),
+            block_dim=(q_cols + kv_cols) // 8,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -5503,9 +5514,11 @@ def moe_gather_quantize_mx_amd[
         order_tile,
         Int32(topk),
         Int32(cols),
-        block_dim=block_dim_val,
-        grid_dim=grid_dim_val,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_dim_val,
+            block_dim=block_dim_val,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -6181,9 +6194,11 @@ def moe_sort_gather_quantize_mx_amd[
         Int32(topk),
         Int32(num_slots),
         window,
-        grid_dim=(num_slots, 1, 1),
-        block_dim=(num_cols // 8, 1, 1),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=(num_slots, 1, 1),
+            block_dim=(num_cols // 8, 1, 1),
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -6619,9 +6634,11 @@ def moe_source_scatter_quantize_mx_amd[
         Int32(topk),
         Int32(num_slots),
         window,
-        grid_dim=(num_tokens, 1, 1),
-        block_dim=(num_cols // 8, 1, 1),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=(num_tokens, 1, 1),
+            block_dim=(num_cols // 8, 1, 1),
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 

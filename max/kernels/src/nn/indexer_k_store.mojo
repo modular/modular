@@ -20,11 +20,7 @@ from layout.coord import Coord, Idx
 from layout.layout import Layout as InternalLayout
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 import max.gpu.primitives.warp as warp
 from nn.paged_store_utils import (
     dense_pointer,
@@ -226,9 +222,11 @@ def indexer_k_norm_rope_store[
         Int32(page_size),
         Int32(page_stride),
         epsilon,
-        grid_dim=ceildiv(count, 8),
-        block_dim=128,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=ceildiv(count, 8),
+            block_dim=128,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 

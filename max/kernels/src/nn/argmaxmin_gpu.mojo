@@ -27,7 +27,7 @@ import max.gpu.primitives.warp as warp
 from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
-    pdl_launch_attributes,
+    pdl_launch_config,
 )
 from std.math import abs, align_down, ceildiv, exp, iota, log
 from std.math.uutils import ufloordiv
@@ -873,9 +873,11 @@ def argmax_with_bias_gpu[
                 Int32(split_len),
                 Int32(num_splits),
                 Int32(1) if aligned else Int32(0),
-                grid_dim=(num_rows, num_splits),
-                block_dim=block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=(num_rows, num_splits),
+                    block_dim=block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             ctx.enqueue_function[combine_kernel](
                 output,
@@ -884,9 +886,11 @@ def argmax_with_bias_gpu[
                 part_sums,
                 scores,
                 Int32(num_splits),
-                grid_dim=num_rows,
-                block_dim=combine_block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=num_rows,
+                    block_dim=combine_block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             _ = part_sums^
         else:
@@ -901,9 +905,11 @@ def argmax_with_bias_gpu[
                 Int32(split_len),
                 Int32(num_splits),
                 Int32(1) if aligned else Int32(0),
-                grid_dim=(num_rows, num_splits),
-                block_dim=block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=(num_rows, num_splits),
+                    block_dim=block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             ctx.enqueue_function[combine_kernel](
                 output,
@@ -912,9 +918,11 @@ def argmax_with_bias_gpu[
                 ImmPointer[Scalar[.float32], ImmAnyOrigin].unsafe_dangling(),
                 scores,
                 Int32(num_splits),
-                grid_dim=num_rows,
-                block_dim=combine_block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=num_rows,
+                    block_dim=combine_block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
         _ = part_vals^

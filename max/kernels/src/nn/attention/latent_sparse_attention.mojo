@@ -59,11 +59,7 @@ from max.gpu import WARP_SIZE, block_idx, lane_id, warp_id
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import _is_sm10x_gpu, is_cpu
 import max.gpu.primitives.warp as warp
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 
 from kv_cache.types import (
     KVCacheStaticParams,
@@ -555,9 +551,11 @@ def _latent_sparse_attention_sm100[
         Int32(comp_stride),
         Int32(idx_stride0),
         Int32(idx_stride1),
-        grid_dim=num_rows,
-        block_dim=ctx.default_device_info.warp_size,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=num_rows,
+            block_dim=ctx.default_device_info.warp_size,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
     # FIXME: These views are disjoint cache leaves, but origin tracking cannot
@@ -953,7 +951,9 @@ def latent_sparse_attention_ragged_paged_portable[
             Int32(idx_stride0),
             Int32(idx_stride1),
             scale,
-            grid_dim=(num_rows, ceildiv(num_heads, heads_per_block)),
-            block_dim=warp_size * warps_per_block,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(num_rows, ceildiv(num_heads, heads_per_block)),
+                block_dim=warp_size * warps_per_block,
+                pdl_level=PDLLevel.ON,
+            ),
         )

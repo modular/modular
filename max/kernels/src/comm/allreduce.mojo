@@ -138,7 +138,7 @@ from max.gpu.sync import barrier
 from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
-    pdl_launch_attributes,
+    pdl_launch_config,
 )
 from max.gpu.host import (
     DeviceBuffer,
@@ -2028,13 +2028,15 @@ def _allreduce_lamport_p2p[
             Int32(num_elements),
             Int32(my_rank),
             host_args=(output_lambda,),
-            grid_dim=clamp(
-                ceildiv(part_packs, LAMPORT_TWO_SHOT_BLOCK_SIZE),
-                1,
-                dispatch_config.num_blocks,
+            execution_config=pdl_launch_config(
+                grid_dim=clamp(
+                    ceildiv(part_packs, LAMPORT_TWO_SHOT_BLOCK_SIZE),
+                    1,
+                    dispatch_config.num_blocks,
+                ),
+                block_dim=LAMPORT_TWO_SHOT_BLOCK_SIZE,
+                pdl_level=pdl_level,
             ),
-            block_dim=LAMPORT_TWO_SHOT_BLOCK_SIZE,
-            attributes=pdl_launch_attributes(pdl_level),
         )
         return
 
@@ -2176,10 +2178,12 @@ def _enqueue_lamport[
         rank_sigs,
         Int32(num_elements),
         Int32(my_rank),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_size,
+            block_dim=BLOCK_SIZE,
+            pdl_level=pdl_level,
+        ),
         host_args=(output_lambda,),
-        grid_dim=grid_size,
-        block_dim=BLOCK_SIZE,
-        attributes=pdl_launch_attributes(pdl_level),
     )
 
 
@@ -2405,10 +2409,12 @@ def _allreduce_p2p[
             group_sigs,
             Int32(num_elements),
             Int32(loc_rank),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_size,
+                block_dim=BLOCK_SIZE,
+                pdl_level=pdl_level,
+            ),
             host_args=(output_lambda,),
-            grid_dim=grid_size,
-            block_dim=BLOCK_SIZE,
-            attributes=pdl_launch_attributes(pdl_level),
         )
     else:
         # Each 2-stage thread handles SIMD vectors of this rank's 1/group_size
@@ -2444,10 +2450,12 @@ def _allreduce_p2p[
             group_sigs,
             Int32(num_elements),
             Int32(loc_rank),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_size,
+                block_dim=block_size,
+                pdl_level=pdl_level,
+            ),
             host_args=(output_lambda,),
-            grid_dim=grid_size,
-            block_dim=block_size,
-            attributes=pdl_launch_attributes(pdl_level),
         )
 
 

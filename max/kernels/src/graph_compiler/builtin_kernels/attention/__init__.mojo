@@ -29,7 +29,7 @@ import extensibility
 from max.gpu.host import DeviceBuffer, DeviceContext
 from layout import Coord, Idx
 from layout.tile_tensor import row_major as tt_row_major
-from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
+from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_config
 from kv_cache.paged_sparse_kv_index_remap import (
     NoRemap,
     PagedKVRemap,
@@ -288,9 +288,11 @@ struct MLAKPoolExpandTopK:
             iro_tt.as_imm(),
             clen_tt.as_imm(),
             Int32(total_seq_len),
-            grid_dim=(total_seq_len, 1, 1),
-            block_dim=(KPOOL_EXPAND_BLOCK_SIZE, 1, 1),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(total_seq_len, 1, 1),
+                block_dim=(KPOOL_EXPAND_BLOCK_SIZE, 1, 1),
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -395,9 +397,11 @@ struct MLAKPoolCompress:
             iro_tt.as_imm(),
             pro_tt.as_imm(),
             clen_tt.as_imm(),
-            grid_dim=(total_pools, 1, 1),
-            block_dim=(head_dim, 1, 1),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(total_pools, 1, 1),
+                block_dim=(head_dim, 1, 1),
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -503,9 +507,11 @@ struct MLAKPoolSeedTail:
             clen_tt.as_imm(),
             slot_tt.as_imm(),
             Int32(batch_size),
-            grid_dim=(batch_size, 1, 1),
-            block_dim=(head_dim, 1, 1),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(batch_size, 1, 1),
+                block_dim=(head_dim, 1, 1),
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -803,9 +809,11 @@ struct MLAKPoolRingClose:
             clen_tt.as_imm(),
             slot_tt.as_imm(),
             Int32(batch_size),
-            grid_dim=(batch_size, 1, 1),
-            block_dim=(head_dim, 1, 1),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(batch_size, 1, 1),
+                block_dim=(head_dim, 1, 1),
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 

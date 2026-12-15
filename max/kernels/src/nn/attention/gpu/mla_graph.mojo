@@ -42,7 +42,7 @@ from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.gpu.host import DeviceBuffer, DeviceContext, GridBlockLaunchConfig
@@ -1507,10 +1507,12 @@ def mla_fused_rope_rmsnorm_quantization[
             k_cache,
             epsilon,
             Int32(dcp_rank),
+            execution_config=pdl_launch_config(
+                grid_dim=(n_rope_blocks + n_rms_blocks, num_workers, 1),
+                block_dim=block_size,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(kv_input_fn,),
-            grid_dim=(n_rope_blocks + n_rms_blocks, num_workers, 1),
-            block_dim=block_size,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
         return
 
@@ -1547,10 +1549,12 @@ def mla_fused_rope_rmsnorm_quantization[
         gamma.as_imm(),
         k_cache,
         epsilon,
+        execution_config=pdl_launch_config(
+            grid_dim=(n_rope_blocks + n_rms_blocks, num_workers, 1),
+            block_dim=block_size,
+            pdl_level=PDLLevel.ON,
+        ),
         host_args=(kv_input_fn,),
-        grid_dim=(n_rope_blocks + n_rms_blocks, num_workers, 1),
-        block_dim=block_size,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 
@@ -2215,13 +2219,15 @@ def mla_absorb_q_rope_rmsnorm[
         ssmax_s,
         ssmax_b,
         host_args=(kv_input_fn,),
-        grid_dim=(
-            n_rope_blocks + n_rms_blocks + absorb_blocks,
-            num_workers,
-            1,
+        execution_config=pdl_launch_config(
+            grid_dim=(
+                n_rope_blocks + n_rms_blocks + absorb_blocks,
+                num_workers,
+                1,
+            ),
+            block_dim=block_size,
+            pdl_level=PDLLevel.ON,
         ),
-        block_dim=block_size,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 

@@ -46,7 +46,7 @@ from max.gpu.primitives import block
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from layout import Coord, Idx, TensorLayout, TileTensor, row_major
@@ -383,9 +383,11 @@ def _reducescatter_rmsnorm_launch[
         Int32(cols),
         rank_sigs,
         Int32(my_rank),
-        grid_dim=grid_size,
-        block_dim=block_dim,
-        attributes=pdl_launch_attributes(pdl_level),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_size,
+            block_dim=block_dim,
+            pdl_level=pdl_level,
+        ),
     )
 
 

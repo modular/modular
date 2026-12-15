@@ -29,7 +29,7 @@ from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
 )
 from std.collections import Optional, OptionalReg
 from kv_cache.context_parallel import ContextParallelLayout
@@ -4676,9 +4676,11 @@ def kv_cache_row_offsets_ragged_paged(
         cache_row_offsets,
         input_row_offsets,
         cache_lengths,
-        grid_dim=max(ceildiv(batch_size, 128), 1),
-        block_dim=128,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=max(ceildiv(batch_size, 128), 1),
+            block_dim=128,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
