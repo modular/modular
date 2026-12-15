@@ -320,6 +320,28 @@ dragonfly_py_test(
     ],
 )
 
+# Runs in presubmit; records Module V3's graph on CPU and replays it on QAIC.
+dragonfly_py_test(
+    name = "test_full",
+    srcs = ["test_full.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    # The eager interpreter loads its Mojo-backed package at runtime.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max:interpreter",
+        "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/nn",
+        requirement("numpy"),
+    ],
+)
+
 # Two allreduce groups of one size in one graph, as pipeline stages of TP
 # groups run. Needs 16 devices.
 dragonfly_py_test(
