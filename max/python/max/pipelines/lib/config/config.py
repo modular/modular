@@ -1587,7 +1587,10 @@ class PipelineConfig(ConfigFileModel):
         resolved_task = args.task
         if resolved_task == PipelineTask.UNDEFINED:
             resolved_task = (
-                find_architecture_task(denoising_arch_name)
+                find_architecture_task(
+                    denoising_arch_name,
+                    prefer_module_v3=args.runtime.prefer_module_v3,
+                )
                 or PipelineTask.TEXT_GENERATION
             )
         # Resolve the preference before the first lookup, so the denoising

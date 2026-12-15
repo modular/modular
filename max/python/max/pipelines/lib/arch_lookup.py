@@ -1115,16 +1115,21 @@ class ArchLookup:
             community_extra=extra,
         )
 
-    def find_architecture_task(self, name: str | None) -> PipelineTask | None:
+    def find_architecture_task(
+        self, name: str | None, *, prefer_module_v3: bool = False
+    ) -> PipelineTask | None:
         """Returns the task an architecture name registers, and ``None`` if none.
 
         Used when a caller did not state a task, such as ``--task`` left unset,
         so architecture lookups constrain by the task the checkpoint actually
         serves instead of guessing text generation. Reads ``name`` first and
-        then its other ``_ModuleV3`` variant.
+        then its other ``_ModuleV3`` variant. With ``prefer_module_v3``, reads
+        the ``_ModuleV3`` variant first.
 
         Args:
             name: The architecture name to look up.
+            prefer_module_v3: Read the ``_ModuleV3`` variant of ``name``
+                before ``name``.
 
         Returns:
             The task registered under ``name``, text generation when several
@@ -1137,7 +1142,13 @@ class ArchLookup:
         """
         if name is None:
             return None
-        tasks = self.tasks_for(name, other_variant=True)
+        tasks: list[PipelineTask] = []
+        if prefer_module_v3:
+            tasks = self._tasks_registered_as(
+                name if name.endswith("_ModuleV3") else name + "_ModuleV3"
+            )
+        if not tasks:
+            tasks = self.tasks_for(name, other_variant=True)
         self.check_community_text_task(name, tasks)
         if len(tasks) == 1:
             return tasks[0]
@@ -1332,16 +1343,21 @@ def find_architecture(
     return ARCH_LOOKUP.find(name, prefer_module_v3=prefer_module_v3, task=task)
 
 
-def find_architecture_task(name: str | None) -> PipelineTask | None:
+def find_architecture_task(
+    name: str | None, *, prefer_module_v3: bool = False
+) -> PipelineTask | None:
     """Returns the task an architecture name registers, and ``None`` if none.
 
     Used when a caller did not state a task, such as ``--task`` left unset, so
     architecture lookups constrain by the task the checkpoint actually serves
     instead of guessing text generation. Reads ``name`` first and then its
-    other ``_ModuleV3`` variant.
+    other ``_ModuleV3`` variant. With ``prefer_module_v3``, reads the
+    ``_ModuleV3`` variant first.
 
     Args:
         name: The architecture name to look up.
+        prefer_module_v3: Read the ``_ModuleV3`` variant of ``name`` before
+            ``name``.
 
     Returns:
         The task registered under ``name``, text generation when several
@@ -1352,7 +1368,9 @@ def find_architecture_task(name: str | None) -> PipelineTask | None:
             needs an extra that is not installed, and only another task's
             declaration is registered.
     """
-    return ARCH_LOOKUP.find_architecture_task(name)
+    return ARCH_LOOKUP.find_architecture_task(
+        name, prefer_module_v3=prefer_module_v3
+    )
 
 
 def import_custom_architectures(custom_architectures: list[str]) -> None:
