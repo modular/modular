@@ -395,6 +395,51 @@ kgen.func @float_literal_convert_overflow()
     : !kgen.scalar<f32>, !kgen.scalar<f32>, !kgen.scalar<f16>, !kgen.scalar<f8e4m3fn>, !kgen.scalar<f8e4m3fn>, !kgen.scalar<f8e4m3fn>, !kgen.scalar<f8e4m3fn>, !kgen.scalar<f8e4m3fn>
 }
 
+// CHECK-LABEL: @float_literal_convert_fnuz
+kgen.func @float_literal_convert_fnuz()
+  -> (!kgen.scalar<f8e4m3fnuz>, !kgen.scalar<f8e4m3fnuz>, !kgen.scalar<f8e4m3fnuz>,
+      !kgen.scalar<f8e4m3fnuz>, !kgen.scalar<f8e4m3fnuz>, !kgen.scalar<f8e5m2fnuz>,
+      !kgen.scalar<f8e5m2fnuz>, !kgen.scalar<f8e4m3fn>) {
+  // The fnuz formats have no negative zero: 0x80 is their NaN. A negative
+  // literal that rounds away to zero gives +0.0. Equal results fold to one
+  // constant, so the return line maps them.
+  // CHECK-DAG: [[ZERO:%.*]] = kgen.param.constant: scalar<f8e4m3fnuz> = <"0">
+  // CHECK-DAG: [[MINUSS:%.*]] = kgen.param.constant: scalar<f8e4m3fnuz> = <"-9.76E-4">
+  // CHECK-DAG: [[ZERO2:%.*]] = kgen.param.constant: scalar<f8e5m2fnuz> = <"0">
+  // CHECK-DAG: [[NEGZERO:%.*]] = kgen.param.constant: scalar<f8e4m3fn> = <"-0">
+  // CHECK: hlcf.return
+
+  // f8e4m3fnuz's smallest subnormal s is 2**-10. Below s/2, and the positive
+  // twin.
+  // CHECK-SAME: [[ZERO]]
+  %r1 = kgen.param.constant: scalar<f8e4m3fnuz> = <#pop<float_literal_convert<#pop.float_literal<-1|10000000000>>>>
+  // CHECK-SAME: [[ZERO]]
+  %r2 = kgen.param.constant: scalar<f8e4m3fnuz> = <#pop<float_literal_convert<#pop.float_literal<1|10000000000>>>>
+
+  // Exactly -s/2 is a tie that rounds to zero.
+  // CHECK-SAME: [[ZERO]]
+  %r3 = kgen.param.constant: scalar<f8e4m3fnuz> = <#pop<float_literal_convert<#pop.float_literal<-1|2048>>>>
+
+  // Between s/2 and s, and -s itself: both give -s.
+  // CHECK-SAME: [[MINUSS]]
+  %r4 = kgen.param.constant: scalar<f8e4m3fnuz> = <#pop<float_literal_convert<#pop.float_literal<-3|4096>>>>
+  // CHECK-SAME: [[MINUSS]]
+  %r5 = kgen.param.constant: scalar<f8e4m3fnuz> = <#pop<float_literal_convert<#pop.float_literal<-1|1024>>>>
+
+  // f8e5m2fnuz, whose s is 2**-17: below s/2, and exactly -s/2.
+  // CHECK-SAME: [[ZERO2]]
+  %r6 = kgen.param.constant: scalar<f8e5m2fnuz> = <#pop<float_literal_convert<#pop.float_literal<-1|10000000000>>>>
+  // CHECK-SAME: [[ZERO2]]
+  %r7 = kgen.param.constant: scalar<f8e5m2fnuz> = <#pop<float_literal_convert<#pop.float_literal<-1|262144>>>>
+
+  // A format that does have a negative zero keeps it.
+  // CHECK-SAME: [[NEGZERO]]
+  %r8 = kgen.param.constant: scalar<f8e4m3fn> = <#pop<float_literal_convert<#pop.float_literal<-1|10000000000>>>>
+
+  hlcf.return %r1, %r2, %r3, %r4, %r5, %r6, %r7, %r8
+    : !kgen.scalar<f8e4m3fnuz>, !kgen.scalar<f8e4m3fnuz>, !kgen.scalar<f8e4m3fnuz>, !kgen.scalar<f8e4m3fnuz>, !kgen.scalar<f8e4m3fnuz>, !kgen.scalar<f8e5m2fnuz>, !kgen.scalar<f8e5m2fnuz>, !kgen.scalar<f8e4m3fn>
+}
+
 // CHECK-LABEL: @float_e4m3_literal_convert
 kgen.func @float_e4m3_literal_convert()
   -> (!kgen.scalar<f8e4m3fn>, !kgen.scalar<f8e4m3fn>, !kgen.scalar<f8e4m3fn>) {

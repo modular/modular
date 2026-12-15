@@ -96,3 +96,8 @@ This version is still a work in progress.
   directory is removed, even if removing it fails. Previously
   `TemporaryDirectory` discarded the error whenever cleanup succeeded, so a
   failed assertion inside the block could not fail a test.
+
+- [#7831](https://github.com/modular/modular/issues/7831) - A negative
+  `Float8_e4m3fnuz` or `Float8_e5m2fnuz` literal that rounds away to zero, such
+  as `Float8_e4m3fnuz(-1e-10)`, is now `0.0` instead of NaN. These formats have
+  no negative zero, and the sign bit alone is their NaN.

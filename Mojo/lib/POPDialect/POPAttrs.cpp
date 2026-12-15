@@ -490,6 +490,11 @@ floatLiteralConvertGetBitstring(const IPRational &input,
       input.getNumerator() < 0 && APFloat::semanticsHasSignedRepr(fltSemantics);
   APInt signBits = APInt(totalLength, negativeSign ? 1 : 0);
   signBits = signBits << (totalLength - 1);
+  // The fnuz formats have no negative zero, and the sign bit alone is their
+  // NaN, so a value that rounds away to zero gives +0.0 there.
+  APInt zeroBits = APFloat(fltSemantics, signBits).isNaN()
+                       ? APInt(totalLength, 0)
+                       : signBits;
 
   IPInt initialNumerator = input.getNumerator().abs();
   const IPInt &denominator = input.getDenominator();
@@ -613,7 +618,7 @@ floatLiteralConvertGetBitstring(const IPRational &input,
       // We could let this fall through and be handled by the shifting and bit
       // mangling, but at this point we know that every bit is zero except
       // (maybe) the sign.
-      return signBits;
+      return zeroBits;
     }
     IPInt shiftBits = minExponent - exponent;
     IPInt shiftTag = IPInt(1) << (IPInt(significand.getAPInt().getBitWidth()) -
@@ -657,6 +662,11 @@ floatLiteralConvertGetBitstring(const IPRational &input,
   // top of the type has no room for.
   exponentBits.insertBits(exponent.getAPInt().zextOrTrunc(exponentLength),
                           mantissaLength);
+
+  // An all-zero exponent field and mantissa mean zero only where the format
+  // has a zero. In Float8E8M0FNU that pattern is 2**-127.
+  if (hasZero && exponentBits.isZero() && mantissaBits.isZero())
+    return zeroBits;
 
   // Combine pieces to get final bit string: <sign><exponent><mantissa>.
   APInt bits = signBits | exponentBits | mantissaBits;
