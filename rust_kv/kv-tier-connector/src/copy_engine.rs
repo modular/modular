@@ -284,14 +284,20 @@ impl ComputeGate {
             events.push(ev);
         }
     }
+    /// Orders each stream's later copies after its device's compute event.
+    /// On ROCm this blocks the calling thread; see [`gpu::order_after_event`].
     pub fn wait(&self, streams: &[Stream]) {
         self.arm();
+        // Copy the handles out: on ROCm the wait blocks, and other lanes
+        // sharing this gate shouldn't queue on the lock meanwhile. The events
+        // live until `self` drops, which can't happen while it is borrowed.
         let events = self
             .events
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         for (stream, event) in streams.iter().zip_eq(events.iter()) {
-            gpu::stream_wait_event(*stream, *event);
+            gpu::order_after_event(*stream, *event);
         }
     }
 }

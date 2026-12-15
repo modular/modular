@@ -99,7 +99,7 @@ type HipStreamDestroy = unsafe extern "C" fn(u64) -> i32;
 type HipEventCreate = unsafe extern "C" fn(*mut u64, u32) -> i32;
 type HipEventDestroy = unsafe extern "C" fn(u64) -> i32;
 type HipEventRecord = unsafe extern "C" fn(u64, u64) -> i32;
-type HipStreamWaitEvent = unsafe extern "C" fn(u64, u64, u32) -> i32;
+type HipEventSync = unsafe extern "C" fn(u64) -> i32;
 type HipMemcpyHtoD = unsafe extern "C" fn(u64, *mut c_void, usize, u64) -> i32;
 type HipMemcpyDtoH = unsafe extern "C" fn(*mut c_void, u64, usize, u64) -> i32;
 type HipStreamSync = unsafe extern "C" fn(u64) -> i32;
@@ -117,7 +117,7 @@ struct HipApi {
     event_create: HipEventCreate,
     event_destroy: HipEventDestroy,
     event_record: HipEventRecord,
-    stream_wait_event: HipStreamWaitEvent,
+    event_sync: HipEventSync,
     memcpy_htod: HipMemcpyHtoD,
     memcpy_dtoh: HipMemcpyDtoH,
     stream_sync: HipStreamSync,
@@ -235,7 +235,7 @@ fn load_hip() -> Result<HipApi> {
         event_create: load_sym!(lib, b"hipEventCreateWithFlags\0", HipEventCreate),
         event_destroy: load_sym!(lib, b"hipEventDestroy\0", HipEventDestroy),
         event_record: load_sym!(lib, b"hipEventRecord\0", HipEventRecord),
-        stream_wait_event: load_sym!(lib, b"hipStreamWaitEvent\0", HipStreamWaitEvent),
+        event_sync: load_sym!(lib, b"hipEventSynchronize\0", HipEventSync),
         memcpy_htod: load_sym!(lib, b"hipMemcpyHtoDAsync\0", HipMemcpyHtoD),
         memcpy_dtoh: load_sym!(lib, b"hipMemcpyDtoHAsync\0", HipMemcpyDtoH),
         stream_sync: load_sym!(lib, b"hipStreamSynchronize\0", HipStreamSync),
@@ -429,10 +429,12 @@ pub fn new_copy_stream(ctx: &DeviceCtx) -> Result<Stream> {
             // A normal-priority copy stream can land on the queue that holds
             // MAX's compute stream, so each copy waits for the compute work
             // queued ahead of it. Under overlap that queue never drains and
-            // offloads fall a step behind per block. The greatest priority
-            // draws from a separate queue pool, which MAX's compute stream
-            // (normal priority unless hip_main_stream_priority=high) does not
-            // use.
+            // offloads fall a step behind per block. The least priority draws
+            // from a separate pool that nothing else in MAX uses.
+            //
+            // Not the greatest priority: the driver applies stream priority
+            // to the hardware queue, and a high-priority queue waiting on
+            // lower-priority work is a priority inversion.
             let (mut least, mut greatest) = (0i32, 0i32);
             // SAFETY: bound device is current; out-params initialized.
             let rc = unsafe { (a.stream_priority_range)(&mut least, &mut greatest) };
@@ -442,7 +444,7 @@ pub fn new_copy_stream(ctx: &DeviceCtx) -> Result<Stream> {
                 )));
             }
             // SAFETY: bound device is current; out-param initialized.
-            unsafe { (a.stream_create_with_priority)(&mut stream, STREAM_NON_BLOCKING, greatest) }
+            unsafe { (a.stream_create_with_priority)(&mut stream, STREAM_NON_BLOCKING, least) }
         }
     };
     if rc != SUCCESS {
@@ -511,16 +513,24 @@ pub fn record_compute_event(ctx: &DeviceCtx, main_stream: u64) -> Event {
     record_compute_event_parts(ctx, main_stream, None).0
 }
 
-/// Makes `aux` wait on `event` (an aux-stream enqueue). Aborts on failure.
-pub fn stream_wait_event(aux: Stream, event: Event) {
+/// Orders `aux`'s later work after `event`. Aborts on failure.
+///
+/// On CUDA this enqueues a wait on `aux`. On ROCm it blocks the calling lane
+/// thread until `event` completes and enqueues nothing: a stream wait there
+/// makes the copy queue wait on the compute queue, which can hang the device.
+/// The lane blocks on its copies right after this anyway, so the host wait
+/// costs one wakeup.
+pub fn order_after_event(aux: Stream, event: Event) {
     let rc = match require_backend() {
         Backend::Cuda(a) => {
             // SAFETY: valid stream + event handles; thread-safe enqueue.
             unsafe { (a.stream_wait_event)(aux, event, 0) }
         }
         Backend::Hip(a) => {
-            // SAFETY: valid stream + event handles; thread-safe enqueue.
-            unsafe { (a.stream_wait_event)(aux, event, 0) }
+            let _ = aux;
+            // SAFETY: valid event handle, recorded before the gate reached
+            // this lane; thread-safe.
+            unsafe { (a.event_sync)(event) }
         }
     };
     if rc != SUCCESS {
