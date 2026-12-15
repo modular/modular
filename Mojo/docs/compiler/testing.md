@@ -96,6 +96,13 @@ library, making tests faster and more isolated.
 # RUN: %mojo-build --target-accelerator="nvidia:sm_90a" %s -o %t
 ```
 
+The Mojo compiler doesn't have NVIDIA support built in. It comes from the NVPTX
+compiler plugin, and Bazel passes that plugin to the compiler only when the
+build targets an NVIDIA GPU. In any other build, a RUN line like the last one
+above fails. To run it on every host, add `//Mojo:mojo-compiler-nvptx-plugin` to
+the suite's `data` and set `MODULAR_COMPILER_PLUGINS` to its path.
+`Mojo/test/mojo-integration/BUILD.bazel` shows how.
+
 ### Transform tests (kgen/transforms)
 
 ```bash
