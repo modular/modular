@@ -921,7 +921,7 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
 
     steady_state_filtering: bool = Field(
         default=True,
-        description="Report metrics over an auto-detected steady-state window, with per-request latency outlier rejection. With --no-steady-state-filtering, report over every successful request instead (after manual filters such as --skip-first-n-requests and --skip-last-n-requests) and with no outlier rejection.",
+        description="Report metrics over every request in an auto-detected steady-state window. With --no-steady-state-filtering, report over every successful request instead (after manual filters such as --skip-first-n-requests and --skip-last-n-requests).",
         json_schema_extra={"group": "Traffic Control"},
     )
 

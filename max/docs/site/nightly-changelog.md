@@ -50,6 +50,12 @@ This version is still a work in progress.
   same tokens on every run. `--no-deterministic` lets those ops take faster
   kernels without that guarantee.
 
+- `max benchmark` no longer drops per-request latency outliers inside the
+  steady-state window, so TTFT, TPOT, ITL and latency percentiles cover every
+  request in that window and the tail percentiles include the slowest ones.
+  The steady-state window itself is unchanged. The `num_outliers_rejected`
+  result field is removed.
+
 ## Python API
 
 ## C API
