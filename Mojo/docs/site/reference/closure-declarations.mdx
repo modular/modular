@@ -339,10 +339,10 @@ def main():
 Thinness decides where a callable can go. A thin closure is a plain function
 pointer with one concrete type and no ties to the enclosing scope. It can be
 stored in a field, reassigned to another function with the same signature,
-returned from a function, passed as a compile-time parameter, and, with
-`abi(.c)`, handed to C as a callback. A capturing closure can do none of
-these. It travels only as a `Some[...]` argument or through a type parameter,
-and only while its captures stay alive.
+returned from a function, passed as a compile-time parameter declared with a
+`thin` function type, and, with `abi(.c)`, handed to C as a callback. A
+capturing closure can do none of these. It travels only as a `Some[...]`
+argument or through a type parameter, and only while its captures stay alive.
 
 A thin closure can be returned through a `thin` return type:
 
