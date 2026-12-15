@@ -31,7 +31,6 @@ _TESTBED_DEPS = [
     "//max/python/max/pipelines/architectures/autoencoders",
     "//max/python/max/pipelines/architectures/gemma_common",
     "//max/python/max/pipelines/architectures/gemma4",
-    "//max/python/max/pipelines/architectures/gpt_oss",
     "//max/python/max/pipelines/architectures/olmo2",
     "//max/python/max/pipelines/architectures/qwen2_5vl",
     "//max/python/max/pipelines/architectures/qwen3_common",
@@ -92,7 +91,6 @@ exports_files([
     "bench_attention_fp8.yaml",
     "bench_gemma4_attention.yaml",
     "bench_gemma3_attention.yaml",
-    "bench_gpt_oss_attention.yaml",
     "bench_olmo2_attention.yaml",
     "bench_qwen3_attention.yaml",
 ])
@@ -178,9 +176,6 @@ _HARNESS_TESTS = {
     # TODO(KERN-2749): Re-enable on AMD once graph compiler supports
     # sliding window attention and QK norm on MI355.
     "harness_gemma4_attention": _NVIDIA_ONLY,
-    # TODO(KERN-2751): Re-enable on AMD once flash_attention[sink=True]
-    # produces correct results on MI355.
-    "harness_gpt_oss_attention": _NVIDIA_ONLY,
     "harness_olmo2_attention": _GPU_CONSTRAINTS,
     "harness_qwen2_5vl_attention": _GPU_CONSTRAINTS,
     "harness_qwen3_attention": _GPU_CONSTRAINTS,

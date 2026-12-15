@@ -10,6 +10,11 @@ This version is still a work in progress.
 
 ## Models
 
+- GPT-OSS is now served by the ModuleV3 `gpt_oss_modulev3` architecture. It
+  supports bfloat16 and float16; the MXFP4 (`float4_e2m1fnx2`) encoding of the
+  `openai/gpt-oss-20b` and `openai/gpt-oss-120b` checkpoints is no longer
+  served. Use the bfloat16 `unsloth/gpt-oss-20b-BF16` checkpoint instead.
+
 - DeepSeek-V3 and Kimi-K2.5 speculative decoding now needs
   `data_parallel_degree=1`. Under data parallelism, the speculative drivers
   verify each replica's drafts on the replica's first device, and these targets

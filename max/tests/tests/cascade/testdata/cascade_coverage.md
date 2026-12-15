@@ -58,7 +58,6 @@ it. `--legacy` serves every model on the legacy server.
 | Gemma4UnifiedForConditionalGeneration_ModuleV3 | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Glm5NextForConditionalGeneration_ModuleV3      | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach                                                                                 |
 | GlmMoeDsaForCausalLM                           | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| GptOssForCausalLM                              | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | GptOssForCausalLM_ModuleV3                     | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | GraniteForCausalLM                             | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | GraniteForCausalLM_ModuleV3                    | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |

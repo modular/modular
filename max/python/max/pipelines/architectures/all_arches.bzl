@@ -44,7 +44,6 @@ ALL_ARCHITECTURES = [
     "//max/python/max/pipelines/architectures/gemma4_modulev3",
     "//max/python/max/pipelines/architectures/glm5_1_modulev3",
     "//max/python/max/pipelines/architectures/glm5_next",
-    "//max/python/max/pipelines/architectures/gpt_oss",
     "//max/python/max/pipelines/architectures/gpt_oss_modulev3",
     "//max/python/max/pipelines/architectures/granite",
     "//max/python/max/pipelines/architectures/granite_modulev3",

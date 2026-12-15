@@ -20,7 +20,8 @@ from collections.abc import Sequence
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import MultiKVCacheParams
-from max.pipelines.lib import KVCacheConfig, PipelineConfig
+from max.pipelines.kv_cache.config import KVCacheConfig
+from max.pipelines.lib.config import PipelineConfig
 
 
 def hybrid_swa_full_kv_params(

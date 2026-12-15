@@ -291,7 +291,6 @@ def register_all_models() -> None:
             ".glm5_1_modulev3",
             "glm5_1_modulev3_arch",
         ),
-        _LazyArch("GptOssForCausalLM", ".gpt_oss", "gpt_oss_arch"),
         _LazyArch(
             "GptOssForCausalLM_ModuleV3",
             ".gpt_oss_modulev3",
