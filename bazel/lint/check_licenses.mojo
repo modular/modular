@@ -48,6 +48,14 @@ def is_ignored_file(filename: StringSpan) -> Bool:
     if filename == "max/python/max/serve/schemas/openai.py":
         return True
 
+    # Third-party code that keeps its owner's notice, as listed in
+    # plugins/dragonfly/THIRD_PARTY_LICENSES.toml.
+    comptime dragonfly = "plugins/dragonfly/"
+    if filename.startswith(dragonfly + "qaic_sdk/"):
+        return True
+    if filename.startswith(dragonfly + "qaic_plugin/mojo/qaic_std/_qhmath/"):
+        return True
+
     return False
 
 
