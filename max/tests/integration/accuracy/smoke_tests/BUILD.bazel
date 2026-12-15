@@ -21,7 +21,7 @@ modular_py_library(
     testonly = True,
     srcs = [
         "eval_runner.py",
-        "lm_eval_with_finish_reasons.py",
+        "lm_eval_wrapper.py",
     ],
     data = glob([
         "tasks/**",

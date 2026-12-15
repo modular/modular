@@ -21,6 +21,7 @@ from smoke_tests.eval_runner import (
     get_num_tokens_generated,
     get_spec_decode_acceptance_totals,
 )
+from smoke_tests.lm_eval_wrapper import time_to_fraction_done
 
 
 @pytest.mark.parametrize(
@@ -97,3 +98,24 @@ def test_acceptance_length_delta_adds_bonus_token() -> None:
 def test_acceptance_length_delta_guards_missing_and_flat_counts() -> None:
     assert _spec_decode_acceptance_length_delta(None, (12.0, 4.0)) is None
     assert _spec_decode_acceptance_length_delta((3.0, 1.0), (3.0, 1.0)) is None
+
+
+def test_eval_time_p90_is_the_288th_of_320_completions() -> None:
+    finish_times = [100.0 + i for i in range(1, 321)]
+    assert time_to_fraction_done(100.0, finish_times, 0.9) == 288.0
+
+
+def test_eval_time_p90_ignores_stragglers() -> None:
+    """A tail of looping responses moves wall time but not this metric."""
+    finish_times = [float(i) for i in range(1, 91)] + [500.0] * 10
+    assert time_to_fraction_done(0.0, finish_times[::-1], 0.9) == 90.0
+
+
+def test_eval_time_p100_is_the_last_completion() -> None:
+    finish_times = [float(i) for i in range(1, 91)] + [500.0] * 10
+    assert time_to_fraction_done(0.0, finish_times[::-1], 1.0) == 500.0
+
+
+def test_time_to_fraction_done_rejects_no_completions() -> None:
+    with pytest.raises(ValueError):
+        time_to_fraction_done(0.0, [], 0.9)
