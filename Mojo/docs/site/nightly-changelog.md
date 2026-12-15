@@ -74,6 +74,18 @@ This version is still a work in progress.
   moved out of a value before a nested loop when an assignment restores the
   field after the loop. Previously the compiler rejected this.
 
+- [#7864](https://github.com/modular/modular/issues/7864) - A `Float8_e8m0fnu`
+  float literal now converts to the right power of two. `Float8_e8m0fnu(1.0)`
+  is `2**0`, where before it was an arbitrary power of two that changed
+  between builds. A negative literal now gives the magnitude, as a cast to
+  this type does, and a literal below `2**-127` rounds to `2**-127`, because
+  the type has no zero.
+
+- A float literal too large for its type now gives an infinity, or the largest
+  finite value in a type that has no infinity. Before, `Float32(5.1e38)` and
+  `Float16(100000.0)` gave a NaN, and `Float8_e4m3fn(1000.0)` gave `256`
+  instead of `448`.
+
 - [#8028](https://github.com/modular/modular/issues/8028) - An error raised
   inside a `with TemporaryDirectory()` block now reaches the caller after the
   directory is removed, even if removing it fails. Previously
