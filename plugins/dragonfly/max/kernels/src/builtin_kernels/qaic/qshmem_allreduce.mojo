@@ -404,7 +404,10 @@ per-call sequence number, not a bare flag (see
 `qshmem_allreduce_1stage_kernel`).
 """
 
-comptime _AR_SIGNAL_LEVEL_WORDS: Int = 4096 // 4 // 2
+comptime _AR_SIGNAL_BUF_BYTES: UInt64 = 4096
+"""Size of one rank's SIGNAL region."""
+
+comptime _AR_SIGNAL_LEVEL_WORDS: Int = Int(_AR_SIGNAL_BUF_BYTES) // 4 // 2
 """SIGNAL words each communicator level owns.
 
 The vendor gives every SoC one SIGNAL slot, so every communicator on a SoC
@@ -2954,7 +2957,7 @@ def _ep_attach_regions(
         _ar_desc(
             set[].signal_bufs[index],
             UInt64(0),
-            UInt64(4096),
+            _AR_SIGNAL_BUF_BYTES,
             QAIC_DEV_BUF_RESIDENT_KEEP,
         ),
     ]
@@ -2996,7 +2999,7 @@ def _init_rank_state(
         QSHMEM_ALLOC_TCM,
     )
     var signal_buf = qshmem_malloc(
-        ctx, comm, rank, UInt64(4096), QSHMEM_ALLOC_SIGNAL
+        ctx, comm, rank, _AR_SIGNAL_BUF_BYTES, QSHMEM_ALLOC_SIGNAL
     )
     # Second DATA region for the 2-stage path (multiple DATA allocations per
     # communicator are supported; SIGNAL is one-per-comm and shared, with the
@@ -3096,7 +3099,10 @@ def _init_rank_state(
         )
 
     var zero_desc = _ar_desc(
-        signal_buf, UInt64(0), UInt64(4096), QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        signal_buf,
+        UInt64(0),
+        _AR_SIGNAL_BUF_BYTES,
+        QAIC_DEV_BUF_RESIDENT_CMD_BUF,
     )
     if set[].signal_level == 0:
         qaic_launch[_qshmem_allreduce_zero_signal_kernel[0]](
@@ -3527,7 +3533,7 @@ def qshmem_allreduce_1stage[
             _ar_desc(
                 set[].signal_bufs[index],
                 UInt64(0),
-                UInt64(4096),
+                _AR_SIGNAL_BUF_BYTES,
                 QAIC_DEV_BUF_RESIDENT_CMD_BUF,
             ),
         ]
@@ -3750,7 +3756,7 @@ def qshmem_allreduce_2stage[
             _ar_desc(
                 set[].signal_bufs[index],
                 UInt64(0),
-                UInt64(4096),
+                _AR_SIGNAL_BUF_BYTES,
                 QAIC_DEV_BUF_RESIDENT_CMD_BUF,
             ),
         ]
@@ -3983,7 +3989,7 @@ def qshmem_allgather[
         descs[2 + _AG_KERNEL_OUTS] = _ar_desc(
             set[].signal_bufs[index],
             UInt64(0),
-            UInt64(4096),
+            _AR_SIGNAL_BUF_BYTES,
             QAIC_DEV_BUF_RESIDENT_CMD_BUF,
         )
         # Deliberately NOT the retained variant. That path caches recorded
@@ -4230,7 +4236,7 @@ def _qshmem_allgather_concat_call[
         descs[3] = _ar_desc(
             set[].signal_bufs[index],
             UInt64(0),
-            UInt64(4096),
+            _AR_SIGNAL_BUF_BYTES,
             QAIC_DEV_BUF_RESIDENT_CMD_BUF,
         )
         var ints: List[Int] = [cols, in_stride, place, out_stride]
