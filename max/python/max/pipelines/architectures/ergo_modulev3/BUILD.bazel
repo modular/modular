@@ -7,9 +7,11 @@ modular_py_library(
     srcs = glob(["**/*.py"]),
     data = ["formatspec.json"],
     deps = [
+        requirement("numpy"),
         requirement("transformers"),
         requirement("typing-extensions"),
         "//max/python/max:tensor",
+        "//max/python/max/_xgrammar",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
