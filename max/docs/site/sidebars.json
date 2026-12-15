@@ -609,7 +609,6 @@
                 "api/python/pipelines.architectures.olmo2",
                 "api/python/pipelines.architectures.olmo3",
                 "api/python/pipelines.architectures.phi3",
-                "api/python/pipelines.architectures.pixtral",
                 "api/python/pipelines.architectures.qwen2",
                 "api/python/pipelines.architectures.qwen2_5vl",
                 "api/python/pipelines.architectures.qwen3_5",

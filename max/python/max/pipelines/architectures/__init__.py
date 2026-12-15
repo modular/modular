@@ -504,7 +504,6 @@ def register_all_models() -> None:
         _LazyArch(
             "Phi3ForCausalLM_ModuleV3", ".phi3_modulev3", "phi3_modulev3_arch"
         ),
-        _LazyArch("LlavaForConditionalGeneration", ".pixtral", "pixtral_arch"),
         _LazyArch(
             "LlavaForConditionalGeneration_ModuleV3",
             ".pixtral_modulev3",

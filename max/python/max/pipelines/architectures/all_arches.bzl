@@ -100,7 +100,6 @@ ALL_ARCHITECTURES = [
     "//max/python/max/pipelines/architectures/olmo_modulev3",
     "//max/python/max/pipelines/architectures/phi3",
     "//max/python/max/pipelines/architectures/phi3_modulev3",
-    "//max/python/max/pipelines/architectures/pixtral",
     "//max/python/max/pipelines/architectures/pixtral_modulev3",
     "//max/python/max/pipelines/architectures/qwen2",
     "//max/python/max/pipelines/architectures/qwen2_modulev3",

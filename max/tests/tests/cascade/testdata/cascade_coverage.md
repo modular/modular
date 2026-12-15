@@ -96,7 +96,6 @@ it. `--legacy` serves every model on the legacy server.
 | LlamaForCausalLMEagle                          | text_generation       | python | standard server handling | LlamaForCausalLMEagle registers no decoder graph by role, which max export needs                  |
 | LlamaForCausalLMEagle3                         | text_generation       | python | standard server handling | LlamaForCausalLMEagle3 registers no decoder graph by role, which max export needs                 |
 | LlamaForCausalLM_ModuleV3                      | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| LlavaForConditionalGeneration                  | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | LlavaForConditionalGeneration_ModuleV3         | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | MPNetForMaskedLM                               | embeddings_generation | python | standard server handling | the Mach worker serves text generation, not embeddings_generation                                 |
 | MPNetForMaskedLM_ModuleV3                      | embeddings_generation | python | standard server handling | the Mach worker serves text generation, not embeddings_generation                                 |

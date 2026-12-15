@@ -79,7 +79,6 @@ family.
    pipelines.architectures.olmo2
    pipelines.architectures.olmo3
    pipelines.architectures.phi3
-   pipelines.architectures.pixtral
    pipelines.architectures.qwen2
    pipelines.architectures.qwen2_5vl
    pipelines.architectures.qwen3_5
@@ -153,7 +152,6 @@ Text generation
    ~max.pipelines.architectures.olmo2
    ~max.pipelines.architectures.olmo3
    ~max.pipelines.architectures.phi3
-   ~max.pipelines.architectures.pixtral
    ~max.pipelines.architectures.qwen2
    ~max.pipelines.architectures.qwen2_5vl
    ~max.pipelines.architectures.qwen3_5
