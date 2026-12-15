@@ -296,7 +296,6 @@ def ep_p2p_small_nv_on[
 @always_inline
 def ep_local_on[
     skip_a2a: Bool,
-    is_nvidia: Bool,
     *,
     local_rows: Bool = True,
     has_router_weights: Bool = True,
@@ -311,7 +310,6 @@ def ep_local_on[
 
     Parameters:
         skip_a2a: Whether each device routes within itself.
-        is_nvidia: Whether the target is an NVIDIA GPU.
         local_rows: Whether the dispatch's token format writes local rows
             (`TokenFormat.local_rows`). Defaults to True, for the combine,
             which reads the rows of any format.
@@ -322,10 +320,7 @@ def ep_local_on[
     Returns:
         Whether `ep_local_dispatch` or `ep_local_combine` runs.
     """
-    # TODO(KERN-4016): AMD GPUs keep the protocol kernels until a run of
-    # `test_ep_local_allreduce` on AMD shows the local kernels match them bit
-    # for bit there.
-    return skip_a2a and is_nvidia and local_rows and has_router_weights
+    return skip_a2a and local_rows and has_router_weights
 
 
 # ===-----------------------------------------------------------------------===#
@@ -1302,7 +1297,6 @@ def ep_fused_dispatch_kernel_api[
 
     comptime if ep_local_on[
         skip_a2a,
-        gpu_ctx.target.is_nvidia_gpu(),
         local_rows=token_fmt_type.local_rows,
     ]():
         with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
@@ -2391,7 +2385,6 @@ def ep_fused_combine_kernel_api[
 
     comptime if ep_local_on[
         skip_a2a,
-        gpu_ctx.target.is_nvidia_gpu(),
         has_router_weights=has_router_weights,
     ]():
         with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
