@@ -36,6 +36,20 @@ using namespace GraphCompiler::Matchers;
 
 namespace {
 
+// Whether a reshape from `in` to `out` only adds or drops unit dims. MAP fuses
+// elementwise ops through such a reshape, so it stays where it is.
+bool onlyAddsOrDropsUnitDims(TensorType in, TensorType out) {
+  auto nonUnitDims = [](TensorType type) {
+    SmallVector<int64_t> intDims = type.getIntDims();
+    SmallVector<TypedAttr> dims;
+    for (auto [i, dim] : llvm::enumerate(intDims))
+      if (dim != 1)
+        dims.push_back(type.getDim(i));
+    return dims;
+  };
+  return nonUnitDims(in) == nonUnitDims(out);
+}
+
 /// Construct a new TensorType based on `ty` with the shape dimensions
 /// permuted by `perm`.
 static TensorType permuteDims(TensorType ty, ArrayRef<int64_t> perm) {
@@ -747,6 +761,9 @@ struct SinkStaticReshapeLikeOpThroughBroadcastedElementwiseBinaryOp
     }
     if (!inputTensor || !elemwiseTensor || !reshapedTensor || !broadcastTensor)
       return rewriter.notifyMatchFailure(op, "Null values found in pattern.");
+    if (onlyAddsOrDropsUnitDims(inputTensor.getType(),
+                                reshapedTensor.getType()))
+      return rewriter.notifyMatchFailure(op, "MAP fuses through the reshape.");
 
     TensorType inputTensorTy = inputTensor.getType();
 
@@ -849,6 +866,8 @@ struct SinkStaticReshapeLikeOpThroughBroadcastedElementwiseUnaryOp
 
     if (!inputTensor)
       return rewriter.notifyMatchFailure(op, "Null values found in pattern.");
+    if (onlyAddsOrDropsUnitDims(inputTensor.getType(), op.getInput().getType()))
+      return rewriter.notifyMatchFailure(op, "MAP fuses through the reshape.");
 
     if (!rewriter.addOps()) {
       return rewriter.notifyMatchFailure(
@@ -912,6 +931,8 @@ struct SinkSameStaticReshapeLikeOpsThroughElementwiseBinaryOp
 
     if (input1TensorTy.getShape() != input2TensorTy.getShape())
       return rewriter.notifyMatchFailure(op, "Inputs shapes must be equal");
+    if (onlyAddsOrDropsUnitDims(input1TensorTy, op.getLhsInput().getType()))
+      return rewriter.notifyMatchFailure(op, "MAP fuses through the reshape.");
 
     if (!rewriter.addOps()) {
       return rewriter.notifyMatchFailure(
@@ -1295,6 +1316,9 @@ struct SwimReshapeThroughBinaryOpWithConstantSubtree
       DeviceAwareRewriter &rewriter, ElementWiseBinary binOp,
       Static::ReshapeOp viewOp,
       TensorValue constantSubtreeOutput) const override final {
+    if (onlyAddsOrDropsUnitDims(viewOp.getInput().getType(),
+                                viewOp.getResult().getType()))
+      return {"MAP fuses through the reshape."};
 
     return rewriter.create<Static::ReshapeOp>(
         binOp->getLoc(), viewOp.getInput().getType(), constantSubtreeOutput);
