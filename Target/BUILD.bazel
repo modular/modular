@@ -338,6 +338,35 @@ modular_cc_test(
     ],
 )
 
+modular_cc_binary(
+    name = "EmptyHIPRuntime.so",
+    testonly = True,
+    srcs = ["test/EmptyHIPRuntime.cpp"],
+    linkopts = ["-Wl,-soname,libamdhip64.so"],
+    linkshared = True,
+    linkstatic = False,
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:private"],
+)
+
+# Runs on any Linux host: the HIP runtime it loads is a stub.
+modular_cc_test(
+    name = "HIPMissingSymbolTest",
+    size = "small",
+    srcs = ["test/HIPMissingSymbolTest.cpp"],
+    data = [
+        ":EmptyHIPRuntime.so",
+        ":HIPPlugin.so",
+    ],
+    env = {
+        "EMPTY_HIP_RUNTIME": "$(rootpath :EmptyHIPRuntime.so)",
+        "HIP_PLUGIN": "$(rootpath :HIPPlugin.so)",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:private"],
+    deps = ["//SDK:HAL"],
+)
+
 # Cross-device (peer) copy test on AMD. Needs two GPUs, so it is gated on
 # has_multi_gpu and lives in its own target (mirrors CUDAPeerCopyTest).
 modular_cc_test(
