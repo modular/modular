@@ -22,7 +22,12 @@ from pathlib import Path
 from typing import Any
 
 from max import tree
-from max.driver import CPU, Accelerator, accelerator_count
+from max.driver import (
+    CPU,
+    Accelerator,
+    accelerator_architecture_name,
+    accelerator_count,
+)
 from max.nn import Module
 from max.nn._weight_utils import (
     _ExternalWeight,
@@ -79,6 +84,7 @@ __all__ = [
     "_enable_error_prints",
     "_graphs_without_compile",
     "_retarget_dispatch",
+    "check_device_support",
     "checkpoint_quantization_config",
     "export_quantized_checkpoint",
     "insert_quantized_linears",
@@ -135,6 +141,54 @@ def checkpoint_quantization_config(
     raise ValueError(
         f"unknown quantization format {fmt!r}; this command can "
         f"produce {', '.join(quant_formats())}"
+    )
+
+
+#: Architecture prefixes each quantization format's GPU kernel supports.
+#: NVFP4 runs on NVIDIA Blackwell (SM100/SM120), MXFP4 runs on AMD CDNA4
+#: (gfx950), and MXFP8 runs on both.
+_SUPPORTED_DEVICE_ARCHS: dict[str, tuple[str, ...]] = {
+    "nvfp4": ("sm_10", "sm_12"),
+    "mxfp4": ("gfx950",),
+    "mxfp8": ("sm_10", "sm_12", "gfx950"),
+}
+
+_FORMAT_DEVICE_DESCRIPTION: dict[str, str] = {
+    "nvfp4": "NVIDIA Blackwell GPUs (sm_10x/sm_12x)",
+    "mxfp4": "AMD CDNA4 GPUs (gfx950)",
+    "mxfp8": "NVIDIA Blackwell (sm_10x/sm_12x) or AMD CDNA4 (gfx950) GPUs",
+}
+
+
+def check_device_support(
+    quantization_format: str,
+    device_arch: str | None = None,
+) -> None:
+    """Raises when the current accelerator cannot run this format's quantizer.
+
+    Args:
+        quantization_format: One of ``nvfp4``, ``mxfp4``, or ``mxfp8``.
+        device_arch: Accelerator architecture name (for example ``sm_100a`` or
+            ``gfx950``). Defaults to the host's accelerator architecture, or
+            raises when no accelerator is present.
+    """
+    prefixes = _SUPPORTED_DEVICE_ARCHS.get(quantization_format)
+    if prefixes is None:
+        return
+    if device_arch is None:
+        if accelerator_count() == 0:
+            raise ValueError(
+                f"Quantization format {quantization_format!r} requires a GPU "
+                f"({_FORMAT_DEVICE_DESCRIPTION[quantization_format]}), but no "
+                "accelerator was detected."
+            )
+        device_arch = accelerator_architecture_name()
+    if any(device_arch.startswith(prefix) for prefix in prefixes):
+        return
+    raise ValueError(
+        f"Quantization format {quantization_format!r} is not supported on "
+        f"this device ({device_arch!r}); it requires "
+        f"{_FORMAT_DEVICE_DESCRIPTION[quantization_format]}."
     )
 
 
@@ -415,6 +469,7 @@ def quantize_pipeline(
     """
     if pipeline_args.quantization_format is None:
         raise ValueError("quantize needs quantization_format")
+    check_device_support(pipeline_args.quantization_format)
     pipeline_config = PipelineConfig.from_args(pipeline_args)
     if pipeline_config.quant_config is None:
         raise ValueError("quantize needs a QuantConfig on the pipeline config")
