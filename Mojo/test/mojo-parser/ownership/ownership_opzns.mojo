@@ -120,6 +120,24 @@ struct MemoryMovableCopyable(ImplicitlyCopyable):
         pass
 
 
+struct SharedToken(RegisterPassable):
+    var id: Int
+
+    def __deinit__(deinit self):
+        pass
+
+
+# MOCO-5754 - Discarding an owned RP value from a non-default addrspace
+# doesn't move it out first
+# CHECK-LABEL: lit.fn @"discard_shared_token
+def discard_shared_token(p: Pointer[SharedToken, _, address_space=.shared]):
+    # CHECK: [[SRC:%[^ ]+]] = lit.ref.from_pointer {{.*}} end_uninit
+    # CHECK-NEXT: lit.ownership.use [[SRC]]
+    # CHECK-NEXT: [[VALUE:%[^ ]+]] = lit.load.consume [[SRC]]
+    # CHECK-NEXT: lit.call {{.*}}@SharedToken::@"__deinit__{{.*}}([[VALUE]])
+    _ = __get_address_as_owned_value(p._get_kgen_pointer())
+
+
 # CHECK-LABEL: lit.fn @"result_mem1
 def result_mem1(var a: MemoryUniqueMovable) -> MemoryUniqueMovable:
     # CHECK-NEXT: lit.ownership.use %a

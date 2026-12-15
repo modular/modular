@@ -4376,13 +4376,9 @@ void DestructorInserter::emitDestructorCall(Value value, ValueRef valueRef,
   if (isOwnedRegisterArgument(signature.getArgConvention(0))) {
     Value argument = value;
     if (isa<RefType>(value.getType())) {
+      // Register-passable values are trivially movable. A consuming load
+      // transfers ownership without passing the source address to the dtor.
       auto source = getMutableRefForPossiblyImmutValue(value, builder);
-      if (!cast<RefType>(source.getType()).isDefaultAddrSpace()) {
-        emitErrorIfNotDiagnosed(
-            valueSet.getValueInfo(valueRef.valueId), builder.getLoc(),
-            "cannot destroy value in non-default address space");
-        return;
-      }
       argument = LoadConsumeOp::create(builder, source);
     }
     if (argument.getType() != signature.getArgument(0))
