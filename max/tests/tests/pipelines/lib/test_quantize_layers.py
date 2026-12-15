@@ -36,6 +36,7 @@ from max.driver import accelerator_count
 from max.dtype import DType
 from max.graph.weights import WeightData
 from max.nn import Embedding, Linear, Module
+from max.nn._weight_utils import declaring_parameters
 from max.nn.common_layers.linear import QKVLinear
 from max.nn.common_layers.mlp import MLP
 from max.nn.common_layers.moe import MoE
@@ -338,6 +339,42 @@ def test_insert_swaps_a_moe_whose_experts_all_match() -> None:
         assert isinstance(expert.down_proj.weight, NVFP4TensorQuantizer)
         # The shared expert was not targeted, so its weight stays plain.
         assert type(block.mlp.shared_experts.gate_proj.weight) is Tensor
+
+
+def test_insert_quantizes_declared_bf16_weights() -> None:
+    """A model built for a checkpoint declares its weights instead of valuing them."""
+
+    class Holder(Module[[Tensor], Tensor]):
+        def __init__(self) -> None:
+            super().__init__()
+            self.moe = QuantizedMoE(
+                hidden_dim=32,
+                num_experts=2,
+                num_experts_per_token=1,
+                moe_dim=64,
+                has_shared_experts=True,
+                shared_experts_dim=64,
+            )
+            self.mlp = QuantizedMLP(32, 64)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return x
+
+    with F.lazy():
+        with declaring_parameters():
+            block = Holder()
+        insert_quantized_linears(
+            block,
+            [r"^moe\.(experts\.\d+|shared_experts)\.", r"^mlp\."],
+            on_the_fly_config("nvfp4"),
+            source_format="bf16",
+        )
+
+        shared = block.moe.shared_experts
+        assert shared is not None
+        for mlp in (*block.moe.experts, shared, block.mlp):
+            for layer in (mlp.gate_proj, mlp.up_proj, mlp.down_proj):
+                assert isinstance(layer.weight, NVFP4TensorQuantizer)
 
 
 def test_insert_leaves_a_moe_when_only_its_name_matches() -> None:
