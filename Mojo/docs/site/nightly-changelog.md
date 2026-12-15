@@ -57,3 +57,9 @@ This version is still a work in progress.
 - [#7787](https://github.com/modular/modular/issues/7787) - A field can now be
   moved out of a value before a nested loop when an assignment restores the
   field after the loop. Previously the compiler rejected this.
+
+- [#8028](https://github.com/modular/modular/issues/8028) - An error raised
+  inside a `with TemporaryDirectory()` block now reaches the caller after the
+  directory is removed, even if removing it fails. Previously
+  `TemporaryDirectory` discarded the error whenever cleanup succeeded, so a
+  failed assertion inside the block could not fail a test.

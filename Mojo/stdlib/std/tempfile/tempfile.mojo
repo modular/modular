@@ -272,11 +272,11 @@ struct TemporaryDirectory:
     ```
 
     The directory and all its contents are removed on exit, even if an error
-    occurs inside the context. Such an error is discarded as long as cleanup
-    succeeds. Set `ignore_cleanup_errors=True` to suppress cleanup failures;
-    errors raised inside the context are then discarded even when the directory
-    can't be fully removed. Use `try` inside the context when you need to
-    handle or report an error.
+    occurs inside the context. That error then propagates to the caller, and a
+    cleanup failure on the way out is dropped so that it can't hide the error.
+    When the context ends without an error, a cleanup failure is raised; set
+    `ignore_cleanup_errors=True` to suppress it, which can leave part of the
+    directory behind.
 
     The directory name is built as `prefix` followed by 8 random characters and
     `suffix`. The random characters come from `std.random`, so every run of the
@@ -324,27 +324,33 @@ struct TemporaryDirectory:
         return self.name
 
     def __exit__(self) raises:
-        """Called when exiting the context with no error.
+        """Removes the directory when the context ends without an error.
 
         Raises:
-            If the operation fails.
+            If the directory can't be removed and `ignore_cleanup_errors` is
+            False.
         """
         _rmtree(self.name, ignore_errors=self._ignore_cleanup_errors)
 
-    def __exit__(self, err: Error) -> Bool:
-        """Called when exiting the context with an error.
+    def __exit__[ErrType: AnyType](self, err: ErrType) -> Bool:
+        """Removes what it can of the directory, then lets `err` propagate.
+
+        A cleanup failure is dropped so that it doesn't hide `err`.
+
+        Parameters:
+            ErrType: The type of the error raised inside the context.
 
         Args:
             err: The error raised inside the context.
 
         Returns:
-            True if the temporary directory was removed successfully.
+            False, so that `err` propagates.
         """
         try:
-            self.__exit__()
-            return True
+            _rmtree(self.name, ignore_errors=True)
         except:
-            return False
+            pass
+        return False
 
 
 struct NamedTemporaryFile(Movable, _FieldNicheable):
