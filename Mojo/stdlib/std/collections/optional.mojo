@@ -45,6 +45,7 @@ from std.hash import Hasher
 from std.memory import MaybeUninit, MutOpaquePointer, unsafe_forget_deinit
 from std.reflection import call_location, reflect
 from std.sys import align_of, size_of
+from std.traits import is_trivially_copyable, is_trivially_deinitable
 from std.utils._nicheable import (
     UnsafeNicheable,
     UnsafeCustomNicheStorage,
@@ -1132,18 +1133,22 @@ struct _OptionalIter[T: Movable & Deinitable](
 # ===-----------------------------------------------------------------------===#
 
 
+comptime _OptionalRegElement = ImplicitlyCopyable & Deinitable & RegisterPassable
+"""The payload bounds of `OptionalReg`. Its `where` clause adds triviality."""
+
+
 trait _OptionalRegStorageTraits(TrivialRegisterPassable):
     def __init__(out self):
         ...
 
-    def __init__[U: TrivialRegisterPassable](out self, value: U):
+    def __init__[U: _OptionalRegElement](out self, value: U):
         ...
 
-    def value[U: TrivialRegisterPassable](self) -> U:
+    def value[U: _OptionalRegElement](self) -> U:
         ...
 
     def _unsafe_payload_ptr[
-        U: TrivialRegisterPassable
+        U: _OptionalRegElement
     ](ref self) -> Pointer[Tuple[U], origin_of(self)]:
         ...
 
@@ -1152,7 +1157,7 @@ trait _OptionalRegStorageTraits(TrivialRegisterPassable):
 
 
 @__transparent_wrapper
-struct _DefaultOptionalRegStorage[T: TrivialRegisterPassable](
+struct _DefaultOptionalRegStorage[T: _OptionalRegElement](
     TrivialRegisterPassable, _OptionalRegStorageTraits
 ):
     # The alternatives are in the same order as
@@ -1172,14 +1177,14 @@ struct _DefaultOptionalRegStorage[T: TrivialRegisterPassable](
         ](_NoneType())
 
     @inline(.always)
-    def __init__[U: TrivialRegisterPassable](out self, value: U):
+    def __init__[U: _OptionalRegElement](out self, value: U):
         comptime assert U == Self.T
         self._value = __mlir_op.`kgen.variant.create`[
             _type=Self._mlir_type, index=Self._some_index.__mlir_index__()
         ](Tuple[Self.T](rebind[Self.T](value)))
 
     @inline(.always)
-    def value[U: TrivialRegisterPassable](self) -> U:
+    def value[U: _OptionalRegElement](self) -> U:
         comptime assert U == Self.T
         var payload = __mlir_op.`kgen.variant.get`[
             index=Self._some_index.__mlir_index__()
@@ -1188,7 +1193,7 @@ struct _DefaultOptionalRegStorage[T: TrivialRegisterPassable](
 
     @inline(.always)
     def _unsafe_payload_ptr[
-        U: TrivialRegisterPassable
+        U: _OptionalRegElement
     ](ref self) -> Pointer[Tuple[U], origin_of(self)]:
         comptime assert U == Self.T
         comptime Payload = Tuple[Self.T]
@@ -1215,16 +1220,16 @@ of a conditional type."""
 
 
 @__transparent_wrapper
-struct _TupleBits[T: TrivialRegisterPassable](TrivialRegisterPassable):
+struct _TupleBits[T: _OptionalRegElement](TrivialRegisterPassable):
     """The bits of a `Tuple[T]`, for a `TrivialRegisterPassable` struct, which
     cannot have a `Tuple` field."""
 
     var _bits: Tuple[Self.T]._mlir_type
 
 
-struct _NicheableOptionalRegStorage[
-    T: TrivialRegisterPassable & UnsafeNicheable
-](TrivialRegisterPassable, _OptionalRegStorageTraits):
+struct _NicheableOptionalRegStorage[T: _OptionalRegElement & UnsafeNicheable](
+    TrivialRegisterPassable, _OptionalRegStorageTraits
+):
     comptime StorageType: TrivialRegisterPassable = _CustomNicheStorageOf[
         downcast[Tuple[Self.T], UnsafeCustomNicheStorage]
     ] if conforms_to(Tuple[Self.T], UnsafeCustomNicheStorage) else _TupleBits[
@@ -1251,19 +1256,19 @@ struct _NicheableOptionalRegStorage[
         Tuple[Self.T].write_niche[index=0](self._payload())
 
     @inline(.always)
-    def __init__[U: TrivialRegisterPassable](out self, value: U):
+    def __init__[U: _OptionalRegElement](out self, value: U):
         comptime assert U == Self.T
         __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
         self._payload()[].unsafe_write(Tuple[Self.T](rebind[Self.T](value)))
 
     @inline(.always)
-    def value[U: TrivialRegisterPassable](self) -> U:
+    def value[U: _OptionalRegElement](self) -> U:
         comptime assert U == Self.T
         return rebind[U](self._payload()[].unsafe_ptr()[][0])
 
     @inline(.always)
     def _unsafe_payload_ptr[
-        U: TrivialRegisterPassable
+        U: _OptionalRegElement
     ](ref self) -> Pointer[Tuple[U], origin_of(self)]:
         comptime assert U == Self.T
         return rebind[Pointer[Tuple[U], origin_of(self)]](
@@ -1276,7 +1281,7 @@ struct _NicheableOptionalRegStorage[
 
 
 comptime _OptionalRegStorageFor[
-    T: TrivialRegisterPassable
+    T: _OptionalRegElement
 ]: _OptionalRegStorageTraits = _NicheableOptionalRegStorage[T] if conforms_to(
     T, UnsafeNicheable
 ) else _DefaultOptionalRegStorage[
@@ -1284,13 +1289,13 @@ comptime _OptionalRegStorageFor[
 ]
 
 
-struct OptionalReg[T: TrivialRegisterPassable](
+struct OptionalReg[T: _OptionalRegElement](
     Boolable, Defaultable, DevicePassable, EnumLike, TrivialRegisterPassable
-):
+) where (is_trivially_copyable[T] and is_trivially_deinitable[T]):
     """A register-passable optional type.
 
-    This struct optionally contains a value. It only works with trivial register
-    passable types at the moment.
+    This struct optionally contains a value. It only works with trivially
+    copyable and trivially destructible register-passable types.
 
     Parameters:
         T: The type of value stored in the Optional.
@@ -1299,12 +1304,9 @@ struct OptionalReg[T: TrivialRegisterPassable](
     comptime _Storage = _OptionalRegStorageFor[Self.T]
     var _value: Self._Storage
 
-    comptime _DevicePayloadType: TrivialRegisterPassable = downcast[
-        Self.T.device_type, TrivialRegisterPassable
-    ] if conforms_to(Self.T, DevicePassable) else Self.T
-    """The payload's `device_type`, or the payload type itself."""
-
-    comptime device_type: AnyType = OptionalReg[Self._DevicePayloadType]
+    comptime device_type: AnyType = OptionalReg[
+        downcast[Self.T.device_type, TrivialRegisterPassable]
+    ] if conforms_to(Self.T, DevicePassable) else Self
     """The device-side type for this optional register."""
 
     def _to_device_type(
@@ -1316,8 +1318,10 @@ struct OptionalReg[T: TrivialRegisterPassable](
             encoder: Target specific device type encoder.
             target: The target pointer to store the device type.
         """
-        comptime DevT = Self._DevicePayloadType
         comptime if conforms_to(Self.T, DevicePassable):
+            comptime DevT = downcast[
+                Self.T.device_type, TrivialRegisterPassable
+            ]
             var dev: OptionalReg[DevT]
             if case .some(value) = self:
                 var payload = MaybeUninit[DevT]()

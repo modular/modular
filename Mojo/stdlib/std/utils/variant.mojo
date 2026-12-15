@@ -170,15 +170,14 @@ comptime _NicheStorageFor[T: AnyType] = _CustomNicheStorage[T] if conforms_to(
 ) else _DefaultNicheStorage[T]
 
 
-struct _NichedOptionalStorage[
-    T: UnsafeNicheable, EmptyType: TrivialRegisterPassable
-](
+struct _NichedOptionalStorage[T: UnsafeNicheable, EmptyType: AnyType](
     Copyable,
     RegisterPassable where conforms_to(T, RegisterPassable),
     _VariantStorage,
 ):
     """Optimized storage for two-type variants where one type is `UnsafeNicheable`
-    and the other is zero-sized & `TrivialRegisterPassable` (e.g. `NoneType`).
+    and the other is a zero-sized type with trivial copy, move and destruction
+    (e.g. `NoneType`).
 
     Instead of storing a discriminant tag, the niche of `T` (an invalid bit
     pattern) is repurposed to encode the "empty" state, eliminating the extra
@@ -192,6 +191,11 @@ struct _NichedOptionalStorage[
 
     @staticmethod
     def _check[U: AnyType]():
+        # Copying, moving and destroying this storage never call the empty
+        # type's lifecycle methods.
+        comptime assert _is_empty_type[
+            Self.EmptyType
+        ], "the empty type must be zero-sized and trivial"
         comptime assert U == Self.T or U == Self.EmptyType, "unexpected type"
 
     @inline(.always)
@@ -209,10 +213,9 @@ struct _NichedOptionalStorage[
             self._memory = {}
             self._memory.as_uninit[U]()[].unsafe_write(value^)
         else:
-            # This is the empty "none" type. `U` is refined to
-            # `TrivialRegisterPassable` above, so an explicit `^` transfer of
-            # `value` is a no-op the compiler rejects; a plain discard suffices.
-            comptime assert conforms_to(U, TrivialRegisterPassable)
+            # This is the empty "none" type, which `_check` requires to be
+            # trivial.
+            comptime assert conforms_to(U, Deinitable)
             _ = value
             self = Self()
 
@@ -412,9 +415,14 @@ struct _DefaultVariantStorage[*Ts: AnyType](
 # an `Optional` is used as a comptime parameter's field.
 comptime _is_empty_type[T: AnyType]: Bool = reflect[
     T
-].field_count() == 0 and conforms_to(T, TrivialRegisterPassable)
-"""True if `T` is a zero-sized, trivially passable type (i.e. carries no state,
-like `NoneType`). Used to identify the "empty" type of a niche-optimized variant."""
+].field_count() == 0 and is_trivially_copyable[T] and is_trivially_movable[
+    T
+] and is_trivially_deinitable[
+    T
+]
+"""True if `T` is a zero-sized type with trivial copy, move and destruction
+(i.e. carries no state, like `NoneType`). Used to identify the "empty" type of a
+niche-optimized variant."""
 
 comptime _is_nicheable_pair[T: AnyType, U: AnyType]: Bool = conforms_to(
     T, UnsafeNicheable
@@ -429,11 +437,9 @@ comptime _is_niche_eligible[*Ts: AnyType]: Bool = (Ts.length == 2) and (
 where one is `UnsafeNicheable` and the other is an empty type."""
 
 comptime _NichedStorageFor[*Ts: AnyType] = _NichedOptionalStorage[
-    Ts[0],
-    downcast[Ts[1], TrivialRegisterPassable],
+    Ts[0], Ts[1]
 ] if conforms_to(Ts[0], UnsafeNicheable) else _NichedOptionalStorage[
-    downcast[Ts[1], UnsafeNicheable],
-    downcast[Ts[0], TrivialRegisterPassable],
+    downcast[Ts[1], UnsafeNicheable], Ts[0]
 ]
 """Resolves to the concrete `_NichedOptionalStorage[T]` for the eligible type,
 regardless of which position the `UnsafeNicheable` type occupies in `Ts`."""

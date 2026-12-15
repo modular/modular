@@ -19,8 +19,13 @@ from std.traits import (
     is_trivially_deinitable,
     is_trivially_movable,
 )
+from std.memory import MaybeUninit
 from std.sys import size_of
-from std.utils._nicheable import UnsafeNicheable
+from std.utils._nicheable import (
+    NicheIndex,
+    UnsafeNicheable,
+    _NonNegativeScalarNiche,
+)
 
 from std.testing import *
 from std.testing import TestSuite
@@ -165,6 +170,63 @@ def test_optional_reg_pattern_matching() raises:
     ptr = None
     if case .some(_) = ptr:
         raise Error("expected no pointer")
+
+
+@fieldwise_init
+struct RegisterPair(ImplicitlyCopyable, RegisterPassable):
+    """A trivial register-passable type that is not `TrivialRegisterPassable`.
+    """
+
+    var first: Int
+    var second: Int
+
+
+def test_optional_reg_register_passable_payload() raises:
+    assert_false(OptionalReg[RegisterPair]())
+
+    var pair = OptionalReg(RegisterPair(1, 2))
+    if case .some(p) = pair:
+        assert_equal(p.first, 1)
+        assert_equal(p.second, 2)
+    else:
+        raise Error("expected a pair")
+
+
+struct NonNegativeInt(ImplicitlyCopyable, RegisterPassable, UnsafeNicheable):
+    """A nicheable register-passable type that is not `TrivialRegisterPassable`.
+    """
+
+    var value: Int
+
+    def __init__(out self, value: Int):
+        self.value = value
+
+    comptime Niche = _NonNegativeScalarNiche[Self, "value"]
+
+    @staticmethod
+    def niche_count() -> Int:
+        return Self.Niche.niche_count()
+
+    @staticmethod
+    def write_niche[index: Int](memory: MutPointer[MaybeUninit[Self], _]):
+        Self.Niche.write_niche[index](memory)
+
+    @staticmethod
+    def classify_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> NicheIndex:
+        return Self.Niche.classify_niche(memory)
+
+
+def test_optional_reg_nicheable_register_passable_payload() raises:
+    assert_equal(
+        size_of[OptionalReg[NonNegativeInt]](), size_of[NonNegativeInt]()
+    )
+    assert_false(OptionalReg[NonNegativeInt]())
+
+    var value = OptionalReg(NonNegativeInt(7))
+    if case .some(v) = value:
+        assert_equal(v.value, 7)
+    else:
+        raise Error("expected a value")
 
 
 def test_optional_take_mutates() raises:
