@@ -4906,15 +4906,8 @@ DestructorInserter::elideCopyInitMem(LIT::CallOp copyInitCall,
   if (VarDeclOp tmpDecl =
           copyInitCall.getOperand(1).getDefiningOp<VarDeclOp>()) {
     if (canEntirelyElideMemoryTemporary(copyInitCall, tmpDecl)) {
-      // Insert a declaration of the origin for the tmp we're eliding, we know
-      // that VarDeclOp's always declare a unique origin.
-      auto refType = cast<RefType>(tmpDecl.getType());
-      auto param = cast<ParamDeclRefAttr>(refType.getOrigin());
-
-      // The old reference type used a novel origin.  We need to declare it,
-      // and coerce back to it with a rebind.
-      ParamDeclareOp::create(builder, ParamDeclAttr::get(param),
-                             AnyOriginAttr::get(param.getType()));
+      // The temporary's declaration still defines the origin used by the
+      // rebound reference, even though its storage is no longer needed.
       auto refCasted =
           RebindOp::create(builder, tmpDecl.getType(), copyInitSrc);
 
@@ -6462,9 +6455,8 @@ LogicalResult CheckLifetimes::processFunction(FnOp func,
   // lifetime markers, and eliding temporaries.
   DestructorInsertion(valueSet).scanFunction();
 
-  // Now that we've transformed the function, look for any vardecls that only
-  // have lifetime markers.  They can be removed, because all their uses got
-  // forwarded or rewritten.
+  // Diagnose unused variables without erasing their declarations: origins
+  // can still refer to them even when their SSA results are unused.
   for (ValueInfo &info : valueSet.getValueInfos()) {
     if (!info.value) // Already removed value.
       continue;
@@ -6478,26 +6470,6 @@ LogicalResult CheckLifetimes::processFunction(FnOp func,
           << (varDecl.getKind() != VarDeclKind::Ref ? "variable '" : "ref '")
           << varDecl.getName().str() << "' was never used, remove it?";
     }
-
-    // Check to see if there are any uses other than lifetime markers.
-    bool hasInterestingUse = false;
-    for (Operation *user : varDecl->getUsers()) {
-      if (isa<VarLifetimeStartOp, VarLifetimeEndOp, RebindOp, RefImmutOp,
-              RefUpcastOp>(user) &&
-          user->use_empty())
-        continue;
-
-      hasInterestingUse = true;
-      break;
-    }
-    if (hasInterestingUse)
-      continue;
-
-    // Okay, nothing interesting happening here.  Remove any lifetime markers
-    // and remove the vardecl as well.
-    while (!varDecl->use_empty())
-      varDecl->user_begin()->erase();
-    varDecl->erase();
   }
 
   return failure(hadErrors || valueSet.hadAnyErrors());
