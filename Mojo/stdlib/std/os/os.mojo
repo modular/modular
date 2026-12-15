@@ -87,6 +87,22 @@ struct _DirentMacOS(Copyable):
     """Name of entry."""
 
 
+# Intel Macs export two versions of `opendir` and `readdir`. The plain symbols
+# read directory entries in an old layout with 32-bit inode numbers. The
+# `$INODE64` symbols use the 64-bit-inode layout that `_DirentMacOS` (above)
+# declares. Apple Silicon has only the 64-bit-inode layout, under the plain
+# names.
+comptime _target_is_macos_x86 = (
+    CompilationTarget.is_macos() and CompilationTarget.is_x86()
+)
+comptime _opendir_symbol = (
+    "opendir$INODE64" if _target_is_macos_x86 else "opendir"
+)
+comptime _readdir_symbol = (
+    "readdir$INODE64" if _target_is_macos_x86 else "readdir"
+)
+
+
 struct _DirHandle:
     """Handle to an open directory descriptor opened via opendir."""
 
@@ -99,7 +115,8 @@ struct _DirHandle:
           path: The path to open.
         """
         guard case .some(handle) = external_call[
-            "opendir", Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+            _opendir_symbol,
+            Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]],
         ](path.as_c_string_span()) else:
             raise IOError.last_os_error("opendir")._with_subject(.path(path))
         self._handle = handle
@@ -156,7 +173,7 @@ struct _DirHandle:
         var res = List[String]()
 
         while case .some(ep) = external_call[
-            "readdir", Optional[Pointer[_DirentMacOS, MutUntrackedOrigin]]
+            _readdir_symbol, Optional[Pointer[_DirentMacOS, MutUntrackedOrigin]]
         ](self._handle):
             ref name = ep.unsafe_take_pointee().name
             var name_ptr = name.ptr().unsafe_bitcast[Byte]()

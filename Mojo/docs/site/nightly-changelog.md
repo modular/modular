@@ -58,6 +58,11 @@ This version is still a work in progress.
 
 ## Fixed
 
+- Fixed `os.stat()`, `os.lstat()` and `os.listdir()` on Intel Macs. They
+  misread file metadata and directory entries, so `os.path.isdir()` and
+  `isfile()` returned `False`, `getsize()` returned 0, and `listdir()`
+  returned truncated names.
+
 - [#7325](https://github.com/modular/modular/issues/7325) - Fixed pattern
   matching to reject case guards that mutate or consume the match subject.
   The selected case body can still modify the subject.
