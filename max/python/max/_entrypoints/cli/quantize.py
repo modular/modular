@@ -28,7 +28,7 @@ from max.driver import (
     accelerator_architecture_name,
     accelerator_count,
 )
-from max.nn import Module
+from max.nn import Embedding, Module
 from max.nn._weight_utils import (
     _ExternalWeight,
     name_weights,
@@ -38,6 +38,7 @@ from max.nn.common_layers.quant_tensor import (
     MXFP4Quantizer,
     MXFP8Quantizer,
     NVFP4TensorQuantizer,
+    QTensor,
 )
 from max.pipelines import PIPELINE_REGISTRY
 from max.pipelines.lib import (
@@ -53,6 +54,7 @@ from max.pipelines.lib.quantization import (
     _check_expert_parallel_target,
     _enable_error_prints,
     _graphs_without_compile,
+    _projection_hits,
     _retarget_dispatch,
     insert_quantized_linears,
     on_the_fly_config,
@@ -244,6 +246,71 @@ def _ignore_pattern(name: str, quantized_stems: Iterable[str]) -> str | None:
     if any(stem.startswith(f"{top}.") for stem in quantized_stems):
         return f"{name.rsplit('.', 1)[0]}*"
     return f"{top}*"
+
+
+def _block_of(path: str) -> str:
+    """The block that holds the linear at ``path``.
+
+    Siblings share a block. A numeric segment after the layer index is an
+    element of an expert list, and the whole list is one block.
+    """
+    parts = path.split(".")[:-1]
+    numeric = [i for i, part in enumerate(parts) if part.isdigit()]
+    return ".".join(parts[: numeric[1]] if len(numeric) > 1 else parts)
+
+
+def _require_whole_blocks(
+    module: Module[..., Any], targets: Iterable[str]
+) -> None:
+    """Rejects targets that quantize only part of a block.
+
+    Loaders decide quantization per block, not per projection: one flag
+    per layer for the MLP and for attention, and all routed experts
+    together. They then build every projection in the block with the
+    quantized dtype and shape, so a bf16 sibling fails to load. Linears
+    are found as in ``insert_quantized_linears``, before or after its
+    quantizers are inserted. An embedding is a lookup table, not a
+    projection, so it is never part of a block.
+
+    Raises:
+        ValueError: If a block is partly targeted.
+    """
+    patterns = [re.compile(pattern) for pattern in targets]
+    blocks: dict[str, dict[str, None]] = defaultdict(dict)
+    for path, node in tree.nodes(module, Module, leaf=QTensor).items():
+        if isinstance(node, Embedding):
+            continue
+        weight = (
+            node if isinstance(node, QTensor) else getattr(node, "weight", None)
+        )
+        if isinstance(weight, QTensor) or (
+            type(weight) is Tensor and weight.rank == 2
+        ):
+            linear = path.removesuffix(".weight")
+            blocks[_block_of(linear)][linear] = None
+    for block, linears in blocks.items():
+        paths = list(linears)
+        hits = _projection_hits(paths, patterns)
+        if not hits or len(hits) == len(paths):
+            continue
+        names = sorted(
+            {
+                r"\.".join(
+                    r"\d+" if part.isdigit() else re.escape(part)
+                    for part in path.removeprefix(f"{block}.").split(".")
+                )
+                for path in paths
+            }
+        )
+        parent = block.rsplit(".", 1)[-1]
+        prefix = rf"{re.escape(parent)}\." if parent else "^"
+        suggestion = f"{prefix}({'|'.join(names)})$"
+        raise ValueError(
+            f"{block} is built with one dtype, so quantize all of it or "
+            f"none of it. Matched {hits}; left out "
+            f"{[path for path in paths if path not in hits]}. Target the "
+            f"whole block, for example '{suggestion}'."
+        )
 
 
 def _state_key(path: str) -> str:
@@ -465,13 +532,16 @@ def quantize_pipeline(
     (``nvfp4``, ``mxfp4``, or ``mxfp8``) and related fields, assembled into
     ``PipelineConfig.quant_config``. The pipeline is built with
     ``export_only`` so no generate graph is compiled. A warning is logged
-    up front if the architecture could not serve the checkpoint.
+    up front if the architecture could not serve the checkpoint. Targets
+    that cover part of a block raise before any weight is quantized (see
+    :func:`_require_whole_blocks`).
     """
     if pipeline_args.quantization_format is None:
         raise ValueError("quantize needs quantization_format")
     check_device_support(pipeline_args.quantization_format)
     pipeline_config = PipelineConfig.from_args(pipeline_args)
-    if pipeline_config.quant_config is None:
+    quant_config = pipeline_config.quant_config
+    if quant_config is None:
         raise ValueError("quantize needs a QuantConfig on the pipeline config")
     arch = PIPELINE_REGISTRY.architecture_for_config(pipeline_config)
     if arch is not None:
@@ -491,6 +561,14 @@ def quantize_pipeline(
         raise TypeError(
             f"{type(pipeline).__name__} has no pipeline model to export"
         )
+    # The quantizers are in place but hold no quantized bytes until export.
+    module = getattr(pipeline._pipeline_model, "nn_module", None)
+    if not isinstance(module, Module):
+        raise TypeError(
+            f"{type(module).__name__} is not a ModuleV3 module, so its "
+            "quantizers cannot be exported"
+        )
+    _require_whole_blocks(module, quant_config.targets)
     logger.info(
         "Exporting quantized weights to %s",
         output,

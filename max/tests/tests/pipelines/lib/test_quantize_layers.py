@@ -26,6 +26,7 @@ from max import functional as F
 from max import tree
 from max._entrypoints.cli.quantize import (
     _ignore_pattern,
+    _require_whole_blocks,
     check_device_support,
     checkpoint_quantization_config,
     export_quantized_checkpoint,
@@ -34,7 +35,7 @@ from max._entrypoints.cli.quantize import (
 from max.driver import accelerator_count
 from max.dtype import DType
 from max.graph.weights import WeightData
-from max.nn import Linear, Module
+from max.nn import Embedding, Linear, Module
 from max.nn.common_layers.linear import QKVLinear
 from max.nn.common_layers.mlp import MLP
 from max.nn.common_layers.moe import MoE
@@ -1415,3 +1416,48 @@ def test_every_offered_format_has_device_support_entry() -> None:
     for fmt in quant_formats():
         with pytest.raises(ValueError, match="not supported on this device"):
             check_device_support(fmt, device_arch="unknown_arch")
+
+
+class _MlpBlock(Module[[Tensor], Tensor]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.mlp = MLP(32, 64)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return x
+
+
+def test_part_of_a_block_is_rejected_with_a_whole_block_target() -> None:
+    with F.lazy():
+        layers = ModuleList([_MlpBlock(), _MlpBlock()])
+    with pytest.raises(
+        ValueError, match=r"0\.mlp is built with one dtype"
+    ) as e:
+        _require_whole_blocks(layers, [r"mlp\.down_proj$"])
+    assert r"'mlp\.(down_proj|gate_proj|up_proj)$'" in str(e.value)
+    _require_whole_blocks(layers, [r"mlp\.(down_proj|gate_proj|up_proj)$"])
+
+
+def test_part_of_the_experts_is_rejected() -> None:
+    with F.lazy():
+        layers = ModuleList([_MoeBlock()])
+    with pytest.raises(ValueError, match=r"0\.mlp\.experts is built"):
+        _require_whole_blocks(layers, [r"experts\.0\.\w+_proj$"])
+    _require_whole_blocks(layers, [r"experts\.\d+\.\w+_proj$"])
+
+
+def test_an_embedding_is_not_part_of_a_block() -> None:
+    """``lm_head`` alone is whole, though ``embed_tokens`` is its sibling."""
+
+    class Head(Module[[Tensor], Tensor]):
+        def __init__(self) -> None:
+            super().__init__()
+            self.embed_tokens = Embedding(128, dim=32)
+            self.lm_head = Linear(32, 128, bias=False)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return x
+
+    with F.lazy():
+        head = Head()
+    _require_whole_blocks(head, [r"lm_head$"])
