@@ -16,13 +16,8 @@ from std.sys import masked_store
 from std.sys.info import size_of
 from std.sys.intrinsics import llvm_intrinsic
 from qaic_std.target import HVX_VECTOR_SIZE, num_hvx_threads
-from qaic_std.qshim import (
-    QShim2DUdmaDescAttrs,
-    QShimUdmaDescCommonAttrs,
-    qshim_2d_udma_submit,
-    qshim_linear_udma_submit,
-    qshim_udma_wait,
-)
+from qaic_std.dma import DMAOps
+from qaic_std.qshim import qshim_udma_wait
 from qaic_std.hmx import (
     QAicHMXDims,
     hmx_crouton_dims_from_flat,
@@ -81,37 +76,6 @@ comptime UDMA_2D_FIELD_MAX: UInt32 = 65535
 
 
 @inline(.always)
-def _dma_2d(
-    tid: UInt32,
-    src: ImmPointer[UInt8, _],
-    dst: MutPointer[UInt8, _],
-    height: UInt32,
-    width_bytes: UInt32,
-    src_stride_bytes: UInt32,
-    dst_stride_bytes: UInt32,
-) -> UInt32:
-    """Submit a 2D strided DMA command and return the handle."""
-    var height_width = (width_bytes << 16) | height
-    var dest_stride_src_stride = (src_stride_bytes << 16) | dst_stride_bytes
-    var attrs = QShim2DUdmaDescAttrs[](
-        desc_type_reserved=0,
-        height_width=height_width,
-        dest_stride_src_stride=dest_stride_src_stride,
-        reserved=0,
-        common_attrs={},
-    )
-    var status: UInt32 = 0
-    return qshim_2d_udma_submit(
-        tid,
-        src,
-        dst,
-        Pointer(to=attrs),
-        True,
-        Pointer(to=status),
-    )
-
-
-@inline(.always)
 def _dma_2d_safe(
     tid: UInt32,
     src: ImmPointer[UInt8, _],
@@ -141,30 +105,27 @@ def _dma_2d_safe(
         and src_stride_bytes <= UDMA_2D_FIELD_MAX
         and dst_stride_bytes <= UDMA_2D_FIELD_MAX
     ):
-        return _dma_2d(
+        return DMAOps.submit_2d(
             tid,
             src,
             dst,
             height,
             width_bytes,
-            src_stride_bytes,
             dst_stride_bytes,
+            src_stride_bytes,
+            True,
+            0,
         )
     var h: UInt32 = 0
     for r in range(Int(height)):
-        var status: UInt32 = 0
         var last = r == Int(height) - 1
-        var attrs = QShimUdmaDescCommonAttrs(
-            order_and_reserved=UInt32(1) if last and height > 1 else UInt32(0)
-        )
-        h = qshim_linear_udma_submit(
+        h = DMAOps.submit_linear(
             tid,
             src.unsafe_offset(Int(src_stride_bytes) * r),
             width_bytes,
             dst.unsafe_offset(Int(dst_stride_bytes) * r),
-            Pointer(to=attrs),
             last,
-            Pointer(to=status),
+            UInt32(1) if last and height > 1 else UInt32(0),
         )
     return h
 
@@ -600,18 +561,15 @@ def _prepack_b_into_scratch[
 
         # Linear DMA crouton (kc × nc_curr_padded) → b_scratch slot.
         if is_hmx:
-            var attrs = QShimUdmaDescCommonAttrs(order_and_reserved=0)
-            var status: UInt32 = 0
-            var h = qshim_linear_udma_submit(
+            var h = DMAOps.submit_linear(
                 thread_id,
                 Bc_crouton_stage,
                 UInt32(kc * nc_curr_padded * 2),
                 dst_addr,
-                Pointer(to=attrs),
                 True,
-                Pointer(to=status),
+                0,
             )
-            _ = qshim_udma_wait(h)
+            _ = DMAOps.wait(h)
         sync_threads(thread_id)
 
         h_in = h_next

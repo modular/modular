@@ -15,8 +15,6 @@ from qaic_max import NPUExecutionConfiguration
 
 from qaic_std.qshim import (
     qshim_get_thread_id,
-    QShimUdmaDescCommonAttrs,
-    qshim_linear_udma_submit,
     qshim_udma_wait,
 )
 from qaic_std.vtcm import VTCMAllocator
