@@ -76,22 +76,14 @@ from nn.kv_cache_ragged import (
 from extensibility import (
     Fused,
     Input,
-    InputTensor,
     Loadable,
     LoadAccess,
     MutableInput,
     Output,
-    OutputTensor,
     Tensor,
     TileTensorable,
     unsafe_fused_view,
     UnsafeFusedView,
-)
-from extensibility import (
-    _FusedInputTensor as FusedInputTensor,
-)
-from extensibility import (
-    _MutableInputTensor as MutableInputTensor,
 )
 from std.logger import Logger
 

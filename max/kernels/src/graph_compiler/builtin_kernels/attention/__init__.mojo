@@ -133,11 +133,9 @@ from nn.attention.gpu.nvidia.sm100.mla_decode_dispatch import (
     sparse_decode_partitions_for_rows,
 )
 from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id
-from extensibility import DynamicTensor
 from extensibility import (
     Fused,
     Input,
-    InputTensor,
     Loadable,
     LoadAccess,
     MutableInput,
@@ -147,9 +145,6 @@ from extensibility import (
     TileTensorable,
     unsafe_fused_view,
     UnsafeFusedView,
-)
-from extensibility import (
-    _MutableInputTensor as MutableInputTensor,
 )
 from std.logger import Logger
 from std.memory import MutOpaquePointer
