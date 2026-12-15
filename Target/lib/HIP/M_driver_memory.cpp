@@ -15,14 +15,15 @@
 #include "Device.h"
 #include "HAL/M_driver_api.h"
 #include "Memory.h"
+#include "Target/lib/Support/Validate.h"
+
+using M::Target::checkArgs;
 
 M_driver_status_t M_driver_memory_alloc_pinned(M_driver_context_t context,
                                                uint64_t size,
                                                M_driver_memory_t *memory) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (memory == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(context, memory))
+    return status;
 
   DriverResult<M_driver_memory_t> result = context->allocPinned(size);
   if (!result)
@@ -34,10 +35,8 @@ M_driver_status_t M_driver_memory_alloc_pinned(M_driver_context_t context,
 M_driver_status_t M_driver_memory_alloc_sync(M_driver_context_t context,
                                              uint64_t size,
                                              M_driver_memory_t *memory) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (memory == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(context, memory))
+    return status;
 
   DriverResult<M_driver_memory_t> result = context->allocSync(size);
   if (!result)
@@ -48,25 +47,23 @@ M_driver_status_t M_driver_memory_alloc_sync(M_driver_context_t context,
 
 M_driver_status_t M_driver_memory_free_pinned(M_driver_context_t context,
                                               M_driver_memory_t memory) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (M_driver_status_t status = checkArgs(context))
+    return status;
   return context->freePinned(memory);
 }
 
 M_driver_status_t M_driver_memory_free_sync(M_driver_context_t context,
                                             M_driver_memory_t memory) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (M_driver_status_t status = checkArgs(context))
+    return status;
   return context->freeSync(memory);
 }
 
 M_driver_status_t M_driver_memory_wrap(M_driver_context_t context,
                                        uint64_t address, uint64_t size,
                                        bool owning, M_driver_memory_t *memory) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (memory == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(context, memory))
+    return status;
 
   DriverResult<M_driver_memory_t> result =
       context->wrapSync(address, size, owning);
@@ -79,12 +76,8 @@ M_driver_status_t M_driver_memory_wrap(M_driver_context_t context,
 M_driver_status_t M_driver_memory_unwrap(M_driver_context_t context,
                                          M_driver_memory_t memory,
                                          uint64_t *address) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (memory == nullptr)
-    return M_DRIVER_STATUS_BAD_MEMORY;
-  if (address == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(context, memory, address))
+    return status;
 
   memory->owning = false;
   *address = reinterpret_cast<uint64_t>(memory->ptr);
@@ -118,5 +111,7 @@ M_driver_status_t M_driver_memory_host_unregister(M_driver_context_t context,
 M_driver_status_t M_driver_memory_property(M_driver_memory_t memory,
                                            const char *property_name,
                                            void *value) {
+  if (M_driver_status_t status = checkArgs(memory, property_name, value))
+    return status;
   return memory->getProperty(property_name, value);
 }

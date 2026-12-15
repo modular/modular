@@ -24,7 +24,7 @@
 
 static inline M_driver_status_t checkMemoryView(M_driver_memory_view_t view) {
   if (view == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+    return M_DRIVER_STATUS_BAD_MEMORY;
   // An empty view may have the null handle of a zero-byte allocation.
   if (view->size == 0)
     return M_DRIVER_STATUS_SUCCESS;

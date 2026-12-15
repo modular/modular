@@ -1081,7 +1081,16 @@ TEST_F(OpenCLDriverMemoryCheckTest, NullHandlesAreRejected) {
   EXPECT_STATUS(Q, queue_set_memory(nullptr, &view, 0));
   EXPECT_STATUS(Q, queue_fill(nullptr, &view, 0, 4));
 
-  // A view with no allocation behind it is bad memory, not a bad argument.
+  // A null view, or one with no allocation behind it, is bad memory, not a
+  // bad argument.
+  EXPECT_STATUS(M, copy_to_device_sync(ctx, nullptr, host));
+  EXPECT_STATUS(M, copy_from_device_sync(ctx, host, nullptr));
+  EXPECT_STATUS(M, copy_intra_device_sync(ctx, nullptr, &view));
+  EXPECT_STATUS(M, set_memory_sync(ctx, nullptr, 0));
+  EXPECT_STATUS(M, queue_copy_to_device(queue, nullptr, host));
+  EXPECT_STATUS(M, queue_copy_from_device(queue, host, nullptr));
+  EXPECT_STATUS(M, queue_copy_intra_device(queue, &view, nullptr));
+  EXPECT_STATUS(M, queue_set_memory(queue, nullptr, 0));
   EXPECT_STATUS(M, copy_to_device_sync(ctx, &nullMemoryView, host));
   EXPECT_STATUS(M, copy_from_device_sync(ctx, host, &nullMemoryView));
   EXPECT_STATUS(M, copy_intra_device_sync(ctx, &view, &nullMemoryView));
@@ -1108,18 +1117,10 @@ TEST_F(OpenCLDriverMemoryCheckTest, NullOutPointersAndBadArgumentsAreRejected) {
   EXPECT_STATUS(
       I, memory_property(mem, M_DRIVER_MEMORY_PROPERTY_ADDRESS, nullptr));
 
-  EXPECT_STATUS(I, copy_to_device_sync(ctx, nullptr, host));
   EXPECT_STATUS(I, copy_to_device_sync(ctx, &view, nullptr));
   EXPECT_STATUS(I, copy_from_device_sync(ctx, nullptr, &view));
-  EXPECT_STATUS(I, copy_from_device_sync(ctx, host, nullptr));
-  EXPECT_STATUS(I, copy_intra_device_sync(ctx, nullptr, &view));
-  EXPECT_STATUS(I, set_memory_sync(ctx, nullptr, 0));
-  EXPECT_STATUS(I, queue_copy_to_device(queue, nullptr, host));
   EXPECT_STATUS(I, queue_copy_to_device(queue, &view, nullptr));
   EXPECT_STATUS(I, queue_copy_from_device(queue, nullptr, &view));
-  EXPECT_STATUS(I, queue_copy_from_device(queue, host, nullptr));
-  EXPECT_STATUS(I, queue_copy_intra_device(queue, &view, nullptr));
-  EXPECT_STATUS(I, queue_set_memory(queue, nullptr, 0));
 
   // "Must be one of 1, 2, 4, or 8", and "`dst->size` must be a multiple".
   for (uint64_t badSize : {0u, 3u, 16u}) {
@@ -1613,11 +1614,11 @@ TEST_F(OpenCLDriverStubTest, StubsRejectNullHandles) {
                 function_set_attribute(ctx, nullptr, 0, 0));
 }
 
-TEST_F(OpenCLDriverStubTest, StubsRejectNullOutPointersAndBadArguments) {
-  constexpr M_driver_status_t I = M_DRIVER_STATUS_INVALID_ARG;
+TEST_F(OpenCLDriverStubTest, StubsRejectNullViews) {
+  constexpr M_driver_status_t M = M_DRIVER_STATUS_BAD_MEMORY;
 
-  EXPECT_STATUS(I, copy_inter_device_sync(ctx, nullptr, &view, ctx));
-  EXPECT_STATUS(I, queue_copy_inter_device(queue, &view, nullptr, ctx));
+  EXPECT_STATUS(M, copy_inter_device_sync(ctx, nullptr, &view, ctx));
+  EXPECT_STATUS(M, queue_copy_inter_device(queue, &view, nullptr, ctx));
 }
 
 //===----------------------------------------------------------------------===//

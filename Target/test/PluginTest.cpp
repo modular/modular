@@ -1182,10 +1182,39 @@ TEST_F(DriverPluginBundleTest, FunctionNullArgs) {
     EXPECT_EQ(function, nullptr);
     M_driver_runtime_bundle_t bundle = nullptr;
     ASSERT_SUCCESS(loadBundle(context, &bundle));
+    EXPECT_EQ(function_load(context, bundle, nullptr, kernel->function.size(),
+                            &function),
+              M_DRIVER_STATUS_INVALID_ARG);
+    EXPECT_EQ(function, nullptr);
     EXPECT_EQ(loadFunction(context, bundle, nullptr),
               M_DRIVER_STATUS_INVALID_ARG);
     EXPECT_EQ(function_unload(context, nullptr), M_DRIVER_STATUS_BAD_FUNCTION);
     EXPECT_SUCCESS(bundle_unload(context, bundle));
+  }
+}
+
+// The `queue_execute` argument checks that need a loaded function, so that
+// each case passes only one invalid argument.
+TEST_F(DriverPluginBundleTest, ExecuteNullArgs) {
+  for (M_driver_context_t context : contexts) {
+    M_driver_runtime_bundle_t bundle = nullptr;
+    ASSERT_SUCCESS(loadBundle(context, &bundle));
+    auto unloadBundle = llvm::scope_exit(
+        [&] { EXPECT_SUCCESS(bundle_unload(context, bundle)); });
+    M_driver_function_t function = nullptr;
+    ASSERT_SUCCESS(loadFunction(context, bundle, &function));
+    auto unloadFunction = llvm::scope_exit(
+        [&] { EXPECT_SUCCESS(function_unload(context, function)); });
+    M_driver_queue_t queue = nullptr;
+    ASSERT_SUCCESS(queue_create(context, &queue));
+    auto destroyQueue = llvm::scope_exit(
+        [&] { EXPECT_SUCCESS(queue_destroy(context, queue)); });
+
+    M_driver_queue_execute_config_t config{};
+    EXPECT_EQ(queue_execute(nullptr, function, &config, nullptr, nullptr, 0),
+              M_DRIVER_STATUS_BAD_QUEUE);
+    EXPECT_EQ(queue_execute(queue, function, nullptr, nullptr, nullptr, 0),
+              M_DRIVER_STATUS_INVALID_ARG);
   }
 }
 

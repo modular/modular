@@ -72,7 +72,10 @@ modular_cc_library(
 modular_cc_library(
     name = "DriverPluginTests",
     testonly = True,
-    srcs = ["test/PluginTest.cpp"],
+    srcs = [
+        "test/ArgumentContractTest.cpp",
+        "test/PluginTest.cpp",
+    ],
     hdrs = ["test/Fixture.h"],
     copts = ["-Wno-global-constructors"],
     visibility = [
