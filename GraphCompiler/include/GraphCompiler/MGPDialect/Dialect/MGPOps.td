@@ -264,61 +264,6 @@ def TensorExtractTensorSpecOp : MGP_Op<"tensor.extract.tensor_spec", [
 }
 
 //===----------------------------------------------------------------------===//
-// TensorSliceOp
-//===----------------------------------------------------------------------===//
-
-def TensorSliceOp : MGP_Op<"tensor.slice", [
-  DeclareOpInterfaceMethods<EmitsMojoInterface, ["isThrows"]>,
-  DeclareOpInterfaceMethods<GRTExtendsLifetimeInterface>,
-  DeclareOpInterfaceMethods<GRTMayAliasInterface>,
-  InferTypeOpAdaptor,
-  Pure,
-]> {
-  let summary = "Zero-copy contiguous slice of a tensor along one dimension.";
-  let description = [{
-    Returns a view into the input tensor starting at the given offset. No data
-    is copied; the output tensor borrows from the input. The sliced dimension
-    k, the stride in elements, and the start offset are all computed at runtime
-    inside the Mojo primitive from the input shape and the start buffer.
-
-    The input tensor may reside on any device. The start tensor must be on the
-    host (cpu) since it is metadata; no device data is read from it.
-
-    The device context must be on the same device as the input; backends whose
-    runtime only accepts registered pointers register the slice through it.
-
-    Example:
-    ```mlir
-    %input : !mgp.tensor<5xf32, <"gpu", 0>>
-    %spec  : !mgp.tensor_spec<3xf32>
-    %start : !mgp.tensor<1xsi64, <"cpu", 0>>
-    %ctx   : !mgp.device_context<<"gpu", 0>>
-    %out = mgp.tensor.slice %input, %spec, %start, %ctx
-             : !mgp.tensor<5xf32, <"gpu", 0>>, !mgp.tensor_spec<3xf32>,
-               !mgp.tensor<1xsi64, <"cpu", 0>>,
-               !mgp.device_context<<"gpu", 0>>
-    ```
-  }];
-
-  let arguments = (ins
-    MGP_DeviceTensorType:$input,
-    MGP_TensorSpecType:$outputSpec,
-    MGP_DeviceTensorType:$start,
-    MGP_DeviceContextType:$deviceContext
-  );
-
-  let results = (outs MGP_DeviceTensorType:$output);
-
-  let assemblyFormat = [{
-    $input `,` $outputSpec `,` $start `,` $deviceContext attr-dict `:`
-    type($input) `,` type($outputSpec) `,` type($start) `,`
-    qualified(type($deviceContext))
-  }];
-
-  let hasVerifier = 1;
-}
-
-//===----------------------------------------------------------------------===//
 // TensorSpecCreateOp
 //===----------------------------------------------------------------------===//
 

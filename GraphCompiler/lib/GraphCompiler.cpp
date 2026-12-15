@@ -332,13 +332,13 @@ void M::MO::buildMapPipeline(mlir::OpPassManager &pm) {
       MAP::createReductionCommonSubexpressionElimination());
 
   // An unfused reshape or contiguous slice would otherwise run as a copy
-  // kernel. Raise both back to views, which MGP lowers without a copy, before
-  // outlining commits to MAP.
+  // kernel. Raise both back to views before outlining commits to MAP.
   pm.addNestedPass<GraphOp>(MAP::createRaiseBackContiguousViews());
 
   pm.addPass(MAP::createOutlineStructuredKernelBodies());
   // Every kernel is a `map.iter.opaque` now, so a raised view can fuse into any
-  // kernel that reads it, not just one with a prologue.
+  // kernel that reads it, not just one with a prologue. Every `mogg.slice`
+  // fuses here: only kernels read one.
   pm.addNestedPass<GraphOp>(MAP::createFuseContiguousViews());
   // Uniques `map.iter.opaque` inputs and captures, and drops the inputs and
   // views nothing reads, so the lowered kernel's parameter list is minimal.

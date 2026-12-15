@@ -153,6 +153,27 @@ mo.graph @reshape_producer(%a: !mo.tensor<[4, 8], f32>) -> (!mo.tensor<[32], f32
   mo.output %x, %y : !mo.tensor<[32], f32>, !mo.tensor<[32], f32>
 }
 
+// A slice the graph outputs stays a copy kernel, as only a kernel may read it
+// in place, so it merges with the relu like any other producer.
+// CHECK-LABEL: mo.graph @slice_producer
+// CHECK:       %[[OUT:.*]]:2 = map.iter.elementwise<[3, 8]>
+// CHECK:       map.index.slice
+// CHECK:       map.call.elementwise @{{.*}}.ReLU
+// CHECK-NOT:   map.iter.elementwise
+// CHECK:       mo.output %[[OUT]]#0, %[[OUT]]#1
+// PIPE-LABEL:  mo.graph @slice_producer
+// PIPE-COUNT-1: map.iter.elementwise
+// PIPE-NOT:    map.iter.elementwise
+// PIPE:        mo.output
+mo.graph @slice_producer(%a: !mo.tensor<[10, 8], f32>) -> (!mo.tensor<[3, 8], f32>, !mo.tensor<[3, 8], f32>) {
+  %start = mo.constant <#M.dense_array<1, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %stop = mo.constant <#M.dense_array<4, 8> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %step = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %x = mo.slice(%a, %start, %stop, %step) : (!mo.tensor<[10, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[3, 8], f32>
+  %y = mo.relu(%x) : !mo.tensor<[3, 8], f32>
+  mo.output %x, %y : !mo.tensor<[3, 8], f32>, !mo.tensor<[3, 8], f32>
+}
+
 // Once view fusion folds the broadcast into the mul, the consumer iterates
 // over [4, 8], not the producer's [8]: no single iteration holds both.
 // PIPE-LABEL:  mo.graph @broadcast_consumer

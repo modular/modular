@@ -11,9 +11,9 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Fuses each `mo.static.reshape` and contiguous `mogg.slice` into the
-// `map.iter.opaque` kernels that read it, as a zero-copy stride view in the
-// kernel's body.
+// Fuses each `mo.static.reshape` and `mogg.slice` into the `map.iter.opaque`
+// kernels that read it, as a zero-copy stride view in the kernel's body. Every
+// reader of a `mogg.slice` is such a kernel, so none is left to lower.
 //
 //===----------------------------------------------------------------------===//
 
@@ -22,6 +22,7 @@
 #include "GraphCompiler/MODialect/MODialect.h"
 #include "GraphCompiler/MODialect/MOOps.h"
 #include "GraphCompiler/MOGGDialect/MOGGOps.h"
+#include "Support/AssertStream.h"
 
 #include "mlir/IR/Builders.h"
 #include "llvm/ADT/DenseMap.h"
@@ -145,7 +146,14 @@ struct FuseContiguousViewsPass
   void runOnOperation() override {
     // Walk, since a kernel can sit inside control flow (e.g. mo.while).
     SmallVector<IterOpaqueOp> kernels;
-    getOperation().walk([&](IterOpaqueOp op) { kernels.push_back(op); });
+    getOperation().walk<WalkOrder::PreOrder>([&](Operation *op) {
+      if (!readsViewsInPlace(op))
+        return WalkResult::advance();
+      ASSERT_STREAM(isa<IterOpaqueOp>(op),
+                    "every kernel is outlined before views fuse: " << *op);
+      kernels.push_back(cast<IterOpaqueOp>(op));
+      return WalkResult::skip();
+    });
 
     unsigned fused = 0;
     for (IterOpaqueOp kernel : kernels)

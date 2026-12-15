@@ -136,10 +136,12 @@ def MOGG_SliceOp : MOGG_Op<"slice", [
   MO_SingleDeviceWithHostOperands<["start", "stop"]>,
   Pure,
 ]> {
-  let summary = "Contiguous zero-copy slice op lowerable to mgp.tensor.slice";
+  let summary = "Contiguous slice that the kernels reading it read in place";
   let description = [{
-    Unlike mo.slice, not lowered to a kernel by MOToMOGG. FuseViews lowers it
-    to a mogg.routine temporarily and raises it back if unfused.
+    A slice from `start` to `stop` of the first dimension whose extent isn't
+    1, keeping every other dimension whole. `RaiseBackContiguousViews` creates
+    it only when every reader is a kernel, and `FuseContiguousViews` replaces
+    each read with a stride view of `input`. It has no lowering of its own.
   }];
 
   let arguments = (ins
