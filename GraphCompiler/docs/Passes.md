@@ -275,11 +275,11 @@ Consumes `map` and produces `mo`/`mogg`.
 
 Runs after `FuseKernels` reaches a fixed point and before
 `OutlineStructuredKernelBodies`. A reshape becomes `mo.static.reshape` (a
-non-copying primitive). A contiguous slice with static shapes and constant
-bounds becomes `mogg.slice` only when every reader is a kernel:
-`FuseContiguousViews` then replaces each read with a stride view, and
-`mogg.slice` has no lowering of its own. Any other slice stays a copy kernel.
-Only slice and reshape are raised back, not broadcast or transpose.
+non-copying primitive). A contiguous slice becomes `mogg.slice` only when every
+reader is a kernel: `FuseContiguousViews` then replaces each read with a stride
+view, and `mogg.slice` has no lowering of its own. A slice with any other
+reader stays a copy kernel. Only slice and reshape are raised back, not
+broadcast or transpose.
 
 Pass definition:
 `GraphCompiler/include/GraphCompiler/MAPDialect/Transforms/MAPTransforms.td`.

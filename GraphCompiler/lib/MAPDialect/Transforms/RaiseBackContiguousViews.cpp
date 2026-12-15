@@ -39,7 +39,7 @@ namespace M::MAP {
 
 namespace {
 
-std::optional<int64_t> matchStaticContiguousSliceDim(SliceSpecAttr spec);
+bool isContiguousSlice(IterElementwiseOp op, SliceIndexOp slice);
 
 // Returns the index-transform chain of `op`'s body if that body is a pure view:
 // a run of `map.index.slice`/`map.index.reshape` ops threading the loop index
@@ -81,39 +81,109 @@ SmallVector<Operation *> matchViewChain(IterElementwiseOp op) {
   if (load.getTensor() != body.getArgument(0))
     return empty;
 
-  // Reshape is always raise-able; every slice must be contiguous, with the
-  // static shapes and constant bounds `FuseContiguousViews` reads.
+  // Reshape is always raise-able; every slice must be contiguous.
   for (Operation *t : transforms)
     if (auto slice = dyn_cast<SliceIndexOp>(t))
-      if (!matchStaticContiguousSliceDim(slice.getSpec()))
+      if (!isContiguousSlice(op, slice))
         return empty;
   return transforms;
 }
 
-// Returns the sliced dimension `k` if `spec` is a static contiguous slice:
-// every dimension but `k` keeps its input's full extent, and `k`'s
-// start/stop/step are static with step 1.
-std::optional<int64_t> matchStaticContiguousSliceDim(SliceSpecAttr spec) {
+// Returns true for `x[0:n]` on a static input, where `n` is symbolic.
+bool isStaticPrefixSlice(SliceSpecAttr spec) {
+  if (!spec.getSignature().getIn().isStatic())
+    return false;
+  MOSH::ShapeAttr out = spec.getSignature().getOut();
   SmallVector<int64_t> inDims = spec.getSignature().getIn().getIntDims();
-  SmallVector<int64_t> outDims = spec.getSignature().getOut().getIntDims();
-  if (llvm::any_of(inDims, ShapedType::isDynamic) ||
-      llvm::any_of(outDims, ShapedType::isDynamic))
-    return std::nullopt;
+  SmallVector<int64_t> outDims = out.getIntDims();
 
-  int64_t k = findContiguousSliceDim(inDims);
-  for (auto [i, inDim] : llvm::enumerate(inDims))
-    if (static_cast<int64_t>(i) != k && inDim != outDims[i])
-      return std::nullopt;
+  uint64_t k = llvm::find_if(outDims, ShapedType::isDynamic) - outDims.begin();
+  if (k == outDims.size() || !MO::TensorType::isParameterizedDimParam(out[k]))
+    return false;
+  for (auto [i, inDim] : llvm::enumerate(inDims)) {
+    if (i < k && (inDim != 1 || outDims[i] != 1))
+      return false;
+    if (i > k && inDim != outDims[i])
+      return false;
+  }
+  return llvm::all_of(spec.getStarts().asArrayRef(),
+                      [](int64_t start) { return start == 0; }) &&
+         llvm::all_of(spec.getSteps().asArrayRef(),
+                      [](int64_t step) { return step == 1; });
+}
 
-  ArrayRef<int64_t> starts = spec.getStarts().asArrayRef();
-  ArrayRef<int64_t> stops = spec.getStops().asArrayRef();
-  ArrayRef<int64_t> steps = spec.getSteps().asArrayRef();
-  if (k == static_cast<int64_t>(inDims.size()) ||
-      ShapedType::isDynamic(starts[k]) || ShapedType::isDynamic(stops[k]) ||
-      steps[k] != 1)
-    return std::nullopt;
+// Returns the input of `op` that `arg`, a value in its body, reads, or nullptr
+// when `arg` isn't one of its input block args.
+Value getInputFor(IterElementwiseOp op, Value arg) {
+  Block::BlockArgListType args = op.getInputBlockArgs();
+  auto *it = llvm::find(args, arg);
+  return it == args.end() ? nullptr : op.getInputs()[it - args.begin()];
+}
 
-  return k;
+// Returns the values of `bounds`, the starts, stops or steps of a slice in
+// `op`'s body, when `op` reads them from a constant or a parameter
+// expression.
+MOSH::ShapeAttr getSliceBounds(IterElementwiseOp op, Value bounds) {
+  Value input = getInputFor(op, bounds);
+  if (!input)
+    return nullptr;
+  auto tensor = cast<MO::TensorValue>(input);
+  if (std::optional<SmallVector<int64_t>> values =
+          MO::tryGetConstantIntVector(tensor))
+    return MOSH::ShapeAttr::get(*values, MOSH::ShapeType::get(op.getContext()));
+  auto toTensor = tensor.getDefiningOp<MO::Shape::ToTensorOp>();
+  auto param = toTensor
+                   ? toTensor.getInput().getDefiningOp<MOSH::ParamToValueOp>()
+                   : nullptr;
+  return param ? dyn_cast<MOSH::ShapeAttr>(param.getValue()) : nullptr;
+}
+
+// Returns true when the bounds `op` reads make `slice` contiguous: `k`, the
+// first dimension whose extent isn't 1, has step 1, and every other dimension
+// has extent 1 or is read whole, from 0 with step 1.
+//
+//   [D0, D1] -> [D2, D3], starts [A, 0], stops [A + D2, max]: cuts dim 0 at A
+bool hasContiguousBounds(IterElementwiseOp op, SliceIndexOp slice) {
+  MOSH::ShapeAttr in = slice.getSpec().getSignature().getIn();
+  MOSH::ShapeAttr out = slice.getSpec().getSignature().getOut();
+  MOSH::ShapeAttr starts = getSliceBounds(op, slice.getStarts());
+  MOSH::ShapeAttr stops = getSliceBounds(op, slice.getStops());
+  MOSH::ShapeAttr steps = getSliceBounds(op, slice.getSteps());
+  auto rank = static_cast<int64_t>(in.getRank());
+  auto coversRank = [&](MOSH::ShapeAttr bounds) {
+    return bounds && static_cast<int64_t>(bounds.getSize()) == rank;
+  };
+  if (!coversRank(starts) || !coversRank(stops) || !coversRank(steps))
+    return false;
+
+  auto getStatic = [](TypedAttr dim) {
+    return MOSH::ShapeAttr::getStaticDim(dim);
+  };
+  auto isWhole = [&](int64_t i) {
+    // One element: any start or step reads it.
+    if (out[i] == in[i] && getStatic(in[i]) == 1)
+      return true;
+    if (getStatic(starts[i]) != 0 || getStatic(steps[i]) != 1)
+      return false;
+    std::optional<int64_t> stop = getStatic(stops[i]);
+    std::optional<int64_t> extent = getStatic(in[i]);
+    return out[i] == in[i] || stops[i] == in[i] ||
+           (stop && (*stop == std::numeric_limits<int64_t>::max() ||
+                     (extent && *stop >= *extent)));
+  };
+
+  int64_t k = findContiguousSliceDim(in.getIntDims());
+  if (k == rank || getStatic(steps[k]) != 1)
+    return false;
+  for (int64_t i = 0; i < rank; ++i)
+    if (i != k && !isWhole(i))
+      return false;
+  return true;
+}
+
+// Returns true if `slice`, a slice in `op`'s body, is contiguous.
+bool isContiguousSlice(IterElementwiseOp op, SliceIndexOp slice) {
+  return isStaticPrefixSlice(slice.getSpec()) || hasContiguousBounds(op, slice);
 }
 
 // Returns true when `op`'s readers let its view chain `chain` raise. A chain
@@ -158,20 +228,13 @@ bool raiseViewChain(IterElementwiseOp op, unsigned &numSlicesRaised,
     } else {
       auto slice = cast<SliceIndexOp>(t);
       MAP::SliceSpecAttr spec = slice.getSpec();
-      int64_t k = *matchStaticContiguousSliceDim(spec);
-      // The slice's start operand is a host tensor; reuse its device for the
-      // scalar bounds.
-      auto hostDevice =
-          cast<MO::TensorType>(slice->getOperand(1).getType()).getDeviceRef();
-      Value startK = MO::ConstantOp::create(builder, op.getLoc(),
-                                            spec.getStarts()[k], hostDevice);
-      Value stopK = MO::ConstantOp::create(builder, op.getLoc(),
-                                           spec.getStops()[k], hostDevice);
       Type outType =
           isLast ? op.getResultTypes()[0]
                  : Type(curType.cloneWith(spec.getSignature().getOut()));
-      cur = MOGG::SliceOp::create(builder, op.getLoc(), outType, cur, startK,
-                                  stopK)
+      cur = MOGG::SliceOp::create(builder, op.getLoc(), outType, cur,
+                                  getInputFor(op, slice.getStarts()),
+                                  getInputFor(op, slice.getStops()),
+                                  getInputFor(op, slice.getSteps()))
                 ->getResult(0);
       ++slicesHere;
     }

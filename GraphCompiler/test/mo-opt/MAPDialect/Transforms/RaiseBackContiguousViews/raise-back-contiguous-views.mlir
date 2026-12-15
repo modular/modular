@@ -13,9 +13,10 @@
 
 // CHECK-LABEL: mo.graph @contiguousSliceLeadingDim
 // CHECK-NOT:     map.iter.elementwise
-// CHECK:         [[START:%.*]] = mo.constant <#M.dense_array<1> : !M.array<1xsi64>>
-// CHECK:         [[STOP:%.*]] = mo.constant <#M.dense_array<4> : !M.array<1xsi64>>
-// CHECK:         mogg.slice(%arg0, [[START]], [[STOP]]) : (!mo.tensor<[10, 64], f32>, !mo.tensor<[], si64>, !mo.tensor<[], si64>) -> !mo.tensor<[3, 64], f32>
+// CHECK:         [[STARTS:%.*]] = mo.constant <#M.dense_array<1, 0>
+// CHECK:         [[STOPS:%.*]] = mo.constant <#M.dense_array<4, 64>
+// CHECK:         [[STEPS:%.*]] = mo.constant <#M.dense_array<1, 1>
+// CHECK:         mogg.slice(%arg0, [[STARTS]], [[STOPS]], [[STEPS]]) : (!mo.tensor<[10, 64], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[3, 64], f32>
 mo.graph @contiguousSliceLeadingDim(%input: !mo.tensor<[10, 64], f32>) -> !mo.tensor<[3, 64], f32> {
   %start = mo.constant <#M.dense_array<1, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
   %stop = mo.constant <#M.dense_array<4, 64> : tensor<2xsi64>> : !mo.tensor<[2], si64>
@@ -32,7 +33,7 @@ mo.graph @contiguousSliceLeadingDim(%input: !mo.tensor<[10, 64], f32>) -> !mo.te
 
 // CHECK-LABEL: mo.graph @contiguousSliceSkipLeadingOnes
 // CHECK-NOT:     map.iter.elementwise
-// CHECK:         mogg.slice(%arg0, %{{.*}}, %{{.*}}) : (!mo.tensor<[1, 10, 64], f32>, !mo.tensor<[], si64>, !mo.tensor<[], si64>) -> !mo.tensor<[1, 3, 64], f32>
+// CHECK:         mogg.slice(%arg0, %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[1, 10, 64], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[1, 3, 64], f32>
 mo.graph @contiguousSliceSkipLeadingOnes(%input: !mo.tensor<[1, 10, 64], f32>) -> !mo.tensor<[1, 3, 64], f32> {
   %start = mo.constant <#M.dense_array<0, 1, 0> : tensor<3xsi64>> : !mo.tensor<[3], si64>
   %stop = mo.constant <#M.dense_array<1, 4, 64> : tensor<3xsi64>> : !mo.tensor<[3], si64>
@@ -97,7 +98,7 @@ mo.graph @reshapeAlwaysRaised(%input: !mo.tensor<[4, 6], f32>) -> !mo.tensor<[24
 // CHECK-LABEL: mo.graph @contiguousSliceInsideIf
 // CHECK:         mo.if
 // CHECK-NOT:     map.iter.elementwise
-// CHECK:         mogg.slice(%arg0, %{{.*}}, %{{.*}}) : (!mo.tensor<[10, 64], f32>, !mo.tensor<[], si64>, !mo.tensor<[], si64>) -> !mo.tensor<[3, 64], f32>
+// CHECK:         mogg.slice(%arg0, %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[10, 64], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[3, 64], f32>
 // CHECK:         } else {
 mo.graph @contiguousSliceInsideIf(
     %input: !mo.tensor<[10, 64], f32>,
@@ -176,27 +177,22 @@ mo.graph @sliceUnderRaisedReshapeNotRaised(%input: !mo.tensor<[10, 64], f32>) ->
   mo.output %flat : !mo.tensor<[192], f32>
 }
 
-// A slice with symbolic shapes stays a kernel even when a kernel reads it:
-// FuseContiguousViews reads only static shapes and constant bounds.
+// A reversed whole dim isn't contiguous: the view keeps every dim but the cut
+// one in order, so the slice stays a kernel.
 
-// CHECK-LABEL: mo.graph @symbolicSliceNotRaised
+// CHECK-LABEL: mo.graph @reversedWholeDimNotRaised
 // CHECK-NOT:     mogg.slice
-// CHECK:         map.iter.elementwise<[B, C]>
+// CHECK:         map.iter.elementwise<[3, 64]>
 // CHECK:         map.index.slice
-mo.graph @symbolicSliceNotRaised<N, C, A, B>(
-    %input: !mo.tensor<[N, C], f32>,
-    %sizes: !mo.tensor<[A, B], si64>
-) -> !mo.tensor<[B, C], f32> {
-  %start_shape = mosh.param.to_value: !mosh.ape = <[A, 0]>
-  %start = mo.shape.to_tensor(%start_shape) -> !mo.tensor<[2], si64>
-  %stop_shape = mosh.param.to_value: !mosh.ape = <[add(A, B), 9223372036854775807]>
-  %stop = mo.shape.to_tensor(%stop_shape) -> !mo.tensor<[2], si64>
-  %step = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+mo.graph @reversedWholeDimNotRaised(%input: !mo.tensor<[10, 64], f32>) -> !mo.tensor<[3, 64], f32> {
+  %start = mo.constant <#M.dense_array<1, -1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %stop = mo.constant <#M.dense_array<4, -9223372036854775807> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %step = mo.constant <#M.dense_array<1, -1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
   %res = mo.slice(%input, %start, %stop, %step) : (
-    !mo.tensor<[N, C], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
-  ) -> !mo.tensor<[B, C], f32>
-  %neg = mo.negative(%res) : !mo.tensor<[B, C], f32>
-  mo.output %neg : !mo.tensor<[B, C], f32>
+    !mo.tensor<[10, 64], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
+  ) -> !mo.tensor<[3, 64], f32>
+  %neg = mo.negative(%res) : !mo.tensor<[3, 64], f32>
+  mo.output %neg : !mo.tensor<[3, 64], f32>
 }
 
 // Broadcast is out of scope (matches the legacy raise-back's own scope):

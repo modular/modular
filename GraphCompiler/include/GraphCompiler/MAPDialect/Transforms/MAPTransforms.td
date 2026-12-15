@@ -340,10 +340,10 @@ def RaiseBackContiguousViews
   let description = [{
     Runs after `FuseKernels`, before `OutlineStructuredKernelBodies`. Raises
     unfused `map.iter.elementwise` view kernels back into zero-copy ops: a
-    reshape becomes `mo.static.reshape`, and a contiguous slice with static
-    shapes and constant bounds becomes `mogg.slice` when every reader is a
-    kernel, which then reads it through a stride view. Any other slice stays a
-    copy kernel. Only slice and reshape, not broadcast/transpose.
+    reshape becomes `mo.static.reshape`, and a contiguous slice becomes
+    `mogg.slice` when every reader is a kernel, which then reads it through a
+    stride view. A slice with any other reader stays a copy kernel. Only slice
+    and reshape, not broadcast/transpose.
   }];
 
   let dependentDialects = [
@@ -369,8 +369,7 @@ def FuseContiguousViews : Pass<"map-fuse-contiguous-views", "MO::GraphOp"> {
     the view's input, at the top of the kernel's body. Assumes every kernel is
     a `map.iter.opaque`.
 
-    Fuses only a slice with static shapes and constant bounds, the only kind
-    `RaiseBackContiguousViews` raises.
+    Every reader of a `mogg.slice` is a kernel, so this fuses them all.
   }];
 
   let dependentDialects = [

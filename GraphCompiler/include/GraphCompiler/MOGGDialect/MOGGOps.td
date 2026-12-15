@@ -133,21 +133,24 @@ def MOGG_SplitOp : MOGG_LowerableOp<"split", [Pure]> {
 
 def MOGG_SliceOp : MOGG_Op<"slice", [
   MO_HasDeviceInterface,
-  MO_SingleDeviceWithHostOperands<["start", "stop"]>,
+  MO_SingleDeviceWithHostOperands<["starts", "stops", "steps"]>,
   Pure,
 ]> {
   let summary = "Contiguous slice that the kernels reading it read in place";
   let description = [{
-    A slice from `start` to `stop` of the first dimension whose extent isn't
-    1, keeping every other dimension whole. `RaiseBackContiguousViews` creates
+    A contiguous slice with `mo.slice`'s bounds: the first dimension whose
+    extent isn't 1 has step 1, and every other dimension starts at 0 with step
+    1 and is whole unless its extent is 1. `RaiseBackContiguousViews` creates
     it only when every reader is a kernel, and `FuseContiguousViews` replaces
-    each read with a stride view of `input`. It has no lowering of its own.
+    each read with a stride view of `input` that reads every bound at runtime.
+    It has no lowering of its own.
   }];
 
   let arguments = (ins
     MO_Tensor:$input,
-    MO_RankedScalarIndexTensor:$start,
-    MO_RankedScalarIndexTensor:$stop
+    MO_Rank1IndexTensor:$starts,
+    MO_Rank1IndexTensor:$stops,
+    MO_Rank1IndexTensor:$steps
   );
   let results = (outs MO_Tensor:$result);
 
