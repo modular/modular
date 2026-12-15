@@ -3404,16 +3404,21 @@ def test_a_traced_spec_graph_records_what_an_export_reads(
         dim_names={"rows": "batch_size"},
     )
     trace = spec_adapters.SpecGraphTrace(
-        context=nullcontext, trace=Mock(return_value=traced)
+        context=nullcontext,
+        trace=Mock(return_value=traced),
+        tile_based_fusion=True,
+        k_major_matmul_weights=False,
     )
     engine_model = Mock()
     staged: dict[str, Graph] = {}
+    options: list[dict[str, object]] = []
 
     def stage(
         session: object, specs: Mapping[str, GraphSpec], **kwargs: object
     ) -> dict[str, object]:
         # Stages each graph as a compile would, without compiling it.
         staged.update({role: spec.trace() for role, spec in specs.items()})
+        options.append(kwargs)
         return {GraphRole.SPEC_DECODER: _fake(engine_model=engine_model)}
 
     monkeypatch.setattr(spec_decode_module, "compile_and_init_graphs", stage)
@@ -3431,6 +3436,9 @@ def test_a_traced_spec_graph_records_what_an_export_reads(
 
     modules = _fake(weights={}, target=_fake(), draft=_fake())
     assert model._load_traced(Mock(), modules, module, trace) is engine_model
+    assert options == [
+        {"tile_based_fusion": True, "k_major_matmul_weights": False}
+    ]
     assert [value.type for value in staged[GraphRole.SPEC_DECODER].inputs] == [
         rows
     ]

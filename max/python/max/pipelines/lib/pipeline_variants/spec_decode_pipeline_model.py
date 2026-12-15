@@ -3312,6 +3312,7 @@ class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
                 session,
                 {GraphRole.SPEC_DECODER: spec},
                 tile_based_fusion=trace.tile_based_fusion,
+                k_major_matmul_weights=trace.k_major_matmul_weights,
             )[GraphRole.SPEC_DECODER]
             self.compiled_modules = {
                 **self.compiled_modules,
