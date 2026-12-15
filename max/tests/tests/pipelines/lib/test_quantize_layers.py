@@ -26,6 +26,7 @@ from max import functional as F
 from max import tree
 from max._entrypoints.cli.quantize import (
     _ignore_pattern,
+    check_device_support,
     checkpoint_quantization_config,
     export_quantized_checkpoint,
     warn_if_unservable,
@@ -1371,3 +1372,46 @@ def test_every_offered_format_has_a_serving_encoding() -> None:
     """A format added to the command needs a row in the serving table."""
     for fmt in quant_formats():
         assert warn_if_unservable("Arch", set(), fmt)
+
+
+@pytest.mark.parametrize(
+    ("fmt", "arch"),
+    [
+        ("nvfp4", "sm_100a"),
+        ("nvfp4", "sm_120a"),
+        ("mxfp8", "sm_100a"),
+        ("mxfp8", "sm_120a"),
+        ("mxfp8", "gfx950"),
+        ("mxfp4", "gfx950"),
+    ],
+)
+def test_check_device_support_allows_supported_device(
+    fmt: str, arch: str
+) -> None:
+    check_device_support(fmt, device_arch=arch)
+
+
+@pytest.mark.parametrize(
+    ("fmt", "arch"),
+    [
+        ("mxfp4", "sm_100a"),
+        ("mxfp4", "sm_90a"),
+        ("nvfp4", "gfx950"),
+        ("nvfp4", "sm_90a"),
+        ("mxfp8", "sm_90a"),
+        ("mxfp8", "gfx942"),
+    ],
+)
+def test_check_device_support_rejects_unsupported_device(
+    fmt: str, arch: str
+) -> None:
+    with pytest.raises(ValueError, match=arch) as exc_info:
+        check_device_support(fmt, device_arch=arch)
+    assert fmt in str(exc_info.value)
+
+
+def test_every_offered_format_has_device_support_entry() -> None:
+    """A format added to the command needs a row in the device table."""
+    for fmt in quant_formats():
+        with pytest.raises(ValueError, match="not supported on this device"):
+            check_device_support(fmt, device_arch="unknown_arch")
