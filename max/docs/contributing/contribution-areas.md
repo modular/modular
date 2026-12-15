@@ -26,7 +26,7 @@ The driver is the device and memory layer underneath every MAX graph: it
 enumerates accelerators, allocates host and device buffers, moves data between
 them, and launches work on device queues. The Python API lives in
 [`max/python/max/driver`](/max/python/max/driver) and the C++ sources
-underneath it in [`max/driver`](/max/driver). We accept bug fixes only.
+underneath it in `max/driver`. We accept bug fixes only.
 
 To find a place to start, see the
 [open driver issues](https://github.com/modular/modular/issues?q=is%3Aissue+state%3Aopen+label%3Adriver).
