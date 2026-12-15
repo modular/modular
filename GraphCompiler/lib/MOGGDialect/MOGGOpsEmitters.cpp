@@ -3361,8 +3361,11 @@ LogicalResult AsyncPackOp::emitMojo(EmitMojoState &state) {
     // warnings, or fails to compile when the emitter produced a literal
     // rather than a var.
     //
-    // Opaque Mojo values may be move-only, so the pack must consume them.
-    bool isMoveOnly = isa<MGP::OpaqueType, MGP::DeviceGraphType>(inputType);
+    // These types hold Mojo values that may be move-only, so the pack must
+    // consume them.
+    bool isMoveOnly =
+        isa<MGP::WeightsRegistryType, MGP::StringType, MGP::DeviceGraphType>(
+            inputType);
     if (!isa<mlir::IndexType, mlir::IntegerType, KGEN::SIMDType>(inputType) &&
         (isMoveOnly || getInput().hasOneUse()))
       input = input.transfer();

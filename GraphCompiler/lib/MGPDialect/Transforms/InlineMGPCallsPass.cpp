@@ -118,8 +118,7 @@ LogicalResult MGPCallGraphNode::inlineSubgraph(MGPCallGraphNode::EdgeT edge,
 
   // DCE strips this if nothing is a placeholder.
   StringRef prefix = callOp.getPrefix();
-  auto mojoStringType = OpaqueType::get(
-      initBuilder.getContext(), initBuilder.getStringAttr("mojo_string"), {});
+  auto mojoStringType = StringType::get(initBuilder.getContext());
   Value prefixStringValue = StringCreateOp::create(initBuilder, callOp.getLoc(),
                                                    mojoStringType, prefix);
 

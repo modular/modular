@@ -90,8 +90,8 @@ Value MGPBufferBuilder::bufferConstant(OpBuilder &builder, Location loc,
 Value MGPBufferBuilder::bufferConstantExternal(
     OpBuilder &builder, Location loc, TypedValue<MLRT::MEF::ChainType> inChain,
     TypedValue<ContextType> context,
-    TypedValue<MGP::OpaqueType> weightsRegistry,
-    TypedValue<MGP::OpaqueType> name, uint64_t size, uint64_t align,
+    TypedValue<MGP::WeightsRegistryType> weightsRegistry,
+    TypedValue<MGP::StringType> name, uint64_t size, uint64_t align,
     bool hasAlias, bool isPlaceholder) {
   return BufferConstantExternalOp::create(builder, loc,
                                           /*inChain=*/inChain,

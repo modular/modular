@@ -822,8 +822,7 @@ LogicalResult MOGraphLowering::lower(MO::ConstantExternalOp constExternalOp) {
   bool hasAlias = constExternalOp.getHasAlias();
   bool isPlaceholder = constExternalOp.getIsPlaceholder();
 
-  auto mojoStringType = MGP::OpaqueType::get(
-      builder.getContext(), builder.getStringAttr("mojo_string"), {});
+  auto mojoStringType = MGP::StringType::get(builder.getContext());
   auto name = MGP::StringCreateOp::create(
       builder, loc, mojoStringType,
       builder.getStringAttr(constExternalOp.getName()));
