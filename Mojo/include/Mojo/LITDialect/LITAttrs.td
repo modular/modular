@@ -1134,4 +1134,36 @@ def LIT_BindDeviceFnFromHostTypesAttr : LITTypedAttr<
   let genVerifyDecl = 1;
 }
 
+//===----------------------------------------------------------------------===//
+// FnArgTypesAttr
+//===----------------------------------------------------------------------===//
+
+def LIT_FnArgTypesAttr : LITTypedAttr<"FnArgTypes", "fn_arg_types", [
+      DeclareAttrInterfaceMethods<ParameterAttrInterface>,
+      ContextuallyEvaluatedAttrInterface
+    ]> {
+  let summary = "Experimental: the argument types of a thin function";
+  let description = [{
+    The `#lit.fn_arg_types` attribute is the `param_list` of the argument
+    types of `func`, a type-erased thin function.
+
+    Example:
+
+    ```mlir
+    #lit.fn_arg_types<
+      #kgen.param.decl.ref<"func"> : !kgen.any_fn_ptr
+    > : !kgen.param_list<!lit.anytrait<AnyType>>
+    ```
+  }];
+
+  let parameters = (ins
+    "TypedAttr":$func,
+    AttributeSelfTypeParameter<"", "ParamListType">:$type
+  );
+
+  let assemblyFormat = "`<` $func `>`";
+
+  let genVerifyDecl = 1;
+}
+
 #endif // KGEN_LITDIALECT_LITATTRS_TD

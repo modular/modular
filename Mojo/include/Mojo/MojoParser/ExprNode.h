@@ -96,9 +96,8 @@ public:
     kGetCurrentFunctionName,     // __get_current_function_name()
     kStructFieldRef,             // __struct_field_ref(idx, s)
     kIsRunInComptimeInterpreter, // __is_run_in_comptime_interpreter
-    kBindDeviceFnFromHostTypes,  // __bind_device_fn_from_host_types(f, Ts)
     kFirstMagicFunction = kGetMValueAsLitRef,
-    kLastMagicFunction = kBindDeviceFnFromHostTypes,
+    kLastMagicFunction = kIsRunInComptimeInterpreter,
 
     // Prefix and Postfix unary expressions.
     kNeg,      // -x
