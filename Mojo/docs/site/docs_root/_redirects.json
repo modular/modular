@@ -50,6 +50,11 @@
     "status": 301
   },
   {
+    "source": "/docs/manual/functions/",
+    "dest": "/docs/reference/function-declarations",
+    "status": 301
+  },
+  {
     "source": "/docs/layout",
     "dest": "https://max.modular.com/api/mojo/layout/",
     "status": 302
