@@ -2230,6 +2230,19 @@ AnyValue emitGetterSetterAccess(const ExprNode *node, ASTExprAnd<CValue> base,
     return {};
   }
 
+  // A read-modify-write can pass the same operand to both accessors, and it is
+  // possible the getter would spill SRValues to memory to pass through generic
+  // args that need a borrowed memory argument.  To handle this, pre-opill owned
+  // register operands once so neither call has to move them into its own borrow
+  // slot.
+  for (auto &operand : operands.values) {
+    if (!operand.ir.getIfSRValue())
+      continue;
+    operand.ir = emitter.emitMRValue(operand, EC_Subscript);
+    if (!operand.ir)
+      return {};
+  }
+
   // Otherwise, this expression may be used as an LValue so form it.
   DLValue result(RCRef<SubscriptDLValue>::create(
       getter.getYes(), setterValueName, std::move(operands), elementType));
