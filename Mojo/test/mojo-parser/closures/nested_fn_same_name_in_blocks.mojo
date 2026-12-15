@@ -88,3 +88,106 @@ def redefinition_in_one_block():
     # expected-error @below {{redefinition of function 'g' with identical signature}}
     def g() -> Int:
         return 2
+
+
+def redefinition_in_second_block(flag: Bool):
+    if flag:
+        def g() -> Int:
+            return 1
+    else:
+        # expected-note @below {{previous definition here}}
+        def g() -> Int:
+            return 2
+
+        # expected-error @below {{redefinition of function 'g' with identical signature}}
+        def g() -> Int:
+            return 3
+
+
+def redefinition_in_inner_block(flag: Bool):
+    def g() -> Int:
+        return 1
+
+    if flag:
+        # expected-note @below {{previous definition here}}
+        def g() -> Int:
+            return 2
+
+        # expected-error @below {{redefinition of function 'g' with identical signature}}
+        def g() -> Int:
+            return 3
+
+
+def overload_on_return_type_in_second_block(flag: Bool):
+    if flag:
+        def g() -> Int:
+            return 1
+    else:
+        # expected-note @below {{previous definition here}}
+        def g() -> Int:
+            return 2
+
+        # expected-error @below {{redefinition of function 'g', cannot overload on return type}}
+        def g() -> Bool:
+            return True
+
+
+def overload_on_arg_conv_in_second_block(flag: Bool):
+    if flag:
+        def g(a: Int):
+            pass
+    else:
+        # expected-note @below {{previous definition here}}
+        def g(a: Int):
+            pass
+
+        # expected-error @below {{redefinition of function 'g', cannot overload on argument conventions}}
+        def g(mut a: Int):
+            pass
+
+
+def overloads_in_each_block(flag: Bool) -> Int:
+    if flag:
+        def g() -> Int:
+            return 1
+
+        def g(a: Int) -> Int:
+            return a
+
+        return g() + g(1)
+    else:
+        def g(a: Int) -> Int:
+            return a
+
+        def g() -> Int:
+            return 1
+
+        return g() + g(1)
+
+
+def capture_list_redefinition_in_second_block(flag: Bool, x: Int):
+    if flag:
+        def g() {x} -> Int:
+            return x
+    else:
+        # expected-note @below {{cannot overload with this non-function definition}}
+        def g() {x} -> Int:
+            return x
+
+        # expected-error @below {{invalid redefinition of 'g'}}
+        def g() {x} -> Int:
+            return x
+
+
+def capture_list_redefinition_in_inner_block(flag: Bool, x: Int):
+    def g() {x} -> Int:
+        return x
+
+    if flag:
+        # expected-note @below {{cannot overload with this non-function definition}}
+        def g() {x} -> Int:
+            return x
+
+        # expected-error @below {{invalid redefinition of 'g'}}
+        def g() {x} -> Int:
+            return x
