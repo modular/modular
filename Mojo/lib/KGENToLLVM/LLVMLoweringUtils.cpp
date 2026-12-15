@@ -872,7 +872,18 @@ bool POPToLLVMTypeConverter::canBeNoUndef(Type type) const {
                       [this](Type field) { return canBeNoUndef(field); });
 }
 
+/// Return true if `type` is a bool scalar, such as `Bool`.
+static bool isScalarBool(Type type) {
+  auto simd = dyn_cast<SIMDType>(type);
+  if (!simd || !simd.isScalar())
+    return false;
+  std::optional<KGENDType> dtype = simd.getResolvedDType();
+  return dtype && dtype->isBool();
+}
+
 Type POPToLLVMTypeConverter::convertMemoryType(Type type) const {
+  if (isScalarBool(type))
+    return IntegerType::get(&getContext(), 8);
   return convertType(type);
 }
 
@@ -919,7 +930,9 @@ Value POPToLLVMTypeConverter::convertToMemoryValue(OpBuilder &b, Location loc,
                                                    Type kgenType) const {
   assert(value.getType() == convertType(kgenType) &&
          "value must have the value type of the KGEN type");
-  return value;
+  if (!isScalarBool(kgenType))
+    return value;
+  return LLVM::ZExtOp::create(b, loc, convertMemoryType(kgenType), value);
 }
 
 Value POPToLLVMTypeConverter::convertFromMemoryValue(OpBuilder &b, Location loc,
@@ -927,7 +940,19 @@ Value POPToLLVMTypeConverter::convertFromMemoryValue(OpBuilder &b, Location loc,
                                                      Type kgenType) const {
   assert(value.getType() == convertMemoryType(kgenType) &&
          "value must have the memory type of the KGEN type");
-  return value;
+  if (!isScalarBool(kgenType))
+    return value;
+  // A valid bool in memory is 0 or 1.
+  auto trunc = LLVM::TruncOp::create(b, loc, convertType(kgenType), value);
+  trunc.setOverflowFlags(LLVM::IntegerOverflowFlags::nuw);
+  return trunc;
+}
+
+LLVM::ConstantRangeAttr
+POPToLLVMTypeConverter::getMemoryRange(Type type) const {
+  if (!isScalarBool(type))
+    return {};
+  return LLVM::ConstantRangeAttr::get(&getContext(), APInt(8, 0), APInt(8, 2));
 }
 
 Value POPToLLVMTypeConverter::convertToAllocationValue(OpBuilder &b,

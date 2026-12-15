@@ -159,6 +159,10 @@ struct POPToLLVMTypeConverter : public mlir::LLVMTypeConverter,
   Value convertFromMemoryValue(OpBuilder &b, Location loc, Value value,
                                Type kgenType) const;
 
+  /// Return the range of the memory type of `type` that holds a valid value
+  /// of `type`, or a null attribute if the range is the full memory type.
+  mlir::LLVM::ConstantRangeAttr getMemoryRange(Type type) const;
+
   /// Return `value`, which has the value type of `kgenType`, as a value of the
   /// allocation type of `kgenType`. Padding bytes are undefined.
   Value convertToAllocationValue(OpBuilder &b, Location loc, Value value,

@@ -1473,6 +1473,8 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPLoad(LoadOp op) {
       getAtomicOrdering(adaptor.getOrdering()),
       adaptor.getSyncscope() ? cast<StringAttr>(*adaptor.getSyncscope())
                              : StringRef());
+  if (auto range = typeConverter->getMemoryRange(ptrType.getElementType()))
+    load.setRangeAttr(range);
   builder->replaceOp(
       op, typeConverter->convertFromMemoryValue(*builder, op.getLoc(), load,
                                                 ptrType.getElementType()));
@@ -1880,6 +1882,8 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPUnionUnwrap(UnionUnwrapOp op) {
     return failure();
   LLVM::StoreOp::create(*builder, op.getLoc(), adaptor.getValue(), *ptr);
   auto member = LLVM::LoadOp::create(*builder, op.getLoc(), memoryType, *ptr);
+  if (auto range = typeConverter->getMemoryRange(op.getType()))
+    member.setRangeAttr(range);
   builder->replaceOp(op, typeConverter->convertFromMemoryValue(
                              *builder, op.getLoc(), member, op.getType()));
   return success();
