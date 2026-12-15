@@ -795,6 +795,102 @@ TEST_F(DriverPluginContextTest, ContextFillSync) {
   }
 }
 
+// An op on a zero-byte view must not touch its memory or offset: the view of a
+// zero-byte allocation has null memory. The size check must not hide the
+// other checks: a fill still rejects a bad `value_size`, a non-empty view still
+// needs memory, and a null view is still an error.
+TEST_F(DriverPluginContextTest, ZeroSizeViewSyncOpsAreNoOps) {
+  constexpr size_t bufSize = 64;
+  for (M_driver_context_t context : contexts) {
+    M_driver_memory_t memory = nullptr;
+    ASSERT_SUCCESS(memory_alloc_sync(context, bufSize, &memory));
+    auto defer = llvm::scope_exit(
+        [&]() { EXPECT_SUCCESS(memory_free_sync(context, memory)); });
+
+    uint8_t host[8] = {};
+    for (M_driver_memory_view view :
+         {M_driver_memory_view{nullptr, /*offset=*/0, /*size=*/0},
+          M_driver_memory_view{memory, /*offset=*/bufSize / 2, /*size=*/0}}) {
+      EXPECT_SUCCESS(copy_to_device_sync(context, &view, host));
+      EXPECT_SUCCESS(copy_from_device_sync(context, host, &view));
+      EXPECT_SUCCESS(copy_intra_device_sync(context, &view, &view));
+      EXPECT_SUCCESS(set_memory_sync(context, &view, uint8_t(1)));
+      EXPECT_SUCCESS(fill_sync(context, &view, uint32_t(1), sizeof(uint32_t)));
+      EXPECT_EQ(M_DRIVER_STATUS_INVALID_ARG,
+                fill_sync(context, &view, uint64_t(0), /*value_size=*/3));
+    }
+
+    M_driver_memory_view noMemory{nullptr, /*offset=*/0, sizeof(host)};
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              copy_to_device_sync(context, &noMemory, host));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              copy_from_device_sync(context, host, &noMemory));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              copy_intra_device_sync(context, &noMemory, &noMemory));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              set_memory_sync(context, &noMemory, uint8_t(1)));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              fill_sync(context, &noMemory, uint32_t(1), sizeof(uint32_t)));
+
+    // Plugins differ on the status for a null view, but none accepts it.
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              copy_to_device_sync(context, nullptr, host));
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              copy_from_device_sync(context, host, nullptr));
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              set_memory_sync(context, nullptr, uint8_t(1)));
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              fill_sync(context, nullptr, uint32_t(1), sizeof(uint32_t)));
+  }
+}
+
+// The queue counterpart of `ZeroSizeViewSyncOpsAreNoOps`.
+TEST_F(DriverPluginQueueTest, ZeroSizeViewQueueOpsAreNoOps) {
+  constexpr size_t bufSize = 64;
+  for (size_t i = 0; i < contexts.size(); i++) {
+    M_driver_queue_t queue = queues[i];
+    M_driver_memory_t memory = nullptr;
+    ASSERT_SUCCESS(memory_alloc_sync(contexts[i], bufSize, &memory));
+    auto defer = llvm::scope_exit(
+        [&]() { EXPECT_SUCCESS(memory_free_sync(contexts[i], memory)); });
+
+    uint8_t host[8] = {};
+    for (M_driver_memory_view view :
+         {M_driver_memory_view{nullptr, /*offset=*/0, /*size=*/0},
+          M_driver_memory_view{memory, /*offset=*/bufSize / 2, /*size=*/0}}) {
+      EXPECT_SUCCESS(queue_copy_to_device(queue, &view, host));
+      EXPECT_SUCCESS(queue_copy_from_device(queue, host, &view));
+      EXPECT_SUCCESS(queue_copy_intra_device(queue, &view, &view));
+      EXPECT_SUCCESS(queue_set_memory(queue, &view, uint8_t(1)));
+      EXPECT_SUCCESS(queue_fill(queue, &view, uint32_t(1), sizeof(uint32_t)));
+      EXPECT_EQ(M_DRIVER_STATUS_INVALID_ARG,
+                queue_fill(queue, &view, uint64_t(0), /*value_size=*/3));
+    }
+    EXPECT_SUCCESS(queue_synchronize(queue));
+
+    M_driver_memory_view noMemory{nullptr, /*offset=*/0, sizeof(host)};
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              queue_copy_to_device(queue, &noMemory, host));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              queue_copy_from_device(queue, host, &noMemory));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              queue_copy_intra_device(queue, &noMemory, &noMemory));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              queue_set_memory(queue, &noMemory, uint8_t(1)));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              queue_fill(queue, &noMemory, uint32_t(1), sizeof(uint32_t)));
+
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              queue_copy_to_device(queue, nullptr, host));
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              queue_copy_from_device(queue, host, nullptr));
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              queue_set_memory(queue, nullptr, uint8_t(1)));
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              queue_fill(queue, nullptr, uint32_t(1), sizeof(uint32_t)));
+  }
+}
+
 TEST_F(DriverPluginQueueTest, CopyInterDevice) {
   if (contexts.size() < 2 || queues.size() < 2)
     GTEST_SKIP() << "peer copy requires at least two devices";
@@ -824,6 +920,10 @@ TEST_F(DriverPluginQueueTest, CopyInterDevice) {
   M_driver_memory_view dstView{dstDev, /*offset=*/0, bufSize};
   EXPECT_SUCCESS(
       queue_copy_inter_device(queues[1], &dstView, &srcView, contexts[0]));
+
+  M_driver_memory_view emptyView{nullptr, /*offset=*/0, /*size=*/0};
+  EXPECT_SUCCESS(
+      queue_copy_inter_device(queues[1], &emptyView, &emptyView, contexts[0]));
 
   // Read device 1 back on the same queue (ordered after the peer copy) and
   // verify the payload arrived intact.
@@ -860,6 +960,10 @@ TEST_F(DriverPluginContextTest, ContextCopyInterDeviceSync) {
   M_driver_memory_view dstView{dstDev, /*offset=*/0, bufSize};
   EXPECT_SUCCESS(
       copy_inter_device_sync(contexts[1], &dstView, &srcView, contexts[0]));
+
+  M_driver_memory_view emptyView{nullptr, /*offset=*/0, /*size=*/0};
+  EXPECT_SUCCESS(
+      copy_inter_device_sync(contexts[1], &emptyView, &emptyView, contexts[0]));
 
   EXPECT_SUCCESS(copy_from_device_sync(contexts[1], outHost.data(), &dstView));
 

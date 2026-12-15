@@ -26,7 +26,8 @@ extern "C" {
  * Allocate pinned (page-locked) host memory for the given context.
  *
  * @param[in] context The context to create the memory for.
- * @param[in] size Size in bytes of the allocation.
+ * @param[in] size Size in bytes of the allocation. A size of zero allocates
+ *            nothing and sets @p memory to null.
  * @param[out] memory Pointer to the address of the newly allocated memory.
  * @return Standard Status Protocol, M_DRIVER_STATUS_OUT_OF_MEMORY if the
  *         allocation fails, or M_DRIVER_STATUS_BAD_CONTEXT if the context is
@@ -44,7 +45,8 @@ typedef M_driver_status_t (*M_driver_memory_alloc_pinned_func_ptr_t)(
  * Free pinned (page-locked) host memory for the given context.
  *
  * @param[in] context The context to free the memory from.
- * @param[in] memory The memory to free.
+ * @param[in] memory The memory to free. Freeing null does nothing and
+ *            succeeds.
  * @return Standard Status Protocol or M_DRIVER_STATUS_BAD_CONTEXT if the
  *         context is not valid.
  */
@@ -59,7 +61,8 @@ typedef M_driver_status_t (*M_driver_memory_free_pinned_func_ptr_t)(
  * Allocate memory for the given context.
  *
  * @param[in] context The context to create the memory for.
- * @param[in] size Size in bytes of the allocation.
+ * @param[in] size Size in bytes of the allocation. A size of zero allocates
+ *            nothing and sets @p memory to null.
  * @param[out] memory Pointer to the address of the newly allocated memory.
  * @return Standard Status Protocol, M_DRIVER_STATUS_OUT_OF_MEMORY if the
  *         allocation fails, or M_DRIVER_STATUS_BAD_CONTEXT if the context is
@@ -77,7 +80,8 @@ typedef M_driver_status_t (*M_driver_memory_alloc_sync_func_ptr_t)(
  * Free memory for the given context.
  *
  * @param[in] context The context to free the memory from.
- * @param[in] memory The memory to free.
+ * @param[in] memory The memory to free. Freeing null does nothing and
+ *            succeeds.
  * @return Standard Status Protocol or M_DRIVER_STATUS_BAD_CONTEXT if the
  *         context is not valid.
  */
@@ -157,7 +161,8 @@ typedef M_driver_status_t (*M_driver_memory_unwrap_func_ptr_t)(
  * M_driver_memory_free_async or neither.
  *
  * @param[in] queue The queue to allocate memory on.
- * @param[in] size Size in bytes of the allocation.
+ * @param[in] size Size in bytes of the allocation. A size of zero allocates
+ *            nothing and sets @p memory to null.
  * @param[out] memory Pointer to the address of the newly allocated memory.
  * @return Standard Status Protocol, M_DRIVER_STATUS_OUT_OF_MEMORY if the
  *         allocation fails, or M_DRIVER_STATUS_BAD_QUEUE if the queue is
@@ -178,7 +183,8 @@ M_driver_status_t M_driver_memory_free_async(M_driver_queue_t queue,
  * Asynchronously free memory on the given queue.
  *
  * @param[in] queue The queue to free the memory from.
- * @param[in] memory The memory to free.
+ * @param[in] memory The memory to free. Freeing null does nothing and
+ *            succeeds.
  * @return Standard Status Protocol or M_DRIVER_STATUS_BAD_QUEUE if the
  *         queue is not valid.
  */

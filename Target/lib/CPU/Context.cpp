@@ -153,7 +153,11 @@ M_driver_status_t M_driver_copy_to_device_sync(M_driver_context_t context,
                                                const void *src) {
   if (context == nullptr)
     return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (dst == nullptr || dst->memory == nullptr)
+  if (dst == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   if (src == nullptr)
     return M_DRIVER_STATUS_INVALID_ARG;
@@ -165,7 +169,11 @@ M_driver_status_t M_driver_copy_from_device_sync(M_driver_context_t context,
                                                  M_driver_memory_view_t src) {
   if (context == nullptr)
     return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (src == nullptr || src->memory == nullptr)
+  if (src == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (src->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (src->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   if (dst == nullptr)
     return M_DRIVER_STATUS_INVALID_ARG;
@@ -177,8 +185,11 @@ M_driver_status_t M_driver_copy_intra_device_sync(M_driver_context_t context,
                                                   M_driver_memory_view_t src) {
   if (context == nullptr)
     return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (dst == nullptr || src == nullptr || dst->memory == nullptr ||
-      src->memory == nullptr)
+  if (dst == nullptr || src == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr || src->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   return context->copyIntraDeviceSync(dst->memory, dst->offset, src->memory,
                                       src->offset, dst->size);
@@ -189,8 +200,11 @@ M_driver_status_t M_driver_copy_inter_device_sync(
     M_driver_memory_view_t src, M_driver_context_t src_context) {
   if (context == nullptr || src_context == nullptr)
     return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (dst == nullptr || src == nullptr || dst->memory == nullptr ||
-      src->memory == nullptr)
+  if (dst == nullptr || src == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr || src->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   return context->copyInterDeviceSync(dst->memory, dst->offset, src->memory,
                                       src->offset, dst->size, src_context);
@@ -245,7 +259,11 @@ M_driver_status_t M_driver_set_memory_sync(M_driver_context_t context,
                                            uint8_t value) {
   if (context == nullptr)
     return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (dst == nullptr || dst->memory == nullptr)
+  if (dst == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   return context->setMemorySync(dst->memory, dst->offset, dst->size, value);
 }
@@ -255,7 +273,13 @@ M_driver_status_t M_driver_fill_sync(M_driver_context_t context,
                                      uint64_t value_size) {
   if (context == nullptr)
     return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (dst == nullptr || dst->memory == nullptr)
+  if (value_size != 1 && value_size != 2 && value_size != 4 && value_size != 8)
+    return M_DRIVER_STATUS_INVALID_ARG;
+  if (dst == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   return context->fillSync(dst->memory, dst->offset, dst->size, value,
                            value_size);

@@ -90,6 +90,14 @@ typedef intptr_t M_driver_native_handle_t;
  * describing the span a queue copy/set op should act on. Passed by pointer to
  * those ops. A view is non-owning: it does not free `memory`.
  *
+ * An op whose byte count is zero (`dst->size`, or `src->size` for a copy from
+ * the device) returns success without reading `memory` or `offset`, so such a
+ * view can have a null `memory`, as a zero-byte allocation does. The op still
+ * rejects a null view pointer and a bad `value_size`. It need not check the
+ * host pointer or the source view of a copy, so a zero-byte op may succeed
+ * where the same op with a non-zero size returns an error. A backend that
+ * cannot copy between devices returns its usual status, such as
+ * M_DRIVER_STATUS_UNSUPPORTED, from an inter-device copy of zero bytes too.
  */
 struct M_driver_memory_view {
   M_driver_memory_t memory; ///< The owning allocation handle.

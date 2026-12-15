@@ -45,6 +45,14 @@ M_driver_status_t M_driver_queue_copy_to_device(M_driver_queue_t queue,
                                                 const void *src) {
   if (queue == nullptr)
     return M_DRIVER_STATUS_BAD_QUEUE;
+  if (dst == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (src == nullptr)
+    return M_DRIVER_STATUS_INVALID_ARG;
   return queue->copyToDevice(dst->memory, dst->offset, src, dst->size);
 }
 
@@ -53,6 +61,14 @@ M_driver_status_t M_driver_queue_copy_from_device(M_driver_queue_t queue,
                                                   M_driver_memory_view_t src) {
   if (queue == nullptr)
     return M_DRIVER_STATUS_BAD_QUEUE;
+  if (src == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (src->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (src->memory == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst == nullptr)
+    return M_DRIVER_STATUS_INVALID_ARG;
   return queue->copyFromDevice(dst, src->memory, src->offset, src->size);
 }
 
@@ -63,6 +79,10 @@ M_driver_status_t M_driver_queue_copy_intra_device(M_driver_queue_t queue,
     return M_DRIVER_STATUS_BAD_QUEUE;
   if (dst == nullptr || src == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr || src->memory == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
   return queue->copyIntraDevice(dst->memory, dst->offset, src->memory,
                                 src->offset, dst->size);
 }
@@ -72,10 +92,14 @@ M_driver_status_t M_driver_queue_copy_inter_device(
     M_driver_memory_view_t src, M_driver_context_t src_context) {
   if (queue == nullptr)
     return M_DRIVER_STATUS_BAD_QUEUE;
-  if (dst == nullptr || src == nullptr)
-    return M_DRIVER_STATUS_BAD_MEMORY;
   if (src_context == nullptr)
     return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (dst == nullptr || src == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr || src->memory == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
   return queue->copyInterDevice(dst->memory, dst->offset, src->memory,
                                 src->offset, dst->size, src_context);
 }
@@ -87,6 +111,10 @@ M_driver_status_t M_driver_queue_set_memory(M_driver_queue_t queue,
     return M_DRIVER_STATUS_BAD_QUEUE;
   if (dst == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
   return queue->setMemory(dst->memory, dst->offset, dst->size, value);
 }
 
@@ -95,7 +123,13 @@ M_driver_status_t M_driver_queue_fill(M_driver_queue_t queue,
                                       uint64_t value, uint64_t value_size) {
   if (queue == nullptr)
     return M_DRIVER_STATUS_BAD_QUEUE;
+  if (value_size != 1 && value_size != 2 && value_size != 4 && value_size != 8)
+    return M_DRIVER_STATUS_INVALID_ARG;
   if (dst == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   return queue->fillMemory(dst->memory, dst->offset, dst->size, value,
                            value_size);

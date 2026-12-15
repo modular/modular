@@ -532,12 +532,14 @@ M_driver_status_t M_driver_memory::copyFromHost(M_driver_memory_t mem,
 M_driver_status_t M_driver_memory::stagedFill(M_driver_memory_view_t dst,
                                               uint64_t pattern,
                                               uint64_t patternSize) {
-  if (dst == nullptr || dst->memory == nullptr)
+  if (dst == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   if (!viewInBounds(dst))
     return M_DRIVER_STATUS_INVALID_ARG;
-  if (dst->size == 0)
-    return M_DRIVER_STATUS_SUCCESS;
   if (dst->memory->hostPtr != nullptr) {
     writePattern(hostBytes(dst), dst->size, pattern, patternSize);
     return M_DRIVER_STATUS_SUCCESS;
@@ -561,16 +563,17 @@ M_driver_status_t M_driver_memory::stagedFill(M_driver_memory_view_t dst,
 
 M_driver_status_t M_driver_memory::stagedCopy(M_driver_memory_view_t dst,
                                               M_driver_memory_view_t src) {
-  if (dst == nullptr || src == nullptr || dst->memory == nullptr ||
-      src->memory == nullptr)
+  if (dst == nullptr || src == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr || src->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   if (dst->size != src->size)
     return M_DRIVER_STATUS_INVALID_ARG;
   if (!viewInBounds(dst) || !viewInBounds(src))
     return M_DRIVER_STATUS_INVALID_ARG;
   uint64_t size = dst->size;
-  if (size == 0)
-    return M_DRIVER_STATUS_SUCCESS;
 
   M_driver_memory_t dstMem = dst->memory;
   M_driver_memory_t srcMem = src->memory;
