@@ -614,7 +614,7 @@ modular_py_test(
 )
 
 # Writes a MiniMax Provider Verifier run as uploader results. Stdlib only:
-# mcloudEvalMaxModel.yaml runs it with a bare python3.
+# ci/accuracy_eval/run_provider_verifier.sh runs it with a bare python3.
 modular_py_binary(
     name = "provider_verifier_score",
     testonly = True,
