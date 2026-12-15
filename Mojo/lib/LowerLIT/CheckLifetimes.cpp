@@ -1276,10 +1276,11 @@ struct ValueSet {
   /// Return the function/closure we're analyzing.
   FnOp getFunc() const { return func; }
 
-  /// Diagnose an operation that exceeds this function's explicit access
-  /// contract.
-  void checkFunctionAccess(TypedAttr origin, Operation &op, bool isMutable,
-                           std::optional<size_t> argumentIndex = std::nullopt);
+  /// Diagnose an access forbidden by the function contract or an active scope:
+  /// This can be due to the accesses() feature on a function or a
+  /// lit.access.scope region that reduces access permissions in a code region.
+  void checkAccess(TypedAttr origin, Operation &op, bool isMutable,
+                   std::optional<size_t> argumentIndex = std::nullopt);
 
   /// Diagnose a mutation that overlaps an active read-only origin.
   void checkReadOnlyAccess(TypedAttr origin, Operation &op);
@@ -1433,6 +1434,9 @@ private:
   SmallPtrSet<Operation *, 8> accessContractDiagnosedOps;
   SmallPtrSet<Operation *, 8> readOnlyAccessDiagnosedOps;
 
+  void checkFunctionAccess(TypedAttr origin, Operation &op, bool isMutable,
+                           std::optional<size_t> argumentIndex);
+
   /// Add a value to the set that we are tracking.  This includes:
   ///  * the MLIR representation for the value itself
   ///  * whether the value is a by-ref to the underlying logical value
@@ -1567,6 +1571,16 @@ std::optional<size_t> ValueSet::getArgumentStorageIndex(Value value,
   if (!argument || argument.getOwner() != &func.getBodyRegion().front())
     return std::nullopt;
   return argument.getArgNumber();
+}
+
+/// Diagnose an access forbidden by the function contract or an active scope:
+/// This can be due to the accesses() feature on a function or a
+/// lit.access.scope region that reduces access permissions in a code region.
+void ValueSet::checkAccess(TypedAttr origin, Operation &op, bool isMutable,
+                           std::optional<size_t> argumentIndex) {
+  checkFunctionAccess(origin, op, isMutable, argumentIndex);
+  if (isMutable)
+    checkReadOnlyAccess(origin, op);
 }
 
 /// Diagnose a read or mutation excluded by an explicit access set.
@@ -2956,11 +2970,9 @@ void UninitializedValueScan::checkDirectAccess(Value value, Operation &op,
   if (value.getDefiningOp() == &op)
     return;
 
-  valueSet.checkFunctionAccess(
+  valueSet.checkAccess(
       refType.getOrigin(), op, isMutable,
       valueSet.getArgumentStorageIndex(value, /*isDeref=*/true));
-  if (isMutable)
-    valueSet.checkReadOnlyAccess(refType.getOrigin(), op);
 }
 
 /// Check a semantic use of a value, including its access permissions.
@@ -3218,9 +3230,7 @@ void UninitializedValueScan::checkOriginAccesses(TypedAttr origin,
   if (operand && !interiorOrigins.empty())
     checkInteriorOriginUsage(operand, op);
 
-  valueSet.checkFunctionAccess(origin, op, isMutable);
-  if (isMutable)
-    valueSet.checkReadOnlyAccess(origin, op);
+  valueSet.checkAccess(origin, op, isMutable);
 }
 
 /// This function is called when an operation uses a #lit.any.origin origin.
