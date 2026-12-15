@@ -920,6 +920,43 @@ def LIT_TraitDeclOp : LITOp<"trait.decl", [
 }
 
 //===----------------------------------------------------------------------===//
+// AccessScopeOp
+//===----------------------------------------------------------------------===//
+
+def LIT_AccessScopeOp : LITOp<"access.scope", [NoRegionArguments,
+    DeclareOpInterfaceMethods<ControlFlowNode>]> {
+  let summary = "restrict the accesses allowed within a region";
+  let description = [{
+    Executes the body once. Within the body, the listed origins are read-only:
+    an access that overlaps one of them must not mutate or consume it.
+    Nested scopes add restrictions. Leaving the region ends this scope's
+    restrictions, including on a nonlocal exit.
+
+    The region takes no block arguments. On normal completion,
+    `lit.access.yield` forwards its operands to the results of the scope.
+    The scope does not change the types of references or the access contracts
+    of calls within it.
+  }];
+
+  let arguments = (ins KGEN_ParameterExprArrayAttr:$readOnlyOrigins);
+  let results = (outs Variadic<AnyType>:$results);
+  let regions = (region SizedRegion<1>:$body);
+  let assemblyFormat = [{
+    `readonly` custom<OriginParams>($readOnlyOrigins)
+    (`->` type($results)^)? $body attr-dict
+  }];
+  let hasVerifier = 1;
+}
+
+def LIT_AccessYieldOp : LITOp<"access.yield", [Pure, Terminator,
+    HasParent<"AccessScopeOp">,
+    DeclareOpInterfaceMethods<ControlFlowTerminator>]> {
+  let summary = "exit an access scope normally";
+  let arguments = (ins Variadic<AnyType>:$operands);
+  let assemblyFormat = "($operands^ `:` type($operands))? attr-dict";
+}
+
+//===----------------------------------------------------------------------===//
 // TryOp
 //===----------------------------------------------------------------------===//
 

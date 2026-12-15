@@ -767,6 +767,21 @@ void LowerSemanticCF::lowerBlock(Block &block, CodeEffects &effects) {
     if (isa<LIT::ImportOp>(op))
       continue;
 
+    // Lower the body but keep the access restriction for CheckLifetimes.
+    if (auto scopeOp = dyn_cast<LIT::AccessScopeOp>(op)) {
+      CodeEffects scopeEffects;
+      lowerBlock(scopeOp.getBody().front(), scopeEffects);
+      effects.mergeControlEffects(scopeEffects);
+      if (!scopeEffects.doesFallThrough) {
+        auto b = handleSemanticTerminatorOp(
+            op, "access scope that does not fall through");
+        UnreachableOp::create(b, op.getLoc(),
+                              scopeEffects.isAfterUnreachableCall);
+        return;
+      }
+      continue;
+    }
+
     // Process a try op specially to identify dead code and warn.
     if (auto tryOp = dyn_cast<LIT::TryOp>(op)) {
       tryOp.setLabelAttr(
@@ -970,8 +985,8 @@ void LowerSemanticCF::lowerBlock(Block &block, CodeEffects &effects) {
 
   // If we fell off the bottom, then we have a fall-through terminator.
   assert((isa<HLCF::YieldOp, HLCF::IfElifCondYieldOp, LIT::TryYieldOp,
-              HLCF::ComptimeYieldOp, LIT::EndFnOp, CO::SuspendEndOp,
-              LIT::LoopYieldOp>(block.back())));
+              HLCF::ComptimeYieldOp, LIT::AccessYieldOp, LIT::EndFnOp,
+              CO::SuspendEndOp, LIT::LoopYieldOp>(block.back())));
   effects.doesFallThrough = true;
 }
 
