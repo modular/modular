@@ -26,25 +26,7 @@ from ..plugins import (
 from ..status import HALError
 
 
-trait OccupancyV1(TrivialRegisterPassable):
-    """Reports how many blocks of a kernel fit on one multiprocessor."""
-
-    # Status messages are driver-scoped, hence the `RawDriver` argument.
-    def max_active_blocks(
-        self,
-        driver: RawDriver,
-        context: ContextHandle,
-        function: FunctionHandle,
-        block_size: Int32,
-        dynamic_shared_memory_bytes: UInt64,
-    ) raises HALError -> Int32:
-        """Returns the max resident blocks per multiprocessor of `function` at
-        `block_size` threads and `dynamic_shared_memory_bytes` of dynamic
-        shared memory."""
-        ...
-
-
-struct RawPluginOccupancy(HALSymbolGroup, OccupancyV1):
+struct RawPluginOccupancy(HALSymbolGroup):
     """The `occupancy` group of `M_driver_function.h` (CUDA, HIP)."""
 
     comptime manifest_group = "occupancy"
@@ -61,19 +43,40 @@ struct RawPluginOccupancy(HALSymbolGroup, OccupancyV1):
         ) thin abi("C") -> PluginResultCode,
     ]
 
-    def max_active_blocks(
+    def max_active_blocks[
+        context_origin: ImmOrigin, //
+    ](
         self,
         driver: RawDriver,
-        context: ContextHandle,
+        context: Pointer[ContextHandle.T, context_origin],
         function: FunctionHandle,
         block_size: Int32,
         dynamic_shared_memory_bytes: UInt64,
     ) raises HALError -> Int32:
+        """Returns how many blocks of a kernel fit on one multiprocessor.
+
+        Parameters:
+            context_origin: The origin of the context handle, which keeps the
+                context alive across the call.
+
+        Args:
+            driver: The driver, for status messages.
+            context: The context that loaded `function`.
+            function: The kernel.
+            block_size: The threads per block.
+            dynamic_shared_memory_bytes: The dynamic shared memory per block.
+
+        Returns:
+            The max resident blocks per multiprocessor.
+
+        Raises:
+            If the plugin fails the query.
+        """
         var num_blocks = MaybeUninit[Int32]()
         raise_on_error(
             driver,
             self.function_occupancy_max_active_blocks.get()(
-                context,
+                rebind[ContextHandle](context),
                 function,
                 block_size,
                 dynamic_shared_memory_bytes,
