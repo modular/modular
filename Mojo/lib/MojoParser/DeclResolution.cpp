@@ -2188,11 +2188,13 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
     shared.setDefaultCaptureForScope(decl, CaptureConvention::kConventionRead);
 
   // 5. Write the signature attributes onto the FnOp (shared with
-  //    resolveSignature via finalizeResolvedFnOp), then register the symbol.
+  //    resolveSignature via finalizeResolvedFnOp).
   finalizeResolvedFnOp(shared, funcOp, decl, ctxSig, namedFunctionType,
                        paramDeclAttrs, originDecls,
                        outArg ? outArg->name : nullptr, baseName);
-  (void)finalizeFuncSignature(funcOp, decl);
+  // NOTE: We don't need to register symbol as a nested function. The function
+  // will either be moved or promote to a global function (if thin) when
+  // emitting closures.
 
   shared.setLocationDebugScope(funcOp);
   // 6. Synthesize the `return EXPR` body. Push the closure's debug scope so the
