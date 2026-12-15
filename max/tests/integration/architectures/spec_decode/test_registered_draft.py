@@ -453,6 +453,61 @@ def test_registered_modulev3_draft_compiles_with_its_owned_weights(
         RegisteredDraftBuilder(arch).build_module(context)
 
 
+def test_a_draft_whose_checkpoint_ships_none_of_its_weights_loads_zeros(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A draft whose checkpoint ships none of its weights loads zeros for
+    its own weights and none for the modules it shares with the target. It
+    names no checkpoint weights, and an export refuses it."""
+
+    class _SharingDraft(_ModuleV3Draft):
+        def __init__(self, config: object) -> None:
+            super().__init__(config)
+            self.embed_tokens = Linear(4, 4)
+
+    config = object()
+    arch = _registered(
+        replace(eagle_llama_arch, modules={GraphRole.DRAFT: _SharingDraft}),
+        configure=lambda context, weights: config,
+        shared_modules=("embed_tokens",),
+        zeros_without_weights=True,
+    )
+    shared = np.zeros((4, 4), dtype=np.float32)
+    monkeypatch.setattr(
+        "max.pipelines.lib.registration_draft.parse_state_dict_from_weights",
+        lambda *args, **kwargs: {"embed_tokens.weight": shared},
+    )
+
+    def context(*, export: bool) -> Any:
+        return SimpleNamespace(
+            pipeline_config=SimpleNamespace(
+                speculative=SimpleNamespace(speculative_method="eagle"),
+                draft_model=SimpleNamespace(huggingface_config=object()),
+                model=SimpleNamespace(data_parallel_degree=1),
+                artifact_export=export,
+            ),
+            weights=object(),
+            adapter=WeightTransform([]),
+            kv_params=SimpleNamespace(devices=[DeviceRef.CPU()]),
+        )
+
+    builder = RegisteredDraftBuilder(arch)
+    module, _ = builder.build_module(context(export=False))
+    assert isinstance(module, _SharingDraft)
+    assert builder.weight_entries(context(export=False), config) == []
+    weights = builder.checkpoint_weights(context(export=False), config)
+    assert {
+        name: (data.dtype, tuple(data.shape)) for name, data in weights.items()
+    } == {
+        name: (parameter.dtype, tuple(int(d) for d in parameter.shape))
+        for name, parameter in module.parameters
+        if not name.startswith("embed_tokens.")
+    }
+    assert all(not data.data.to_numpy().any() for data in weights.values())
+    with pytest.raises(ValueError, match="ships its weights"):
+        RegisteredDraftBuilder(arch).build_module(context(export=True))
+
+
 def test_the_modulev3_eagle3_draft_reads_an_eagle3_checkpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

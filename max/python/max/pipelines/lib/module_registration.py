@@ -30,7 +30,8 @@ A registered module class can also set:
   as the ``total_length`` of a
   :class:`~max.nn.legacy.graph_groups.BatchContext` group: one ``uint32``
   per device, each replica's on every device of the replica, rather than one
-  page-aligned ``int32`` ``length`` per replica;
+  page-aligned ``int32`` ``length`` per replica. A speculative pairing's
+  fused graph takes them so too;
 - ``lora_targets``, the projections it serves LoRA adapters on
   (:func:`lora_targets`);
 - ``supports_data_parallel``, when it runs one replica per device
@@ -250,6 +251,7 @@ __all__ = [
     "RegisteredDecoderBuilder",
     "VisionBatchProcessor",
     "VisionGraph",
+    "apply_deployment",
     "bind_decoder_scratch",
     "bind_state_store",
     "construct_module",
@@ -258,6 +260,7 @@ __all__ = [
     "device_mesh",
     "graph_name",
     "module_pipeline_model",
+    "module_runtime",
     "supports_pipeline_stages",
     "token_position_type",
     "writes_draft_context",
@@ -324,6 +327,73 @@ def device_mesh(
     if replicas == count:
         return DeviceMesh(tuple(devices), (count,), (DP,))
     return DeviceMesh(tuple(devices), (replicas, count // replicas), (DP, TP))
+
+
+_ConfigT = TypeVar("_ConfigT")
+
+
+def module_runtime(context: ModelLoadContext) -> ModuleRuntime:
+    """Returns the deployment's runtime for a module built from ``context``.
+
+    The runtime holds no expert-parallel config yet: :func:`apply_deployment`
+    starts expert parallelism.
+
+    Args:
+        context: The context the module is built from. Its KV params name
+            the module's devices.
+    """
+    assert context.kv_params is not None
+    pipeline_config = context.pipeline_config
+    data_parallel_degree = pipeline_config.model.data_parallel_degree
+    settings = pipeline_config.runtime
+    return ModuleRuntime(
+        mesh=device_mesh(
+            [ref.to_device() for ref in context.kv_params.devices],
+            data_parallel_degree,
+        ),
+        data_parallel_degree=data_parallel_degree,
+        max_batch_input_tokens=settings.max_batch_input_tokens,
+        max_batch_total_tokens=context.max_batch_total_tokens,
+        ep_size=settings.ep_size,
+        ep_use_allreduce=settings.ep_use_allreduce,
+        ep_backend=settings.ep_backend,
+        ep_node_id=settings.ep_node_id,
+        max_batch_size=context.memory_plan.planned_max_batch_size,
+    )
+
+
+def apply_deployment(
+    config: _ConfigT, context: ModelLoadContext
+) -> tuple[_ConfigT, ModuleRuntime]:
+    """Completes ``config`` with the deployment, as serving completes it.
+
+    Under expert parallelism, a config that exchanges experts first starts
+    the exchange through ``context``, which the caller may share with other
+    modules.
+
+    Args:
+        config: The finalized config.
+        context: The context the module is built from.
+
+    Returns:
+        The completed config, and the runtime it was completed with.
+
+    Raises:
+        ValueError: If the deployment asks for expert parallelism and the
+            config doesn't support it.
+    """
+    runtime = module_runtime(context)
+    if runtime.ep_size > 1 and uses_expert_parallel_exchange(config):
+        if not isinstance(config, ExpertParallelDeploymentConfig):
+            raise ValueError(
+                f"{type(config).__qualname__} doesn't support expert "
+                "parallelism"
+            )
+        ep = context.start_ep(config.expert_parallel_config(runtime))
+        runtime = dataclasses.replace(runtime, ep=ep)
+    if isinstance(config, DeploymentConfig):
+        config = config.apply_runtime(runtime)
+    return config, runtime
 
 
 def construct_module(
@@ -2496,31 +2566,12 @@ class RegisteredDecoderBuilder:
         )
         if isinstance(config, DeploymentConfig):
             config = config.apply_model_load_context(context)
-        devices = [ref.to_device() for ref in context.kv_params.devices]
-        data_parallel_degree = pipeline_config.model.data_parallel_degree
-        _check_data_parallel(decoder_cls, data_parallel_degree, len(devices))
-        settings = pipeline_config.runtime
-        runtime = ModuleRuntime(
-            mesh=device_mesh(devices, data_parallel_degree),
-            data_parallel_degree=data_parallel_degree,
-            max_batch_input_tokens=settings.max_batch_input_tokens,
-            max_batch_total_tokens=context.max_batch_total_tokens,
-            ep_size=settings.ep_size,
-            ep_use_allreduce=settings.ep_use_allreduce,
-            ep_backend=settings.ep_backend,
-            ep_node_id=settings.ep_node_id,
-            max_batch_size=context.memory_plan.planned_max_batch_size,
+        _check_data_parallel(
+            decoder_cls,
+            pipeline_config.model.data_parallel_degree,
+            len(context.kv_params.devices),
         )
-        if runtime.ep_size > 1 and uses_expert_parallel_exchange(config):
-            if not isinstance(config, ExpertParallelDeploymentConfig):
-                raise ValueError(
-                    f"{type(config).__qualname__} doesn't support expert "
-                    "parallelism"
-                )
-            ep = context.start_ep(config.expert_parallel_config(runtime))
-            runtime = dataclasses.replace(runtime, ep=ep)
-        if isinstance(config, DeploymentConfig):
-            config = config.apply_runtime(runtime)
+        config, runtime = apply_deployment(config, context)
         with F.lazy(), default_dtype(config.dtype):
             module = construct_module(decoder_cls, config, runtime.mesh)
         self._weights = _cast_to_parameter_dtypes(

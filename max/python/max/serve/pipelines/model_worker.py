@@ -51,6 +51,7 @@ from max.pipelines.lib import (
     ProfilingConfig,
     memory_ledger,
 )
+from max.pipelines.lib.arch_lookup import import_custom_architectures
 from max.pipelines.modeling.types import (
     Pipeline,
     PipelineInputsType,
@@ -400,6 +401,13 @@ class ModelWorker:
             logger.info(
                 "Pinned memory cache primed in %.2fs",
                 prime_duration_s,
+            )
+
+            # The factory finds architectures by name. This process knows a
+            # custom architecture only after it imports it, as the API
+            # server's process does.
+            import_custom_architectures(
+                pipeline_config.runtime.custom_architectures
             )
 
             # Initialize token generator.

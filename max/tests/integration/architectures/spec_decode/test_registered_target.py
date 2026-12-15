@@ -366,16 +366,22 @@ def test_a_registered_decoder_pairs_as_the_variant_serving_selects(
         assert arch.name == f"{target.name}+mtp"
 
 
+@pytest.mark.parametrize("replicas", [1, 2])
 def test_a_batch_without_context_lengths_takes_each_devices(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, replicas: int
 ) -> None:
     """A registered decoder's batching keeps its replica's length for its
-    own graph only, and the fused graph takes one per device."""
+    own graph only, and the fused graph takes one per device: each
+    replica's on its own devices, which sit in a row."""
     page = 4
-    contexts = [
-        create_text_context(np.arange(5, dtype=np.int64)),
-        create_text_context(np.arange(2, dtype=np.int64)),
-    ]
+    batches = [
+        [
+            create_text_context(np.arange(5, dtype=np.int64)),
+            create_text_context(np.arange(2, dtype=np.int64)),
+        ],
+        [create_text_context(np.arange(3, dtype=np.int64))],
+    ][:replicas]
+    devices = 2 * replicas
     for name, value in {
         "batch_distributed_buffers": lambda arch, inputs: (None, ()),
         "batch_trailing_buffers": lambda arch, method, inputs: [],
@@ -385,15 +391,16 @@ def test_a_batch_without_context_lengths_takes_each_devices(
     batching: Any = object.__new__(_BatchProcessor)
     batching.spec_config = SimpleNamespace(
         input_spec=SpecDecodeInputTypeSpec(
-            devices=[DeviceRef.CPU(), DeviceRef.CPU()], distributed=True
+            devices=[DeviceRef.CPU()] * devices, distributed=True
         )
     )
     batching.runtime = SimpleNamespace(
-        devices=[CPU(), CPU()],
+        devices=[CPU()] * devices,
         signal_buffers=[],
         pipeline_config=SimpleNamespace(
             model=SimpleNamespace(
-                kv_cache=SimpleNamespace(kv_cache_page_size=page)
+                data_parallel_degree=replicas,
+                kv_cache=SimpleNamespace(kv_cache_page_size=page),
             )
         ),
     )
@@ -413,10 +420,15 @@ def test_a_batch_without_context_lengths_takes_each_devices(
         prepare_initial_token_inputs=lambda *args: target_inputs
     )
     batching.__dict__["_replay_hooks"] = None
-    first = batching._distributed_inputs([contexts], None, 1)
-    second = batching._distributed_inputs([contexts], None, 1)
-    # Each request's 5 and 2 tokens round up to whole pages of 4.
-    assert [b.to_numpy()[0] for b in first.batch_context_lengths] == [12, 12]
+    first = batching._distributed_inputs(batches, None, 1)
+    second = batching._distributed_inputs(batches, None, 1)
+    # Each request's 5, 2 and 3 tokens round up to whole pages of 4.
+    assert [b.to_numpy()[0] for b in first.batch_context_lengths] == [
+        12,
+        12,
+        4,
+        4,
+    ][:devices]
     # The buffers persist, so a captured graph reads each batch's lengths.
     assert all(
         a is b
@@ -454,7 +466,8 @@ def test_a_registered_targets_batch_takes_the_pairings_signal_buffers(
         signal_buffers=signals,
         pipeline_config=SimpleNamespace(
             model=SimpleNamespace(
-                kv_cache=SimpleNamespace(kv_cache_page_size=4)
+                data_parallel_degree=1,
+                kv_cache=SimpleNamespace(kv_cache_page_size=4),
             )
         ),
     )

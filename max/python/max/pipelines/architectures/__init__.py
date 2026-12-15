@@ -608,8 +608,8 @@ def register_all_models() -> None:
     except ModuleNotFoundError:
         pass
 
-    # Optional: import the MiniMax-M3 models if available: the backbone, its
-    # unified MTP, EAGLE3 and DSpark spec-decode models, and the DSpark draft.
+    # Optional: import the MiniMax-M3 models if available: the backbone and
+    # its MTP and DSpark drafts.
     try:
         from minimax_m3.arch import (  # type: ignore[import-not-found]
             ARCHITECTURES as minimax_m3_architectures,

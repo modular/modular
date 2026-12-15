@@ -419,12 +419,8 @@ class TestToolCallPolicy:
 
 
 class TestSpeculativeArchitectureOverride:
-    """Tests for ``_apply_speculative_target_architecture``.
-
-    The override must rewrite ``model.huggingface_config.architectures[0]`` to
-    the unified spec-decode target arch. The registry applies it *before*
-    resolving ``arch`` so memory estimation / scheduler / parser resolution all
-    see the overridden arch (regression guard for #88511).
+    """Tests for ``_apply_speculative_target_architecture``, which leaves
+    ``model.huggingface_config.architectures[0]`` as the checkpoint names it.
     """
 
     @staticmethod
@@ -515,28 +511,6 @@ class TestSpeculativeArchitectureOverride:
                 "NemotronHForCausalLM", draft_arch=draft_arch
             )
             assert self._resolved_arch(cfg) == "NemotronHForCausalLM"
-
-    def test_minimax_m3_dspark(self) -> None:
-        cfg = self._make_config(
-            "MiniMaxM3SparseForConditionalGeneration",
-            is_dspark=True,
-            draft_arch="DSparkMiniMaxDraftModel",
-        )
-        assert (
-            self._resolved_arch(cfg)
-            == "UnifiedDSparkMiniMaxM3SparseForConditionalGeneration"
-        )
-
-    def test_minimax_m3_dspark_rejects_other_methods(self) -> None:
-        """The DSpark graph only runs a DSpark draft step."""
-        for kwargs in ({}, {"is_dflash": True}, {"is_dflash2": True}):
-            cfg = self._make_config(
-                "MiniMaxM3SparseForConditionalGeneration",
-                draft_arch="DSparkMiniMaxDraftModel",
-                **kwargs,
-            )
-            with pytest.raises(ValueError, match="dspark"):
-                self._resolved_arch(cfg)
 
     def test_no_speculative_is_noop(self) -> None:
         cfg = self._make_config(

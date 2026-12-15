@@ -165,7 +165,13 @@ from ..registration_runtime import (
 )
 from ..shape_dispatch import StepLimits
 from ..utils import CompilationTimer, start_checkpoint_prefetch
-from ..vision_encoder_cache import SupportsVisionEncoding, VisionEncodeResult
+from ..vision_encoder_cache import (
+    SupportsPooledVisionMetrics,
+    SupportsVisionEncoding,
+    VideoEncoderMetrics,
+    VisionEncodeResult,
+    VisionEncoderMetrics,
+)
 from ..weight_transform import (
     CheckpointRole,
     WeightEntry,
@@ -184,7 +190,6 @@ __all__ = [
     "_UnifiedSpecDecodeModelMixin",
     "build_spec_graph",
     "extra_output_count",
-    "legacy_spec_pair",
     "pairing_draft_architecture_name",
     "route_per_row_verify_layout_error",
     "route_verifies_per_row",
@@ -749,49 +754,10 @@ def _adapter_arch(target_arch: str, target: SupportedArchitecture) -> str:
     return target.name
 
 
-_LEGACY_DRAFT_PAIRS: Mapping[
-    tuple[str, str], tuple[str, SpeculativeMethod | None]
-] = {
-    ("MiniMaxM3SparseForConditionalGeneration", "DSparkMiniMaxDraftModel"): (
-        "UnifiedDSparkMiniMaxM3SparseForConditionalGeneration",
-        "dspark",
-    ),
-    ("MiniMaxM3SparseForConditionalGeneration", "LlamaForCausalLMEagle3"): (
-        "Eagle3MHAMiniMaxM3SparseForConditionalGeneration",
-        None,
-    ),
-}
-_LEGACY_SELF_DRAFT_PAIRS: Mapping[tuple[str, str], str] = {
-    ("MiniMaxM3SparseForConditionalGeneration", "mtp"): (
-        "UnifiedMTPMiniMaxM3SparseForConditionalGeneration"
-    ),
-}
-
-
-def legacy_spec_pair(
-    target_arch: str, method: str | None, draft_arch: str | None
-) -> tuple[str | None, SpeculativeMethod | None]:
-    """Returns the legacy pair's runtime architecture and required method."""
-    if draft_arch is not None:
-        return _LEGACY_DRAFT_PAIRS.get((target_arch, draft_arch), (None, None))
-    if method is None:
-        return None, None
-    return _LEGACY_SELF_DRAFT_PAIRS.get((target_arch, method)), None
-
-
 def _route_adapter_arch(
-    target_arch: str,
-    method: str,
-    draft_arch: str | None,
-    *,
-    prefer_module_v3: bool,
+    target_arch: str, draft_arch: str | None, *, prefer_module_v3: bool
 ) -> str:
     """Resolves the adapter name before the export builds the pipeline."""
-    pair_arch, required_method = legacy_spec_pair(
-        target_arch, method, draft_arch
-    )
-    if pair_arch is not None and required_method in (None, method):
-        return pair_arch
     target = _target_architecture(target_arch, prefer_module_v3, draft_arch)
     return target_arch if target is None else _adapter_arch(target_arch, target)
 
@@ -816,7 +782,7 @@ def route_verifies_per_row(
     """
     return spec_adapters.verifies_per_row(
         _route_adapter_arch(
-            target_arch, method, draft_arch, prefer_module_v3=prefer_module_v3
+            target_arch, draft_arch, prefer_module_v3=prefer_module_v3
         ),
         method,
         data_parallel_degree=data_parallel_degree,
@@ -846,7 +812,7 @@ def route_per_row_verify_layout_error(
     """
     return spec_adapters.per_row_verify_layout_error(
         _route_adapter_arch(
-            target_arch, method, draft_arch, prefer_module_v3=prefer_module_v3
+            target_arch, draft_arch, prefer_module_v3=prefer_module_v3
         ),
         method,
         data_parallel_degree=data_parallel_degree,
@@ -1508,6 +1474,26 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
         assert isinstance(self._target_batching, SupportsVisionEncoding)
         return self._target_batching
 
+    def pop_vision_metrics(self) -> VisionEncoderMetrics | None:
+        """Returns and clears the target batching's image encoder metrics.
+
+        ``None`` when the target's batching counts none.
+        """
+        batching = self._target_batching
+        if isinstance(batching, SupportsPooledVisionMetrics):
+            return batching.pop_vision_metrics()
+        return None
+
+    def pop_video_metrics(self) -> VideoEncoderMetrics | None:
+        """Returns and clears the target batching's video encoder metrics.
+
+        ``None`` when the target's batching counts none.
+        """
+        batching = self._target_batching
+        if isinstance(batching, SupportsPooledVisionMetrics):
+            return batching.pop_video_metrics()
+        return None
+
     def prepare_initial_token_inputs(
         self,
         replica_batches: Sequence[Sequence[TextContext]],
@@ -1655,11 +1641,7 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
                 np.array([0, len(lengths)], dtype=np.int64)
             )
         if context_lengths is None:
-            # Under tensor parallelism every device takes the one replica's.
-            devices = len(self.runtime.devices)
-            context_lengths = self._context_lengths.update(
-                list(replica_batches) * (devices // len(replica_batches))
-            )
+            context_lengths = self._context_lengths.update(replica_batches)
         return _Inputs(
             tokens=target.tokens,
             input_row_offsets=target.input_row_offsets,
@@ -1690,11 +1672,19 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
         """Each device's context length, for a target's batching without them.
 
         A registered decoder's batching keeps one per replica, and only for
-        the graph it serves alone.
+        the graph it serves alone. Each replica's length fills its devices,
+        which sit in a row on the mesh, and takes the dtype the graph declares
+        it in.
         """
+        spec = self.spec_config.input_spec
+        assert spec is not None, "the unified graph has not been built"
+        model = self.runtime.pipeline_config.model
+        replicas = max(1, model.data_parallel_degree)
         return BatchContextLengths(
-            len(self.runtime.devices),
-            self.runtime.pipeline_config.model.kv_cache.kv_cache_page_size,
+            replicas,
+            model.kv_cache.kv_cache_page_size,
+            devices_per_replica=len(self.runtime.devices) // replicas,
+            dtype=DType.uint32 if spec.total_context_length else DType.int32,
         )
 
     @cached_property
@@ -2832,9 +2822,10 @@ def _input_type_spec(
     Two of them are the target *adapter's* to declare rather than the
     caller's: where its trace places the signal buffers, and whether it
     declares the expert-parallel collectives on an undistributed signature
-    (an EP target at one attention replica). A spec built anywhere else has
-    to go through this, or it can silently disagree with the graph the driver
-    declares.
+    (an EP target at one attention replica). A registered decoder that takes
+    each device's total context length, as it declares serving alone, takes
+    it in the fused graph too. A spec built anywhere else has to go through
+    this, or it can silently disagree with the graph the driver declares.
 
     Args:
         pipeline_config: The pipeline's config, for the data-parallel degree and
@@ -2887,6 +2878,9 @@ def _input_type_spec(
         ),
         ep_tail=ep_tail,
         ep_tail_arity=ep_tail_arity if ep_tail else 0,
+        total_context_length=getattr(
+            type(target), "takes_total_context_length", False
+        ),
     )
 
 
@@ -3113,6 +3107,17 @@ class _SpecDecodeVisionPipelineModel(SpecDecodePipelineModel):
         return target.vision_preprocess_video_spec_for(
             self.pipeline_config, config.target
         )
+
+    def pop_vision_metrics(self) -> VisionEncoderMetrics | None:
+        """Returns and clears the target's image encoder metrics."""
+        return self._batching.pop_vision_metrics()
+
+    def pop_video_metrics(self) -> VideoEncoderMetrics | None:
+        """Returns and clears the target's video encoder metrics.
+
+        The pipeline reads video metrics only from its model.
+        """
+        return self._batching.pop_video_metrics()
 
     @traced
     def load_model(self, session: InferenceSession) -> Model:
