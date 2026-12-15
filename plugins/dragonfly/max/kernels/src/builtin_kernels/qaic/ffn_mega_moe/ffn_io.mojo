@@ -19,6 +19,7 @@ from qaic_std.qshim import (
     qshim_2d_udma_submit,
     qshim_linear_udma_submit,
     qshim_udma_wait,
+    to_aic_jit_ptr,
 )
 
 from qaic_max.sync import sync_threads
@@ -118,8 +119,8 @@ def _ffn_issue_store_deferred(
         var status: UInt32 = 0
         var h = qshim_2d_udma_submit(
             thread_id,
-            pad,
-            dst,
+            to_aic_jit_ptr(pad),
+            to_aic_jit_ptr(dst),
             Pointer(to=attrs),
             want_handle,
             Pointer(to=status),
@@ -141,9 +142,9 @@ def _ffn_issue_store_deferred(
         var status: UInt32 = 0
         h = qshim_linear_udma_submit(
             thread_id,
-            pad.unsafe_offset(r * Int(src_stride_bytes)),
+            to_aic_jit_ptr(pad.unsafe_offset(r * Int(src_stride_bytes))),
             width_bytes,
-            dst.unsafe_offset(r * Int(dst_stride_bytes)),
+            to_aic_jit_ptr(dst.unsafe_offset(r * Int(dst_stride_bytes))),
             Pointer(to=common_attrs),
             want_handle and last,
             Pointer(to=status),

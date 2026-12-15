@@ -24,6 +24,7 @@ from qaic_std.qshim import (
     QShim2DUdmaDescAttrs,
     qshim_2d_udma_submit,
     qshim_udma_wait,
+    to_aic_jit_ptr,
 )
 
 # ===----------------------------------------------------------------------=== #
@@ -184,9 +185,9 @@ struct DMAOps:
         var status: UInt32 = 0
         return qshim_linear_udma_submit(
             thread_id,
-            src,
+            to_aic_jit_ptr(src),
             size,
-            dst,
+            to_aic_jit_ptr(dst),
             Pointer(to=attrs),
             require_handle,
             Pointer(to=status),
@@ -260,8 +261,8 @@ struct DMAOps:
         var status: UInt32 = 0
         return qshim_2d_udma_submit(
             thread_id,
-            src,
-            dst,
+            to_aic_jit_ptr(src),
+            to_aic_jit_ptr(dst),
             Pointer(to=dma_attrs),
             requires_handle,
             Pointer(to=status),

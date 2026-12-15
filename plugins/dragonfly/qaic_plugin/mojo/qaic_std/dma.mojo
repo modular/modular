@@ -17,6 +17,7 @@ from .qshim import (
     qshim_2d_udma_submit,
     qshim_linear_udma_submit,
     qshim_udma_wait,
+    to_aic_jit_ptr,
 )
 from .target import HVX_VECTOR_SIZE
 
@@ -75,9 +76,9 @@ struct DMAOps:
 
         return qshim_linear_udma_submit(
             thread_id,
-            src,
+            to_aic_jit_ptr(src),
             size,
-            dst,
+            to_aic_jit_ptr(dst),
             Pointer(to=attrs),
             requires_handle,
             Pointer(to=status),
@@ -139,8 +140,8 @@ struct DMAOps:
 
         var handle = qshim_2d_udma_submit(
             thread_id,
-            src,
-            dst,
+            to_aic_jit_ptr(src),
+            to_aic_jit_ptr(dst),
             Pointer(to=attrs),
             requires_handle,
             Pointer(to=status),

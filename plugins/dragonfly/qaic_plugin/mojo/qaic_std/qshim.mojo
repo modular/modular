@@ -77,8 +77,18 @@ from qaic_sdk.device.jit_qshim_api import (
 # ===-----------------------------------------------------------------------===#
 
 
+comptime AicJitPtr = UInt64
+"""A device address as the qshim ABI passes it: `uint64_t`, so that AI 200
+can use 64-bit addresses.
+
+Build one from a pointer with `to_aic_jit_ptr`. Any `UInt64` type-checks,
+but `UInt64(Int(p))` sign-extends a 32-bit NSP address at or above
+`0x80000000`.
+"""
+
+
 @inline(.always)
-def _to_aic_jit_ptr(p: ImmPointer[UInt8, _]) -> UInt64:
+def to_aic_jit_ptr(p: ImmPointer[UInt8, _]) -> AicJitPtr:
     """Widen a device pointer to the `AicJitPtr` (`uint64_t`) qshim ABI.
 
     SDK 1.23 changed every qshim pointer parameter from `void *` to
@@ -88,7 +98,7 @@ def _to_aic_jit_ptr(p: ImmPointer[UInt8, _]) -> UInt64:
     64. Passing a bare 32-bit pointer instead of a 64-bit value would
     misalign the register pair the callee reads for the `uint64_t` argument.
     """
-    return UInt64(UInt32(Int(p)))
+    return AicJitPtr(UInt32(Int(p)))
 
 
 # ===-----------------------------------------------------------------------===#
@@ -197,9 +207,9 @@ def qshim_linear_udma_submit[
     attrs_origin: MutOrigin
 ](
     thread_id: UInt32,
-    src: ImmPointer[UInt8, _],
+    src: AicJitPtr,
     size: UInt32,
-    dst: MutPointer[UInt8, _],
+    dst: AicJitPtr,
     udma_desc_attrs: Optional[
         MutPointer[QShimUdmaDescCommonAttrs, attrs_origin]
     ],
@@ -237,9 +247,9 @@ def qshim_linear_udma_submit[
         # Start async DMA transfer
         var handle = qshim_linear_udma_submit[MutUntrackedOrigin](
             thread_id,
-            src_ptr,
+            to_aic_jit_ptr(src_ptr),
             1024,  # Transfer 1KB
-            dst_ptr,
+            to_aic_jit_ptr(dst_ptr),
             None,  # No special attrs
             True,  # We want to wait on this
             Pointer(to=status),
@@ -269,9 +279,9 @@ def qshim_linear_udma_submit[
         UInt32,
     ](
         thread_id,
-        _to_aic_jit_ptr(src),
+        src,
         size,
-        _to_aic_jit_ptr(dst),
+        dst,
         udma_desc_attrs,
         require_handle,
         status,
@@ -283,8 +293,8 @@ def qshim_2d_udma_submit[
     common_origin: MutOrigin, //
 ](
     thread_id: UInt32,
-    src: ImmPointer[UInt8, _],
-    dst: MutPointer[UInt8, _],
+    src: AicJitPtr,
+    dst: AicJitPtr,
     udma_desc_attrs: MutPointer[QShim2DUdmaDescAttrs[common_origin], _],
     require_handle: Bool,
     status: MutPointer[UInt32, _],
@@ -321,7 +331,7 @@ def qshim_2d_udma_submit[
 
         var status: UInt32 = 0
         var handle = qshim_2d_udma_submit(
-            thread_id, src_ptr, dst_ptr,
+            thread_id, to_aic_jit_ptr(src_ptr), to_aic_jit_ptr(dst_ptr),
             Pointer(to=attrs), True, Pointer(to=status)
         )
         ```
@@ -337,8 +347,8 @@ def qshim_2d_udma_submit[
         UInt32,
     ](
         thread_id,
-        _to_aic_jit_ptr(src),
-        _to_aic_jit_ptr(dst),
+        src,
+        dst,
         udma_desc_attrs,
         require_handle,
         status,
@@ -546,7 +556,7 @@ def qshim_unmap(va_addr: Pointer[UInt8, MutAnyOrigin]):
             qshim_unmap(mapped)
         ```
     """
-    external_call["qshimUnmap", NoneType](_to_aic_jit_ptr(va_addr))
+    external_call["qshimUnmap", NoneType](to_aic_jit_ptr(va_addr))
 
 
 # ===-----------------------------------------------------------------------===#
@@ -1006,7 +1016,7 @@ def qshim_multicast_xfer(
         UInt32,
     ](
         thread_id,
-        _to_aic_jit_ptr(src),
+        to_aic_jit_ptr(src),
         dst_offsets,
         dst_nsp_mask,
         syncpoint,

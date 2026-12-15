@@ -53,6 +53,7 @@ from qaic_std.qshim import (
     #   QShim2DUdmaDescAttrs,
     QSHIM_QUERY_HMX_THREAD_ID,
     QSHIM_QUERY_NUM_CORES,
+    to_aic_jit_ptr,
 )
 
 from qaic_std.hmx import (
@@ -174,9 +175,9 @@ struct DMAOps:
         var status: UInt32 = _STATUS_OK
         return qshim_linear_udma_submit(
             thread_id,
-            src,
+            to_aic_jit_ptr(src),
             size,
-            dst,
+            to_aic_jit_ptr(dst),
             Pointer(to=attrs),
             require_handle,
             Pointer(to=status),

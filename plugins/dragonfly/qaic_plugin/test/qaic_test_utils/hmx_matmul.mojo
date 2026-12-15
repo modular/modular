@@ -52,6 +52,7 @@ from qaic_std.qshim import (
     qshim_linear_udma_submit,
     qshim_udma_wait,
     QShimUdmaDescCommonAttrs,
+    to_aic_jit_ptr,
 )
 from qaic_std.hmx import (
     HMXMatmulDims,
@@ -165,18 +166,18 @@ def hmx_matmul_kernel[
         var at2 = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h1 = qshim_linear_udma_submit(
             thread_id,
-            a_ptr,
+            to_aic_jit_ptr(a_ptr),
             UInt32(lhs_bytes),
-            lhs_vtcm,
+            to_aic_jit_ptr(lhs_vtcm),
             Pointer(to=at1),
             True,
             Pointer(to=st1),
         )
         var h2 = qshim_linear_udma_submit(
             thread_id,
-            b_ptr,
+            to_aic_jit_ptr(b_ptr),
             UInt32(rhs_bytes),
-            rhs_vtcm,
+            to_aic_jit_ptr(rhs_vtcm),
             Pointer(to=at2),
             True,
             Pointer(to=st2),
@@ -232,9 +233,9 @@ def hmx_matmul_kernel[
         var at_out = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h_out = qshim_linear_udma_submit(
             thread_id,
-            out_vtcm,
+            to_aic_jit_ptr(out_vtcm),
             UInt32(out_bytes),
-            c_ptr,
+            to_aic_jit_ptr(c_ptr),
             Pointer(to=at_out),
             True,
             Pointer(to=st_out),
