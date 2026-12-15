@@ -339,7 +339,6 @@ class MiMoV2Config(
     """Attention data-parallel replicas. Reserved for the DP coupling; a
     degree above 1 is refused until the DP-attn mode is built."""
 
-    ep_dispatch_token_layout: ClassVar[str] = "dp_replicated"
     ep_row_budget: int = 0
     """The rows one EP forward step carries, from the scheduler's budget;
     0 reads ``runtime.max_batch_input_tokens``."""

@@ -689,7 +689,6 @@ def spec_decode_architecture(
             method in proposers.BLOCK_METHODS
             and base.supports_spec_decode_mixed_batches
         ),
-        per_row_sampling_acceptance=draft.per_row_sampling_acceptance,
     )
 
 
@@ -1817,18 +1816,9 @@ class SpecDecodePipelineModel(
         del arch
         return _Pairing.from_pipeline_config(config).target
 
-    drafter_export: object | None = None
-    """What the graph bakes in of a draft that records it, which an export's
-    sidecar carries (Mach's ``gen_mef`` reads it)."""
-    export_input_types: Sequence[TensorType | BufferType] = ()
-    """The fused graph's declared inputs. The compiled graph drops their
-    devices and symbolic dimensions, which an export's sidecar keeps."""
-    export_acceptance_mode: str | None = None
-    """The rule the fused graph verifies with; an export's sidecar must
-    record the same."""
     export_synthetic_acceptance_length: float | None = None
     """The mean accepted length a synthetic verdict targets, or ``None`` when
-    the fused graph verifies for real; an export's sidecar records it."""
+    the fused graph verifies for real; the export records it."""
     replay_model: Model | None = None
     """The replay graph, compiled beside :attr:`model` and sharing its
     weights, when the target's adapter enables one."""
@@ -2006,8 +1996,7 @@ class SpecDecodePipelineModel(
     def verify_commits_long_rows(self) -> bool:
         """Whether the verify commits a long row in every recurrent leaf.
 
-        A long row is longer than the verify window. An export's sidecar carries
-        this (Mach's ``gen_mef`` reads it).
+        A long row is longer than the verify window. The export records this.
         """
         speculative = self.pipeline_config.speculative
         assert speculative is not None
@@ -2162,8 +2151,6 @@ class SpecDecodePipelineModel(
         if spec.input_tree is not None:
             self._batching.bind_input_tree(spec.input_tree)
         config.input_spec = spec.input_spec
-        self.export_input_types = spec.input_types
-        self.export_acceptance_mode = spec.acceptance_mode
         self.export_synthetic_acceptance_length = (
             spec.synthetic_acceptance_length
         )
@@ -2288,12 +2275,6 @@ class SpecDecodePipelineModel(
             self.huggingface_config.get_text_config(),
             reads.layer_ids,
         )
-        if registration is None:
-            self.drafter_export = getattr(draft_config, "drafter_export", None)
-        elif registration.drafter_export is not None:
-            self.drafter_export = registration.drafter_export(
-                draft_context, draft_config
-            )
         # The target verifies every row the driver scores, and returns the
         # hidden states the draft reads.
         hidden_states = reads.mode
@@ -2434,12 +2415,6 @@ class SpecGraph:
     weights_registry: dict[str, Any]
     """The loaded weights, empty for a graph built without them."""
     input_spec: SpecDecodeInputTypeSpec
-    input_types: Sequence[TensorType | BufferType]
-    """The declared inputs. The compiled graph drops their devices and
-    symbolic dimensions."""
-    acceptance_mode: str
-    """The acceptance the built driver verifies with, for the export's
-    sidecar cross-check."""
     synthetic_acceptance_length: float | None
     """The mean accepted length the driver's synthetic verdict targets, or
     ``None`` when it verifies for real."""
@@ -2539,8 +2514,6 @@ def build_spec_graph(
         graph=graph,
         weights_registry=weights_registry,
         input_spec=nn_model.input_spec,
-        input_types=call.input_types,
-        acceptance_mode=call.acceptance_mode,
         synthetic_acceptance_length=call.synthetic_acceptance_length,
         input_tree=call.input_tree,
     )
@@ -2564,11 +2537,6 @@ class _DriverCall:
     boundary_types: Sequence[TensorType]
     """A later pipeline stage's boundary inputs, the trailing inputs before
     the replay graph's own."""
-    acceptance_mode: str = ""
-    """The acceptance the built driver verifies with, ``"greedy"`` or
-    ``"stochastic"``: what the export's sidecar records, read off the
-    driver's own sampler so a builder that pins a mode the flag disagrees
-    with fails the export's cross-check."""
     synthetic_acceptance_length: float | None = None
     """The mean accepted length the driver's synthetic verdict targets, or
     ``None`` when it verifies for real."""
@@ -3056,14 +3024,6 @@ def _driver_call(
         penalties=penalties,
         input_types=input_types,
         boundary_types=boundary_types,
-        # Read off the driver's own sampler, not the flag: a builder that
-        # pins an acceptance mode the flag disagrees with fails the export's
-        # cross-check rather than writing a sidecar that misrecords it.
-        acceptance_mode=(
-            "stochastic"
-            if nn_model.acceptance_sampler.use_stochastic
-            else "greedy"
-        ),
         synthetic_acceptance_length=(
             nn_model.acceptance_sampler.synthetic_acceptance_length
         ),
@@ -3299,8 +3259,6 @@ class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
         if call.input_tree is not None:
             self._batching.bind_input_tree(call.input_tree)
         config.input_spec = call.driver.input_spec
-        self.export_input_types = call.input_types
-        self.export_acceptance_mode = call.acceptance_mode
         self.export_synthetic_acceptance_length = (
             call.synthetic_acceptance_length
         )
@@ -3360,11 +3318,6 @@ class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
                 GraphRole.SPEC_DECODER: compiled,
             }
         config.input_spec = call.driver.input_spec
-        self.export_input_types = tree.leaves(
-            traced.input_tree,
-            leaf=lambda v: isinstance(v, (TensorType, BufferType)),
-        )
-        self.export_acceptance_mode = call.acceptance_mode
         limits = traced.step_limits
         assert limits is None or isinstance(limits, StepLimits)
         self.step_limits = limits

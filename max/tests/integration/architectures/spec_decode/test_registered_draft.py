@@ -1079,19 +1079,6 @@ def test_the_targets_static_init_fills_the_buffers_its_batching_serves(
     assert processor._target_batching.constant_inputs is constants
 
 
-def test_registered_drafter_export_reaches_the_pipeline_model(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    exported = object()
-    model, _ = _build_until_the_target(
-        monkeypatch,
-        drafter_export=lambda context, draft_config: (
-            exported if isinstance(draft_config, EagleLlama3Config) else None
-        ),
-    )
-    assert model.drafter_export is exported
-
-
 def test_the_target_returns_and_captures_what_the_registration_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

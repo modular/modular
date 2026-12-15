@@ -74,7 +74,6 @@ Draft weights
    :template: autosummary/class.rst
 
    DraftAliases
-   DrafterExport
 
 .. autosummary::
    :nosignatures:

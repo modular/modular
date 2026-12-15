@@ -515,8 +515,7 @@ class SpeculativeConfig(ConfigModel):
             "per draft position; 'head_free' scores each position with the "
             "log-odds of its top token computed from the drafter's own "
             "biased sampling logits, with no head mounted. Unset scores "
-            "head-free, the same as 'head_free'. The export's sidecar "
-            "records the source; the route must wire it."
+            "head-free, the same as 'head_free'. The route must wire it."
         ),
     )
 

@@ -41,7 +41,6 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithBoundedMaxSeqLen,
 )
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
-from max.pipelines.speculative import DrafterExport
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 from transformers import AutoConfig
@@ -147,8 +146,6 @@ class DSparkMistralLarge4DraftConfig:
 
     module: DSparkDrafterConfig
     """The drafter module's own geometry."""
-    drafter_export: DrafterExport
-    """What the graph bakes in of the drafter, for an export's sidecar."""
 
     @property
     def hidden_size(self) -> int:
@@ -312,15 +309,7 @@ class DSparkMistralLarge4DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
         mesh = DeviceMesh(tuple(devices), (len(devices),), (axis,))
         with F.lazy(), default_dtype(DType.bfloat16), default_device(mesh):
             drafter = DSparkDrafter(draft_config)
-        return drafter, DSparkMistralLarge4DraftConfig(
-            module=draft_config,
-            drafter_export=DrafterExport(
-                directory=checkpoint_dir(pipeline_config),
-                target_layer_ids=list(draft_config.target_layers),
-                num_speculative_tokens=speculative.draft_width,
-                spec_block_size=draft_config.depth,
-            ),
-        )
+        return drafter, DSparkMistralLarge4DraftConfig(module=draft_config)
 
     @classmethod
     def weight_entries(

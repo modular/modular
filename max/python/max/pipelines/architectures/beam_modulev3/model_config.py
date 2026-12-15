@@ -108,10 +108,6 @@ class BeamConfig(
     joined by a depth-scaled residual.
     """
 
-    ep_dispatch_token_layout: ClassVar[str | None] = "tp_sharded"
-    """Attention reduce-scatters the tokens over the TP ranks before the
-    expert dispatch."""
-
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float4_e2m1fnx2"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
         "bfloat16",

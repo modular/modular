@@ -41,7 +41,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithBoundedMaxSeqLen,
 )
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
-from max.pipelines.speculative import DrafterExport, sampleable_vocab_size
+from max.pipelines.speculative import sampleable_vocab_size
 from max.pipelines.speculative._dflash import parse_dflash_draft_hf_config
 from transformers import AutoConfig
 from typing_extensions import Self
@@ -152,29 +152,14 @@ def drafter_config(
     )
 
 
-def drafter_export(
-    config: DFlashMiMoV2Config,
-    directory: Path,
-    *,
-    num_speculative_tokens: int,
-) -> DrafterExport:
-    """Describes a graph built from ``config`` for its export sidecar."""
-    return DrafterExport(
-        directory=directory,
-        target_layer_ids=list(config.target_layer_ids),
-        num_speculative_tokens=num_speculative_tokens,
-        spec_block_size=config.block_size,
-    )
-
-
 def load_drafter(
     repo: HuggingFaceRepo, config: DFlashMiMoV2Config, subfolder: str = ""
-) -> tuple[dict[str, WeightData], WeightData, Path]:
+) -> tuple[dict[str, WeightData], WeightData]:
     """Loads and checks every drafter tensor and the mask embedding.
 
     Returns:
-        The drafter's tensors without the mask embedding, the mask embedding,
-        and the directory they were read from.
+        The drafter's tensors without the mask embedding, and the mask
+        embedding.
     """
     prefix = f"{subfolder}/" if subfolder else ""
     weights_path = repo_file(repo, prefix + DRAFT_WEIGHTS_FILE)
@@ -185,7 +170,7 @@ def load_drafter(
         dict(load_weights([weights_path]).items()), config, mask
     )
     del state[MASK_EMBEDDING]
-    return state, mask, weights_path.parent
+    return state, mask
 
 
 @dataclass(frozen=True)
@@ -196,8 +181,6 @@ class DFlashMiMoV2DraftConfig:
     sampleable_vocab_size: int
     """The tokenizer's size. The target's head rows from here up are padding
     with live weights, so neither verify nor the draft samples them."""
-    drafter_export: DrafterExport
-    """What the graph bakes in of the drafter, for an export's sidecar."""
 
     @property
     def hidden_size(self) -> int:
@@ -305,7 +288,7 @@ class DFlashMiMoV2DraftArchConfigBase(ArchConfigWithBoundedMaxSeqLen):
             list(kv_params.devices),
             context.max_seq_len,
         )
-        state, mask_embedding, directory = load_drafter(repo, config)
+        state, mask_embedding = load_drafter(repo, config)
         return (
             config,
             state,
@@ -313,10 +296,5 @@ class DFlashMiMoV2DraftArchConfigBase(ArchConfigWithBoundedMaxSeqLen):
             DFlashMiMoV2DraftConfig(
                 module=config,
                 sampleable_vocab_size=sampleable_vocab_size(pipeline_config),
-                drafter_export=drafter_export(
-                    config,
-                    directory,
-                    num_speculative_tokens=speculative.draft_width,
-                ),
             ),
         )

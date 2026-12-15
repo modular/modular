@@ -101,7 +101,6 @@ from abc import ABCMeta
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -1468,10 +1467,6 @@ class ModuleV3DecoderPipelineModel(
     """The expert-parallel buffers the decoder takes, under expert
     parallelism."""
 
-    export_records: Mapping[str, object] = MappingProxyType({})
-    """What the completed config records for exporters, by name
-    (:meth:`~max.pipelines.lib.registration_runtime.DeploymentConfig.export_records`)."""
-
     _session: InferenceSession
     _runtime: ModuleRuntime
     _vision_module: Any = None
@@ -1615,9 +1610,7 @@ class ModuleV3DecoderPipelineModel(
         """Finalizes the config, then completes it with the deployment.
 
         The expert-parallel buffers initialize in between, since they depend
-        on the finalized config and the modules read their node ID. What the
-        completed config records for exporters becomes
-        :attr:`export_records`.
+        on the finalized config and the modules read their node ID.
 
         Raises:
             ValueError: If the deployment asks for expert parallelism and the
@@ -1662,7 +1655,6 @@ class ModuleV3DecoderPipelineModel(
         self._runtime = runtime
         if isinstance(config, DeploymentConfig):
             config = config.apply_runtime(runtime)
-            self.export_records = config.export_records(runtime)
         return config
 
     def _decoder_ep_inputs(self, model_config: Any) -> object | None:
@@ -2865,16 +2857,6 @@ def module_pipeline_model(
     )
     _check_block_diffusion_registration(by_role.get(GraphRole.BLOCK_DIFFUSION))
     name = f"{decoder_cls.__name__}PipelineModel"
-    # Exporters read how tokens reach the expert dispatch off the pipeline
-    # model class, to pick the matching expert-parallel backend.
-    layout = (
-        config.ep_dispatch_token_layout
-        if issubclass(config, ExpertParallelDeploymentConfig)
-        else None
-    )
-    exporter_attrs = (
-        {} if layout is None else {"ep_dispatch_token_layout": layout}
-    )
     denoiser_cls = by_role.get(GraphRole.BLOCK_DIFFUSION)
     bases: tuple[type, ...] = (ModuleV3DecoderPipelineModel,)
     denoiser_attrs: dict[str, object] = {}
@@ -2901,7 +2883,6 @@ def module_pipeline_model(
             "decoder_cls": decoder_cls,
             "vision_cls": by_role.get(GraphRole.VISION),
             **denoiser_attrs,
-            **exporter_attrs,
             "model_config_cls": config,
             "batch_processor_cls": batching or DecoderBatchProcessor,
             "lora_modulev3": bool(lora_targets(decoder_cls)),

@@ -559,11 +559,6 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
     """
 
     takes_batch_context_lengths: ClassVar[bool] = True
-    ep_dispatch_token_layout: ClassVar[str | None] = "tp_sharded"
-    """How tokens reach the expert dispatch. Without allreduce, attention
-    reduce-scatters them across the TP ranks first, which is the layout
-    GLM-5.3's recipe serves; exporters pick the matching EP backend from it.
-    """
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float8_e4m3fn"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {

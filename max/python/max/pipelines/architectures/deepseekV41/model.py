@@ -518,11 +518,6 @@ class DeepseekV41Model(
     _engram_tables: list[EngramTable]
     _token_map: np.ndarray
 
-    # gen_mef's EP backend check: with DP attention each rank's dispatch
-    # tokens are its own rows, which only the P2P backend serves. Irrelevant
-    # at ep_size == 1 (the check returns before reading it).
-    ep_dispatch_token_layout: ClassVar[str] = "tp_sharded"
-
     model_config_cls: ClassVar[type[Any]] = DeepseekV41Config
     batch_processor_cls: ClassVar[type[DeepseekV41BatchProcessor]] = (
         DeepseekV41BatchProcessor

@@ -368,19 +368,6 @@ class Glm5NextConfig(
     vision_config: Glm5NextVisionConfig | None = None
     """Vision tower configuration; ``None`` for a text-only checkpoint."""
 
-    ep_dispatch_token_layout: ClassVar[str] = "tp_sharded"
-
-    @override
-    @classmethod
-    def ep_dispatch_token_layout_for(cls, *, use_allreduce: bool) -> str:
-        """Returns ``"replicated"`` under allreduce, else ``"tp_sharded"``.
-
-        The decoder dispatches each device's share of the rows to the P2P
-        backend. Under allreduce every device routes all of them, which it
-        already holds (:func:`.layers.decoder.feed_forward`).
-        """
-        return "replicated" if use_allreduce else cls.ep_dispatch_token_layout
-
     def finalize(
         self,
         huggingface_config: AutoConfig,

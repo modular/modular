@@ -10,43 +10,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""What a speculative graph baked in from its drafter, for its export sidecar."""
+"""The tokenizer size a speculative graph samples within."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from max.pipelines.lib import PipelineConfig
 
-__all__ = ["DrafterExport", "sampleable_vocab_size"]
-
-
-@dataclass(frozen=True)
-class DrafterExport:
-    """Records the drafter settings a speculative graph compiles in.
-
-    A drafter's build returns one beside its config, and the speculative
-    pipeline model exposes it as ``drafter_export``. An exporter records it
-    in the graph's sidecar, with the hashes of the files in ``directory``
-    for the serving engine to check at load time.
-    """
-
-    directory: Path
-    """The drafter directory whose files the graph was built from."""
-
-    target_layer_ids: list[int]
-    """The ids of the target decoder layers whose outputs the drafter
-    reads."""
-
-    num_speculative_tokens: int
-    """The number of tokens the graph drafts per step, from
-    :attr:`~max.pipelines.speculative.SpeculativeConfig.draft_width`."""
-
-    spec_block_size: int
-    """The drafter's block width, in tokens."""
+__all__ = ["sampleable_vocab_size"]
 
 
 def sampleable_vocab_size(pipeline_config: PipelineConfig) -> int:

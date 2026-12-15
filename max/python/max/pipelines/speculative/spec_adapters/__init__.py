@@ -396,8 +396,8 @@ def verify_commits_long_rows(target_arch: str, method: str) -> bool:
     """Returns whether the target's verify commits a long row.
 
     A long row is longer than one token and its drafts, and the commit must
-    happen in every recurrent leaf under ``method``. Mach's ``gen_mef``
-    writes the answer to the export's sidecar.
+    happen in every recurrent leaf under ``method``. The export records the
+    answer.
     """
     return _adapter(target_arch, method).verify_commits_long_rows
 

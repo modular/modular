@@ -363,10 +363,6 @@ class MuseSparkConfig(
     ep: EPConfig | None = None
     """The NVFP4 experts' exchange, under expert parallelism."""
 
-    # Each MoE block dispatches only its own slice of the rows (P2P), so
-    # exporters must not pick the allreduce EP backend.
-    ep_dispatch_token_layout: ClassVar[str | None] = "tp_sharded"
-
     weight_prefixes: ClassVar[Mapping[str, str]] = {
         GraphRole.DECODER: "decoder.",
         GraphRole.VISION: "vision.",

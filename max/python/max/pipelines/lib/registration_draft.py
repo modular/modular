@@ -90,7 +90,6 @@ __all__ = [
     "draft_context_kv_params",
     "draft_context_pipeline_model",
     "method_has_separate_checkpoint_drafter",
-    "method_requires_checkpoint_width",
     "method_state_pool_dtype",
     "registered_draft",
 ]
@@ -266,9 +265,6 @@ class DraftRegistration(Generic[_ModuleT, _ConfigT]):
     layers it captures for them."""
     shared_modules: tuple[Literal["embed_tokens", "lm_head"], ...] = ()
     optional_weights: frozenset[str] = frozenset()
-    drafter_export: Callable[[ModelLoadContext, _ConfigT], object] | None = None
-    """Describes what the graph bakes in of the draft, for an export's
-    sidecar."""
     context_projection: str | None = None
     """The name of the draft module's projection without bias over the joined
     taps. ``None`` means that the draft writes no context on pipeline stages.
@@ -300,9 +296,6 @@ class DraftRegistration(Generic[_ModuleT, _ConfigT]):
     ) = None
     """Returns the draft's proposer, given the target's top-level config
     beside its text config. Mutually exclusive with ``create_proposer``."""
-
-    export_requires_checkpoint_width: bool = False
-    """Whether the draft refuses any export width but its checkpoint's."""
 
     registered_only: bool = False
     """Whether only this registration serves the draft's method, which then
@@ -379,21 +372,6 @@ def registered_draft(
     """
     drafts = _method_drafts(method)
     return drafts[0] if drafts else None
-
-
-def method_requires_checkpoint_width(
-    method: SpeculativeMethod | None,
-) -> bool:
-    """Returns whether ``method`` has a checkpoint-width draft registered.
-
-    A registry walk alone: no target architecture resolves, so no
-    checkpoint read pays for it. Methods with no such registration cannot
-    pair a checkpoint-width draft, whatever their target.
-    """
-    return any(
-        draft.export_requires_checkpoint_width
-        for draft in _method_drafts(method)
-    )
 
 
 def method_has_separate_checkpoint_drafter(

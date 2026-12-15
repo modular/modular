@@ -192,10 +192,10 @@ module = "max._validation_hooks"
 disable_error_code = ["import-not-found"]
 
 # The speculative package cannot depend on `max.pipelines.lib` (lib imports
-# speculative), so drafter_export's TYPE_CHECKING and function-local lib
+# speculative), so sampleable_vocab's TYPE_CHECKING and function-local lib
 # imports have no stubs to follow.
 [[tool.mypy.overrides]]
-module = "max.pipelines.speculative.drafter_export"
+module = "max.pipelines.speculative.sampleable_vocab"
 disable_error_code = ["import-not-found"]
 
 # `block_pair_fixtures` depends on this fixture's target, so `fused_pair`'s
