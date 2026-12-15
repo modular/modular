@@ -94,6 +94,10 @@ modular_py_test(
             "testdata/flag_off_op_sequence.txt",
         ],
     ),
+    per_test_shard_count = {
+        "test_block_driver.py": 4,
+        "test_sequential_per_row.py": 4,
+    },
     target_compatible_with = select({
         ":macos_ci": ["@platforms//:incompatible"],
         "//conditions:default": [],

@@ -429,6 +429,7 @@ modular_py_test(
     # The interpreter imports these ops lazily.
     ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
     precompile_mefs = True,
+    precompile_shards = 2,
     tags = ["gpu"],
     deps = _FUSED_GRAPH_DEPS,
 )
