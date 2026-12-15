@@ -152,11 +152,36 @@ MODULAR_MOJO_MAX_IMPORT_PATH=bazel-bin/Mojo/stdlib/std mojo main.mojo
 - **Always** sign commits with `Signed-off-by` (use `git commit -s`)
 - **Always** follow the Apache License v2.0 with LLVM Exceptions
 
+#### Writable
+
+- `write_to` and `write_repr_to` must not allocate: don't call `String()`,
+  `repr()` or anything else that builds a heap string inside them. Write each
+  piece straight to the writer.
+- For `write_repr_to` on a struct, use `FormatStruct` from `std.format._utils`
+  instead of writing the `(`, `, ` and `)` separators by hand:
+
+  ```mojo
+  import std.format._utils as fmt
+
+  def write_repr_to(self, mut writer: Some[Writer]):
+      fmt.FormatStruct(writer, "Point").fields(
+          fmt.Named("x", self.x), fmt.Named("y", self.y)
+      )
+  ```
+
+- Test `Writable` types with `check_write_to(value, expected="...",
+  is_repr=False)` from `test_utils`, not by comparing `String(x)` or `repr(x)`.
+
 ## Performance Considerations
 
 - Performance improvements must include benchmarks
 - Don't sacrifice readability for minor performance gains
 - Use the benchmarking infrastructure to track regressions
+- In benchmarks, build inputs outside the timed closure, and pass results to
+  `keep()` (or inputs through `black_box()`) so the compiler can't remove the
+  work being measured
+- Comments in SIMD tests shouldn't assume a register width: the same test runs
+  on 128-, 256- and 512-bit targets
 
 ## Platform Support
 
