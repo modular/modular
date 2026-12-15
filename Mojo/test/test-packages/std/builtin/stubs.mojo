@@ -710,7 +710,7 @@ struct Bool(EnumLike, TrivialRegisterPassable):
     @implicit
     @always_inline("builtin")
     def __init__(out self, mlir_value: __mlir_type.`!kgen.scalar<bool>`):
-        """Construct a Bool value given a `!kgen.scalar<bool>` value.
+        """Constructs a Bool value given a `!kgen.scalar<bool>` value.
 
         Args:
             mlir_value: The initial value.

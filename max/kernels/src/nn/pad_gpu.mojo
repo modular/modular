@@ -18,7 +18,7 @@ from max.gpu.host import DeviceContext, DeviceBuffer
 from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
-    pdl_launch_attributes,
+    pdl_launch_config,
 )
 from layout import (
     Coord,
@@ -230,9 +230,11 @@ def _pad_constant_impl[
         Int32(rows_per_block),
         Int32(total_rows),
         Int32(row_length),
-        grid_dim=(linear_block_count),
-        block_dim=(threads_per_row, block_rows),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=(linear_block_count),
+            block_dim=(threads_per_row, block_rows),
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -542,9 +544,11 @@ def _pad_index_mode_impl[
         Int32(rows_per_block),
         Int32(total_rows),
         Int32(row_length),
-        grid_dim=(linear_block_count),
-        block_dim=(threads_per_row, block_rows),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=(linear_block_count),
+            block_dim=(threads_per_row, block_rows),
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 

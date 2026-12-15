@@ -235,6 +235,7 @@ constexpr MojoStaticValue kStructSIMD = "SIMD";
 // Qualified because the generated module imports packages qualified
 // (`import layout`), so bare names don't bind.
 constexpr MojoStaticValue kStructTileTensor = "layout.TileTensor";
+constexpr MojoStaticValue kStructParameterListOf = "ParameterList.Of";
 constexpr MojoStaticValue kStructTensorLayout = "layout.TensorLayout";
 constexpr MojoStaticValue kStructTileCopier = "layout.tile_io.TileCopier";
 constexpr MojoStaticValue kStructTileLayout = "layout.MixedLayout";
@@ -368,8 +369,8 @@ constexpr MojoStaticValue kTraitComputeOutputFusionTile =
     "managed_tensor_slice.ComputeOutputFusionTile";
 constexpr MojoStaticValue kTraitOutputFusionTile =
     "managed_tensor_slice.OutputFusionTile";
-constexpr MojoStaticValue kTraitElementwiseFusionTile =
-    "managed_tensor_slice.ElementwiseFusionTile";
+constexpr MojoStaticValue kTraitTileTensorLike =
+    "layout.tile_tensor._TileTensorLike";
 
 //===----------------------------------------------------------------------===//
 // Decorator strings
@@ -437,25 +438,27 @@ constexpr MojoStaticValue kParameterLayoutType = "LayoutType";
 constexpr MojoStaticValue kParameterOrigin = "origin";
 constexpr MojoStaticValue kParameterAddressSpace = "address_space";
 constexpr MojoStaticValue kParameterLinearIdxType = "linear_idx_type";
-constexpr MojoStaticValue kParameterStorage = "Storage";
+constexpr MojoStaticValue kParameterEngine = "Engine";
 constexpr MojoStaticValue kParameterTaskId = "task_id";
 constexpr MojoStaticValue kParameterOutput = "output";
 constexpr MojoStaticValue kParameterElementType = "element_type";
 constexpr MojoStaticValue kParameterTo = "to";
-/// Keep in sync with `foreach_fusion` in
+/// Keep in sync with `foreach_fusion_tile` in
 /// `max/kernels/src/graph_compiler/builtin_primitives/primitives.mojo`.
-constexpr MojoStaticValue kParameterForeachTensor = "tensor";
-constexpr MojoStaticValue kParameterForeachElem = "elem";
+constexpr MojoStaticValue kParameterScratchDTypes = "scratch_dtypes";
+constexpr MojoStaticValue kParameterResultSlot = "result_slot";
 constexpr MojoStaticValue kParameterForeachCtx = "ctx";
 constexpr MojoStaticValue kMoggForeachTileRegistration =
     "mogg.call.foreach.tile";
 /// The guard `mogg.graph_blob.call` runs its region under.
 constexpr MojoStaticValue kMoggGraphBlobIsThreadActiveRegistration =
     "mogg.graph_blob.is_thread_active";
+constexpr MojoStaticValue kMoggViewCopyRegistration = "mogg.call.view_copy";
 constexpr MojoStaticValue kParameterSelf = "self";
 constexpr MojoStaticValue kParameterIdx = "idx";
 constexpr MojoStaticValue kParameterVal = "val";
 constexpr MojoStaticValue kParameterDst = "dst";
+constexpr MojoStaticValue kParameterOutDType = "out_dtype";
 constexpr MojoStaticValue kParameterTileCoords = "tile_coords";
 constexpr MojoStaticValue kParameterCopier = "copier";
 /// Must differ from `kParameterCopier`, or the emitted method redefines
@@ -494,6 +497,8 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral>
         {"algorithm.rowwise_types", ""},
         // For `layout.tile_io.TileCopier`.
         {"layout.tile_io", ""},
+        // For `layout.tile_tensor._TileTensorLike`.
+        {"layout.tile_tensor", ""},
 };
 
 /// TODO(GEX-2488): Find another way to detect that a type is an `IOSpec`
@@ -780,7 +785,7 @@ public:
 
   /// Stack storage for a local tile in the copier's staging address space:
   ///   `stack_allocation[LayoutType.static_product, dtype,
-  ///   address_space = copier.dst_address_space]()`
+  ///   address_space = Copier.dst_address_space]()`
   static MojoValue makeStorage() {
     MojoValue layoutProduct = kParameterLayoutType.get(kStaticProduct);
     // A comptime field, so read it from `Copier`, not `copier`.

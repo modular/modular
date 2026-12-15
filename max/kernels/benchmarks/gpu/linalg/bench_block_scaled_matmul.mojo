@@ -156,13 +156,13 @@ def _widen_e2m1_to_e4m3_gpu(
     var i = global_idx.x
     var stride = grid_dim.x * block_dim.x
     while i < Int(num_bytes):
-        var byte = packed[unsafe_offset=i]
-        widened[unsafe_offset=2 * i] = E2M1_TO_FLOAT32[Int(byte & 0xF)].cast[
+        var byte = packed.unsafe_offset(i)[]
+        widened.unsafe_offset(2 * i)[] = E2M1_TO_FLOAT32[Int(byte & 0xF)].cast[
             .float8_e4m3fn
         ]()
-        widened[unsafe_offset=2 * i + 1] = E2M1_TO_FLOAT32[Int(byte >> 4)].cast[
-            .float8_e4m3fn
-        ]()
+        widened.unsafe_offset(2 * i + 1)[] = E2M1_TO_FLOAT32[
+            Int(byte >> 4)
+        ].cast[.float8_e4m3fn]()
         i += stride
 
 
@@ -201,8 +201,10 @@ def _pow2_e4m3_scales_gpu(
     var i = global_idx.x
     var stride = grid_dim.x * block_dim.x
     while i < Int(length):
-        var exponent = Int(random_bytes[unsafe_offset=i] & 3)
-        scales[unsafe_offset=i] = Float32(1 << exponent).cast[.float8_e4m3fn]()
+        var exponent = Int(random_bytes.unsafe_offset(i)[] & 3)
+        scales.unsafe_offset(i)[] = Float32(1 << exponent).cast[
+            .float8_e4m3fn
+        ]()
         i += stride
 
 

@@ -594,12 +594,13 @@ def _layers_graph(rows_in_subgraph: bool) -> Graph:
 
 @pytest.mark.skipif(accelerator_count() == 0, reason="Requires GPU")
 def test_layer_rows_sliced_in_subgraph(session: InferenceSession) -> None:
-    """Slicing a layer's pool rows inside the shared subgraph copies nothing.
+    """Slicing a layer's pool rows copies nothing, in the caller or inside
+    the shared subgraph.
 
     Both graphs run the same two layers on identical data, so outputs and
-    state pools must be bitwise equal. Sliced by the caller, each layer's two
-    rows are copied to cross into the subgraph; sliced inside it, they are
-    read in place and only the two ops launch.
+    state pools must be bitwise equal. Either way the rows are contiguous
+    slices of the pool, so they are read in place and only the two ops
+    launch.
     """
     s = _random_state([1] * 64, seed=11)
     tensors = [
@@ -630,8 +631,8 @@ def test_layer_rows_sliced_in_subgraph(session: InferenceSession) -> None:
         launches[inside] = _launches(model, buffers)
     for fused, plain in zip(results[True], results[False], strict=True):
         assert torch.equal(fused, plain)
-    assert not _copies(launches[True]), launches[True]
-    assert _copies(launches[False]), launches[False]
+    for inside in (True, False):
+        assert not _copies(launches[inside]), launches[inside]
 
 
 @pytest.mark.skipif(accelerator_count() == 0, reason="Requires GPU")

@@ -57,11 +57,11 @@ trait _VariantStorage(Copyable, Deinitable):
     """
 
     def __init__[U: Movable](out self, var value: U):
-        """Initialize storage with a value of type `U`."""
+        """Initializes storage with a value of type `U`."""
         ...
 
     def __init__(out self, *, unsafe_uninitialized: Tuple[]):
-        """Create storage whose active-type slot is left uninitialized.
+        """Creates storage whose active-type slot is left uninitialized.
 
         The caller must mark the active type with `unsafe_set_active` and then
         write a valid value into `unsafe_ptr` before the storage is read or
@@ -69,7 +69,7 @@ trait _VariantStorage(Copyable, Deinitable):
         ...
 
     def unsafe_set_active[U: AnyType](mut self):
-        """Mark `U` as the active type without writing its value.
+        """Marks `U` as the active type without writing its value.
 
         Used together with `unsafe_uninitialized` and `unsafe_ptr` to populate
         storage in place. The caller must emplace a valid `U` (or, for the
@@ -82,18 +82,18 @@ trait _VariantStorage(Copyable, Deinitable):
         return self.unsafe_ptr[U]().unsafe_take_pointee()
 
     def unsafe_discard(deinit self):
-        """Consume this storage without reading or destroying the held value.
+        """Consumes this storage without reading or destroying the held value.
 
         Safety: the held value must already have been destroyed or moved out;
         the active slot is treated as uninitialized."""
         pass
 
     def isa[U: AnyType](self) -> Bool:
-        """Return `True` if the currently active type is `U`."""
+        """Returns `True` if the currently active type is `U`."""
         ...
 
     def unsafe_ptr[U: AnyType](ref self) -> Pointer[U, origin_of(self)]:
-        """Return a raw pointer to the stored data interpreted as type `U`.
+        """Returns a raw pointer to the stored data interpreted as type `U`.
 
         Safety: the caller must ensure `U` matches the active type."""
         ...
@@ -601,7 +601,7 @@ struct Variant[*Ts: AnyType](
 
     @implicit
     def __init__[T: Movable](out self, var value: T):
-        """Create a variant with one of the types.
+        """Creates a variant with one of the types.
 
         Parameters:
             T: The type to initialize the variant to. Generally this should
@@ -614,7 +614,7 @@ struct Variant[*Ts: AnyType](
         self._storage = Self._Storage(value^)
 
     def __init__[T: AnyType, //, F: def() -> T](out self, *, init_with: F):
-        """Create a variant holding a `T` produced in place by a closure.
+        """Creates a variant holding a `T` produced in place by a closure.
 
         The value returned by `init_with` is constructed directly into the
         variant's storage without being moved, so this is the only way to
@@ -657,7 +657,7 @@ struct Variant[*Ts: AnyType](
     def __deinit__(
         deinit self,
     ) where Self.Ts.all_conforms_to[Deinitable]():
-        """Destroy the variant, running the destructor of the currently held value.
+        """Destroys the variant, running the destructor of the currently held value.
 
         Constraints:
             All types in `Ts` must conform to `Deinitable`.
@@ -672,7 +672,7 @@ struct Variant[*Ts: AnyType](
     def __getitem_param__[
         T: AnyType
     ](ref self) -> ref[Self._InteriorOrigin[origin_of(self)]] T:
-        """Get the value out of the variant as a type-checked type.
+        """Gets the value out of the variant as a type-checked type.
 
         This explicitly check that your value is of that type!
         If you haven't verified the type correctness at runtime, the program
@@ -784,7 +784,7 @@ struct Variant[*Ts: AnyType](
     def write_repr_to(
         self, mut writer: Some[Writer]
     ) where Self.Ts.all_conforms_to[Writable]():
-        """Write the string representation of the Variant.
+        """Writes the string representation of the Variant.
 
         Args:
             writer: The object to write to.
@@ -801,7 +801,7 @@ struct Variant[*Ts: AnyType](
 
     @inline(.always)
     def unwrap[T: Movable](deinit self) -> T:
-        """Take the current value of the variant with the provided type.
+        """Takes the current value of the variant with the provided type.
 
         The caller takes ownership of the underlying value.
 
@@ -846,7 +846,7 @@ struct Variant[*Ts: AnyType](
         Tin: Movable & Deinitable,
         Tout: Movable,
     ](mut self, var value: Tin) -> Tout:
-        """Replace the current value of the variant with the provided type.
+        """Replaces the current value of the variant with the provided type.
 
         The caller takes ownership of the underlying value.
 
@@ -901,7 +901,7 @@ struct Variant[*Ts: AnyType](
     def set[
         T: Movable
     ](mut self, var value: T) where Self.Ts.all_conforms_to[Deinitable]():
-        """Set the variant value.
+        """Sets the variant value.
 
         This will call the destructor on the old value, and update the variant's
         internal type and data to the new value.
@@ -915,7 +915,7 @@ struct Variant[*Ts: AnyType](
         self = Self(value^)
 
     def set[T: AnyType, //, F: def() -> T](mut self, *, init_with: F):
-        """Replace the variant's value with a `T` produced in place by a closure.
+        """Replaces the variant's value with a `T` produced in place by a closure.
 
         Destroys the currently held value, then constructs the closure's return
         value directly into the variant's storage without moving it. This is the
@@ -972,7 +972,7 @@ struct Variant[*Ts: AnyType](
         )
 
     def isa[T: AnyType](self) -> Bool:
-        """Check if the variant contains the required type.
+        """Checks if the variant contains the required type.
 
         Parameters:
             T: The type to check.
@@ -986,7 +986,7 @@ struct Variant[*Ts: AnyType](
     def unsafe_get[
         T: AnyType
     ](ref self) -> ref[Self._InteriorOrigin[origin_of(self)]] T:
-        """Get the value out of the variant as a type-checked type.
+        """Gets the value out of the variant as a type-checked type.
 
         This doesn't explicitly check that your value is of that type!
         If you haven't verified the type correctness at runtime, you'll get
@@ -1022,7 +1022,7 @@ struct Variant[*Ts: AnyType](
 
     @doc_hidden
     def __init__(out self, *, unsafe_uninitialized: Tuple[]):
-        """Create a variant whose active-type slot is left uninitialized.
+        """Creates a variant whose active-type slot is left uninitialized.
 
         Args:
             unsafe_uninitialized: Tag to select this constructor.
@@ -1030,7 +1030,7 @@ struct Variant[*Ts: AnyType](
         self._storage = Self._Storage(unsafe_uninitialized=())
 
     def _unsafe_set_active[T: AnyType](mut self):
-        """Mark `T` as the active type without writing its value.
+        """Marks `T` as the active type without writing its value.
 
         Parameters:
             T: The type to mark active. Must be one of the variant's types.
@@ -1039,7 +1039,7 @@ struct Variant[*Ts: AnyType](
         self._storage.unsafe_set_active[T]()
 
     def _unsafe_ptr[T: AnyType](ref self) -> Pointer[T, origin_of(self)]:
-        """Return a raw pointer to the active slot interpreted as type `T`.
+        """Returns a raw pointer to the active slot interpreted as type `T`.
 
         Parameters:
             T: The type to interpret the slot as. Must be the active type.
@@ -1054,7 +1054,7 @@ struct Variant[*Ts: AnyType](
 
     @staticmethod
     def is_type_supported[T: Movable]() -> Bool:
-        """Check if a type can be used by the `Variant`.
+        """Checks if a type can be used by the `Variant`.
 
         Parameters:
             T: The type of the value to check support for.
@@ -1083,7 +1083,7 @@ struct Variant[*Ts: AnyType](
         return Self.Ts.contains[T]()
 
     def deinit_with[T: AnyType, F: def(var T)](deinit self, deinit_func: F, /):
-        """Deinitialize a value contained in this Variant in-place using a caller
+        """Deinitializes a value contained in this Variant in-place using a caller
         provided destructor function.
 
         This method can be used to deinitialize types that do not conform to

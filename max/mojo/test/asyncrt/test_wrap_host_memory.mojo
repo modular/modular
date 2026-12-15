@@ -98,7 +98,9 @@ def _vec_add(
     var tid = global_idx.x
     if tid >= length:
         return
-    output[unsafe_offset=tid] = in0[unsafe_offset=tid] + in1[unsafe_offset=tid]
+    output.unsafe_offset(tid)[] = (
+        in0.unsafe_offset(tid)[] + in1.unsafe_offset(tid)[]
+    )
 
 
 def test_wrap_host_memory_feeds_kernel_via_device_pointer() raises:

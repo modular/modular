@@ -366,7 +366,9 @@ struct List[T: AnyType, /](
 
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
-    ]: Iterator = _ListIter[downcast[Self.T, Copyable], iterable_origin, True]
+    ]: Iterator = _ListIter[
+        downcast[Self.T, Copyable], Self._InteriorOrigin[iterable_origin], True
+    ]
     """The iterator type for this list.
 
     Parameters:
@@ -474,13 +476,11 @@ struct List[T: AnyType, /](
         self._len = length
         _ = self._storage.storage().unsafe_init_with(fill_with)
 
-    # TODO(MOCO-4470): Merge into the non-raising overload above once a
-    # non-raising closure can be called as `raises E` with `E` bound to
-    # `Never`.
-    # TODO(https://github.com/modular/modular/issues/7637): Drop `Movable` from
-    # the `T` constraint once a raising call can construct its result in
-    # place behind a `Pointer`, and a raising closure can return a
-    # non-`Movable` type (https://github.com/modular/modular/issues/7636).
+    # TODO(https://github.com/modular/modular/issues/7637): Merge into the
+    # non-raising overload above and drop `Movable` from the `T` constraint
+    # once a raising call can construct its result in place behind a
+    # `Pointer`. The non-raising overload builds each element in place, so it
+    # also accepts types that aren't `Movable`.
     @inline(.always)
     def __init__[
         E: AnyType, //
@@ -566,7 +566,7 @@ struct List[T: AnyType, /](
 
     @inline(.always)
     def __init__(out self, *, unsafe_uninit_length: Int):
-        """Construct a list with the specified length, with uninitialized
+        """Constructs a list with the specified length, with uninitialized
         memory. This is unsafe, as it relies on the caller initializing the
         elements with unsafe operations, not assigning over the uninitialized
         data.
@@ -675,7 +675,7 @@ struct List[T: AnyType, /](
     def __contains__(
         self, value: Self.T, /
     ) -> Bool where conforms_to(Self.T, Equatable):
-        """Verify if a given value is present in the list.
+        """Verifies if a given value is present in the list.
 
         Args:
             value: The value to find.
@@ -738,36 +738,36 @@ struct List[T: AnyType, /](
             self.extend(Span(orig))
 
     def __add__(
-        self, var other: Self
+        self, var rhs: Self
     ) -> Self where conforms_to(Self.T, Copyable):
         """Concatenates self with other and returns the result as a new list.
 
         Args:
-            other: List whose elements will be combined with the elements of
+            rhs: List whose elements will be combined with the elements of
                 self.
 
         Returns:
             The newly created list.
         """
         var result = self.copy()
-        result.extend(other^)
+        result.extend(rhs^)
         return result^
 
     @stable(since="1.0")
     def __iadd__(
-        mut self, var other: Self, /
+        mut self, var rhs: Self, /
     ) where conforms_to(Self.T, Copyable):
         """Appends the elements of other into self.
 
         Args:
-            other: List whose elements will be appended to self.
+            rhs: List whose elements will be appended to self.
         """
-        self.extend(other^)
+        self.extend(rhs^)
 
     def __iter__(
         var self,
     ) -> Self.IteratorOwnedType where conforms_to(Self.T, Deinitable & Movable):
-        """Consume `self`, returning an owned iterator over its elements.
+        """Consumes `self`, returning an owned iterator over its elements.
 
         Returns:
             An iterator of owned elements.
@@ -778,7 +778,7 @@ struct List[T: AnyType, /](
     # the list and invalidates its existing pointers and views. This is safe
     # because creating an iterator does not change the list or its elements.
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        """Iterate over elements of the list, returning immutable references.
+        """Iterates over elements of the list, returning immutable references.
 
         Returns:
             An iterator of immutable references to the list elements.
@@ -787,7 +787,7 @@ struct List[T: AnyType, /](
         comptime assert conforms_to(
             Self.T, Copyable
         ), "List iteration requires the element to be `Copyable`."
-        return _ListIter(0, self._storage_ptr(), self._len)
+        return _ListIter(0, self.unsafe_ptr(), self._len)
 
     # Without this, a call through a mutable `ref self` counts as a write to
     # the list and invalidates its existing pointers and views. This is safe
@@ -795,17 +795,15 @@ struct List[T: AnyType, /](
     # elements.
     def __reversed__(
         ref self,
-    ) -> _ListIter[Self.T, origin_of(self), False] where conforms_to(
-        Self.T, Copyable
-    ):
-        """Iterate backwards over the list, returning immutable references.
+    ) -> _ListIter[
+        Self.T, Self._InteriorOrigin[origin_of(self)], False
+    ] where conforms_to(Self.T, Copyable):
+        """Iterates backwards over the list, returning immutable references.
 
         Returns:
             A reversed iterator of immutable references to the list elements.
         """
-        return _ListIter[forward=False](
-            len(self), self._storage_ptr(), self._len
-        )
+        return _ListIter[forward=False](len(self), self.unsafe_ptr(), self._len)
 
     # ===-------------------------------------------------------------------===#
     # Trait implementations
@@ -844,7 +842,7 @@ struct List[T: AnyType, /](
     def write_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable):
-        """Write this list to a `Writer`.
+        """Writes this list to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -855,7 +853,7 @@ struct List[T: AnyType, /](
     def write_repr_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable):
-        """Write this list to a `Writer`.
+        """Writes this list to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -1047,7 +1045,7 @@ struct List[T: AnyType, /](
     def extend(
         mut self, elements: Span[Self.T, _]
     ) where conforms_to(Self.T, Copyable):
-        """Extend this list by copying elements from a `Span`.
+        """Extends this list by copying elements from a `Span`.
 
         The resulting list will have the length `len(self) + len(elements)`.
 
@@ -1162,7 +1160,7 @@ struct List[T: AnyType, /](
         return self.pop(len(self) - 1)
 
     @inline(.always)
-    def pop(mut self, i: Int) -> Self.T where conforms_to(Self.T, Movable):
+    def pop(mut self, i: Int, /) -> Self.T where conforms_to(Self.T, Movable):
         """Pops a value from the list at the given index.
 
         Args:
@@ -1458,7 +1456,7 @@ struct List[T: AnyType, /](
         self._annotate_shrink(old_size)
 
     def unsafe_take_allocation(mut self) -> Allocation[Self.T]:
-        """Take ownership of the underlying storage from the list.
+        """Takes ownership of the underlying storage from the list.
 
         Returns:
             The `Allocation` that owns the list's backing storage, carrying the
@@ -1642,7 +1640,7 @@ struct List[T: AnyType, /](
     def unsafe_get(
         ref self, idx: Int
     ) -> ref[Self._InteriorOrigin[origin_of(self)]] Self.T:
-        """Get a reference to an element of self without checking index bounds.
+        """Gets a reference to an element of self without checking index bounds.
 
         Args:
             idx: The index of the element to get.
@@ -1667,7 +1665,7 @@ struct List[T: AnyType, /](
     def unsafe_set(
         mut self, idx: Int, var value: Self.T
     ) where conforms_to(Self.T, Deinitable & Movable):
-        """Write a value to a given location without checking index bounds.
+        """Writes a value to a given location without checking index bounds.
 
         Args:
             idx: The index of the element to set.
@@ -1686,7 +1684,9 @@ struct List[T: AnyType, /](
         check_bounds[cpu_default=False](idx, length=len(self))
         Span(self)._unchecked_get(idx) = value^
 
-    def count(self, value: Self.T) -> Int where conforms_to(Self.T, Equatable):
+    def count(
+        self, value: Self.T, /
+    ) -> Int where conforms_to(Self.T, Equatable):
         """Counts the number of occurrences of a value in the list.
 
         Args:
@@ -1734,15 +1734,6 @@ struct List[T: AnyType, /](
             " [0, len(List)-1]"
         )
         Span(self).unsafe_swap_elements(elt_idx_1, elt_idx_2)
-
-    # TODO: Give list iterators and `Span(List)` the interior origin, then
-    # remove this.
-    @inline(.always)
-    def _storage_ptr[
-        origin: Origin,
-        //,
-    ](ref[origin] self) -> Pointer[Self.T, origin]:
-        return self._storage.unsafe_ptr().unsafe_origin_cast[origin]()
 
     # Without this, a call through a mutable `ref self` counts as a write to
     # the list and invalidates its existing pointers and views. This is safe

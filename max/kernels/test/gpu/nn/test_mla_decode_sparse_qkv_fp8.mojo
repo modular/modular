@@ -236,7 +236,7 @@ def _late_writer[
     while global_perf_counter_ns() - t0 < delay_ns:
         pass
     for i in range(Int(thread_idx.x), Int(n), Int(block_dim.x)):
-        dst[unsafe_offset=i] = src[unsafe_offset=i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 # ===-----------------------------------------------------------------------===#

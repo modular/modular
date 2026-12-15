@@ -103,6 +103,24 @@ PIPELINES: Final[list[PipelineEntry]] = [
         # Mach only.
         mach_key="Qwen/Qwen3-VL-30B-A3B-Instruct-FP8",
     ),
+    # Qwen3.5's dense 9B (Qwen3_5ForConditionalGeneration) on one B200,
+    # serving the ModuleV3 `max export` artifact of the same `qwen3_5`
+    # architecture the Qwen3.8 family serves: the artifact records the
+    # gated-DeltaNet state pools, the vision graph and the sizing. The
+    # orchestrator takes the format spec by name, as the Mach entry passes
+    # `--format-spec qwen3_5`; only the Kimi-K3 row passes
+    # `--pipeline-artifact`. Its reasoning channel is on by default, so the
+    # reasoning scenarios drive it without a config knob.
+    PipelineEntry(
+        pipeline="Qwen/Qwen3.5-9B",
+        model_path="Qwen/Qwen3.5-9B",
+        runner="modrunner-b200",
+        gpu_flag="--devices gpu:0",
+        instance_type="bm.gpu.b200.1",
+        timeout=90,
+        # Mach only.
+        mach_key="Qwen/Qwen3.5-9B",
+    ),
     PipelineEntry(
         pipeline="meta-models/Muse-Spark-Open-816B-A42B-NVFP4",
         model_path="meta-models/Muse-Spark-Open-816B-A42B-NVFP4",

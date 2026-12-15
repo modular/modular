@@ -41,6 +41,7 @@ __all__ = [
     "SpeculativeConfig",
     "SpeculativeMethod",
     "VerifyWidthRange",
+    "artifact_draft_window",
 ]
 
 MAGIC_DRAFT_TOKEN_ID = 42
@@ -52,6 +53,28 @@ out acceptance during prefill, and the overlap pipeline writes it when seeding
 draft slots before any real draft exists. Defined here so the graph side
 (``architectures``) and the runtime side (``lib``) agree on a single value.
 """
+
+
+def artifact_draft_window(
+    window: int | None, *, artifact_export: bool
+) -> int | None:
+    """Returns the window a block drafter's KV cache keeps.
+
+    A pipeline artifact's cache keeps only ``window``, the drafter's attention
+    window, or ``None`` when its layers read the whole context. MAX Serve keeps
+    the whole cache, because its disaggregated transfer moves only full
+    caches.
+
+    Args:
+        window: The drafter's attention window from its checkpoint config.
+        artifact_export: Whether the pipeline is built for a pipeline
+            artifact (``PipelineConfig.artifact_export``).
+
+    Returns:
+        The window the cache keeps, or ``None`` for the whole context.
+    """
+    return window if artifact_export else None
+
 
 SpeculativeMethod = Literal[
     "eagle", "mtp", "dflash", "dflash2", "dspark", "dfly", "dspine"
@@ -447,33 +470,6 @@ class SpeculativeConfig(ConfigModel):
         ),
     )
 
-    draft_head_parallelism: Literal["device0", "replica"] = Field(
-        default="device0",
-        description=(
-            "Where a data-parallel block draft runs its sequential head. "
-            "'device0' (default) runs it on device 0 over the whole batch. "
-            "'replica' runs it on each replica's own device over that "
-            "replica's rows, for a shorter draft step. Has no effect "
-            "without data parallelism or on an architecture whose draft "
-            "head is not split."
-        ),
-    )
-
-    draft_probs_layout: Literal["device0", "replica"] = Field(
-        default="device0",
-        description=(
-            "Where the sampled draft's proposal distributions live between "
-            "steps. 'device0' (default) keeps one ``[batch, K, vocab]`` "
-            "tensor on device 0. 'replica' keeps each data-parallel "
-            "replica's rows on its own device and verifies them there, "
-            "which drops the allgather onto device 0 and the verify's "
-            "single-device cost. Requires ``draft_proposal='sampled'`` and "
-            "``draft_head_parallelism='replica'``; the engine feeding the "
-            "graph has to bind one distribution per replica. MAX Serve's "
-            "speculative pipeline does not."
-        ),
-    )
-
     bitmask_side_stream: bool = Field(
         default=False,
         description=(
@@ -491,8 +487,8 @@ class SpeculativeConfig(ConfigModel):
             "Declares presence/frequency penalty inputs on the fused "
             "speculative graph and applies them to the verified logits "
             "before acceptance. It takes effect only in an engine that feeds "
-            "those inputs. MAX Serve's speculative pipeline doesn't, and a "
-            "block draft refuses them."
+            "those inputs. MAX Serve's speculative pipeline doesn't. A "
+            "block draft refuses them, and so does data parallelism."
         ),
     )
 
@@ -519,8 +515,7 @@ class SpeculativeConfig(ConfigModel):
             "per draft position; 'head_free' scores each position with the "
             "log-odds of its top token computed from the drafter's own "
             "biased sampling logits, with no head mounted. Unset scores "
-            "head-free, the same as 'head_free'. The export's sidecar "
-            "records the source; the route must wire it."
+            "head-free, the same as 'head_free'. The route must wire it."
         ),
     )
 
@@ -535,15 +530,6 @@ class SpeculativeConfig(ConfigModel):
                 " use_relaxed_acceptance_for_thinking: relaxed acceptance"
                 " takes the drafted token to be the draft's argmax, which a"
                 " sampled proposal does not guarantee"
-            )
-        if self.draft_probs_layout == "replica" and (
-            self.draft_proposal != "sampled"
-            or self.draft_head_parallelism != "replica"
-        ):
-            raise ValueError(
-                "draft_probs_layout='replica' needs draft_proposal='sampled'"
-                " and draft_head_parallelism='replica': the distributions"
-                " are drawn on each replica's device and stay there"
             )
         return self
 

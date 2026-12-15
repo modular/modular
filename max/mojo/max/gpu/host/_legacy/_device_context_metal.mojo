@@ -166,9 +166,8 @@ def call_with_pack_metal[
 
     var metal_args_addrs_storage = Array[
         ImmOpaquePointer[origin_of(metal_args)], 1
-    ](uninitialized=True)
+    ](fill=Pointer(to=metal_args).unsafe_bitcast[NoneType]())
     var metal_args_addrs = metal_args_addrs_storage.unsafe_ptr()
-    metal_args_addrs[] = Pointer(to=metal_args).unsafe_bitcast[NoneType]()
 
     _checked_call[func](
         ctx.enqueue(
@@ -273,9 +272,9 @@ def call_with_pack_checked_metal[
 
         comptime actual_arg_type = Ts[i]
         var first_word_addr = Pointer(
-            to=translated_args_ptr[
-                unsafe_offset=translated_arg_offset + extra_align
-            ]
+            to=translated_args_ptr.unsafe_offset(
+                translated_arg_offset + extra_align
+            )[]
         ).unsafe_bitcast[NoneType]()
         # Snapshot the encoder's buffer count so we can detect
         # whether this arg's encoding pushed exactly one device
@@ -294,7 +293,7 @@ def call_with_pack_checked_metal[
             translated_arg_idx
         ) = first_word_addr.as_imm()._as_origin_superset[dense_args_origin]()
         dense_args.sizes.unsafe_get(translated_arg_idx) = UInt64(arg_size)
-        dense_args_is_device_ptr[unsafe_offset=translated_arg_idx] = (
+        dense_args_is_device_ptr.unsafe_offset(translated_arg_idx)[] = (
             len(device_type_encoder._buffers) - buffers_before == 1
             and arg_size == size_of[OpaquePointer[MutAnyOrigin]]()
         )
@@ -332,9 +331,8 @@ def call_with_pack_checked_metal[
 
     var metal_args_addrs_storage = Array[
         ImmOpaquePointer[origin_of(metal_args)], 1
-    ](uninitialized=True)
+    ](fill=Pointer(to=metal_args).unsafe_bitcast[NoneType]())
     var metal_args_addrs = metal_args_addrs_storage.unsafe_ptr()
-    metal_args_addrs[] = Pointer(to=metal_args).unsafe_bitcast[NoneType]()
 
     _checked_call[func](
         ctx.enqueue(

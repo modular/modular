@@ -394,32 +394,6 @@ def pack_row[
 
 
 @inline(.always)
-def blasst_vote_unanimous(
-    blasst_vote: SharedMemPointer[UInt8], wg: UInt32, phase: UInt32
-) -> Bool:
-    """Reads the BLASST per-warp skip votes for `(wg, phase)` and ANDs them.
-
-    Shared by the softmax-side vote publisher (`blasst_observe`, which reads
-    back its own WG's vote right after publishing it) and the MMA-side
-    consumer (`blasst_should_skip`, which reads a vote published earlier by
-    the S-consumer pipeline's own synchronization). Only the read-back
-    itself is shared here -- each caller's surrounding synchronization
-    differs and stays local to that caller.
-    """
-    # One aligned 32-bit read replaces 4 byte reads + a short-circuit AND
-    # chain (which serializes the loads behind 3 branches). Legal because a
-    # `(wg, phase)` group's 4 slots are consecutive bytes at a 4-byte-aligned
-    # address (`blasst_vote_byte_offset` follows the UInt32 `tmem_addr`, and
-    # `base` is a multiple of 4) and every slot only ever holds 0 or 1
-    # (`kernel.mojo` zero-inits the region; `blasst_observe` writes 0/1), so
-    # "all four nonzero" == "the word is 0x01010101".
-    var base = (wg * UInt32(2) + phase) * UInt32(4)
-    return blasst_vote.unsafe_offset(base).unsafe_bitcast[UInt32]()[
-        0
-    ] == UInt32(0x01010101)
-
-
-@inline(.always)
 def scale_pack_o_row[
     n: Int, //, output_type: DType, w: Int, start: Int = 0
 ](o_vals: Array[Float32, n], inv_row_sum: Float32) -> SIMD[
@@ -4429,10 +4403,9 @@ struct FA4MiscMBars[
             When False (default), the non-WS full-depth-tile count applies and
             the layout is byte-identical.
         crossp: Whether cross-stage P applies to the config this type was
-            built from, i.e. `FA4Config.crossp_on()`. Threaded in rather
-            than read off the config's `cross_p` parameter, because this
-            type cannot see the config fields that scope it to the MHA 2Q
-            shape. False (default) keeps the mbar layout
+            built from, i.e. `FA4Config.crossp_on()`. Threaded in because
+            this type cannot see the config fields that scope it to the MHA
+            2Q shape. False (default) keeps the mbar layout
             byte-identical to cross-P-off.
 
     Memory layout (count=128 first, then count=1):
@@ -4495,9 +4468,7 @@ struct FA4MiscMBars[
     # 2Q + non-WS only -- mutually exclusive with Publish (num_q==1 only), so
     # appending after it never collides.
     # `crossp` is `FA4Config.crossp_on()`, threaded in by whoever built this
-    # type, so this count and `FA4Config.smem_used` always agree. Do NOT
-    # read the config's `cross_p` parameter here: it defaults ON, and this
-    # struct cannot see the config fields that scope it to the MHA 2Q shape.
+    # type, so this count and `FA4Config.smem_used` always agree.
     comptime CrossP_enabled: Bool = (
         Self.crossp and Self.num_q == 2 and not Self.use_ws
     )

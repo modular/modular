@@ -111,11 +111,7 @@ from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from max.gpu.host import HIP
 from max.gpu.host import CUDA
 from max.gpu.host.info import B200, _is_sm10x_gpu
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import (
     Coord,
     TensorEngine,
@@ -132,6 +128,7 @@ from max.runtime.asyncrt import parallelism_level
 from max.runtime.tracing import Trace, TraceLevel, trace_arg
 
 from std.sys import get_defined_bool, has_amd_rdna_gpu_accelerator
+from std.utils.fast_div import FastDiv
 from std.utils.numerics import get_accum_type
 
 
@@ -5409,6 +5406,43 @@ def _conv_gpu_sm100_fp16_dedicated[
     )
 
 
+struct _NhwSplit(TrivialRegisterPassable):
+    """Splits a GEMM row index `m = (n * H + h) * W + w` into `(n, h, w)`.
+
+    The SM100 conv epilogues call this once per output fragment, so it
+    divides by multiplying with precomputed 32-bit magic numbers: a 64-bit
+    divide there costs more than the convolution itself (4.7x at 1024^2
+    pixels and 128 channels). Outputs with 2^32 rows or more fall back to
+    `divmod`.
+    """
+
+    var hw: Int
+    var w: Int
+    var fast: Bool
+    var fd_hw: FastDiv[DType.uint32]
+    var fd_w: FastDiv[DType.uint32]
+
+    def __init__(out self, batch: Int, h: Int, w: Int):
+        self.hw = h * w
+        self.w = w
+        self.fast = batch * self.hw <= Int(UInt32.max)
+        self.fd_hw = FastDiv[DType.uint32](self.hw if self.fast else 1)
+        self.fd_w = FastDiv[DType.uint32](w if self.fast else 1)
+
+    @inline(.always)
+    def __call__(self, m: Int) -> Tuple[Int, Int, Int]:
+        if self.fast:
+            comptime U = Scalar[FastDiv[DType.uint32].uint_type]
+            var mu = U(m)
+            var n = self.fd_hw.__rtruediv__(mu)
+            var rem = mu - n * U(self.hw)
+            var h = self.fd_w.__rtruediv__(rem)
+            return (Int(n), Int(h), Int(rem - h * U(self.w)))
+        var n, rem = divmod(m, self.hw)
+        var h, w = divmod(rem, self.w)
+        return (n, h, w)
+
+
 def conv_gpu[
     EpilogueFnType: ConvSimdEpilogueFn = type_of(no_conv_simd_epilogue_fn),
     ComputeFnType: ConvSimdComputeFn = type_of(no_conv_simd_compute_fn),
@@ -5725,9 +5759,11 @@ def conv_gpu[
                     # store epilogue for the SM100 kernel. The kernel
                     # calls this with (m, n) coords where
                     # m = batch*H_out*W_out + h*W_out + w, n = channel.
-                    var out_h = Int(output.dim[1]())
-                    var out_w = Int(output.dim[2]())
-                    var hw = out_h * out_w
+                    var split = _NhwSplit(
+                        Int(output.dim[0]()),
+                        Int(output.dim[1]()),
+                        Int(output.dim[2]()),
+                    )
 
                     @inline(.always)
                     def sm100_epilogue[
@@ -5736,19 +5772,13 @@ def conv_gpu[
                         *,
                         alignment: Int,
                     ](coords_2d: Coord, val: SIMD[_dtype, _width]) {
-                        var hw, var out_w, var epilogue_fn
+                        var split, var epilogue_fn
                     }:
                         comptime assert (
                             coords_2d.rank == 2
                         ), "the matmul epilogue contract is rank 2"
-                        var m = Int(coords_2d[0])
                         var n = Int(coords_2d[1])
-                        var batch_idx: Int
-                        var rem: Int
-                        var h_idx: Int
-                        var w_idx: Int
-                        batch_idx, rem = divmod(m, hw)
-                        h_idx, w_idx = divmod(rem, out_w)
+                        var batch_idx, h_idx, w_idx = split(Int(coords_2d[0]))
                         epilogue_fn(
                             (batch_idx, h_idx, w_idx, n),
                             rebind[SIMD[output_type, _width]](val),
@@ -5769,9 +5799,11 @@ def conv_gpu[
                         sm100_epilogue,
                     )
                 elif has_compute_fn and not has_residual:
-                    var out_h = Int(output.dim[1]())
-                    var out_w = Int(output.dim[2]())
-                    var hw = out_h * out_w
+                    var split = _NhwSplit(
+                        Int(output.dim[0]()),
+                        Int(output.dim[1]()),
+                        Int(output.dim[2]()),
+                    )
 
                     @inline(.always)
                     def sm100_compute[
@@ -5780,15 +5812,13 @@ def conv_gpu[
                         *,
                         alignment: Int,
                     ](coords_2d: Coord, val: SIMD[_dtype, _width]) {
-                        var hw, var out_w, var compute_fn
+                        var split, var compute_fn
                     } -> SIMD[_dtype, _width]:
                         comptime assert (
                             coords_2d.rank == 2
                         ), "the matmul epilogue contract is rank 2"
-                        var m = Int(coords_2d[0])
                         var n = Int(coords_2d[1])
-                        var batch_idx, rem = divmod(m, hw)
-                        var h_idx, w_idx = divmod(rem, out_w)
+                        var batch_idx, h_idx, w_idx = split(Int(coords_2d[0]))
                         return rebind[SIMD[_dtype, _width]](
                             compute_fn(
                                 (batch_idx, h_idx, w_idx, n),
@@ -6379,10 +6409,12 @@ def conv_gpu[
                     _int_coord[2](dilation),
                     _int_coord[2](symmetric_padding),
                     Int32(num_groups),
+                    execution_config=pdl_launch_config(
+                        grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
+                        block_dim=(block_size, block_size),
+                        pdl_level=PDLLevel.ON,
+                    ),
                     host_args=(epilogue_fn,),
-                    grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
-                    block_dim=(block_size, block_size),
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
             else:
                 ctx.enqueue_function[conv_gpu_n](
@@ -6393,9 +6425,11 @@ def conv_gpu[
                     _int_coord[2](dilation),
                     _int_coord[2](symmetric_padding),
                     Int32(num_groups),
-                    grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
-                    block_dim=(block_size, block_size),
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
+                        block_dim=(block_size, block_size),
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 comptime if has_compute_fn:
                     _conv_compute_in_place(output, compute_fn, ctx)

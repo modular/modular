@@ -41,7 +41,7 @@ import max.gpu.primitives.warp as warp
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id
@@ -1775,9 +1775,11 @@ def grouped_matmul_rowwise_dynamic_scaled_fp8[
             usage_stats.unsafe_ptr().as_unsafe_any_origin(),
             UInt32(max_num_tokens_per_expert),
             UInt32(num_active_experts),
-            grid_dim=1,
-            block_dim=1,
-            attributes=pdl_launch_attributes(pdl_level),
+            execution_config=pdl_launch_config(
+                grid_dim=1,
+                block_dim=1,
+                pdl_level=pdl_level,
+            ),
         )
 
         @inline(.always)
@@ -1884,16 +1886,18 @@ def grouped_matmul_rowwise_dynamic_scaled_fp8[
             b_scales.as_imm(),
             a_offsets,
             expert_ids,
-            grid_dim=(
-                ceildiv(Int(c.dim[1]()), _ROW_TILE_N),
-                ceildiv(
-                    max_num_tokens_per_expert,
-                    rows_per_block * _ROW_TILE_REG_M,
+            execution_config=pdl_launch_config(
+                grid_dim=(
+                    ceildiv(Int(c.dim[1]()), _ROW_TILE_N),
+                    ceildiv(
+                        max_num_tokens_per_expert,
+                        rows_per_block * _ROW_TILE_REG_M,
+                    ),
+                    num_active_experts,
                 ),
-                num_active_experts,
+                block_dim=(_ROW_TILE_THREADS_N, rows_per_block, 1),
+                pdl_level=pdl_level,
             ),
-            block_dim=(_ROW_TILE_THREADS_N, rows_per_block, 1),
-            attributes=pdl_launch_attributes(pdl_level),
         )
 
 

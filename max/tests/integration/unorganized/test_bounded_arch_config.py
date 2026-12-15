@@ -26,7 +26,9 @@ import pytest
 from max.driver import DeviceSpec
 from max.pipelines.architectures.mistral.model_config import MistralConfig
 from max.pipelines.architectures.mistral3.model_config import Mistral3Config
-from max.pipelines.architectures.pixtral.model_config import PixtralConfig
+from max.pipelines.architectures.pixtral_modulev3.model_config import (
+    PixtralConfig,
+)
 from max.pipelines.lib.interfaces.arch_config import ArchConfig
 from test_common.mocks import DummyPipelineConfig
 from transformers import AutoConfig

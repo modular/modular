@@ -208,8 +208,8 @@ struct Table(Movable):
     def items(self, batch: Int) -> Int:
         """This workgroup's trips over the used slots' items."""
         var used = Int(
-            self.info[unsafe_offset=3 * self.slots + batch - 1]
-        ) + Int(self.info[unsafe_offset=3 * self.slots + 2 * batch - 1])
+            self.info.unsafe_offset(3 * self.slots + batch - 1)[]
+        ) + Int(self.info.unsafe_offset(3 * self.slots + 2 * batch - 1)[])
         var per = self.heads // 2 * self.halves
         var g = Int(grid_dim.x)
         return max((used * per - Int(block_idx.x) + g - 1) // g, 0)
@@ -238,14 +238,14 @@ struct Table(Movable):
             n = Int(self.next_len)
             start = Int(self.next_start)
         else:
-            n = Int(self.info[unsafe_offset=self.slots + slot])
-            start = Int(self.info[unsafe_offset=slot])
+            n = Int(self.info.unsafe_offset(self.slots + slot)[])
+            start = Int(self.info.unsafe_offset(slot)[])
         var it = self.decode(item, start, n)
         var nxt = item + Int(grid_dim.x)
         if nxt < self.slots * (self.heads // 2) * self.halves:
             var ns = nxt // (self.heads // 2 * self.halves)
-            self.next_start = self.info[unsafe_offset=ns]
-            self.next_len = self.info[unsafe_offset=self.slots + ns]
+            self.next_start = self.info.unsafe_offset(ns)[]
+            self.next_len = self.info.unsafe_offset(self.slots + ns)[]
             self.next_tag = nxt + 1
         return it
 
@@ -396,7 +396,7 @@ def zero_words(words: LPtr[UInt32], nwords: Int):
     """Every ring count to 0, before any wave touches a ring."""
     var t = Int(thread_idx.x)
     if t < nwords:
-        words[unsafe_offset=t] = 0
+        words.unsafe_offset(t)[] = 0
     barrier()
 
 
@@ -449,13 +449,15 @@ def _out_vec(p: SsdMi355Params, it: Item, sv_t: Lds):
         c4[k] = GPtr[F4](unsafe_from_address=Int(p.cs) + 4 * (v + j))[]
         d4[k] = GPtr[F4](unsafe_from_address=Int(p.dt) + 4 * (v + j))[]
         var g1 = min(j // GROUP + 1, L // GROUP - 1)
-        a1[k] = cs[unsafe_offset=v + GROUP * g1]
+        a1[k] = cs.unsafe_offset(v + GROUP * g1)[]
     var da = Int(p.d)
     var dh = Float32(0)
     if me < 2 and da != 0:
-        dh = GPtr[BFloat16](unsafe_from_address=da)[
-            unsafe_offset=it.h0 + me
-        ].cast[DType.float32]()
+        dh = (
+            GPtr[BFloat16](unsafe_from_address=da)
+            .unsafe_offset(it.h0 + me)[]
+            .cast[DType.float32]()
+        )
     comptime for k in range(per):
         var hh, j = divmod(4 * (me + k * LOAD_THREADS), L)
         var f = exp2(F4(a1[k]) - c4[k])
@@ -466,7 +468,7 @@ def _out_vec(p: SsdMi355Params, it: Item, sv_t: Lds):
         lds_at[F4](sv_t, 4 * ((2 * LOC_CS + hh) * L + j))[] = c4[k]
         lds_at[F4](sv_t, 4 * ((2 * LOC_DT + hh) * L + j))[] = d4[k]
     if me < 2:
-        sv[unsafe_offset=LOC_D + me] = dh
+        sv.unsafe_offset(LOC_D + me)[] = dh
 
 
 @always_inline
@@ -548,7 +550,7 @@ def _out_init(
     var sv = sv_t.unsafe_bitcast[Float32]()
     var r = _row_tile(wave, it.half)
     comptime for hh in range(2):
-        var f = exp2(sv[unsafe_offset=(2 * LOC_CS + hh) * L + 16 * r + s])
+        var f = exp2(sv.unsafe_offset((2 * LOC_CS + hh) * L + 16 * r + s)[])
         comptime for pt in range(4):
             var acc = Acc(0)
             # h's rows 16 pt.. of the head: the A operand

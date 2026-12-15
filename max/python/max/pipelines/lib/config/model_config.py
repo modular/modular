@@ -749,6 +749,18 @@ class MAXModelConfig(MAXModelConfigBase):
     )
     """Whether to use subgraphs for the model."""
 
+    deterministic: bool = Field(
+        default=True,
+        description=(
+            "Whether the model's graphs take the deterministic form of the "
+            "ops that have one: the sparse attention indexer's top-k and the "
+            "fused top-k/top-p token sampler. Those ops then return the same "
+            "result for the same input on every launch. False lets them take "
+            "faster kernels without that guarantee. Default is true."
+        ),
+    )
+    """Whether the model's top-k and sampling ops are deterministic."""
+
     data_parallel_degree: int = Field(
         default=1,
         description=(
@@ -1284,6 +1296,7 @@ class MAXModelConfig(MAXModelConfigBase):
             enable_echo=args.enable_echo,
             chat_template=args.chat_template,
             use_subgraphs=args.use_subgraphs,
+            deterministic=args.deterministic,
             data_parallel_degree=args.data_parallel_degree,
             decode_context_parallel_degree=args.decode_context_parallel_degree,
             decode_context_parallel_interleave=args.decode_context_parallel_interleave,

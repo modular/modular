@@ -54,12 +54,12 @@ from max.nn.quant_config import (
     ScaleOrigin,
     WeightScaleSpec,
 )
-from max.pipelines.architectures.deepseekV3.model_config import (
-    mla_kv_cache_quant_config,
-)
 from max.pipelines.architectures.deepseekV3_2.layers.sparse_mla import (
     SparseLatentAttentionWithRope,
     SparseLatentAttentionWithRopeFp8,
+)
+from max.pipelines.architectures.deepseekV3_common.model_config import (
+    mla_kv_cache_quant_config,
 )
 
 # Fixed model dimensions shared by every spec (they differ only in route +

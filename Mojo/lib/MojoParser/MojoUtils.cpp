@@ -141,7 +141,8 @@ CValue LIT::materializeAsyncCallAsCoroutine(IREmitter &emitter,
 CValue LIT::getFunctionArgumentValue(Value bbArg, ArgConvention convention) {
   if (convention == ArgConvention::ByRefResult)
     return MLValue(bbArg);
-  if (convention == ArgConvention::ImmReg)
+  if (convention == ArgConvention::ImmReg ||
+      isOwnedRegisterArgument(convention))
     return SRValue(bbArg);
   // Everything else is passed in memory.
   return CValue::getMValueForRef(bbArg);

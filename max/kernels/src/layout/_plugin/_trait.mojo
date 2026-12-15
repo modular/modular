@@ -17,6 +17,10 @@ from std._plugin.selector import Plugin
 from std.collections.string.string_span import _get_kgen_string
 from std.memory import AddressSpace
 
+from max.gpu import block_idx
+from max.gpu.host import Dim, GridBlockLaunchConfig
+
+from ..coord import Coord
 from ..layout import TensorLayout
 from ..owned_tensor import OwnedGPUEngine, OwnedTensorEngine
 from ..tensor_engine import DefaultEngine, TensorEngine
@@ -49,6 +53,41 @@ trait LayoutPluginHooks(Plugin):
     ]: OwnedTensorEngine = OwnedGPUEngine[]
     """The `OwnedTensorEngine` that allocates a tile of layout `LayoutType` that
     a kernel owns, in address space `address_space`."""
+
+    @staticmethod
+    def tile_shape[
+        OutLayout: TensorLayout, elem_bytes: Int
+    ]() -> Tuple[Int, Int]:
+        """The `(rows, cols)` of one tile, for an output of layout `OutLayout`
+        whose widest tile element has `elem_bytes` bytes. The tile must divide
+        the output's extents."""
+        return (16, 16)
+
+    @staticmethod
+    def launch_config[
+        tile_shape: Tuple[Int, Int]
+    ](num_tiles_m: Int, num_tiles_n: Int) -> GridBlockLaunchConfig:
+        """The launch of a tile loop's kernel. By default, one block for each
+        tile and one thread for each element of the tile. This needs the
+        default `stage_shape` of `(1, 1)`."""
+        comptime stage = Self.stage_shape[tile_shape]
+        comptime assert (
+            stage[0] == 1 and stage[1] == 1
+        ), "a plugin that changes `stage_shape` must override `launch_config`"
+        return GridBlockLaunchConfig(
+            grid_dim=Dim(num_tiles_n, num_tiles_m),
+            block_dim=Dim(tile_shape[0] * tile_shape[1]),
+        )
+
+    @staticmethod
+    @always_inline
+    def iterate_tiles[
+        OutLayout: TensorLayout, tile_shape: Tuple[Int, Int]
+    ](func: Some[def(Coord[...])]):
+        """Calls `func` once for each output tile that this block computes,
+        with the tile's coordinate in tiles. By default, one tile, at the
+        block's index."""
+        func(Coord(block_idx.y, block_idx.x))
 
     comptime stage_shape[tile_shape: Tuple[Int, Int]]: Tuple[Int, Int] = (1, 1)
     """The shape of the part of a `tile_shape` tile that one thread stages.

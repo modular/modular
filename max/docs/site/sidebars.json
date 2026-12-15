@@ -551,11 +551,11 @@
                 "api/python/pipelines.architectures.bert",
                 "api/python/pipelines.architectures.d1",
                 "api/python/pipelines.architectures.deepseekV2",
-                "api/python/pipelines.architectures.deepseekV3",
                 "api/python/pipelines.architectures.deepseekV3_2",
                 "api/python/pipelines.architectures.deepseekV3_nextn",
                 "api/python/pipelines.architectures.deepseekV4",
                 "api/python/pipelines.architectures.deepseekV41",
+                "api/python/pipelines.architectures.deepseekV41.dfly_arch",
                 "api/python/pipelines.architectures.dflash2_qwen3_5",
                 "api/python/pipelines.architectures.dflash_kimi_k25",
                 "api/python/pipelines.architectures.dflash_llama3",
@@ -573,10 +573,9 @@
                 "api/python/pipelines.architectures.gemma4",
                 "api/python/pipelines.architectures.gemma4_assistant",
                 "api/python/pipelines.architectures.glm5_next",
-                "api/python/pipelines.architectures.gpt_oss",
+                "api/python/pipelines.architectures.glm5_next.dfly_arch",
                 "api/python/pipelines.architectures.granite",
                 "api/python/pipelines.architectures.hy_v3",
-                "api/python/pipelines.architectures.idefics3",
                 "api/python/pipelines.architectures.ideogram4",
                 "api/python/pipelines.architectures.inkling",
                 "api/python/pipelines.architectures.inkling2",
@@ -607,7 +606,6 @@
                 "api/python/pipelines.architectures.olmo2",
                 "api/python/pipelines.architectures.olmo3",
                 "api/python/pipelines.architectures.phi3",
-                "api/python/pipelines.architectures.pixtral",
                 "api/python/pipelines.architectures.qwen2",
                 "api/python/pipelines.architectures.qwen2_5vl",
                 "api/python/pipelines.architectures.qwen3_5",
@@ -1266,6 +1264,17 @@
             },
             "api/python/tensor.validation",
             "__AUTOGEN:max.tensor__"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "max.transforms",
+          "link": {
+            "type": "doc",
+            "id": "api/python/transforms"
+          },
+          "items": [
+            "__AUTOGEN:max.transforms__"
           ]
         },
         {

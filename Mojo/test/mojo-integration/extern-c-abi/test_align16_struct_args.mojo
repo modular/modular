@@ -14,9 +14,9 @@
 # RUN: FileCheck %s --check-prefix=LINUX-IR --input-file=%t.ll
 # RUN: mojo build --emit llvm --target-triple arm64-apple-macosx --target-cpu apple-m1 %s -o %t.ll
 # RUN: FileCheck %s --check-prefix=DARWIN-IR --input-file=%t.ll
-# RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t
+# RUN: mojo build -Xlinker %S/libc_abi_reference.lo %s -o %t
 # RUN: %t | FileCheck %s --check-prefix=RUNTIME --match-full-lines
-# RUN: mojo build -O3 -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t
+# RUN: mojo build -O3 -Xlinker %S/libc_abi_reference.lo %s -o %t
 # RUN: %t | FileCheck %s --check-prefix=RUNTIME --match-full-lines
 
 # Structs with an alignment of 16 bytes and a size of 16 bytes, passed between

@@ -196,7 +196,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.nodebug)
     def __init__(out self):
-        """Create an empty / zero-length slice."""
+        """Creates an empty / zero-length slice."""
         self._slice = Span[Byte, Self.origin]()
 
     @doc_hidden
@@ -224,7 +224,7 @@ struct StringSpan[origin: ImmOrigin](
     @inline(.always)
     @implicit
     def __init__(out self: StaticString, lit: StringLiteral):
-        """Construct a new `StringSpan` from a `StringLiteral`.
+        """Constructs a new `StringSpan` from a `StringLiteral`.
 
         Args:
             lit: The literal to construct this `StringSpan` from.
@@ -233,7 +233,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @always_inline("builtin")
     def __init__(out self, *, unsafe_from_utf8: ImmSpan[Byte, Self.origin]):
-        """Construct a new `StringSpan` from a sequence of UTF-8 encoded bytes.
+        """Constructs a new `StringSpan` from a sequence of UTF-8 encoded bytes.
 
         Args:
             unsafe_from_utf8: A `Span[Byte]` encoded in UTF-8.
@@ -263,7 +263,7 @@ struct StringSpan[origin: ImmOrigin](
         *,
         unsafe_from_utf8: CStringSpan[cstring_origin],
     ):
-        """Construct a new `StringSpan` from a UTF-8 encoded `CStringSpan`.
+        """Constructs a new `StringSpan` from a UTF-8 encoded `CStringSpan`.
 
         Parameters:
             cstring_origin: The origin of the source `CStringSpan`.
@@ -279,7 +279,7 @@ struct StringSpan[origin: ImmOrigin](
     def __init__(
         out self, *, from_utf8: ImmSpan[Byte, Self.origin]
     ) raises UTF8Error:
-        """Construct a new `StringSpan` from a buffer containing UTF-8 encoded
+        """Constructs a new `StringSpan` from a buffer containing UTF-8 encoded
         data.
 
         Args:
@@ -296,7 +296,7 @@ struct StringSpan[origin: ImmOrigin](
     @doc_hidden
     @implicit
     def __init__(out self: StaticString, ref[ImmStaticOrigin] value: String):
-        """Construct a `StaticString` from a compile-time `String`.
+        """Constructs a `StaticString` from a compile-time `String`.
 
         Args:
             value: The string value.
@@ -319,7 +319,7 @@ struct StringSpan[origin: ImmOrigin](
             ImmOrigin(string_origin._get_owned_interior["bytes"])
         ],
     ):
-        """Construct a `StringSpan` from a `String`.
+        """Constructs a `StringSpan` from a `String`.
 
         The span carries the string's interior origin. Mutating or reassigning
         the string can move its bytes, so the compiler rejects any use of the
@@ -388,7 +388,7 @@ struct StringSpan[origin: ImmOrigin](
         writer.write_string("'")
 
     def __bool__(self) -> Bool:
-        """Check if a string span is non-empty.
+        """Checks if a string span is non-empty.
 
         Returns:
            True if a string span is non-empty, False otherwise.
@@ -409,7 +409,7 @@ struct StringSpan[origin: ImmOrigin](
         )
 
     def __fspath__(self) -> String:
-        """Return the file system path representation of this string.
+        """Returns the file system path representation of this string.
 
         Returns:
           The file system path representation as a string.
@@ -540,7 +540,7 @@ struct StringSpan[origin: ImmOrigin](
         *,
         unsafe_borrowed_obj: PythonObject,
     ) raises:
-        """Construct a `StringSpan` from a Python `str` object.
+        """Constructs a `StringSpan` from a Python `str` object.
 
         The caller is responsible for keeping the Python `str` object alive
         until the `StringSpan` is no longer needed.
@@ -565,7 +565,7 @@ struct StringSpan[origin: ImmOrigin](
     """The error type raised if conversion to a PythonObject fails."""
 
     def to_python_object(var self) raises -> PythonObject:
-        """Convert this value to a `PythonObject`.
+        """Converts this value to a `PythonObject`.
 
         Returns:
             A `PythonObject` representing this value.
@@ -598,7 +598,7 @@ struct StringSpan[origin: ImmOrigin](
         ...
 
     def __eq__(self, rhs_same: Self) -> Bool __accesses(imm Self.origin):
-        """Verify if a `StringSpan` is equal to another `StringSpan` with the
+        """Verifies if a `StringSpan` is equal to another `StringSpan` with the
         same origin.
 
         Args:
@@ -610,7 +610,7 @@ struct StringSpan[origin: ImmOrigin](
         return Self.__eq__(self, rhs=rhs_same)
 
     def __eq__(self, rhs: String) -> Bool:
-        """Verify if a `StringSpan` is equal to another `String`.
+        """Verifies if a `StringSpan` is equal to another `String`.
 
         Args:
             rhs: The `String` to compare against.
@@ -621,7 +621,7 @@ struct StringSpan[origin: ImmOrigin](
         return self == StringSpan(rhs)
 
     def __eq__(self, rhs: StringLiteral) -> Bool:
-        """Verify if a `StringSpan` is equal to a `StringLiteral`.
+        """Verifies if a `StringSpan` is equal to a `StringLiteral`.
 
         Args:
             rhs: The `StringLiteral` to compare against.
@@ -632,7 +632,7 @@ struct StringSpan[origin: ImmOrigin](
         return self == StaticString(rhs)
 
     def __eq__(self, rhs: StringSpan) -> Bool __accesses(imm Self.origin):
-        """Verify if a `StringSpan` is equal to another `StringSpan`.
+        """Verifies if a `StringSpan` is equal to another `StringSpan`.
 
         Args:
             rhs: The `StringSpan` to compare against.
@@ -652,7 +652,7 @@ struct StringSpan[origin: ImmOrigin](
         return unsafe_memcmp(s_ptr, rhs_ptr, s_len) == 0
 
     def __ne__(self, rhs_same: Self) -> Bool __accesses(imm Self.origin):
-        """Verify if a `StringSpan` is not equal to another `StringSpan` with
+        """Verifies if a `StringSpan` is not equal to another `StringSpan` with
         the same origin.
 
         Args:
@@ -666,7 +666,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def __ne__(self, rhs: StringSpan) -> Bool __accesses(imm Self.origin):
-        """Verify if span is not equal to another `StringSpan`.
+        """Verifies if span is not equal to another `StringSpan`.
 
         Args:
             rhs: The `StringSpan` to compare against.
@@ -679,7 +679,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def __ne__(self, rhs: StringLiteral) -> Bool:
-        """Verify if a `StringSpan` is not equal to a `StringLiteral`.
+        """Verifies if a `StringSpan` is not equal to a `StringLiteral`.
 
         Args:
             rhs: The `StringLiteral` to compare against.
@@ -692,7 +692,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def __lt__(self, rhs: StringSpan) -> Bool:
-        """Verify if the `StringSpan` bytes are strictly less than the input in
+        """Verifies if the `StringSpan` bytes are strictly less than the input in
         overlapping content.
 
         Args:
@@ -710,7 +710,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def __gt__(self, rhs: StringSpan) -> Bool:
-        """Define whether this String span is strictly greater than the RHS.
+        """Defines whether this String span is strictly greater than the RHS.
 
         Args:
             rhs: The other `StringSpan` to compare against.
@@ -723,7 +723,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def __le__(self, rhs: StringSpan) -> Bool:
-        """Define whether this String span is less than or equal to the RHS.
+        """Defines whether this String span is less than or equal to the RHS.
 
         Args:
             rhs: The other `StringSpan` to compare against.
@@ -736,7 +736,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def __lt__(self, rhs: String) -> Bool:
-        """Define whether this String span is strictly less than the RHS.
+        """Defines whether this String span is strictly less than the RHS.
 
         Args:
             rhs: The other `String` to compare against.
@@ -749,7 +749,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def __le__(self, rhs: String) -> Bool:
-        """Define whether this String span is less than or equal to the RHS.
+        """Defines whether this String span is less than or equal to the RHS.
 
         Args:
             rhs: The other String to compare against.
@@ -761,7 +761,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def __gt__(self, rhs: String) -> Bool:
-        """Define whether this String span is strictly greater than the RHS.
+        """Defines whether this String span is strictly greater than the RHS.
 
         Args:
             rhs: The other String to compare against.
@@ -773,7 +773,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def __ge__(self, rhs: String) -> Bool:
-        """Define whether this String span is greater than or equal to the RHS.
+        """Defines whether this String span is greater than or equal to the RHS.
 
         Args:
             rhs: The other String to compare against.
@@ -784,7 +784,7 @@ struct StringSpan[origin: ImmOrigin](
         return StringSpan(rhs) <= self
 
     def __iter__(self) -> GraphemeSliceIter[Self.origin]:
-        """Iterate over the grapheme clusters in the string span.
+        """Iterates over the grapheme clusters in the string span.
 
         A grapheme cluster is what a user would typically think of as a
         single "character" on screen. See `graphemes()` for the precise
@@ -799,7 +799,7 @@ struct StringSpan[origin: ImmOrigin](
         return self.graphemes()
 
     def __reversed__(self) -> GraphemeSliceIter[Self.origin, False]:
-        """Iterate backwards over the grapheme clusters in the string span.
+        """Iterates backwards over the grapheme clusters in the string span.
 
         A grapheme cluster is what a user would typically think of as a
         single "character" on screen. See `graphemes()` for the precise
@@ -1070,7 +1070,7 @@ struct StringSpan[origin: ImmOrigin](
     def as_c_string_span(
         self: StaticString,
     ) -> CStringSpan[ImmStaticOrigin]:
-        """Return a CStringSpan for this StaticString.
+        """Returns a CStringSpan for this StaticString.
 
         Returns:
             A c-compatible CStringSpan.
@@ -1079,7 +1079,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def as_imm(self) -> Self.Immutable:
-        """Return an immutable version of this Span.
+        """Returns an immutable version of this Span.
 
         Returns:
             An immutable version of the same Span.
@@ -1087,8 +1087,8 @@ struct StringSpan[origin: ImmOrigin](
         return rebind[Self.Immutable](self)
 
     def replace(self, old: StringSpan, new: StringSpan) -> String:
-        """Return a copy of the string with all occurrences of substring `old`
-        if replaced by `new`.
+        """Returns a copy of the string with all occurrences of substring `old`
+        replaced by `new`.
 
         Args:
             old: The substring to replace.
@@ -1374,7 +1374,7 @@ struct StringSpan[origin: ImmOrigin](
         return CodepointsIter(self)
 
     def codepoint_slices(self) -> CodepointSliceIter[Self.origin]:
-        """Iterate over the string, returning immutable references.
+        """Iterates over the string, returning immutable references.
 
         Returns:
             An iterator of references to the string elements.
@@ -1396,7 +1396,7 @@ struct StringSpan[origin: ImmOrigin](
         return CodepointSliceIter[Self.origin, forward=False](self)
 
     def graphemes(self) -> GraphemeSliceIter[Self.origin]:
-        """Return an iterator over the grapheme clusters in this string.
+        """Returns an iterator over the grapheme clusters in this string.
 
         A grapheme cluster is what a user would typically think of as a
         single "character" on screen. This handles combining marks, emoji
@@ -1421,7 +1421,7 @@ struct StringSpan[origin: ImmOrigin](
         return GraphemeSliceIter(self)
 
     def graphemes_reversed(self) -> GraphemeSliceIter[Self.origin, False]:
-        """Return an iterator over the grapheme clusters in this string,
+        """Returns an iterator over the grapheme clusters in this string,
         yielding them in reverse order.
 
         See `graphemes()` for the definition of a grapheme cluster. Reverse
@@ -1452,7 +1452,7 @@ struct StringSpan[origin: ImmOrigin](
         return GraphemeSliceIter[Self.origin, False](self)
 
     def grapheme_indices(self) -> GraphemeIndicesIter[Self.origin]:
-        """Return an iterator over grapheme clusters paired with their byte
+        """Returns an iterator over grapheme clusters paired with their byte
         offsets.
 
         Each yielded element is a `Tuple[Int, StringSpan]` where the first
@@ -1484,7 +1484,7 @@ struct StringSpan[origin: ImmOrigin](
     def split_at_grapheme(
         self, n: Int
     ) -> Tuple[Self.Immutable, Self.Immutable]:
-        """Split this string at the `n`-th grapheme-cluster boundary.
+        """Splits this string at the `n`-th grapheme-cluster boundary.
 
         Returns two slices: the first covers grapheme clusters `[0, n)` and
         the second covers `[n, count)` in a single forward pass.
@@ -1536,7 +1536,7 @@ struct StringSpan[origin: ImmOrigin](
         return (prefix, suffix)
 
     def count_graphemes(self) -> Int:
-        """Count the number of grapheme clusters in this string.
+        """Counts the number of grapheme clusters in this string.
 
         This is an O(n) operation that scans the full string to identify
         grapheme cluster boundaries using UAX #29 rules.
@@ -1556,7 +1556,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def as_bytes(self) -> Span[Byte, Self.origin]:
-        """Get the sequence of encoded bytes of the underlying string.
+        """Gets the sequence of encoded bytes of the underlying string.
 
         Returns:
             A slice containing the underlying sequence of encoded bytes.
@@ -1574,7 +1574,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def byte_length(self) -> Int:
-        """Get the length of this string span in bytes.
+        """Gets the length of this string span in bytes.
 
         Returns:
             The length of this string span in bytes.
@@ -1738,7 +1738,7 @@ struct StringSpan[origin: ImmOrigin](
     def startswith(
         self, prefix: StringSpan, start: Int = 0, end: Int = -1
     ) -> Bool:
-        """Verify if the `StringSpan` starts with the specified prefix between
+        """Verifies if the `StringSpan` starts with the specified prefix between
         start and end positions.
 
         The `start` and `end` positions must be offsets given in bytes, and
@@ -1757,7 +1757,7 @@ struct StringSpan[origin: ImmOrigin](
     def endswith(
         self, suffix: StringSpan, start: Int = 0, end: Int = -1
     ) -> Bool:
-        """Verify if the `StringSpan` end with the specified suffix between
+        """Verifies if the `StringSpan` ends with the specified suffix between
         start and end positions.
 
         The `start` and `end` positions must be offsets given in bytes, and
@@ -1819,7 +1819,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def format[*Ts: Writable](self, *args: *Ts) raises -> String:
-        """Produce a formatted string using the current string as a template.
+        """Produces a formatted string using the current string as a template.
 
         The template, or "format string" can contain literal text and/or
         replacement fields delimited with curly braces (`{}`). Returns a copy of
@@ -2039,7 +2039,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def split(self, sep: StringSpan) -> List[Self.Immutable]:
-        """Split the string by a separator.
+        """Splits the string by a separator.
 
         Args:
             sep: The string to split on.
@@ -2064,7 +2064,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def split(self, sep: StringSpan, maxsplit: Int) -> List[Self.Immutable]:
-        """Split the string by a separator.
+        """Splits the string by a separator.
 
         Args:
             sep: The string to split on.
@@ -2087,7 +2087,7 @@ struct StringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def split(self, sep: NoneType = None) -> List[Self.Immutable]:
-        """Split the string by every Whitespace separator.
+        """Splits the string by every Whitespace separator.
 
         Args:
             sep: None.
@@ -2116,7 +2116,7 @@ struct StringSpan[origin: ImmOrigin](
     def split(
         self, sep: NoneType = None, *, maxsplit: Int
     ) -> List[Self.Immutable]:
-        """Split the string by every Whitespace separator.
+        """Splits the string by every Whitespace separator.
 
         Args:
             sep: None.
@@ -2168,7 +2168,7 @@ struct StringSpan[origin: ImmOrigin](
             return length != 0
 
     def splitlines(self, keepends: Bool = False) -> List[Self.Immutable]:
-        """Split the string at line boundaries. This corresponds to Python's
+        """Splits the string at line boundaries. This corresponds to Python's
         [universal newlines:](
         https://docs.python.org/3/library/stdtypes.html#str.splitlines)
         `"\\r\\n"` and `"\\n\\v\\f\\r\\x1c\\x1d\\x1e\\x85\\u2028\\u2029"`.
@@ -2254,7 +2254,7 @@ struct StringSpan[origin: ImmOrigin](
         return output^
 
     def count(self, substr: StringSpan) -> Int:
-        """Return the number of non-overlapping occurrences of substring
+        """Returns the number of non-overlapping occurrences of substring
         `substr` in the string.
 
         If sub is empty, returns the number of empty strings between characters
@@ -2540,7 +2540,7 @@ struct StringSpan[origin: ImmOrigin](
 def _get_kgen_string[
     string: StaticString, *extra: StaticString
 ]() -> __mlir_type.`!kgen.string`:
-    """Form a `!kgen.string` from compile-time StringSpan values concatenated.
+    """Forms a `!kgen.string` from compile-time StringSpan values concatenated.
 
     Parameters:
         string: The first string span to use.
@@ -2562,7 +2562,7 @@ def _get_kgen_string[
 def get_static_string[
     string: StaticString, *extra: StaticString
 ]() -> StaticString:
-    """Form a StaticString from compile-time StringSpan values. This
+    """Forms a StaticString from compile-time StringSpan values. This
     guarantees that the returned string is compile-time constant in static
     memory.  It also guarantees that there is a 'nul' zero byte at the end,
     which is not included in the returned range.
@@ -2609,7 +2609,7 @@ def _to_string_list[
 def _to_string_list[
     origin: ImmOrigin, //
 ](items: List[StringSpan[origin]]) -> List[String]:
-    """Create a list of Strings **copying** the existing data.
+    """Creates a list of Strings **copying** the existing data.
 
     Parameters:
         origin: The origin of the data.
@@ -2631,7 +2631,7 @@ def _to_string_list[
 def _to_string_list[
     origin: ImmOrigin, //
 ](items: List[Span[Byte, origin]]) -> List[String]:
-    """Create a list of Strings **copying** the existing data.
+    """Creates a list of Strings **copying** the existing data.
 
     Parameters:
         origin: The origin of the data.
@@ -2695,7 +2695,7 @@ def _affix_matches[
 
 @inline(.always)
 def _unsafe_strlen(ptr: ImmPointer[Byte, _], max: Int = Int.max) -> Int:
-    """Get the length of a null-terminated string from a pointer.
+    """Gets the length of a null-terminated string from a pointer.
 
     Args:
         ptr: The null-terminated pointer to the string.

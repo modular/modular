@@ -264,7 +264,7 @@ def _case[
         ctx.synchronize()
         _ = g
     elif slices == 0:
-        persistent_topk_block_split(
+        persistent_topk_block_split[deterministic=False](
             ctx, sp, new_p, N, K, B, row_bounds=Optional(rb)
         )
         if split and ns * K <= _HSEL_RES_MAX_WIDE:

@@ -185,7 +185,7 @@ def message_append_bytes(
     service_id: UInt32, msg_desc: UInt64, data: Span[UInt8, _]
 ) -> Tuple[UInt64, UInt64]:
     """
-    Append an array of bytes to a message.
+    Appends an array of bytes to a message.
 
     Args:
         service_id: Identifier for the target host-side service.
@@ -244,7 +244,7 @@ def message_append_args(
     arg6: UInt64,
 ) -> Tuple[UInt64, UInt64]:
     """
-    Append up to seven ulong values to a message.
+    Appends up to seven ulong values to a message.
 
     Args:
         service_id: Identifier for the target host-side service.
@@ -323,7 +323,7 @@ def begin_fprintf(flags: UInt32) -> UInt64:
 @inline(.always)
 def fprintf_stdout_begin() -> UInt64:
     """
-    Begin a new fprintf message for stdout.
+    Begins a new fprintf message for stdout.
     Returns:
         Message descriptor for a new printf invocation.
     """
@@ -344,7 +344,7 @@ def fprintf_append_args(
     is_last: Int32,
 ) -> UInt64:
     """
-    Append up to seven arguments to the fprintf message.
+    Appends up to seven arguments to the fprintf message.
 
     Args:
         msg_desc:  Message descriptor for the current fprintf.
@@ -396,7 +396,7 @@ def fprintf_append_string_n(
     msg_desc: UInt64, data: Span[UInt8, _], is_last: Bool
 ) -> UInt64:
     """
-    Append a null-terminated string to the fprintf message.
+    Appends a null-terminated string to the fprintf message.
 
     Args:
         msg_desc: Message descriptor for the current fprintf.
@@ -662,7 +662,7 @@ struct Buffer(TrivialRegisterPassable):
 
     def pop_free_stack(mut self, me: UInt32, low: UInt32) -> UInt64:
         """
-        Use the first active lane to get a free packet and
+        Uses the first active lane to get a free packet and
         broadcast to the whole wave.
         """
         var packet_ptr = UInt64(0)
@@ -697,7 +697,7 @@ struct Buffer(TrivialRegisterPassable):
 
     def return_free_packet(mut self, ptr: UInt64, me: UInt32, low: UInt32):
         """
-        Return the packet after incrementing the ABA tag.
+        Returns the packet after incrementing the ABA tag.
         """
         if me == low:
             var ptr = inc_ptr_tag(ptr, self._index_mask)
@@ -813,7 +813,7 @@ def hostcall(
     arg7: UInt64,
 ) -> Tuple[UInt64, UInt64]:
     """
-    Submit a wave-wide hostcall packet.
+    Submits a wave-wide hostcall packet.
 
     Args:
         service_id: The service to be invoked on the host.

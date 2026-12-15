@@ -822,8 +822,12 @@ TypeConformsToTraitAttr::simplify(StructDeclInterface traitTableOp,
     if (!conformOp)
       return {SIMDAttr::getScalarBool(getContext(), false)};
 
-    props.push_back(evaluator.replace(
-        getCanonicalAttr(conformOp.getConstraint().getProposition())));
+    auto prop = evaluator.replace(
+        getCanonicalAttr(conformOp.getConstraint().getProposition()));
+    // A pending dependency must be retried before building the conjunction.
+    if (!prop)
+      return TypedAttr();
+    props.push_back(prop);
   }
   if (props.empty())
     return {SIMDAttr::getScalarBool(getContext(), true)};

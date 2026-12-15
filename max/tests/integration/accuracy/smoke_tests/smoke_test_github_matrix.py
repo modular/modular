@@ -69,11 +69,13 @@ MACH = {"MACH"}
 # Linear ticket at the end of the line, as `# TODO(PROJ-1234)`.
 # fmt: off
 MODELS: Mapping[str, set[str]] = {
+    "Amazon-FMR/Ergo": NIGHTLY | MACH | _8xB200,
     "ByteDance-Seed/academic-ds-9B": DISABLE,  # TODO(SERVOPT-1120)
     "deepseek-ai/DeepSeek-V4-Flash-0731__modulev3": NIGHTLY | VARIANT | _2xB200,
     "deepseek-ai/DeepSeek-V4-Flash-0731__tp2": NIGHTLY | VARIANT | _2xB200,
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017": NIGHTLY | MACH | _4xB200,
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": MACH | _4xB200,
     "deepseek-ai/DeepSeek-V4.1-Flash-1017__dep8": VARIANT | MACH | _8xB200,
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214": NIGHTLY | MACH | _4xB200,
     "google/diffusiongemma-26B-A4B-it": _1xB200,
     "google/gemma-4-12B-it": MACH | _1xB200,
     "google/gemma-4-12B-it__device_graph_synthesis": VARIANT | _1xB200 | _1xMI355,

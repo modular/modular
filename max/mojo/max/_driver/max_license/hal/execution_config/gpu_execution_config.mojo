@@ -367,6 +367,26 @@ struct GPUExecutionConfiguration[
 # ===-----------------------------------------------------------------------===#
 
 
+def _check_launch_dims(dim: Dim, name: StaticString) raises HALError:
+    # Drivers take launch dims as 32-bit values, so a larger one would be
+    # truncated.
+    _check_launch_dim(dim.x(), name, "x")
+    _check_launch_dim(dim.y(), name, "y")
+    _check_launch_dim(dim.z(), name, "z")
+
+
+def _check_launch_dim(
+    value: Int, name: StaticString, axis: StaticString
+) raises HALError:
+    if value <= 0 or value > Int(Int32.max):
+        raise HALError(
+            STATUS_INVALID_ARG,
+            message=String(
+                name, ".", axis, " must be in [1, Int32.max], but it is ", value
+            ),
+        )
+
+
 def _to_gpu_execution_config[
     ExecutionConfigType: GridBlockExecutionConfig,
     attributes_origin: ImmOrigin,
@@ -405,32 +425,16 @@ def _to_gpu_execution_config[
         `execution_config`, and the caller's attributes followed by its own.
 
     Raises:
-        If the config holds a cluster dimension launch attribute, or the
-        launch has attributes and the result can't hold them.
+        If a grid or block dimension is outside `[1, Int32.max]`, the
+        near-compute scratchpad usage is outside `[0, UInt32.max]`, the config
+        holds a cluster dimension launch attribute, or the launch has
+        attributes and the result can't hold them.
     """
     var grid_dim = execution_config.get_grid_dim()
     var block_dim = execution_config.get_block_dim()
 
-    debug_assert(
-        grid_dim.x() > 0 and grid_dim.y() > 0 and grid_dim.z() > 0,
-        "grid dimensions must be positive",
-    )
-    debug_assert(
-        block_dim.x() > 0 and block_dim.y() > 0 and block_dim.z() > 0,
-        "block dimensions must be positive",
-    )
-    debug_assert(
-        grid_dim.x() <= 0xFFFFFFFF
-        and grid_dim.y() <= 0xFFFFFFFF
-        and grid_dim.z() <= 0xFFFFFFFF,
-        "grid dimensions must fit in 32 bits",
-    )
-    debug_assert(
-        block_dim.x() <= 0xFFFFFFFF
-        and block_dim.y() <= 0xFFFFFFFF
-        and block_dim.z() <= 0xFFFFFFFF,
-        "block dimensions must fit in 32 bits",
-    )
+    _check_launch_dims(grid_dim, "grid_dim")
+    _check_launch_dims(block_dim, "block_dim")
 
     var near_compute_scratchpad_usage: Int = 0
     comptime if conforms_to(
@@ -441,10 +445,21 @@ def _to_gpu_execution_config[
             execution_config.get_near_compute_scratchpad_usage()
         )
 
-    debug_assert(
-        near_compute_scratchpad_usage <= 0xFFFFFFFF,
-        "near compute scratchpad usage must fit in 32 bits",
-    )
+    # Drivers take the scratchpad usage as a 32-bit value too.
+    if (
+        near_compute_scratchpad_usage < 0
+        or near_compute_scratchpad_usage > Int(UInt32.max)
+    ):
+        raise HALError(
+            STATUS_INVALID_ARG,
+            message=String(
+                (
+                    "near-compute scratchpad usage must be in [0, UInt32.max],"
+                    " but it is "
+                ),
+                near_compute_scratchpad_usage,
+            ),
+        )
 
     # Attributes the config carries are appended to the caller's. A
     # 1x1x1 cluster, the vendor configurations' default, emits no

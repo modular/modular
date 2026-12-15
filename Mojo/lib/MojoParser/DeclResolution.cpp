@@ -1053,6 +1053,12 @@ void FnSigDecorators::applyImplicitDecorator(SMLoc decoratorLoc,
       conversionKind = ImplicitConversionKind::Deprecated;
   }
 
+  if (tcSignature.fnInfo.kind == SpecialFunctionKind::kCopyCtor ||
+      tcSignature.fnInfo.kind == SpecialFunctionKind::kMoveCtor) {
+    emitError(decoratorLoc)
+        << "'@implicit' cannot be applied to copy or move initializers";
+    return;
+  }
   if (tcSignature.fnInfo.kind != SpecialFunctionKind::kInit) {
     emitError(decoratorLoc)
         << "'@implicit' may only be applied to '__init__' methods";
@@ -2182,11 +2188,13 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
     shared.setDefaultCaptureForScope(decl, CaptureConvention::kConventionRead);
 
   // 5. Write the signature attributes onto the FnOp (shared with
-  //    resolveSignature via finalizeResolvedFnOp), then register the symbol.
+  //    resolveSignature via finalizeResolvedFnOp).
   finalizeResolvedFnOp(shared, funcOp, decl, ctxSig, namedFunctionType,
                        paramDeclAttrs, originDecls,
                        outArg ? outArg->name : nullptr, baseName);
-  (void)finalizeFuncSignature(funcOp, decl);
+  // NOTE: We don't need to register symbol as a nested function. The function
+  // will either be moved or promote to a global function (if thin) when
+  // emitting closures.
 
   shared.setLocationDebugScope(funcOp);
   // 6. Synthesize the `return EXPR` body. Push the closure's debug scope so the
@@ -2800,10 +2808,21 @@ LogicalResult DefASTDecl::resolveBody(Lexer &lexer) {
       continue;
     }
     if (convention == ArgConvention::ImmReg) {
-      // borrowed_in_reg is used for TrivialRegisterPassable types. Use
-      // SBValue (not SRValue) to preserve borrowed semantics, while still
-      // keeping any type refinement rebind visible in the function body.
+      // The argument has no local destructor, but reading it must still
+      // preserve the distinction between borrowing and transferring ownership.
       setDecl(SBValue(refinedArg));
+      continue;
+    }
+    if (isOwnedRegisterArgument(convention)) {
+      // An owned argument remains an addressable local after ownership moves
+      // into the callee.
+      Location loc = emitter.translateLocation(argDecl.getLoc());
+      auto slot = emitter.emitVarDecl(argName, refinedArg.getType(), loc,
+                                      VarDeclKind::Arg);
+      if (!slot)
+        return failure();
+      RefStoreOp::create(*emitter.builder, loc, refinedArg, slot);
+      setDecl(MLValue(slot));
       continue;
     }
 
@@ -4346,20 +4365,23 @@ LogicalResult StructASTDecl::resolveSignature(Lexer &lexer) {
   return success();
 }
 
-/// Look up a special method impl for the specified `type` when there is exactly
-/// one implementation (not overloaded).  This returns the method if successful,
-/// and returns null if there is none.
+/// Find the copy or move initializer, resolving only plausible overloads.
+///
+/// Struct body resolution calls this when deciding whether to synthesize copy
+/// and move initializers. Leave unrelated member signatures unresolved so the
+/// struct body does not force work that only a later use needs.
 static FnOp lookupSpecialInit(StructASTDecl &structDecl,
                               SpecialFunctionKind specialKind) {
   auto &shared = structDecl.getShared();
-  LookupResult inits =
-      shared.lookupAndResolveDecl("__init__", structDecl.getLoc(), structDecl,
-                                  /*searchParentScopes=*/false);
-
-  for (ASTDecl *candidate : inits.getIfSuccess()) {
+  for (ASTDecl *candidate : structDecl.lookupInCurrentScope("__init__")) {
     auto *defDecl = dyn_cast<DefASTDecl>(candidate);
-    if (!defDecl || failed(shared.getDeclResolver().resolveSignature(
-                        *candidate, candidate->getLoc())))
+    if (!defDecl || !defDecl->mayBeSpecialInitializer())
+      continue;
+
+    // Resolving an unrelated overload here can trigger a false cycle if its
+    // signature depends on a member of the struct whose body is being resolved.
+    if (failed(shared.getDeclResolver().resolveSignature(*defDecl,
+                                                         defDecl->getLoc())))
       continue;
     FnOp func = defDecl->getOp();
 
@@ -4539,12 +4561,10 @@ LogicalResult StructDecorators::processBodyDecorator(ExprNode *decorator) {
   return failure();
 }
 
-/// Process the RegisterPassable decorator on structs.  This finalizes
-/// semantic checks.
+/// Check the field requirements of a register-passable struct.
 static void
-processRegisterPassableDecorator(StructASTDecl &structDecl,
-                                 ArrayRef<StructFieldASTDecl *> structFields,
-                                 TypeConvention structPassability) {
+checkRegisterPassableFields(StructASTDecl &structDecl,
+                            ArrayRef<StructFieldASTDecl *> structFields) {
   StructDeclOp structOp = structDecl.getOp();
   SharedState &shared = structDecl.getShared();
   // A union has one field, its `__UnionStorage`. That struct conforms to
@@ -4553,10 +4573,9 @@ processRegisterPassableDecorator(StructASTDecl &structDecl,
   // So for a TrivialRegisterPassable union, the check below asks only that the
   // field is RegisterPassable. `EnumCaseASTDecl::resolveSignature` checks each
   // payload type against TrivialRegisterPassable instead.
-  if (structOp.isUnion() &&
-      structPassability == TypeConvention::RegisterPassableTrivial)
-    structPassability = TypeConvention::RegisterPassable;
-  bool isTrivial = structPassability == TypeConvention::RegisterPassableTrivial;
+  bool requiresTrivial =
+      !structOp.isUnion() &&
+      structOp.getConformanceCondition("TrivialRegisterPassable");
   for (StructFieldASTDecl *fieldDecl : structFields) {
     StructFieldOp fieldOp = fieldDecl->getOp();
     ASTType fieldType = fieldOp.getType();
@@ -4567,20 +4586,22 @@ processRegisterPassableDecorator(StructASTDecl &structDecl,
     // register-only types to support things like this correctly:
     //  struct P[T: mlirtype]:
     //    var storage : T
+    SMLoc loc = fieldDecl->getLoc();
+    bool conforms = fieldType.isRegisterPassable(loc, shared);
 
-    // If the field is at least as register-passable as the container then
-    // we're happy.
-    if (fieldType.getRegisterPassability(fieldDecl->getLoc(), shared) <
-        structPassability) {
-      StringRef trivialPrefix;
-      if (isTrivial) {
-        trivialPrefix = "Trivial";
-      }
+    // If we are checking for TrivialRegisterPassable, make sure all the fields
+    // conform or are raw MLIR types.
+    if (requiresTrivial && fieldType.getDecl(shared))
+      conforms &= fieldType.provenConformsToBuiltinTrait(
+          "TrivialRegisterPassable", loc, shared,
+          structDecl.getScopeAssumptions());
+    if (!conforms) {
+      StringRef requiredTrait =
+          requiresTrivial ? "TrivialRegisterPassable" : "RegisterPassable";
 
       auto diag = shared.emitError(structOp.getLoc())
-                  << "all members of '" << trivialPrefix
-                  << "RegisterPassable' struct must themselves be '"
-                  << trivialPrefix << "RegisterPassable'";
+                  << "all members of '" << requiredTrait
+                  << "' struct must themselves be '" << requiredTrait << "'";
       diag.attachNote(fieldDecl->getLoc())
           << fieldOp.getNameAttr() << " declared with type " << fieldType;
 
@@ -4623,7 +4644,8 @@ static SmallVector<StringRef, 4>
 getTraitsRequiredOfUnionPayloads(StructASTDecl &unionDecl) {
   SmallVector<StringRef, 4> traits;
   StructDeclOp unionOp = unionDecl.getOp();
-  if (!unionOp.isUnion() || unionOp.isRegisterPassableTrivial())
+  if (!unionOp.isUnion() ||
+      unionOp.getConformanceCondition("TrivialRegisterPassable"))
     return traits;
   SharedState &shared = unionDecl.getShared();
   if (!shared.typeHasMember(unionDecl, "__deinit__", unionDecl.getLoc()))
@@ -4827,8 +4849,7 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
   // checking other decorators.  This ensures that we reject invalid
   // RegisterPassable types before processing them.
   if (structOp.isRegisterPassable())
-    processRegisterPassableDecorator(*this, structFields,
-                                     structOp.getConvention());
+    checkRegisterPassableFields(*this, structFields);
 
   // With a bad member, body resolution ends here: for a struct with body
   // decorators, which assume a valid body; for an enum or union, whose
@@ -5247,7 +5268,9 @@ LogicalResult EnumCaseASTDecl::resolveSignature(Lexer &lexer) {
   // type must be TrivialRegisterPassable. A non-trivial union's payload types
   // are checked against its lifecycle traits by
   // `checkUnionPayloadConformances`, once the union's conformance tables exist.
-  bool isTrivial = enumDecl.getOp().isRegisterPassableTrivial();
+  bool isTrivial = enumDecl.getOp()
+                       .getConformanceCondition("TrivialRegisterPassable")
+                       .has_value();
 
   // A RegisterPassable union is passed in registers, payload included, so each
   // payload type must be RegisterPassable too.

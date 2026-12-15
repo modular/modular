@@ -308,21 +308,25 @@ def create_tensormap[
     var tensormap = TensorMap()
     var tensormap_ptr = Pointer(to=tensormap).unsafe_bitcast[NoneType]()
 
-    var global_dim_arg = Array[Int64, rank](uninitialized=True)
-    var global_strides_arg = Array[Int64, rank](uninitialized=True)
-    var box_dim_arg = Array[Int32, rank](uninitialized=True)
     var element_stride_arg = Array[Int32, rank](fill=1)
 
     # The input are row-major i.e. last dim is contiguous. The tensormap arguments
     # goes from the least rapidly varying dim to the highest. Here we inverse the
     # inputs for the tensormap constructor arguments.
 
-    comptime for i in range(rank):
-        global_dim_arg[i] = Int64(Int(global_shape[rank - i - 1]))
-        global_strides_arg[i] = Int64(
+    var global_dim_arg = Array[Int64, rank](
+        fill_with_unrolled=lambda [i](): Int64(Int(global_shape[rank - i - 1]))
+    )
+    var global_strides_arg = Array[Int64, rank](
+        fill_with_unrolled=lambda [i](): Int64(
             Int(global_strides[rank - i - 1]) * size_of[dtype]()
         )
-        box_dim_arg[i] = Int32(Int(shared_mem_shape[rank - i - 1]))
+    )
+    var box_dim_arg = Array[Int32, rank](
+        fill_with_unrolled=lambda [i](): Int32(
+            Int(shared_mem_shape[rank - i - 1])
+        )
+    )
 
     debug_assert(
         global_strides_arg[0] == Int64(size_of[dtype]()),
@@ -424,23 +428,29 @@ def create_tensormap_im2col[
     # Convert from row-major NHWC to column-major CWHDN for TMA API
     # Row-major NHWC: N is dim 0, H is dim 1, W is dim 2, C is dim 3
     # TMA expects CWHDN order (least rapidly varying to most)
-    var global_dim_arg = Array[Int64, rank](uninitialized=True)
-    var global_strides_arg = Array[Int64, rank](uninitialized=True)
-    var lower_corner_arg = Array[Int32, spatial_rank](uninitialized=True)
-    var upper_corner_arg = Array[Int32, spatial_rank](uninitialized=True)
     var element_stride_arg = Array[Int32, rank](fill=1)
 
     # Reverse dimension order for TMA API (CWHDN from NHWC)
-    comptime for i in range(rank):
-        global_dim_arg[i] = Int64(Int(global_shape[rank - i - 1]))
-        global_strides_arg[i] = Int64(
+    var global_dim_arg = Array[Int64, rank](
+        fill_with_unrolled=lambda [i](): Int64(Int(global_shape[rank - i - 1]))
+    )
+    var global_strides_arg = Array[Int64, rank](
+        fill_with_unrolled=lambda [i](): Int64(
             Int(global_strides[rank - i - 1]) * size_of[dtype]()
         )
+    )
 
     # Reverse spatial corners (W, H, D from D, H, W or H, W)
-    comptime for i in range(spatial_rank):
-        lower_corner_arg[i] = Int32(Int(lower_corner[spatial_rank - i - 1]))
-        upper_corner_arg[i] = Int32(Int(upper_corner[spatial_rank - i - 1]))
+    var lower_corner_arg = Array[Int32, spatial_rank](
+        fill_with_unrolled=lambda [i](): Int32(
+            Int(lower_corner[spatial_rank - i - 1])
+        )
+    )
+    var upper_corner_arg = Array[Int32, spatial_rank](
+        fill_with_unrolled=lambda [i](): Int32(
+            Int(upper_corner[spatial_rank - i - 1])
+        )
+    )
 
     global_buf._tensor_map_encode_im2col(
         tensormap_ptr,

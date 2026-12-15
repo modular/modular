@@ -25,6 +25,11 @@ from max.nn import Module, as_subgraph
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.linear import ColumnParallelLinear
+from max.nn.common_layers.lm_head import (
+    gather_replica_rows,
+    mask_padded_tail,
+    replica_logits,
+)
 from max.nn.common_layers.mesh_axis import DP, TP
 from max.nn.common_layers.multi_latent_attention import MLAPrefillMetadata
 from max.nn.common_layers.quant_moe import QuantizedMoE
@@ -37,7 +42,6 @@ from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.data_parallel import (
     DataParallelBatch,
-    gather_replica_rows,
     replica_mapping,
     split_replicas,
 )
@@ -46,6 +50,8 @@ from max.pipelines.speculative.driver import (
     gather_variable_rows,
     gather_verify_prefix,
     replica_size,
+    replica_variable_rows,
+    replica_verify_prefix,
 )
 from max.tensor import Tensor
 from max.tensor.sharding import (
@@ -91,71 +97,6 @@ def gather_last_tokens(h: Tensor, input_row_offsets: Tensor) -> Tensor:
     # The rule-less body runs on each device's own rows; its result keeps h's
     # placements.
     return F.functional(_body)(h, input_row_offsets).rebind_mapping(h.mapping)
-
-
-def mask_padded_tail(
-    logits: Tensor, vocab_size: int, unpadded_vocab_size: int | None
-) -> Tensor:
-    """Sends the dummy/padding rows of the vocabulary to negative infinity."""
-    if unpadded_vocab_size is None or unpadded_vocab_size >= vocab_size:
-        return logits
-    device = logits.device
-    # Two broadcast scalars rather than a materialized row: keeps a
-    # vocab-sized fp32 constant out of the graph.
-    keep = F.broadcast_to(
-        F.constant(0.0, DType.float32, device=device),
-        shape=[unpadded_vocab_size],
-    )
-    drop = F.broadcast_to(
-        F.constant(float("-inf"), DType.float32, device=device),
-        shape=[vocab_size - unpadded_vocab_size],
-    )
-    return logits + F.cast(F.concat([keep, drop]), logits.dtype)
-
-
-def _replica_rows_on_first_device(t: Tensor, mesh: DeviceMesh) -> Tensor:
-    """Concatenates each replica's rows on the mesh's first device.
-
-    ``t`` is replicated over the ``tp`` axis; each replica's first device's
-    copy moves to the first device, in replica order.
-    """
-    group = replica_size(mesh)
-    first = mesh.devices[0]
-    rows = [
-        t.local_shards[r * group].to(first)
-        for r in range(mesh.num_devices // group)
-    ]
-    return F.concat(rows, axis=0)
-
-
-def replica_context_lengths(
-    batch_context_lengths: Sequence[Tensor], mesh: DeviceMesh
-) -> Tensor:
-    """Places the host context lengths on a host mirror of ``mesh``.
-
-    The lengths come one per replica, or, on a ``(dp, tp)`` mesh, one per
-    device, each holding its replica's (as the decoder's
-    ``batch_context_lengths`` input types declare them). Of ``count``
-    lengths, device ``i`` reads entry ``i // (mesh.num_devices // count)``.
-    The host mesh has ``mesh``'s shape and axis names, so the attention
-    layers address it like their device mesh.
-    """
-    count = len(batch_context_lengths)
-    if mesh.num_devices % count:
-        raise ValueError(
-            f"{count} context lengths do not split the "
-            f"{mesh.num_devices} devices of {mesh}"
-        )
-    group = mesh.num_devices // count
-    cpu_mesh = DeviceMesh(
-        tuple(CPU() for _ in range(mesh.num_devices)),
-        mesh.mesh_shape,
-        mesh.axis_names,
-    )
-    return Tensor.from_shard_values(
-        [batch_context_lengths[i // group] for i in range(mesh.num_devices)],
-        DeviceMapping(cpu_mesh, (Replicated(),) * mesh.ndim),
-    )
 
 
 def rotary_embedding(config: Glm5_1Config) -> RotaryEmbedding:
@@ -212,8 +153,10 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
 
         self.rope = rotary_embedding(config)
 
-        # One device per replica shards the vocabulary over the ``dp`` axis;
-        # replicas of several devices shard it over their ``tp`` axis.
+        # The embedding shards the vocabulary over each replica's devices, or
+        # over the ``dp`` axis when each replica has one. Under data
+        # parallelism the head shards it over every device, so each device
+        # reads one Nth of it (see vocab_parallel_logits).
         tp_axis = (
             DP
             if config.data_parallel_degree > 1
@@ -244,7 +187,7 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
                 in_dim=config.hidden_size,
                 out_dim=config.vocab_size,
                 bias=False,
-                tp_axis=tp_axis,
+                tp_axis=(DP, TP) if config.data_parallel_degree > 1 else None,
             )
 
         qk_head_dim = config.qk_rope_head_dim + config.qk_nope_head_dim
@@ -422,12 +365,7 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
         outputs: list[Tensor] = []
         if self.emit_last_token_logits:
             last_token_h = gather_last_tokens(h, input_row_offsets)
-            # Replicas of one device gather their rows before the vocabulary
-            # projection; replicas of several gather their logits after it
-            # (see :func:`project_to_logits`).
-            if self.config.data_parallel_degree > 1 and (
-                self.mesh is None or replica_size(self.mesh) == 1
-            ):
+            if self.config.data_parallel_degree > 1:
                 last_token_h = gather_replica_rows(last_token_h)
             outputs.append(self._project(last_token_h))
         if self.return_logits is ReturnLogits.VARIABLE:
@@ -560,6 +498,11 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
         next_token_logits = next(rest)
         logits = logit_offsets = hidden_states = None
         if self.return_logits is ReturnLogits.VARIABLE:
+            if self.config.data_parallel_degree > 1:
+                raise ValueError(
+                    "Under data parallelism the VARIABLE logits are each"
+                    " replica's own, which only the speculative verify reads."
+                )
             logits, logit_offsets = next(rest), next(rest)
         if self.return_hidden_states is ReturnHiddenStates.ALL_NORMALIZED:
             hidden_states = next(rest)
@@ -592,6 +535,13 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
                 "Skipping the last-token logits requires VARIABLE logits."
             )
 
+    def _replica_logits(self, rows: Tensor) -> list[Tensor]:
+        return replica_logits(
+            self.norm(rows),
+            self.lm_head.weight,
+            self.config.unpadded_vocab_size,
+        )
+
     def _project(self, h: Tensor) -> Tensor:
         return project_to_logits(
             h,
@@ -610,28 +560,45 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
         verify_lengths: Tensor | None = None,
         data_parallel_splits: Tensor | None = None,
         live_ends: Tensor | None = None,
-    ) -> tuple[Tensor, Tensor]:
+    ) -> tuple[Tensor, ...]:
+        """Returns the logits the verify reads.
+
+        Under data parallelism each replica's logits, of its own rows, sit on
+        its first device, where the driver judges that replica's drafts.
+        Otherwise the logits and their offsets.
+        """
         assert self.mesh is not None
-        # Under data parallelism each replica holds only its own rows, and
-        # the vocab-sharded head needs the whole batch on every device.
+        degree = self.config.data_parallel_degree
+        if degree > 1:
+            if verify_lengths is not None:
+                assert data_parallel_splits is not None
+                rows = replica_verify_prefix(
+                    h,
+                    input_row_offsets,
+                    verify_lengths,
+                    data_parallel_splits,
+                    return_n_logits,
+                    self.mesh,
+                    degree,
+                    live_ends=live_ends,
+                )
+            else:
+                rows = replica_variable_rows(
+                    h, input_row_offsets, return_n_logits, self.mesh
+                )
+            return tuple(self._replica_logits(rows))
         if verify_lengths is not None:
             variable_h, offsets = gather_verify_prefix(
                 h,
                 input_row_offsets,
                 verify_lengths,
-                data_parallel_splits,
                 return_n_logits,
                 self.mesh,
-                self.config.data_parallel_degree,
                 live_ends=live_ends,
             )
         else:
             variable_h, offsets = gather_variable_rows(
-                h,
-                input_row_offsets,
-                return_n_logits,
-                self.mesh,
-                data_parallel_degree=self.config.data_parallel_degree,
+                h, input_row_offsets, return_n_logits, self.mesh
             )
         return self._project(variable_h), offsets
 
@@ -647,18 +614,13 @@ def project_to_logits(
     """Returns the float32 logits of ``h`` on the first device of ``mesh``.
 
     Vocabulary rows at or past ``unpadded_vocab_size`` are masked to negative
-    infinity.
-
-    On a ``(dp, tp)`` mesh ``h`` holds each replica's own rows: every replica
-    projects them over its ``tp`` axis, and the first device copies in each
-    replica's logits. No collective spans the ``dp`` axis, whose groups are
-    not runs of consecutive devices.
+    infinity. ``h`` must hold the whole batch on every device of ``lm_head``,
+    whose vocabulary may be split over every device: a data-parallel caller
+    joins its replicas' rows with
+    :func:`~max.nn.common_layers.lm_head.gather_replica_rows` first.
     """
     logits = lm_head(norm(h))
-    if mesh is not None and replica_size(mesh) > 1 and DP in mesh.axis_names:
-        logits = F.allgather(logits, tensor_axis=logits.rank - 1, mesh_axis=TP)
-        logits = _replica_rows_on_first_device(logits, mesh)
-    elif mesh is not None:
+    if mesh is not None:
         logits = logits.to(mesh.devices[0])
     return mask_padded_tail(
         logits.cast(DType.float32), vocab_size, unpadded_vocab_size

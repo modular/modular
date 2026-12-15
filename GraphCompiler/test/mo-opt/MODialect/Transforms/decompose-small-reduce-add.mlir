@@ -61,12 +61,12 @@ mo.graph @decompose_reduce_add_extent8_boundary(
   mo.output %n : !mo.tensor<[2, 1, 3], f32>
 }
 
-// Reducing axis 0 (an outer axis) into rms_norm still decomposes; the slice
-// bounds track whichever axis is reduced. The final add fuses into the
-// composite the same way as the extent-8 boundary case above.
+// Reducing axis 0 (an outer axis) into rms_norm still decomposes. The two
+// host slices of axis 0 merge into one split, which becomes a mogg.split. The
+// final add fuses into the composite as in the extent-8 boundary case above.
 // CHECK-LABEL: mo.graph @decompose_reduce_add_axis0
 // CHECK-NOT: mo.reduce.add
-// CHECK: mo.slice
+// CHECK: mogg.split(%arg0)
 // CHECK: mo.composite.rms_norm_residual_add
 mo.graph @decompose_reduce_add_axis0(
     %arg0: !mo.tensor<[2, 4, 3], f32>,

@@ -352,8 +352,7 @@
   "lfm2_vl": {
     "in_layouts": [
       {"buffer": false, "dtype": "float32", "shape": ["num_patches", 768], "mesh": {"devices": [{"type": "gpu", "id": 0}], "shape": [1], "axis_names": ["_"]}, "placements": [{"type": "replicated"}]},
-      {"buffer": false, "dtype": "uint32", "shape": ["num_patches", 4], "mesh": {"devices": [{"type": "gpu", "id": 0}], "shape": [1], "axis_names": ["_"]}, "placements": [{"type": "replicated"}]},
-      {"buffer": false, "dtype": "float32", "shape": ["num_patches", 4], "mesh": {"devices": [{"type": "gpu", "id": 0}], "shape": [1], "axis_names": ["_"]}, "placements": [{"type": "replicated"}]},
+      {"buffer": false, "dtype": "float32", "shape": ["num_patches", 256], "mesh": {"devices": [{"type": "gpu", "id": 0}], "shape": [1], "axis_names": ["_"]}, "placements": [{"type": "replicated"}]},
       {"buffer": false, "dtype": "uint32", "shape": ["num_tiles_plus_one"], "mesh": {"devices": [{"type": "gpu", "id": 0}], "shape": [1], "axis_names": ["_"]}, "placements": [{"type": "replicated"}]},
       {"buffer": false, "dtype": "uint32", "shape": [1], "mesh": {"devices": [{"type": "cpu", "id": 0}], "shape": [1], "axis_names": ["_"]}, "placements": [{"type": "replicated"}]},
       {"buffer": false, "dtype": "uint32", "shape": ["num_image_tokens", 4], "mesh": {"devices": [{"type": "gpu", "id": 0}], "shape": [1], "axis_names": ["_"]}, "placements": [{"type": "replicated"}]}
@@ -371,8 +370,8 @@
                 {
                   "kind": "node",
                   "type": "vision_rows",
-                  "keys": ["pixel_values", "pos_idx", "pos_w"],
-                  "children": [{"kind": "leaf"}, {"kind": "leaf"}, {"kind": "leaf"}]
+                  "keys": ["pixel_values", "pos_weights"],
+                  "children": [{"kind": "leaf"}, {"kind": "leaf"}]
                 },
                 {
                   "kind": "node",

@@ -51,7 +51,7 @@ struct StackTrace(ImplicitlyCopyable, Movable, Writable):
         *,
         unsafe_from_raw_pointer: Pointer[UInt8, MutUntrackedOrigin],
     ):
-        """Construct a StackTrace from a raw pointer to a C string.
+        """Constructs a StackTrace from a raw pointer to a C string.
 
         Args:
             unsafe_from_raw_pointer: A pointer to a null-terminated C string
@@ -68,7 +68,7 @@ struct StackTrace(ImplicitlyCopyable, Movable, Writable):
     @staticmethod
     @inline(.never)
     def collect_if_enabled(depth: Int = 0) -> Optional[StackTrace]:
-        """Collect a stack trace if enabled by configuration.
+        """Collects a stack trace if enabled by configuration.
 
         This method checks the `max-debug.stack-trace-on-error` Config key
         (settable via the `MODULAR_DEBUG=stack-trace-on-error` environment
@@ -164,7 +164,7 @@ struct Error(
     @inline(.always)
     @implicit
     def __init__(out self, var value: String, *, depth: Int = -1):
-        """Construct an Error object with a given String.
+        """Constructs an Error object with a given String.
 
         Args:
             value: The error message.
@@ -177,7 +177,7 @@ struct Error(
     @inline(.always)
     @implicit
     def __init__(out self, value: StringLiteral):
-        """Construct an Error object with a given string literal.
+        """Constructs an Error object with a given string literal.
 
         Args:
             value: The error message.
@@ -188,7 +188,7 @@ struct Error(
     @implicit
     @inline(.never)
     def __init__[*Ts: Writable](out self, *args: *Ts):
-        """Construct an Error by concatenating a sequence of Writable arguments.
+        """Constructs an Error by concatenating a sequence of Writable arguments.
 
         Args:
             args: A sequence of Writable arguments.

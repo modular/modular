@@ -77,7 +77,7 @@ def _coro_destroy_fn(handle: AnyCoroutine):
 
 
 def _coro_resume_noop_callback(null: AnyCoroutine):
-    """Return immediately since nothing to resume."""
+    """Returns immediately since nothing to resume."""
     return
 
 
@@ -134,7 +134,7 @@ struct Coroutine[T: Deinitable, origins: OriginSet](
 
     @inline(.always)
     def _set_noop_callback(self):
-        """Set the resume function of the coroutine context to a no-op so it
+        """Sets the resume function of the coroutine context to a no-op so it
         doesn't try to resume anything else after executing. This makes
         coroutines suitable for executing from external code (e.g. AsyncRT)
         using _coro_resume_fn.
@@ -146,7 +146,7 @@ struct Coroutine[T: Deinitable, origins: OriginSet](
     @inline(.always)
     @implicit
     def __init__(out self, handle: AnyCoroutine):
-        """Construct a coroutine object from a handle.
+        """Constructs a coroutine object from a handle.
 
         Args:
             handle: The init handle.
@@ -155,7 +155,7 @@ struct Coroutine[T: Deinitable, origins: OriginSet](
 
     @inline(.always)
     def _unsafe_force_deinit(deinit self):
-        """Destroy the coroutine object without running its body to completion.
+        """Destroys the coroutine object without running its body to completion.
 
         This is unsafe: if the coroutine is mid-suspension, any linear values
         still live inside its frame are dropped without cleanup. Only call this
@@ -166,7 +166,7 @@ struct Coroutine[T: Deinitable, origins: OriginSet](
 
     @inline(.always)
     def _take_handle(deinit self) -> AnyCoroutine:
-        """Take ownership of the raw handle."""
+        """Takes ownership of the raw handle."""
         return self._handle
 
     @inline(.always)

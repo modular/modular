@@ -86,7 +86,7 @@ from max.gpu.primitives import block
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from layout import (
@@ -902,9 +902,11 @@ def _allreduce_rmsnorm_fp8_launch[
         residual,
         residual_output,
         output_fn,
-        grid_dim=grid_dim,
-        block_dim=block_dim,
-        attributes=pdl_launch_attributes(pdl_level),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            pdl_level=pdl_level,
+        ),
     )
 
 
@@ -1060,9 +1062,11 @@ def _allreduce_rmsnorm_fp8_launch_2stage[
         residual,
         residual_output,
         output_fn,
-        grid_dim=grid_dim,
-        block_dim=block_dim,
-        attributes=pdl_launch_attributes(pdl_level),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            pdl_level=pdl_level,
+        ),
     )
 
 

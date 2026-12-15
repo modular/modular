@@ -22,7 +22,6 @@ from .model import (
     dflash2_draft_registration,
 )
 from .model_config import (
-    DRAFT_SLIDING_WINDOW,
     Dflash2DraftHFConfig,
     DFlash2Qwen3_5Config,
     dflash2_draft_width,
@@ -31,7 +30,6 @@ from .model_config import (
 from .proposer import dflash2_block_proposer
 
 __all__ = [
-    "DRAFT_SLIDING_WINDOW",
     "DFlash2Qwen3_5",
     "DFlash2Qwen3_5Config",
     "DFlash2Qwen3_5DraftArchConfig",

@@ -43,6 +43,7 @@ from .memory import (
     unsafe_destroy_n,
     unsafe_uninit_copy_n,
     unsafe_uninit_move_n,
+    unsafe_forget_deinit,
     forget_deinit,
 )
 from .stack_allocation import stack_allocation, unsafe_stack_allocation

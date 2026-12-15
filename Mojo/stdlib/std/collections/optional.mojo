@@ -42,7 +42,7 @@ from std.builtin.rebind import downcast, rebind, rebind_var
 from std.builtin.variadics import ParameterList, TypeList, _MLIR
 from std.format._utils import FormatStruct, TypeNames, write_to, write_repr_to
 from std.hash import Hasher
-from std.memory import MaybeUninit, MutOpaquePointer, forget_deinit
+from std.memory import MaybeUninit, MutOpaquePointer, unsafe_forget_deinit
 from std.reflection import call_location, reflect
 from std.sys import align_of, size_of
 from std.utils._nicheable import (
@@ -69,7 +69,7 @@ struct EmptyOptionalError[T: AnyType](
     """
 
     def write_to(self, mut writer: Some[Writer]):
-        """Write the error to a `Writer`.
+        """Writes the error to a `Writer`.
 
         Args:
             writer: The `Writer` to write to.
@@ -79,7 +79,7 @@ struct EmptyOptionalError[T: AnyType](
         ).fields()
 
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the error to a `Writer`.
+        """Writes the error to a `Writer`.
 
         Args:
             writer: The `Writer` to write to.
@@ -192,7 +192,7 @@ struct Optional[T: AnyType](
 
     @stable(since="1.0")
     def __init__(out self):
-        """Construct an empty `Optional`.
+        """Constructs an empty `Optional`.
 
         Examples:
 
@@ -208,7 +208,7 @@ struct Optional[T: AnyType](
     def __init__(
         out self, var value: Self.T
     ) where conforms_to(Self.T, Movable):
-        """Construct an `Optional` containing a value.
+        """Constructs an `Optional` containing a value.
 
         Args:
             value: The value to store in the `Optional`.
@@ -225,7 +225,7 @@ struct Optional[T: AnyType](
         self._unsafe_element_ptr().unsafe_write(value^)
 
     def __init__[F: def() -> Self.T](out self, *, init_with: F):
-        """Construct an `Optional` holding a value produced in place by `call`.
+        """Constructs an `Optional` holding a value produced in place by `call`.
 
         The value returned by `call` is constructed directly into the
         `Optional`'s storage without being moved, so this is the only way to
@@ -266,7 +266,7 @@ struct Optional[T: AnyType](
     @doc_hidden
     @implicit
     def __init__(out self, value: NoneType._mlir_type):
-        """Construct an empty `Optional`.
+        """Constructs an empty `Optional`.
 
         Args:
             value: Must be exactly `None`.
@@ -282,7 +282,7 @@ struct Optional[T: AnyType](
 
     @implicit
     def __init__(out self, value: NoneType):
-        """Construct an empty `Optional`.
+        """Constructs an empty `Optional`.
 
         Args:
             value: Must be exactly `None`.
@@ -352,7 +352,7 @@ struct Optional[T: AnyType](
     # ===-------------------------------------------------------------------===#
 
     def __is__(self, other: NoneType) -> Bool:
-        """Return `True` if the Optional has no value.
+        """Returns `True` if the Optional has no value.
 
         Args:
             other: The value to compare to (None).
@@ -367,7 +367,7 @@ struct Optional[T: AnyType](
         return not self.__bool__()
 
     def __isnot__(self, other: NoneType) -> Bool:
-        """Return `True` if the Optional has a value.
+        """Returns `True` if the Optional has a value.
 
         Args:
             other: The value to compare to (None).
@@ -382,7 +382,7 @@ struct Optional[T: AnyType](
         return self.__bool__()
 
     def __eq__(self, rhs: type_of(None)) -> Bool:
-        """Return `True` if a value is not present.
+        """Returns `True` if a value is not present.
 
         Args:
             rhs: The `None` value to compare to.
@@ -393,7 +393,7 @@ struct Optional[T: AnyType](
         return self is None
 
     def __eq__(self, rhs: Self) -> Bool where conforms_to(Self.T, Equatable):
-        """Return `True` if this is the same as another `Optional` value,
+        """Returns `True` if this is the same as another `Optional` value,
         meaning both are absent, or both are present and have the same
         underlying value.
 
@@ -413,7 +413,7 @@ struct Optional[T: AnyType](
         return not rhs
 
     def __ne__(self, rhs: type_of(None)) -> Bool:
-        """Return `True` if a value is present.
+        """Returns `True` if a value is present.
 
         Args:
             rhs: The `None` value to compare to.
@@ -428,7 +428,7 @@ struct Optional[T: AnyType](
     # ===-------------------------------------------------------------------===#
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        """Iterate over the Optional's possibly contained value.
+        """Iterates over the Optional's possibly contained value.
 
         Optionals act as a collection of size 0 or 1.
 
@@ -470,7 +470,7 @@ struct Optional[T: AnyType](
 
     @inline(.always)
     def bounds(self) -> Tuple[Int, Optional[Int]]:
-        """Return the bounds of the `Optional`, which is 0 or 1.
+        """Returns the bounds of the `Optional`, which is 0 or 1.
 
         Returns:
             A tuple containing the length (0 or 1) and an `Optional` containing the length.
@@ -496,7 +496,7 @@ struct Optional[T: AnyType](
     @stable(since="1.0")
     @inline(.always)
     def __bool__(self) -> Bool:
-        """Return true if the Optional has a value.
+        """Returns true if the Optional has a value.
 
         Returns:
             True if the `Optional` has a value and False otherwise.
@@ -505,7 +505,7 @@ struct Optional[T: AnyType](
 
     @inline(.always)
     def __invert__(self) -> Bool:
-        """Return False if the `Optional` has a value.
+        """Returns False if the `Optional` has a value.
 
         Returns:
             False if the `Optional` has a value and True otherwise.
@@ -518,7 +518,7 @@ struct Optional[T: AnyType](
     ) raises EmptyOptionalError[Self.T] -> ref[
         Self._InteriorOrigin[origin_of(self)]
     ] Self.T:
-        """Retrieve a reference to the value inside the `Optional`.
+        """Retrieves a reference to the value inside the `Optional`.
 
         Returns:
             A reference to the value inside the `Optional`.
@@ -544,7 +544,7 @@ struct Optional[T: AnyType](
     def write_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable):
-        """Write this `Optional` to a `Writer`.
+        """Writes this `Optional` to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -554,7 +554,7 @@ struct Optional[T: AnyType](
     def write_repr_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable):
-        """Write this `Optional`'s representation to a `Writer`.
+        """Writes this `Optional`'s representation to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -621,7 +621,7 @@ struct Optional[T: AnyType](
     ) where conforms_to(Self.T, DevicePassable) and conforms_to(
         Self.T, Copyable
     ):
-        """Get the human-readable type name for this `Optional` type.
+        """Gets the human-readable type name for this `Optional` type.
 
         Returns:
             A string representation of the type, e.g. `Optional[Int]`.
@@ -634,7 +634,7 @@ struct Optional[T: AnyType](
 
     @inline(.always)
     def value(ref self) -> ref[Self._InteriorOrigin[origin_of(self)]] Self.T:
-        """Retrieve a reference to the value of the `Optional`.
+        """Retrieves a reference to the value of the `Optional`.
 
         Returns:
             A reference to the contained data of the `Optional` as a reference.
@@ -688,7 +688,7 @@ struct Optional[T: AnyType](
         """Moves the element out of the `some` payload, without checking that
         the `Optional` holds one."""
         value = self._unsafe_element_ptr().unsafe_take_pointee()
-        forget_deinit(self._value^)
+        unsafe_forget_deinit(self._value^)
 
     # ===-------------------------------------------------------------------===#
     # EnumLike
@@ -703,7 +703,7 @@ struct Optional[T: AnyType](
 
     @inline(.always)
     def _get_enum_discriminant(self) -> Int:
-        """Return 0 for `none` and 1 for `some`."""
+        """Returns 0 for `none` and 1 for `some`."""
         return 1 if self else 0
 
     @inline(.always)
@@ -712,7 +712,7 @@ struct Optional[T: AnyType](
     ](ref self) -> ref[Self._InteriorOrigin[origin_of(self)]] TypeList[
         Trait=AnyType, Self._enum_case_types
     ]()[id]:
-        """Return a reference to the `some` payload.
+        """Returns a reference to the `some` payload.
 
         Only valid when the discriminant is `1` (`some`).
         """
@@ -757,7 +757,7 @@ struct Optional[T: AnyType](
         return self._unsafe_unchecked_value()
 
     def take(mut self) -> Self.T where conforms_to(Self.T, Movable):
-        """Move the value out of the `Optional`.
+        """Moves the value out of the `Optional`.
 
         Returns:
             The contained data of the `Optional` as an owned T value.
@@ -833,7 +833,7 @@ struct Optional[T: AnyType](
         return value^
 
     def deinit_with[F: def(var Self.T)](deinit self, deinit_func: F, /):
-        """Destroy the value contained in this `Optional` in-place using a
+        """Destroys the value contained in this `Optional` in-place using a
         caller-provided deinitializer function.
 
         This method can be used to destroy `Optional` values whose element
@@ -899,7 +899,7 @@ struct Optional[T: AnyType](
     def or_else(
         deinit self, var default: Self.T
     ) -> Self.T where conforms_to(Self.T, Movable & Deinitable):
-        """Return the underlying value contained in the `Optional` or a default
+        """Returns the underlying value contained in the `Optional` or a default
         value if the `Optional`'s underlying value is not present.
 
         Args:
@@ -1017,7 +1017,7 @@ struct Optional[T: AnyType](
         else:
             # SAFETY:
             # We are `None` therefore we can safely forget self.
-            forget_deinit(self^)
+            unsafe_forget_deinit(self^)
             return None
 
     def and_then[
@@ -1078,7 +1078,7 @@ struct Optional[T: AnyType](
             # would require `T: Deinitable`, ruling out linear `T`.
             # SAFETY:
             # We are `None` therefore we can safely forget self.
-            forget_deinit(self^)
+            unsafe_forget_deinit(self^)
             return None
 
 
@@ -1333,7 +1333,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
 
     @staticmethod
     def get_type_name() -> String:
-        """Get the human-readable type name for this `OptionalReg` type.
+        """Gets the human-readable type name for this `OptionalReg` type.
 
         Returns:
             A string representation of the type, e.g. `OptionalReg[Int]`.
@@ -1346,13 +1346,13 @@ struct OptionalReg[T: TrivialRegisterPassable](
 
     @inline(.always)
     def __init__(out self):
-        """Create an optional with a value of None."""
+        """Creates an optional with a value of None."""
         self = Self(None)
 
     @inline(.always)
     @implicit
     def __init__(out self, value: Self.T):
-        """Create an optional with a value.
+        """Creates an optional with a value.
 
         Args:
             value: The value.
@@ -1366,7 +1366,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
     @inline(.always)
     @implicit
     def __init__(out self, value: NoneType._mlir_type):
-        """Construct an empty Optional.
+        """Constructs an empty Optional.
 
         Args:
             value: Must be exactly `None`.
@@ -1376,7 +1376,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
     @inline(.always)
     @implicit
     def __init__(out self, value: NoneType):
-        """Create an optional without a value from a None literal.
+        """Creates an optional without a value from a None literal.
 
         Args:
             value: The None value.
@@ -1404,7 +1404,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
     # ===-------------------------------------------------------------------===#
 
     def __is__(self, other: NoneType) -> Bool:
-        """Return `True` if the Optional has no value.
+        """Returns `True` if the Optional has no value.
 
         It allows you to use the following syntax: `if my_optional is None:`
 
@@ -1417,7 +1417,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
         return not self.__bool__()
 
     def __isnot__(self, other: NoneType) -> Bool:
-        """Return `True` if the Optional has a value.
+        """Returns `True` if the Optional has a value.
 
         It allows you to use the following syntax: `if my_optional is not None:`
 
@@ -1435,7 +1435,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
 
     @inline(.always)
     def __bool__(self) -> Bool:
-        """Return true if the optional has a value.
+        """Returns true if the optional has a value.
 
         Returns:
             True if the optional has a value and False otherwise.
@@ -1448,7 +1448,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
 
     @inline(.always)
     def value(self) -> Self.T:
-        """Get the optional value.
+        """Gets the optional value.
 
         Returns:
             The contained value.
@@ -1457,7 +1457,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
 
     @inline(.always)
     def unsafe_value(self) -> Self.T:
-        """Get the optional value.
+        """Gets the optional value.
 
         Returns:
             The contained value.
@@ -1477,7 +1477,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
 
     @inline(.always)
     def _get_enum_discriminant(self) -> Int:
-        """Return 0 for `none` and 1 for `some`."""
+        """Returns 0 for `none` and 1 for `some`."""
         return 1 if self else 0
 
     @inline(.always)
@@ -1486,7 +1486,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
     ](ref self) -> ref[origin_of(self)._get_owned_interior["value"]] TypeList[
         Trait=AnyType, Self._enum_case_types
     ]()[id]:
-        """Return a reference to the `some` payload.
+        """Returns a reference to the `some` payload.
 
         Only valid when the discriminant is `1` (`some`).
         """
@@ -1498,7 +1498,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
         )
 
     def or_else(var self, var default: Self.T) -> Self.T:
-        """Return the underlying value contained in the Optional or a default
+        """Returns the underlying value contained in the Optional or a default
         value if the Optional's underlying value is not present.
 
         Args:

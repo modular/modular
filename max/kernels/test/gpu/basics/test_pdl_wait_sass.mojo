@@ -200,9 +200,9 @@ comptime HOST_HAS_SM100 = get_gpu_target()._is_sm_100x_or_newer()
 
 def mha_config[
     kv_dtype: DType, num_q_heads: Int, group: Int
-]() -> FA4Config[kv_dtype, cross_p=True]:
+]() -> FA4Config[kv_dtype]:
     """The 2Q config the dispatcher starts from, before it picks a route."""
-    return FA4Config[kv_dtype, cross_p=True](
+    return FA4Config[kv_dtype](
         num_q_heads=num_q_heads,
         group=group,
         qk_depth=MHA_DEPTH,
@@ -218,7 +218,7 @@ def _mha_kernel_ptx[
     q_desc_shape: Coord,
     kv_dtype: DType,
     out_dtype: DType,
-    cfg: FA4Config[kv_dtype, cross_p=True],
+    cfg: FA4Config[kv_dtype],
     PartitionType: MHAPartitionScheme,
     SinkType: OptionalPointer,
     KVRowOffsetsType: OptionalPointer,
@@ -266,7 +266,7 @@ def _mha_kernel_ptx[
 def mha_ptx[
     kv_dtype: DType,
     out_dtype: DType,
-    cfg: FA4Config[kv_dtype, cross_p=True],
+    cfg: FA4Config[kv_dtype],
     PartitionType: MHAPartitionScheme,
     SinkType: OptionalPointer = NullPointer[kv_dtype],
     KVRowOffsetsType: OptionalPointer = NullPointer[.uint32],
@@ -874,7 +874,7 @@ def test_strict_reports_a_predicated_wait_call() raises:
 def gate_mha[
     kv_dtype: DType,
     //,
-    cfg: FA4Config[kv_dtype, cross_p=True],
+    cfg: FA4Config[kv_dtype],
     PartitionType: MHAPartitionScheme,
     SinkType: OptionalPointer = NullPointer[kv_dtype],
     KVRowOffsetsType: OptionalPointer = NullPointer[.uint32],

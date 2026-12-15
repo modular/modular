@@ -118,7 +118,7 @@ struct Set[
     # ===-------------------------------------------------------------------===#
 
     def __init__(out self) where conforms_to(Self.S, Defaultable):
-        """Construct an empty set."""
+        """Constructs an empty set."""
         self._data = Dict[Self.T, NoneType, Self.S]()
 
     def __init__(
@@ -138,45 +138,45 @@ struct Set[
         self._data = Dict[Self.T, NoneType, Self.S](state=state^)
 
     def __init__(
-        out self, *ts: Self.T, __set_literal__: NoneType = None
+        out self, *values: Self.T, __set_literal__: NoneType = None
     ) where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
         and conforms_to(Self.S, Defaultable)
     ):
-        """Construct a set from initial elements.
+        """Constructs a set from initial elements.
 
         Args:
-            ts: Variadic of elements to add to the set.
+            values: The initial elements of the set.
             __set_literal__: Tell Mojo to use this method for set literals.
         """
         # TODO: Reserve space in this set. Also, take the elements as 'owned'
         # and transfer them into the set to eliminate copyability.
         self._data = Dict[Self.T, NoneType, Self.S]()
-        for t in ts:
-            self.add(t.copy())
+        for value in values:
+            self.add(value.copy())
 
     # TODO: Should take the list owned so we can transfer the elements out.
     def __init__(
-        out self, elements: List[Self.T]
+        out self, values: List[Self.T]
     ) where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
         and conforms_to(Self.S, Defaultable)
     ):
-        """Construct a set from a List of elements.
+        """Constructs a set from a List of values.
 
         Args:
-            elements: A vector of elements to add to the set.
+            values: A list of values to add to the set.
         """
         self = Self()
-        for e in elements:
-            self.add(e.copy())
+        for value in values:
+            self.add(value.copy())
 
     def deinit_with(
         deinit self, deinit_func: Some[def(var Self.T)], /
     ) where conforms_to(Self.S, Deinitable):
-        """Consume the set, deinitializing each element with a closure.
+        """Consumes the set, deinitializing each element with a closure.
 
         Use this to tear down a `Set` whose element type is not
         `Deinitable`.
@@ -196,16 +196,16 @@ struct Set[
     # Operator dunders
     # ===-------------------------------------------------------------------===#
 
-    def __contains__(self, t: Self.T) -> Bool:
-        """Whether or not the set contains an element.
+    def __contains__(self, value: Self.T, /) -> Bool:
+        """Checks whether the set contains an element equal to `value`.
 
         Args:
-            t: The element to check membership in the set.
+            value: The value to look for.
 
         Returns:
-            Whether or not the set contains the element.
+            True if an equal element is present, False otherwise.
         """
-        return t in self._data
+        return value in self._data
 
     def __eq__(
         self, other: Self
@@ -230,7 +230,7 @@ struct Set[
         return True
 
     def __and__(
-        self, other: Self
+        self, rhs: Self
     ) -> Self where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -239,16 +239,16 @@ struct Set[
         """The set intersection operator.
 
         Args:
-            other: Another Set instance to intersect with this one.
+            rhs: Another Set instance to intersect with this one.
 
         Returns:
             A new set containing only the elements which appear in both
-            this set and the `other` set.
+            this set and the `rhs` set.
         """
-        return self.intersection(other)
+        return self.intersection(rhs)
 
     def __iand__(
-        mut self, other: Self
+        mut self, rhs: Self
     ) where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -257,15 +257,15 @@ struct Set[
         """In-place set intersection.
 
         Updates the set to contain only the elements which are already in
-        the set and are also contained in the `other` set.
+        the set and are also contained in the `rhs` set.
 
         Args:
-            other: Another Set instance to intersect with this one.
+            rhs: Another Set instance to intersect with this one.
         """
-        self.intersection_update(other)
+        self.intersection_update(rhs)
 
     def __or__(
-        self, other: Self
+        self, rhs: Self
     ) -> Self where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -274,29 +274,29 @@ struct Set[
         """The set union operator.
 
         Args:
-            other: Another Set instance to union with this one.
+            rhs: Another Set instance to union with this one.
 
         Returns:
             A new set containing any elements which appear in either
-            this set or the `other` set.
+            this set or the `rhs` set.
         """
-        return self.union(other)
+        return self.union(rhs)
 
     def __ior__(
-        mut self, other: Self
+        mut self, rhs: Self
     ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
         """In-place set union.
 
-        Updates the set to contain all elements in the `other` set
+        Updates the set to contain all elements in the `rhs` set
         as well as keeping all elements it already contained.
 
         Args:
-            other: Another Set instance to union with this one.
+            rhs: Another Set instance to union with this one.
         """
-        self.update(other)
+        self.update(rhs)
 
     def __sub__(
-        self, other: Self
+        self, rhs: Self
     ) -> Self where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -305,25 +305,25 @@ struct Set[
         """Set subtraction.
 
         Args:
-            other: Another Set instance to subtract from this one.
+            rhs: Another Set instance to subtract from this one.
 
         Returns:
             A new set containing elements of this set, but not containing
-            any elements which were in the `other` set.
+            any elements which were in the `rhs` set.
         """
-        return self.difference(other)
+        return self.difference(rhs)
 
     def __isub__(
-        mut self, other: Self
+        mut self, rhs: Self
     ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
         """In-place set subtraction.
 
-        Updates the set to remove any elements from the `other` set.
+        Updates the set to remove any elements from the `rhs` set.
 
         Args:
-            other: Another Set instance to subtract from this one.
+            rhs: Another Set instance to subtract from this one.
         """
-        self.difference_update(other)
+        self.difference_update(rhs)
 
     def __le__(
         self, other: Self
@@ -386,7 +386,7 @@ struct Set[
         return len(self) < len(other) and self.issubset(other)
 
     def __xor__(
-        self, other: Self
+        self, rhs: Self
     ) -> Self where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -395,15 +395,15 @@ struct Set[
         """Overloads the ^ operator for sets. Works like as `symmetric_difference` method.
 
         Args:
-            other: The set to find the symmetric difference with.
+            rhs: The set to find the symmetric difference with.
 
         Returns:
             A new set containing the symmetric difference of the two sets.
         """
-        return self.symmetric_difference(other)
+        return self.symmetric_difference(rhs)
 
     def __ixor__(
-        mut self, other: Self
+        mut self, rhs: Self
     ) where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -414,9 +414,9 @@ struct Set[
         Updates the set with the symmetric difference of itself and another set.
 
         Args:
-            other: The set to find the symmetric difference with.
+            rhs: The set to find the symmetric difference with.
         """
-        self.symmetric_difference_update(other)
+        self.symmetric_difference_update(rhs)
 
     # ===-------------------------------------------------------------------===#
     # Trait implementations
@@ -477,7 +477,7 @@ struct Set[
     def write_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Writable):
-        """Write this set to a `Writer`.
+        """Writes this set to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -488,7 +488,7 @@ struct Set[
     def write_repr_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Writable):
-        """Write this set to a `Writer`.
+        """Writes this set to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -538,7 +538,7 @@ struct Set[
     def __iter__(
         ref self,
     ) -> Self.IteratorType[origin_of(self)]:
-        """Iterate over elements of the set, returning immutable references.
+        """Iterates over elements of the set, returning immutable references.
 
         Returns:
             An iterator of immutable references to the set elements.
@@ -563,27 +563,29 @@ struct Set[
             )
         )
 
-    def add(mut self, var t: Self.T) where conforms_to(Self.T, Deinitable):
-        """Add an element to the set.
+    def add(
+        mut self, var value: Self.T, /
+    ) where conforms_to(Self.T, Deinitable):
+        """Adds an element to the set.
 
         Constraints:
-            `T` must be `Deinitable`; adding a duplicate discards the
-            incoming element in place.
+            `T` must be `Deinitable`. Adding a value equal to an existing element
+            replaces that element, destroying it in place.
 
         Args:
-            t: The element to add to the set.
+            value: The element to add to the set.
         """
-        self._data[t^] = None
+        self._data[value^] = None
 
-    def insert(mut self, var t: Self.T) -> Optional[Self.T]:
-        """Insert an element, returning any displaced equal element.
+    def insert(mut self, var value: Self.T, /) -> Optional[Self.T]:
+        """Inserts an element and returns any displaced equal element.
 
         Unlike `add`, a displaced equal element is moved out and returned
         rather than destroyed in place, so this works when `T` is not
         `Deinitable`. The caller owns the returned element.
 
         Args:
-            t: The element to insert into the set.
+            value: The element to insert into the set.
 
         Returns:
             The previously-present equal element if one was displaced,
@@ -593,22 +595,21 @@ struct Set[
         def reap(var entry: DictEntry[Self.T, NoneType]) -> Self.T:
             return entry^.reap_key()
 
-        return self._data.insert(t^, None).map(reap)
+        return self._data.insert(value^, None).map(reap)
 
     def remove(
-        mut self, t: Self.T
+        mut self, value: Self.T, /
     ) raises where conforms_to(Self.T, Deinitable):
-        """Remove an element from the set.
+        """Removes an element from the set.
 
         Constraints:
-            `T` must be `Deinitable`; the removed element is destroyed
-            in place.
+            `T` must be `Deinitable`; the removed element is destroyed in place.
 
         Args:
-            t: The element to remove from the set.
+            value: The value to look for and remove.
 
         Raises:
-            If the element isn't in the set to remove.
+            If the set contains no element equal to `value`.
         """
         # TODO(MOCO-4295): the `where` clause narrows `Self.T` to a deletable
         # subtype that no longer unifies with the backing dict's
@@ -621,7 +622,7 @@ struct Set[
                 ],
                 origin_of(self._data),
             ]
-        ](Pointer(to=self._data))[].pop(t)
+        ](Pointer(to=self._data))[].pop(value)
 
     def pop(mut self) raises -> Self.T:
         """Remove any one item from the set, and return it.
@@ -641,7 +642,7 @@ struct Set[
             raise "Pop on empty set"
 
     def union(
-        self, other: Self
+        self, other: Self, /
     ) -> Self where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -663,7 +664,7 @@ struct Set[
         return result^
 
     def intersection(
-        self, other: Self
+        self, other: Self, /
     ) -> Self where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -686,7 +687,7 @@ struct Set[
         return result^
 
     def difference(
-        self, other: Self
+        self, other: Self, /
     ) -> Self where conforms_to(Self.T, Copyable) and conforms_to(
         Self.T, Deinitable
     ) where conforms_to(Self.S, Copyable):
@@ -706,7 +707,7 @@ struct Set[
         return result^
 
     def update(
-        mut self, other: Self
+        mut self, other: Self, /
     ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
         """In-place set update.
 
@@ -720,7 +721,7 @@ struct Set[
             self.add(e.copy())
 
     def intersection_update(
-        mut self, other: Self
+        mut self, other: Self, /
     ) where conforms_to(Self.T, Copyable) and conforms_to(
         Self.T, Deinitable
     ) where conforms_to(Self.S, Copyable & Deinitable):
@@ -750,7 +751,7 @@ struct Set[
                 self.discard(e)
 
     def difference_update(
-        mut self, other: Self
+        mut self, other: Self, /
     ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
         """In-place set subtraction.
 
@@ -766,8 +767,10 @@ struct Set[
             except:
                 pass
 
-    def issubset(self, other: Self) -> Bool where conforms_to(Self.T, Copyable):
-        """Check if this set is a subset of another set.
+    def issubset(
+        self, other: Self, /
+    ) -> Bool where conforms_to(Self.T, Copyable):
+        """Checks if this set is a subset of another set.
 
         Args:
             other: Another Set instance to check against.
@@ -785,9 +788,9 @@ struct Set[
         return True
 
     def isdisjoint(
-        self, other: Self
+        self, other: Self, /
     ) -> Bool where conforms_to(Self.T, Copyable):
-        """Check if this set is disjoint with another set.
+        """Checks if this set is disjoint with another set.
 
         Args:
             other: Another Set instance to check against.
@@ -802,9 +805,9 @@ struct Set[
         return True
 
     def issuperset(
-        self, other: Self
+        self, other: Self, /
     ) -> Bool where conforms_to(Self.T, Copyable):
-        """Check if this set is a superset of another set.
+        """Checks if this set is a superset of another set.
 
         Args:
             other: Another Set instance to check against.
@@ -822,7 +825,7 @@ struct Set[
         return True
 
     def symmetric_difference(
-        self, other: Self
+        self, other: Self, /
     ) -> Self where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -849,7 +852,7 @@ struct Set[
         return result^
 
     def symmetric_difference_update(
-        mut self, other: Self
+        mut self, other: Self, /
     ) where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -862,15 +865,17 @@ struct Set[
         """
         self = self.symmetric_difference(other)
 
-    def discard(mut self, value: Self.T) where conforms_to(Self.T, Deinitable):
-        """Remove a value from the set if it exists. Pass otherwise.
+    def discard(
+        mut self, value: Self.T, /
+    ) where conforms_to(Self.T, Deinitable):
+        """Removes an element from the set if present.
 
         Constraints:
             `T` must be `Deinitable`; a removed element is destroyed
             in place.
 
         Args:
-            value: The element to remove from the set.
+            value: The value to look for and remove.
         """
         try:
             self._data.pop(value)
@@ -890,7 +895,7 @@ struct Set[
         self._data.clear()
 
     def clear_with(mut self, destroy_func: Some[def(var Self.T)], /):
-        """Remove all elements, disposing each with a closure.
+        """Removes all elements, disposing each with a closure.
 
         The closure counterpart of `clear`: instead of destroying each element
         in place, it hands each element to `destroy_func`. Use this to clear a

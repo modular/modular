@@ -15,7 +15,6 @@ sized, and that an artifact stores them as hashed ``model`` roles."""
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import unittest.mock
 from pathlib import Path
@@ -25,16 +24,11 @@ import pytest
 from max._artifact import overlap_helpers
 from max._artifact.model_artifact import ModelArtifact
 from max._artifact.overlap_helpers import (
-    REALIZE_INPLACE_MEF,
-    SPEC_REALIZE_INPLACE_MEF,
-    SPEC_REALIZE_MIXED_INPLACE_MEF,
     HelperRole,
     SpecFeed,
     artifact_helper_builds,
     attention_cache_count,
     compile_helpers,
-    helper_builds,
-    spec_realize_inplace_dp_graph_name,
 )
 from max._artifact.pipeline_modules import PipelineModules
 from max._artifact.serialization import deserialize, serialize
@@ -51,30 +45,11 @@ from max.nn.kv_cache import (
 )
 from max.tensor.sharding import BufferLayout
 
-_PLAIN = 4
-
 
 def _tree(**children: object) -> MultiKVCacheParams:
     tree = unittest.mock.MagicMock(spec=MultiKVCacheParams)
     tree.children = children
     return tree
-
-
-def test_the_plain_helpers_are_shipped_without_a_spec_feed() -> None:
-    names = [helper.name for helper in helper_builds(None)]
-    assert len(names) == _PLAIN
-    assert "overlap-realize-future-tokens.mef" not in names
-    assert REALIZE_INPLACE_MEF in names
-    assert all(helper.n_devices == 1 for helper in helper_builds(None))
-
-
-def test_a_registry_spec_feed_spans_the_export_devices() -> None:
-    builds = helper_builds(
-        SpecFeed(tp=2, kv_groups=3, dp=2, next_draft_dtype=DType.int32)
-    )
-    by_name = {helper.name: helper for helper in builds}
-    assert by_name[SPEC_REALIZE_INPLACE_MEF].n_devices == 2
-    assert by_name[SPEC_REALIZE_MIXED_INPLACE_MEF].n_devices == 2
 
 
 def test_attention_caches_are_counted_without_recurrent_state() -> None:
@@ -107,21 +82,24 @@ def test_a_sampled_artifact_ships_the_token_feed() -> None:
     assert len(graph.inputs) == 3
 
 
-@pytest.mark.parametrize("dp", [0, 1, 4])
+@pytest.mark.parametrize("dp", [1, 4])
 def test_a_speculative_artifact_ships_its_one_feed_sliced_by_replica(
     dp: int,
 ) -> None:
     (helper,) = artifact_helper_builds(SpecFeed(tp=4, kv_groups=2, dp=dp))
     assert helper.name == _FEED
     assert helper.n_devices == 4
-    graph = helper.build([DeviceRef.CPU()] * 4)
+    devices = [DeviceRef.GPU(i) for i in range(4)]
+    graph = helper.build(devices)
     # Every layout takes the replica bounds last, one more than the
     # replicas: a tensor-parallel export is one replica.
     bounds = graph.inputs[-1].tensor
-    assert int(bounds.shape[0]) == max(dp, 1) + 1
-    # Tokens, drafts, then each (group, device) cache length.
+    assert int(bounds.shape[0]) == dp + 1
+    # Tokens, drafts, then each (group, device) cache length, group-major and
+    # device-minor, each on its own device.
     caches = [value.buffer for value in graph.inputs[2 : 2 + 2 * 4]]
     assert all(cache.dtype == DType.uint32 for cache in caches)
+    assert [cache.device for cache in caches] == devices * 2
 
 
 def test_the_artifact_feed_advances_positions_for_an_mrope_graph() -> None:
@@ -206,13 +184,11 @@ def test_the_token_feed_lands_each_token_at_its_offset() -> None:
     np.testing.assert_array_equal(tokens, [0, 0, 0, 7, 8])
 
 
-@pytest.mark.parametrize("packed", [False, True], ids=["inplace", "mixed"])
-def test_the_scored_feed_scatters_each_rows_scores(packed: bool) -> None:
-    """The `_scores` builds land the previous step's draft scores beside its
+def test_the_scored_feed_scatters_each_rows_scores() -> None:
+    """The `_scores` build lands the previous step's draft scores beside its
     drafts: each surviving row's leading k scores at its flat offset in the
     scores destination, a wider previous step trimmed to k, and a departed
-    row skipped — the same scatter for the in-place and mixed builds, whose
-    only difference is where the bonus token lands."""
+    row skipped."""
     feed = SpecFeed(
         tp=1,
         kv_groups=1,
@@ -220,8 +196,7 @@ def test_the_scored_feed_scatters_each_rows_scores(packed: bool) -> None:
         next_draft_dtype=DType.int32,
         draft_scores=True,
     )
-    build = feed.packed_build() if packed else feed.build()
-    graph = build([DeviceRef.from_device(CPU())])
+    graph = feed.packed_build()([DeviceRef.from_device(CPU())])
     # Two previous rows survive into a 3-row batch; the departed third gets the
     # OOB sentinel the scatter skips, and the 3 previous drafts trim to k=2.
     drafts = np.zeros((3, 2), dtype=np.int64)
@@ -236,43 +211,25 @@ def test_the_scored_feed_scatters_each_rows_scores(packed: bool) -> None:
     )
     row_map = np.array([1, 2, 3], dtype=np.int64)
     splits = np.array([0, 3], dtype=np.int64)
-    if not packed:
-        tokens = np.zeros(3, dtype=np.int64)
-        _executed(
-            graph,
-            tokens,
-            drafts,
-            scores,
-            cache,
-            accepted,
-            next_tokens,
-            next_drafts,
-            prev_scores,
-            row_map,
-            splits,
-        )
-        # The bonus token lands at its row; the departed row's is skipped.
-        np.testing.assert_array_equal(tokens, [0, 7, 8])
-    else:
-        tokens = np.zeros(10, dtype=np.int64)
-        # Row 0's bonus token lands at packed token offset 4, row 1's at 7;
-        # 10 is the skip sentinel for a 10-token input.
-        offsets = np.array([4, 7, 10], dtype=np.int64)
-        _executed(
-            graph,
-            tokens,
-            drafts,
-            scores,
-            cache,
-            accepted,
-            next_tokens,
-            next_drafts,
-            prev_scores,
-            row_map,
-            offsets,
-            splits,
-        )
-        np.testing.assert_array_equal(tokens, [0] * 4 + [7, 0, 0, 8, 0, 0])
+    tokens = np.zeros(10, dtype=np.int64)
+    # Row 0's bonus token lands at packed token offset 4, row 1's at 7; 10 is
+    # the skip sentinel for a 10-token input.
+    offsets = np.array([4, 7, 10], dtype=np.int64)
+    _executed(
+        graph,
+        tokens,
+        drafts,
+        scores,
+        cache,
+        accepted,
+        next_tokens,
+        next_drafts,
+        prev_scores,
+        row_map,
+        offsets,
+        splits,
+    )
+    np.testing.assert_array_equal(tokens, [0] * 4 + [7, 0, 0, 8, 0, 0])
     # Drafts and scores take the same path: each surviving row's leading k, at
     # its row in the drafts and its flat offset (row k stride) in the scores.
     np.testing.assert_array_equal(drafts, [[0, 0], [1, 2], [4, 5]])
@@ -282,27 +239,6 @@ def test_the_scored_feed_scatters_each_rows_scores(packed: bool) -> None:
     # The cache lengths bump by each surviving row's accepted count plus
     # one, sliced by the one replica's whole-batch bounds.
     np.testing.assert_array_equal(cache, [10, 12, 13])
-
-
-def test_a_scored_feed_builds_the_scores_graph() -> None:
-    """A per-row verify boot's feed also scatters the previous step's draft
-    scores, under the ``_scores`` name the boot's gate demands."""
-    devices = [DeviceRef.CPU()] * 8
-    plain = SpecFeed(tp=8, kv_groups=6, dp=8, next_draft_dtype=DType.int32)
-    scored = dataclasses.replace(plain, draft_scores=True)
-    assert scored.build()(devices).name == spec_realize_inplace_dp_graph_name(
-        8, 6, DType.int32, draft_scores=True
-    )
-    assert len(scored.build()(devices).inputs) == (
-        len(plain.build()(devices).inputs) + 2
-    )
-
-
-def test_the_tensor_parallel_feed_refuses_draft_scores() -> None:
-    """The tensor-parallel feed has no scores destination, so asking it for
-    scores fails at construction instead of building a feed without them."""
-    with pytest.raises(ValueError, match="draft_scores requires"):
-        SpecFeed(tp=8, kv_groups=6, draft_scores=True)
 
 
 def _stub_compile(monkeypatch: pytest.MonkeyPatch) -> list[int]:

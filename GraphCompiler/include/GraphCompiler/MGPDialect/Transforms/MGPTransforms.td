@@ -548,7 +548,7 @@ def OutlineModelsToCallables : Pass<"mgp-outline-models-to-callables", "mlir::Mo
         %1 = mgp.context.create 2
         %2 = mgp.runtime.create %0, %1[0]
         %3 = mgp.module.load %2, %1[0] [0], ...
-        %4 = mgp.string.create "foo" : !mgp.opaque<"mojo_string">
+        %4 = mgp.string.create "foo" : !mgp.string
         %5 = mgp.buffer.constant.external %3, %arg0[%4, 80, align 16 placeholder true] ...
         %6 = mgp.buffer.cache %0, %1[1], %5
         mef.output %6, %1, %arg0, %arg1
@@ -579,12 +579,12 @@ def OutlineModelsToCallables : Pass<"mgp-outline-models-to-callables", "mlir::Mo
     AFTER:
     ```mlir
     module {
-      mef.callable @exp$init(..., %arg2: !mgp.opaque<"mojo_string">) -> (
+      mef.callable @exp$init(..., %arg2: !mgp.string) -> (
         !mef.chain,
         !mgp.context,
-        !mgp.opaque<"weights_registry">,
+        !mgp.weights_registry,
         !mgp.device_context<<"cpu", 0>>,
-        !mgp.opaque<"mojo_string">
+        !mgp.string
       ) {
         %0 = grt.chain.create ()
         %1 = mgp.context.create 2
@@ -600,12 +600,12 @@ def OutlineModelsToCallables : Pass<"mgp-outline-models-to-callables", "mlir::Mo
         mef.output %7, %1, %arg0, %arg1, %arg2
               : !mef.chain,
                 !mgp.context,
-                !mgp.opaque<"weights_registry">,
+                !mgp.weights_registry,
                 !mgp.device_context<<"cpu", 0>>,
-                !mgp.opaque<"mojo_string"> // added context to pass to exec
+                !mgp.string // added context to pass to exec
       }
       mef.callable @exp$exec(/* implicits */...,
-        %arg4: !mgp.opaque<"mojo_string">,
+        %arg4: !mgp.string,
         %arg5: !mgp.tensor<4x5xf32>,
         %arg6: index)
       -> (!mef.chain, !mgp.tensor<4x5xf32>) {
@@ -613,25 +613,25 @@ def OutlineModelsToCallables : Pass<"mgp-outline-models-to-callables", "mlir::Mo
         mef.output %arg0, %3 : !mef.chain, !mgp.tensor<4x5xf32>
       }
       mef.callable @main$init(
-        %arg0: !mgp.opaque<"weights_registry">,
+        %arg0: !mgp.weights_registry,
         %arg1: !mgp.device_context<<"cpu", 0>>)
       -> (...) {
         %0 = grt.chain.create ()
         %1 = mgp.context.create 1
         %2 = mgp.runtime.create %0, %1[0]
         %3 = mgp.module.load %2, %1[0] [0], ...
-        %4 = mgp.string.create "prefix" : !mgp.opaque<"mojo_string">
+        %4 = mgp.string.create "prefix" : !mgp.string
         %5:5 = grt.invoke @exp$init(%arg0, %arg1, %4)
         mef.output %3, %1, %arg0, %arg1, %5#0, %5#1, %5#2, %5#3, %5#4
             : !mef.chain,
               !mgp.context,
-              !mgp.opaque<"weights_registry">,
+              !mgp.weights_registry,
               !mgp.device_context<<"cpu", 0>>, // main's forwarded implicits
               !mef.chain,
               !mgp.context,
-              !mgp.opaque<"weights_registry">,
+              !mgp.weights_registry,
               !mgp.device_context<<"cpu", 0>>, // exp's forwarded implicits
-              !mgp.opaque<"mojo_string"> // exp's SSA prefix for all placeholder
+              !mgp.string // exp's SSA prefix for all placeholder
                                          // accesses to weights registry
       }
       mef.callable @main$exec(

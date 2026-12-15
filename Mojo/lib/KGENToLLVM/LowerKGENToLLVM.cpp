@@ -570,6 +570,7 @@ static LogicalResult convertLLVMMetadata(LLVM::LLVMFuncOp func, FuncType sig,
       break;
 
     case ArgConvention::ImmReg:
+    case ArgConvention::DeinitReg:
     case ArgConvention::OwnedReg:
       // An initialized value is `noundef` unless it has bits that are never
       // written.

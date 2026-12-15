@@ -31,6 +31,7 @@ from .checkpoint import mtp_quantization_config
 
 __all__ = [
     "VISION_WEIGHT_PREFIX",
+    "glm5_next_dfly_weight_rules",
     "glm5_next_mtp_weight_rules",
     "glm5_next_weight_rules",
     "glm5_next_with_mtp_weight_rules",
@@ -217,6 +218,37 @@ def glm5_next_mtp_weight_rules(
         WeightRenaming(layer, "decoder_layer."),
         Ignore(
             r"^(?:model|lm_head)\.",
+            reason="the target's weights, which the target's rules name",
+        ),
+    )
+
+
+def glm5_next_dfly_weight_rules(
+    huggingface_config: PretrainedConfig,
+) -> Sequence[WeightRule]:
+    """Returns the rules that name the DFly2 drafter as its module does.
+
+    The drafter ships in its own checkpoint, whose layers sit under
+    ``model.layers.`` beside the target's own spelling. Its embedding and
+    head are the target's, which the proposer shares.
+
+    Args:
+        huggingface_config: The drafter checkpoint's config.
+    """
+    return (
+        # The mHC sites and the MLA projections, the target's own spellings.
+        *_layer_rules(huggingface_config),
+        WeightRenaming(r"^model\.layers\.", "layers."),
+        # The attentive term nests under ``attention.``; the
+        # specific rule must fire before the general one.
+        WeightRenaming(
+            r"^model\.hidden_correction\.attention\.", "hidden_correction."
+        ),
+        WeightRenaming(r"^model\.hidden_correction\.", "hidden_correction."),
+        WeightRenaming(r"^model\.mtp_fusion\.", "mtp_fusion."),
+        WeightRenaming(r"^model\.final_norm\.", "final_norm."),
+        Ignore(
+            r"^(?:model\.(?:embed_tokens|norm|visual)|lm_head)\.",
             reason="the target's weights, which the target's rules name",
         ),
     )

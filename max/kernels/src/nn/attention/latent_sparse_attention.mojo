@@ -59,11 +59,7 @@ from max.gpu import WARP_SIZE, block_idx, lane_id, warp_id
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import _is_sm10x_gpu, is_cpu
 import max.gpu.primitives.warp as warp
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 
 from kv_cache.types import (
     KVCacheStaticParams,
@@ -95,8 +91,8 @@ def _batch_of_row(
     var r = UInt32(row)
     for b in range(num_batches):
         if (
-            r >= row_offsets[unsafe_offset=b]
-            and r < row_offsets[unsafe_offset=b + 1]
+            r >= row_offsets.unsafe_offset(b)[]
+            and r < row_offsets.unsafe_offset(b + 1)[]
         ):
             return b
     return 0
@@ -189,7 +185,7 @@ def _latent_sparse_attention_gpu_kernel[
     with PDL():
         var b = _batch_of_row(t, row_offsets, Int(num_batches))
         var pos = (
-            swa_cache.cache_length(b) + t - Int(row_offsets[unsafe_offset=b])
+            swa_cache.cache_length(b) + t - Int(row_offsets.unsafe_offset(b)[])
         )
         comptime for i in range(heads_per_warp):
             var h = h0 + i
@@ -210,9 +206,9 @@ def _latent_sparse_attention_gpu_kernel[
 
         for j in range(Int(num_comp)):
             var e = Int(
-                comp_indices[
-                    unsafe_offset=t * Int(idx_stride0) + j * Int(idx_stride1)
-                ]
+                comp_indices.unsafe_offset(
+                    t * Int(idx_stride0) + j * Int(idx_stride1)
+                )[]
             )
             if e < 0:
                 continue
@@ -224,7 +220,7 @@ def _latent_sparse_attention_gpu_kernel[
         comptime for i in range(heads_per_warp):
             var h = h0 + i
             if h < nh:
-                var den = l[i] + exp(attn_sink[unsafe_offset=h] - m[i])
+                var den = l[i] + exp(attn_sink.unsafe_offset(h)[] - m[i])
                 out_ptr.unsafe_store(
                     t * Int(out_stride0) + h * Int(out_stride1) + d0,
                     (acc[i] / den).cast[out_type](),
@@ -247,19 +243,19 @@ def _cpu_attend[
     var s = Float32(0)
     for d in range(head_dim):
         s += (
-            qh[unsafe_offset=d]
+            qh.unsafe_offset(d)[]
             * cache.load[width=1, output_dtype=.float32](b, 0, key, d)[0]
         )
     if s > m:
         var corr = exp(m - s)
         l *= corr
         for d in range(head_dim):
-            acc[unsafe_offset=d] *= corr
+            acc.unsafe_offset(d)[] *= corr
         m = s
     var p = exp(s - m)
     l += p
     for d in range(head_dim):
-        acc[unsafe_offset=d] += (
+        acc.unsafe_offset(d)[] += (
             p * cache.load[width=1, output_dtype=.float32](b, 0, key, d)[0]
         )
 
@@ -301,35 +297,35 @@ def _latent_sparse_attention_cpu[
     for t in range(num_rows):
         var b = _batch_of_row(t, row_offsets, num_batches)
         var pos = (
-            swa_cache.cache_length(b) + t - Int(row_offsets[unsafe_offset=b])
+            swa_cache.cache_length(b) + t - Int(row_offsets.unsafe_offset(b)[])
         )
         var start = max(pos - window + 1, 0)
         for h in range(num_heads):
             for d in range(head_dim):
-                qh[unsafe_offset=d] = (
-                    q_ptr[unsafe_offset=t * q_stride0 + h * q_stride1 + d].cast[
-                        DType.float32
-                    ]()
+                qh.unsafe_offset(d)[] = (
+                    q_ptr.unsafe_offset(
+                        t * q_stride0 + h * q_stride1 + d
+                    )[].cast[DType.float32]()
                     * scale
                 )
-                acc[unsafe_offset=d] = 0
+                acc.unsafe_offset(d)[] = 0
             var m = min_or_neg_inf[DType.float32]()
             var l = Float32(0)
             for p in range(start, pos + 1):
                 _cpu_attend(swa_cache, b, p, head_dim, qh, acc, m, l)
             for j in range(num_comp):
                 var e = Int(
-                    comp_indices[
-                        unsafe_offset=t * idx_stride0 + j * idx_stride1
-                    ]
+                    comp_indices.unsafe_offset(
+                        t * idx_stride0 + j * idx_stride1
+                    )[]
                 )
                 if e >= 0:
                     _cpu_attend(comp_cache, b, e, head_dim, qh, acc, m, l)
-            var den = l + exp(attn_sink[unsafe_offset=h] - m)
+            var den = l + exp(attn_sink.unsafe_offset(h)[] - m)
             for d in range(head_dim):
-                out_ptr[unsafe_offset=t * out_stride0 + h * out_stride1 + d] = (
-                    acc[unsafe_offset=d] / den
-                ).cast[out_type]()
+                out_ptr.unsafe_offset(
+                    t * out_stride0 + h * out_stride1 + d
+                )[] = (acc.unsafe_offset(d)[] / den).cast[out_type]()
     dealloc(acc_alloc^)
     dealloc(qh_alloc^)
 
@@ -377,25 +373,25 @@ def _sm100_decode_plan_kernel[
     with PDL():
         var b = _batch_of_row(t, row_offsets, Int(num_batches))
         var pos = (
-            swa_cache.cache_length(b) + t - Int(row_offsets[unsafe_offset=b])
+            swa_cache.cache_length(b) + t - Int(row_offsets.unsafe_offset(b)[])
         )
 
         for c0 in range(0, nc, WARP_SIZE):
             var j = c0 + lane
             var e = Int32(-1)
             if j < nc:
-                e = comp_indices[
-                    unsafe_offset=t * Int(idx_stride0) + j * Int(idx_stride1)
-                ]
+                e = comp_indices.unsafe_offset(
+                    t * Int(idx_stride0) + j * Int(idx_stride1)
+                )[]
             var valid = Int32(1) if e >= 0 else Int32(0)
             var slot = count + Int(warp.prefix_sum[exclusive=True](valid))
             if e >= 0:
-                comp_rows[unsafe_offset=out_base + slot] = Int32(
+                comp_rows.unsafe_offset(out_base + slot)[] = Int32(
                     comp_cache.row_idx(UInt32(b), UInt32(e))
                 )
             count += Int(warp.sum(valid))
         for j in range(count + lane, Int(comp_stride), WARP_SIZE):
-            comp_rows[unsafe_offset=out_base + j] = -1
+            comp_rows.unsafe_offset(out_base + j)[] = -1
 
         var start = max(pos - window + 1, 0)
         for i in range(lane, window, WARP_SIZE):
@@ -403,18 +399,18 @@ def _sm100_decode_plan_kernel[
             var r = Int32(-1)
             if p <= pos:
                 r = Int32(swa_cache.row_idx(UInt32(b), UInt32(p)))
-            win_rows[unsafe_offset=t * window + i] = r
+            win_rows.unsafe_offset(t * window + i)[] = r
 
         if lane == 0:
-            comp_len[unsafe_offset=t] = Int32(count)
-            win_len[unsafe_offset=t] = Int32(pos - start + 1)
-            row_batches[unsafe_offset=t] = UInt32(t)
-            row_lengths[unsafe_offset=t] = UInt32(count)
+            comp_len.unsafe_offset(t)[] = Int32(count)
+            win_len.unsafe_offset(t)[] = Int32(pos - start + 1)
+            row_batches.unsafe_offset(t)[] = UInt32(t)
+            row_lengths.unsafe_offset(t)[] = UInt32(count)
             if t == 0:
-                row_batches[unsafe_offset=Int(num_rows)] = UInt32(num_rows)
-                scalar_args[unsafe_offset=0] = Int64(num_rows)
-                scalar_args[unsafe_offset=1] = 1
-                scalar_args[unsafe_offset=2] = 0
+                row_batches.unsafe_offset(Int(num_rows))[] = UInt32(num_rows)
+                scalar_args.unsafe_offset(0)[] = Int64(num_rows)
+                scalar_args.unsafe_offset(1)[] = 1
+                scalar_args.unsafe_offset(2)[] = 0
 
 
 def _flat_row_view[
@@ -555,9 +551,11 @@ def _latent_sparse_attention_sm100[
         Int32(comp_stride),
         Int32(idx_stride0),
         Int32(idx_stride1),
-        grid_dim=num_rows,
-        block_dim=ctx.default_device_info.warp_size,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=num_rows,
+            block_dim=ctx.default_device_info.warp_size,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
     # FIXME: These views are disjoint cache leaves, but origin tracking cannot
@@ -953,7 +951,9 @@ def latent_sparse_attention_ragged_paged_portable[
             Int32(idx_stride0),
             Int32(idx_stride1),
             scale,
-            grid_dim=(num_rows, ceildiv(num_heads, heads_per_block)),
-            block_dim=warp_size * warps_per_block,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(num_rows, ceildiv(num_heads, heads_per_block)),
+                block_dim=warp_size * warps_per_block,
+                pdl_level=PDLLevel.ON,
+            ),
         )

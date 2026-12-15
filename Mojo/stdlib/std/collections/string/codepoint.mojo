@@ -105,7 +105,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
 
     @inline(.always)
     def __init__(out self, *, unsafe_unchecked_codepoint: UInt32):
-        """Construct a `Codepoint` from a code point value without checking that it
+        """Constructs a `Codepoint` from a code point value without checking that it
         falls in the valid range.
 
         Safety:
@@ -125,7 +125,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
 
     @inline(.always)
     def __init__(out self, codepoint: UInt8):
-        """Construct a `Codepoint` from a single byte value.
+        """Constructs a `Codepoint` from a single byte value.
 
         This constructor cannot fail because non-negative 8-bit integers are
         valid Unicode scalar values.
@@ -137,7 +137,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
 
     @inline(.nodebug)
     def __init__(out self, lit: StringLiteral):
-        """Construct a `Codepoint` from a single-codepoint `StringLiteral`.
+        """Constructs a `Codepoint` from a single-codepoint `StringLiteral`.
 
         This constructor validates at compile-time that the literal contains
         exactly one Unicode codepoint, and computes the codepoint value as a
@@ -193,7 +193,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
             comptime assert False, "Cannot construct an empty codepoint"
 
     def __init__(out self, string: StringSpan) raises:
-        """Construct a `Codepoint` from a single-codepoint string.
+        """Constructs a `Codepoint` from a single-codepoint string.
 
         Args:
             string: The input string, which must contain exactly one codepoint.
@@ -237,7 +237,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
 
     @staticmethod
     def from_u32(codepoint: UInt32) -> Optional[Self]:
-        """Construct a `Codepoint` from a code point value. Returns None if the
+        """Constructs a `Codepoint` from a code point value. Returns None if the
         provided `codepoint` is not in the valid range.
 
         Args:
@@ -385,7 +385,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
     # ===-------------------------------------------------------------------===#
 
     def __lt__(self, other: Self) -> Bool:
-        """Return True if this character is less than a different codepoint value from
+        """Returns True if this character is less than a different codepoint value from
         `other`.
 
         Args:
@@ -412,7 +412,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
 
     def write_to(self, mut w: Some[Writer]):
         """
-        Write a string representation of this `Codepoint` to the given writer.
+        Writes a string representation of this `Codepoint` to the given writer.
 
         Args:
             w: The object to write to.
@@ -424,7 +424,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the repr of this `Codepoint` to a writer.
+        """Writes the repr of this `Codepoint` to a writer.
 
         Writes the codepoint in the format `Codepoint(N)` where N is the
         Unicode scalar value.
@@ -613,7 +613,7 @@ struct Codepoint(Comparable, ImplicitlyCopyable, Intable, Movable, Writable):
     def unsafe_write_utf8[
         optimize_ascii: Bool = True, branchless: Bool = False
     ](self, ptr: MutPointer[Byte, ...]) -> Int:
-        """Shift unicode to utf8 representation.
+        """Shifts unicode to utf8 representation.
 
         Parameters:
             optimize_ascii: Optimize for languages with mostly ASCII characters.

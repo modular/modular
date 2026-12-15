@@ -1,0 +1,26 @@
+# Files under plugins/dragonfly that keep their owner's notice instead of the
+# MAX License header. utils/lint-copyright-notices.py checks that each listed
+# file carries every `header` line near its top and no Modular notice, and
+# that no unlisted file carries one of these notices. packaging/NOTICE
+# describes the same files for users; keep the two in sync.
+
+[[license]]
+name = "Qualcomm Cloud AI SDK"
+paths = [
+    "qaic_sdk/include/**",
+    "qaic_sdk/qaic_sdk/**",
+]
+header = [
+    "Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.",
+    "Confidential and Proprietary - Qualcomm Technologies, Inc.",
+    "This file is not covered by the MAX License.",
+]
+
+[[license]]
+name = "Qualcomm QHLHub (BSD-3-Clause-Clear)"
+paths = ["qaic_plugin/mojo/qaic_std/_qhmath/**"]
+header = [
+    "Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.",
+    "SPDX-License-Identifier: BSD-3-Clause-Clear",
+    "This file is not covered by the MAX License.",
+]

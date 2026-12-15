@@ -553,8 +553,12 @@ def main() raises:
             test_row_amax_quantization[1856, relu2](ctx, [40, 40, 40], 1, True)
             # A width that does not fill its last 64-column scale tile.
             test_row_amax_quantization[352, relu2](ctx, [100, 60], 0, False)
+            # A width that fills most of the register cache.
+            test_row_amax_quantization[4608, relu2](ctx, [70, 3], 0, False)
+            # The widest row the register cache holds.
+            test_row_amax_quantization[6144, relu2](ctx, [70, 3], 0, False)
             # A row too wide for the kernel's register cache, read twice.
-            test_row_amax_quantization[3264, relu2](ctx, [70, 3], 0, False)
+            test_row_amax_quantization[6152, relu2](ctx, [70, 3], 0, False)
 
         # Decode routing: many experts holding a few rows each.
         var decode = List[Int]()
@@ -562,6 +566,7 @@ def main() raises:
             decode.append(1 + (i % 5) * 7 if i % 2 == 0 else 0)
         comptime for relu2 in [False, True]:
             test_row_amax_quantization[2688, relu2](ctx, decode, 6, True)
+        test_row_amax_quantization[4608, False](ctx, decode, 1, True)
 
         # Row scales written through a strided view (stride 4), and block
         # scales through a view with a 512-byte gap between M tiles.

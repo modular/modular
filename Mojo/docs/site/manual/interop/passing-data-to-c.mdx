@@ -121,8 +121,8 @@ def main() raises:
     # char *fgets(char *buf, int size, FILE *stream);
     _ = external_call[
         "fgets", Optional[Pointer[c_char, MutUnsafeUntrackedOrigin]]
-    ](line.unsafe_ptr(), c_int(len(line)), file)
-    var text = CStringSpan(unsafe_from_ptr=line.unsafe_ptr())
+    ](line.ptr(), c_int(len(line)), file)
+    var text = CStringSpan(unsafe_from_ptr=line.ptr())
     print(String(from_utf8=text.as_bytes()), end="")
     # int fclose(FILE *stream);
     _ = external_call["fclose", c_int](file)
@@ -220,7 +220,7 @@ def main():
     var key = Array[UInt8, 16](fill=0)
     # int getentropy(void *buf, size_t len);
     var status = external_call["getentropy", c_int](
-        key.unsafe_ptr(), c_size_t(len(key))
+        key.ptr(), c_size_t(len(key))
     )
     print(status, key[0], key[15])  # 0, then two random bytes
 ```
@@ -279,10 +279,10 @@ def main() raises:
     var name = Array[c_char, 256](fill=0)
     # int gethostname(char *name, size_t len);
     var status = external_call["gethostname", c_int](
-        name.unsafe_ptr(), c_size_t(len(name) - 1)
+        name.ptr(), c_size_t(len(name) - 1)
     )
     if status == 0:
-        var text = CStringSpan(unsafe_from_ptr=name.unsafe_ptr())
+        var text = CStringSpan(unsafe_from_ptr=name.ptr())
         print(String(from_utf8=text.as_bytes()))
 ```
 

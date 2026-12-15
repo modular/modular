@@ -112,6 +112,8 @@ static StringRef stringifyExprKind(ExprNode::Kind kind) {
     return "StructFieldRef";
   case ExprNode::kIsRunInComptimeInterpreter:
     return "IsRunInComptimeInterpreter";
+  case ExprNode::kBindDeviceFnFromHostTypes:
+    return "BindDeviceFnFromHostTypes";
   case ExprNode::kNeg:
     return "Neg";
   case ExprNode::kPos:

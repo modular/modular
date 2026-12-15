@@ -616,9 +616,18 @@ static void parseCompletionInContextImpl(
   if (buffer.getBufferSize() < completionPosition)
     return;
 
+  // The cached context outlives this request, and its AST keeps SMLocs that
+  // point into this text. The SourceMgr must own a copy, not view the caller's
+  // temporary buffer.
   auto &sourceMgr = context.getSourceMgr();
   int bufId = sourceMgr.AddNewSourceBuffer(
-      llvm::MemoryBuffer::getMemBuffer(buffer), SMLoc());
+      llvm::MemoryBuffer::getMemBufferCopy(buffer.getBuffer(),
+                                           buffer.getBufferIdentifier()),
+      SMLoc());
+  // Completion locations must point into the owned copy, so that
+  // FindBufferContainingLoc maps them back to bufId.
+  llvm::MemoryBufferRef ownedBuffer =
+      sourceMgr.getMemoryBuffer(bufId)->getMemBufferRef();
   listener.completionBufferId = bufId;
 
   // Suppress diagnostics during completion.
@@ -631,8 +640,8 @@ static void parseCompletionInContextImpl(
   auto restoreListener = llvm::scope_exit(
       [&] { context.getSharedState().parserListener = oldListener; });
 
-  computeCompletionRange(context.getSharedState(), buffer, completionPosition,
-                         listener);
+  computeCompletionRange(context.getSharedState(), ownedBuffer,
+                         completionPosition, listener);
 
   parserCallback(bufId);
 }

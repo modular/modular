@@ -31,7 +31,7 @@ from max import functional as F
 from max import tree
 from max.driver import Buffer, Device
 from max.dtype import DType
-from max.graph import BufferType, TensorType, TensorValue, ops
+from max.graph import BufferType, BufferValue, TensorType, TensorValue, ops
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.legacy.graph_groups import MRoPEPositions
@@ -46,7 +46,10 @@ from max.pipelines.speculative.block_driver import (
     block_kv_with_dispatch,
 )
 from max.pipelines.speculative.config import SpeculativeConfig
-from max.pipelines.speculative.dfly import serial_corrected_head
+from max.pipelines.speculative.dfly import (
+    DFlyProposer,
+    serial_corrected_head,
+)
 from max.pipelines.speculative.driver import (
     SequentialBatch,
     gather_variable_rows,
@@ -56,7 +59,11 @@ from max.pipelines.speculative.spec_adapters.target_adapter import (
     always_takes_prefill_rows,
     verify_lengths,
 )
-from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.spec_target import (
+    TapBlockTarget,
+    TrunkRun,
+    Verified,
+)
 from max.tensor import Tensor
 
 from .batch_processor import context_positions
@@ -95,7 +102,14 @@ class DFlyTaps:
     """``[3, rows]`` M-RoPE positions."""
 
 
-class HYV4VLBlockTarget:
+class HYV4VLBlockTarget(
+    TapBlockTarget[
+        DFlyTaps,
+        SequentialBatch | BlockBatch,
+        Tensor,
+        TrunkRun[Tensor, Tensor, tuple[list[Tensor], Tensor]],
+    ]
+):
     """Runs the Hy4 VL target over the merged window and its image rows.
 
     Returns the logits of the last ``return_n_logits`` positions per request,
@@ -115,6 +129,20 @@ class HYV4VLBlockTarget:
         self, batch: SequentialBatch | BlockBatch
     ) -> Verified[DFlyTaps]:
         """Runs the target over the batch to score the drafts."""
+        assert isinstance(batch, BlockBatch)
+        run = self.run_trunk(batch)
+        hidden = self.target.head(run.stream)
+        n = Tensor.from_graph_value(batch.return_n_logits)
+        rows, _ = gather_variable_rows(hidden, run.pre, n, hidden.mesh)
+        return Verified(
+            logits=_first_device(self.target.logits(rows)),
+            hidden=self.hidden_payload(hidden, run),
+        )
+
+    def run_trunk(
+        self, batch: SequentialBatch | BlockBatch
+    ) -> TrunkRun[Tensor, Tensor, tuple[list[Tensor], Tensor]]:
+        """Runs the tapped trunk pass; returns its stream and inputs."""
         assert isinstance(batch, BlockBatch)
         mesh = self.target.embed_tokens.weight.mesh
         tokens = _on_mesh(batch.merged_tokens, mesh)
@@ -143,54 +171,41 @@ class HYV4VLBlockTarget:
             offsets,
             _batch_context_length(batch),
             positions,
-            # The engine keeps every row with images out of a verify step, so
-            # the scatter indices hold in the merged window.
+            # The scatter indices address the merged window: on a fixed-width verify
+            # step Mach moves them past the drafts of the rows ahead, it keeps images off
+            # a per-row verify step, and the Python engine verifies no drafts on a step
+            # with images.
             VisionInputs(
                 embeddings=_replicated(batch.vision_embeddings, mesh),
                 scatter_indices=_replicated(batch.vision_scatter_indices, mesh),
             ),
             topk_layers=self.topk_layers,
         )
-        hidden = self.target.head(streams)
-        n = Tensor.from_graph_value(batch.return_n_logits)
-        rows, _ = gather_variable_rows(hidden, offsets, n, mesh)
-        return Verified(
-            logits=_first_device(self.target.logits(rows)),
-            hidden=DFlyTaps(hidden, F.stack(topk), positions),
-        )
+        return TrunkRun(stream=streams, pre=offsets, taps=(topk, positions))
+
+    def hidden_payload(
+        self,
+        hidden: Tensor,
+        run: TrunkRun[Tensor, Tensor, tuple[list[Tensor], Tensor]],
+    ) -> DFlyTaps:
+        """Names the taps the block reads: states, top-k and positions."""
+        assert run.taps is not None
+        topk, positions = run.taps
+        return DFlyTaps(hidden, F.stack(topk), positions)
 
 
-class HYV4DFlyProposer:
+class HYV4DFlyProposer(DFlyProposer[HYV4DFlyDrafter, HYV4TextModel]):
     """The DFly2 block: the target's embedding and head, the drafter's layers.
 
     The bonus slot does not draft; mask slot ``k`` drafts the token at
     ``anchor + k`` from its corrected hidden state and the token before it.
+    The base owns the taps-as-state contract; the drafter call and the
+    correction stay this model's.
     """
 
-    samples_from_anchor = False
-    supports_zero_draft_rows = False
-
     def __init__(self, draft: HYV4DFlyDrafter, target: HYV4TextModel) -> None:
-        self.draft = draft
-        self.target = target
+        super().__init__(draft, target)
         self.mesh = target.embed_tokens.weight.mesh
-        self.block_size = draft.width
-        self.mask_token_id = draft.mask_token_id
-        self._taps: DFlyTaps | None = None
-
-    def materialize(
-        self,
-        batch: BlockBatch,
-        target_hidden: DFlyTaps,
-        ctx_kv: list[Any],
-    ) -> None:
-        """Keeps the verify's taps for the block.
-
-        The drafter's layers share the target's cache, which the verify
-        wrote, so there is no context KV to write.
-        """
-        del batch, ctx_kv
-        self._taps = target_hidden
 
     def embed_block(
         self, batch: BlockBatch, block_ids: TensorValue
@@ -206,15 +221,17 @@ class HYV4DFlyProposer:
         batch: BlockBatch,
         embeds: list[TensorValue],
         offsets: list[TensorValue],
-        block_kv: list[Any],
+        block_kv: list[KVCacheInputsPerDevice[TensorValue, BufferValue]],
+        state: object = None,
     ) -> Tensor:
         """Runs the drafter over the block; returns its hidden states.
 
         ``block_kv``'s cache length is each request's anchor, past the
-        tokens this step commits.
+        tokens this step commits. ``state`` is the verify's taps, as
+        the base's ``materialize`` returned them.
         """
-        taps = self._taps
-        assert taps is not None
+        assert isinstance(state, DFlyTaps)
+        taps = state
         w = self.block_size
         # The last committed row of each request's merged window.
         anchor = block_kv[0].cache_lengths
@@ -257,9 +274,10 @@ class HYV4DFlyProposer:
         block_hs: Tensor,
         accepted: Accepted,
         sampler: DraftSampler,
+        state: object = None,
     ) -> TensorValue:
         """Drafts the block's tokens one corrected slot at a time."""
-        del batch
+        del batch, state
         return serial_corrected_head(
             block_hs=block_hs,
             accepted=accepted,

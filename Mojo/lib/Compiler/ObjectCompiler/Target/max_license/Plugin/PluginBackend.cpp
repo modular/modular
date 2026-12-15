@@ -72,4 +72,12 @@ const TargetBackend *PluginBackend::resolve(const llvm::Triple &triple) const {
   return nullptr;
 }
 
+// kgen-llvm-opt reads named passes from the registered backends. A plugin's
+// backend is not registered, so the dispatcher registers its passes.
+void PluginBackend::registerPipelinePasses(
+    llvm::PassBuilder &passBuilder) const {
+  for (const TargetBackend *backend : loadedPlugins().backends)
+    backend->registerPipelinePasses(passBuilder);
+}
+
 } // namespace M::KGEN

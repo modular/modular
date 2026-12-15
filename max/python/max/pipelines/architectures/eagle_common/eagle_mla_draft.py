@@ -53,8 +53,8 @@ from max.nn.legacy.transformer.transformer import fuse_captured_hidden_states
 from max.nn.outputs import ReturnLogits
 from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 
-from ..deepseekV3.deepseekV3 import DeepseekV3DecoderLayer
-from ..deepseekV3.model_config import DeepseekV3Config
+from ..deepseekV3_common.deepseekV3 import DeepseekV3DecoderLayer
+from ..deepseekV3_common.model_config import DeepseekV3Config
 
 
 class Eagle3MLADraft(Module):

@@ -85,6 +85,9 @@ _EXTRA_CONSTRAINTS = {
     }),
     "test_gemv_bf16.mojo": ["//:nvidia_gpu"],  # FIXME: KERN-1377
     "test_gemv_multirow.mojo": ["//:nvidia_gpu"],
+    "test_gemv_head_weights_tiles.mojo": ["//:nvidia_gpu"],
+    # The store-epilogue launcher serves SM100 only.
+    "test_mixed_gemv_store_epilogue.mojo": ["//:b200_gpu"],
     "test_gemv_tma.mojo": select({
         "//:h100_gpu": ["//:h100_gpu"],
         "//:b200_gpu": ["//:b200_gpu"],

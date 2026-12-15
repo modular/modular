@@ -160,8 +160,12 @@ def _mxfp6_matmul_ref[
     var magnitude = Float32(0)
 
     for ko in range(k_groups):
-        var a_scale = a_sf_ptr[unsafe_offset=m * k_groups + ko].cast[.float32]()
-        var b_scale = b_sf_ptr[unsafe_offset=n * k_groups + ko].cast[.float32]()
+        var a_scale = a_sf_ptr.unsafe_offset(m * k_groups + ko)[].cast[
+            .float32
+        ]()
+        var b_scale = b_sf_ptr.unsafe_offset(n * k_groups + ko)[].cast[
+            .float32
+        ]()
 
         # 32 elements is one MX block = 24 packed bytes, always 8-byte aligned
         # because k_bytes is a multiple of 24 whenever K is a multiple of 32.
@@ -184,8 +188,8 @@ def _mxfp6_matmul_ref[
         accum += prod.reduce_add()
         magnitude += abs(prod).reduce_add()
 
-    c_ptr[unsafe_offset=m * Int(c_row_stride) + n] = accum
-    mag_ptr[unsafe_offset=m * Int(c_row_stride) + n] = magnitude
+    c_ptr.unsafe_offset(m * Int(c_row_stride) + n)[] = accum
+    mag_ptr.unsafe_offset(m * Int(c_row_stride) + n)[] = magnitude
 
 
 def _per_expert_reference[

@@ -13,7 +13,6 @@
 
 """Provides general matrix-vector (GEMV) and general vector-matrix (GEVM) kernels for CPU and GPU."""
 
-from std.builtin._enum import EnumLike
 from std.math import align_down, align_up, ceildiv
 from std.math.uutils import ufloordiv
 from std.sys import (
@@ -58,8 +57,8 @@ from max.gpu.host.info import B200
 from max.gpu.memory import async_copy, external_memory
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
-    pdl_launch_attributes,
     launch_dependent_grids,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 
@@ -91,10 +90,7 @@ from .utils import (
 comptime logger = Logger()
 
 
-@fieldwise_init
-struct GEMVAlgorithm(
-    EnumLike, Equatable, Hashable, TrivialRegisterPassable, Writable
-):
+enum GEMVAlgorithm(Equatable, Hashable, TrivialRegisterPassable, Writable):
     """Enumerates the GEMV kernel algorithm variants used by the GPU dispatcher.
 
     Each variant targets a distinct operand shape, memory access pattern, or
@@ -102,50 +98,40 @@ struct GEMVAlgorithm(
     on runtime shape information and target architecture.
     """
 
-    comptime _enum_case_types = TypeList.Of[
-        Tuple[],
-        Tuple[],
-        Tuple[],
-        Tuple[],
-        Tuple[],
-        Tuple[],
-        Tuple[],
-    ].values
-    comptime _enum_case_names = ParameterList.Of[
-        "GemvKernel".value,
-        "GemvKernelVector".value,
-        "GemvSplitK".value,
-        "GevmKernelVector".value,
-        "GevmKernel".value,
-        "MatmulNaive".value,
-        "GemmMmaCpasync".value,
-    ].values
+    case GemvKernel
+    case GemvKernelVector
+    case GemvSplitK
+    case GevmKernelVector
+    case GevmKernel
+    case MatmulNaive
+    case GemmMmaCpasync
 
-    var _value: Int
+    @inline(.nodebug)
+    def value(self) -> Int:
+        """Returns the integer code for this matrix-vector algorithm.
 
-    comptime GemvKernel = Self(0)
-    comptime GemvKernelVector = Self(1)
-    comptime GemvSplitK = Self(2)
-    comptime GevmKernelVector = Self(3)
-    comptime GevmKernel = Self(4)
-    comptime MatmulNaive = Self(5)
-    comptime GemmMmaCpasync = Self(6)
+        Returns:
+            The code used to hash the algorithm.
+        """
+        match self:
+            case .GemvKernel:
+                return 0
+            case .GemvKernelVector:
+                return 1
+            case .GemvSplitK:
+                return 2
+            case .GevmKernelVector:
+                return 3
+            case .GevmKernel:
+                return 4
+            case .MatmulNaive:
+                return 5
+            case .GemmMmaCpasync:
+                return 6
 
     @inline(.nodebug)
     def __int__(self) -> Int:
-        return self._value
-
-    @inline(.nodebug)
-    def _get_enum_discriminant(self) -> Int:
-        return self._value
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "GEMVAlgorithm has no payload"
+        return self.value()
 
     @inline(.always)
     def write_to(self, mut writer: Some[Writer]):
@@ -2324,9 +2310,11 @@ def router_gate_mixed_gemv[
             Int32(m),
             Int32(n),
             Int32(k),
-            grid_dim=grid,
-            block_dim=num_threads,
-            attributes=pdl_launch_attributes(pdl_level),
+            execution_config=pdl_launch_config(
+                grid_dim=grid,
+                block_dim=num_threads,
+                pdl_level=pdl_level,
+            ),
         )
 
     comptime if ctx.target.is_amd_gpu():
@@ -2511,8 +2499,10 @@ def mixed_gemv_store_epilogue[
     reproduces the plain launch bit for bit, and the fp32 form of the same
     kernel over a pre-cast activation is the reference both are compared to.
 
-    The B200 bands are `router_gate_mixed_gemv`'s: `tile_m` and `tile_n` move
-    with the row count, and neither reorders the K reduction. Only the SM100
+    The B200 bands are `router_gate_mixed_gemv`'s, except that a weight of at
+    most 32 rows takes one row per block up to 64 rows: `tile_m` and `tile_n`
+    move with the row count and the width, and neither reorders the K
+    reduction. Only the SM100
     launch is served here -- the `[896, 7168]` cold-weight table and the gfx950
     `[128, 6144]` sweep are expressed through `gemv_split_k` parameters
     (`small_m_static_k`, `small_m_k_chunk`, `expert_major_grid`, `act_wide_k`)
@@ -2594,14 +2584,21 @@ def mixed_gemv_store_epilogue[
             Int32(m),
             Int32(n),
             Int32(k),
+            execution_config=pdl_launch_config(
+                grid_dim=(ceildiv(m, tile_m), ceildiv(n, tile_n)),
+                block_dim=256,
+                pdl_level=PDLLevel.OVERLAP_AT_BEGINNING,
+            ),
             host_args=(epilogue_fn,),
-            grid_dim=(ceildiv(m, tile_m), ceildiv(n, tile_n)),
-            block_dim=256,
-            attributes=pdl_launch_attributes(PDLLevel.OVERLAP_AT_BEGINNING),
         )
 
+    # A narrow weight leaves the M-heavy tiles a grid of a few dozen blocks,
+    # so up to 64 rows each block takes one row and four weight rows instead.
+    comptime narrow = static_N <= 32
     if m <= 8:
         _launch[1, 1, 1]()
+    elif narrow and m <= 64:
+        _launch[1, 4, 1]()
     elif m <= 24:
         _launch[4, 1, 1]()
     elif m <= 32:
@@ -3248,10 +3245,12 @@ def _enqueue_gemv_kernel_vector[
                 Int32(m),
                 Int32(n),
                 Int32(k),
+                execution_config=pdl_launch_config(
+                    grid_dim=grid_dim,
+                    block_dim=block_dim,
+                    pdl_level=pdl_level,
+                ),
                 host_args=(epilogue_fn,),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                attributes=pdl_launch_attributes(pdl_level),
             )
         else:
             comptime kernel = gemv_kernel_vector_epilogue_fn[
@@ -3277,10 +3276,12 @@ def _enqueue_gemv_kernel_vector[
                 Int32(m),
                 Int32(n),
                 Int32(k),
+                execution_config=pdl_launch_config(
+                    grid_dim=grid_dim,
+                    block_dim=block_dim,
+                    pdl_level=pdl_level,
+                ),
                 host_args=(epilogue_fn,),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                attributes=pdl_launch_attributes(pdl_level),
             )
     elif has_compute_fn:
         comptime if rows_per_warp > 1:
@@ -3308,10 +3309,12 @@ def _enqueue_gemv_kernel_vector[
                 Int32(m),
                 Int32(n),
                 Int32(k),
+                execution_config=pdl_launch_config(
+                    grid_dim=grid_dim,
+                    block_dim=block_dim,
+                    pdl_level=pdl_level,
+                ),
                 host_args=(compute_fn,),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                attributes=pdl_launch_attributes(pdl_level),
             )
         else:
             comptime kernel = gemv_kernel_vector_compute_fn[
@@ -3337,10 +3340,12 @@ def _enqueue_gemv_kernel_vector[
                 Int32(m),
                 Int32(n),
                 Int32(k),
+                execution_config=pdl_launch_config(
+                    grid_dim=grid_dim,
+                    block_dim=block_dim,
+                    pdl_level=pdl_level,
+                ),
                 host_args=(compute_fn,),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                attributes=pdl_launch_attributes(pdl_level),
             )
     elif rows_per_warp > 1:
         comptime kernel = gemv_kernel_vector_multirow[
@@ -3366,9 +3371,11 @@ def _enqueue_gemv_kernel_vector[
             Int32(m),
             Int32(n),
             Int32(k),
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            attributes=pdl_launch_attributes(pdl_level),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                pdl_level=pdl_level,
+            ),
         )
     else:
         comptime kernel = gemv_kernel_vector[
@@ -3393,9 +3400,11 @@ def _enqueue_gemv_kernel_vector[
             Int32(m),
             Int32(n),
             Int32(k),
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            attributes=pdl_launch_attributes(pdl_level),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                pdl_level=pdl_level,
+            ),
         )
 
 
@@ -3603,13 +3612,15 @@ def _gemv_gpu_dispatch_impl[
                         Int32(m),
                         Int32(n),
                         Int32(k),
-                        host_args=(epilogue_fn,),
-                        grid_dim=(
-                            ceildiv(m, rows_per_block),
-                            ceildiv(n, tile_n),
+                        execution_config=pdl_launch_config(
+                            grid_dim=(
+                                ceildiv(m, rows_per_block),
+                                ceildiv(n, tile_n),
+                            ),
+                            block_dim=num_threads,
+                            pdl_level=pdl_level,
                         ),
-                        block_dim=num_threads,
-                        attributes=pdl_launch_attributes(pdl_level),
+                        host_args=(epilogue_fn,),
                     )
                 elif has_compute_fn:
                     comptime assert small_m_k_chunk == 0
@@ -3642,13 +3653,15 @@ def _gemv_gpu_dispatch_impl[
                         Int32(m),
                         Int32(n),
                         Int32(k),
-                        host_args=(compute_fn,),
-                        grid_dim=(
-                            ceildiv(m, rows_per_block),
-                            ceildiv(n, tile_n),
+                        execution_config=pdl_launch_config(
+                            grid_dim=(
+                                ceildiv(m, rows_per_block),
+                                ceildiv(n, tile_n),
+                            ),
+                            block_dim=num_threads,
+                            pdl_level=pdl_level,
                         ),
-                        block_dim=num_threads,
-                        attributes=pdl_launch_attributes(pdl_level),
+                        host_args=(compute_fn,),
                     )
                 else:
                     comptime kernel = gemv_split_k[
@@ -3680,12 +3693,14 @@ def _gemv_gpu_dispatch_impl[
                         Int32(m),
                         Int32(n),
                         Int32(k),
-                        grid_dim=(
-                            ceildiv(m, rows_per_block),
-                            ceildiv(n, tile_n),
+                        execution_config=pdl_launch_config(
+                            grid_dim=(
+                                ceildiv(m, rows_per_block),
+                                ceildiv(n, tile_n),
+                            ),
+                            block_dim=num_threads,
+                            pdl_level=pdl_level,
                         ),
-                        block_dim=num_threads,
-                        attributes=pdl_launch_attributes(pdl_level),
                     )
 
             comptime if ctx.target.is_amd_gpu():
@@ -4097,10 +4112,12 @@ def _gemv_gpu_dispatch_impl[
                         Int32(m),
                         Int32(n),
                         Int32(k),
+                        execution_config=pdl_launch_config(
+                            grid_dim=ceildiv(m, WARPS_PER_BLOCK),
+                            block_dim=warp_size * WARPS_PER_BLOCK,
+                            pdl_level=pdl_level,
+                        ),
                         host_args=(epilogue_fn,),
-                        grid_dim=ceildiv(m, WARPS_PER_BLOCK),
-                        block_dim=warp_size * WARPS_PER_BLOCK,
-                        attributes=pdl_launch_attributes(pdl_level),
                     )
                 elif has_compute_fn:
                     comptime kernel = gemv_kernel_compute_fn[
@@ -4117,10 +4134,12 @@ def _gemv_gpu_dispatch_impl[
                         Int32(m),
                         Int32(n),
                         Int32(k),
+                        execution_config=pdl_launch_config(
+                            grid_dim=ceildiv(m, WARPS_PER_BLOCK),
+                            block_dim=warp_size * WARPS_PER_BLOCK,
+                            pdl_level=pdl_level,
+                        ),
                         host_args=(compute_fn,),
-                        grid_dim=ceildiv(m, WARPS_PER_BLOCK),
-                        block_dim=warp_size * WARPS_PER_BLOCK,
-                        attributes=pdl_launch_attributes(pdl_level),
                     )
                 else:
                     comptime kernel = gemv_kernel[
@@ -4136,9 +4155,11 @@ def _gemv_gpu_dispatch_impl[
                         Int32(m),
                         Int32(n),
                         Int32(k),
-                        grid_dim=ceildiv(m, WARPS_PER_BLOCK),
-                        block_dim=warp_size * WARPS_PER_BLOCK,
-                        attributes=pdl_launch_attributes(pdl_level),
+                        execution_config=pdl_launch_config(
+                            grid_dim=ceildiv(m, WARPS_PER_BLOCK),
+                            block_dim=warp_size * WARPS_PER_BLOCK,
+                            pdl_level=pdl_level,
+                        ),
                     )
 
             comptime if transpose_b:
@@ -4168,10 +4189,12 @@ def _gemv_gpu_dispatch_impl[
                             Int32(n),
                             Int32(m),
                             Int32(k),
+                            execution_config=pdl_launch_config(
+                                grid_dim=ceildiv(n, WARPS_PER_BLOCK),
+                                block_dim=warp_size * WARPS_PER_BLOCK,
+                                pdl_level=pdl_level,
+                            ),
                             host_args=(epilogue_fn,),
-                            grid_dim=ceildiv(n, WARPS_PER_BLOCK),
-                            block_dim=warp_size * WARPS_PER_BLOCK,
-                            attributes=pdl_launch_attributes(pdl_level),
                         )
                     elif has_compute_fn:
                         comptime kernel = gemv_kernel_compute_fn[
@@ -4189,10 +4212,12 @@ def _gemv_gpu_dispatch_impl[
                             Int32(n),
                             Int32(m),
                             Int32(k),
+                            execution_config=pdl_launch_config(
+                                grid_dim=ceildiv(n, WARPS_PER_BLOCK),
+                                block_dim=warp_size * WARPS_PER_BLOCK,
+                                pdl_level=pdl_level,
+                            ),
                             host_args=(compute_fn,),
-                            grid_dim=ceildiv(n, WARPS_PER_BLOCK),
-                            block_dim=warp_size * WARPS_PER_BLOCK,
-                            attributes=pdl_launch_attributes(pdl_level),
                         )
                     else:
                         comptime kernel = gemv_kernel[
@@ -4209,9 +4234,11 @@ def _gemv_gpu_dispatch_impl[
                             Int32(n),
                             Int32(m),
                             Int32(k),
-                            grid_dim=ceildiv(n, WARPS_PER_BLOCK),
-                            block_dim=warp_size * WARPS_PER_BLOCK,
-                            attributes=pdl_launch_attributes(pdl_level),
+                            execution_config=pdl_launch_config(
+                                grid_dim=ceildiv(n, WARPS_PER_BLOCK),
+                                block_dim=warp_size * WARPS_PER_BLOCK,
+                                pdl_level=pdl_level,
+                            ),
                         )
                 elif n == 1:
                     logger.info("Executing: GEMV_KERNEL (n == 1, unswapped)")
@@ -4247,10 +4274,12 @@ def _gemv_gpu_dispatch_impl[
                     Int32(m),
                     Int32(n),
                     Int32(k),
+                    execution_config=pdl_launch_config(
+                        grid_dim=ceildiv(n, warp_size),
+                        block_dim=warp_size * WARPS_PER_BLOCK,
+                        pdl_level=pdl_level,
+                    ),
                     host_args=(epilogue_fn,),
-                    grid_dim=ceildiv(n, warp_size),
-                    block_dim=warp_size * WARPS_PER_BLOCK,
-                    attributes=pdl_launch_attributes(pdl_level),
                 )
             elif has_compute_fn:
                 comptime kernel = gevm_kernel_compute_fn[
@@ -4268,10 +4297,12 @@ def _gemv_gpu_dispatch_impl[
                     Int32(m),
                     Int32(n),
                     Int32(k),
+                    execution_config=pdl_launch_config(
+                        grid_dim=ceildiv(n, warp_size),
+                        block_dim=warp_size * WARPS_PER_BLOCK,
+                        pdl_level=pdl_level,
+                    ),
                     host_args=(compute_fn,),
-                    grid_dim=ceildiv(n, warp_size),
-                    block_dim=warp_size * WARPS_PER_BLOCK,
-                    attributes=pdl_launch_attributes(pdl_level),
                 )
             else:
                 comptime kernel = gevm_kernel[
@@ -4288,9 +4319,11 @@ def _gemv_gpu_dispatch_impl[
                     Int32(m),
                     Int32(n),
                     Int32(k),
-                    grid_dim=ceildiv(n, warp_size),
-                    block_dim=warp_size * WARPS_PER_BLOCK,
-                    attributes=pdl_launch_attributes(pdl_level),
+                    execution_config=pdl_launch_config(
+                        grid_dim=ceildiv(n, warp_size),
+                        block_dim=warp_size * WARPS_PER_BLOCK,
+                        pdl_level=pdl_level,
+                    ),
                 )
 
         case _:
@@ -6040,11 +6073,13 @@ def _enqueue_gemm_mma_cpasync[
             Int32(gemm_k),
             Int32(k_gemm_n),
             Int32(batch_size),
+            execution_config=pdl_launch_config(
+                grid_dim=(grid_x, grid_y, batch_size),
+                block_dim=TOTAL_THREADS,
+                shared_mem_bytes=smem_size,
+                pdl_level=pdl_level,
+            ),
             host_args=(epilogue_fn,),
-            grid_dim=(grid_x, grid_y, batch_size),
-            block_dim=TOTAL_THREADS,
-            shared_mem_bytes=smem_size,
-            attributes=pdl_launch_attributes(pdl_level),
         )
     elif has_compute_fn:
         comptime kernel = gemm_mma_cpasync_kernel_compute_fn[
@@ -6073,11 +6108,13 @@ def _enqueue_gemm_mma_cpasync[
             Int32(gemm_k),
             Int32(k_gemm_n),
             Int32(batch_size),
+            execution_config=pdl_launch_config(
+                grid_dim=(grid_x, grid_y, batch_size),
+                block_dim=TOTAL_THREADS,
+                shared_mem_bytes=smem_size,
+                pdl_level=pdl_level,
+            ),
             host_args=(compute_fn,),
-            grid_dim=(grid_x, grid_y, batch_size),
-            block_dim=TOTAL_THREADS,
-            shared_mem_bytes=smem_size,
-            attributes=pdl_launch_attributes(pdl_level),
         )
     else:
         comptime kernel = gemm_mma_cpasync_kernel[
@@ -6105,8 +6142,10 @@ def _enqueue_gemm_mma_cpasync[
             Int32(gemm_k),
             Int32(k_gemm_n),
             Int32(batch_size),
-            grid_dim=(grid_x, grid_y, batch_size),
-            block_dim=TOTAL_THREADS,
-            shared_mem_bytes=smem_size,
-            attributes=pdl_launch_attributes(pdl_level),
+            execution_config=pdl_launch_config(
+                grid_dim=(grid_x, grid_y, batch_size),
+                block_dim=TOTAL_THREADS,
+                shared_mem_bytes=smem_size,
+                pdl_level=pdl_level,
+            ),
         )

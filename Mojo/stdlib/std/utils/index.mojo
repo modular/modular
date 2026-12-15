@@ -299,14 +299,14 @@ struct IndexList[size: Int, *, element_type: DType = .int64](
         return Int(self.data[idx])
 
     @inline(.nodebug)
-    def __setitem__(mut self, idx: Int, val: Int):
+    def __setitem__(mut self, idx: Int, value: Int):
         """Sets an element in the tuple at the given index.
 
         Args:
             idx: The element index.
-            val: The value to store.
+            value: The value to store.
         """
-        self.data[idx] = Scalar[Self.element_type](val)
+        self.data[idx] = Scalar[Self.element_type](value)
 
     @inline(.nodebug)
     def as_tuple(self) -> StaticTuple[Int, Self.size]:
@@ -465,16 +465,16 @@ struct IndexList[size: Int, *, element_type: DType = .int64](
         return _int_tuple_binary_apply[apply_fn](self, rhs)
 
     @inline(.always)
-    def __rfloordiv__(self, rhs: Self) -> Self:
-        """Floor divides rhs by this object.
+    def __rfloordiv__(self, lhs: Self) -> Self:
+        """Floor divides lhs by this object.
 
         Args:
-            rhs: The value to elementwise divide by self.
+            lhs: The value to elementwise divide by self.
 
         Returns:
             The resulting index tuple.
         """
-        return rhs // self
+        return lhs // self
 
     @inline(.always)
     def remu(self, rhs: Self) -> Self:
@@ -496,13 +496,14 @@ struct IndexList[size: Int, *, element_type: DType = .int64](
         return _int_tuple_binary_apply[apply_fn](self, rhs)
 
     @inline(.always)
-    def __eq__(self, rhs: Self) -> Bool:
+    def __eq__(self, other: Self) -> Bool:
         """Compares this tuple to another tuple for equality.
 
-        The tuples are equal if all corresponding elements are equal.
+        Returns true if each element of `self` is
+        equal to its corresponding element in `other`.
 
         Args:
-            rhs: The other tuple.
+            other: The other tuple.
 
         Returns:
             The comparison result.
@@ -513,20 +514,20 @@ struct IndexList[size: Int, *, element_type: DType = .int64](
             return a == b
 
         return _bool_tuple_reduce[_reduce_and_fn](
-            _int_tuple_compare[apply_fn](self.data, rhs.data), True
+            _int_tuple_compare[apply_fn](self.data, other.data), True
         )
 
     @inline(.always)
-    def __lt__(self, rhs: Self) -> Bool:
+    def __lt__(self, other: Self) -> Bool:
         """Compares this tuple to another tuple using LT comparison.
 
-        A tuple is less-than another tuple if all corresponding elements of lhs
-        is less than rhs.
+        Returns true if each element of `self` is
+        less than its corresponding element in `other`.
 
         Note: This is **not** a lexical comparison.
 
         Args:
-            rhs: Right hand side tuple.
+            other: Right hand side tuple.
 
         Returns:
             The comparison result.
@@ -537,20 +538,20 @@ struct IndexList[size: Int, *, element_type: DType = .int64](
             return a < b
 
         return _bool_tuple_reduce[_reduce_and_fn](
-            _int_tuple_compare[apply_fn](self.data, rhs.data), True
+            _int_tuple_compare[apply_fn](self.data, other.data), True
         )
 
     @inline(.always)
-    def __le__(self, rhs: Self) -> Bool:
+    def __le__(self, other: Self) -> Bool:
         """Compares this tuple to another tuple using LE comparison.
 
-        A tuple is less-or-equal than another tuple if all corresponding
-        elements of lhs is less-or-equal than rhs.
+        Returns true if each element of `self` is
+        less than or equal to its corresponding element in `other`.
 
         Note: This is **not** a lexical comparison.
 
         Args:
-            rhs: Right hand side tuple.
+            other: Right hand side tuple.
 
         Returns:
             The comparison result.
@@ -561,20 +562,20 @@ struct IndexList[size: Int, *, element_type: DType = .int64](
             return a <= b
 
         return _bool_tuple_reduce[_reduce_and_fn](
-            _int_tuple_compare[apply_fn](self.data, rhs.data), True
+            _int_tuple_compare[apply_fn](self.data, other.data), True
         )
 
     @inline(.always)
-    def __gt__(self, rhs: Self) -> Bool:
+    def __gt__(self, other: Self) -> Bool:
         """Compares this tuple to another tuple using GT comparison.
 
-        A tuple is greater-than than another tuple if all corresponding
-        elements of lhs is greater-than than rhs.
+        Returns true if each element of `self` is
+        greater than its corresponding element in `other`.
 
         Note: This is **not** a lexical comparison.
 
         Args:
-            rhs: Right hand side tuple.
+            other: Right hand side tuple.
 
         Returns:
             The comparison result.
@@ -585,20 +586,20 @@ struct IndexList[size: Int, *, element_type: DType = .int64](
             return a > b
 
         return _bool_tuple_reduce[_reduce_and_fn](
-            _int_tuple_compare[apply_fn](self.data, rhs.data), True
+            _int_tuple_compare[apply_fn](self.data, other.data), True
         )
 
     @inline(.always)
-    def __ge__(self, rhs: Self) -> Bool:
+    def __ge__(self, other: Self) -> Bool:
         """Compares this tuple to another tuple using GE comparison.
 
-        A tuple is greater-or-equal than another tuple if all corresponding
-        elements of lhs is greater-or-equal than rhs.
+        Returns true if each element of `self` is
+        greater than or equal to its corresponding element in `other`.
 
         Note: This is **not** a lexical comparison.
 
         Args:
-            rhs: Right hand side tuple.
+            other: Right hand side tuple.
 
         Returns:
             The comparison result.
@@ -609,7 +610,7 @@ struct IndexList[size: Int, *, element_type: DType = .int64](
             return a >= b
 
         return _bool_tuple_reduce[_reduce_and_fn](
-            _int_tuple_compare[apply_fn](self.data, rhs.data), True
+            _int_tuple_compare[apply_fn](self.data, other.data), True
         )
 
     @inline(.never)
@@ -642,7 +643,7 @@ struct IndexList[size: Int, *, element_type: DType = .int64](
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the repr of this `IndexList` to a writer.
+        """Writes the repr of this `IndexList` to a writer.
 
         Args:
             writer: The object to write to.

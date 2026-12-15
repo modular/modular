@@ -544,13 +544,15 @@ struct DistributedReduceScatterSum:
         comptime OutputLayoutType = type_of(
             row_major(outputs[0].shape()).make_dynamic[.int64]()
         )
-        var out_layouts = Array[OutputLayoutType, num_devices](
-            uninitialized=True
-        )
-        comptime for i in range(num_devices):
-            out_layouts[i] = rebind[OutputLayoutType](
+
+        def out_layout[i: Int]() {imm outputs} -> OutputLayoutType:
+            return rebind[OutputLayoutType](
                 row_major(outputs[i].shape()).make_dynamic[.int64]()
             )
+
+        var out_layouts = Array[OutputLayoutType, num_devices](
+            fill_with_unrolled=out_layout
+        )
         var output_views = TensorTuple._fused_view(outputs)
 
         @inline(.always)
@@ -665,29 +667,34 @@ struct DistributedAllToAll:
         )
 
         comptime InPtr = ImmPointer[Scalar[dtype], ImmAnyOrigin]
-        var in_ptrs = Array[InPtr, num_devices](uninitialized=True)
+
+        def in_ptr[i: Int]() {imm inputs} -> InPtr:
+            comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
+            return rebind[InPtr](inputs[i].to_tile_tensor[dtype]().unsafe_ptr())
+
+        def out_ptr[
+            i: Int
+        ]() {imm outputs} -> MutPointer[Scalar[dtype], MutAnyOrigin]:
+            comptime assert conforms_to(type_of(outputs[i]), TileTensorable)
+            return rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
+                outputs[i].to_tile_tensor[dtype]().unsafe_ptr()
+            )
+
+        var in_ptrs = Array[InPtr, num_devices](fill_with_unrolled=in_ptr)
         var out_ptrs = Array[
             MutPointer[Scalar[dtype], MutAnyOrigin], num_devices
-        ](uninitialized=True)
-        var num_elements = Array[Int, num_devices](uninitialized=True)
-        var in_inner = Array[Int, num_devices](uninitialized=True)
-        var in_offset = Array[Int, num_devices](uninitialized=True)
-        var in_row = Array[Int, num_devices](uninitialized=True)
-        var out_inner = Array[Int, num_devices](uninitialized=True)
-        var max_chunk = Array[Int, num_devices](uninitialized=True)
+        ](fill_with_unrolled=out_ptr)
+        var num_elements = Array[Int, num_devices](fill=0)
+        var in_inner = Array[Int, num_devices](fill=0)
+        var in_offset = Array[Int, num_devices](fill=0)
+        var in_row = Array[Int, num_devices](fill=0)
+        var out_inner = Array[Int, num_devices](fill=0)
+        var max_chunk = Array[Int, num_devices](fill=0)
         # Each output's extent along the split axis sizes the chunk its
         # device receives, and a group's chunks lie back to back there.
         var chunk_start = 0
         var group_max = 0
         comptime for i in range(num_devices):
-            comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            comptime assert conforms_to(type_of(outputs[i]), TileTensorable)
-            in_ptrs[i] = rebind[InPtr](
-                inputs[i].to_tile_tensor[dtype]().unsafe_ptr()
-            )
-            out_ptrs[i] = rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
-                outputs[i].to_tile_tensor[dtype]().unsafe_ptr()
-            )
             var in_shape = inputs[i].shape()
             var out_shape = outputs[i].shape()
             var extent = Int(in_shape[split_axis].value())
@@ -859,10 +866,6 @@ struct DistributedAllGather:
                 row_major(Int(outputs[0].shape().product())),
             )
         )
-        var in_tensors = Array[InputTensorType, num_devices](uninitialized=True)
-        var out_tensors = Array[OutputTensorType, num_devices * group_size](
-            uninitialized=True
-        )
 
         # A collective addresses the signal buffers through flat pointers; a
         # non-pointer storage policy aborts here at run time.
@@ -881,22 +884,32 @@ struct DistributedAllGather:
             )
 
         var rank_sigs = Array[_, num_devices](fill_with_unrolled=rank_sig)
-        comptime for i in range(num_devices):
+
+        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            in_tensors[i] = TileTensor(
+            return TileTensor(
                 rebind[ImmPointer[Scalar[dtype], ImmUntrackedOrigin]](
                     inputs[i].to_tile_tensor[dtype]().unsafe_ptr()
                 ),
                 row_major(Int(inputs[i].shape().product())),
             )
-        comptime for i in range(num_devices * group_size):
+
+        var in_tensors = Array[InputTensorType, num_devices](
+            fill_with_unrolled=input_tile
+        )
+
+        def output_tile[i: Int]() {imm outputs} -> OutputTensorType:
             comptime assert conforms_to(type_of(outputs[i]), TileTensorable)
-            out_tensors[i] = TileTensor(
+            return TileTensor(
                 rebind[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
                     outputs[i].to_tile_tensor[dtype]().unsafe_ptr()
                 ),
                 row_major(Int(outputs[i].shape().product())),
             )
+
+        var out_tensors = Array[OutputTensorType, num_devices * group_size](
+            fill_with_unrolled=output_tile
+        )
 
         @inline(.always)
         @__allow_legacy_any_origin_fields
@@ -1093,7 +1106,6 @@ struct DistributedScatter:
             ],
             ImmUntrackedOrigin,
         ]
-        var in_tensors = Array[InputTile, ngpus](uninitialized=True)
 
         # A collective addresses the signal buffers through flat pointers; a
         # non-pointer storage policy aborts here at run time.
@@ -1113,11 +1125,13 @@ struct DistributedScatter:
 
         var rank_sigs = Array[_, ngpus](fill_with_unrolled=rank_sig)
 
-        comptime for i in range(ngpus):
+        def input_tile[i: Int]() {imm inputs} -> InputTile:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            in_tensors[i] = rebind[InputTile](
+            return rebind[InputTile](
                 inputs[i].to_tile_tensor().make_dynamic[.int64]().as_imm()
             )
+
+        var in_tensors = Array[InputTile, ngpus](fill_with_unrolled=input_tile)
 
         @inline(.always)
         @__allow_legacy_any_origin_fields
@@ -1214,7 +1228,6 @@ struct DistributedAllReduceAddRMSNormQuantFP8:
         comptime InputTensorType = type_of(
             inputs[0].to_tile_tensor[dtype]().as_imm()
         )
-        var in_tensors = Array[InputTensorType, num_devices](uninitialized=True)
 
         # Marshal signal buffers.
 
@@ -1236,11 +1249,15 @@ struct DistributedAllReduceAddRMSNormQuantFP8:
 
         var rank_sigs = Array[_, num_devices](fill_with_unrolled=rank_sig)
 
-        comptime for i in range(num_devices):
+        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            in_tensors[i] = rebind[InputTensorType](
+            return rebind[InputTensorType](
                 inputs[i].to_tile_tensor[dtype]().as_imm()
             )
+
+        var in_tensors = Array[InputTensorType, num_devices](
+            fill_with_unrolled=input_tile
+        )
 
         @inline(.always)
         @__allow_legacy_any_origin_fields
@@ -1408,7 +1425,6 @@ struct DistributedAllReduceRMSNorm:
             type_of(inputs[0].to_tile_tensor[dtype]()).LayoutType,
             ImmUntrackedOrigin,
         ]
-        var in_tensors = Array[InputTensorType, num_devices](uninitialized=True)
 
         # Marshal signal buffers.
 
@@ -1430,11 +1446,15 @@ struct DistributedAllReduceRMSNorm:
 
         var rank_sigs = Array[_, num_devices](fill_with_unrolled=rank_sig)
 
-        comptime for i in range(num_devices):
+        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            in_tensors[i] = rebind[InputTensorType](
+            return rebind[InputTensorType](
                 inputs[i].to_tile_tensor[dtype]().as_imm()
             )
+
+        var in_tensors = Array[InputTensorType, num_devices](
+            fill_with_unrolled=input_tile
+        )
 
         @inline(.always)
         @__allow_legacy_any_origin_fields
@@ -1731,7 +1751,6 @@ struct DistributedAllReduceRMSNormExitConcat:
             ],
             ImmUntrackedOrigin,
         ]
-        var in_tensors = Array[InputTensorType, num_devices](uninitialized=True)
 
         # A collective addresses the signal buffers through flat pointers; a
         # non-pointer storage policy aborts here at run time.
@@ -1751,11 +1770,15 @@ struct DistributedAllReduceRMSNormExitConcat:
 
         var rank_sigs = Array[_, num_devices](fill_with_unrolled=rank_sig)
 
-        comptime for i in range(num_devices):
+        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            in_tensors[i] = rebind[InputTensorType](
+            return rebind[InputTensorType](
                 inputs[i].to_tile_tensor[in_dtype]().make_dynamic[.int64]()
             )
+
+        var in_tensors = Array[InputTensorType, num_devices](
+            fill_with_unrolled=input_tile
+        )
 
         @inline(.always)
         @__allow_legacy_any_origin_fields
@@ -1930,7 +1953,6 @@ struct DistributedReduceScatterRMSNorm:
             ],
             ImmUntrackedOrigin,
         ]
-        var in_tensors = Array[InputTensorType, num_devices](uninitialized=True)
 
         # A collective addresses the signal buffers through flat pointers; a
         # non-pointer storage policy aborts here at run time.
@@ -1949,11 +1971,16 @@ struct DistributedReduceScatterRMSNorm:
             )
 
         var rank_sigs = Array[_, num_devices](fill_with_unrolled=rank_sig)
-        comptime for i in range(num_devices):
+
+        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            in_tensors[i] = rebind[InputTensorType](
+            return rebind[InputTensorType](
                 inputs[i].to_tile_tensor[dtype]().make_dynamic[.int64]()
             )
+
+        var in_tensors = Array[InputTensorType, num_devices](
+            fill_with_unrolled=input_tile
+        )
         _check_uniform_cols[op="reduce_scatter_rms_norm"](inputs)
 
         # `reducescatter`'s output and residual are world views too (every
@@ -1972,21 +1999,27 @@ struct DistributedReduceScatterRMSNorm:
             MutUntrackedOrigin,
         ]
         comptime ResPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
-        var world_sum_bufs = Array[SumTensorType, num_devices](
-            uninitialized=True
-        )
-        var world_res_ptrs = Array[ResPtrType, num_devices](uninitialized=True)
-        comptime for i in range(num_devices):
+
+        def world_sum_buf[i: Int]() {imm outputs_sum} -> SumTensorType:
             comptime assert conforms_to(type_of(outputs_sum[i]), TileTensorable)
-            comptime assert conforms_to(type_of(residuals[i]), TileTensorable)
-            world_sum_bufs[i] = rebind[SumTensorType](
+            return rebind[SumTensorType](
                 outputs_sum[i].to_tile_tensor[dtype]().make_dynamic[.int64]()
             )
-            # The op's variadic groups match in size whether or not the
-            # residual is read, so this is always a real tensor.
-            world_res_ptrs[i] = rebind[ResPtrType](
+
+        # The op's variadic groups match in size whether or not the
+        # residual is read, so this is always a real tensor.
+        def world_res_ptr[i: Int]() {imm residuals} -> ResPtrType:
+            comptime assert conforms_to(type_of(residuals[i]), TileTensorable)
+            return rebind[ResPtrType](
                 residuals[i].to_tile_tensor[dtype]().as_imm().unsafe_ptr()
             )
+
+        var world_sum_bufs = Array[SumTensorType, num_devices](
+            fill_with_unrolled=world_sum_buf
+        )
+        var world_res_ptrs = Array[ResPtrType, num_devices](
+            fill_with_unrolled=world_res_ptr
+        )
 
         @inline(.always)
         @__allow_legacy_any_origin_fields
@@ -2265,7 +2298,6 @@ struct DistributedAllGatherRMSNorm:
             ],
             ImmUntrackedOrigin,
         ]
-        var in_tensors = Array[InputTensorType, num_devices](uninitialized=True)
 
         # A collective addresses the signal buffers through flat pointers; a
         # non-pointer storage policy aborts here at run time.
@@ -2284,11 +2316,16 @@ struct DistributedAllGatherRMSNorm:
             )
 
         var rank_sigs = Array[_, num_devices](fill_with_unrolled=rank_sig)
-        comptime for i in range(num_devices):
+
+        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            in_tensors[i] = rebind[InputTensorType](
+            return rebind[InputTensorType](
                 inputs[i].to_tile_tensor[dtype]().make_dynamic[.int64]()
             )
+
+        var in_tensors = Array[InputTensorType, num_devices](
+            fill_with_unrolled=input_tile
+        )
         _check_uniform_cols[op="allgather_rms_norm"](inputs)
 
         # The two-launch fallback below gathers rows and folds the offset in
@@ -2576,12 +2613,16 @@ struct DistributedAllGatherGatedResidualRMSNorm:
             ],
             ImmUntrackedOrigin,
         ]
-        var in_tensors = Array[InputTensorType, num_devices](uninitialized=True)
-        comptime for i in range(num_devices):
+
+        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            in_tensors[i] = rebind[InputTensorType](
+            return rebind[InputTensorType](
                 inputs[i].to_tile_tensor[dtype]().make_dynamic[.int64]()
             )
+
+        var in_tensors = Array[InputTensorType, num_devices](
+            fill_with_unrolled=input_tile
+        )
 
         def rank_sig[
             i: Int
@@ -2769,7 +2810,6 @@ struct DistributedAllGatherRMSNormQuantMXFP8:
             ],
             ImmUntrackedOrigin,
         ]
-        var in_tensors = Array[InputTensorType, num_devices](uninitialized=True)
 
         # A collective addresses the signal buffers through flat pointers; a
         # non-pointer storage policy aborts here at run time.
@@ -2788,11 +2828,16 @@ struct DistributedAllGatherRMSNormQuantMXFP8:
             )
 
         var rank_sigs = Array[_, num_devices](fill_with_unrolled=rank_sig)
-        comptime for i in range(num_devices):
+
+        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            in_tensors[i] = rebind[InputTensorType](
+            return rebind[InputTensorType](
                 inputs[i].to_tile_tensor[dtype]().make_dynamic[.int64]()
             )
+
+        var in_tensors = Array[InputTensorType, num_devices](
+            fill_with_unrolled=input_tile
+        )
         _check_uniform_cols[op="allgather_rms_norm_quant_mxfp8"](inputs)
 
         # `allgather`'s world-view output array holds every device's own
@@ -3314,7 +3359,6 @@ struct DistributedAllGatherRMSNormQuantMXFP6:
             ],
             ImmUntrackedOrigin,
         ]
-        var in_tensors = Array[InputTensorType, num_devices](uninitialized=True)
 
         # A collective addresses the signal buffers through flat pointers; a
         # non-pointer storage policy aborts here at run time.
@@ -3333,11 +3377,16 @@ struct DistributedAllGatherRMSNormQuantMXFP6:
             )
 
         var rank_sigs = Array[_, num_devices](fill_with_unrolled=rank_sig)
-        comptime for i in range(num_devices):
+
+        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            in_tensors[i] = rebind[InputTensorType](
+            return rebind[InputTensorType](
                 inputs[i].to_tile_tensor[dtype]().make_dynamic[.int64]()
             )
+
+        var in_tensors = Array[InputTensorType, num_devices](
+            fill_with_unrolled=input_tile
+        )
         _check_uniform_cols[op="allgather_rms_norm_quant_mxfp6"](inputs)
 
         # `allgather`'s world-view output array holds every device's own

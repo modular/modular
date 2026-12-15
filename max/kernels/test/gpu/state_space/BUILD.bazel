@@ -67,6 +67,12 @@ _EXTRA_DEPS = {
     "test_mamba2_ssd_scan.mojo": ["//max/kernels/test/common/ssd_scan_test_utils:ssd_scan_test_utils"],
 }
 
+# Tests that compile kernels for an NVIDIA GPU on every GPU host. The host
+# compiler has no NVIDIA target, so their builds load the NVPTX compiler plugin.
+_NVIDIA_CODEGEN_TESTS = [
+    "test_mamba2_ssd_split_compile.mojo",
+]
+
 _GPU_MEMORY = {
     # These four each hold a ~4 GiB state or ring pool, to reach a row past a
     # 32-bit offset.
@@ -88,6 +94,7 @@ _GPU_MEMORY = {
         exec_properties = {
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, "2"),
         },
+        override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
         deps = [

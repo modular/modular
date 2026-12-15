@@ -90,7 +90,8 @@ struct CudaApi {
 // HIP runtime API function pointer types.
 type HipSetDevice = unsafe extern "C" fn(i32) -> i32;
 type HipGetDevice = unsafe extern "C" fn(*mut i32) -> i32;
-type HipStreamCreate = unsafe extern "C" fn(*mut u64, u32) -> i32;
+type HipStreamCreateWithPriority = unsafe extern "C" fn(*mut u64, u32, i32) -> i32;
+type HipStreamPriorityRange = unsafe extern "C" fn(*mut i32, *mut i32) -> i32;
 type HipStreamDestroy = unsafe extern "C" fn(u64) -> i32;
 type HipEventCreate = unsafe extern "C" fn(*mut u64, u32) -> i32;
 type HipEventDestroy = unsafe extern "C" fn(u64) -> i32;
@@ -106,7 +107,8 @@ type HipMemcpyPeer = unsafe extern "C" fn(*mut c_void, i32, *const c_void, i32, 
 struct HipApi {
     set_device: HipSetDevice,
     get_device: HipGetDevice,
-    stream_create: HipStreamCreate,
+    stream_create_with_priority: HipStreamCreateWithPriority,
+    stream_priority_range: HipStreamPriorityRange,
     stream_destroy: HipStreamDestroy,
     event_create: HipEventCreate,
     event_destroy: HipEventDestroy,
@@ -204,7 +206,16 @@ fn load_hip() -> Result<HipApi> {
     Ok(HipApi {
         set_device: load_sym!(lib, b"hipSetDevice\0", HipSetDevice),
         get_device: load_sym!(lib, b"hipGetDevice\0", HipGetDevice),
-        stream_create: load_sym!(lib, b"hipStreamCreateWithFlags\0", HipStreamCreate),
+        stream_create_with_priority: load_sym!(
+            lib,
+            b"hipStreamCreateWithPriority\0",
+            HipStreamCreateWithPriority
+        ),
+        stream_priority_range: load_sym!(
+            lib,
+            b"hipDeviceGetStreamPriorityRange\0",
+            HipStreamPriorityRange
+        ),
         stream_destroy: load_sym!(lib, b"hipStreamDestroy\0", HipStreamDestroy),
         event_create: load_sym!(lib, b"hipEventCreateWithFlags\0", HipEventCreate),
         event_destroy: load_sym!(lib, b"hipEventDestroy\0", HipEventDestroy),
@@ -397,8 +408,25 @@ pub fn new_copy_stream(ctx: &DeviceCtx) -> Result<Stream> {
             unsafe { (a.stream_create)(&mut stream, STREAM_NON_BLOCKING) }
         }
         Backend::Hip(a) => {
+            // ROCm multiplexes streams onto a few hardware queues per priority
+            // level (GPU_MAX_HW_QUEUES, default 4), and a queue runs in order.
+            // A normal-priority copy stream can land on the queue that holds
+            // MAX's compute stream, so each copy waits for the compute work
+            // queued ahead of it. Under overlap that queue never drains and
+            // offloads fall a step behind per block. The greatest priority
+            // draws from a separate queue pool, which MAX's compute stream
+            // (normal priority unless hip_main_stream_priority=high) does not
+            // use.
+            let (mut least, mut greatest) = (0i32, 0i32);
+            // SAFETY: bound device is current; out-params initialized.
+            let rc = unsafe { (a.stream_priority_range)(&mut least, &mut greatest) };
+            if rc != SUCCESS {
+                return Err(ConnectorError::Config(format!(
+                    "hipDeviceGetStreamPriorityRange failed: {rc}"
+                )));
+            }
             // SAFETY: bound device is current; out-param initialized.
-            unsafe { (a.stream_create)(&mut stream, STREAM_NON_BLOCKING) }
+            unsafe { (a.stream_create_with_priority)(&mut stream, STREAM_NON_BLOCKING, greatest) }
         }
     };
     if rc != SUCCESS {

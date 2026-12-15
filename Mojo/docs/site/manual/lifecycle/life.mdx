@@ -48,9 +48,10 @@ struct MyStruct:
 An initializer must set up every field in a value. If any field is
 uninitialized when the initializer finishes, the compiler reports an error.
 
-All initializers use the [`out self` argument
-convention](/docs/reference/function-declarations/#out). The initializer
-constructs `self` rather than declaring or explicitly returning a result:
+All initializers use the
+[`out self` argument convention](/docs/reference/function-declarations/#argument-conventions).
+The initializer constructs `self` rather than declaring or explicitly returning
+a result:
 
 ```mojo
 # Works with both fieldwise initialization and
@@ -263,7 +264,7 @@ Although `RetryPolicy` declared no conformances, the transfer operator
 still works here. Mojo synthesizes a move initializer for it.
 
 Define custom [move
-initializers](/docs/reference/function-declarations/#move-initializers) when
+initializers](/docs/reference/function-declarations/#special-methods) when
 transferring requires custom behavior:
 
 ```mojo
@@ -293,7 +294,8 @@ struct Pinned(not Movable):
 
 Mojo rejects any transfer that would relocate a `Pinned` value: into a new
 binding, into an existing one, or out of a function with `return p^`. You can
-still pass it to a [`var` parameter](/docs/reference/function-declarations/#var)
+still pass it to a
+[`var` parameter](/docs/reference/function-declarations/#argument-conventions)
 with `p^`, refer to it through a `ref`, or reassign it a freshly constructed
 value.
 

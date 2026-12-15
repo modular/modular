@@ -39,7 +39,7 @@ def test_basic_construction() raises:
     # Shape-only constructor computes row-major strides automatically
     comptime spec = get_row_major_tensor_spec_static[.float32, 2, 3, 4]()
     var tensor = ManagedTensorSlice[io_spec=IOSpec.Unknown, static_spec=spec](
-        storage.unsafe_ptr(), (3, 4)
+        storage.ptr(), (3, 4)
     )
 
     assert_equal(tensor.rank, 2)
@@ -53,7 +53,7 @@ def test_shape_and_strides() raises:
         DType.float32, 3, 2, 3, 4
     ]()
     var tensor = ManagedTensorSlice[io_spec=IOSpec.Unknown, static_spec=spec](
-        storage.unsafe_ptr(), (2, 3, 4)
+        storage.ptr(), (2, 3, 4)
     )
 
     var shape = tensor.shape()
@@ -72,7 +72,7 @@ def test_dim_size() raises:
     var storage = Array[Float32, 5 * 7](fill={})
     comptime spec = get_row_major_tensor_spec_static[.float32, 2, 5, 7]()
     var tensor = ManagedTensorSlice[io_spec=IOSpec.Unknown, static_spec=spec](
-        storage.unsafe_ptr(), (5, 7)
+        storage.ptr(), (5, 7)
     )
 
     # Test compile-time dim_size
@@ -90,7 +90,7 @@ def test_getitem_setitem() raises:
     comptime spec = get_row_major_tensor_spec_static[.float32, 2, 2, 3]()
     var tensor = ManagedTensorSlice[
         mut=True, io_spec=IOSpec.Unknown, static_spec=spec
-    ](storage.unsafe_ptr(), (2, 3))
+    ](storage.ptr(), (2, 3))
 
     # Set values
     tensor[0, 0] = 1.0
@@ -119,7 +119,7 @@ def test_simd_load_store() raises:
     comptime spec = get_row_major_tensor_spec_static[.float32, 1, 8]()
     var tensor = ManagedTensorSlice[
         mut=True, io_spec=IOSpec.Unknown, static_spec=spec
-    ](storage.unsafe_ptr(), (8,))
+    ](storage.ptr(), (8,))
 
     # Store a SIMD vector
     var vec = SIMD[.float32, 4](1.0, 2.0, 3.0, 4.0)
@@ -141,7 +141,7 @@ def test_stride_length() raises:
     var storage = Array[Float32, 3 * 5](fill={})
     comptime spec = get_row_major_tensor_spec_static[.float32, 2, 3, 5]()
     var tensor = ManagedTensorSlice[io_spec=IOSpec.Unknown, static_spec=spec](
-        storage.unsafe_ptr(), (3, 5)
+        storage.ptr(), (3, 5)
     )
 
     # Test compile-time stride_length
@@ -159,7 +159,7 @@ def test_simd_load_store_2d() raises:
     comptime spec = get_row_major_tensor_spec_static[.float32, 2, 4, 8]()
     var tensor = ManagedTensorSlice[
         mut=True, io_spec=IOSpec.Unknown, static_spec=spec
-    ](storage.unsafe_ptr(), (4, 8))
+    ](storage.ptr(), (4, 8))
 
     # Store vectors in each row
     for i in range(4):
@@ -196,7 +196,7 @@ def test_to_tile_tensor() raises:
     comptime spec = get_row_major_tensor_spec_static[.float32, 2, 3, 4]()
     var tensor = ManagedTensorSlice[
         mut=True, io_spec=IOSpec.Unknown, static_spec=spec
-    ](storage.unsafe_ptr(), (3, 4))
+    ](storage.ptr(), (3, 4))
 
     # Convert to TileTensor
     var tile_tensor = tensor.to_tile_tensor[.int64]()
@@ -230,7 +230,7 @@ def test_shape_coord_static() raises:
     var storage = Array[Float32, 3 * 4](fill={})
     comptime spec = get_row_major_tensor_spec_static[.float32, 2, 3, 4]()
     var tensor = ManagedTensorSlice[io_spec=IOSpec.Unknown, static_spec=spec](
-        storage.unsafe_ptr(), (3, 4)
+        storage.ptr(), (3, 4)
     )
 
     var shape = tensor.shape_coord()
@@ -258,7 +258,7 @@ def test_shape_coord_mixed() raises:
     ](align_of[DType.float32](), AddressSpace.generic)
     var tensor = ManagedTensorSlice[
         io_spec=IOSpec.Unknown, static_spec=mixed_spec
-    ](storage.unsafe_ptr(), (2, 4))
+    ](storage.ptr(), (2, 4))
 
     var shape = tensor.shape_coord()
 
@@ -279,7 +279,7 @@ def test_strides_coord_static() raises:
     var storage = Array[Float32, 3 * 4](fill={})
     comptime spec = get_row_major_tensor_spec_static[.float32, 2, 3, 4]()
     var tensor = ManagedTensorSlice[io_spec=IOSpec.Unknown, static_spec=spec](
-        storage.unsafe_ptr(), (3, 4)
+        storage.ptr(), (3, 4)
     )
 
     var strides = tensor.strides_coord()
@@ -308,7 +308,7 @@ def test_strides_coord_mixed() raises:
     ](align_of[DType.float32](), AddressSpace.generic)
     var tensor = ManagedTensorSlice[
         io_spec=IOSpec.Unknown, static_spec=mixed_spec
-    ](storage.unsafe_ptr(), (2, 4), (4, 1))
+    ](storage.ptr(), (2, 4), (4, 1))
 
     var strides = tensor.strides_coord()
 
@@ -395,7 +395,7 @@ def _fill_ramp[
 def _check_value_form_rank1[dtype: DType]() raises:
     comptime N = 32
     var storage = Array[Scalar[dtype], N](fill={})
-    var base = storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var base = storage.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var out = _flat_output[dtype, N](base)
     var view = _flat_view[dtype, N](base)
 
@@ -422,7 +422,7 @@ def _check_value_form_rank2[dtype: DType]() raises:
     comptime ROWS = 3
     comptime COLS = 4
     var storage = Array[Scalar[dtype], ROWS * COLS](fill={})
-    var base = storage.unsafe_ptr()
+    var base = storage.ptr()
     comptime spec = get_row_major_tensor_spec_static[dtype, 2, ROWS, COLS]()
     var out = ManagedTensorSlice[io_spec=IOSpec.Output, static_spec=spec](
         base, (ROWS, COLS)
@@ -462,7 +462,7 @@ def test_foreach_value_form_rank2() raises:
 def _check_capture_outer_tensor[dtype: DType]() raises:
     comptime N = 32
     var storage = Array[Scalar[dtype], 2 * N](fill={})
-    var base = storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var base = storage.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var in_ptr = base
     var out_ptr = base.unsafe_offset(N)
 
@@ -500,7 +500,7 @@ def test_foreach_captures_outer_tensor() raises:
 def _check_capture_tensor_and_scalar[dtype: DType]() raises:
     comptime N = 32
     var storage = Array[Scalar[dtype], 2 * N](fill={})
-    var base = storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var base = storage.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var in_ptr = base
     var out_ptr = base.unsafe_offset(N)
 
@@ -567,12 +567,8 @@ def _check_capture_input_tensor[dtype: DType]() raises:
     # varies per index.
     var in_storage = Array[Scalar[dtype], N](fill=Scalar[dtype](FILL))
     var out_storage = Array[Scalar[dtype], N](fill={})
-    var in_ptr = in_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
-    ]()
-    var out_ptr = out_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
-    ]()
+    var in_ptr = in_storage.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var out_ptr = out_storage.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
 
     _foreach_over_input[dtype, N](in_ptr, out_ptr)
 
@@ -591,7 +587,7 @@ def test_foreach_captures_input_tensor() raises:
 def _check_simd_width_one[dtype: DType]() raises:
     comptime N = 32
     var storage = Array[Scalar[dtype], N](fill={})
-    var base = storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var base = storage.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var out = _flat_output[dtype, N](base)
     var view = _flat_view[dtype, N](base)
     var one = Scalar[dtype](1)
@@ -644,7 +640,7 @@ def _check_fused_store[dtype: DType]() raises:
     # writes. A `foreach` that stored straight to the data pointer would fill
     # `direct` and leave `fused` untouched — the regression this guards.
     var storage = Array[Scalar[dtype], 2 * N](fill={})
-    var base = storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var base = storage.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var direct_ptr = base
     var fused_ptr = base.unsafe_offset(N)
 

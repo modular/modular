@@ -59,8 +59,7 @@ namespace {
 static bool hasLowerableRank(Operation *op) {
   auto rankOk = [](Type t) {
     MO::TensorType tt = MO::dynCastFromTensorLike(t);
-    return !tt || !tt.hasRank() ||
-           tt.getRank() <= static_cast<int64_t>(kMaxRank);
+    return !tt || tt.getRank() <= static_cast<int64_t>(kMaxRank);
   };
   return llvm::all_of(op->getOperandTypes(), rankOk) &&
          llvm::all_of(op->getResultTypes(), rankOk);

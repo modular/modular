@@ -29,7 +29,7 @@ import extensibility
 from max.gpu.host import DeviceBuffer, DeviceContext
 from layout import Coord, Idx
 from layout.tile_tensor import row_major as tt_row_major
-from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
+from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_config
 from kv_cache.paged_sparse_kv_index_remap import (
     NoRemap,
     PagedKVRemap,
@@ -288,9 +288,11 @@ struct MLAKPoolExpandTopK:
             iro_tt.as_imm(),
             clen_tt.as_imm(),
             Int32(total_seq_len),
-            grid_dim=(total_seq_len, 1, 1),
-            block_dim=(KPOOL_EXPAND_BLOCK_SIZE, 1, 1),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(total_seq_len, 1, 1),
+                block_dim=(KPOOL_EXPAND_BLOCK_SIZE, 1, 1),
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -395,9 +397,11 @@ struct MLAKPoolCompress:
             iro_tt.as_imm(),
             pro_tt.as_imm(),
             clen_tt.as_imm(),
-            grid_dim=(total_pools, 1, 1),
-            block_dim=(head_dim, 1, 1),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(total_pools, 1, 1),
+                block_dim=(head_dim, 1, 1),
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -503,9 +507,11 @@ struct MLAKPoolSeedTail:
             clen_tt.as_imm(),
             slot_tt.as_imm(),
             Int32(batch_size),
-            grid_dim=(batch_size, 1, 1),
-            block_dim=(head_dim, 1, 1),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(batch_size, 1, 1),
+                block_dim=(head_dim, 1, 1),
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -803,9 +809,11 @@ struct MLAKPoolRingClose:
             clen_tt.as_imm(),
             slot_tt.as_imm(),
             Int32(batch_size),
-            grid_dim=(batch_size, 1, 1),
-            block_dim=(head_dim, 1, 1),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(batch_size, 1, 1),
+                block_dim=(head_dim, 1, 1),
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -1642,7 +1650,7 @@ struct MLAIndexerRaggedFloat8Paged:
         quantization_granularity: Int,
         mask_str: StaticString,
         kpool: Int = 1,
-        deterministic: Bool = False,
+        deterministic: Bool = True,
         own_group: Bool = False,
     ](
         output_indices: Some[Output & Tensor],
@@ -1682,7 +1690,7 @@ struct MLAIndexerRaggedFloat8Paged:
                 `k > 1` scores one pooled key per `kpool` consecutive tokens,
                 so the K cache holds pooled keys and `k` counts pools.
             deterministic: Whether the top-k must place the same columns in
-                the same slots on every launch (defaults to `False`). A
+                the same slots on every launch (defaults to `True`). A
                 consumer that sums over the slots in order, like the sparse
                 MLA softmax, is then bit-reproducible too.
             own_group: Whether the pool the query's last visible token falls
@@ -1797,7 +1805,7 @@ struct MLAIndexerRaggedFloat8PagedRemap:
         quantization_granularity: Int,
         mask_str: StaticString,
         write_logical: Bool = False,
-        deterministic: Bool = False,
+        deterministic: Bool = True,
     ](
         output_indices: Some[Output & Tensor],
         physical_indices: Some[Output & Tensor],
@@ -1831,7 +1839,7 @@ struct MLAIndexerRaggedFloat8PagedRemap:
                 `False`). With `False` only the physical rows are written, and
                 `output_indices` may have no rows.
             deterministic: Whether the top-k must place the same columns in
-                the same slots on every launch (defaults to `False`).
+                the same slots on every launch (defaults to `True`).
 
         Args:
             output_indices: Logical top-k key positions `[total_seq_len, k]`,
@@ -2487,7 +2495,7 @@ struct MLAIndexerRaggedFloat8PagedRemapCPNVFP4:
         dcp_size: Int,
         dcp_interleave: Int,
         write_logical: Bool = False,
-        deterministic: Bool = False,
+        deterministic: Bool = True,
     ](
         output_indices: Some[Output & Tensor],
         physical_indices: Some[Output & Tensor],
@@ -2527,7 +2535,7 @@ struct MLAIndexerRaggedFloat8PagedRemapCPNVFP4:
             write_logical: Whether to write `output_indices`, the selected
                 local slots (defaults to `False`, which allows no rows).
             deterministic: Whether the top-k must place the same columns in
-                the same slots on every launch (defaults to `False`).
+                the same slots on every launch (defaults to `True`).
 
         Args:
             output_indices: Selected local slots `[total_seq_len, k]`.
@@ -9818,6 +9826,9 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         # prefill kernel for a prefill batch; see
         # `mla_sm100_prefill_sparse_window`.
         index_is_window: Bool = False,
+        # Whether `q` is unscaled and the op applies SSMax from the three
+        # trailing operands; absent operands are placeholders never read.
+        has_ssmax: Bool = False,
     ](
         output: Some[Output & Tensor],
         q: Some[Input & Tensor],
@@ -9847,6 +9858,9 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         num_partitions_scalar: Some[Input & Tensor],
         selection_lag: Int32,
         mixed_step_split: Some[Input & Tensor],
+        ssmax_log: Some[Input & Tensor],
+        ssmax_s: Some[Input & Tensor],
+        ssmax_b: Some[Input & Tensor],
         context: DeviceContext,
     ) raises:
         comptime assert conforms_to(type_of(output), TileTensorable)
@@ -9871,6 +9885,9 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         comptime assert conforms_to(type_of(sparse_indices), TileTensorable)
         comptime assert conforms_to(type_of(topk_lengths), TileTensorable)
         comptime assert conforms_to(type_of(attn_sink), TileTensorable)
+        comptime assert conforms_to(type_of(ssmax_log), TileTensorable)
+        comptime assert conforms_to(type_of(ssmax_s), TileTensorable)
+        comptime assert conforms_to(type_of(ssmax_b), TileTensorable)
         comptime assert type_of(output).rank == 3
         comptime assert type_of(q).rank == 3
         comptime assert type_of(kv).rank == 2
@@ -9892,6 +9909,10 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         comptime assert type_of(sparse_indices).rank == 2
         comptime assert type_of(topk_lengths).rank == 1
         comptime assert type_of(attn_sink).rank == 1
+        comptime if has_ssmax:
+            comptime assert type_of(ssmax_log).rank == 1
+            comptime assert type_of(ssmax_s).rank == 1
+            comptime assert type_of(ssmax_b).rank == 1
         comptime assert type_of(num_partitions_scalar).rank == 1
         comptime assert type_of(kv).dtype == DType.bfloat16
         comptime cache_dtype = type_of(kv_blocks).dtype
@@ -9945,6 +9966,15 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         )
         var attn_sink_ptr = maybe_null_pointer[has_attn_sink](
             attn_sink.to_tile_tensor[.float32]().unsafe_ptr()
+        )
+        var ssmax_log_ptr = maybe_null_pointer[has_ssmax](
+            ssmax_log.to_tile_tensor[.bfloat16]().unsafe_ptr()
+        )
+        var ssmax_s_ptr = maybe_null_pointer[has_ssmax](
+            ssmax_s.to_tile_tensor[.bfloat16]().unsafe_ptr()
+        )
+        var ssmax_b_ptr = maybe_null_pointer[has_ssmax](
+            ssmax_b.to_tile_tensor[.bfloat16]().unsafe_ptr()
         )
 
         with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
@@ -10047,6 +10077,9 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
                 selection_lag=Int(selection_lag),
                 mixed_split=split,
                 decode_num_partitions=decode_num_partitions,
+                ssmax_log=ssmax_log_ptr,
+                ssmax_s=ssmax_s_ptr,
+                ssmax_b=ssmax_b_ptr,
             )
             _ = scratch_decode_indices^
             _ = scratch_sparse_indices^

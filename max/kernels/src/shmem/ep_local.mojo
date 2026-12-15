@@ -117,9 +117,9 @@ def _slots_below(mask: _SharedPtr[.uint32], slot: Int) -> Int32:
     """
     var word = slot // 32
     var below = (UInt32(1) << UInt32(slot % 32)) - 1
-    var rank = pop_count(mask[unsafe_offset=word] & below)
+    var rank = pop_count(mask.unsafe_offset(word)[] & below)
     for w in range(word):
-        rank += pop_count(mask[unsafe_offset=w])
+        rank += pop_count(mask.unsafe_offset(w)[])
     return Int32(rank)
 
 
@@ -224,7 +224,7 @@ def _count_kernel[
     var hist = hist_storage.unsafe_ptr()
     var tid = thread_idx.x
     for e in range(tid, n_local, _EP_SELF_THREADS):
-        hist[unsafe_offset=e] = 0
+        hist.unsafe_offset(e)[] = 0
     var first_expert = my_rank * Int32(n_local)
 
     with PDL():
@@ -242,7 +242,7 @@ def _count_kernel[
         barrier()
         for e in range(tid, n_local, _EP_SELF_THREADS):
             chunk_counts.unsafe_store(
-                block_idx.x * n_local + e, hist[unsafe_offset=e]
+                block_idx.x * n_local + e, hist.unsafe_offset(e)[]
             )
 
 
@@ -336,10 +336,10 @@ struct LocalDispatchTables[
         """Zeros the slot masks and the per-expert counts."""
         var tid = thread_idx.x
         for i in range(tid, Self._mask_words, _EP_SELF_THREADS):
-            self.mask[unsafe_offset=i] = 0
+            self.mask.unsafe_offset(i)[] = 0
         for e in range(tid, Self.n_local, _EP_SELF_THREADS):
-            self.counts[unsafe_offset=e] = 0
-            self.before[unsafe_offset=e] = 0
+            self.counts.unsafe_offset(e)[] = 0
+            self.before.unsafe_offset(e)[] = 0
 
     @always_inline
     @staticmethod
@@ -394,9 +394,9 @@ struct LocalDispatchTables[
                         UInt32(1) << UInt32(slot % 32),
                     )
                 if t >= first_tok and t < first_tok + n_mine:
-                    self.mine_experts[
-                        unsafe_offset=(t - first_tok) * Self.top_k + k
-                    ] = e
+                    self.mine_experts.unsafe_offset(
+                        (t - first_tok) * Self.top_k + k
+                    )[] = e
 
         # TODO(KERN-4016): every CTA reads every chunk's counts. Past
         # 8 * _EP_SELF_MAX_TOKENS_PER_CTA * sm_count tokens a step (37,888 on
@@ -439,9 +439,9 @@ struct LocalDispatchTables[
             var used = ceildiv(num_tokens * Self.top_k, 32)
             for w in range(used):
                 total += pop_count(
-                    self.mask[unsafe_offset=tid * Self.mask_stride + w]
+                    self.mask.unsafe_offset(tid * Self.mask_stride + w)[]
                 )
-            self.counts[unsafe_offset=tid] = Int32(total)
+            self.counts.unsafe_offset(tid)[] = Int32(total)
 
     @always_inline
     def starts[m_padding: Int](self, shared_count: UInt32):
@@ -461,19 +461,19 @@ struct LocalDispatchTables[
         # blocks stay below 2^16.
         var run = UInt64(0)
         if lane == 0:
-            self.group_start[unsafe_offset=0] = 0
+            self.group_start.unsafe_offset(0)[] = 0
             comptime if Self.sf_block > 0:
-                self.sf_start[unsafe_offset=0] = 0
+                self.sf_start.unsafe_offset(0)[] = 0
         comptime for base in range(0, Self.n_groups, WARP_SIZE):
             var g = base + lane
             var rows = UInt32(0)
             if g < Self.n_groups:
                 comptime if Self.fused_shared_expert:
                     rows = shared_count if g == 0 else UInt32(
-                        self.counts[unsafe_offset=g - 1]
+                        self.counts.unsafe_offset(g - 1)[]
                     )
                 else:
-                    rows = UInt32(self.counts[unsafe_offset=g])
+                    rows = UInt32(self.counts.unsafe_offset(g)[])
                 rows = UInt32(align_up(Int(rows), m_padding))
             var item = UInt64(rows)
             var has = UInt64(0)
@@ -484,19 +484,19 @@ struct LocalDispatchTables[
             var end = run + warp.prefix_sum[exclusive=False](item)
             run = warp.shuffle_idx(end, UInt32(WARP_SIZE - 1))
             if g < Self.n_groups:
-                self.group_start[unsafe_offset=g + 1] = UInt32(
+                self.group_start.unsafe_offset(g + 1)[] = UInt32(
                     end & 0xFFFF_FFFF
                 )
                 comptime if Self.sf_block > 0:
-                    self.sf_start[unsafe_offset=g + 1] = UInt32(
+                    self.sf_start.unsafe_offset(g + 1)[] = UInt32(
                         (end >> 32) & 0xFFFF
                     )
                     if has != 0:
                         var at = Int(end >> 48) - 1
-                        self.tails[unsafe_offset=1 + at] = UInt32(g)
+                        self.tails.unsafe_offset(1 + at)[] = UInt32(g)
         comptime if Self.sf_block > 0:
             if lane == 0:
-                self.tails[unsafe_offset=0] = UInt32(run >> 48)
+                self.tails.unsafe_offset(0)[] = UInt32(run >> 48)
 
     @always_inline
     def publish[
@@ -512,17 +512,17 @@ struct LocalDispatchTables[
         ranges both all-reduce-mode combines read; CTA 0 alone calls it."""
         var tid = thread_idx.x
         if tid <= Self.n_groups:
-            row_offsets[tid] = self.group_start[unsafe_offset=tid]
+            row_offsets[tid] = self.group_start.unsafe_offset(tid)[]
         if tid < Self.n_groups:
             expert_ids[tid] = Int32(tid)
         if tid < Self.n_local:
             # The protocol dispatch's Region A: (flag + end, count).
-            var count = self.counts[unsafe_offset=tid]
+            var count = self.counts.unsafe_offset(tid)[]
             var region_a = ep_counters.get_dispatch_wait_ptr()
             region_a.unsafe_store(
                 2 * tid,
                 EP_DATA_READY_FLAG
-                + Int32(self.group_start[unsafe_offset=tid + Self.shared_off])
+                + Int32(self.group_start.unsafe_offset(tid + Self.shared_off)[])
                 + count,
             )
             region_a.unsafe_store(2 * tid + 1, count)
@@ -536,9 +536,9 @@ struct LocalDispatchTables[
         comptime assert Self.sf_block > 0
         var g = thread_idx.x
         if g < Self.n_groups:
-            offsets[g] = self.sf_start[unsafe_offset=g] - self.group_start[
-                unsafe_offset=g
-            ] // UInt32(Self.sf_block)
+            offsets[g] = self.sf_start.unsafe_offset(
+                g
+            )[] - self.group_start.unsafe_offset(g)[] // UInt32(Self.sf_block)
 
     @always_inline
     def tail_items(self, atoms: Int) -> Int:
@@ -546,14 +546,14 @@ struct LocalDispatchTables[
         warp of the grid takes its share, so the tails' stores spread over
         the grid."""
         comptime assert Self.sf_block > 0
-        return Int(self.tails[unsafe_offset=0]) * atoms
+        return Int(self.tails.unsafe_offset(0)[]) * atoms
 
     @always_inline
     def tail_item(self, item: Int, atoms: Int) -> Tuple[Int, Int, Int]:
         """Returns the tail rows `[begin, end)` and the atom of tail item
         `item`."""
         var k, atom = divmod(item, atoms)
-        var begin, end = self.tail(Int(self.tails[unsafe_offset=1 + k]))
+        var begin, end = self.tail(Int(self.tails.unsafe_offset(1 + k)[]))
         return (begin, end, atom)
 
     @always_inline
@@ -561,10 +561,10 @@ struct LocalDispatchTables[
         """Returns the scale rows `[begin, end)` of group `g`'s last block
         that hold no row; empty when its rows fill the block."""
         comptime assert Self.sf_block > 0
-        var rows = Int(self.group_start[unsafe_offset=g + 1]) - Int(
-            self.group_start[unsafe_offset=g]
+        var rows = Int(self.group_start.unsafe_offset(g + 1)[]) - Int(
+            self.group_start.unsafe_offset(g)[]
         )
-        var first = Int(self.sf_start[unsafe_offset=g]) * Self.sf_block
+        var first = Int(self.sf_start.unsafe_offset(g)[]) * Self.sf_block
         return (first + rows, first + align_up(rows, Self.sf_block))
 
     @always_inline
@@ -574,23 +574,24 @@ struct LocalDispatchTables[
         var chunk_start = first_tok // _EP_SELF_CHUNK * _EP_SELF_CHUNK
         for j in range(thread_idx.x, n_mine * Self.top_k, _EP_SELF_THREADS):
             var dst = Int32(-1)
-            var e = Int(self.mine_experts[unsafe_offset=j])
+            var e = Int(self.mine_experts.unsafe_offset(j)[])
             if e >= 0:
                 dst = (
-                    Int32(self.group_start[unsafe_offset=e + Self.shared_off])
-                    + self.before[unsafe_offset=e]
+                    Int32(self.group_start.unsafe_offset(e + Self.shared_off)[])
+                    + self.before.unsafe_offset(e)[]
                     + _slots_below(
                         self.mask.unsafe_offset(e * Self.mask_stride),
                         (first_tok - chunk_start) * Self.top_k + j,
                     )
                 )
-            self.slot_row[unsafe_offset=j] = dst
+            self.slot_row.unsafe_offset(j)[] = dst
             comptime if Self.sf_block > 0:
                 var g = e + Self.shared_off
-                self.slot_sf_row[unsafe_offset=j] = (
-                    Int32(self.sf_start[unsafe_offset=g]) * Int32(Self.sf_block)
+                self.slot_sf_row.unsafe_offset(j)[] = (
+                    Int32(self.sf_start.unsafe_offset(g)[])
+                    * Int32(Self.sf_block)
                     + dst
-                    - Int32(self.group_start[unsafe_offset=g])
+                    - Int32(self.group_start.unsafe_offset(g)[])
                 ) if e >= 0 else Int32(-1)
 
     @always_inline
@@ -611,17 +612,17 @@ struct LocalDispatchTables[
         """
         var tid = thread_idx.x
         if tid < Self.top_k:
-            var dst = self.slot_row[unsafe_offset=jt * Self.top_k + tid]
+            var dst = self.slot_row.unsafe_offset(jt * Self.top_k + tid)[]
             if dst >= 0:
                 src_info[Int(dst), 0] = Int32(tok)
                 src_info[Int(dst), 1] = Int32(tid)
         var rows = Array[Int, Self.top_k + 1](fill=-1)
         var scale_rows = Array[Int, Self.top_k + 1](fill=-1)
         comptime for k in range(Self.top_k):
-            rows[k] = Int(self.slot_row[unsafe_offset=jt * Self.top_k + k])
+            rows[k] = Int(self.slot_row.unsafe_offset(jt * Self.top_k + k)[])
             comptime if Self.sf_block > 0:
                 scale_rows[k] = Int(
-                    self.slot_sf_row[unsafe_offset=jt * Self.top_k + k]
+                    self.slot_sf_row.unsafe_offset(jt * Self.top_k + k)[]
                 )
         comptime if Self.fused_shared_expert:
             var shared_begin, shared_count = ep_shared_expert_rows[world_size](
@@ -1042,12 +1043,14 @@ def _row_ranges[
             width=2, alignment=align_of[SIMD[.int32, 2]]()
         ](2 * tid)
         count = end_count[1]
-        row_start[unsafe_offset=tid] = end_count[0] - EP_DATA_READY_FLAG - count
+        row_start.unsafe_offset(tid)[] = (
+            end_count[0] - EP_DATA_READY_FLAG - count
+        )
     var prefix = block_prefix_sum[n_local](count)
     if tid < n_local:
-        row_prefix[unsafe_offset=tid + 1] = prefix
+        row_prefix.unsafe_offset(tid + 1)[] = prefix
     if tid == 0:
-        row_prefix[unsafe_offset=0] = 0
+        row_prefix.unsafe_offset(0)[] = 0
     barrier()
 
 
@@ -1060,12 +1063,14 @@ def _row_of[
     var hi = n_local
     while hi - lo > 1:
         var mid = (lo + hi) // 2
-        if Int(row_prefix[unsafe_offset=mid]) <= j:
+        if Int(row_prefix.unsafe_offset(mid)[]) <= j:
             lo = mid
         else:
             hi = mid
     return (
-        Int(row_start[unsafe_offset=lo]) + j - Int(row_prefix[unsafe_offset=lo])
+        Int(row_start.unsafe_offset(lo)[])
+        + j
+        - Int(row_prefix.unsafe_offset(lo)[])
     )
 
 
@@ -1094,7 +1099,7 @@ def _index_slot_rows[
     for each one whose `(token, top-k slot)` has a token in
     `[tok_begin, tok_end)`.
     """
-    var n_rows = Int(row_prefix[unsafe_offset=n_local])
+    var n_rows = Int(row_prefix.unsafe_offset(n_local)[])
     for base in range(first, n_rows, stride * batch):
         var rows = Array[Int, batch](fill=0)
         var info = Array[SIMD[DType.int32, 2], batch](fill=-1)
@@ -1301,7 +1306,7 @@ def _combine_kernel[
         for i in range(
             tid, _EP_SELF_MAX_TOKENS_PER_CTA * top_k, _EP_SELF_THREADS
         ):
-            mine[unsafe_offset=i] = -1
+            mine.unsafe_offset(i)[] = -1
 
     var shared_begin, shared_count = ep_shared_expert_rows[world_size](
         UInt32(num_tokens), UInt32(my_rank)
@@ -1320,7 +1325,7 @@ def _combine_kernel[
 
     @always_inline
     def store_mine(tok: Int, k: Int, row: Int) {imm} -> None:
-        mine[unsafe_offset=(tok - first_tok) * top_k + k] = Int32(row)
+        mine.unsafe_offset((tok - first_tok) * top_k + k)[] = Int32(row)
 
     with PDL():
         # The first token's routing loads with the row ranges.
@@ -1359,7 +1364,7 @@ def _combine_kernel[
                     comptime if indexed:
                         row = slot_rows.unsafe_load(tok * top_k + lane)
                     else:
-                        row = mine[unsafe_offset=jt * top_k + lane]
+                        row = mine.unsafe_offset(jt * top_k + lane)[]
                     if Int(row) >= n_rows_max:
                         row = -1
 

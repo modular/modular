@@ -48,7 +48,7 @@ from max.gpu.host.compile import _compile_code
 @__name("named_partial_kernel")
 def named_partial_kernel[width: Int](data: Pointer[Float32, MutAnyOrigin]):
     var idx = global_idx.x
-    data[unsafe_offset=idx] = data[unsafe_offset=idx] + Float32(width)
+    data.unsafe_offset(idx)[] = data.unsafe_offset(idx)[] + Float32(width)
 
 
 # Generic helper. The `op_fn` formal is `thin raises` while the kernel

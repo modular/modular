@@ -21,6 +21,7 @@
 #include "llvm/Support/Regex.h"
 
 namespace M::KGEN {
+class AnyFnPtrType;
 class GeneratorType;
 class NoneType;
 namespace LIT {

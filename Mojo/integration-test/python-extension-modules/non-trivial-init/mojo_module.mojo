@@ -18,7 +18,7 @@ from std.python.bindings import PythonModuleBuilder
 
 @export
 def PyInit_mojo_module() abi(.c) -> PythonObject:
-    """Create a Python module with MojoPair type that supports non-trivial initialization.
+    """Creates a Python module with MojoPair type that supports non-trivial initialization.
     """
     try:
         var b = PythonModuleBuilder("mojo_module")
@@ -155,19 +155,19 @@ struct MojoPair(Defaultable, ImplicitlyCopyable, Writable):
 
     @staticmethod
     def get_first(py_self: PythonObject) -> PythonObject:
-        """Get the first value of the pair."""
+        """Gets the first value of the pair."""
         var self_ptr = Self._get_self_ptr(py_self)
         return PythonObject(self_ptr[].first)
 
     @staticmethod
     def get_second(py_self: PythonObject) -> PythonObject:
-        """Get the second value of the pair."""
+        """Gets the second value of the pair."""
         var self_ptr = Self._get_self_ptr(py_self)
         return PythonObject(self_ptr[].second)
 
     @staticmethod
     def swap(py_self: PythonObject) -> PythonObject:
-        """Swap the first and second values."""
+        """Swaps the first and second values."""
         var self_ptr = Self._get_self_ptr(py_self)
         var temp = self_ptr[].first
         self_ptr[].first = self_ptr[].second

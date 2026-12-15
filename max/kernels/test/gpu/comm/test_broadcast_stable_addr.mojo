@@ -168,11 +168,11 @@ def stable_broadcast_test[
     comptime OutType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
     ]
-    var out_tiles = Array[OutType, ngpus](uninitialized=True)
-    for i in range(ngpus):
-        out_tiles[i] = TileTensor(
+    var out_tiles = Array[OutType, ngpus](
+        fill_with=lambda i {ref out_dev, imm}: TileTensor(
             out_dev[i], row_major(length)
         ).as_unsafe_any_origin()
+    )
 
     @__allow_legacy_any_origin_fields
     def run_and_check(alt: Bool) raises {imm}:

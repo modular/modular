@@ -36,7 +36,7 @@ comptime _default_comparison_ordering = _default_arithmetic_ordering
 comptime _default_memory_ordering = Ordering.sequential
 
 
-struct Ordering(
+enum Ordering(
     Equatable,
     ImplicitlyCopyable,
     TrivialRegisterPassable,
@@ -57,24 +57,19 @@ struct Ordering(
         sequential: Sequentially consistent.
     """
 
-    var _value: UInt8
-    """The value of the memory ordering.
-    This is the underlying value of the memory ordering.
-    """
-
-    comptime not_atomic = Self(0)
+    case not_atomic
     """Not atomic."""
-    comptime unordered = Self(1)
+    case unordered
     """Unordered."""
-    comptime relaxed = Self(2)
+    case relaxed
     """Relaxed."""
-    comptime acquire = Self(3)
+    case acquire
     """Acquire."""
-    comptime release = Self(4)
+    case release
     """Release."""
-    comptime acquire_release = Self(5)
+    case acquire_release
     """Acquire-release."""
-    comptime sequential = Self(6)
+    case sequential
     """Sequentially consistent."""
 
     @deprecated(use=not_atomic)
@@ -106,37 +101,27 @@ struct Ordering(
     """Deprecated: The former name of `sequential`."""
 
     @inline(.always)
-    def __init__(out self, value: UInt8):
-        """Constructs a new Ordering object.
-
-        Args:
-            value: The value of the memory ordering.
-        """
-        self._value = value
-
-    @always_inline("builtin")
-    def __eq__(self, other: Self) -> Bool:
-        """Compares two Ordering objects for equality.
-
-        Args:
-            other: The other Ordering object to compare with.
+    def _uint8_value(self) -> UInt8:
+        """Returns the integer encoding of this memory ordering.
 
         Returns:
-            True if the objects are equal, False otherwise.
+            The integer encoding of this memory ordering.
         """
-        return self._value == other._value
-
-    @inline(.always)
-    def __ne__(self, other: Self) -> Bool:
-        """Compares two Ordering objects for inequality.
-
-        Args:
-            other: The other Ordering object to compare with.
-
-        Returns:
-            True if the objects are not equal, False otherwise.
-        """
-        return self._value != other._value
+        match self:
+            case .not_atomic:
+                return 0
+            case .unordered:
+                return 1
+            case .relaxed:
+                return 2
+            case .acquire:
+                return 3
+            case .release:
+                return 4
+            case .acquire_release:
+                return 5
+            case .sequential:
+                return 6
 
     def as_string_slice(self) -> StaticString:
         """Returns a string slice representation of an `Ordering`.
@@ -145,25 +130,24 @@ struct Ordering(
             A string slice representation of this ordering.
         """
 
-        if self == Self.not_atomic:
-            return "Ordering.not_atomic"
-        if self == Self.unordered:
-            return "Ordering.unordered"
-        if self == Self.relaxed:
-            return "Ordering.relaxed"
-        if self == Self.acquire:
-            return "Ordering.acquire"
-        if self == Self.release:
-            return "Ordering.release"
-        if self == Self.acquire_release:
-            return "Ordering.acquire_release"
-        if self == Self.sequential:
-            return "Ordering.sequential"
-
-        return "Ordering.unknown"
+        match self:
+            case .not_atomic:
+                return "Ordering.not_atomic"
+            case .unordered:
+                return "Ordering.unordered"
+            case .relaxed:
+                return "Ordering.relaxed"
+            case .acquire:
+                return "Ordering.acquire"
+            case .release:
+                return "Ordering.release"
+            case .acquire_release:
+                return "Ordering.acquire_release"
+            case .sequential:
+                return "Ordering.sequential"
 
     def write_to(self, mut writer: Some[Writer]):
-        """Write the string representation of this `Ordering` to a writer.
+        """Writes the string representation of this `Ordering` to a writer.
 
         Args:
             writer: The object to write to.
@@ -172,7 +156,7 @@ struct Ordering(
         writer.write_string(self.as_string_slice()[byte=prefix_len:])
 
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the repr of this `Ordering` to a writer.
+        """Writes the repr of this `Ordering` to a writer.
 
         Args:
             writer: The object to write to.
@@ -186,22 +170,21 @@ struct Ordering(
         Returns:
             The MLIR attribute representation of the Ordering object.
         """
-        if self == Self.not_atomic:
-            return __mlir_attr.`#pop.atomic_ordering<not_atomic>`
-        if self == Self.unordered:
-            return __mlir_attr.`#pop.atomic_ordering<unordered>`
-        if self == Self.relaxed:
-            return __mlir_attr.`#pop.atomic_ordering<monotonic>`
-        if self == Self.acquire:
-            return __mlir_attr.`#pop.atomic_ordering<acquire>`
-        if self == Self.release:
-            return __mlir_attr.`#pop.atomic_ordering<release>`
-        if self == Self.acquire_release:
-            return __mlir_attr.`#pop.atomic_ordering<acq_rel>`
-        if self == Self.sequential:
-            return __mlir_attr.`#pop.atomic_ordering<seq_cst>`
-
-        abort()
+        match self:
+            case .not_atomic:
+                return __mlir_attr.`#pop.atomic_ordering<not_atomic>`
+            case .unordered:
+                return __mlir_attr.`#pop.atomic_ordering<unordered>`
+            case .relaxed:
+                return __mlir_attr.`#pop.atomic_ordering<monotonic>`
+            case .acquire:
+                return __mlir_attr.`#pop.atomic_ordering<acquire>`
+            case .release:
+                return __mlir_attr.`#pop.atomic_ordering<release>`
+            case .acquire_release:
+                return __mlir_attr.`#pop.atomic_ordering<acq_rel>`
+            case .sequential:
+                return __mlir_attr.`#pop.atomic_ordering<seq_cst>`
 
 
 # ===-----------------------------------------------------------------------===#

@@ -26,18 +26,12 @@ from .arch import (
 from .draft import DSparkDrafter, DSparkDrafterConfig
 from .dspark_speculators_draft import DSparkSpeculatorsDraft
 from .model import DSparkDraftArchConfig
-from .model_config import (
-    DSparkSpeculatorsDraftArchConfig,
-    DSparkSpeculatorsDraftConfig,
-)
 
 __all__ = [
     "DSparkDraftArchConfig",
     "DSparkDrafter",
     "DSparkDrafterConfig",
     "DSparkSpeculatorsDraft",
-    "DSparkSpeculatorsDraftArchConfig",
-    "DSparkSpeculatorsDraftConfig",
     "dspark_speculators_draft_arch",
     "dspark_speculators_draft_modulev3_arch",
 ]

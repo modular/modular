@@ -37,7 +37,7 @@ def _scale_and_add(
     var tid = global_idx.x
     if tid >= Int(len_dev):
         return
-    data[unsafe_offset=tid] = data[unsafe_offset=tid] * 2 + addend
+    data.unsafe_offset(tid)[] = data.unsafe_offset(tid)[] * 2 + addend
 
 
 def main() raises:

@@ -2163,6 +2163,40 @@ TraitSymbolAttr TraitDeclOp::bindReference(ArrayRef<TypedAttr> paramValues) {
 }
 
 //===----------------------------------------------------------------------===//
+// AccessScopeOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult AccessScopeOp::verify() {
+  if (getReadOnlyOrigins().empty())
+    return emitOpError("requires at least one read-only origin");
+  for (TypedAttr origin : getReadOnlyOrigins())
+    if (!isa<OriginType>(origin.getType()))
+      return emitOpError("expected a read-only origin, got ") << origin;
+  return success();
+}
+
+void AccessScopeOp::getEntryTargets(
+    ArrayRef<Attribute>, SmallVectorImpl<HLCF::ControlFlowTarget> &targets) {
+  targets.emplace_back(0);
+}
+
+ValueRange AccessScopeOp::getEntryArguments(std::optional<unsigned> target) {
+  if (!target)
+    return getResults();
+  assert(*target == 0);
+  return {};
+}
+
+bool AccessYieldOp::isParentNode(Operation *op) {
+  return isa<AccessScopeOp>(op);
+}
+
+void AccessYieldOp::getBranchTargets(
+    ArrayRef<Attribute>, SmallVectorImpl<HLCF::ControlFlowTarget> &targets) {
+  targets.emplace_back(std::nullopt, getOperands());
+}
+
+//===----------------------------------------------------------------------===//
 // TryOp
 //===----------------------------------------------------------------------===//
 

@@ -1,0 +1,18 @@
+load("@rules_python//python:defs.bzl", "py_library")
+load("//bazel:api.bzl", "requirement")
+
+package(default_visibility = ["//visibility:public"])
+
+# The setup step a Dragonfly model runs before its graphs use a collective.
+py_library(
+    name = "collectives",
+    srcs = ["dragonfly_collectives.py"],
+    imports = ["."],  # exposes `import dragonfly_collectives`
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)

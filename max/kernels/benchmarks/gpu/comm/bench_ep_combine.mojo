@@ -387,20 +387,32 @@ def bench_combine[
     )
 
     # fmt: off
+    comptime U8Ptr = MutPointer[UInt8, MutAnyOrigin]
+    comptime U64Ptr = MutPointer[UInt64, MutAnyOrigin]
+
     # Dispatch buffers
-    var dispatch_recv_bufs_inputs = Array[Array[MutPointer[UInt8, MutAnyOrigin], n_ranks], n_slots](uninitialized=True)
-    var dispatch_recv_count_bufs_inputs = Array[Array[MutPointer[UInt64, MutAnyOrigin], n_ranks], n_slots](uninitialized=True)
+    var dispatch_recv_bufs_inputs = Array[Array[U8Ptr, n_ranks], n_slots](
+        fill_with=lambda slot_idx {ref dispatch_recv_bufs_list, imm}: Array[U8Ptr, n_ranks](
+            fill_with=lambda dev_idx {ref dispatch_recv_bufs_list, imm}: dispatch_recv_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * max_recv_num_tokens * msg_bytes).as_unsafe_any_origin()
+        )
+    )
+    var dispatch_recv_count_bufs_inputs = Array[Array[U64Ptr, n_ranks], n_slots](
+        fill_with=lambda slot_idx {ref dispatch_recv_count_bufs_list, imm}: Array[U64Ptr, n_ranks](
+            fill_with=lambda dev_idx {ref dispatch_recv_count_bufs_list, imm}: dispatch_recv_count_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_experts).as_unsafe_any_origin()
+        )
+    )
 
     # Combine buffers
-    var combine_recv_bufs_inputs = Array[Array[MutPointer[UInt8, MutAnyOrigin], n_ranks], n_slots](uninitialized=True)
-    var combine_recv_count_bufs_inputs = Array[Array[MutPointer[UInt64, MutAnyOrigin], n_ranks], n_slots](uninitialized=True)
-
-    for slot_idx in range(n_slots):
-        for dev_idx in range(n_ranks):
-            dispatch_recv_bufs_inputs[slot_idx][dev_idx] = dispatch_recv_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * max_recv_num_tokens * msg_bytes).as_unsafe_any_origin()
-            dispatch_recv_count_bufs_inputs[slot_idx][dev_idx] = dispatch_recv_count_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_experts).as_unsafe_any_origin()
-            combine_recv_bufs_inputs[slot_idx][dev_idx] = combine_recv_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_tokens_per_rank * top_k * combine_msg_bytes).as_unsafe_any_origin()
-            combine_recv_count_bufs_inputs[slot_idx][dev_idx] = combine_recv_count_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_experts).as_unsafe_any_origin()
+    var combine_recv_bufs_inputs = Array[Array[U8Ptr, n_ranks], n_slots](
+        fill_with=lambda slot_idx {ref combine_recv_bufs_list, imm}: Array[U8Ptr, n_ranks](
+            fill_with=lambda dev_idx {ref combine_recv_bufs_list, imm}: combine_recv_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_tokens_per_rank * top_k * combine_msg_bytes).as_unsafe_any_origin()
+        )
+    )
+    var combine_recv_count_bufs_inputs = Array[Array[U64Ptr, n_ranks], n_slots](
+        fill_with=lambda slot_idx {ref combine_recv_count_bufs_list, imm}: Array[U64Ptr, n_ranks](
+            fill_with=lambda dev_idx {ref combine_recv_count_bufs_list, imm}: combine_recv_count_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_experts).as_unsafe_any_origin()
+        )
+    )
 
     # Dispatch helpers
     @inline(.always)

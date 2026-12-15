@@ -96,6 +96,13 @@ library, making tests faster and more isolated.
 # RUN: %mojo-build --target-accelerator="nvidia:sm_90a" %s -o %t
 ```
 
+The Mojo compiler doesn't have NVIDIA support built in. It comes from the NVPTX
+compiler plugin, and Bazel passes that plugin to the compiler only when the
+build targets an NVIDIA GPU. In any other build, a RUN line like the last one
+above fails. To run it on every host, add `//Mojo:mojo-compiler-nvptx-plugin` to
+the suite's `data` and set `MODULAR_COMPILER_PLUGINS` to its path.
+`Mojo/test/mojo-integration/BUILD.bazel` shows how.
+
 ### Transform tests (kgen/transforms)
 
 ```bash
@@ -196,11 +203,30 @@ def broken():
 
 ## Writing Good Tests
 
-### Test naming and size
+### Placing a new test
 
-Name tests after features, not ticket numbers (mention tickets in comments).
-Group related tests in one file to reduce overhead. Split files exceeding ~200
-lines. Use feature names for folders.
+Organize tests by compiler feature, not by the bug or PR that added them. Every
+test file costs a lit run and a compiler process start, so many small files
+slow the suite down.
+
+- Before you create a file, search the test directory (for example
+  `mojo-parser`) and its subfolders for tests of the feature. Add the new case
+  to the closest file whose `RUN`, `REQUIRES` and `UNSUPPORTED` lines suit the
+  case.
+- Create a file only when no such file covers the feature, or when the new
+  case would leave the closest file longer than 500 lines. This includes files
+  that are already longer than 500 lines.
+- Name a new file or folder after the feature or sub-feature it tests, general
+  enough that later cases also fit in it. Do not use a numeric suffix such as
+  `foo_2.mojo` or a Linear or GitHub ticket. Mention the ticket in a comment:
+  `# Related to MOCO-1234`.
+- When a folder directly holds more than 50 test files, put a new file in the
+  feature's subfolder. Create the subfolder, named after the feature, if it
+  does not exist.
+
+Do not split an existing file or folder that exceeds these limits as part of
+another change. Discuss the split with the owner of the tests first, then do it
+in a separate PR.
 
 ### Standard library stubs
 
@@ -217,10 +243,14 @@ test-packages stubs.
 
 ### Summary
 
-1. **Keep tests small**: Aim for under 200 lines per file
-2. **Group related tests**: Multiple test points in one file reduces overhead
-3. **Use descriptive names**: Name files after features, not ticket numbers
-4. **Reference tickets in comments**: `# Related to MOCO-1234`
-5. **Use test stubs**: Avoid depending on the real stdlib in parser tests
-6. **Prefer mojo-parser**: Only use mojo-integration when necessary
-7. **Use `-split-input-file`**: For multiple independent test cases in one file
+- **Extend existing tests**: Add to the file that covers the feature.
+- **Respect the 500-line limit**: Start a new file rather than add to one that
+  is, or would become, longer than 500 lines. Split an existing long file only
+  in a separate PR, after discussing it with the owner of the tests.
+- **Use subfolders**: Put a new file in a feature subfolder when its folder
+  directly holds more than 50 test files.
+- **Use feature names**: Name files and folders after features, not tickets.
+- **Use test stubs**: Avoid depending on the real stdlib in parser tests.
+- **Prefer mojo-parser**: Only use mojo-integration when necessary.
+- **Use `-split-input-file`**: Use it for multiple independent test cases in
+  one file.

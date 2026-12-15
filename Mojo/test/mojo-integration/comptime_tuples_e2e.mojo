@@ -52,7 +52,7 @@ struct MTuple[T: ImplicitlyCopyable & Deinitable](ImplicitlyCopyable, Writable):
             self._data = alloc[Self.Element]({length = copy._len}).unsafe_leak()
             for i in range(copy._len):
                 self._data.unsafe_offset(i).unsafe_write(
-                    copy._data[unsafe_offset=i]
+                    copy._data.unsafe_offset(i)[]
                 )
         else:
             self._data = Pointer[
@@ -95,27 +95,27 @@ struct MTuple[T: ImplicitlyCopyable & Deinitable](ImplicitlyCopyable, Writable):
     def cons(self, var other: Self) -> Self:
         var new = self
         for i in range(other._len):
-            new._append(other._data[unsafe_offset=i])
+            new._append(other._data.unsafe_offset(i)[])
         return new
 
     @always_inline
     def __add__(self, var other: Self) -> Self:
         var new = Self()
         for i in range(self._len):
-            new._append(self._data[unsafe_offset=i])
+            new._append(self._data.unsafe_offset(i)[])
         for i in range(other._len):
-            new._append(other._data[unsafe_offset=i])
+            new._append(other._data.unsafe_offset(i)[])
         return new
 
     def write_to(self, mut writer: Some[Writer]):
         writer.write("(")
 
         for i in range(self._len):
-            if self._data[unsafe_offset=i].isa[Int]():
-                var value = self._data[unsafe_offset=i]
+            if self._data.unsafe_offset(i)[].isa[Int]():
+                var value = self._data.unsafe_offset(i)[]
                 writer.write(value[Int])
-            elif self._data[unsafe_offset=i].isa[MTuple[Self.T]]():
-                var value = self._data[unsafe_offset=i]
+            elif self._data.unsafe_offset(i)[].isa[MTuple[Self.T]]():
+                var value = self._data.unsafe_offset(i)[]
                 writer.write(value[MTuple[Self.T]])
             else:
                 writer.write("?")

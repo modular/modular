@@ -26,12 +26,12 @@ def _compile_vote_match_kernel[target: CompilationTarget]() raises -> String:
     # where these are rejected.
     def kernel(data: Pointer[UInt32, MutAnyOrigin]):
         var key = data[]
-        data[unsafe_offset=1] = vote[.uint32](key == 0)
-        data[unsafe_offset=2] = match_any(key).cast[.uint32]()
-        data[unsafe_offset=3] = match_all(key).cast[.uint32]()
+        data.unsafe_offset(1)[] = vote[.uint32](key == 0)
+        data.unsafe_offset(2)[] = match_any(key).cast[.uint32]()
+        data.unsafe_offset(3)[] = match_all(key).cast[.uint32]()
         var wide_key = data.unsafe_bitcast[UInt64]()[]
-        data[unsafe_offset=4] = match_any(wide_key).cast[.uint32]()
-        data[unsafe_offset=5] = match_all(wide_key).cast[.uint32]()
+        data.unsafe_offset(4)[] = match_any(wide_key).cast[.uint32]()
+        data.unsafe_offset(5)[] = match_all(wide_key).cast[.uint32]()
 
     return String(compile_info[kernel, emission_kind="llvm", target=target]())
 
@@ -87,7 +87,7 @@ def test_apple() raises:
 
 def test_apple_match_any() raises:
     def kernel(data: Pointer[UInt32, MutAnyOrigin]):
-        data[unsafe_offset=1] = match_any(data[]).cast[.uint32]()
+        data.unsafe_offset(1)[] = match_any(data[]).cast[.uint32]()
 
     var llvm = String(
         compile_info[
@@ -103,7 +103,7 @@ def test_apple_match_any() raises:
 
 def test_apple_match_all() raises:
     def kernel(data: Pointer[UInt32, MutAnyOrigin]):
-        data[unsafe_offset=1] = match_all(data[]).cast[.uint32]()
+        data.unsafe_offset(1)[] = match_all(data[]).cast[.uint32]()
 
     var llvm = String(
         compile_info[

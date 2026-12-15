@@ -37,8 +37,8 @@ from max.pipelines.lib.interfaces.pipeline_model import (
 from max.pipelines.lib.registration_draft import DraftRegistration
 from transformers import AutoConfig
 
-from ..deepseekV3.model import DeepseekV3Model
-from ..deepseekV3.model_config import DeepseekV3Config
+from ..deepseekV3_common.model import DeepseekV3Model
+from ..deepseekV3_common.model_config import DeepseekV3Config
 from ..deepseekV3_nextn.deepseekV3_nextn import DeepseekV3NextN
 from ..deepseekV3_nextn.model_config import DeepseekV3NextNConfig
 

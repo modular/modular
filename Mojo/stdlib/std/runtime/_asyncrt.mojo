@@ -119,7 +119,7 @@ def _async_wait_timeout(chain: MutPointer[_Chain, _], timeout: Int) -> Bool:
 def create_task(
     var handle: Coroutine[...], out task: Task[handle.T, handle.origins]
 ):
-    """Run the coroutine as a task on the AsyncRT Runtime.
+    """Runs the coroutine as a task on the AsyncRT Runtime.
 
     This function creates a task from a coroutine and schedules it for execution
     on the async runtime. The task will execute asynchronously without blocking
@@ -144,7 +144,7 @@ def _create_task(
     desired_worker_id: Int,
     out task: Task[handle.T, handle.origins],
 ):
-    """Run the coroutine as a task on the AsyncRT Runtime with a worker affinity hint.
+    """Runs the coroutine as a task on the AsyncRT Runtime with a worker affinity hint.
 
     Package-private variant of `create_task` that accepts a `desired_worker_id`
     so that callers can pin the task to a CPU worker with affinity for a
@@ -193,7 +193,7 @@ struct Task[T: Deinitable, origins: OriginSet](not Movable):
     """Storage for the result value produced by the task."""
 
     def __init__(out self, var handle: Coroutine[Self.T, Self.origins]):
-        """Initialize a task with a coroutine.
+        """Initializes a task with a coroutine.
 
         Takes ownership of the provided coroutine and sets up the task to receive
         its result when completed.
@@ -208,7 +208,7 @@ struct Task[T: Deinitable, origins: OriginSet](not Movable):
         self._handle._set_result_slot(Pointer(to=self._result))
 
     def get(self) -> ref[self._result] Self.T:
-        """Get the task's result value. Calling this on an incomplete task is
+        """Gets the task's result value. Calling this on an incomplete task is
         undefined behavior.
 
         Returns:
@@ -217,7 +217,7 @@ struct Task[T: Deinitable, origins: OriginSet](not Movable):
         return self._result
 
     def __deinit__(deinit self):
-        """Destroy the memory associated with a task. This must be manually
+        """Destroys the memory associated with a task. This must be manually
         called when a task goes out of scope.
         """
         var ctx = self._handle._get_ctx[_AsyncContext]()
@@ -226,7 +226,7 @@ struct Task[T: Deinitable, origins: OriginSet](not Movable):
 
     @inline(.always)
     def __await__(self) -> ref[self.get()] Self.T:
-        """Suspend the current async function until the task completes and its
+        """Suspends the current async function until the task completes and its
         result becomes available. This function must be force inlined into the
         calling async function.
 
@@ -250,7 +250,7 @@ struct Task[T: Deinitable, origins: OriginSet](not Movable):
         return self.get()
 
     def wait(self) -> ref[self.get()] Self.T:
-        """Block the current thread until the future value becomes available.
+        """Blocks the current thread until the future value becomes available.
 
         This method is used in synchronous code to wait for an asynchronous task
         to complete. Unlike `__await__`, this method does not suspend the current
@@ -324,7 +324,7 @@ struct TaskGroup(Defaultable):
     """Collection of tasks managed by this TaskGroup."""
 
     def __init__(out self):
-        """Initialize a new TaskGroup with an empty task list and initialized chain.
+        """Initializes a new TaskGroup with an empty task list and initialized chain.
         """
         var chain = _Chain()
         _init_asyncrt_chain(Pointer(to=chain))
@@ -333,7 +333,7 @@ struct TaskGroup(Defaultable):
         self.tasks = List[_TaskGroupBox](capacity=16)
 
     def __deinit__(deinit self):
-        """Clean up resources associated with the TaskGroup."""
+        """Cleans up resources associated with the TaskGroup."""
         _del_asyncrt_chain(Pointer(to=self.chain))
 
     @inline(.always)
@@ -354,7 +354,7 @@ struct TaskGroup(Defaultable):
         # FIXME(MSTDL-722): Avoid accessing ._mlir_type here, use `NoneType`.
         var task: Coroutine[NoneType._mlir_type, ...],
     ):
-        """Add a new task to the TaskGroup for execution.
+        """Adds a new task to the TaskGroup for execution.
 
         Args:
             task: The coroutine to be executed as a task.
@@ -392,7 +392,7 @@ struct TaskGroup(Defaultable):
 
     @inline(.always)
     def __await__(mut self):
-        """Make TaskGroup awaitable in async contexts.
+        """Makes TaskGroup awaitable in async contexts.
 
         This allows using '__await task_group' syntax in async functions.
         """
@@ -405,7 +405,7 @@ struct TaskGroup(Defaultable):
 
     # FIXME: OriginSet isn't a first class type.  This API isn't very usable.
     def wait[origins: OriginSet = origin_of()._mlir_origin](mut self):
-        """Wait for all tasks in the `TaskGroup` to complete.
+        """Waits for all tasks in the `TaskGroup` to complete.
 
         This is a blocking call that returns only when all tasks have finished.
 

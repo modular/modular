@@ -141,6 +141,11 @@ bool fusible(IterElementwiseOp a, IterElementwiseOp b) {
   if (MO::getDeviceOrDefault(a) != MO::getDeviceOrDefault(b))
     return false;
 
+  // Horizontal fusion produces a multi-output kernel, but a tile foreach body
+  // stores exactly once, so tile-based fusion cannot run one.
+  if (MO::usesTileBasedFusion(a) || MO::usesTileBasedFusion(b))
+    return false;
+
   // 2) Skip kernels with side effects (not supported for now).
   // A chain or a memory effect carries an ordering this pass doesn't model.
   if (a.getChain() || b.getChain() || a.getHasReadEffect() ||

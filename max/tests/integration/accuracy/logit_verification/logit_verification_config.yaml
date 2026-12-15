@@ -555,15 +555,16 @@ logit_verification_pipelines:
     kl_div_threshold: 1.1e-02
 
   # MiniMax-M3 (dense-only layers) on a trimmed checkpoint, compared
-  # against goldens pregenerated from the mm-sglang MiniMax-M3 fork.
+  # against goldens pregenerated from the mm-sglang MiniMax-M3 fork. Run
+  # via //max_private/minimax_m3:verify_minimax_m3.
   minimax/minimax3-dense-only:
-    config_params_override: {"prefer_module_v3": false}
     pre_submit_agents: []
     post_submit_agents: []
     pipeline: "minimax/minimax3-dense-only"
     compatible_with: [gpu]
     encoding: float8_e4m3fn
     tags: [manual]
+    verify_target: //max_private/minimax_m3:verify_minimax_m3
     pregenerated_torch_goldens:
       tar_file: "s3://modular-ci-prod-artifact-bucket/artifacts/minimax_m3_dense_only_golden/1/916ae32aad3b2c036783d3451e9c897512734de1f4d71c95d0afdaaaa2aeddd4/minimax_m3_dense_only_golden.tar.gz"
       json_file: "torch_minimax_m3_dense_only_golden.json"
@@ -577,7 +578,6 @@ logit_verification_pipelines:
   # pipeline: cosine distance + KL divergence only. Needs the private arch, so
   # run via //max_private/minimax_m3:verify_minimax_m3
   # --pipeline=MiniMaxAI/MiniMax-M3-MXFP8. 8 GPUs (ep_size=8, dp=1).
-  # --compare-v2-v3 runs the Graph API model against the ModuleV3 one.
   MiniMaxAI/MiniMax-M3-MXFP8:
     pre_submit_agents: []
     post_submit_agents: []
@@ -588,11 +588,6 @@ logit_verification_pipelines:
     # The public driver cannot register this architecture; the wrapper pulls it
     # into the runfiles the generate_llm_logits child inherits.
     verify_target: //max_private/minimax_m3:verify_minimax_m3
-    # Registers the ModuleV3 MiniMax-M3 as `_ModuleV3` variants beside the
-    # Graph API one, selected explicitly below.
-    config_params_override:
-      prefer_module_v3: false
-      custom_architectures: ["minimax_m3_modulev3.variant"]
     pregenerated_torch_goldens:
       tar_file: "s3://modular-ci-prod-artifact-bucket/artifacts/MiniMaxAI_MiniMax-M3-MXFP8_golden/1/f6c729e886f1750f1c569f5d68bfcd300f5e5eca24507047fd11830dadfd9cae/MiniMaxAI_MiniMax-M3-MXFP8_golden.tar.gz"
       json_file: "sglang_MiniMaxAI_MiniMax-M3-MXFP8_float8_e4m3fn_golden.json"

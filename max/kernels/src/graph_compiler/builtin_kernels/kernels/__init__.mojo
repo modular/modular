@@ -54,7 +54,7 @@ from max.gpu.host import (
 )
 from layout.tile_tensor import row_major
 from max.gpu.host.info import is_cpu, is_gpu
-from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
+from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_config
 from kv_cache.types import KVCacheStaticParams, PagedKVCacheCollection
 from layout import (
     ComptimeInt,
@@ -2780,6 +2780,70 @@ struct Struct_moe_single_group_router:
         )
 
 
+@extensibility.register("moe.single.group.router.softmax")
+struct Struct_moe_single_group_router_softmax:
+    """Registers the `moe.single.group.router.softmax` graph op.
+
+    The `moe.single.group.router` op on logits: each token's warp softmaxes
+    its row before selecting, so no softmax launch precedes the router.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        n_routed_experts: Int,
+        n_experts_per_tok: Int,
+        norm_weights: Bool,
+    ](
+        expert_indices: Some[Output & Tensor],
+        expert_weights: Some[Output & Tensor],
+        expert_scores: Some[Input & Fused & LoadAccess & Tensor],
+        expert_bias: Some[Input & Tensor],
+        routed_scaling_factor: Float32,
+        context: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(expert_indices), TileTensorable)
+        comptime assert conforms_to(type_of(expert_weights), TileTensorable)
+        comptime assert conforms_to(type_of(expert_bias), TileTensorable)
+        comptime scores_type = type_of(expert_scores).dtype
+        comptime assert type_of(expert_indices).rank == 2
+        comptime assert type_of(expert_weights).rank == 2
+        comptime assert type_of(expert_scores).rank == 2
+        comptime assert type_of(expert_bias).rank == 1
+
+        # Project the host proxy to its access-enabled view so the closure can
+        # load on the GPU lane.
+        comptime assert conforms_to(type_of(expert_scores), UnsafeFusedView)
+        var scores_view = unsafe_fused_view(expert_scores)
+        comptime assert conforms_to(type_of(scores_view), Loadable)
+
+        @inline(.always)
+        def scores_input_fn[
+            width: Int
+        ](coords: Coord) {var scores_view} -> SIMD[scores_type, width]:
+            comptime assert (
+                coords.rank == 2
+            ), "the expert-scores lambda contract is rank 2"
+            return rebind[SIMD[scores_type, width]](
+                scores_view.load[width=width](coords)
+            )
+
+        single_group_router[
+            n_routed_experts,
+            n_experts_per_tok,
+            norm_weights=norm_weights,
+            softmax_scores=True,
+        ](
+            expert_indices.to_tile_tensor[.int32](),
+            expert_weights.to_tile_tensor[scores_type](),
+            row_major(expert_scores.shape()),
+            scores_input_fn,
+            expert_bias.to_tile_tensor().as_imm(),
+            routed_scaling_factor,
+            context,
+        )
+
+
 @extensibility.register("moe.single.group.router.packed")
 struct Struct_moe_single_group_router_packed:
     """Registers the `moe.single.group.router.packed` graph op.
@@ -3651,12 +3715,17 @@ def pack_conv_transpose_filter_shape_shape(
 @extensibility.register("sampler.fused_token_sampling")
 struct Struct_fused_token_sampling:
     """Registers the `sampler.fused_token_sampling` graph op with the graph compiler.
+
+    Its `deterministic` parameter (defaults to `True`) selects the GPU
+    sampler's deterministic path; see `topk_topp_sampling_from_prob`. The CPU
+    sampler ignores it.
     """
 
     @inline(.always)
     @staticmethod
     def execute[
         _trace_name: StaticString,
+        deterministic: Bool = True,
     ](
         out_idxs: Some[Output & Tensor],
         K: Some[Input & Tensor],
@@ -3732,6 +3801,7 @@ struct Struct_fused_token_sampling:
                 seed=seed.to_tile_tensor[.uint64]()
                 .as_unsafe_any_origin()
                 .as_imm(),
+                deterministic=deterministic,
             )
 
 
@@ -3744,13 +3814,15 @@ struct Struct_fused_token_sampling_with_dist:
     Speculative decoding subtracts that distribution to build its rejection
     residual, and reads the sampled token's probability out of it. Op arity
     is fixed, so this is a second registration over the same kernel as
-    `sampler.fused_token_sampling` rather than an optional output on it.
+    `sampler.fused_token_sampling` rather than an optional output on it, and
+    it takes the same `deterministic` parameter.
     """
 
     @inline(.always)
     @staticmethod
     def execute[
         _trace_name: StaticString,
+        deterministic: Bool = True,
     ](
         out_tokens: Some[Output & Tensor],
         out_dist: Some[Output & Tensor],
@@ -3787,6 +3859,7 @@ struct Struct_fused_token_sampling_with_dist:
             input.to_tile_tensor(),
             out_tokens.to_tile_tensor[.int64](),
             Int(max_k),
+            deterministic=deterministic,
             top_k_arr=K.to_tile_tensor[.int64]()
             .as_unsafe_any_origin()
             .as_imm(),
@@ -4015,13 +4088,22 @@ struct Struct_gumbel_argmax_from_residual:
 
 
 @extensibility.register("sampler.argmax_with_bias")
-struct Struct_argmax_with_bias:
+struct Struct_argmax_with_bias[with_score: Bool = False]:
     """Registers the `sampler.argmax_with_bias` graph op.
 
     Takes, per row, the argmax of `logits[:, position, :] + bias`, with both
     inputs upcast and added in float32 in registers: the same index as an
     argmax of the materialized float32 sum. The DSpark Markov head runs it
     once per draft position and reads the draft logits in place.
+
+    With `with_score`, also writes the row's score in the same scan: the
+    score `top_token_logit` gives when the row max is finite. A row whose
+    sum holds `+inf` or has no finite element scores `+inf`, a rule of this
+    kernel's own, since `top_token_logit` skips `+inf` elements. Without it
+    the kernel never touches `out_scores`, so it may have no rows.
+
+    Parameters:
+        with_score: Also emit the per-row score.
     """
 
     @inline(.always)
@@ -4030,27 +4112,40 @@ struct Struct_argmax_with_bias:
         _trace_name: StaticString,
     ](
         out_tokens: Some[Output & Tensor],
+        out_scores: Some[Output & Tensor],
         position: Scalar,
         logits: Some[Input & Tensor],
         bias: Some[Input & Tensor],
         ctx: DeviceContext,
     ) raises:
         comptime assert conforms_to(type_of(out_tokens), TileTensorable)
+        comptime assert conforms_to(type_of(out_scores), TileTensorable)
         comptime assert conforms_to(type_of(logits), TileTensorable)
         comptime assert conforms_to(type_of(bias), TileTensorable)
         comptime assert type_of(out_tokens).rank == 1
+        comptime assert type_of(out_scores).rank == 1
         comptime assert type_of(logits).rank == 3
         comptime assert type_of(bias).rank == 2
         comptime assert (
             ctx.target.is_gpu()
         ), "sampler.argmax_with_bias is GPU-only"
-        argmax_with_bias_gpu(
-            ctx,
-            logits.to_tile_tensor(),
-            bias.to_tile_tensor(),
-            Int(position),
-            out_tokens.to_tile_tensor[.int64](),
-        )
+        comptime if Self.with_score:
+            argmax_with_bias_gpu[with_score=True](
+                ctx,
+                logits.to_tile_tensor(),
+                bias.to_tile_tensor(),
+                Int(position),
+                out_tokens.to_tile_tensor[.int64](),
+                out_scores.to_tile_tensor[.float32](),
+            )
+        else:
+            argmax_with_bias_gpu(
+                ctx,
+                logits.to_tile_tensor(),
+                bias.to_tile_tensor(),
+                Int(position),
+                out_tokens.to_tile_tensor[.int64](),
+            )
 
 
 @extensibility.register("sampler.keyed_uniform")
@@ -4776,9 +4871,11 @@ struct GatedDeltaConv1dFwd[write_state: Bool = True, silu: Bool = False]:
                 input_row_offsets,
                 conv_output_ragged,
                 qkv_window,
-                grid_dim=(grid_dim_tokens, grid_dim_channels),
-                block_dim=(CONV1D_BLOCK_DIM,),
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=(grid_dim_tokens, grid_dim_channels),
+                    block_dim=(CONV1D_BLOCK_DIM,),
+                    pdl_level=PDLLevel.ON,
+                ),
             )
         else:
             raise Error(
@@ -5071,12 +5168,14 @@ struct GatedDeltaConvReplay:
             conv_rows_tt,
             row_indices_tt,
             replay_offsets_tt,
-            grid_dim=(
-                batch_size * NUM_LAYERS,
-                ceildiv(conv_dim, CONV_REPLAY_BLOCK_DIM),
+            execution_config=pdl_launch_config(
+                grid_dim=(
+                    batch_size * NUM_LAYERS,
+                    ceildiv(conv_dim, CONV_REPLAY_BLOCK_DIM),
+                ),
+                block_dim=(CONV_REPLAY_BLOCK_DIM,),
+                pdl_level=PDLLevel.ON,
             ),
-            block_dim=(CONV_REPLAY_BLOCK_DIM,),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 
@@ -5310,10 +5409,12 @@ struct GatedDeltaRecurrenceFwd:
                 decay_per_token_tt,
                 beta_per_token_tt,
                 input_row_offsets_tt,
-                # One CTA per (batch_item, value_head).
-                grid_dim=(shape.batch_size * shape.num_value_heads,),
-                block_dim=(kVD,),
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    # One CTA per (batch_item, value_head).
+                    grid_dim=(shape.batch_size * shape.num_value_heads,),
+                    block_dim=(kVD,),
+                    pdl_level=PDLLevel.ON,
+                ),
             )
         else:
             raise Error(
@@ -5612,11 +5713,13 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
                             input_row_offsets_tt,
                             ring_tt,
                             ring_slot_idx_tt,
-                            grid_dim=(
-                                shape.batch_size * shape.num_value_heads,
+                            execution_config=pdl_launch_config(
+                                grid_dim=(
+                                    shape.batch_size * shape.num_value_heads,
+                                ),
+                                block_dim=(128,),
+                                pdl_level=PDLLevel.ON,
                             ),
-                            block_dim=(128,),
-                            attributes=pdl_launch_attributes(PDLLevel.ON),
                         )
         if not dispatched:
             raise Error(
@@ -5804,9 +5907,13 @@ struct GatedDeltaStateFold:
                         ring_tt,
                         ring_row_ids_tt,
                         num_accepted_tt,
-                        grid_dim=(batch_size * num_layers * num_value_heads,),
-                        block_dim=(128,),
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                        execution_config=pdl_launch_config(
+                            grid_dim=(
+                                batch_size * num_layers * num_value_heads,
+                            ),
+                            block_dim=(128,),
+                            pdl_level=PDLLevel.ON,
+                        ),
                     )
         if not dispatched:
             raise Error(
@@ -6097,8 +6204,8 @@ def _mamba2_ssd_scan_launch[
     var total_len = Int(x.shape()[0].value())
 
     debug_assert(
-        num_draft_tokens == 0 or total_len >= batch * (num_draft_tokens + 1),
-        "each row needs one real token plus its drafts",
+        num_draft_tokens == 0 or total_len >= batch,
+        "each row needs one real token",
     )
     var row_rule = MIXED and is_mixed_launch(num_draft_tokens, batch, total_len)
 
@@ -6430,14 +6537,16 @@ def _mamba2_ssd_scan_launch[
                                 query_start_loc_tt,
                                 has_initial_state_tt,
                                 update_state_tt,
-                                host_args=(x_fn, dt_fn, b_fn, c_fn, slot_fn),
-                                grid_dim=(
-                                    ceildiv(head_dim, CH_PER_BLOCK),
-                                    nheads,
-                                    batch,
+                                execution_config=pdl_launch_config(
+                                    grid_dim=(
+                                        ceildiv(head_dim, CH_PER_BLOCK),
+                                        nheads,
+                                        batch,
+                                    ),
+                                    block_dim=(DSTATE_SPLIT, ROWS, 1),
+                                    pdl_level=PDLLevel.ON,
                                 ),
-                                block_dim=(DSTATE_SPLIT, ROWS, 1),
-                                attributes=pdl_launch_attributes(PDLLevel.ON),
+                                host_args=(x_fn, dt_fn, b_fn, c_fn, slot_fn),
                             )
 
     var dstate = Int(B.shape()[2].value())

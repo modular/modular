@@ -2027,9 +2027,10 @@ def test_bounded_unordered_deterministic(ctx: DeviceContext) raises:
     """The FP8 indexer's opt-in contract, `ordered=False, deterministic=True`.
 
     Its two streaming arms, each against the reference set with poisoned
-    bounds: fewer rows than SMs over a capture-frozen stride (the ranked
-    streaming kernel a captured decode runs, with live counts on both sides
-    of `K`), and more rows than SMs (prefill).
+    bounds: fewer rows than SMs over a capture-frozen stride (the cluster
+    kernel a captured decode runs, with live counts on both sides of `K`),
+    and more rows than SMs (prefill). Both write ascending column order;
+    `test_topk_cluster_det` and `test_topk_det_stride` pin the order.
     """
     comptime K = 2048
     comptime N_DECODE = 65537

@@ -278,9 +278,8 @@ _RAGGED_CAUSAL_MASK_DTYPES = [
         ("fp32", "float32"),
     )
     for test_kernel in (
-        "fused_cont",
         "fused_paged",
-        "kv_cont",
+        "kv_paged",
         "k_paged",
     )
 ]
@@ -784,14 +783,12 @@ _OOB_CANARY_CONFIGS = [
     for suffix, copts in [
         ("", []),
         (
-            "_d128_no_cross_p",
+            "_d128",
             [
                 "-D",
                 "SPLIT_KV_K_DIM=128",
                 "-D",
                 "SPLIT_KV_V_DIM=128",
-                "-D",
-                "FA4_TMEM_CROSS_P=false",
             ],
         ),
         # Forced schedules: one side of every K/V ring hand-off sleeps, so the

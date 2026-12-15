@@ -387,12 +387,8 @@ private:
     if constexpr (typed && !std::is_same_v<T, U>)
       return {};
 
-    int rank = 0;
-    if (tensorType.hasRank()) {
-      rank = tensorType.getRank();
-    }
-
-    auto maybeValues = M::MO::tryGetConstantOfRank<U>(tensorVal, rank);
+    auto maybeValues =
+        M::MO::tryGetConstantOfRank<U>(tensorVal, tensorType.getRank());
     if (!maybeValues.has_value())
       return std::nullopt;
 
@@ -434,8 +430,7 @@ struct MORankedValueMatcher {
       res &= matcher.match(op, log);
     }
     if (auto type = llvm::dyn_cast<M::MO::TensorType>(op.getType())) {
-      res =
-          type.hasRank() && static_cast<int64_t>(type.getRank()) == targetRank;
+      res = static_cast<int64_t>(type.getRank()) == targetRank;
       if (!res && log) {
         log->markDeadEnd("MORankedValue expected " +
                          std::to_string(targetRank));

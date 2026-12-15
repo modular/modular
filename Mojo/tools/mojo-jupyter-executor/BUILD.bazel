@@ -10,8 +10,10 @@ modular_cc_binary(
         "//Mojo/tools/mojo-repl-entry-point",
     ],
     dynamic_deps = [
+        "@llvm-project//lldb:lldb24.0.0git",
         "@llvm-project//llvm:LLVM",
         "//AsyncRT:RuntimeGlobals",
+        "//bazel/internal:LLVMSupport",
         "//Mojo:MojoJupyter",
         "//Mojo:MojoLLDB",
         "//Support:Globals",
@@ -24,6 +26,6 @@ modular_cc_binary(
         "//Mojo:MojoLLDB.static",
         "//Mojo:MojoLLDBPublicHeaders",
         "//Support:Globals.static",
-        "@llvm-project//lldb:liblldb.wrapper",
+        "@llvm-project//lldb:API",
     ],
 )

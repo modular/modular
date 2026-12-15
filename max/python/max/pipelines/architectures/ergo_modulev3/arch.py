@@ -12,6 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """Registers Ergo (``ErgoForCausalLM``) on ModuleV3."""
 
+from pathlib import Path
+
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
@@ -35,4 +37,5 @@ ergo_modulev3_arch = SupportedArchitecture(
     use_weight_rules=True,
     config=ErgoConfig,
     multi_gpu_supported=True,
+    format_spec=Path(__file__).parent / "formatspec.json",
 )

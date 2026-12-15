@@ -229,9 +229,6 @@ public:
 
   virtual int deviceCount() const = 0;
 
-  MemoryManager &memoryManager() const;
-  MemoryManager &hostMemoryManager() const;
-
   // Exact byte extent of the device allocation whose base pointer is `ptr`, or
   // 0 if `ptr` is not a current allocation base from this device's
   // MemoryManager. Lets a device backend map only a tensor's own bytes instead
@@ -395,6 +392,13 @@ protected:
   void clearMemoryManager();
 
 private:
+  friend class DeviceContext;
+  friend class DeviceGraphMemoryPool;
+  friend struct DeviceContextInternal;
+
+  MemoryManager &memoryManager() const;
+  MemoryManager &hostMemoryManager() const;
+
   std::string name_;
   int id_;
   API api_;
@@ -576,7 +580,7 @@ public:
   lookup(const std::vector<DeviceContextRef> &contexts);
 };
 
-class DeviceEvent : public ReferenceCounted<DeviceEvent> {
+class MODULAR_CXX_EXPORT DeviceEvent : public ReferenceCounted<DeviceEvent> {
 public:
   virtual ~DeviceEvent() = default;
   Device &device() const;
@@ -967,7 +971,7 @@ private:
   DeviceContextRef context_;
 };
 
-class DeviceTimer : public ReferenceCounted<DeviceTimer> {
+class MODULAR_CXX_EXPORT DeviceTimer : public ReferenceCounted<DeviceTimer> {
 public:
   virtual ~DeviceTimer() = default;
 
@@ -1317,10 +1321,6 @@ public:
   // Clears the bound context for the current thread.
   static void unbindFromCurrentThread();
 
-  MemoryManagerFreeList &freeList() const;
-  MemoryManagerFreeList &hostFreeList() const;
-  MemoryManagerFreeList &graphFreeList() const;
-
   static ErrorOr<DeviceContextRef> create(StringRef api, int id = 0);
 
   static ErrorOr<DeviceContextRef> getOrCreate(StringRef api, int id = 0);
@@ -1438,6 +1438,7 @@ protected:
 private:
   friend class PinnedCompletionFlag;
   friend class DeviceAllocatorContext;
+  friend struct DeviceContextInternal;
   friend class DeviceBuffer;
   // Frees run from a `DeviceBuffer` destructor, so a failure can only be
   // recorded as a pending error on the context.
@@ -1552,7 +1553,7 @@ enum class Device::Attribute : int {
 // Internal implementation details follow.
 //
 
-class DeviceFunctionCacheEntry
+class MODULAR_CXX_EXPORT DeviceFunctionCacheEntry
     : public ReferenceCounted<DeviceFunctionCacheEntry> {
 public:
   explicit DeviceFunctionCacheEntry(const std::string name);

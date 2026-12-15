@@ -46,6 +46,7 @@ from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.sequential import ModuleList
 from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.speculative.driver import gather_verify_prefix
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, NamedMapping
 
@@ -185,8 +186,9 @@ class NemotronHBackbone(
                 requests write their new Mamba state back to their rows. A
                 request with the flag false only reads its state. ``None``
                 updates every request.
-            verify_width: The verify's ``[K]`` width operand; required when
-                the config sets ``capture_mamba_replay``.
+            verify_width: The verify's ``[0..K]`` width operand, zero-length on
+                a per-row export's context step; required when the config sets
+                ``capture_mamba_replay``.
 
         Returns:
             The final pre-norm hidden states, the hidden states selected by
@@ -372,6 +374,7 @@ class NemotronH(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
         capture_rows: Tensor,
         update_state: Tensor,
         verify_width: Tensor,
+        verify_lengths: Tensor | None = None,
     ) -> tuple[ModuleV3Outputs, Tensor, tuple[MambaReplayCapture, ...]]:
         """Runs a speculative verify pass on the given Mamba state.
 
@@ -386,8 +389,12 @@ class NemotronH(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             update_state: The ``[batch_size]`` bool flags selecting which
                 requests advance their state. A request with drafts must not,
                 since its accepted prefix is not known until the replay.
-            verify_width: The verify's ``[K]`` width operand; required when
-                the config sets ``capture_mamba_replay``.
+            verify_width: The verify's ``[0..K]`` width operand, zero-length on
+                a per-row export's context step; required when the config sets
+                ``capture_mamba_replay``.
+            verify_lengths: Each request's merged draft count, or ``None``
+                for the fixed-``K`` window. Given, each request's logits
+                gather its own ``1 + k_r`` verified prefix rows.
 
         Returns:
             The model outputs, the selected hidden states as one tensor
@@ -406,6 +413,8 @@ class NemotronH(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             capture_rows,
             update_state,
             verify_width,
+            verify_lengths,
+            return_n_logits,
         )
         assert hidden is not None, "a verify pass returns hidden states"
         return outputs, hidden, replays
@@ -421,6 +430,8 @@ class NemotronH(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
         capture_rows: Tensor | None,
         update_state: Tensor | None = None,
         verify_width: Tensor | None = None,
+        verify_lengths: Tensor | None = None,
+        return_n_logits: Tensor | None = None,
     ) -> tuple[
         ModuleV3Outputs,
         Tensor | None,
@@ -453,33 +464,51 @@ class NemotronH(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             offsets = row_offsets
         elif self.return_logits == ReturnLogits.VARIABLE:
             assert count is not None, "variable logits need a host count"
-            distance = F.range(
-                count,
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                dtype=DType.int64,
-                device=mesh,
-            )
-            indices = (input_row_offsets[1:].unsqueeze(-1) - distance).reshape(
-                (-1,)
-            )
-            logits = self._logits(F.gather(h, indices, axis=0)).local_shards[0]
+            if verify_lengths is None:
+                distance = F.range(
+                    count,
+                    0,
+                    -1,
+                    out_dim="return_n_logits_range",
+                    dtype=DType.int64,
+                    device=mesh,
+                )
+                indices = (
+                    input_row_offsets[1:].unsqueeze(-1) - distance
+                ).reshape((-1,))
+                rows = F.gather(h, indices, axis=0)
+                offsets = F.range(
+                    0,
+                    indices.shape[0] + count,
+                    count,
+                    out_dim="logit_offsets",
+                    dtype=DType.int64,
+                    device=mesh,
+                ).local_shards[0]
+            else:
+                assert return_n_logits is not None, (
+                    "per-row logits need the host count tensor"
+                )
+                # A per-row verify gathers each request's own ``1 + k_r``
+                # prefix rows. Data parallelism is refused for this model, so
+                # the batch is one replica of one TP mesh.
+                rows, variable_offsets = gather_verify_prefix(
+                    h,
+                    input_row_offsets,
+                    verify_lengths,
+                    return_n_logits,
+                    mesh,
+                )
+                offsets = variable_offsets.local_shards[0]
+            logits = self._logits(rows).local_shards[0]
             # The last token of each request is the final row of its window
-            # (`distance` ends at 1), so the head need not run on it again.
+            # (`distance` ends at 1 on the fixed-K arm; the per-row arm
+            # repeats the last row), so the head need not run on it again.
             # Only `verify` reaches this branch and it reads only `logits`, so
             # `next_token_logits` aliases the whole window: its shape here is
             # `[B * count, V]`, not `[B, V]`. A reader that needs the last rows
             # takes rows `count - 1, 2 * count - 1, ...` of `logits`.
             last = logits
-            offsets = F.range(
-                0,
-                indices.shape[0] + count,
-                count,
-                out_dim="logit_offsets",
-                dtype=DType.int64,
-                device=mesh,
-            ).local_shards[0]
         else:
             last = self._logits(
                 F.gather(h, input_row_offsets[1:] - 1, axis=0)

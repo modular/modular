@@ -1914,7 +1914,7 @@ struct BlockScaledMatmulAMD_PreB[
                             off = (
                                 sfc_row_base + m_global
                             ) * SCALES_PER_ROW + k_blk
-                        sfc_ptr[unsafe_offset=off] = bitcast[DType.uint8](
+                        sfc_ptr.unsafe_offset(off)[] = bitcast[DType.uint8](
                             scale[0]
                         )
         elif has_epilogue_fn or has_compute_fn:

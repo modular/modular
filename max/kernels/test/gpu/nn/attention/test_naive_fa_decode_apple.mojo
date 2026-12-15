@@ -18,7 +18,7 @@ per-sequence cache lengths. Apple silicon GPU (Metal) only; decode-only.
 
 Mirrors the harness in
 `max/kernels/test/gpu/kv_cache/test_batch_kv_cache_flash_attention_causal_mask.mojo`
-(`ContinuousBatchingKVCacheCollection` + `mha_gpu_naive` with `CausalMask`). Both
+(`mha_gpu_naive` with `CausalMask`), over a `PagedKVCacheCollection`. Both
 kernels are invoked with the same args and `_use_valid_length=True` so the
 reference honors per-sequence `cache_length`. bf16 storage / fp32 accumulation,
 compared in the bf16 tolerance band.
@@ -30,8 +30,8 @@ from std.random import random_ui64, seed
 
 from max.gpu.host import DeviceContext, default_accelerator
 from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
     KVCacheStaticParams,
+    PagedKVCacheCollection,
 )
 from layout import Idx, row_major
 from layout._host_device_tile_tensor import HostDeviceTileTensor
@@ -44,13 +44,16 @@ from nn.attention.mha_operand import KVCacheMHAOperand
 from std.testing import assert_almost_equal
 
 
+# One page holds a whole sequence's cache.
+comptime page_size = 1024
+
+
 def execute_decode_compare[
     num_q_heads: Int,
     kv_params: KVCacheStaticParams,
     dtype: DType = .bfloat16,
 ](
     cache_lengths: List[Int],
-    max_seq_len_cache: Int,
     num_layers: Int,
     layer_idx: Int,
     ctx: DeviceContext,
@@ -106,13 +109,14 @@ def execute_decode_compare[
     cache_lengths_managed.to_device()
     var cache_lengths_device = cache_lengths_managed.device_tensor()
 
-    # ---- paged kv_block: [num_blocks, 2, num_layers, max_seq, kv_heads, d] - #
+    # ---- kv_block: [num_blocks, 2, num_layers, page_size, kv_heads, d] ---- #
+    # One page per sequence.
     var kv_block = HostDeviceTileTensor[dtype](
         row_major(
             num_blocks,
             2,
             num_layers,
-            max_seq_len_cache,
+            Idx[page_size],
             kv_params.num_heads,
             depth,
         ),
@@ -121,7 +125,9 @@ def execute_decode_compare[
     random(kv_block.host_tensor())
 
     # ---- lookup table: distinct random block index per sequence ---------- #
-    var lookup_table = HostDeviceTileTensor[.uint32](row_major(batch_size), ctx)
+    var lookup_table = HostDeviceTileTensor[.uint32](
+        row_major(batch_size, 1), ctx
+    )
     var lookup_table_host = lookup_table.host_tensor()
     var block_idx_set = Set[Int]()
     var idx = 0
@@ -130,7 +136,7 @@ def execute_decode_compare[
         if randval in block_idx_set:
             continue
         block_idx_set.add(randval)
-        lookup_table_host[idx] = UInt32(randval)
+        lookup_table_host[idx, 0] = UInt32(randval)
         idx += 1
 
     # ---- build the KV collection + pull K/V operands --------------------- #
@@ -145,9 +151,11 @@ def execute_decode_compare[
     var kv_block_tensor = kv_block.device_tensor()
     var lookup_table_tensor = lookup_table.device_tensor()
 
-    var kv_collection_device = ContinuousBatchingKVCacheCollection[
+    var kv_collection_device = PagedKVCacheCollection[
         dtype,
         kv_params,
+        page_size,
+        scales_origin=MutUntrackedOrigin,
     ](
         # `mha_gpu_naive`/`naive_fa_decode_apple` read both the `k` and `v` cache
         # views, which are disjoint kv_idx halves of one `blocks` buffer sharing its
@@ -255,33 +263,28 @@ comptime kv_params_gqa_d256 = KVCacheStaticParams(num_heads=2, head_size=256)
 
 def run_all(ctx: DeviceContext) raises:
     # Varied per-sequence cache lengths: include a non-multiple of SplitSize=32
-    # (70, 96) and a short one (33). page/seq cache budget = 1024.
+    # (70, 96) and a short one (33). page/seq cache budget = page_size.
     var cache_lengths: List[Int] = [128, 96, 70, 33]
-    comptime max_seq = 1024
 
     print("=== single-head [num_q=1, num_kv=1, group=1] ===")
     var e0 = execute_decode_compare[1, kv_params_single](
-        cache_lengths, max_seq, 1, 0, ctx
+        cache_lengths, 1, 0, ctx
     )
     print("  PASS  max-abs-err:", e0)
 
     print("=== MHA [num_q=8, num_kv=8, group=1] ===")
-    var e1 = execute_decode_compare[8, kv_params_mha](
-        cache_lengths, max_seq, 1, 0, ctx
-    )
+    var e1 = execute_decode_compare[8, kv_params_mha](cache_lengths, 1, 0, ctx)
     print("  PASS  max-abs-err:", e1)
 
     print("=== GQA [num_q=8, num_kv=2, group=4] ===")
-    var e2 = execute_decode_compare[8, kv_params_gqa](
-        cache_lengths, max_seq, 1, 0, ctx
-    )
+    var e2 = execute_decode_compare[8, kv_params_gqa](cache_lengths, 1, 0, ctx)
     print("  PASS  max-abs-err:", e2)
 
     # Second shape: include a length-1 cache (and a non-multiple of SplitSize).
     var cache_lengths_short: List[Int] = [1, 31, 33]
     print("=== GQA short/length-1 caches [1, 31, 33] ===")
     var e3 = execute_decode_compare[8, kv_params_gqa](
-        cache_lengths_short, max_seq, 1, 0, ctx
+        cache_lengths_short, 1, 0, ctx
     )
     print("  PASS  max-abs-err:", e3)
 
@@ -290,25 +293,25 @@ def run_all(ctx: DeviceContext) raises:
     var cache_lengths_mult32: List[Int] = [128, 64, 96, 32]
     print("=== off-by-one regression (tight mult-of-32 max_cache_size) ===")
     var e4 = execute_decode_compare[8, kv_params_gqa](
-        cache_lengths_mult32, max_seq, 1, 0, ctx, kernel_max_cache_size=128
+        cache_lengths_mult32, 1, 0, ctx, kernel_max_cache_size=128
     )
     print("  PASS  max-abs-err:", e4)
 
     print("=== GQA head_dim=128 [num_q=8, num_kv=2, group=4] ===")
     var e5 = execute_decode_compare[8, kv_params_gqa_d128](
-        cache_lengths, max_seq, 1, 0, ctx
+        cache_lengths, 1, 0, ctx
     )
     print("  PASS  max-abs-err:", e5)
 
     print("=== MHA head_dim=256 [num_q=8, num_kv=8, group=1] ===")
     var e6 = execute_decode_compare[8, kv_params_mha_d256](
-        cache_lengths, max_seq, 1, 0, ctx
+        cache_lengths, 1, 0, ctx
     )
     print("  PASS  max-abs-err:", e6)
 
     print("=== GQA head_dim=256 (Qwen3.5) [num_q=8, num_kv=2, group=4] ===")
     var e7 = execute_decode_compare[8, kv_params_gqa_d256](
-        cache_lengths, max_seq, 1, 0, ctx
+        cache_lengths, 1, 0, ctx
     )
     print("  PASS  max-abs-err:", e7)
 

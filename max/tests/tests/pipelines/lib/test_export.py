@@ -1039,6 +1039,7 @@ def test_architecture_names_the_checkpoints_tokenizer_family(
     [
         "beam_modulev3",
         "deepseekV41",
+        "ergo_modulev3",
         "gemma4",
         "glm5_1_modulev3",
         "inkling",
@@ -2086,7 +2087,8 @@ def test_an_artifact_export_lifts_a_per_row_verify_to_the_build(
     refusal is lifted and the pipeline proceeds to the build that
     records the ``_scores`` realize builds 5.1a's conditional flag
     emits. The Llama architecture plans no replay, so its plain
-    checkpoint serves the per-row export with nothing to refuse."""
+    checkpoint serves the per-row export, over a route that wires the
+    per-row verify, with nothing to refuse."""
 
     class _Built(Exception):
         pass
@@ -2117,6 +2119,9 @@ def test_an_artifact_export_lifts_a_per_row_verify_to_the_build(
             return_value=SimpleNamespace(),
         ),
         patch.object(registry, "retrieve_pipeline_task", side_effect=_Built),
+        patch.object(
+            export_module, "route_verifies_per_row", return_value=True
+        ),
     ):
         # A per-row export reaches the build: the refusal is lifted.
         with pytest.raises(_Built):
@@ -2130,23 +2135,25 @@ def test_export_refuses_the_per_row_combinations_no_boot_serves(
     tmp_path: Path,
 ) -> None:
     """The per-row combinations no boot serves refuse at export, before
-    the build: a per-row export on a layout the target's adapter refuses
-    (the same rule gen_mef reads), one over the decoder-replay kept-row
-    inputs its checkpoint resolves, named or omitted (gen_mef's parse
-    refusal), and one with no width below its drafts in effect (the
-    boot's narrowing refusal). The replay refusal is the planning
+    the build: a per-row export on a layout the target's adapter refuses,
+    on a route whose verify wires no per-row prefix selection, over the
+    decoder-replay kept-row inputs its checkpoint resolves, named or
+    omitted, and with no width below its drafts in effect (the boot's
+    narrowing refusal). The replay refusal is the planning
     architecture's own: Llama plans no replay, so its per-row exports
-    refuse on no replay ground. The servable shapes keep reaching the
-    build."""
+    refuse on no replay ground. Past the route rule, each case runs over
+    a route that wires the per-row verify. The servable shapes keep
+    reaching the build."""
 
     class _Built(Exception):
         pass
 
     class _SpecFields(TypedDict, total=False):
-        speculative_method: Literal["mtp"]
+        speculative_method: Literal["mtp", "dspark"]
         num_speculative_tokens: int | str
         per_row_verify: bool
         num_speculative_tokens_per_batch_size: list[VerifyWidthRange]
+        draft_score_source: Literal["head"]
 
     def config(**speculative_fields: Unpack[_SpecFields]) -> PipelineConfig:
         fields: _SpecFields = {
@@ -2184,8 +2191,7 @@ def test_export_refuses_the_per_row_combinations_no_boot_serves(
             return_value=name,
         )
 
-    # The layout rule gen_mef reads refuses the same export here: a DP
-    # degree that leaves more than one device per replica.
+    # The target adapter's layout rule refuses a HiSparse build.
     glm = "GlmMoeDsaForCausalLM"
     with (
         arch_name(glm),
@@ -2200,19 +2206,79 @@ def test_export_refuses_the_per_row_combinations_no_boot_serves(
                     num_speculative_tokens="1,5",
                     per_row_verify=True,
                 ),
-                device_specs=list(_DEVICES) * 2,
-                data_parallel_degree=2,
+                kv_cache=KVCacheConfig.model_construct(hisparse_offload=True),
             ),
             tmp_path / "layout",
+        )
+
+    # Llama's MTP verify wires no per-row prefix selection.
+    with (
+        arch_name("LlamaForCausalLM"),
+        hf_config(replay_checkpoint()),
+        pytest.raises(ArtifactError, match="not exported for this route"),
+    ):
+        export_module.export_pipeline(
+            config(num_speculative_tokens="1,3,5"), tmp_path / "route"
+        )
+    # The head score source needs a drafter that wires a confidence head,
+    # which GLM's MTP does not.
+    with (
+        arch_name(glm),
+        hf_config(replay_checkpoint()),
+        pytest.raises(ArtifactError, match="no drafter of this export wires"),
+    ):
+        export_module.export_pipeline(
+            config(num_speculative_tokens="1,3,5", draft_score_source="head"),
+            tmp_path / "headless",
         )
 
     # The one architecture that plans a replay: its registry entry
     # reports the plan the export refusal reads.
     v41 = "DeepseekV41ForCausalLM"
     registry = export_module.PIPELINE_REGISTRY
-    with patch.object(registry, "retrieve_pipeline_task", side_effect=_Built):
+    with (
+        patch.object(registry, "retrieve_pipeline_task", side_effect=_Built),
+        patch.object(
+            export_module, "route_verifies_per_row", return_value=True
+        ),
+    ):
+        # Replicas of several devices serve the per-row verify: the export
+        # reaches the build.
+        with (
+            arch_name(glm),
+            hf_config(replay_checkpoint()),
+            pytest.raises(_Built),
+        ):
+            export_module.export_pipeline(
+                _pipeline_config(
+                    sampling=SamplingConfig.model_construct(),
+                    speculative=SpeculativeConfig(
+                        speculative_method="mtp",
+                        num_speculative_tokens="1,5",
+                        per_row_verify=True,
+                    ),
+                    device_specs=list(_DEVICES) * 2,
+                    data_parallel_degree=2,
+                ),
+                tmp_path / "replicas",
+            )
+        # DeepSeek-V4.1's DSpark drafter wires the head, so its head score
+        # source reaches the build over a checkpoint without the replay.
+        with (
+            arch_name(v41),
+            hf_config(replay_checkpoint(False)),
+            pytest.raises(_Built),
+        ):
+            export_module.export_pipeline(
+                config(
+                    speculative_method="dspark",
+                    num_speculative_tokens="1,3,5",
+                    draft_score_source="head",
+                ),
+                tmp_path / "head",
+            )
         # A per-row export over a decoder-replay checkpoint refuses,
-        # whatever its widths: the engine refuses the sidecar at boot.
+        # whatever its widths: the engine refuses the export at boot.
         with (
             arch_name(v41),
             hf_config(replay_checkpoint(True)),
@@ -3321,7 +3387,6 @@ def _traced_driver_call(
         penalties=(),
         input_types=(),
         boundary_types=(),
-        acceptance_mode="greedy",
     )
     call.__dict__["input_tree"] = input_tree
     return call
@@ -3382,8 +3447,6 @@ def test_a_traced_spec_graph_records_what_an_export_reads(
     assert [value.type for value in staged[GraphRole.SPEC_DECODER].inputs] == [
         rows
     ]
-    assert model.export_input_types == [rows]
-    assert model.export_acceptance_mode == "greedy"
     assert model.step_limits is limits
     assert config.input_spec.signal_buffer_index == signal_index
     assert batching.dim_names == {"rows": "batch_size"}

@@ -139,7 +139,7 @@ def optional_pointer_kernel[
         return
     if case .some(p) = ptr:
         for i in range(Int(n)):
-            p[unsafe_offset=i] = Float32(i + 1)
+            p.unsafe_offset(i)[] = Float32(i + 1)
 
 
 def test_optional_device_buffer_argument(

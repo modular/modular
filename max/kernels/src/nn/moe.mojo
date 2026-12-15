@@ -41,7 +41,7 @@ from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.gpu.host.info import is_gpu
@@ -448,7 +448,7 @@ def _moe_histogram_kernel[
         var begin = block_idx.x * _MULTI_CTA_TOKENS_PER_CTA
         var end = min(begin + _MULTI_CTA_TOKENS_PER_CTA, total_tokens)
         for i in range(begin + tid, end, block_threads):
-            var e = Int(topk_ids[unsafe_offset=i])
+            var e = Int(topk_ids.unsafe_offset(i)[])
             if e < 0 or e >= num_experts:
                 continue
             _ = Atomic[UInt32, scope=atomic_scope].fetch_add[ordering=.relaxed](
@@ -458,9 +458,9 @@ def _moe_histogram_kernel[
         comptime for r in range(experts_per_thread):
             var e = tid * experts_per_thread + r
             if e < num_experts:
-                cta_counts[
-                    unsafe_offset=block_idx.x * num_experts + e
-                ] = counts[e]
+                cta_counts.unsafe_offset(
+                    block_idx.x * num_experts + e
+                )[] = counts[e]
 
 
 @__llvm_metadata(
@@ -520,7 +520,7 @@ def _moe_scatter_kernel[
             var prior = UInt32(0)
             if e < num_experts:
                 for c in range(num_ctas):
-                    var v = cta_counts[unsafe_offset=c * num_experts + e]
+                    var v = cta_counts.unsafe_offset(c * num_experts + e)[]
                     n += v
                     if c < block_idx.x:
                         prior += v
@@ -563,15 +563,15 @@ def _moe_scatter_kernel[
             cursor[e] += start
             if block_idx.x == 0:
                 if e < num_experts:
-                    expert_ids[unsafe_offset=e] = Int32(e)
-                    expert_start_indices[unsafe_offset=e] = start
+                    expert_ids.unsafe_offset(e)[] = Int32(e)
+                    expert_start_indices.unsafe_offset(e)[] = start
                     if case .some(scales_offset) = scales_offset_p:
-                        scales_offset[unsafe_offset=e] = (
+                        scales_offset.unsafe_offset(e)[] = (
                             aligned_start // _scale_alignment
                             - start // _scale_alignment
                         )
                     if e == num_experts - 1:
-                        expert_start_indices[unsafe_offset=num_experts] = (
+                        expert_start_indices.unsafe_offset(num_experts)[] = (
                             start + n
                         )
                 aligned_start += align_up(n, _scale_alignment)
@@ -584,19 +584,19 @@ def _moe_scatter_kernel[
         var begin = block_idx.x * _MULTI_CTA_TOKENS_PER_CTA
         var end = min(begin + _MULTI_CTA_TOKENS_PER_CTA, total_tokens)
         for i in range(begin + tid, end, block_threads):
-            var e = Int(topk_ids[unsafe_offset=i])
+            var e = Int(topk_ids.unsafe_offset(i)[])
             if e < 0 or e >= num_experts:
                 # An out-of-range id lands in no expert's CSR range, so the
                 # scatter below never writes the pair's restore entry; pin it
                 # to the out-of-range sentinel instead of leaving it
                 # uninitialized.
-                restore_token_order[unsafe_offset=i] = UInt32(total_tokens)
+                restore_token_order.unsafe_offset(i)[] = UInt32(total_tokens)
                 continue
             var pos = Atomic[UInt32, scope=atomic_scope].fetch_add[
                 ordering=.relaxed
             ](cursor.unsafe_ptr().unsafe_offset(e), UInt32(1))
-            token_expert_order[unsafe_offset=Int(pos)] = UInt32(i)
-            restore_token_order[unsafe_offset=i] = pos
+            token_expert_order.unsafe_offset(Int(pos))[] = UInt32(i)
+            restore_token_order.unsafe_offset(i)[] = pos
 
 
 @inline(.always)
@@ -681,9 +681,11 @@ def moe_create_indices[
                         topk_ids.unsafe_ptr(),
                         Int32(total_tokens),
                         Int32(num_experts),
-                        grid_dim=num_ctas,
-                        block_dim=block_threads,
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                        execution_config=pdl_launch_config(
+                            grid_dim=num_ctas,
+                            block_dim=block_threads,
+                            pdl_level=PDLLevel.ON,
+                        ),
                     )
                     comptime scatter = _moe_scatter_kernel[
                         input_type, block_threads, ept
@@ -700,9 +702,11 @@ def moe_create_indices[
                         Int32(total_tokens),
                         Int32(num_experts),
                         Int32(num_ctas),
-                        grid_dim=num_ctas,
-                        block_dim=block_threads,
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                        execution_config=pdl_launch_config(
+                            grid_dim=num_ctas,
+                            block_dim=block_threads,
+                            pdl_level=PDLLevel.ON,
+                        ),
                     )
                     return
 
@@ -739,9 +743,11 @@ def moe_create_indices[
             Optional[MutPointer[Float32, MutAnyOrigin]](),
             Optional[MutPointer[Int32, MutAnyOrigin]](),
             Int32(0),
-            grid_dim=1,
-            block_dim=block_threads,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=1,
+                block_dim=block_threads,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -862,9 +868,11 @@ def moe_create_indices_with_slots[
             Optional(slot_weight_p),
             Optional(scale_slot_p),
             Int32(scale_rows),
-            grid_dim=1,
-            block_dim=block_threads,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=1,
+                block_dim=block_threads,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -1114,9 +1122,11 @@ def _moe_finalize_gather[
             restore_order_rm,
             router_weight_rm,
             valid_rows_rm,
-            grid_dim=(ceildiv(num_tokens * row_chunks, block_threads),),
-            block_dim=(block_threads,),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(ceildiv(num_tokens * row_chunks, block_threads),),
+                block_dim=(block_threads,),
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -1906,10 +1916,12 @@ def router_group_limited[
             expert_bias,
             routed_scaling_factor,
             packed_p,
+            execution_config=pdl_launch_config(
+                grid_dim=num_tokens,
+                block_dim=num_threads,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(scores_input_fn,),
-            grid_dim=num_tokens,
-            block_dim=num_threads,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 
@@ -2108,6 +2120,180 @@ def _sort_by_key_desc[
                             val[b] = va if swap else vb
 
 
+@always_inline
+def _warp_row_softmax[
+    dtype: DType, width: Int
+](v: SIMD[dtype, width]) -> SIMD[dtype, width]:
+    """Softmaxes the row a warp holds, `width` adjacent elements a lane.
+
+    The steps and their order are those of the two rowwise launches a graph
+    softmax lowers to (`reduce.max`, `sub`, `exp`; then `reduce.sum` and a
+    multiply by the reciprocal of the sum), so a router that fuses this reads
+    the same scores bit for bit.
+    """
+    comptime assert dtype.is_floating_point(), "softmax needs a float"
+    var peak = warp.max(v.reduce_max())
+    var e = exp(v - peak)
+    var total = warp.sum(e.reduce_add())
+    return e * (Scalar[dtype](1) / total)
+
+
+@always_inline
+def route_token_single_group[
+    scores_type: DType,
+    ScoresInputFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[width: Int](Coord) -> SIMD[scores_type, width],
+    BiasInputFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[width: Int](Coord) -> SIMD[scores_type, width],
+    //,
+    n_routed_experts: Int,
+    n_experts_per_tok: Int,
+    norm_weights: Bool,
+    sigmoid_scores: Bool = False,
+    softmax_scores: Bool = False,
+](
+    lane: Int,
+    token_idx: Int,
+    routed_scaling_factor: Float32,
+    scores_input_fn: ScoresInputFnType,
+    bias_input_fn: BiasInputFnType,
+) -> Tuple[Int32, Scalar[scores_type]]:
+    """Routes one token on one warp, all of whose lanes call it.
+
+    Lane `r` of the first `n_experts_per_tok` returns the id of the token's
+    `r`-th expert and its weight; the other lanes return a zero weight. The
+    router kernel and its Moka component
+    (`Kernels/test/gpu/Moka/kernels/moe/router_softmax_plan.mojo`) both call
+    this.
+    """
+    # A lane loads `vec` adjacent experts a step, so the warp reads one
+    # contiguous span of `vec * WARP_SIZE` experts a step.
+    comptime vec = 4 if n_routed_experts % (4 * WARP_SIZE) == 0 else (
+        2 if n_routed_experts % (2 * WARP_SIZE) == 0 else 1
+    )
+    comptime span = vec * WARP_SIZE
+    comptime steps = ceildiv(n_routed_experts, span)
+    comptime experts_per_lane = steps * vec
+    comptime assert experts_per_lane <= 32, "a lane holds at most 32 experts"
+
+    comptime no_expert = Int32(n_routed_experts)
+    comptime dead = min_or_neg_inf[scores_type]()
+
+    # Lanes past n_experts_per_tok hold zero weight, so the sum can span the
+    # next power of two.
+    comptime sum_lanes = next_power_of_two(n_experts_per_tok)
+
+    comptime assert not (
+        sigmoid_scores and softmax_scores
+    ), "the scores take a sigmoid or a softmax, not both"
+    comptime assert not softmax_scores or (
+        steps == 1 and span == n_routed_experts
+    ), "the fused softmax needs a row of exactly one warp step"
+
+    var selected: Int32
+    var weight: Scalar[scores_type]
+    var key = Array[Scalar[scores_type], experts_per_lane](fill=dead)
+    var expert = Array[Int32, experts_per_lane](fill=no_expert)
+    var score = Array[Scalar[scores_type], experts_per_lane](fill=0)
+    comptime if sigmoid_scores:
+        # A sigmoid's division between loads holds each later load
+        # behind it, so every load issues before the first sigmoid.
+        var logit = Array[SIMD[scores_type, vec], steps](fill=0)
+        var bias = Array[SIMD[scores_type, vec], steps](fill=0)
+        comptime for s in range(steps):
+            var first = s * span + lane * vec
+            comptime full = (s + 1) * span <= n_routed_experts
+            comptime assert full or vec == 1, "only a scalar step is partial"
+            if full or first < n_routed_experts:
+                logit[s] = scores_input_fn[width=vec]((token_idx, first))
+                bias[s] = bias_input_fn[width=vec]((token_idx, first))
+        comptime for s in range(steps):
+            var first = s * span + lane * vec
+            comptime full = (s + 1) * span <= n_routed_experts
+            if full or first < n_routed_experts:
+                var v = sigmoid(logit[s])
+                var c = v + bias[s]
+                comptime for i in range(vec):
+                    score[s * vec + i] = v[i]
+                    expert[s * vec + i] = Int32(first + i)
+                    # A NaN would fail every comparison of the warp max.
+                    if c[i] == c[i]:
+                        key[s * vec + i] = c[i]
+    else:
+        comptime for s in range(steps):
+            var first = s * span + lane * vec
+            # Full steps load without a guard, so all of a token's loads
+            # issue before the first compare.
+            comptime if (s + 1) * span <= n_routed_experts:
+                var v = scores_input_fn[width=vec]((token_idx, first))
+                comptime if softmax_scores:
+                    v = _warp_row_softmax[scores_type, vec](v)
+                var c = v + bias_input_fn[width=vec]((token_idx, first))
+                comptime for i in range(vec):
+                    score[s * vec + i] = v[i]
+                    expert[s * vec + i] = Int32(first + i)
+                    # A NaN would fail every comparison of the warp max.
+                    if c[i] == c[i]:
+                        key[s * vec + i] = c[i]
+            else:
+                comptime assert vec == 1, "only a scalar step is partial"
+                if first < n_routed_experts:
+                    score[s] = scores_input_fn[width=1]((token_idx, first))
+                    expert[s] = Int32(first)
+                    var c = score[s] + bias_input_fn[width=1](
+                        (token_idx, first)
+                    )
+                    if c == c:
+                        key[s] = c
+
+    # Sorted once, so a round only reads each lane's head.
+    _sort_by_key_desc(key, expert, score)
+
+    # A lane gives up at most one head a round, so only its first
+    # `heads` sorted experts can win.
+    comptime heads = min(n_experts_per_tok, experts_per_lane)
+    selected = Int32(0)
+    var won = Array[Scalar[scores_type], n_experts_per_tok](fill=0)
+    var owners = Array[UInt32, n_experts_per_tok](fill=0)
+    comptime for r in range(n_experts_per_tok):
+        var top = warp.lane_group_max[num_lanes=WARP_SIZE](key[0])
+        var winner = _warp_min_u32(
+            UInt32(expert[0]) if key[0] == top else UInt32(no_expert)
+        )
+        var mine = UInt32(expert[0]) == winner
+        won[r] = score[0]
+        owners[r] = (winner % UInt32(span)) // UInt32(vec)
+        if lane == r:
+            selected = Int32(winner)
+        comptime for i in range(heads - 1):
+            key[i] = key[i + 1] if mine else key[i]
+            expert[i] = expert[i + 1] if mine else expert[i]
+            score[i] = score[i + 1] if mine else score[i]
+        if mine:
+            key[heads - 1] = dead
+            expert[heads - 1] = no_expert
+
+    # Off the rounds' dependence chain: each winner's unbiased score
+    # comes from the lane that held it.
+    weight = Scalar[scores_type](0)
+    comptime for r in range(n_experts_per_tok):
+        var w = warp.shuffle_idx(won[r], owners[r])
+        if lane == r:
+            weight = w
+
+    var weights_sum = warp.lane_group_sum[num_lanes=sum_lanes](weight)
+
+    # An all-zero selection keeps zero weights rather than 0 / 0.
+    comptime if norm_weights:
+        if weights_sum != 0:
+            weight /= weights_sum
+
+    weight *= Scalar[scores_type](routed_scaling_factor)
+    return (selected, weight)
+
+
 @__llvm_metadata(
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(num_threads))
 )
@@ -2132,6 +2318,7 @@ def single_group_router_kernel[
     ExpertWeightsEngine: TensorEngine,
     packed: Bool = False,
     sigmoid_scores: Bool = False,
+    softmax_scores: Bool = False,
 ](
     expert_indices: TileTensor[
         mut=True,
@@ -2167,6 +2354,10 @@ def single_group_router_kernel[
     are also written to its `[2 * n_experts_per_tok]` row of `packed_p`.
     With `sigmoid_scores`, `scores_input_fn` returns logits and the kernel
     takes their sigmoid after issuing all of a token's loads.
+    With `softmax_scores`, `scores_input_fn` returns logits and the warp
+    softmaxes its token's row before the selection, in place of a separate
+    softmax launch. The row must fit one step of the warp, which holds for 128
+    experts.
     """
 
     comptime assert expert_indices.flat_rank == 2
@@ -2193,23 +2384,6 @@ def single_group_router_kernel[
         n_experts_per_tok <= WARP_SIZE and n_experts_per_tok <= n_routed_experts
     ), "each lane writes one selected expert"
 
-    # A lane loads `vec` adjacent experts a step, so the warp reads one
-    # contiguous span of `vec * WARP_SIZE` experts a step.
-    comptime vec = 4 if n_routed_experts % (4 * WARP_SIZE) == 0 else (
-        2 if n_routed_experts % (2 * WARP_SIZE) == 0 else 1
-    )
-    comptime span = vec * WARP_SIZE
-    comptime steps = ceildiv(n_routed_experts, span)
-    comptime experts_per_lane = steps * vec
-    comptime assert experts_per_lane <= 32, "a lane holds at most 32 experts"
-
-    comptime no_expert = Int32(n_routed_experts)
-    comptime dead = min_or_neg_inf[scores_type]()
-
-    # Lanes past n_experts_per_tok hold zero weight, so the sum can span the
-    # next power of two.
-    comptime sum_lanes = next_power_of_two(n_experts_per_tok)
-
     var token_idx = block_idx.x * (num_threads // WARP_SIZE) + Int(warp_id())
     var lane = Int(lane_id())
 
@@ -2217,112 +2391,19 @@ def single_group_router_kernel[
     # them at entry lets their prologue overlap this kernel.
     with PDL[overlap_at_beginning=True]():
         if token_idx < Int(num_tokens):
-            var selected: Int32
-            var weight: Scalar[scores_type]
-            var key = Array[Scalar[scores_type], experts_per_lane](fill=dead)
-            var expert = Array[Int32, experts_per_lane](fill=no_expert)
-            var score = Array[Scalar[scores_type], experts_per_lane](fill=0)
-            comptime if sigmoid_scores:
-                # A sigmoid's division between loads holds each later load
-                # behind it, so every load issues before the first sigmoid.
-                var logit = Array[SIMD[scores_type, vec], steps](fill=0)
-                var bias = Array[SIMD[scores_type, vec], steps](fill=0)
-                comptime for s in range(steps):
-                    var first = s * span + lane * vec
-                    comptime full = (s + 1) * span <= n_routed_experts
-                    comptime assert (
-                        full or vec == 1
-                    ), "only a scalar step is partial"
-                    if full or first < n_routed_experts:
-                        logit[s] = scores_input_fn[width=vec](
-                            (token_idx, first)
-                        )
-                        bias[s] = bias_input_fn[width=vec]((token_idx, first))
-                comptime for s in range(steps):
-                    var first = s * span + lane * vec
-                    comptime full = (s + 1) * span <= n_routed_experts
-                    if full or first < n_routed_experts:
-                        var v = sigmoid(logit[s])
-                        var c = v + bias[s]
-                        comptime for i in range(vec):
-                            score[s * vec + i] = v[i]
-                            expert[s * vec + i] = Int32(first + i)
-                            # A NaN would fail every comparison of the warp max.
-                            if c[i] == c[i]:
-                                key[s * vec + i] = c[i]
-            else:
-                comptime for s in range(steps):
-                    var first = s * span + lane * vec
-                    # Full steps load without a guard, so all of a token's loads
-                    # issue before the first compare.
-                    comptime if (s + 1) * span <= n_routed_experts:
-                        var v = scores_input_fn[width=vec]((token_idx, first))
-                        var c = v + bias_input_fn[width=vec]((token_idx, first))
-                        comptime for i in range(vec):
-                            score[s * vec + i] = v[i]
-                            expert[s * vec + i] = Int32(first + i)
-                            # A NaN would fail every comparison of the warp max.
-                            if c[i] == c[i]:
-                                key[s * vec + i] = c[i]
-                    else:
-                        comptime assert (
-                            vec == 1
-                        ), "only a scalar step is partial"
-                        if first < n_routed_experts:
-                            score[s] = scores_input_fn[width=1](
-                                (token_idx, first)
-                            )
-                            expert[s] = Int32(first)
-                            var c = score[s] + bias_input_fn[width=1](
-                                (token_idx, first)
-                            )
-                            if c == c:
-                                key[s] = c
-
-            # Sorted once, so a round only reads each lane's head.
-            _sort_by_key_desc(key, expert, score)
-
-            # A lane gives up at most one head a round, so only its first
-            # `heads` sorted experts can win.
-            comptime heads = min(n_experts_per_tok, experts_per_lane)
-            selected = Int32(0)
-            var won = Array[Scalar[scores_type], n_experts_per_tok](fill=0)
-            var owners = Array[UInt32, n_experts_per_tok](fill=0)
-            comptime for r in range(n_experts_per_tok):
-                var top = warp.lane_group_max[num_lanes=WARP_SIZE](key[0])
-                var winner = _warp_min_u32(
-                    UInt32(expert[0]) if key[0] == top else UInt32(no_expert)
-                )
-                var mine = UInt32(expert[0]) == winner
-                won[r] = score[0]
-                owners[r] = (winner % UInt32(span)) // UInt32(vec)
-                if lane == r:
-                    selected = Int32(winner)
-                comptime for i in range(heads - 1):
-                    key[i] = key[i + 1] if mine else key[i]
-                    expert[i] = expert[i + 1] if mine else expert[i]
-                    score[i] = score[i + 1] if mine else score[i]
-                if mine:
-                    key[heads - 1] = dead
-                    expert[heads - 1] = no_expert
-
-            # Off the rounds' dependence chain: each winner's unbiased score
-            # comes from the lane that held it.
-            weight = Scalar[scores_type](0)
-            comptime for r in range(n_experts_per_tok):
-                var w = warp.shuffle_idx(won[r], owners[r])
-                if lane == r:
-                    weight = w
-
-            var weights_sum = warp.lane_group_sum[num_lanes=sum_lanes](weight)
-
-            # An all-zero selection keeps zero weights rather than 0 / 0.
-            comptime if norm_weights:
-                if weights_sum != 0:
-                    weight /= weights_sum
-
-            weight *= Scalar[scores_type](routed_scaling_factor)
-
+            var selected, weight = route_token_single_group[
+                n_routed_experts,
+                n_experts_per_tok,
+                norm_weights,
+                sigmoid_scores,
+                softmax_scores,
+            ](
+                lane,
+                token_idx,
+                routed_scaling_factor,
+                scores_input_fn,
+                bias_input_fn,
+            )
             if lane < n_experts_per_tok:
                 expert_indices.store((token_idx, lane), selected)
                 expert_weights[token_idx, lane] = weight
@@ -2583,6 +2664,7 @@ def single_group_router[
     norm_weights: Bool,
     packed: Bool = False,
     sigmoid_scores: Bool = False,
+    softmax_scores: Bool = False,
 ](
     expert_indices: TileTensor[mut=True, .int32, ...],
     expert_weight: TileTensor[mut=True, scores_type, ...],
@@ -2610,6 +2692,8 @@ def single_group_router[
         packed: Also write `packed_p` (Muse Spark's decode routing).
         sigmoid_scores: If True, `scores_input_fn` returns logits and the
             kernel takes their sigmoid after issuing all of a token's loads.
+        softmax_scores: `scores_input_fn` returns logits, which the kernel
+            softmaxes per token.
 
     Inputs:
         expert_indices: Output expert indices. Shape: [num_tokens, n_experts_per_tok].
@@ -2642,6 +2726,7 @@ def single_group_router[
         norm_weights,
         packed=packed,
         sigmoid_scores=sigmoid_scores,
+        softmax_scores=softmax_scores,
     ](
         expert_indices,
         expert_weight,
@@ -2756,6 +2841,7 @@ def single_group_router[
     norm_weights: Bool,
     packed: Bool = False,
     sigmoid_scores: Bool = False,
+    softmax_scores: Bool = False,
 ](
     expert_indices: TileTensor[mut=True, .int32, ...],
     expert_weight: TileTensor[mut=True, scores_type, ...],
@@ -2786,6 +2872,8 @@ def single_group_router[
         packed: Also write `packed_p` (Muse Spark's decode routing).
         sigmoid_scores: If True, `scores_input_fn` returns logits and the
             kernel takes their sigmoid after issuing all of a token's loads.
+        softmax_scores: `scores_input_fn` returns logits, which the kernel
+            softmaxes per token.
 
     Inputs:
         expert_indices: Output expert indices. Shape: [num_tokens, n_experts_per_tok].
@@ -2837,6 +2925,7 @@ def single_group_router[
             ExpertWeightsEngine=expert_weight.Engine,
             packed=packed,
             sigmoid_scores=sigmoid_scores,
+            softmax_scores=softmax_scores,
         ]
 
         gpu_ctx.enqueue_function[kernel](
@@ -2845,10 +2934,12 @@ def single_group_router[
             Int32(num_tokens),
             routed_scaling_factor,
             packed_p,
+            execution_config=pdl_launch_config(
+                grid_dim=ceildiv(num_tokens, tokens_per_block),
+                block_dim=num_threads,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(scores_input_fn, bias_input_fn),
-            grid_dim=ceildiv(num_tokens, tokens_per_block),
-            block_dim=num_threads,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 
@@ -3320,9 +3411,14 @@ def sigmoid_gemv_single_group_router[
                     scores,
                     hidden,
                     gate_weight,
-                    grid_dim=(n_routed_experts // 8, ceildiv(num_tokens, 16)),
-                    block_dim=mma_threads,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=(
+                            n_routed_experts // 8,
+                            ceildiv(num_tokens, 16),
+                        ),
+                        block_dim=mma_threads,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
         else:
             _enqueue_router_gemv_partials[n_routed_experts, num_splits](
@@ -3534,9 +3630,11 @@ def _enqueue_router_gemv_partials[
             partials_by_split,
             hidden,
             gate_weight,
-            grid_dim=ceildiv(n_routed_experts * num_splits, warps),
-            block_dim=warp_threads,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=ceildiv(n_routed_experts * num_splits, warps),
+                block_dim=warp_threads,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         return
     comptime gemv = router_gemv_partials_kernel[
@@ -3556,13 +3654,15 @@ def _enqueue_router_gemv_partials[
         partials_by_split,
         hidden,
         gate_weight,
-        grid_dim=(
-            n_routed_experts // tile_experts,
-            num_splits,
-            ceildiv(num_tokens, tile_tokens),
+        execution_config=pdl_launch_config(
+            grid_dim=(
+                n_routed_experts // tile_experts,
+                num_splits,
+                ceildiv(num_tokens, tile_tokens),
+            ),
+            block_dim=gemv_threads,
+            pdl_level=PDLLevel.ON,
         ),
-        block_dim=gemv_threads,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 
@@ -3836,9 +3936,11 @@ def sink_gate_router[
             expert_bias,
             global_scale,
             route_scale,
-            grid_dim=logits.dim(0),
-            block_dim=num_threads,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=logits.dim(0),
+                block_dim=num_threads,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -4134,9 +4236,11 @@ def topk_router[
             expert_bias,
             expert_scale,
             routed_scaling_factor,
-            grid_dim=logits.dim(0),
-            block_dim=num_threads,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=logits.dim(0),
+                block_dim=num_threads,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -4347,10 +4451,12 @@ def single_group_router_eplb[
             log2phy,
             layer_idx,
             routed_scaling_factor,
+            execution_config=pdl_launch_config(
+                grid_dim=num_tokens,
+                block_dim=num_threads,
+                pdl_level=PDLLevel(1),
+            ),
             host_args=(scores_input_fn,),
-            grid_dim=num_tokens,
-            block_dim=num_threads,
-            attributes=pdl_launch_attributes(PDLLevel(1)),
         )
 
 
@@ -4600,7 +4706,9 @@ def eplb_remap[
             logcnt,
             log2phy,
             layer_idx,
-            grid_dim=ceildiv(Int(router_idx.dim(0)), tile_tokens),
-            block_dim=tile_tokens * K,
-            attributes=pdl_launch_attributes(PDLLevel(1)),
+            execution_config=pdl_launch_config(
+                grid_dim=ceildiv(Int(router_idx.dim(0)), tile_tokens),
+                block_dim=tile_tokens * K,
+                pdl_level=PDLLevel(1),
+            ),
         )

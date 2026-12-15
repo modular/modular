@@ -55,7 +55,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _Pairing,
     _SpecDecodeModule,
 )
-from max.pipelines.speculative import DrafterExport, SpeculativeConfig
+from max.pipelines.speculative import SpeculativeConfig
 from max.tensor import default_device, default_dtype
 
 TESTDATA = Path(__file__).parent / "testdata"
@@ -232,12 +232,6 @@ def build_module(
     draft_config = DFlash2BeamDraftConfig(
         module=draft,
         sampleable_vocab_size=SAMPLEABLE,
-        drafter_export=DrafterExport(
-            directory=Path(),
-            target_layer_ids=list(draft.target_layer_ids),
-            num_speculative_tokens=DRAFTS,
-            spec_block_size=BLOCK,
-        ),
     )
     return _SpecDecodeModule(
         target,

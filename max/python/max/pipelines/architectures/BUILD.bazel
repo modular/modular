@@ -14,12 +14,8 @@ modular_py_library(
         "max_contrib",
         # Private tool parsers are imported at runtime, not directly
         "tool_parsers",
-        # Private MiniMax-M3 arch is imported at runtime, not directly
+        # Private MiniMax-M3 archs are imported at runtime, not directly
         "minimax_m3",
-        # Private unified MiniMax-M3 + MTP arch is imported at runtime
-        "minimax_m3_mtp",
-        # Private unified MiniMax-M3 + DSpark arch is imported at runtime
-        "minimax_m3_dspark",
         # Private Qwen4-Exp arch is imported at runtime, not directly
         "qwen4_exp",
         # Private Qwen4-Exp spec-decode family and MTP head, imported at runtime

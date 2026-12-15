@@ -17,7 +17,7 @@ from __future__ import annotations
 from max.graph.weights import WeightData, Weights
 from transformers.configuration_utils import PretrainedConfig
 
-from ..deepseekV3.weight_adapters import DEEPSEEK_SAFETENSOR_MAP
+from ..deepseekV3_common.weight_adapters import DEEPSEEK_SAFETENSOR_MAP
 
 __all__ = ["convert_mtp_safetensor_state_dict"]
 

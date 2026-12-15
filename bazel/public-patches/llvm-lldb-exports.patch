@@ -1,5 +1,5 @@
 diff --git a/lldb/include/lldb/API/SBDefines.h b/lldb/include/lldb/API/SBDefines.h
-index 5fcc685050c0..17ffc9b3a34b 100644
+index a5a2ffa97187..e768798655ef 100644
 --- a/lldb/include/lldb/API/SBDefines.h
 +++ b/lldb/include/lldb/API/SBDefines.h
 @@ -25,7 +25,7 @@
@@ -25,7 +25,7 @@ index 08501b512a2b..082c9a49b499 100644
                    lldb::Format item_format, size_t item_byte_size,
                    size_t item_count, size_t num_per_line, uint64_t base_addr,
 diff --git a/lldb/include/lldb/DataFormatters/FormattersHelpers.h b/lldb/include/lldb/DataFormatters/FormattersHelpers.h
-index 6a47cf37eac6..d0ce26b03d00 100644
+index fbd5c2decc1e..5e69844f46a2 100644
 --- a/lldb/include/lldb/DataFormatters/FormattersHelpers.h
 +++ b/lldb/include/lldb/DataFormatters/FormattersHelpers.h
 @@ -36,13 +36,13 @@ void AddOneLineSummary(TypeCategoryImpl::SharedPointer category_sp,
@@ -66,6 +66,49 @@ index 72b9ccbf7dd0..47d50a584144 100644
      : public llvm::RTTIExtends<ExpressionTypeSystemHelper, llvm::RTTIRoot> {
  public:
    /// LLVM RTTI support
+diff --git a/lldb/include/lldb/Host/JSONTransport.h b/lldb/include/lldb/Host/JSONTransport.h
+index e60c3695830a..7fc44fb66a04 100644
+--- a/lldb/include/lldb/Host/JSONTransport.h
++++ b/lldb/include/lldb/Host/JSONTransport.h
+@@ -44,7 +44,7 @@ namespace lldb_private::transport {
+ 
+ /// An error to indicate that the transport reached EOF but there were still
+ /// unhandled contents in the read buffer.
+-class TransportUnhandledContentsError
++class __attribute__((visibility("default"))) TransportUnhandledContentsError
+     : public llvm::ErrorInfo<TransportUnhandledContentsError> {
+ public:
+   static char ID;
+@@ -64,7 +64,8 @@ private:
+ 
+ /// An error to indicate that the parameters of a Req, Resp or Evt could not be
+ /// deserialized.
+-class InvalidParams : public llvm::ErrorInfo<InvalidParams> {
++class __attribute__((visibility("default"))) InvalidParams
++    : public llvm::ErrorInfo<InvalidParams> {
+ public:
+   static char ID;
+ 
+@@ -87,7 +88,8 @@ private:
+ 
+ /// An error to indicate that an incoming message could not be parsed as a
+ /// valid protocol message.
+-class InvalidMessage : public llvm::ErrorInfo<InvalidMessage> {
++class __attribute__((visibility("default"))) InvalidMessage
++    : public llvm::ErrorInfo<InvalidMessage> {
+ public:
+   static char ID;
+ 
+@@ -105,7 +107,8 @@ private:
+ };
+ 
+ /// An error to indicate that no handler was registered for a given method.
+-class MethodNotFound : public llvm::ErrorInfo<MethodNotFound> {
++class __attribute__((visibility("default"))) MethodNotFound
++    : public llvm::ErrorInfo<MethodNotFound> {
+ public:
+   static char ID;
+ 
 diff --git a/lldb/include/lldb/Host/MainLoopBase.h b/lldb/include/lldb/Host/MainLoopBase.h
 index c64e6988bfb2..9dd5234e0615 100644
 --- a/lldb/include/lldb/Host/MainLoopBase.h
@@ -79,8 +122,47 @@ index c64e6988bfb2..9dd5234e0615 100644
  private:
    class ReadHandle;
  
+diff --git a/lldb/include/lldb/Host/MemoryMonitor.h b/lldb/include/lldb/Host/MemoryMonitor.h
+index 541a647c2276..644c0a67ef23 100644
+--- a/lldb/include/lldb/Host/MemoryMonitor.h
++++ b/lldb/include/lldb/Host/MemoryMonitor.h
+@@ -15,7 +15,7 @@
+ 
+ namespace lldb_private {
+ 
+-class MemoryMonitor {
++class __attribute__((visibility("default"))) MemoryMonitor {
+ public:
+   using Callback = std::function<void()>;
+ 
+diff --git a/lldb/include/lldb/Host/Socket.h b/lldb/include/lldb/Host/Socket.h
+index 831b62e6c9bf..796af10bfc0e 100644
+--- a/lldb/include/lldb/Host/Socket.h
++++ b/lldb/include/lldb/Host/Socket.h
+@@ -65,7 +65,7 @@ private:
+   shared_fd_t m_fd;
+ };
+ 
+-class Socket : public IOObject {
++class __attribute__((visibility("default"))) Socket : public IOObject {
+ public:
+   enum SocketProtocol {
+     ProtocolTcp,
+diff --git a/lldb/include/lldb/Host/linux/HostInfoLinux.h b/lldb/include/lldb/Host/linux/HostInfoLinux.h
+index 0270cbcefcd5..5ad26cdb0c27 100644
+--- a/lldb/include/lldb/Host/linux/HostInfoLinux.h
++++ b/lldb/include/lldb/Host/linux/HostInfoLinux.h
+@@ -18,7 +18,7 @@
+ 
+ namespace lldb_private {
+ 
+-class HostInfoLinux : public HostInfoPosix {
++class __attribute__((visibility("default"))) HostInfoLinux : public HostInfoPosix {
+   friend class HostInfoBase;
+ 
+ public:
 diff --git a/lldb/include/lldb/Host/macosx/HostInfoMacOSX.h b/lldb/include/lldb/Host/macosx/HostInfoMacOSX.h
-index 6c2cabbf55c7..bc1500dfe577 100644
+index 7133182b595e..f7a3a2500ec1 100644
 --- a/lldb/include/lldb/Host/macosx/HostInfoMacOSX.h
 +++ b/lldb/include/lldb/Host/macosx/HostInfoMacOSX.h
 @@ -20,7 +20,7 @@ namespace lldb_private {
@@ -92,6 +174,19 @@ index 6c2cabbf55c7..bc1500dfe577 100644
    friend class HostInfoBase;
  
  public:
+diff --git a/lldb/include/lldb/Host/posix/FilePosix.h b/lldb/include/lldb/Host/posix/FilePosix.h
+index 3e7073e2c96c..771187b98ce1 100644
+--- a/lldb/include/lldb/Host/posix/FilePosix.h
++++ b/lldb/include/lldb/Host/posix/FilePosix.h
+@@ -15,7 +15,7 @@ namespace lldb_private {
+ 
+ /// \class NativeFilePosix FilePosix.h "lldb/Host/posix/FilePosix.h"
+ /// POSIX implementation of NativeFile.
+-class NativeFilePosix : public NativeFileBase {
++class __attribute__((visibility("default"))) NativeFilePosix : public NativeFileBase {
+ public:
+   NativeFilePosix() = default;
+ 
 diff --git a/lldb/include/lldb/Host/posix/MainLoopPosix.h b/lldb/include/lldb/Host/posix/MainLoopPosix.h
 index 92cdbe9d87ec..2904787dd04d 100644
 --- a/lldb/include/lldb/Host/posix/MainLoopPosix.h
@@ -106,7 +201,7 @@ index 92cdbe9d87ec..2904787dd04d 100644
    class SignalHandle;
  
 diff --git a/lldb/include/lldb/Interpreter/CommandObject.h b/lldb/include/lldb/Interpreter/CommandObject.h
-index 925377159d74..5d4c9c25000c 100644
+index 2b08db93c1f9..4ae9c2155ec5 100644
 --- a/lldb/include/lldb/Interpreter/CommandObject.h
 +++ b/lldb/include/lldb/Interpreter/CommandObject.h
 @@ -67,7 +67,8 @@ FindLongestCommandWord(std::map<std::string, ValueType, std::less<>> &dict) {
@@ -119,8 +214,88 @@ index 925377159d74..5d4c9c25000c 100644
  public:
    typedef llvm::StringRef(ArgumentHelpCallbackFunction)();
  
+diff --git a/lldb/include/lldb/Protocol/MCP/Client.h b/lldb/include/lldb/Protocol/MCP/Client.h
+index 71e179c669ed..b2f8e5e8cf42 100644
+--- a/lldb/include/lldb/Protocol/MCP/Client.h
++++ b/lldb/include/lldb/Protocol/MCP/Client.h
+@@ -16,6 +16,8 @@
+ #include <memory>
+ #include <string>
+ 
++#pragma GCC visibility push(default)
++
+ namespace lldb_protocol::mcp {
+ 
+ /// An MCP client: the counterpart to Server. It speaks the MCP protocol to a
+@@ -95,4 +97,6 @@ private:
+ 
+ } // namespace lldb_protocol::mcp
+ 
++#pragma GCC visibility pop
++
+ #endif
+diff --git a/lldb/include/lldb/Protocol/MCP/Protocol.h b/lldb/include/lldb/Protocol/MCP/Protocol.h
+index 1836afabc56f..c88131bb7e5c 100644
+--- a/lldb/include/lldb/Protocol/MCP/Protocol.h
++++ b/lldb/include/lldb/Protocol/MCP/Protocol.h
+@@ -21,6 +21,8 @@
+ #include <variant>
+ #include <vector>
+ 
++#pragma GCC visibility push(default)
++
+ namespace lldb_protocol::mcp {
+ 
+ static llvm::StringLiteral kProtocolVersion = "2024-11-05";
+@@ -333,4 +335,6 @@ MakeRequest(int64_t id, llvm::StringRef method,
+ 
+ } // namespace lldb_protocol::mcp
+ 
++#pragma GCC visibility pop
++
+ #endif
+diff --git a/lldb/include/lldb/Protocol/MCP/Server.h b/lldb/include/lldb/Protocol/MCP/Server.h
+index fa37b474ba21..89fd7788e7b7 100644
+--- a/lldb/include/lldb/Protocol/MCP/Server.h
++++ b/lldb/include/lldb/Protocol/MCP/Server.h
+@@ -28,6 +28,8 @@
+ #include <string>
+ #include <vector>
+ 
++#pragma GCC visibility push(default)
++
+ namespace lldb_protocol::mcp {
+ 
+ class Server {
+@@ -129,4 +131,6 @@ private:
+ 
+ } // namespace lldb_protocol::mcp
+ 
++#pragma GCC visibility pop
++
+ #endif
+diff --git a/lldb/include/lldb/Protocol/MCP/Transport.h b/lldb/include/lldb/Protocol/MCP/Transport.h
+index 4e55b7939cfe..8b84ad2a6a30 100644
+--- a/lldb/include/lldb/Protocol/MCP/Transport.h
++++ b/lldb/include/lldb/Protocol/MCP/Transport.h
+@@ -18,6 +18,8 @@
+ #include "llvm/Support/Error.h"
+ #include <sys/types.h>
+ 
++#pragma GCC visibility push(default)
++
+ namespace lldb_protocol::mcp {
+ 
+ struct ProtocolDescriptor {
+@@ -104,4 +106,6 @@ private:
+ 
+ } // namespace lldb_protocol::mcp
+ 
++#pragma GCC visibility pop
++
+ #endif
 diff --git a/lldb/include/lldb/Utility/ConstString.h b/lldb/include/lldb/Utility/ConstString.h
-index 1bfefec9638a..587284161bd1 100644
+index b2d56bffcefb..836b1062c24e 100644
 --- a/lldb/include/lldb/Utility/ConstString.h
 +++ b/lldb/include/lldb/Utility/ConstString.h
 @@ -9,6 +9,7 @@
@@ -155,7 +330,7 @@ index 3476cf29f099..4bd2c8aef07d 100644
  } // namespace lldb_private
  #endif
 diff --git a/lldb/include/lldb/Utility/FileSpec.h b/lldb/include/lldb/Utility/FileSpec.h
-index c5e5151590f0..833e8f7b283f 100644
+index e3a01de72fba..ed2569d29ac0 100644
 --- a/lldb/include/lldb/Utility/FileSpec.h
 +++ b/lldb/include/lldb/Utility/FileSpec.h
 @@ -53,7 +53,7 @@ namespace lldb_private {
@@ -166,7 +341,7 @@ index c5e5151590f0..833e8f7b283f 100644
 +class __attribute__((visibility("default"))) FileSpec {
  public:
    using Style = llvm::sys::path::Style;
-
+ 
 diff --git a/lldb/include/lldb/Utility/LLDBAssert.h b/lldb/include/lldb/Utility/LLDBAssert.h
 index e76dac46b94f..c7bec7ce023a 100644
 --- a/lldb/include/lldb/Utility/LLDBAssert.h
@@ -222,8 +397,48 @@ index bb3e18ba3c2d..1b8e0de1dd98 100644
  #include "llvm/ADT/StringRef.h"
  #include "llvm/ADT/Twine.h"
  
+diff --git a/lldb/include/lldb/Utility/TildeExpressionResolver.h b/lldb/include/lldb/Utility/TildeExpressionResolver.h
+index 3253767ffd75..44ad8e4eb21f 100644
+--- a/lldb/include/lldb/Utility/TildeExpressionResolver.h
++++ b/lldb/include/lldb/Utility/TildeExpressionResolver.h
+@@ -53,7 +53,8 @@ public:
+                        llvm::SmallVectorImpl<char> &Output);
+ };
+ 
+-class StandardTildeExpressionResolver : public TildeExpressionResolver {
++class __attribute__((visibility("default"))) StandardTildeExpressionResolver
++    : public TildeExpressionResolver {
+ public:
+   bool ResolveExact(llvm::StringRef Expr,
+                     llvm::SmallVectorImpl<char> &Output) override;
+diff --git a/lldb/include/lldb/Utility/UUID.h b/lldb/include/lldb/Utility/UUID.h
+index 232650a08784..e593b257774e 100644
+--- a/lldb/include/lldb/Utility/UUID.h
++++ b/lldb/include/lldb/Utility/UUID.h
+@@ -24,7 +24,7 @@ class Stream;
+ /// Represents UUID's of various sizes.  In all cases, a uuid of all zeros is
+ /// treated as an "Invalid UUID" marker, and the UUID created from such data
+ /// will return false for IsValid.
+-class UUID {
++class __attribute__((visibility("default"))) UUID {
+ public:
+   UUID() = default;
+ 
+diff --git a/lldb/include/lldb/Utility/UriParser.h b/lldb/include/lldb/Utility/UriParser.h
+index 311cff9f4dfd..1f5b7304499a 100644
+--- a/lldb/include/lldb/Utility/UriParser.h
++++ b/lldb/include/lldb/Utility/UriParser.h
+@@ -18,7 +18,7 @@ class raw_ostream;
+ 
+ namespace lldb_private {
+ 
+-struct URI {
++struct __attribute__((visibility("default"))) URI {
+   llvm::StringRef scheme;
+   llvm::StringRef hostname;
+   std::optional<uint16_t> port;
 diff --git a/lldb/include/lldb/lldb-forward.h b/lldb/include/lldb/lldb-forward.h
-index 67888f7d32ed..01ca34ebfcc5 100644
+index 34d72582b119..b41953d94305 100644
 --- a/lldb/include/lldb/lldb-forward.h
 +++ b/lldb/include/lldb/lldb-forward.h
 @@ -14,6 +14,107 @@
@@ -334,6 +549,20 @@ index 67888f7d32ed..01ca34ebfcc5 100644
  class ABI;
  class ASTResultSynthesizer;
  class ASTStructExtractor;
+diff --git a/lldb/source/API/liblldb-private.exports b/lldb/source/API/liblldb-private.exports
+index 4f3057708c51..c2c3387f93a8 100644
+--- a/lldb/source/API/liblldb-private.exports
++++ b/lldb/source/API/liblldb-private.exports
+@@ -3,6 +3,9 @@ _ZNK4lldb*
+ _ZN12lldb_private*
+ _ZNK12lldb_private*
+ _ZTVN12lldb_private*
++_ZN13lldb_protocol*
++_ZNK13lldb_protocol*
++_ZTVN13lldb_protocol*
+ _ZN4llvm*
+ _ZNK4llvm*
+ _ZTVN4llvm*
 diff --git a/lldb/source/Plugins/SymbolFile/DWARF/DWARFBaseDIE.h b/lldb/source/Plugins/SymbolFile/DWARF/DWARFBaseDIE.h
 index 9736b80ac375..48d680c3a527 100644
 --- a/lldb/source/Plugins/SymbolFile/DWARF/DWARFBaseDIE.h

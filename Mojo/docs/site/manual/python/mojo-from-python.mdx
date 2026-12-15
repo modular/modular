@@ -161,7 +161,7 @@ as a C-ABI symbol.
 Since Python calls the entry point through the
 [C ABI](/docs/manual/interop/#the-shared-c-abi-agreement), it requires
 the [`@export`](/docs/reference/decorators/export/) decorator and
-the [`abi(.c)`](/docs/reference/function-declarations#abi-c) effect.
+the [`abi(.c)`](/docs/reference/function-declarations/#effects) effect.
 Because an `abi(.c)` function can't raise, the entry point catches
 errors and calls [`abort()`](/docs/std/os/os/abort/) instead.
 

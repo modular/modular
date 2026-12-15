@@ -39,33 +39,33 @@ def identity[T: ImplicitlyCopyable](t: T) -> T:
 
 def init_from_generic_result():
     var x = 42
-    # expected-error @+1 {{cannot implicitly convert 'View[origin_of(x)]' value to 'View[ImmUntrackedOrigin]'}}
+    # expected-error @+1 {{cannot implicitly convert 'View[origin_of(x)]' value to 'View[ImmUntrackedOrigin]': no implicit constructor found}}
     var untracked: View[ImmUntrackedOrigin] = identity(View(x))
 
 
 def assign_from_generic_result(mut untracked: View[ImmUntrackedOrigin]):
     var x = 42
-    # expected-error @+1 {{cannot implicitly convert 'View[origin_of(x)]' value to 'View[ImmUntrackedOrigin]'}}
+    # expected-error @+1 {{cannot implicitly convert 'View[origin_of(x)]' value to 'View[ImmUntrackedOrigin]': no implicit constructor found}}
     untracked = identity(View(x))
 
 
 def return_generic_result() -> View[ImmUntrackedOrigin]:
     var x = 42
-    # expected-error @+1 {{cannot implicitly convert 'View[origin_of(x)]' value to 'View[ImmUntrackedOrigin]'}}
+    # expected-error @+1 {{cannot implicitly convert 'View[origin_of(x)]' value to 'View[ImmUntrackedOrigin]': no implicit constructor found}}
     return identity(View(x))
 
 
 def return_generic_result_from_raising[
     o: ImmOrigin
 ](ref[o] x: Int) raises -> RegisterView[ImmUntrackedOrigin]:
-    # expected-error @+1 {{cannot implicitly convert 'RegisterView[o]' value to 'RegisterView[ImmUntrackedOrigin]'}}
+    # expected-error @+1 {{cannot implicitly convert 'RegisterView[o]' value to 'RegisterView[ImmUntrackedOrigin]': no implicit constructor found}}
     return identity(RegisterView(x))
 
 
 def narrow_origin_set[
     a: ImmOrigin, b: ImmOrigin
 ](view: View[origin_of(a, b)]) -> View[a]:
-    # expected-error @+1 {{cannot implicitly convert 'View[origin_of(a, b)]' value to 'View[a]'}}
+    # expected-error @+1 {{cannot implicitly convert 'View[origin_of(a, b)]' value to 'View[a]': no implicit constructor found}}
     return identity(view)
 
 

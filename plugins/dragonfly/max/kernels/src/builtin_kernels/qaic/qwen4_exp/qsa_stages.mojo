@@ -1,0 +1,671 @@
+# ===----------------------------------------------------------------------=== #
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the MAX License:
+# https://modular.com/legal/max-license
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ===----------------------------------------------------------------------=== #
+"""Row-local stages of the Qwen3.8 QSA layer on Dragonfly that no separate op
+provides as a body: the q/k head norms with the kernel lane permute, the
+indexer's query norm, the output gate, and the decode rope + KV store."""
+
+from std.math import sqrt
+
+from qaic_std.sync import _syncht
+from qaic_std.target import (
+    hmx_thread_id,
+    npu_core_idx,
+    npu_num_cores,
+    npu_thread_idx,
+)
+
+from ..glm53.dsa_decode_core import _copy, _dma, _vt
+from ..attention.qsa.compress_keys import (
+    _qsa_cache_row,
+    _qsa_cache_row_i8,
+    _qsa_scale_row,
+)
+from ..attention.qsa.store_index_key import _qsa_batch_of
+from ..glm53.indexer import F16Ptr, I32Ptr, I8Ptr, U32Ptr
+from ..rope_split_store import (
+    VW,
+    _copy_vec,
+    _quant_store_i8_mxblock,
+    _rope_one_head,
+    mxint8_block,
+)
+from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
+from ..utils import DMAOps, DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from .qsa_select import QSA_SELECT_VTCM_END
+
+comptime _BASE = 4096
+"""Past the 128 bytes the HMX bias init writes at the VTCM base."""
+comptime _QK_PREP_SLOT_MAX = 16384
+"""Bytes per thread `qsa_qk_prep_stage` may use."""
+comptime _INDEX_Q_BASE = _BASE + HVX_BESIDE_HMX * _QK_PREP_SLOT_MAX
+"""Where `qsa_index_q_norm_stage`'s slots start: past every thread's
+`qsa_qk_prep_stage` slot. One thread may still be in the q/k prep while
+another of its core runs the indexer norm."""
+comptime _ROPE_STORE_BASE = (QSA_SELECT_VTCM_END + 2047) // 2048 * 2048
+"""Where `qsa_rope_store_stage`'s slots start: past every lane's select slot.
+A thread of a core may still be selecting (the split select's lane 0 merges
+last) while another starts the rope store."""
+comptime _STORE_BATCH_MAX = 64
+"""Sequences the prefetch holds `row_offsets` and `cache_lengths` of."""
+comptime _PRE_ROWS = 32
+"""Decode rows the prefetch holds a table row and a page word for."""
+comptime _PRE_BASE = (
+    _INDEX_Q_BASE + HVX_BESIDE_HMX * 8192 + 2047
+) // 2048 * 2048
+"""Prefetch area: `row_offsets` at +0, `cache_lengths` at +256, the positions
+at +512, then per row 512 bytes: the rope-table row at +0 and the page word at
++256. Past every q/k prep and index norm slot, which run while it fills."""
+comptime _PRE_OFFS = 0
+comptime _PRE_LENS = 256
+comptime _PRE_POS = 512
+comptime _PRE_ROWS_AT = 1024
+comptime _PRE_END = _PRE_ROWS_AT + _PRE_ROWS * 512
+comptime _W = 32
+"""f32 lanes of one HVX vector."""
+comptime _F32x = SIMD[DType.float32, _W]
+comptime _F16x = SIMD[DType.float16, _W]
+
+
+@always_inline
+def _rms_head[
+    HD: Int,
+    eps: Float32,
+    multiply_before_cast: Bool,
+    ROT_HALF: Int,
+    NOPE_HALF: Int,
+    PERMUTE: Bool,
+](x: F16Ptr, gain: F16Ptr, y: F16Ptr):
+    """`y = rms_norm(x) * (1 + gain)` over one head of `HD` fp16 values, with
+    `RMSNorm`'s cast order."""
+    comptime assert HD % _W == 0
+    comptime assert ROT_HALF % _W == 0 and NOPE_HALF % _W == 0
+    var acc = _F32x(0)
+    for i in range(0, HD, _W):
+        var v = x.unsafe_load[width=_W, alignment=64](i).cast[.float32]()
+        acc += v * v
+    var scale = Float32(1) / sqrt(acc.reduce_add() / Float32(HD) + eps)
+    for i in range(0, HD, _W):
+        var v = x.unsafe_load[width=_W, alignment=64](i).cast[.float32]()
+        var g = (
+            (gain.unsafe_load[width=_W, alignment=64](i).cast[.float32]() + 1.0)
+            .cast[.float16]()
+            .cast[.float32]()
+        )
+        var o: _F16x
+        comptime if multiply_before_cast:
+            o = (v * scale * g).cast[.float16]()
+        else:
+            o = ((v * scale).cast[.float16]().cast[.float32]() * g).cast[
+                .float16
+            ]()
+        var j = i
+        comptime if PERMUTE:
+            if i >= ROT_HALF and i < 2 * ROT_HALF:
+                j = i + NOPE_HALF
+            elif i >= 2 * ROT_HALF and i < 2 * ROT_HALF + NOPE_HALF:
+                j = i - ROT_HALF
+        y.unsafe_store[alignment=64](j, o)
+
+
+@always_inline
+def _row_range(
+    rows: Int, num_cores: Int, mut first: Int, mut step: Int
+) -> Bool:
+    """This thread's first row and stride; false for a thread with no rows
+    (a core past `num_cores`, the HMX thread)."""
+    var tid = Int(npu_thread_idx())
+    var cores = min(num_cores, Int(npu_num_cores()))
+    var core = Int(npu_core_idx())
+    if core >= cores or tid >= HVX_BESIDE_HMX or tid == Int(hmx_thread_id()):
+        return False
+    first = core * HVX_BESIDE_HMX + tid
+    step = cores * HVX_BESIDE_HMX
+    return True
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def qsa_qk_prep_stage[
+    num_cores: Int,
+    n_q: Int,
+    HD: Int,
+    ROT_HALF: Int,
+    NOPE_HALF: Int,
+    eps: Float32,
+](
+    qg: F16Ptr,
+    kp: F16Ptr,
+    vp: F16Ptr,
+    qkv_k: F16Ptr,
+    q_gain: F16Ptr,
+    k_gain: F16Ptr,
+    rows: Int,
+):
+    """From the three projections' rows (`qg` is `n_q x (q | gate)`, `kp` and
+    `vp` one head each, `HD` wide) to the kernel's row `[q x n_q | k | v]`:
+    `q_norm` on each q head and `k_norm` on k, each with the lane permute."""
+    comptime IN = (2 * n_q + 2) * HD
+    comptime OUT = (n_q + 2) * HD
+    comptime SLOT = IN * 2 + OUT * 2 + 2 * HD * 2
+    comptime assert SLOT <= _QK_PREP_SLOT_MAX
+    var first = 0
+    var step = 0
+    if not _row_range(rows, num_cores, first, step):
+        return
+    var tid = Int(npu_thread_idx())
+    var slot = _vt(_BASE + tid * SLOT)
+    var xin = F16Ptr(unsafe_from_address=slot)
+    var xout = F16Ptr(unsafe_from_address=slot + IN * 2)
+    var wq = F16Ptr(unsafe_from_address=slot + IN * 2 + OUT * 2)
+    var wk = F16Ptr(unsafe_from_address=slot + IN * 2 + OUT * 2 + HD * 2)
+    _copy(tid, Int(wq), Int(q_gain), HD * 2)
+    _copy(tid, Int(wk), Int(k_gain), HD * 2)
+    for t in range(first, rows, step):
+        _copy(tid, Int(xin), Int(qg) + t * 2 * n_q * HD * 2, 2 * n_q * HD * 2)
+        _copy(tid, Int(xin) + 2 * n_q * HD * 2, Int(kp) + t * HD * 2, HD * 2)
+        _copy(
+            tid, Int(xin) + (2 * n_q + 1) * HD * 2, Int(vp) + t * HD * 2, HD * 2
+        )
+        comptime for h in range(n_q):
+            _rms_head[HD, eps, False, ROT_HALF, NOPE_HALF, True](
+                xin.unsafe_offset(2 * h * HD), wq, xout.unsafe_offset(h * HD)
+            )
+        _rms_head[HD, eps, False, ROT_HALF, NOPE_HALF, True](
+            xin.unsafe_offset(2 * n_q * HD), wk, xout.unsafe_offset(n_q * HD)
+        )
+        for i in range(0, HD, _W):
+            xout.unsafe_store[alignment=64](
+                (n_q + 1) * HD + i,
+                xin.unsafe_load[width=_W, alignment=64]((2 * n_q + 1) * HD + i),
+            )
+        _copy(tid, Int(qkv_k) + t * OUT * 2, Int(xout), OUT * 2)
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def qsa_index_q_norm_stage[
+    num_cores: Int,
+    n_heads: Int,
+    HD: Int,
+    row_len: Int,
+    eps: Float32,
+](idx_qk: F16Ptr, idx_q: F16Ptr, gain: F16Ptr, rows: Int):
+    """The indexer's `q_layernorm` (`RMSNorm`, weight offset 1, multiply
+    before cast) on the first `n_heads` heads of each `idx_qk` row
+    (`row_len` wide, the raw key after them) into `idx_q [rows, n_heads*HD]`."""
+    comptime IN = n_heads * HD
+    comptime SLOT = IN * 4 + HD * 2
+    var first = 0
+    var step = 0
+    if not _row_range(rows, num_cores, first, step):
+        return
+    var tid = Int(npu_thread_idx())
+    var slot = _vt(_INDEX_Q_BASE + tid * SLOT)
+    var xin = F16Ptr(unsafe_from_address=slot)
+    var xout = F16Ptr(unsafe_from_address=slot + IN * 2)
+    var w = F16Ptr(unsafe_from_address=slot + IN * 4)
+    _copy(tid, Int(w), Int(gain), HD * 2)
+    for t in range(first, rows, step):
+        _copy(tid, Int(xin), Int(idx_qk) + t * row_len * 2, IN * 2)
+        comptime for h in range(n_heads):
+            _rms_head[HD, eps, True, 0, 0, False](
+                xin.unsafe_offset(h * HD), w, xout.unsafe_offset(h * HD)
+            )
+        _copy(tid, Int(idx_q) + t * IN * 2, Int(xout), IN * 2)
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def qsa_gate_stage[
+    num_cores: Int, n_q: Int, HD: Int
+](attn: F16Ptr, proj: F16Ptr, gated: F16Ptr, rows: Int):
+    """`gated = attn * sigmoid(gate)` over `[rows, n_q * HD]`, the gate of
+    head `h` read from the q projection's row (`n_q x (q | gate)`) at
+    `(2h + 1) * HD`."""
+    comptime Q = n_q * HD
+    comptime IN = 2 * n_q * HD
+    comptime SLOT = 3 * Q * 2
+    var first = 0
+    var step = 0
+    if not _row_range(rows, num_cores, first, step):
+        return
+    var tid = Int(npu_thread_idx())
+    var slot = _vt(_BASE + tid * SLOT)
+    var a = F16Ptr(unsafe_from_address=slot)
+    var g = F16Ptr(unsafe_from_address=slot + Q * 2)
+    var o = F16Ptr(unsafe_from_address=slot + 2 * Q * 2)
+    for t in range(first, rows, step):
+        _copy(tid, Int(a), Int(attn) + t * Q * 2, Q * 2)
+        comptime for h in range(n_q):
+            _copy(
+                tid,
+                Int(g) + h * HD * 2,
+                Int(proj) + (t * IN + (2 * h + 1) * HD) * 2,
+                HD * 2,
+            )
+        for i in range(0, Q, _W):
+            var gv = g.unsafe_load[width=_W, alignment=64](i).cast[.float32]()
+            var av = a.unsafe_load[width=_W, alignment=64](i).cast[.float32]()
+            # sigmoid rounds to fp16 before the product, as the graph's does.
+            var s = rcp_approx_fp32(
+                exp_approx_fp32(-gv.clamp(-30.0, 30.0)) + 1.0
+            )
+            o.unsafe_store[alignment=64](
+                i, (av * s.cast[.float16]().cast[.float32]()).cast[.float16]()
+            )
+        _copy(tid, Int(gated) + t * Q * 2, Int(o), Q * 2)
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def qsa_index_rope_stage[
+    num_cores: Int, n_heads: Int, HD: Int, rot: Int
+](
+    idx_q: F16Ptr,
+    roped: F16Ptr,
+    table: F16Ptr,
+    positions: I32Ptr,
+    rows: Int,
+    row_offsets: U32Ptr = U32Ptr.unsafe_dangling(),
+    batch: Int = 0,
+    rope_base: I32Ptr = I32Ptr.unsafe_dangling(),
+):
+    """`rope_with_position_ids_npu` over `[rows, n_heads, HD]`: HF `rotate_half`
+    on the leading `rot` channels with the row of `table` (`[max_pos, rot]`
+    interleaved cos/sin) the query's position selects."""
+    var first = 0
+    var step = 0
+    if not _row_range(rows, num_cores, first, step):
+        return
+    for t in range(first, rows, step):
+        var pos = Int(positions.unsafe_load(t))
+        if Int(rope_base) >= 4096:
+            pos += Int(
+                rope_base.unsafe_load(_qsa_batch_of(row_offsets, batch, t))
+            )
+        comptime for h in range(n_heads):
+            _rope_one_head[interleaved=False, W=VW](
+                idx_q,
+                t * n_heads * HD + h * HD,
+                roped,
+                t * n_heads * HD + h * HD,
+                table,
+                pos * rot,
+                rot,
+                HD,
+            )
+    _syncht()
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def qsa_store_index_key_stage[
+    num_cores: Int, HD: Int
+](
+    idx_qk: F16Ptr,
+    key_col: Int,
+    row_len: Int,
+    blocks: F16Ptr,
+    lut: U32Ptr,
+    row_offsets: U32Ptr,
+    cache_lengths: U32Ptr,
+    batch: Int,
+    rows: Int,
+    page_size: Int,
+    lut_stride: Int,
+    num_layers: Int,
+    layer_idx: Int,
+):
+    """`qsa_store_index_key_npu` over the raw key at column `key_col` of each
+    `idx_qk` row: token `t` of sequence `b` lands at `cache_lengths[b] + t -
+    row_offsets[b]` of the index cache, at the row `_qsa_cache_row` gives."""
+    var first = 0
+    var step = 0
+    if not _row_range(rows, num_cores, first, step):
+        return
+    for t in range(first, rows, step):
+        var b = _qsa_batch_of(row_offsets, batch, t)
+        var abs_pos = Int(cache_lengths[b]) + t - Int(row_offsets[b])
+        var dst = _qsa_cache_row[DType.float16](
+            blocks,
+            lut,
+            b,
+            abs_pos,
+            page_size,
+            lut_stride,
+            num_layers,
+            layer_idx,
+            HD,
+        )
+        _copy_vec[W=VW](idx_qk, t * row_len + key_col, dst, 0, HD)
+    _syncht()
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def qsa_store_index_key_i8_stage[
+    num_cores: Int, HD: Int
+](
+    idx_qk: F16Ptr,
+    key_col: Int,
+    row_len: Int,
+    blocks: I8Ptr,
+    scales: F16Ptr,
+    lut: U32Ptr,
+    row_offsets: U32Ptr,
+    cache_lengths: U32Ptr,
+    batch: Int,
+    rows: Int,
+    page_size: Int,
+    lut_stride: Int,
+    num_layers: Int,
+    layer_idx: Int,
+):
+    """`qsa_store_index_key_stage` for the int8 cache: the raw key is copied
+    into VTCM, quantized there (`_quant_store_i8_mxblock`, one fp16 scale per
+    `mxint8_block` elements) and its codes and scales go out by DMA."""
+    comptime NBLK = HD // mxint8_block[HD]()
+    comptime SLOT = HD * 4
+    var first = 0
+    var step = 0
+    if not _row_range(rows, num_cores, first, step):
+        return
+    var tid = Int(npu_thread_idx())
+    var slot = _vt(_BASE + tid * SLOT)
+    var xin = F16Ptr(unsafe_from_address=slot)
+    var codes = I8Ptr(unsafe_from_address=slot + HD * 2)
+    var scale = F16Ptr(unsafe_from_address=slot + HD * 3)
+    for t in range(first, rows, step):
+        var b = _qsa_batch_of(row_offsets, batch, t)
+        var abs_pos = Int(cache_lengths[b]) + t - Int(row_offsets[b])
+        _copy(tid, Int(xin), Int(idx_qk) + (t * row_len + key_col) * 2, HD * 2)
+        _quant_store_i8_mxblock[BS=mxint8_block[HD]()](
+            xin, 0, codes, 0, scale, 0, HD
+        )
+        var dst = _qsa_cache_row_i8(
+            blocks,
+            lut,
+            b,
+            abs_pos,
+            page_size,
+            lut_stride,
+            num_layers,
+            layer_idx,
+            HD,
+        )
+        var sdst = _qsa_scale_row(
+            scales,
+            lut,
+            b,
+            abs_pos,
+            page_size,
+            lut_stride,
+            num_layers,
+            layer_idx,
+            NBLK,
+        )
+        var hc = _dma(tid, Int(dst), Int(codes), HD)
+        var hs = _dma(tid, Int(sdst), Int(scale), NBLK * 2)
+        _ = DMAOps.wait(hc)
+        _ = DMAOps.wait(hs)
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def qsa_rope_store_stage[
+    num_cores: Int, n_q: Int, HD: Int
+](
+    qkv: F16Ptr,
+    freqs: F16Ptr,
+    q_out: F16Ptr,
+    row_offsets: U32Ptr,
+    cache_lengths: U32Ptr,
+    kv_blocks: F16Ptr,
+    lut: U32Ptr,
+    rows: Int,
+    batch: Int,
+    num_layers: Int,
+    page_size: Int,
+    lut_stride: Int,
+    layer_idx: Int,
+    rope_base: I32Ptr = I32Ptr.unsafe_dangling(),
+):
+    """`rope_split_store_paged_ragged_device` (`interleaved=False`, full-width
+    rope, one KV head) for the decode kernel: the work items are (row, q
+    head) and (row, K and V), dealt to the HVX threads core by core."""
+    comptime ROW = (n_q + 2) * HD
+    comptime Q = n_q * HD
+    comptime ITEMS = n_q + 1
+    comptime HEAD_BYTES = HD * 2
+    comptime SLOT = 3 * HEAD_BYTES
+    comptime assert (
+        _ROPE_STORE_BASE + HVX_BESIDE_HMX * SLOT
+        <= DRAGONFLY_VTCM_BYTES - (256 << 10)
+    ), "the rope store's slots fit past the select's"
+    var first = 0
+    var step = 0
+    if not _row_range(rows, num_cores, first, step):
+        return
+    var tid = Int(npu_thread_idx())
+    var slot = _vt(_ROPE_STORE_BASE + tid * SLOT)
+    var x = F16Ptr(unsafe_from_address=slot)
+    var f = F16Ptr(unsafe_from_address=slot + HEAD_BYTES)
+    var y = F16Ptr(unsafe_from_address=slot + 2 * HEAD_BYTES)
+    var blk_stride = 2 * num_layers * page_size * HD
+    var k_off = layer_idx * page_size * HD
+    var v_off = num_layers * page_size * HD + k_off
+    for item in range(first, rows * ITEMS, step):
+        var t, h = divmod(item, ITEMS)
+        var b = _qsa_batch_of(row_offsets, batch, t)
+        var pos = (
+            Int(cache_lengths.unsafe_load(b))
+            + t
+            - Int(row_offsets.unsafe_load(b))
+        )
+        var freq_row = pos
+        if Int(rope_base) >= 4096:
+            freq_row += Int(rope_base.unsafe_load(b))
+        var hf = _dma(
+            tid, Int(f), Int(freqs) + freq_row * HEAD_BYTES, HEAD_BYTES
+        )
+        var hx = _dma(
+            tid, Int(x), Int(qkv) + (t * ROW + h * HD) * 2, HEAD_BYTES
+        )
+        _ = DMAOps.wait(hf)
+        _ = DMAOps.wait(hx)
+        _rope_one_head[interleaved=False, W=VW](x, 0, y, 0, f, 0, HD, HD)
+        if h < n_q:
+            _copy(tid, Int(q_out) + (t * Q + h * HD) * 2, Int(y), HEAD_BYTES)
+        else:
+            var page, in_page = divmod(pos, page_size)
+            var at = (
+                Int(lut.unsafe_load(b * lut_stride + page)) * blk_stride
+                + in_page * HD
+            )
+            var hk = _dma(
+                tid, Int(kv_blocks) + (k_off + at) * 2, Int(y), HEAD_BYTES
+            )
+            var hv = _dma(
+                tid,
+                Int(kv_blocks) + (v_off + at) * 2,
+                Int(qkv) + (t * ROW + (n_q + 1) * HD) * 2,
+                HEAD_BYTES,
+            )
+            _ = DMAOps.wait(hk)
+            _ = DMAOps.wait(hv)
+
+
+@inline(.always)
+def qsa_index_fast(rows: Int, batch: Int) -> Bool:
+    """Whether the prefetched index rope and key store handle this launch."""
+    return rows <= _PRE_ROWS and batch <= _STORE_BATCH_MAX
+
+
+@inline(.never)
+def qsa_index_prefetch_stage[
+    rot: Int
+](
+    positions: I32Ptr,
+    table: F16Ptr,
+    row_offsets: U32Ptr,
+    cache_lengths: U32Ptr,
+    lut: U32Ptr,
+    rows: Int,
+    batch: Int,
+    page_size: Int,
+    lut_stride: Int,
+    rope_base: I32Ptr = I32Ptr.unsafe_dangling(),
+):
+    """On the DMA/HMX thread only (idle during the HVX q/k prep and index norm):
+    brings `row_offsets`, `cache_lengths` and the positions into VTCM, then
+    for each row its rope-table row and its index-cache page word."""
+    comptime assert rot * 2 <= 256
+    var tid = Int(npu_thread_idx())
+    if tid != Int(hmx_thread_id()):
+        return
+    var offs = U32Ptr(unsafe_from_address=_vt(_PRE_BASE + _PRE_OFFS))
+    var lens = U32Ptr(unsafe_from_address=_vt(_PRE_BASE + _PRE_LENS))
+    var posw = I32Ptr(unsafe_from_address=_vt(_PRE_BASE + _PRE_POS))
+    var h_o = _dma(tid, Int(offs), Int(row_offsets), (batch + 1) * 4)
+    var h_l = _dma(tid, Int(lens), Int(cache_lengths), batch * 4)
+    var h_p = _dma(tid, Int(posw), Int(positions), rows * 4)
+    _ = DMAOps.wait(h_o)
+    _ = DMAOps.wait(h_l)
+    _ = DMAOps.wait(h_p)
+    var handles = Array[UInt32, 2 * _PRE_ROWS](fill=UInt32(0))
+    for t in range(rows):
+        var at = _vt(_PRE_BASE + _PRE_ROWS_AT + t * 512)
+        var b = _qsa_batch_of(offs, batch, t)
+        var abs_pos = Int(lens.unsafe_load(b)) + t - Int(offs.unsafe_load(b))
+        var page = abs_pos // page_size
+        var table_row = Int(posw.unsafe_load(t))
+        if Int(rope_base) >= 4096:
+            table_row += Int(rope_base.unsafe_load(b))
+        handles[2 * t] = _dma(
+            tid, at, Int(table) + table_row * rot * 2, rot * 2
+        )
+        handles[2 * t + 1] = _dma(
+            tid, at + 256, Int(lut) + (b * lut_stride + page) * 4, 4
+        )
+    for i in range(2 * rows):
+        _ = DMAOps.wait(handles[i])
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def qsa_index_rope_store_stage[
+    num_cores: Int, n_heads: Int, HD: Int, rot: Int
+](
+    idx_q: F16Ptr,
+    roped: F16Ptr,
+    idx_qk: F16Ptr,
+    key_col: Int,
+    row_len: Int,
+    blocks: F16Ptr,
+    rows: Int,
+    batch: Int,
+    page_size: Int,
+    num_layers: Int,
+    layer_idx: Int,
+    scales: F16Ptr = F16Ptr.unsafe_dangling(),
+    i8: Bool = False,
+):
+    """The index-query rope and the raw-key store as `rows * (n_heads + 1)`
+    independent units dealt over every HVX thread of every core: unit `(t,
+    h)` ropes head `h` of row `t` (`rope_one_head` on VTCM copies."""
+    var cores = min(num_cores, Int(npu_num_cores()))
+    var core = Int(npu_core_idx())
+    var tid = Int(npu_thread_idx())
+    if core >= cores or tid >= HVX_BESIDE_HMX or tid == Int(hmx_thread_id()):
+        return
+    comptime SLOT = 2 * HD * 2
+    var slot = _vt(_PRE_BASE + _PRE_END + tid * SLOT)
+    var xin = F16Ptr(unsafe_from_address=slot)
+    var xout = F16Ptr(unsafe_from_address=slot + HD * 2)
+    var offs = U32Ptr(unsafe_from_address=_vt(_PRE_BASE + _PRE_OFFS))
+    var lens = U32Ptr(unsafe_from_address=_vt(_PRE_BASE + _PRE_LENS))
+    comptime NBLK = HD // mxint8_block[HD]()
+    var pending = UInt32(0)
+    var has_pending = False
+    var pending_s = UInt32(0)
+    var has_pending_s = False
+    var units = rows * (n_heads + 1)
+    for u in range(core * HVX_BESIDE_HMX + tid, units, cores * HVX_BESIDE_HMX):
+        var t = u // (n_heads + 1)
+        var k = u - t * (n_heads + 1)
+        var at = _vt(_PRE_BASE + _PRE_ROWS_AT + t * 512)
+        if has_pending:
+            _ = DMAOps.wait(pending)
+            has_pending = False
+        if has_pending_s:
+            _ = DMAOps.wait(pending_s)
+            has_pending_s = False
+        if k < n_heads:
+            _copy(
+                tid, Int(xin), Int(idx_q) + (t * n_heads + k) * HD * 2, HD * 2
+            )
+            _rope_one_head[interleaved=False, W=VW](
+                xin,
+                0,
+                xout,
+                0,
+                F16Ptr(unsafe_from_address=at),
+                0,
+                rot,
+                HD,
+            )
+            pending = _dma(
+                tid, Int(roped) + (t * n_heads + k) * HD * 2, Int(xout), HD * 2
+            )
+        else:
+            _copy(
+                tid, Int(xin), Int(idx_qk) + (t * row_len + key_col) * 2, HD * 2
+            )
+            var b = _qsa_batch_of(offs, batch, t)
+            var abs_pos = (
+                Int(lens.unsafe_load(b)) + t - Int(offs.unsafe_load(b))
+            )
+            var in_page = abs_pos % page_size
+            var phys = Int(U32Ptr(unsafe_from_address=at + 256).unsafe_load(0))
+            if i8:
+                # Codes at `xout`, scales after them.
+                _quant_store_i8_mxblock[BS=mxint8_block[HD]()](
+                    xin,
+                    0,
+                    I8Ptr(unsafe_from_address=Int(xout)),
+                    0,
+                    F16Ptr(unsafe_from_address=Int(xout) + HD),
+                    0,
+                    HD,
+                )
+                var irow = (phys * num_layers + layer_idx) * page_size + in_page
+                pending = _dma(tid, Int(blocks) + irow * HD, Int(xout), HD)
+                pending_s = _dma(
+                    tid,
+                    Int(scales) + irow * NBLK * 2,
+                    Int(xout) + HD,
+                    NBLK * 2,
+                )
+                has_pending_s = True
+            else:
+                var row = (
+                    phys * 2 * num_layers + layer_idx
+                ) * page_size + in_page
+                pending = _dma(
+                    tid, Int(blocks) + row * HD * 2, Int(xin), HD * 2
+                )
+        has_pending = True
+    if has_pending:
+        _ = DMAOps.wait(pending)
+    if has_pending_s:
+        _ = DMAOps.wait(pending_s)

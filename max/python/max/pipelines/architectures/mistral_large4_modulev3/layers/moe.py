@@ -47,7 +47,11 @@ from max.nn.common_layers.quant_moe import (
     _shared_expert_overlap,
     _stack_experts,
 )
-from max.nn.common_layers.quant_tensor import NVFP4Tensor, QuantAwareTensor
+from max.nn.common_layers.quant_tensor import (
+    FP8BlockActivation,
+    NVFP4Tensor,
+    QuantAwareTensor,
+)
 from max.nn.ep_config import EPConfig
 from max.nn.kernels import moe_finalize
 from max.nn.legacy.quant_config import QuantConfig
@@ -170,8 +174,14 @@ class MistralLarge4MoE(Module[..., Tensor]):
             down_projs, restore_token_order, router_weight, dtype
         )
 
-    def forward(self, x: Tensor) -> Tensor:
-        """Routes ``x`` through the experts and adds the shared expert."""
+    def forward(
+        self, x: Tensor, shared_activation: FP8BlockActivation | None = None
+    ) -> Tensor:
+        """Routes ``x`` through the experts and adds the shared expert.
+
+        ``shared_activation`` is ``x`` already in the shared expert's FP8
+        form, from a fused norm; ``None`` quantizes ``x`` again.
+        """
         router_idx, router_weight = self.gate(x)
         routed = F.call_on_mesh(
             QuantizedMoE._routed_experts,
@@ -185,7 +195,7 @@ class MistralLarge4MoE(Module[..., Tensor]):
             self.gate_up_proj[0],
             self.down_proj[0],
         )
-        return routed + self.shared_experts(x)
+        return routed + self.shared_experts(x, shared_activation)
 
 
 class MistralLarge4ExpertParallelMoE(ExpertParallelMoE):
@@ -554,7 +564,9 @@ class MistralLarge4TensorParallelMoE(TensorParallelMoE):
             permuted.append(quant_ops.sigma_permute_gate_up_nvfp4(w))
         return permuted
 
-    def forward(self, x: Tensor) -> Tensor:
+    def forward(
+        self, x: Tensor, shared_activation: FP8BlockActivation | None = None
+    ) -> Tensor:
         """Runs the routed experts and adds the shared expert.
 
         Unset or ``0``, this is ``TensorParallelMoE.forward`` unchanged: the
@@ -572,12 +584,27 @@ class MistralLarge4TensorParallelMoE(TensorParallelMoE):
         Args:
             x: ``(seq_len, hidden_dim)``, replicated over the TP axis: each rank
                 holds the full hidden state and the weights are sharded.
+            shared_activation: ``x`` already in the shared expert's FP8 form,
+                from a fused norm, for the inline shared expert to read
+                instead of quantizing ``x`` again. The side-stream shared
+                expert quantizes its own.
 
         Returns:
             ``(seq_len, hidden_dim)``, each device's partial sum.
         """
         if not _shared_expert_overlap(default=False):
-            return super().forward(x)
+            if shared_activation is None:
+                return super().forward(x)
+            # ``TensorParallelMoE.forward`` with the shared expert reading the
+            # pre-quantized activation.
+            routed_expert_out = self.routed_partial_sums(x)
+            shared_out = self.shared_experts(x, shared_activation)
+            if self.combine_accum_dtype is not None:
+                shared_out = shared_out.cast(self.combine_accum_dtype)
+            routed_expert_out += shared_out
+            if self.combine_accum_dtype is not None:
+                routed_expert_out = routed_expert_out.cast(x.dtype)
+            return routed_expert_out
 
         router_idx, router_weight = self.gate(x)
         # Mesh positions, not device ids: ``local_shards`` is positional.

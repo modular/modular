@@ -44,5 +44,8 @@ modular_py_library(
 
 exports_files(
     ["formatspec.json"],
-    visibility = ["//formatspec:__subpackages__"],
+    visibility = [
+        "//formatspec:__subpackages__",
+        "//max/python/max/pipelines/architectures/inkling2:__pkg__",
+    ],
 )

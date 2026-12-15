@@ -1,0 +1,346 @@
+# ===----------------------------------------------------------------------=== #
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the MAX License:
+# https://modular.com/legal/max-license
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ===----------------------------------------------------------------------=== #
+"""Layer launch with per-slot descriptor extents."""
+
+from std.sys import size_of
+from std.utils import StaticTuple
+
+from max.gpu.host import DeviceContext
+
+from qaic_max.host.qaic import (
+    QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+    QAicBuf,
+    QAicBufferDescriptor,
+    QAicJitScalarArg,
+    qaic_get_jit_buffer,
+    qaic_launch,
+)
+
+from qaic_max.target import NPU_ALL_THREADS
+
+from ..glm53.layer_common import MAX_LAUNCH_ARGS
+from ..qshmem_allreduce import (
+    _AR_DATA_BUF_BYTES,
+    _AR_TCM_BUF_BYTES,
+    _ar_desc,
+    _qshmem_allreduce_state_for_rank,
+)
+from ..utils import DRAGONFLY_NUM_CORES
+
+comptime _CORES: Int = DRAGONFLY_NUM_CORES
+comptime WINDOW_ALIGN: Int = 1 << 16
+"""Smallest granule a window's ends are rounded to (the `qshim_mmap` granule)."""
+comptime WINDOW_RUN: Int = 64 << 20
+"""Coarsest granule: windows move only when a launch crosses one of these runs,
+so descriptors and scalars repeat from step to step and the command buffer
+recorded for them is reused (the runtime keys it on both)."""
+comptime WHOLE_VIEW_BYTES: Int = 1 << 30
+"""Largest mapping of whole views a launch keeps instead of windows: the
+per-SoC allocation cap every whole-view launch already ran under."""
+comptime _MAX_CB_DESCRIPTORS: Int = 1000
+"""Buffer descriptors one command buffer takes; each core's CB holds one row."""
+comptime _MAX_MAP_BYTES: Int = 3584 << 20
+"""The window one command buffer maps in (`kMaxMappableAllocBytes`)."""
+
+
+def _slot_desc(
+    ctx: DeviceContext,
+    p: Pointer[NoneType, MutUnsafeAnyOrigin],
+    delta: UInt64,
+    length: UInt64,
+) raises -> QAicBufferDescriptor:
+    """The descriptor of one pointer slot: to the end of the backing buffer when
+    `length` is 0 (what `_tensor_desc` builds), else `length` bytes from
+    `delta` past the tensor's offset."""
+    var b = qaic_get_jit_buffer(ctx, p)
+    if length == 0:
+        return _ar_desc(b[0], b[1], b[2] - b[1], QAIC_DEV_BUF_RESIDENT_CMD_BUF)
+    if b[1] + delta + length > b[2]:
+        raise Error(
+            "enqueue_layer_extents: window [",
+            b[1] + delta,
+            ", +",
+            length,
+            ") past the buffer's ",
+            b[2],
+            " bytes",
+        )
+    return _ar_desc(b[0], b[1] + delta, length, QAIC_DEV_BUF_RESIDENT_CMD_BUF)
+
+
+def page_window(
+    name: StaticString,
+    lut: Pointer[UInt32, MutUnsafeAnyOrigin],
+    cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
+    row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
+    batch: Int,
+    lut_stride: Int,
+    page_size: Int,
+    view_pages: Int,
+) raises -> Tuple[Int, Int]:
+    """`(first page, count)` over each row's `ceil((cache + new) / page_size)`
+    lookup entries, as `kv_map_window.py` counts them; `(0, 0)` for none.
+    Raises on a row past `lut_stride` or a page past the view."""
+    var found = False
+    var lo = 0
+    var hi = 0
+    for r in range(batch):
+        var fresh = Int(row_offsets.unsafe_offset(r + 1)[]) - Int(
+            row_offsets.unsafe_offset(r)[]
+        )
+        var total = Int(cache_lengths.unsafe_offset(r)[]) + fresh
+        var need = (total + page_size - 1) // page_size
+        if need > lut_stride:
+            raise Error(
+                name,
+                ": row ",
+                r,
+                " needs ",
+                need,
+                " pages, lookup row has ",
+                lut_stride,
+            )
+        for j in range(need):
+            var pg = Int(lut.unsafe_offset(r * lut_stride + j)[])
+            if pg >= view_pages:
+                raise Error(
+                    name, ": page ", pg, " outside the view's ", view_pages
+                )
+            if not found:
+                lo = pg
+                hi = pg
+                found = True
+            else:
+                lo = min(lo, pg)
+                hi = max(hi, pg)
+    if not found:
+        return (0, 0)
+    return (lo, hi - lo + 1)
+
+
+def row_window(
+    name: StaticString,
+    ids: Pointer[UInt32, MutUnsafeAnyOrigin],
+    count: Int,
+    pool_rows: Int,
+) raises -> Tuple[Int, Int]:
+    """`(lo, hi - lo + 1)` over the `count` host row ids; raises on a row
+    outside the pool."""
+    var lo = Int(ids.unsafe_offset(0)[])
+    var hi = lo
+    for i in range(1, count):
+        var r = Int(ids.unsafe_offset(i)[])
+        lo = min(lo, r)
+        hi = max(hi, r)
+    if hi >= pool_rows:
+        raise Error(name, ": row ", hi, " outside the pool's ", pool_rows)
+    return (lo, hi - lo + 1)
+
+
+def window_granule(view_bytes: Int) -> Int:
+    """The rounding granule of a window in a view of `view_bytes`: `WINDOW_RUN`,
+    halved while it exceeds an eighth of the view, down to `WINDOW_ALIGN`."""
+    var g = WINDOW_RUN
+    while g > WINDOW_ALIGN and g * 8 > view_bytes:
+        g >>= 1
+    return g
+
+
+def pools_fit_whole(
+    ctx: DeviceContext,
+    a: Pointer[NoneType, MutUnsafeAnyOrigin],
+    b: Pointer[NoneType, MutUnsafeAnyOrigin],
+) raises -> Bool:
+    """Whether mapping both views to the end of their buffers maps at most
+    `WHOLE_VIEW_BYTES`; views of one buffer overlap and count once."""
+    var ea = qaic_get_jit_buffer(ctx, a)
+    var eb = qaic_get_jit_buffer(ctx, b)
+    var bytes_a = Int(ea[2]) - Int(ea[1])
+    var bytes_b = Int(eb[2]) - Int(eb[1])
+    if Int(ea[0]) == Int(eb[0]):
+        return max(bytes_a, bytes_b) <= WHOLE_VIEW_BYTES
+    return bytes_a + bytes_b <= WHOLE_VIEW_BYTES
+
+
+def window_slot(
+    ctx: DeviceContext,
+    p: Pointer[NoneType, MutUnsafeAnyOrigin],
+    first_byte: Int,
+    end_byte: Int,
+    view_bytes: Int,
+) raises -> Tuple[Int, Int]:
+    """`(delta, length)` of the window over view bytes `[first_byte, end_byte)`,
+    ends rounded out to `window_granule(view_bytes)` and clamped to the view;
+    `(0, 0)` when empty. The kernel biases the window pointer back by `delta`.
+    """
+    if end_byte <= first_byte:
+        return (0, 0)
+    var b = qaic_get_jit_buffer(ctx, p)
+    var base = Int(b[1])
+    var g = window_granule(view_bytes)
+    var lo = max(base, (base + first_byte) // g * g)
+    var hi = -(-(base + end_byte) // g) * g
+    hi = min(hi, min(base + view_bytes, Int(b[2])))
+    if hi <= lo:
+        return (0, 0)
+    return (lo - base, hi - lo)
+
+
+def _mapped_bytes(descs: ImmPointer[QAicBufferDescriptor, _], n: Int) -> Int:
+    """The sum of the distinct `(buffer, offset, length)` extents, aliases
+    counted once, as the driver's per-core mapping budget counts them."""
+    var total = 0
+    for i in range(n):
+        var d = descs.unsafe_offset(i)[]
+        if d.length == 0:
+            continue
+        var seen = False
+        for j in range(i):
+            var e = descs.unsafe_offset(j)[]
+            if (
+                Int(e.buffer) == Int(d.buffer)
+                and e.offset == d.offset
+                and e.length == d.length
+            ):
+                seen = True
+                break
+        if not seen:
+            total += Int(d.length)
+    return total
+
+
+def windows_shrink_map[
+    num_ptrs: Int
+](
+    ctx: DeviceContext,
+    ptrs: StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], num_ptrs],
+    deltas: StaticTuple[UInt64, num_ptrs],
+    lengths: StaticTuple[UInt64, num_ptrs],
+) raises -> Bool:
+    """Whether the windows map fewer distinct bytes than the whole views.
+    Whole views of one slab alias, so windows that each span most of it can map
+    more than the slab does; the launch then keeps the whole views."""
+    var whole = List(length=num_ptrs, fill=_slot_desc(ctx, ptrs[0], 0, 0))
+    var windowed = List(
+        length=num_ptrs,
+        fill=_slot_desc(ctx, ptrs[0], deltas[0], lengths[0]),
+    )
+    for i in range(1, num_ptrs):
+        whole[i] = _slot_desc(ctx, ptrs[i], 0, 0)
+        windowed[i] = _slot_desc(ctx, ptrs[i], deltas[i], lengths[i])
+    return _mapped_bytes(windowed.unsafe_ptr(), num_ptrs) < _mapped_bytes(
+        whole.unsafe_ptr(), num_ptrs
+    )
+
+
+def enqueue_layer_extents[
+    declared_arg_types: TypeList[Trait=AnyType, ...],
+    //,
+    kernel: def(*args: *declared_arg_types) thin -> None,
+    num_ptrs: Int,
+    num_ints: Int,
+](
+    ctx: DeviceContext,
+    ptrs: StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], num_ptrs],
+    ints: StaticTuple[Int, num_ints],
+    rank: UInt32,
+    n_ranks: UInt32,
+    deltas: StaticTuple[UInt64, num_ptrs],
+    lengths: StaticTuple[UInt64, num_ptrs],
+) raises:
+    """`enqueue_layer` with per-slot extents: `num_ptrs` pointers, then
+    `num_ints` `Int`s, then the three qshmem regions, on every core."""
+    comptime nargs = num_ptrs + num_ints + 3
+    comptime assert (
+        nargs <= MAX_LAUNCH_ARGS
+    ), "enqueue_layer_extents: too many launch arguments"
+    comptime assert (
+        nargs <= _MAX_CB_DESCRIPTORS
+    ), "enqueue_layer_extents: more descriptors than one command buffer takes"
+    var scalars = List(length=nargs, fill=QAicJitScalarArg(0, 0))
+    var one = List(
+        length=nargs, fill=_slot_desc(ctx, ptrs[0], deltas[0], lengths[0])
+    )
+    for i in range(1, num_ptrs):
+        one[i] = _slot_desc(ctx, ptrs[i], deltas[i], lengths[i])
+    var ints_h = List(
+        length=num_ints, fill_with=lambda (i: Int) {imm ints} -> Int: ints[i]
+    )
+    for i in range(num_ints):
+        scalars[num_ptrs + i] = QAicJitScalarArg(
+            UInt64(Int(ints_h.unsafe_ptr().unsafe_offset(i))),
+            UInt32(size_of[Int]()),
+        )
+    var region_data: QAicBuf
+    var region_tcm: QAicBuf
+    var region_signal: QAicBuf
+    var region_data_bytes = UInt64(0)
+    var region_tcm_bytes = UInt64(0)
+    if n_ranks > 1:
+        var index = Int(rank)
+        var set = _qshmem_allreduce_state_for_rank(ctx, rank, n_ranks)
+        region_data = set[].data_bufs[index]
+        region_tcm = set[].tcm_bufs[index]
+        region_signal = set[].signal_bufs[index]
+        region_data_bytes = _AR_DATA_BUF_BYTES
+        region_tcm_bytes = _AR_TCM_BUF_BYTES
+    else:
+        var cb = qaic_get_jit_buffer(ctx, ptrs[0])
+        region_data = cb[0]
+        region_tcm = cb[0]
+        region_signal = cb[0]
+    for i in range(num_ptrs, nargs - 3):
+        one[i] = _ar_desc(
+            region_data, UInt64(0), UInt64(0), QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        )
+    one[nargs - 3] = _ar_desc(
+        region_data,
+        UInt64(0),
+        region_data_bytes,
+        QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+    )
+    one[nargs - 2] = _ar_desc(
+        region_tcm, UInt64(0), region_tcm_bytes, QAIC_DEV_BUF_RESIDENT_CMD_BUF
+    )
+    one[nargs - 1] = _ar_desc(
+        region_signal,
+        UInt64(0),
+        UInt64(4096) if n_ranks > 1 else UInt64(0),
+        QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+    )
+    var mapped = _mapped_bytes(one.unsafe_ptr(), nargs)
+    if mapped > _MAX_MAP_BYTES:
+        raise Error(
+            "enqueue_layer_extents: the launch maps ",
+            mapped,
+            " bytes per core, past the ",
+            _MAX_MAP_BYTES,
+            "-byte window",
+        )
+    var descs = List(
+        length=nargs * _CORES,
+        fill_with=lambda (i: Int) {imm one} -> QAicBufferDescriptor: one[
+            i % nargs
+        ],
+    )
+    qaic_launch[kernel](
+        ctx,
+        descs.unsafe_ptr(),
+        nargs,
+        _CORES,
+        UInt32(NPU_ALL_THREADS),
+        scalar_args=scalars,
+    )
+    # The launch reads this list only through its address; keep it alive past
+    # the launch.
+    _ = ints_h^

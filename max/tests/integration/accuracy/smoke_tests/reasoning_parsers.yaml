@@ -17,6 +17,7 @@
 architectures:
   BeamForCausalLM: {vllm: beam}
   DeepseekV41ForCausalLM: {vllm: deepseek_v41}
+  ErgoForCausalLM: {vllm: ergo}
   Gemma4ForConditionalGeneration: {vllm: gemma4}
   HYV4ForCausalLM: {vllm: hy_v4}
   HYV4FlashForConditionalGeneration: {vllm: hy_v4}

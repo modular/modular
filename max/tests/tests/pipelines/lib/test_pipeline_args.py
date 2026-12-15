@@ -129,6 +129,25 @@ def test_context_parallel_flags_survive_flat_kwargs_path() -> None:
     assert config.model.prefill_context_parallel is True
 
 
+def test_no_deterministic_flag_reaches_the_model_config() -> None:
+    """The option defaults on, so its flag is the only way to turn it off."""
+    seen: dict[str, Any] = {}
+
+    @click.command()
+    @pipeline_config_options
+    def cli(**kwargs) -> None:
+        seen.update(kwargs)
+
+    result = click.testing.CliRunner().invoke(cli, ["--no-deterministic"])
+    assert result.exit_code == 0, result.output
+    assert seen["deterministic"] is False
+    config = PipelineConfig.from_args(
+        PipelineArgs.from_flat_kwargs(deterministic=False)
+    )
+    assert config.model.deterministic is False
+    assert PipelineConfig.from_args(PipelineArgs()).model.deterministic is True
+
+
 def test_sampling_flags_survive_flat_kwargs_path() -> None:
     # gen-mef passes enable_structured_output as a flat kwarg at
     # construction; dropping it on this path would silently export a

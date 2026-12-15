@@ -146,7 +146,7 @@ def test_stencil_avg_pool() raises:
     for i in range(0, output_height):
         for j in range(0, output_width):
             var idx = _linear_index(Coord(0, i, j, 0), output_shape)
-            print(output_ptr[unsafe_offset=idx], "\t", end="")
+            print(output_ptr.unsafe_offset(idx)[], "\t", end="")
         print("")
 
 
@@ -264,7 +264,7 @@ def test_stencil_avg_pool_padded() raises:
     for i in range(0, output_height):
         for j in range(0, output_width):
             var idx = _linear_index(Coord(0, i, j, 0), output_shape)
-            print(output_ptr[unsafe_offset=idx], "\t", end="")
+            print(output_ptr.unsafe_offset(idx)[], "\t", end="")
         print("")
 
 
@@ -379,7 +379,7 @@ def test_stencil_avg_pool_stride_2() raises:
     for i in range(0, output_height):
         for j in range(0, output_width):
             var idx = _linear_index(Coord(0, i, j, 0), output_shape)
-            print(output_ptr[unsafe_offset=idx], "\t", end="")
+            print(output_ptr.unsafe_offset(idx)[], "\t", end="")
         print("")
 
 
@@ -498,7 +498,7 @@ def test_stencil_max_pool_dilation_2() raises:
     for i in range(0, output_height):
         for j in range(0, output_width):
             var idx = _linear_index(Coord(0, i, j, 0), output_shape)
-            print(output_ptr[unsafe_offset=idx], "\t", end="")
+            print(output_ptr.unsafe_offset(idx)[], "\t", end="")
         print("")
 
 

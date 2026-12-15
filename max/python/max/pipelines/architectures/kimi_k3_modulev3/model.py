@@ -449,6 +449,7 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
         decode_context_parallel_degree: int = 1,
         decode_context_parallel_interleave: int = 1,
         dcp_q_replicate: bool = True,
+        deterministic: bool = True,
     ) -> None:
         """Builds the model's layers and weights.
 
@@ -506,6 +507,8 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
             owns before the next rank's turn.
             dcp_q_replicate: Whether every DCP rank computes all its group's
             query heads; only ``True`` is built.
+            deterministic: Whether the gated DSA layers' indexer selection is
+            deterministic (``KimiK3Config.deterministic``).
         """
         super().__init__()
         self.config = config
@@ -582,6 +585,7 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
                     dcp_size=decode_context_parallel_degree,
                     dcp_interleave=decode_context_parallel_interleave,
                     dcp_q_replicate=dcp_q_replicate,
+                    deterministic=deterministic,
                 )
             else:
                 attention = KimiK3MLAAttention(

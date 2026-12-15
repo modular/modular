@@ -17,7 +17,7 @@ from max.pipelines.context import TextContext
 from max.pipelines.lib import SupportedArchitecture, TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
 
-from ..deepseekV3.batch_processor import DeepseekV3BatchProcessor
+from ..deepseekV3_common.batch_processor import DeepseekV3BatchProcessor
 from . import weight_adapters
 from .model import DeepseekV3_2Model
 from .model_config import DeepseekV3_2Config

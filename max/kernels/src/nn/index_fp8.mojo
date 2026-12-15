@@ -35,11 +35,7 @@ from layout.tile_tensor import ImmTileTensor, MutTileTensor
 from layout.layout import row_major
 from max.gpu import WARP_SIZE, block_idx, lane_id, thread_idx
 from max.gpu.primitives import warp
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.compute.mma import mma as gpu_mma
 from max.gpu.host import (
     DeviceContext,
@@ -329,7 +325,7 @@ def fp8_index_kernel[
                 for col_idx in range(thread_dim_y):
                     row_sum += scratch[tid, col_idx][0]
 
-                o_ptr[unsafe_offset=i * BN + tid] = k_s_reg * row_sum
+                o_ptr.unsafe_offset(i * BN + tid)[] = k_s_reg * row_sum
 
 
 @inline(.always)
@@ -1162,14 +1158,16 @@ def fp8_index[
             k_operand,
             ks_operand,
             valid_length,
-            grid_dim=(
-                batch_size,
-                max_seq_len,
-                ceildiv(max_num_keys, BM),
+            execution_config=pdl_launch_config(
+                grid_dim=(
+                    batch_size,
+                    max_seq_len,
+                    ceildiv(max_num_keys, BM),
+                ),
+                block_dim=(16, 8, 1),
+                shared_mem_bytes=smem_use,
+                pdl_level=PDLLevel.ON,
             ),
-            block_dim=(16, 8, 1),
-            shared_mem_bytes=smem_use,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 
@@ -1367,13 +1365,15 @@ def fp8_index_naive[
         k,
         valid_length,
         cache_row_offsets,
-        grid_dim=(
-            ceildiv(max_seq_len, 16),
-            ceildiv(max_num_keys, 16),
-            batch_size * num_heads,
+        execution_config=pdl_launch_config(
+            grid_dim=(
+                ceildiv(max_seq_len, 16),
+                ceildiv(max_num_keys, 16),
+                batch_size * num_heads,
+            ),
+            block_dim=(16, 16, 1),
+            pdl_level=PDLLevel.ON,
         ),
-        block_dim=(16, 16, 1),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
     comptime reduce_logits = _reduce_logits[
@@ -1390,13 +1390,15 @@ def fp8_index_naive[
         k_s,
         valid_length,
         cache_row_offsets,
-        grid_dim=(
-            ceildiv(max_seq_len, 16),
-            ceildiv(max_num_keys, 16),
-            batch_size,
+        execution_config=pdl_launch_config(
+            grid_dim=(
+                ceildiv(max_seq_len, 16),
+                ceildiv(max_num_keys, 16),
+                batch_size,
+            ),
+            block_dim=(16, 16, 1),
+            pdl_level=PDLLevel.ON,
         ),
-        block_dim=(16, 16, 1),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
     _ = logits_dev

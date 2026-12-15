@@ -1,0 +1,113 @@
+load("@rules_mojo//mojo:toolchain.bzl", "mojo_copts_toolchain")
+load("//bazel:api.bzl", "mojo_toolchain")
+
+package(default_visibility = ["//plugins/opencl:__subpackages__"])
+
+mojo_toolchain(
+    name = "opencl_toolchain_impl",
+    compiler_plugin = "//plugins/opencl/KGEN:mojo-compiler-plugin",
+    # The value is the `name@` prefix; it must equal `GPUInfo.api`.
+    driver_plugins = {
+        "//plugins/opencl/Target:OpenCLDriverPlugin": "opencl",
+    },
+    lld = "@llvm-project//lld",
+    mojo = "//Mojo/tools/mojo",
+)
+
+# Platform-gated: resolves only when the target platform carries the plugin's
+# accelerator constraint, whichever device it names, so toolchain resolution
+# falls through to the monorepo's default `//bazel/internal:mojo_toolchain` for
+# every other build. No OS or CPU
+# constraint: the compiler and driver plugins are plain C++ and build wherever
+# the toolchain does. `oss/modular/bazel/common.MODULE.bazel` registers this
+# ahead of the defaults, and registration order, not constraint count, is what
+# breaks the tie.
+toolchain(
+    name = "opencl_toolchain",
+    target_compatible_with = ["//plugins/opencl:opencl_accelerator"],
+    toolchain = ":opencl_toolchain_impl",
+    toolchain_type = "@rules_mojo//:toolchain_type",
+)
+
+# Names the accelerator at compile time, because the driver plugin cannot.
+#
+# `mojo_toolchain` above delivers the driver plugin through `runtime_env`, not
+# `build_env`, so a `MojoCompile` action never sees `MODULAR_DRIVER_PLUGINS`
+# and cannot auto-detect an architecture from it. Any plugin whose driver
+# cannot be reached at compile time names its accelerator here.
+#
+# The failure mode without this is silence, not an error: `comptime if not
+# has_accelerator()` elaborates only the taken branch, so a build succeeds and
+# the program reports no accelerator.
+#
+# An explicit value also makes the result deterministic. Auto-detection tries
+# CUDA, then HIP, then Metal before consulting plugins, so on a machine with a
+# real GPU the auto-detected architecture would be that GPU's, not this
+# plugin's.
+#
+# Naming it here is necessary but NOT sufficient to make the behaviour
+# identical on every machine, and the gap is worth understanding before you
+# copy this. `@mojo_host_platform` probes the machine and stamps `has_gpu`
+# plus vendor and die constraints onto the *target platform*;
+# `@mojo_gpu_toolchains` gates on exactly those, so a detected GPU resolves a
+# gpu_toolchain and `mojo_toolchain` appends *its* `--target-accelerator` in
+# addition to the plugin's own. Two of them is a hard error:
+# `too many specified target accelerators, expected exactly one`. That is why
+# the plugin's platforms parent the unprobed host; see
+# `//plugins/opencl:BUILD.bazel`.
+#
+# One copts toolchain per device, because each device has its own arch. Each
+# also requires its device value, and the values share one
+# `constraint_setting`, so no platform can match two.
+#
+# `precompile_copts` stays empty deliberately. Putting the accelerator there
+# would make the `std`/`max` precompile steps elaborate
+# `DeviceContext.default_device_info`, which is meant to resolve at final
+# compile time against whatever target the consuming binary asked for.
+mojo_copts_toolchain(
+    name = "opencl_b580_copts_toolchain_impl",
+    copts = ["--target-accelerator=opencl:bmg-g21"],
+    precompile_copts = [],
+)
+
+toolchain(
+    name = "opencl_b580_copts_toolchain",
+    target_compatible_with = [
+        "//plugins/opencl:opencl_accelerator",
+        "//plugins/opencl:bmg_g21",
+    ],
+    toolchain = ":opencl_b580_copts_toolchain_impl",
+    toolchain_type = "@rules_mojo//:copts_toolchain_type",
+)
+
+mojo_copts_toolchain(
+    name = "opencl_pocl_copts_toolchain_impl",
+    copts = ["--target-accelerator=opencl:pocl-cpu"],
+    precompile_copts = [],
+)
+
+toolchain(
+    name = "opencl_pocl_copts_toolchain",
+    target_compatible_with = [
+        "//plugins/opencl:opencl_accelerator",
+        "//plugins/opencl:pocl_cpu",
+    ],
+    toolchain = ":opencl_pocl_copts_toolchain_impl",
+    toolchain_type = "@rules_mojo//:copts_toolchain_type",
+)
+
+mojo_copts_toolchain(
+    name = "opencl_intel_cpu_copts_toolchain_impl",
+    copts = ["--target-accelerator=opencl:intel-cpu"],
+    precompile_copts = [],
+)
+
+toolchain(
+    name = "opencl_intel_cpu_copts_toolchain",
+    target_compatible_with = [
+        "//plugins/opencl:opencl_accelerator",
+        "//plugins/opencl:intel_cpu",
+    ],
+    toolchain = ":opencl_intel_cpu_copts_toolchain_impl",
+    toolchain_type = "@rules_mojo//:copts_toolchain_type",
+)

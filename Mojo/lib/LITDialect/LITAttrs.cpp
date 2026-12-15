@@ -1277,6 +1277,22 @@ Type StructTypeGenerator::bindAll(ArrayRef<TypedAttr> paramValues,
 }
 
 //===----------------------------------------------------------------------===//
+// BindDeviceFnFromHostTypesAttr
+//===----------------------------------------------------------------------===//
+
+bool BindDeviceFnFromHostTypesAttr::isConstant() const { return false; }
+
+LogicalResult BindDeviceFnFromHostTypesAttr::verify(
+    function_ref<InFlightDiagnostic()> emitError, TypedAttr func,
+    TypedAttr hostArgTypes, AnyFnPtrType type) {
+  if (!isa<AnyFnPtrType>(func.getType()))
+    return emitError() << "function operand must be of `!kgen.any_fn_ptr` type";
+  if (!isa<ParamListType>(hostArgTypes.getType()))
+    return emitError() << "host argument types operand must be a `param_list`";
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // ODS-Generated Definitions
 //===----------------------------------------------------------------------===//
 

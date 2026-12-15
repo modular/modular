@@ -1,0 +1,27 @@
+# Dragonfly, on a host with a QAIC device: --config=local-ai100 or
+# local-ai200. The `local-skye*` names predate the rename and stay for CI.
+build:local-skye100 --platforms=//plugins/dragonfly:ai100-host-platform
+build:local-skye100 --extra_execution_platforms=//plugins/dragonfly:ai100-host-platform,//plugins/dragonfly:ai100-host-build-platform
+# `--jobs` also caps remote cache hits, so bound local execution instead.
+build:local-skye100 --local_resources=cpu=HOST_CPUS*.5
+build:local-skye100 --local_test_jobs=1
+build:local-skye100 --repo_env=MODULAR_TARGET=linux:x86_64
+build:local-skye100 --build_metadata=TAG_GPU=skye100
+build:local-skye100 --build_metadata=TAG_TARGET_OS=linux
+build:local-skye100 --//plugins/dragonfly:qaic_arch=aic100
+build:local-skye100 --config=hal-device-context
+test:local-skye100 --run_under=//plugins/dragonfly:qaic_device_wrapper
+
+# mojo_dragonfly_* targets tag themselves `no-sandbox` so the test action can reach
+# /dev/accel/*. Bazel applies the tag to CppLink too, leaving no sandboxed
+# strategy for a spawn that path mapping requires. Remote execution isolates on its own.
+build:local-skye100 --modify_execution_info=CppLink=-supports-path-mapping
+
+build:local-skye080 --config=local-skye100
+build:local-skye080 --//plugins/dragonfly:qaic_arch=aic080
+
+build:local-skye200 --config=local-skye100
+build:local-skye200 --//plugins/dragonfly:qaic_arch=aic200
+
+build:local-ai100 --config=local-skye100
+build:local-ai200 --config=local-skye200

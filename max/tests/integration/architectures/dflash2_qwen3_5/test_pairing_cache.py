@@ -28,6 +28,7 @@ from typing import cast
 
 from dflash2_pairing_harness import (
     DRAFT_ARCH,
+    DRAFT_WINDOW,
     TARGET_ARCH,
     Geometry,
     kv_tree,
@@ -38,9 +39,6 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams, recurrent_leaf
 from max.pipelines import PIPELINE_REGISTRY
-from max.pipelines.architectures.dflash2_qwen3_5.model_config import (
-    DRAFT_SLIDING_WINDOW,
-)
 from max.pipelines.architectures.qwen3_5.state_cache import (
     ATTN_CACHE_KEY,
     RING_LEAF_ID,
@@ -90,8 +88,11 @@ def _draft_tree(target_kv: MHAKVCacheParams) -> MultiKVCacheParams:
                 num_key_value_heads=DRAFT_KV_HEADS,
                 head_dim=DRAFT_HEAD_DIM,
                 num_hidden_layers=DRAFT_LAYERS,
+                sliding_window=DRAFT_WINDOW,
+                layer_types=["sliding_attention"] * DRAFT_LAYERS,
             )
         ),
+        artifact_export=False,
     )
     return _kv_tree(
         cast("PipelineConfig", pipeline_config),
@@ -129,7 +130,7 @@ def test_the_served_cache_holds_the_state_and_its_ring() -> None:
 
 
 def test_the_draft_leaf_is_the_drafters_own_windowed_geometry() -> None:
-    """Five drafter layers, bf16, bounded at the drafter's window.
+    """Five drafter layers, bf16, bounded at the checkpoint's window.
 
     Every one of these is a silent-wrong-answer if it drifts from the Mach
     registry's draft group: a wrong layer count reads another layer's K/V, a
@@ -143,7 +144,7 @@ def test_the_draft_leaf_is_the_drafters_own_windowed_geometry() -> None:
     assert draft.n_kv_heads == DRAFT_KV_HEADS
     assert draft.head_dim == DRAFT_HEAD_DIM
     assert draft.dtype == DType.bfloat16
-    assert draft.window_size == DRAFT_SLIDING_WINDOW
+    assert draft.window_size == DRAFT_WINDOW
     assert draft.group_id.is_sliding_window()
     # One page size across the tree, or the manager and the graph disagree.
     target = tree.children["target"]

@@ -135,10 +135,10 @@ def test_file_handle() raises:
     # char *fgets(char *buf, int size, FILE *stream);
     var read = external_call[
         "fgets", Optional[Pointer[c_char, MutUnsafeUntrackedOrigin]]
-    ](line.unsafe_ptr(), c_int(len(line)), file)
+    ](line.ptr(), c_int(len(line)), file)
     assert_true(Bool(read))
-    assert_true(external_call["strlen", c_size_t](line.unsafe_ptr()) > 0)
-    var text = CStringSpan(unsafe_from_ptr=line.unsafe_ptr())
+    assert_true(external_call["strlen", c_size_t](line.ptr()) > 0)
+    var text = CStringSpan(unsafe_from_ptr=line.ptr())
     assert_true(String(from_utf8=text.as_bytes()).byte_length() > 0)
     # int fclose(FILE *stream);
     assert_equal(external_call["fclose", c_int](file), 0)
@@ -216,7 +216,7 @@ def test_getentropy() raises:
     var key = Array[UInt8, 16](fill=0)
     # int getentropy(void *buf, size_t len);
     var status = external_call["getentropy", c_int](
-        key.unsafe_ptr(), c_size_t(len(key))
+        key.ptr(), c_size_t(len(key))
     )
     assert_equal(status, 0)
     var nonzero = 0
@@ -251,10 +251,10 @@ def test_gethostname() raises:
     var name = Array[c_char, 256](fill=0)
     # int gethostname(char *name, size_t len);
     var status = external_call["gethostname", c_int](
-        name.unsafe_ptr(), c_size_t(len(name) - 1)
+        name.ptr(), c_size_t(len(name) - 1)
     )
     assert_equal(status, 0)
-    var text = CStringSpan(unsafe_from_ptr=name.unsafe_ptr())
+    var text = CStringSpan(unsafe_from_ptr=name.ptr())
     assert_true(String(from_utf8=text.as_bytes()).byte_length() > 0)
     assert_equal(name[len(name) - 1], 0)
 
@@ -264,9 +264,9 @@ def test_getcwd() raises:
     # char *getcwd(char *buf, size_t size);
     var path = external_call[
         "getcwd", Optional[Pointer[c_char, origin_of(buf)]]
-    ](buf.unsafe_ptr(), c_size_t(len(buf)))
+    ](buf.ptr(), c_size_t(len(buf)))
     assert_true(Bool(path))
-    assert_true(path.value() == buf.unsafe_ptr())
+    assert_true(path.value() == buf.ptr())
     var text = CStringSpan(unsafe_from_ptr=path.value())
     assert_true(String(from_utf8=text.as_bytes()).startswith("/"))
 

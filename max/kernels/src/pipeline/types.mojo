@@ -89,11 +89,11 @@ struct ResourceKind(Equatable, ImplicitlyCopyable, Movable, Writable):
 #   adding kernel-specific ops. The .value field gives the Int tag for OpDesc.
 #
 #   Example:
-#     struct PingPongOps(ScheduleOps, TrivialRegisterPassable):
+#     struct KernelOps(ScheduleOps, TrivialRegisterPassable):
 #         var value: Int
 #         ...
 #         comptime LOAD_A = Self(0)     # kernel-specific
-#         # PingPongOps.BARRIER inherited from trait as Self(128)
+#         # KernelOps.BARRIER inherited from trait as Self(128)
 
 
 trait ScheduleOps(Equatable):
@@ -104,7 +104,7 @@ trait ScheduleOps(Equatable):
     structs. Each constant is a Self-typed value wrapping an Int tag.
     """
 
-    def __init__(out self, value: Int):
+    def __init__(out self, var value: Int):
         ...
 
     comptime BARRIER = Self(128)
@@ -212,37 +212,12 @@ struct KOffsetKind(Equatable, ImplicitlyCopyable, Movable):
 # =============================================================================
 
 
-@fieldwise_init
-struct Phase(EnumLike, Equatable, ImplicitlyCopyable, Movable):
+enum Phase(Equatable, ImplicitlyCopyable, Movable):
     """Which phase of the pipeline an entry belongs to."""
 
-    var _value: Int
-
-    comptime PROLOGUE = Self(0)
-    comptime KERNEL = Self(1)
-    comptime EPILOGUE = Self(2)
-
-    comptime _enum_case_names = ParameterList.Of[
-        "PROLOGUE".value,
-        "KERNEL".value,
-        "EPILOGUE".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "Phase has no payload"
+    case PROLOGUE
+    case KERNEL
+    case EPILOGUE
 
 
 # =============================================================================

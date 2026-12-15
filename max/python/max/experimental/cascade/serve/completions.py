@@ -52,6 +52,7 @@ from max.experimental.cascade.serve.openai_chat_pipeline import (
     reject_unserved_fields,
 )
 from max.serve.config import Settings
+from max.serve.router._cache_salt import get_cache_salt
 from max.serve.schemas.openai import (
     CompletionResponseChoice,
     CompletionUsage,
@@ -119,6 +120,7 @@ def _text_options(request: CreateCompletionRequest) -> TextGenOptions:
         repetition_penalty=request.repetition_penalty,
         stop_token_ids=request.stop_token_ids,
         dkv_cache_hint=request.dkv_cache_hint,
+        cache_salt=request.cache_salt,
     )
     if request.max_tokens is not None:
         options.num_tokens = request.max_tokens
@@ -210,6 +212,7 @@ async def build_router(
     min_chunk_tokens = (
         settings.stream_min_chunk_tokens if settings is not None else 1
     )
+    honors_cache_salt = settings is not None and settings.use_client_cache_salt
 
     @router.post("/v1/completions", response_model=None)
     async def completions(
@@ -228,6 +231,9 @@ async def build_router(
                 ),
             )
 
+        request.cache_salt = get_cache_salt(
+            http_request, request.cache_salt, honors_cache_salt
+        )
         text_options = _text_options(request)
         gen_requests = [
             GenAIRequest(prompt=prompt, text=text_options)

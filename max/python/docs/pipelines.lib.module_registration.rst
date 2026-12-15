@@ -58,7 +58,9 @@ Module construction
    :toctree: generated
    :template: autosummary/function.rst
 
+   apply_deployment
    construct_module
+   module_runtime
 
 Registration accessors
 ----------------------

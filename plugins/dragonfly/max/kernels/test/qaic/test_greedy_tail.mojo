@@ -1,0 +1,190 @@
+# ===----------------------------------------------------------------------=== #
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the MAX License:
+# https://modular.com/legal/max-license
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ===----------------------------------------------------------------------=== #
+"""`dragonfly.vocab_shard_argmax` + `dragonfly.pick_greedy_token` against a host argmax
+over the whole row.
+
+One device plays every rank: each rank's shard of a `[batch, vocab]` fp16 row
+runs through the shard kernel into that rank's 32 key rows, as the allgather
+would stack them, then the pick runs over all of them. The token must be the
+row's argmax with ties to the smallest index, and each rank's logits copy must
+equal its shard.
+"""
+
+from std.sys import exit
+from max.gpu.host import DeviceContext
+
+from qaic_max import NPUExecutionConfiguration
+
+from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
+from builtin_kernels.qaic.greedy_tail import (
+    GREEDY_KEY_ROW_ALIGN,
+    pick_greedy_token_kernel,
+    vocab_shard_argmax_kernel,
+)
+
+comptime NUM_CORES = DRAGONFLY_NUM_CORES
+comptime KEY_ROWS = 2 * GREEDY_KEY_ROW_ALIGN
+"""More rows than any batch below, so the zeroed tail is exercised."""
+
+
+@fieldwise_init
+struct Rng(Copyable, Movable):
+    var s: UInt32
+
+    def next_unit(mut self) -> Float32:
+        self.s ^= self.s << 13
+        self.s ^= self.s >> 17
+        self.s ^= self.s << 5
+        return Float32(self.s) * Float32(2.3283064e-10)
+
+
+def _greedy_on_device(
+    logits_host: Pointer[Float16, MutUnsafeAnyOrigin],
+    batch: Int,
+    vocab: Int,
+    ranks: Int,
+    out_ids: Pointer[Int64, MutUnsafeAnyOrigin],
+) raises -> Bool:
+    """Runs the shard kernel per rank and the pick; returns whether every
+    rank's logits copy matched its shard."""
+    var shard = (vocab + ranks - 1) // ranks
+    var copies_ok = True
+    with DeviceContext.qaic() as ctx:
+        var keys = ctx.enqueue_create_buffer[DType.uint64](ranks * KEY_ROWS)
+        var ids = ctx.enqueue_create_buffer[DType.int64](batch)
+        var scratch = ctx.enqueue_create_buffer[DType.uint64](
+            batch * NUM_CORES * 4
+        )
+        var shard_fn = ctx.compile_function[
+            vocab_shard_argmax_kernel[dtype=DType.float16, num_cores=NUM_CORES]
+        ]()
+        for r in range(ranks):
+            var lo = r * shard
+            var cols = min(shard, vocab - lo)
+            var shard_host = List(length=batch * cols, fill=Float16(0))
+            for b in range(batch):
+                for j in range(cols):
+                    shard_host[b * cols + j] = logits_host.unsafe_offset(
+                        b * vocab + lo + j
+                    )[]
+            var shard_dev = ctx.enqueue_create_buffer[DType.float16](
+                batch * cols
+            )
+            var copy_dev = ctx.enqueue_create_buffer[DType.float16](
+                batch * cols
+            )
+            ctx.enqueue_copy(shard_dev, shard_host)
+            ctx.enqueue_function(
+                NPUExecutionConfiguration(num_cores=NUM_CORES),
+                shard_fn,
+                keys.unsafe_ptr()
+                .unsafe_offset(r * KEY_ROWS)
+                .as_unsafe_any_origin(),
+                copy_dev.unsafe_ptr().as_unsafe_any_origin(),
+                shard_dev.unsafe_ptr().as_unsafe_any_origin(),
+                scratch.unsafe_ptr().as_unsafe_any_origin(),
+                batch,
+                KEY_ROWS,
+                cols,
+                lo,
+                vocab,
+            )
+            var copy_host = List(length=batch * cols, fill=Float16(0))
+            ctx.enqueue_copy(copy_host, copy_dev)
+            ctx.synchronize()
+            for i in range(batch * cols):
+                if copy_host[i] != shard_host[i]:
+                    copies_ok = False
+        ctx.enqueue_function(
+            NPUExecutionConfiguration(num_cores=1),
+            ctx.compile_function[pick_greedy_token_kernel](),
+            ids.unsafe_ptr().as_unsafe_any_origin(),
+            keys.unsafe_ptr().as_unsafe_any_origin(),
+            ranks,
+            KEY_ROWS,
+            batch,
+        )
+        ctx.enqueue_copy(out_ids, ids)
+        ctx.synchronize()
+        _ = scratch
+    return copies_ok
+
+
+def _host_argmax(
+    row: Pointer[Float16, MutUnsafeAnyOrigin], vocab: Int
+) -> Int64:
+    var best = 0
+    for j in range(1, vocab):
+        if Float32(row.unsafe_offset(j)[]) > Float32(row.unsafe_offset(best)[]):
+            best = j
+    return Int64(best)
+
+
+def check(
+    label: String, batch: Int, vocab: Int, ranks: Int, hot: List[Int]
+) raises -> Bool:
+    """Random rows (or, with `hot`, the max placed at those indices of every
+    row, all else lower) through the shard kernels and the pick."""
+    print("==", label, " batch=", batch, " vocab=", vocab, " ranks=", ranks)
+    var logits = List(length=batch * vocab, fill=Float16(0))
+    var rng = Rng(s=UInt32(0x7A11CAFE))
+    for i in range(batch * vocab):
+        var v = (rng.next_unit() - Float32(0.5)) * Float32(16.0)
+        if len(hot) > 0:
+            v = -rng.next_unit() * Float32(8.0)
+        logits[i] = v.cast[DType.float16]()
+    for b in range(batch):
+        for p in hot:
+            logits[b * vocab + p] = Float16(12.0)
+    var ids = List(length=batch, fill=Int64(0))
+    var copies_ok = _greedy_on_device(
+        logits.unsafe_ptr(),
+        batch,
+        vocab,
+        ranks,
+        ids.unsafe_ptr(),
+    )
+    var passed = copies_ok
+    if not copies_ok:
+        print("  logits copy differs from its shard")
+    for b in range(batch):
+        var want = _host_argmax(
+            logits.unsafe_ptr().unsafe_offset(b * vocab), vocab
+        )
+        if ids[b] != want:
+            print("  row", b, " want", want, " got", ids[b])
+            passed = False
+    print("  ->", "PASS" if passed else "FAIL")
+    return passed
+
+
+def main() raises:
+    var results = [
+        check("random", 1, 262144, 4, []),
+        check("random-batch", 3, 262144, 4, []),
+        # Uneven shards: the last rank holds fewer columns.
+        check("random-ragged", 2, 65543, 4, []),
+        # The same max on two ranks: the smaller index wins across ranks.
+        check("tie-across-ranks", 1, 262144, 4, [196608, 65536]),
+        check("first-of-shard", 1, 262144, 4, [131072]),
+        check("last-of-vocab", 1, 262144, 4, [262143]),
+        check("single-rank", 2, 4099, 1, [4098]),
+    ]
+    var all_ok = True
+    for r in results:
+        if not r:
+            all_ok = False
+    print("==== summary ====")
+    print("  all:", "PASS" if all_ok else "FAIL")
+    if not all_ok:
+        exit(1)

@@ -28,8 +28,7 @@ Utilities:
 
 from std.hash.hasher import Hasher
 from std.sys import size_of
-from std.math import align_down, align_up, ceildiv
-from std.itertools.itertools import product
+from std.math import align_down
 from std.utils.index import Index
 from std.utils.numerics import get_accum_type
 from max.gpu.host.info import B200
@@ -40,6 +39,7 @@ from ...tile_scheduler import RasterOrder
 from internal_utils import Table
 
 from ..structured_kernels.config import (
+    _choose_sm100_mma,
     _compute_block_tile_shape,
     _compute_output_tile_shape,
     _compute_swizzle_modes,
@@ -482,10 +482,9 @@ def choose_swiglu_config[
 ]:
     """Select a ``FusedSwiGLUMatmulConfig`` using a wave-minimization heuristic.
 
-    Implements the same MMA shape selection as the normal matmul heuristic,
-    simplified for BF16 (no FP8 special cases). For small M (< 32) uses a
-    single-CTA configuration with AB swapped; for large M uses two-CTA clusters
-    and sweeps both normal and swapped AB to minimize waves.
+    Shares the MMA and cluster search of `choose_config`: for small M (< 32)
+    it uses a single-CTA configuration with AB swapped; for large M it uses
+    two-CTA clusters and sweeps both normal and swapped AB to minimize waves.
     ``FusedSwiGLUMatmulConfig.__init__`` recomputes ``num_pipeline_stages``
     from the swiglu-specific SMEM budget (which accounts for the half-output
     tile and optional bias tile overhead).
@@ -509,95 +508,20 @@ def choose_swiglu_config[
     """
     comptime assert a_type == b_type, "a_type and b_type must be the same"
 
-    comptime num_SMs = B200.sm_count
-    comptime Kbytes_per_mma = 32
-    comptime BK = 128 // size_of[a_type]()
-    comptime M_pivote = 32
-
-    var cta_group = 1 if M < M_pivote else 2
-    var swapAB = True if M < M_pivote else False
-    var k_group_size = 1
-
-    var mma_mn = Tuple[Int, Int](256, 256)
-    var min_num_waves = Int.max
-
-    if M < M_pivote:
-        for bm, mma_n in product(
-            [64, 128],
-            range(8, align_up(M, 8) + 1, 8),
-        ):
-            var num_ctas = ceildiv(M, mma_n) * ceildiv(N, bm)
-            var num_waves = ceildiv(num_ctas, num_SMs)
-            if num_waves < min_num_waves or (
-                num_waves == min_num_waves
-                and bm * mma_n < mma_mn[0] * mma_mn[1]
-            ):
-                min_num_waves = num_waves
-                mma_mn[0] = bm
-                mma_mn[1] = mma_n
-    else:
-
-        @inline(.always)
-        def select_mma_mn(
-            M: Int, N: Int, _swapAB: Bool = False
-        ) {mut min_num_waves, mut mma_mn, mut swapAB, imm}:
-            var N_aligned = align_up(N, 16)
-            var max_mma_n = min(N_aligned, 256)
-            var min_mma_n = min(N_aligned, 32)
-            for bm in [64, 128]:
-                for mma_n in range(max_mma_n, min_mma_n - 1, -16):
-                    var mma_m = bm * cta_group
-                    var num_clusters = ceildiv(M, mma_m) * ceildiv(N, mma_n)
-                    var num_waves = ceildiv(num_clusters, num_SMs // cta_group)
-                    if num_waves > min_num_waves:
-                        break
-                    elif num_waves < min_num_waves or (
-                        num_waves == min_num_waves
-                        and mma_m * mma_n < mma_mn[0] * mma_mn[1]
-                    ):
-                        min_num_waves = num_waves
-                        mma_mn[0] = mma_m
-                        mma_mn[1] = mma_n
-                        swapAB = _swapAB
-
-        select_mma_mn(M, N)
-        select_mma_mn(N, M, True)
-
-    var output_block_size = (mma_mn[0] // cta_group) * mma_mn[1]
-    if output_block_size <= 64 * 96 and ceildiv(K, BK) % 2 == 0:
-        k_group_size = 2
-    if output_block_size <= 64 * 16 and ceildiv(K, BK) % 4 == 0:
-        k_group_size = 4
-
-    var min_load_volume = Int.max
-    var optimal_block_swizzle_size = 0
-    if min_num_waves >= 4:
-        var BM = mma_mn[0] // cta_group
-        for tile_size in [1, 2, 4, 8]:
-            var num_ctas_m = ceildiv(M, BM)
-            var num_ctas_per_wave_m = ceildiv(num_SMs, tile_size)
-            var num_ctas_per_wave_n = tile_size * ceildiv(
-                num_ctas_per_wave_m, num_ctas_m
-            )
-            num_ctas_per_wave_m = min(num_ctas_per_wave_m, num_ctas_m)
-            var load_volume_per_wave = (
-                num_ctas_per_wave_m * BM + num_ctas_per_wave_n * mma_mn[1]
-            )
-            if load_volume_per_wave < min_load_volume:
-                min_load_volume = load_volume_per_wave
-                optimal_block_swizzle_size = tile_size
-
-    var num_clc_pipeline_stages = 0 if min_num_waves == 1 else 2
+    var choice = _choose_sm100_mma[c_type](M, N)
 
     return FusedSwiGLUMatmulConfig[a_type, b_type, c_type, transpose_b](
-        mma_shape=(mma_mn[0], mma_mn[1], Kbytes_per_mma // size_of[a_type]()),
-        cta_group=cta_group,
-        cluster_shape=(cta_group, 1, 1),
-        AB_swapped=swapAB,
-        block_swizzle_size=optimal_block_swizzle_size,
-        num_accum_pipeline_stages=min(2, min_num_waves),
-        num_clc_pipeline_stages=num_clc_pipeline_stages,
-        k_group_size=k_group_size,
+        mma_shape=choice.mma_shape[a_type](),
+        cta_group=choice.cta_group,
+        cluster_shape=(choice.cta_group, 1, 1),
+        AB_swapped=choice.AB_swapped,
+        block_swizzle_size=choice.block_swizzle_size(M),
+        num_accum_pipeline_stages=choice.num_accum_pipeline_stages(),
+        num_clc_pipeline_stages=choice.num_clc_pipeline_stages(),
+        # The kernel's PDL weight prefetch stops at two groups, shallow enough
+        # to keep the wide grouping that `choose_config` drops when it
+        # prefetches.
+        k_group_size=choice.k_group_size[a_type](K, deep_weight_prefetch=False),
         use_bias=has_bias,
         register_swiglu=register_swiglu,
     )

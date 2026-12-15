@@ -139,6 +139,8 @@ RowwiseTileOp CallRowwiseOp::getTile() {
 
 bool CallForeachTileOp::isThrows(mlir::SymbolTable &) { return true; }
 
+bool CallViewCopyOp::isThrows(mlir::SymbolTable &) { return true; }
+
 bool CallForeachOp::isThrows(mlir::SymbolTable &) { return true; }
 
 void RoutineOp::getEffects(
@@ -293,6 +295,10 @@ LaunchPlacement TensorCreateReshapeOp::getLaunchPlacement() {
 }
 
 LaunchPlacement TensorCreateBroadcastOp::getLaunchPlacement() {
+  return LaunchPlacement::Kernel;
+}
+
+LaunchPlacement TensorCreateCollapseOp::getLaunchPlacement() {
   return LaunchPlacement::Kernel;
 }
 

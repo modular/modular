@@ -20,11 +20,7 @@ from std.builtin.dtype import _uint_type_of_width
 from max.gpu import WARP_SIZE, block_idx, thread_idx
 from max.gpu.primitives import block
 from max.gpu.sync import barrier
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.host import DeviceBuffer, DeviceContext, GridBlockLaunchConfig
 from max.gpu.host import Dim
 from std.random import Random
@@ -598,9 +594,11 @@ def run_radix_sort_pairs_gpu[
             key_ids.alternate(ctx),
             Int32(vocab_size),
             skip_sort_device,
-            grid_dim=Dim(batch_size),
-            block_dim=Dim(BLOCK_SIZE),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=Dim(batch_size),
+                block_dim=Dim(BLOCK_SIZE),
+                pdl_level=PDLLevel.ON,
+            ),
         )
         keys.swap()
         key_ids.swap()
@@ -967,9 +965,11 @@ def _topp_minp_sampling_gpu[
         out_token_ids.to_device_buffer(ctx),
         p_thresholds.to_device_buffer(ctx),
         skip_sort,
-        grid_dim=batch_size,
-        block_dim=BLOCK_SIZE,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=batch_size,
+            block_dim=BLOCK_SIZE,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
     # Step 3: Apply a global sort on the input tensor of probs
@@ -1019,9 +1019,11 @@ def _topp_minp_sampling_gpu[
         out_token_ids.to_device_buffer(ctx),
         skip_sort,
         Int32(vocab_size),
-        grid_dim=Dim(batch_size),
-        block_dim=Dim(BLOCK_SIZE),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=Dim(batch_size),
+            block_dim=Dim(BLOCK_SIZE),
+            pdl_level=PDLLevel.ON,
+        ),
     )
     _ = max_vals^
     _ = skip_sort^

@@ -45,11 +45,11 @@ def matmul_naive[
             for lo in range(0, k, mma_k):
                 var inner = outer.cast[.float32]()
                 for li in range(lo, lo + mma_k):
-                    var av = a[unsafe_offset=k * i + li].cast[.float32]()
-                    var bv = b[unsafe_offset=n * li + j].cast[.float32]()
+                    var av = a.unsafe_offset(k * i + li)[].cast[.float32]()
+                    var bv = b.unsafe_offset(n * li + j)[].cast[.float32]()
                     inner += av * bv
                 outer = inner.cast[accum_dtype]()
-            c[unsafe_offset=n * i + j] = outer.cast[out_dtype]()
+            c.unsafe_offset(n * i + j)[] = outer.cast[out_dtype]()
 
 
 @inline(.always)
@@ -72,7 +72,7 @@ def load_matrix_a[
             + i
             + fragment.length * thread_y
         )
-        fragment[i] = a_ptr[unsafe_offset=a_idx]
+        fragment[i] = a_ptr.unsafe_offset(a_idx)[]
 
 
 @inline(.always)
@@ -94,7 +94,7 @@ def load_matrix_b[
             + tile_col
             + thread_x
         )
-        fragment[i] = b_ptr[unsafe_offset=b_idx]
+        fragment[i] = b_ptr.unsafe_offset(b_idx)[]
 
 
 @inline(.always)
@@ -113,7 +113,7 @@ def store_matrix_d[
         var d_idx = (
             ldm * (tile_row + d.length * thread_y + i) + tile_col + thread_x
         )
-        d_ptr[unsafe_offset=d_idx] = d[i]
+        d_ptr.unsafe_offset(d_idx)[] = d[i]
 
 
 def mma_kernel[

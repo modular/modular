@@ -241,6 +241,29 @@ modular_py_test(
 )
 
 modular_py_test(
+    name = "grouped_silu_fused_kernel_tests",
+    size = "large",
+    srcs = ["test_grouped_silu_fused_kernel_gpu.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "1",
+    },
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),  # FIXME: MOCO-2411
+    tags = [
+        "gpu",
+    ],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/nn",
+        requirement("torch"),
+    ],
+)
+
+modular_py_test(
     name = "grouped_matmul_fp8_device_stats_tests",
     size = "large",
     srcs = ["test_grouped_matmul_fp8_device_stats_gpu.py"],

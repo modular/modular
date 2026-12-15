@@ -67,6 +67,12 @@ def test_tuple_destructuring() raises:
     assert_equal(x, 2)
     assert_equal(y, 3)
 
+    var c = "four"
+    var d = "five"
+    var (e, f) = (c^, d^)
+    assert_equal(e, "four")
+    assert_equal(f, "five")
+
 
 def test_tuple_one_element() raises:
     var one_tup = (1,)

@@ -48,8 +48,8 @@ def legalize_topk_ids[
             for i in range(top_k):
                 for j in range(i + 1, top_k):
                     if (
-                        topk_ids_for_token[unsafe_offset=i]
-                        == topk_ids_for_token[unsafe_offset=j]
+                        topk_ids_for_token.unsafe_offset(i)[]
+                        == topk_ids_for_token.unsafe_offset(j)[]
                     ):
                         return i
             return -1

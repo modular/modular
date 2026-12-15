@@ -23,15 +23,25 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from max import functional as F
 from max import tree
 from max.driver import CPU
 from max.dtype import DType
 from max.graph import BufferType, DeviceRef, Graph, TensorType
-from max.graph.weights import WeightsFormat
+from max.graph.weights import WeightData, WeightsFormat
 from max.nn import Linear
 from max.nn import Module as ModuleV3
+from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import MHAKVCacheParams
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.pipelines.architectures.eagle3_modulev3 import (
+    Eagle3Draft,
+    Eagle3DraftConfig,
+    eagle3_draft_arch,
+)
+from max.pipelines.architectures.eagle3_modulev3.model_config import (
+    eagle3_draft_weight_rules,
+)
 from max.pipelines.architectures.eagle_llama3.arch import (
     eagle3_llama_arch,
     eagle_llama_arch,
@@ -47,13 +57,16 @@ from max.pipelines.architectures.eagle_llama3.model_config import (
 from max.pipelines.architectures.llama3.llama3 import Llama3
 from max.pipelines.lib import GraphRole, registration_runtime
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
+from max.pipelines.lib.module_registration import construct_module, device_mesh
 from max.pipelines.lib.pipeline_variants import spec_decode_pipeline_model
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     SpecDecodePipelineModel,
     _BatchProcessor,
     _builds_module,
     _module_builder,
+    _Modules,
     _proposer,
+    _share_target_slots,
     spec_decode_architecture,
 )
 from max.pipelines.lib.registration_draft import (
@@ -61,7 +74,7 @@ from max.pipelines.lib.registration_draft import (
     TargetHiddenStates,
 )
 from max.pipelines.lib.registration_runtime import ConstantInputs
-from max.pipelines.lib.weight_transform import WeightEntry
+from max.pipelines.lib.weight_transform import WeightEntry, WeightTransform
 from max.pipelines.speculative import proposers, spec_adapters
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.draft_contracts import (
@@ -72,6 +85,7 @@ from max.pipelines.speculative.draft_contracts import (
 from max.pipelines.speculative.driver import DraftStepInput
 from max.pipelines.speculative.eagle import EagleDraftAdapter
 from max.tensor import Tensor, defaults
+from max.tensor.sharding import BufferLayout
 
 
 def _config() -> EagleLlama3Config:
@@ -439,6 +453,297 @@ def test_registered_modulev3_draft_compiles_with_its_owned_weights(
         RegisteredDraftBuilder(arch).build_module(context)
 
 
+def test_a_draft_whose_checkpoint_ships_none_of_its_weights_loads_zeros(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A draft whose checkpoint ships none of its weights loads zeros for
+    its own weights and none for the modules it shares with the target. It
+    names no checkpoint weights, and an export refuses it."""
+
+    class _SharingDraft(_ModuleV3Draft):
+        def __init__(self, config: object) -> None:
+            super().__init__(config)
+            self.embed_tokens = Linear(4, 4)
+
+    config = object()
+    arch = _registered(
+        replace(eagle_llama_arch, modules={GraphRole.DRAFT: _SharingDraft}),
+        configure=lambda context, weights: config,
+        shared_modules=("embed_tokens",),
+        zeros_without_weights=True,
+    )
+    shared = np.zeros((4, 4), dtype=np.float32)
+    monkeypatch.setattr(
+        "max.pipelines.lib.registration_draft.parse_state_dict_from_weights",
+        lambda *args, **kwargs: {"embed_tokens.weight": shared},
+    )
+
+    def context(*, export: bool) -> Any:
+        return SimpleNamespace(
+            pipeline_config=SimpleNamespace(
+                speculative=SimpleNamespace(speculative_method="eagle"),
+                draft_model=SimpleNamespace(huggingface_config=object()),
+                model=SimpleNamespace(data_parallel_degree=1),
+                artifact_export=export,
+            ),
+            weights=object(),
+            adapter=WeightTransform([]),
+            kv_params=SimpleNamespace(devices=[DeviceRef.CPU()]),
+        )
+
+    builder = RegisteredDraftBuilder(arch)
+    module, _ = builder.build_module(context(export=False))
+    assert isinstance(module, _SharingDraft)
+    assert builder.weight_entries(context(export=False), config) == []
+    weights = builder.checkpoint_weights(context(export=False), config)
+    assert {
+        name: (data.dtype, tuple(data.shape)) for name, data in weights.items()
+    } == {
+        name: (parameter.dtype, tuple(int(d) for d in parameter.shape))
+        for name, parameter in module.parameters
+        if not name.startswith("embed_tokens.")
+    }
+    assert all(not data.data.to_numpy().any() for data in weights.values())
+    with pytest.raises(ValueError, match="ships its weights"):
+        RegisteredDraftBuilder(arch).build_module(context(export=True))
+
+
+def test_the_modulev3_eagle3_draft_reads_an_eagle3_checkpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shared EAGLE3 draft declares what an EAGLE3 checkpoint ships, as
+    its rules name it. Each target layer the checkpoint names, or vLLM's
+    defaults for its target's depth, is the input of a layer whose
+    predecessor's output the target captures."""
+    hidden, heads, head_dim, ffn, vocab, captures = 16, 2, 8, 32, 64, 3
+    q_dim = heads * head_dim
+    shapes = {
+        "fc.weight": (hidden, captures * hidden),
+        **{f"fc_norm.{i}.weight": (hidden,) for i in range(captures)},
+        "midlayer.hidden_norm.weight": (hidden,),
+        "midlayer.input_layernorm.weight": (hidden,),
+        "midlayer.post_attention_layernorm.weight": (hidden,),
+        "midlayer.self_attn.q_proj.weight": (q_dim, 2 * hidden),
+        "midlayer.self_attn.k_proj.weight": (q_dim, 2 * hidden),
+        "midlayer.self_attn.v_proj.weight": (q_dim, 2 * hidden),
+        "midlayer.self_attn.o_proj.weight": (hidden, q_dim),
+        "midlayer.mlp.gate_proj.weight": (ffn, hidden),
+        "midlayer.mlp.up_proj.weight": (ffn, hidden),
+        "midlayer.mlp.down_proj.weight": (hidden, ffn),
+        "model.norm.weight": (hidden,),
+        "lm_head.weight": (vocab, hidden),
+        "embed_tokens.weight": (vocab, hidden),
+        # A full-vocabulary export may still ship its identity id maps.
+        "d2t": (vocab,),
+        "t2d": (vocab,),
+    }
+    draft_hf = SimpleNamespace(
+        hidden_size=hidden,
+        num_attention_heads=heads,
+        num_key_value_heads=heads,
+        head_dim=head_dim,
+        intermediate_size=ffn,
+        vocab_size=vocab,
+        rms_norm_eps=1e-6,
+        rope_theta=10000.0,
+        fc_norm=True,
+        norm_output=True,
+    )
+    state = WeightTransform(eagle3_draft_weight_rules(draft_hf)).apply_data(
+        {
+            name: WeightData.from_numpy(np.zeros(shape, np.float32), name)
+            for name, shape in shapes.items()
+        }
+    )
+    monkeypatch.setattr(
+        "max.pipelines.lib.registration_draft.parse_state_dict_from_weights",
+        lambda *args, **kwargs: state,
+    )
+    target = SimpleNamespace(num_hidden_layers=8, vocab_size=vocab)
+    context: Any = SimpleNamespace(
+        pipeline_config=SimpleNamespace(
+            speculative=SimpleNamespace(speculative_method="eagle"),
+            draft_model=SimpleNamespace(
+                huggingface_config=draft_hf, sliding_window=None
+            ),
+            model=SimpleNamespace(
+                data_parallel_degree=1,
+                huggingface_config=SimpleNamespace(
+                    get_text_config=lambda: target
+                ),
+            ),
+        ),
+        weights=object(),
+        adapter=None,
+        max_seq_len=64,
+        kv_params=MHAKVCacheParams(
+            dtype=DType.bfloat16,
+            n_kv_heads=heads,
+            head_dim=head_dim,
+            num_layers=1,
+            devices=[DeviceRef.CPU()],
+        ),
+    )
+    module, config = RegisteredDraftBuilder(eagle3_draft_arch).build_module(
+        context
+    )
+    assert isinstance(module, Eagle3Draft)
+    assert isinstance(config, Eagle3DraftConfig)
+    assert {name for name, _ in module.parameters} == set(state)
+    assert "embed_tokens.weight" not in state
+    # vLLM's defaults for 8 layers name the inputs of layers 2, 4 and 5.
+    assert config.target_layer_ids == (1, 3, 4)
+
+    # A checkpoint without a head scores with its target's, which the
+    # pairing shares into the draft's slot.
+    head = state.pop("lm_head.weight")
+    headless, _ = RegisteredDraftBuilder(eagle3_draft_arch).build_module(
+        context
+    )
+    assert isinstance(headless, Eagle3Draft)
+    assert not headless.has_own_lm_head
+    with F.lazy():
+        target_head = Linear(hidden, vocab, bias=False)
+    weights = {"target.lm_head.weight": head}
+    _share_target_slots(
+        _Modules(
+            target=SimpleNamespace(lm_head=target_head),
+            target_config=None,
+            draft=headless,
+            draft_config=None,
+            hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+            weights=weights,
+        )
+    )
+    assert headless.lm_head is target_head
+    assert weights["draft.lm_head.weight"] is head
+
+    def declared(ids: list[int]) -> tuple[int, ...]:
+        draft_hf.eagle_config = {"eagle_aux_hidden_state_layer_ids": ids}
+        _, config = RegisteredDraftBuilder(eagle3_draft_arch).build_module(
+            context
+        )
+        assert isinstance(config, Eagle3DraftConfig)
+        return config.target_layer_ids
+
+    assert declared([2, 5, 7]) == (1, 4, 6)
+    with pytest.raises(ValueError, match="joins 3 hidden states"):
+        declared([2, 5])
+    with pytest.raises(ValueError, match="names the embeddings"):
+        declared([0, 5, 7])
+
+    # The draft applies plain RoPE over the target's whole vocabulary, so it
+    # refuses a scaled, partial or pruned checkpoint.
+    draft_hf.eagle_config = None
+    draft_hf.rope_scaling = {"rope_type": "llama3", "factor": 8.0}
+    with pytest.raises(ValueError, match="scales it"):
+        RegisteredDraftBuilder(eagle3_draft_arch).build_module(context)
+    draft_hf.rope_scaling = None
+    draft_hf.partial_rotary_factor = 0.5
+    with pytest.raises(ValueError, match="rotates every head dimension"):
+        RegisteredDraftBuilder(eagle3_draft_arch).build_module(context)
+    draft_hf.partial_rotary_factor = None
+    draft_hf.draft_vocab_size = vocab // 2
+    with pytest.raises(ValueError, match="draft_vocab_size is 32"):
+        RegisteredDraftBuilder(eagle3_draft_arch).build_module(context)
+    draft_hf.draft_vocab_size = None
+    target.vocab_size = 2 * vocab
+    with pytest.raises(ValueError, match="vocab_size is 64"):
+        RegisteredDraftBuilder(eagle3_draft_arch).build_module(context)
+
+
+class _Eagle3Step(ModuleV3[..., Tensor]):
+    """Joins three captured layers, runs the shared EAGLE3 draft's layer over
+    them on one device's cache, and returns the rows its head scores."""
+
+    def __init__(self, draft: Eagle3Draft) -> None:
+        super().__init__()
+        self.draft = draft
+
+    def forward(
+        self,
+        embedded: Tensor,
+        first: Tensor,
+        middle: Tensor,
+        last: Tensor,
+        offsets: Tensor,
+        kv_blocks: Tensor,
+        cache_lengths: Tensor,
+        lookup_table: Tensor,
+        max_prompt_length: Tensor,
+        max_cache_length: Tensor,
+        page_stride: Tensor,
+        dispatch_metadata: Tensor,
+        mixed_step_split: Tensor,
+    ) -> Tensor:
+        kv = PagedCacheValues(
+            kv_blocks=kv_blocks,
+            cache_lengths=cache_lengths,
+            lookup_table=lookup_table,
+            max_prompt_length=max_prompt_length,
+            max_cache_length=max_cache_length,
+            page_stride=page_stride,
+            attention_dispatch_metadata=dispatch_metadata,
+            mixed_step_split=mixed_step_split,
+        )
+        joined = self.draft.join([first, middle, last])
+        return self.draft.scored(self.draft(embedded, joined, kv, offsets))
+
+
+def test_the_modulev3_eagle3_draft_traces_one_step() -> None:
+    """The shared EAGLE3 draft's join, layer and scoring trace on one
+    device's cache, without compiling, and return one bfloat16 row per
+    token at the draft's width. ``fc_norm`` normalizes each capture, and
+    without ``norm_output`` the scoring applies the final norm."""
+    hidden, heads, head_dim, ffn, vocab, page = 16, 2, 8, 32, 64, 128
+    cpu = DeviceRef.CPU()
+    kv_params = MHAKVCacheParams(
+        dtype=DType.bfloat16,
+        n_kv_heads=heads,
+        head_dim=head_dim,
+        num_layers=1,
+        devices=[cpu],
+        page_size=page,
+    )
+    config = Eagle3DraftConfig(
+        hidden_size=hidden,
+        num_attention_heads=heads,
+        num_key_value_heads=heads,
+        head_dim=head_dim,
+        intermediate_size=ffn,
+        vocab_size=vocab,
+        rms_norm_eps=1e-6,
+        rope_theta=10000.0,
+        max_seq_len=page,
+        kv_params=kv_params,
+        target_layer_ids=(1, 3, 4),
+        fc_norm=True,
+    )
+    with F.lazy():
+        draft = construct_module(Eagle3Draft, config, device_mesh([CPU()], 1))
+    assert isinstance(draft, Eagle3Draft)
+    rows = TensorType(DType.bfloat16, ["rows", hidden], cpu)
+    staged = _Eagle3Step(draft).trace(
+        rows,
+        rows,
+        rows,
+        rows,
+        TensorType(DType.uint32, ["offsets"], cpu),
+        BufferLayout(
+            DType.bfloat16, ["pages", 2, 1, page, heads, head_dim], cpu
+        ),
+        TensorType(DType.uint32, ["requests"], cpu),
+        TensorType(DType.uint32, ["requests", "max_pages"], cpu),
+        TensorType(DType.uint32, [1], cpu),
+        TensorType(DType.uint32, [1], cpu),
+        TensorType(DType.int64, [1], cpu),
+        TensorType(DType.int64, [4], cpu),
+        TensorType(DType.uint32, [7], cpu),
+    )
+    (scored,) = staged.graph.output_types
+    assert scored == rows
+
+
 def test_proposers_rank_target_then_registration_then_method(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -772,19 +1077,6 @@ def test_the_targets_static_init_fills_the_buffers_its_batching_serves(
     processor._pairing = SimpleNamespace(target=None)
     processor.runtime = None
     assert processor._target_batching.constant_inputs is constants
-
-
-def test_registered_drafter_export_reaches_the_pipeline_model(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    exported = object()
-    model, _ = _build_until_the_target(
-        monkeypatch,
-        drafter_export=lambda context, draft_config: (
-            exported if isinstance(draft_config, EagleLlama3Config) else None
-        ),
-    )
-    assert model.drafter_export is exported
 
 
 def test_the_target_returns_and_captures_what_the_registration_names(

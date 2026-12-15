@@ -60,7 +60,7 @@ def vec_add[
     n: Int32,
 ):
     for i in range(first_item(), Int(n), item_stride()):
-        output[unsafe_offset=i] = a[unsafe_offset=i] + b[unsafe_offset=i]
+        output.unsafe_offset(i)[] = a.unsafe_offset(i)[] + b.unsafe_offset(i)[]
 
 
 def axpy[
@@ -72,7 +72,9 @@ def axpy[
     output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
 ):
     for i in range(first_item(), n, item_stride()):
-        output[unsafe_offset=i] = a * x[unsafe_offset=i] + y[unsafe_offset=i]
+        output.unsafe_offset(i)[] = (
+            a * x.unsafe_offset(i)[] + y.unsafe_offset(i)[]
+        )
 
 
 def add[
@@ -108,7 +110,7 @@ def matmul[
             acc += rebind[Scalar[dtype]](a[row, step]) * rebind[Scalar[dtype]](
                 b[step, col]
             )
-        output[unsafe_offset=i] = acc
+        output.unsafe_offset(i)[] = acc
 
 
 def matmul_buffers[
@@ -131,10 +133,10 @@ def matmul_buffers[
         var acc = Scalar[dtype](0)
         for step in range(depth):
             acc += (
-                a[unsafe_offset=row * depth + step]
-                * b[unsafe_offset=step * cols + col]
+                a.unsafe_offset(row * depth + step)[]
+                * b.unsafe_offset(step * cols + col)[]
             )
-        output[unsafe_offset=i] = acc
+        output.unsafe_offset(i)[] = acc
 
 
 # ===-----------------------------------------------------------------------===#

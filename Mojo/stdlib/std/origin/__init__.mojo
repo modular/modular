@@ -191,7 +191,7 @@ struct Origin[mut: Bool, _mlir_origin: _LitOriginTypeOfMut[mut], //](
 
     @always_inline("builtin")
     def __init__(out self):
-        """Construct an Origin."""
+        """Constructs an Origin."""
         pass
 
     @always_inline("builtin")
@@ -217,7 +217,7 @@ struct Origin[mut: Bool, _mlir_origin: _LitOriginTypeOfMut[mut], //](
             `>`,
         ]
     ]:
-        """Cast this origin to a different mutability, potentially introducing
+        """Casts this origin to a different mutability, potentially introducing
         more mutability, which is an unsafe operation.
 
         Parameters:

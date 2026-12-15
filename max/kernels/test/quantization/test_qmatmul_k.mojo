@@ -172,7 +172,7 @@ struct qgemm_Q4_0(QuantizedGemm):
         var a_quant_data = Array[Int8, _block_Q4_0.group_size](fill={})
 
         var a_scale = quantize_a_Q8[_block_Q4_0.group_size](
-            a.ptr_at_offset(Coord(m, k)), a_quant_data.unsafe_ptr()
+            a.ptr_at_offset(Coord(m, k)), a_quant_data.ptr()
         )
 
         var b_quant_data = Array[UInt8, _block_Q4_0.group_size](fill={})
@@ -183,14 +183,14 @@ struct qgemm_Q4_0(QuantizedGemm):
         # (not statically immutable); the bare `Pointer` keeps it parametric.
         var q_bits_ptr: Pointer[
             UInt8, origin_of(block_ptr[].q_bits)
-        ] = block_ptr[].q_bits.unsafe_ptr()
+        ] = block_ptr[].q_bits.ptr()
         var q_packed_bits = q_bits_ptr.unsafe_load[
             width=_block_Q4_0.group_size // 2
         ]()
 
         var b_quant_data_ptr: MutPointer[
             UInt8, origin_of(b_quant_data)
-        ] = b_quant_data.unsafe_ptr()
+        ] = b_quant_data.ptr()
         for j in range(2):
             var idx = j * _block_Q4_0.group_size // 2
             var q_bits = (q_packed_bits >> UInt8(j * 4)) & 15
@@ -267,12 +267,12 @@ struct qgemm_Q4_K(QuantizedGemm):
         var a_quant_data = Array[Int8, _block_QK_K.quantized_k](fill={})
 
         var a_scale = quantize_a_Q8[_block_QK_K.quantized_k](
-            a.ptr_at_offset(Coord(m, k)), a_quant_data.unsafe_ptr()
+            a.ptr_at_offset(Coord(m, k)), a_quant_data.ptr()
         )
 
         var a_quant_data_ptr: MutPointer[
             Int8, origin_of(a_quant_data)
-        ] = a_quant_data.unsafe_ptr()
+        ] = a_quant_data.ptr()
         var a_block_sums = Array[Int32, _block_Q4_K.group_count](
             fill_with=lambda i: (
                 a_quant_data_ptr.unsafe_load[width=_block_Q4_K.group_size](
@@ -305,13 +305,13 @@ struct qgemm_Q4_K(QuantizedGemm):
         var b_quant_data = Array[UInt8, _block_QK_K.quantized_k](fill={})
         var b_quant_data_ptr: MutPointer[
             UInt8, origin_of(b_quant_data)
-        ] = b_quant_data.unsafe_ptr()
+        ] = b_quant_data.ptr()
 
         # Decode the bits of the weight data.
         for i in range(0, _block_QK_K.quantized_k // 2, 32):
             var q_bits_ptr: Pointer[
                 UInt8, origin_of(block_ptr[].q_bits)
-            ] = block_ptr[].q_bits.unsafe_ptr()
+            ] = block_ptr[].q_bits.ptr()
             var q_packed_bits = q_bits_ptr.unsafe_load[width=32](i)
 
             for j in range(2):
@@ -325,8 +325,8 @@ struct qgemm_Q4_K(QuantizedGemm):
             sum2 += a_block_sums[i] * b_mins[i].cast[.int32]()
 
         var sum = dot_product_QK_K[group_size=_block_Q4_K.group_size](
-            a_quant_data.unsafe_ptr(),
-            b_quant_data.unsafe_ptr(),
+            a_quant_data.ptr(),
+            b_quant_data.ptr(),
             b_scales.unsafe_ptr(),
         )
 
@@ -395,19 +395,19 @@ struct qgemm_Q6_K(QuantizedGemm):
         var a_quant_data = Array[Int8, _block_QK_K.quantized_k](fill={})
 
         var a_scale = quantize_a_Q8[_block_QK_K.quantized_k](
-            a.ptr_at_offset(Coord(m, k)), a_quant_data.unsafe_ptr()
+            a.ptr_at_offset(Coord(m, k)), a_quant_data.ptr()
         )
 
         var b_quant_data = Array[UInt8, _block_QK_K.quantized_k](fill={})
         var b_quant_data_ptr: MutPointer[
             UInt8, origin_of(b_quant_data)
-        ] = b_quant_data.unsafe_ptr()
+        ] = b_quant_data.ptr()
 
         # Decode the bottom bits of the weight data.
         for i in range(0, _block_QK_K.quantized_k // 2, 64):
             var q_bits_lo_ptr: Pointer[
                 UInt8, origin_of(block_ptr[].q_bits_lo)
-            ] = block_ptr[].q_bits_lo.unsafe_ptr()
+            ] = block_ptr[].q_bits_lo.ptr()
             var q_packed_bits = q_bits_lo_ptr.unsafe_load[width=64](i)
 
             for j in range(2):
@@ -419,7 +419,7 @@ struct qgemm_Q6_K(QuantizedGemm):
         for i in range(0, _block_QK_K.quantized_k // 4, 32):
             var q_bits_hi_ptr: Pointer[
                 UInt8, origin_of(block_ptr[].q_bits_hi)
-            ] = block_ptr[].q_bits_hi.unsafe_ptr()
+            ] = block_ptr[].q_bits_hi.ptr()
             var q_packed_bits = q_bits_hi_ptr.unsafe_load[width=32](i)
 
             for j in range(4):
@@ -431,9 +431,9 @@ struct qgemm_Q6_K(QuantizedGemm):
         var sum = dot_product_QK_K[
             group_size=_block_Q6_K.group_size, b_zero_point=32
         ](
-            a_quant_data.unsafe_ptr(),
-            b_quant_data.unsafe_ptr(),
-            block_ptr[].q_scales.unsafe_ptr(),
+            a_quant_data.ptr(),
+            b_quant_data.ptr(),
+            block_ptr[].q_scales.ptr(),
         )
 
         var sumf = (

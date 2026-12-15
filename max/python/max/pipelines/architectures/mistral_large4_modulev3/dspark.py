@@ -86,7 +86,11 @@ from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import KVCacheParams
 from max.pipelines.lib import KVCacheConfig
-from max.pipelines.speculative import SpeculativeConfig, SpeculativeMethod
+from max.pipelines.speculative import (
+    SpeculativeConfig,
+    SpeculativeMethod,
+    artifact_draft_window,
+)
 from max.tensor import Tensor
 from max.tensor.sharding import Sharded
 from numpy.typing import NDArray
@@ -464,6 +468,7 @@ def build_dspark_kv_params(
     speculative: SpeculativeConfig | None = None,
     dtype: DType = DType.bfloat16,
     data_parallel_degree: int = 1,
+    artifact_export: bool = False,
 ) -> KVCacheParams:
     """Builds the drafter's own one-plane latent cache.
 
@@ -509,6 +514,14 @@ def build_dspark_kv_params(
         data_parallel_degree: Attention replicas, from
             ``pipeline_config.model.data_parallel_degree`` -- the target's own
             value, for the same reason as the config.
+        artifact_export: Whether the pipeline is built for a pipeline
+            artifact, whose leaf keeps only ``config.window`` positions
+            (:func:`~max.pipelines.speculative.artifact_draft_window`). That
+            window is enough. Each block reads the ``config.window`` slots
+            that end at its anchor. The anchor is the last row that the
+            step's materialize wrote, so it is never below the step's first
+            query, and the cache keeps every position within the window of
+            that query.
 
     Returns:
         The drafter's cache leaf.
@@ -535,9 +548,9 @@ def build_dspark_kv_params(
         data_parallel_degree=data_parallel_degree,
         speculative_method=method,
         num_draft_tokens=drafts,
-        # No ``window_size``: the window is a read policy (which slots a block
-        # gathers), and a windowed leaf would evict pages the block window of a
-        # later step still reads.
+        window_size=artifact_draft_window(
+            config.window, artifact_export=artifact_export
+        ),
     )
     assert isinstance(leaf, KVCacheParams)
     return leaf

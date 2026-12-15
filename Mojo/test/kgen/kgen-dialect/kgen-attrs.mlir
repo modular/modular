@@ -691,3 +691,9 @@ kgen.generator @get_target_plugin_folds<t0: target>() {
   // expected is rejected at parse time; see kgen-errors.mlir.
   hlcf.return
 }
+
+// CHECK-LABEL: "test.trait_ref_roundtrip"
+// CHECK-SAME: ref = #kgen.trait_ref<[@"##__mojo_closure_mut__##"<7>, @PlainTrait]> : !kgen.type
+"test.trait_ref_roundtrip"() {
+  ref = #kgen.trait_ref<[@"##__mojo_closure_mut__##"<7>, @PlainTrait]> : !kgen.type
+} : () -> ()

@@ -20,10 +20,11 @@ selection to the sparse MLA decode:
 
 - `BlockSplitTopk[deterministic=True]` must give the same selection, column for
   column, and a bit-identical decode output on every launch. Where it takes
-  the deterministic cluster kernel, its selection must also equal, slot for
-  slot, the one the ranked streaming select it replaced writes through the
-  same scorer, bound and remap.
-- `BlockSplitTopk[]`, the default, promises neither; its differences are
+  the deterministic cluster kernel, its selection must also hold the same keys
+  per row as the ranked streaming select it replaced writes through the same
+  scorer, bound and remap; the cluster kernel writes them in column order, the
+  ranked select in score order, so the slots are compared as sets.
+- `BlockSplitTopk[False]`, the opt-out, promises neither; its differences are
   printed, not checked, since a launch may happen to agree.
 
 Every launch of either contract must also be a well-formed selection: no slot
@@ -44,6 +45,7 @@ SMs.
 from std.collections import OptionalReg, Set
 from std.math import align_up, ceildiv
 from std.memory import bitcast
+from std.builtin.sort import sort
 from std.random import rand, randn, seed
 from std.testing import assert_equal, assert_true
 
@@ -563,7 +565,7 @@ def _check_case(
     arm: Int,
     ctx: DeviceContext,
 ) raises:
-    var loose = _run_case[BlockSplitTopk[]](
+    var loose = _run_case[BlockSplitTopk[False]](
         batch_size, cache_len, q_len, frozen_cache_len, run_decode, arm, ctx
     )
     var strict = _run_case[BlockSplitTopk[True]](
@@ -574,18 +576,26 @@ def _check_case(
             batch_size, cache_len, q_len, frozen_cache_len, False, arm, ctx
         )
         var differ = 0
-        for i in range(len(strict.first_sel)):
-            if strict.first_sel[i] != ranked.first_sel[i]:
-                differ += 1
+        for row in range(len(strict.first_sel) // TOP_K):
+            var got = List[Int32](capacity=TOP_K)
+            var want = List[Int32](capacity=TOP_K)
+            for k in range(TOP_K):
+                got.append(strict.first_sel[row * TOP_K + k])
+                want.append(ranked.first_sel[row * TOP_K + k])
+            sort(got)
+            sort(want)
+            for k in range(TOP_K):
+                if got[k] != want[k]:
+                    differ += 1
         print(
             t"{name}: cluster against ranked select:"
-            t" {differ} of {len(strict.first_sel)} slots differ"
+            t" {differ} of {len(strict.first_sel)} sorted slots differ"
         )
         assert_equal(
             differ,
             0,
             String(
-                name, ": the cluster kernel's selection is not the ranked's"
+                name, ": the cluster kernel's keys are not the ranked select's"
             ),
         )
     print(

@@ -633,6 +633,14 @@ SERVE_METRICS: dict[str, SupportedInstruments] = {
         "max.dkv.load_with_plan_expired",
         description="dKV read leases that aged past their deadline before the load posted them, released as a miss rather than read. Counted per lease, so one load spanning several dKV instances can count more than one.",
     ),
+    "max.dkv.expired_leases_released": _create_counter(
+        "max.dkv.expired_leases_released",
+        description="dKV read leases of answered lookups the engine held past their deadline without a load, which the connector released on its per step poll rather than leaving them pinned until dKV's reader lease sweep. A rising rate means the engine answers lookups for requests it cannot admit yet. Counted per lease, like max.dkv.load_with_plan_expired.",
+    ),
+    "max.dkv.expired_lease_keys_released": _create_counter(
+        "max.dkv.expired_lease_keys_released",
+        description="The blocks the leases max.dkv.expired_leases_released counts had pinned on dKV until the connector released them.",
+    ),
     "max.dkv.peer_rounds_while_degraded": _create_counter(
         "max.dkv.peer_rounds_while_degraded",
         description="dKV lookups that found the co-located dKV down and still leased a loadable run from a peer the request's cache hint named. Read with max.dkv.prepare_load_degraded, which counts the lookups that left blocks to the co-located dKV, to see how much of a dKV restart the peers covered.",
@@ -2602,6 +2610,24 @@ class _AsyncMetrics:
         self.client.send_measurement(
             MaxMeasurement(
                 "max.dkv.load_with_plan_expired",
+                value,
+                self.extra_attributes,
+            ),
+        )
+
+    def dkv_expired_leases_released(self, value: int) -> None:
+        self.client.send_measurement(
+            MaxMeasurement(
+                "max.dkv.expired_leases_released",
+                value,
+                self.extra_attributes,
+            ),
+        )
+
+    def dkv_expired_lease_keys_released(self, value: int) -> None:
+        self.client.send_measurement(
+            MaxMeasurement(
+                "max.dkv.expired_lease_keys_released",
                 value,
                 self.extra_attributes,
             ),

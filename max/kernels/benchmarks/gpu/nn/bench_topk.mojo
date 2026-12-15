@@ -675,6 +675,7 @@ def bench_topk_topp_dist[
     temperature: Float32 = 1.0,
     logit_sigma: Float64 = 2.0,
     num_coop_blocks: Int = 0,
+    deterministic: Bool = False,
 ) raises:
     """Benchmarks the fused softmax + top-k/top-p sampler that spec decode uses.
 
@@ -743,6 +744,7 @@ def bench_topk_topp_dist[
                 TileTensor(logits_dev, row_major(batch_size, d)),
                 TileTensor(tokens_dev, row_major(batch_size)),
                 d,
+                deterministic=deterministic,
                 rng_seed=TileTensor(seed_dev, row_major(batch_size))
                 .as_unsafe_any_origin()
                 .as_imm(),
@@ -780,6 +782,8 @@ def bench_topk_topp_dist[
         emit_dist,
         "/coop=",
         num_coop_blocks,
+        "/deterministic=",
+        deterministic,
     )
 
     var num_bytes = in_size * size_of[dtype]()
@@ -1055,6 +1059,7 @@ def main() raises:
     # Blocks per row the single-CTA sampler splits into; 0 lets the launch size
     # the group from the device, 1 pins one block per row.
     var num_coop_blocks = arg_parse("num_coop_blocks", 0)
+    var deterministic = arg_parse("deterministic", False)
 
     var m = Bench()
     m.config.show_progress = False
@@ -1104,6 +1109,7 @@ def main() raises:
                         top_p=top_p,
                         logit_sigma=logit_sigma,
                         num_coop_blocks=num_coop_blocks,
+                        deterministic=deterministic,
                     )
 
                 # The pipeline feeds this kernel f32 logits today; bf16

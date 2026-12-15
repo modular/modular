@@ -192,10 +192,10 @@ module = "max._validation_hooks"
 disable_error_code = ["import-not-found"]
 
 # The speculative package cannot depend on `max.pipelines.lib` (lib imports
-# speculative), so drafter_export's TYPE_CHECKING and function-local lib
+# speculative), so sampleable_vocab's TYPE_CHECKING and function-local lib
 # imports have no stubs to follow.
 [[tool.mypy.overrides]]
-module = "max.pipelines.speculative.drafter_export"
+module = "max.pipelines.speculative.sampleable_vocab"
 disable_error_code = ["import-not-found"]
 
 # `block_pair_fixtures` depends on this fixture's target, so `fused_pair`'s
@@ -203,16 +203,6 @@ disable_error_code = ["import-not-found"]
 [[tool.mypy.overrides]]
 module = "block_proposal_fixtures"
 disable_error_code = ["import-not-found"]
-
-# Private MiniMax-M3 graph hooks diverge from the shared load_model template
-# signatures; suppress only the files that inherit those hooks.
-[[tool.mypy.overrides]]
-module = "minimax_m3.model"
-disable_error_code = ["misc"]
-
-[[tool.mypy.overrides]]
-module = "minimax_m3.eagle3_model"
-disable_error_code = ["override"]
 
 [tool.pydantic-mypy]
 init_forbid_extra = true

@@ -168,8 +168,8 @@ def _test_type_object_api(cpy: CPython) raises:
 def _helper_instantiate_derived_class(
     base_class: String, cpy: CPython
 ) raises -> PyObjectPtr:
-    """Create a derived class from one of the basic types and
-    then instantiate it.
+    """Creates a derived class from one of the basic types and
+    then instantiates it.
     """
     # Setup the environment for PyRun_String.
     var test_mod = cpy.PyModule_Create("test_mod")
@@ -321,7 +321,7 @@ def _test_module_object_api(cpy: CPython) raises:
 
     var funcs = Array[PyMethodDef, 1](fill={})
     # returns 0 on success, -1 on failure
-    assert_equal(cpy.PyModule_AddFunctions(mod, funcs.unsafe_ptr()), 0)
+    assert_equal(cpy.PyModule_AddFunctions(mod, funcs.ptr()), 0)
 
     var n = cpy.PyLong_FromSsize_t(0)
     var name = "n"
