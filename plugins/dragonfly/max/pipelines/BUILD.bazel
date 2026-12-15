@@ -1,0 +1,34 @@
+load("//bazel:api.bzl", "modular_py_library")
+load("//plugins/dragonfly/bazel:dragonfly_pipelines.bzl", "dragonfly_pipelines")
+
+package(default_visibility = ["//visibility:public"])
+
+modular_py_library(
+    name = "dragonfly_driver_plugins",
+    srcs = ["dragonfly_driver_plugins.py"],
+    imports = ["."],
+)
+
+# The MAX `pipelines` CLI (`generate` / `serve` / ...) wired for the QAIC
+# backend: the graph compiler resolves `--custom-extensions` QAIC kernels
+# against the QAIC mojo packages (`qaic_std`) instead of only the bundled base
+# packages.
+#
+#   ./bazelw run --config=local-ai100 \
+#     //plugins/dragonfly/max/pipelines:dragonfly_pipelines -- generate \
+#     --model-path openai-community/gpt2 \
+#     --quantization-encoding float16 \
+#     --custom-architectures "$(realpath \
+#       plugins/dragonfly/max/pipelines/architectures):gpt2" \
+#     --devices gpu --prompt "The capital of France is" --max-length 12
+#
+# fp16 is the only encoding the dragonfly kernels support, so it is passed
+# explicitly (the config layer would otherwise infer bfloat16 for a float32
+# checkpoint on an accelerator); the architecture embeds the dragonfly kernel
+# overlays in its graph specs, so no --custom-extensions flag is needed.
+dragonfly_pipelines(name = "dragonfly_pipelines")
+
+exports_files(
+    ["dragonfly_pipelines_main.py"],
+    visibility = ["//plugins/dragonfly:__subpackages__"],
+)

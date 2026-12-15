@@ -1,0 +1,85 @@
+load("//bazel:api.bzl", "mojo_test")
+
+package(default_visibility = ["//visibility:private"])
+
+# Every test deps the switched aliases, `//max:max_mojo` and `@mojo//:std`,
+# never this plugin's labels, so every package in a test's closure sees the
+# same `max`.
+_DEPS = [
+    "//max:max_mojo",
+    "@mojo//:std",
+]
+
+# `max._plugin.opencl` exists only when `//max:max_mojo` selects this
+# plugin's overlay. The overlay is HAL-only, and the constraint is a sufficient
+# gate because both plugin platforms turn HAL on with it.
+#
+# The device tests are the end-to-end checks through the HAL DeviceContext.
+# They are gated: without the platform, `has_accelerator()` is false and they
+# would pass vacuously. They also need the host's OpenCL runtime, which a
+# remote executor lacks and a sandbox hides when it is opened by absolute path,
+# so they run locally, and `manual` keeps them out of `//...`: run them through
+# `:device_tests`. The other tests need no device.
+_DEVICE_TESTS = [
+    "opencl_block_reduce.mojo",
+    "opencl_device_selection.mojo",
+    "opencl_device_visible.mojo",
+    "opencl_empty_context.mojo",
+    "opencl_kernel_args.mojo",
+    "opencl_launch_shapes.mojo",
+    "opencl_struct_args.mojo",
+    "opencl_subgroup_vector_add.mojo",
+    "opencl_vector_add.mojo",
+]
+
+# TODO(opencl): remove once aggregate kernel parameters are passed
+# `byval`. The Intel CPU runtime's compiler crashes on a direct aggregate
+# parameter whose second or later member is read (docs/spirv.md).
+_NOT_ON_INTEL_CPU_TESTS = [
+    "opencl_struct_args.mojo",
+]
+
+# Extra compatibility per test, beyond the OpenCL accelerator itself.
+_DEVICE_COMPATIBILITY = {
+    src: select({
+        "//plugins/opencl:intel_cpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    })
+    for src in _NOT_ON_INTEL_CPU_TESTS
+}
+
+# The sub-group tests pin a sub-group size the B580 supports (16 or 32), so
+# they are compatible only with the B580 device. See docs/subgroups.md.
+# TODO(opencl): drop this once PoCL's sub-group support is checked on
+# device.
+_B580_ONLY_TESTS = [
+    "opencl_subgroup_vector_add.mojo",
+    "test_opencl_subgroup_spirv_codegen.mojo",
+]
+
+[
+    mojo_test(
+        name = src + ".test",
+        srcs = [src],
+        tags = [
+            "local",
+            "manual",
+            "no-remote",
+            "no-sandbox",
+        ] if src in _DEVICE_TESTS else [],
+        target_compatible_with = [
+            "//plugins/opencl:opencl_accelerator",
+        ] + _DEVICE_COMPATIBILITY.get(src, []) + (
+            ["//plugins/opencl:bmg_g21"] if src in _B580_ONLY_TESTS else []
+        ),
+        deps = _DEPS,
+    )
+    for src in glob(["*.mojo"])
+]
+
+# Runs the manual device tests: name it with a `--config=opencl-*` config.
+test_suite(
+    name = "device_tests",
+    tags = ["manual"],
+    tests = [src + ".test" for src in _DEVICE_TESTS],
+)

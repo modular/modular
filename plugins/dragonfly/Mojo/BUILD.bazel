@@ -1,0 +1,64 @@
+load("//bazel:api.bzl", "modular_shared_library")
+load("//bazel:tablegen.bzl", "gentbl_modular_passes", "td_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# Tablegen for the plugin's MLIR passes. Generates DragonflyPasses.h.inc into
+# include/Mojo/ (mirroring the monorepo's KGENPasses.h.inc layout); the
+# public header lives at include/Mojo/ToolCommon/DragonflyPasses.h so consumers
+# write `#include "Mojo/ToolCommon/DragonflyPasses.h"`.
+td_library(
+    name = "DragonflyPassesTdFiles",
+    srcs = ["include/Mojo/DragonflyPasses.td"],
+    includes = ["include"],
+    deps = [
+        "@llvm-project//mlir:PassBaseTdFiles",
+    ],
+)
+
+gentbl_modular_passes(
+    name = "DragonflyPassesIncGen",
+    td_file = "include/Mojo/DragonflyPasses.td",
+    deps = [
+        ":DragonflyPassesTdFiles",
+    ],
+)
+
+# build command from monorepo
+# ./bazelw build //plugins/dragonfly/Mojo:mojo-compiler-plugin
+modular_shared_library(
+    name = "mojo-compiler-plugin",
+    srcs = glob(["lib/**/*.cpp"]),
+    hdrs = glob([
+        "include/Mojo/**/*.h",
+        "lib/Compiler/**/*.h",
+        "lib/KGENToLLVM/**/*.h",
+    ]),
+    defines = [
+        "MODULAR_ASYNCRT_MAX_PROFILING_LEVEL=0000000",
+    ],
+    dynamic_deps = [
+        "@llvm-project//llvm:LLVM",
+        "//AsyncRT:RuntimeGlobals",
+        "//Mojo:KGENPassCLOptions",
+        "//Support:Globals",
+        "//bazel/internal:MLIR",
+    ],
+    includes = ["include"],
+    target_compatible_with = ["//:linux_x86_64"],
+    deps = [
+        ":DragonflyPassesIncGen",
+        "//Mojo:HostBackend",
+        "//Mojo:KGENToLLVM",
+        "//Mojo:Support",
+        "//Mojo:TargetBackend.headers",
+        "//Mojo:TargetLowering",
+        "//Mojo:TargetTraits",
+        "//Mojo:ToolCommon",
+        "//Support:Buffer",
+        "//Support:Filesystem",
+        "//Support:SymbolExport",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:Support",
+    ],
+)

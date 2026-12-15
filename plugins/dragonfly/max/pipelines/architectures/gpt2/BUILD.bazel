@@ -1,0 +1,30 @@
+load("@rules_python//python:defs.bzl", "py_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# Dragonfly GPT-2 text-generation architecture. Registered out-of-tree via
+# ``--custom-architectures`` (the module exposes ``ARCHITECTURES``); built on
+# ModuleV3 from stock ops so the QAIC kernel overlays satisfy every op.
+py_library(
+    name = "gpt2",
+    srcs = glob(["**/*.py"]),
+    imports = [".."],  # exposes the parent so `import gpt2` resolves
+    tags = [
+        # FIXME (SDLC-4326)
+        "no-mypy",
+    ],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/context",
+        "//max/python/max/pipelines/kv_cache",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
+    ],
+)

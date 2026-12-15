@@ -1,0 +1,13 @@
+package(default_visibility = ["//visibility:private"])
+
+# Aggregator. Subdirectories mirror the monorepo's `Mojo/test/` layout:
+# KGEN-dialect tests live under `kgen/`, mojo integration tests under
+# `mojo-integration/`. List each package's `:all` test_suite here.
+test_suite(
+    name = "suite",
+    tests = [
+        "//plugins/dragonfly/Mojo/test/kgen:suite",
+        "//plugins/dragonfly/Mojo/test/mojo-integration:suite",
+    ],
+    visibility = ["//:__pkg__"],
+)

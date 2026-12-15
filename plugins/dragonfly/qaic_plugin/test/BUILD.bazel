@@ -1,0 +1,187 @@
+load("//bazel:api.bzl", "mojo_library")
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
+load(
+    "//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl",
+    "mojo_dragonfly_compile_suite",
+    "mojo_dragonfly_compile_test",
+    "mojo_dragonfly_test",
+)
+
+package(default_visibility = ["//visibility:private"])
+
+# Tensor-parallel matmul + collective tests. Same constraints as the QCCL
+# tests — 2 ranks on devices 0 and 1 — so they're 2-device, exclusive, and
+# manual.
+_TP_TESTS = [
+    "test_qaic_tp_row_parallel_all_reduce.mojo",
+    "test_qaic_tp_column_parallel_all_gather.mojo",
+    "test_qaic_tp_mlp.mojo",
+]
+
+# Copies and waits between two devices.
+_CROSS_DEVICE_TESTS = [
+    "test_qaic_async_d2d.mojo",
+]
+
+# Every test that rendezvouses 2 ranks across 2 devices.
+_TWO_DEVICE_TESTS = _TP_TESTS + _CROSS_DEVICE_TESTS
+
+# 4-rank tensor-parallel tests — same patterns as _TP_TESTS, across 4 devices.
+_TP4_TESTS = [
+    "test_qaic_tp4_row_parallel_all_reduce.mojo",
+    "test_qaic_tp4_column_parallel_all_gather.mojo",
+    "test_qaic_tp4_mlp.mojo",
+    "test_qaic_tp4_gemma4_layer.mojo",
+]
+
+# Every multi-device test (exclusive + manual, regardless of device count).
+_MULTI_DEVICE_TESTS = _TWO_DEVICE_TESTS + _TP4_TESTS
+
+# Manual only tests
+_MANUAL_TESTS = [
+    # Fatal error resets the device,
+    # preventing usage for a brief O(seconds) time
+    "test_qaic_assert.mojo",
+    "test_qaic_assert_multithread.mojo",
+    "test_qaic_repro_qs_error.mojo",
+    # Device-graph creation vs dispatch vs execution micro-benchmarks.
+    # Timing + print-heavy; run by hand, not under `//...`.
+    "test_qaic_device_graph_bench.mojo",
+    # Failing after 1.23.0.26 SDK update, only on CI
+    "test_qaic_device_graph.mojo",
+] + _MULTI_DEVICE_TESTS
+
+# Gate only these runs in order to keep compiling them under the HAL, which has
+# no device graphs to run.
+_DEVICE_GRAPH_TESTS = [
+    "test_qaic_device_graph.mojo",
+    "test_qaic_device_graph_bench.mojo",
+]
+
+# Keep these legacy-only in order to skip them under the HAL. They drive QCCL,
+# JIT streams and semaphores through the legacy host API, which doesn't link
+# under the HAL DeviceContext.
+_LEGACY_HOST_API_TESTS = _TP_TESTS + _TP4_TESTS + [
+    # These drive the JIT host API, which only legacy DC serves.
+    "test_qaic_buffer_mapping.mojo",
+    "test_qaic_jit_workflow.mojo",
+]
+
+# Tests that do not depend on the qaic_test_utils package — kept separate
+# so a broken helper doesn't block builds of standalone NPU tests.
+_NO_TEST_UTILS = [
+    "test_elementwise_npu.mojo",
+]
+
+# Extra environment per test.
+_TEST_ENV = {
+    "test_qaic_async_d2d.mojo": {"QAIC_ASYNC_D2H": "1"},
+    "test_qaic_async_d2h.mojo": {"QAIC_ASYNC_D2H": "1"},
+}
+
+# All test sources, shared by the run-tests loop and the compile-only loop
+# below.
+_ALL_TESTS = glob(["*.mojo"])
+
+mojo_library(
+    name = "common",
+    srcs = ["common/__init__.mojo"],
+    validate_missing_docs = False,
+    visibility = [
+        "//plugins/dragonfly/internal:__subpackages__",
+        "//plugins/dragonfly/qaic_plugin/test:__subpackages__",
+    ],
+    deps = [
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
+        "@mojo//:std",
+    ],
+)
+
+[
+    mojo_dragonfly_test(
+        name = src + ".test",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        env = _TEST_ENV.get(src, {}),
+        legacy_only = src in _LEGACY_HOST_API_TESTS + _DEVICE_GRAPH_TESTS,
+        qaic_device_count = (
+            4 if src in _TP4_TESTS else (2 if src in _TWO_DEVICE_TESTS else 1)
+        ),
+        tags = (
+            (["manual"] if src in _MANUAL_TESTS else [])
+        ),
+        deps = (
+            ([] if src in _NO_TEST_UTILS else [
+                "//plugins/dragonfly/qaic_plugin/test/qaic_test_utils",
+            ]) + [
+                "//max:layout",
+                "//max:max_mojo",
+                ":common",
+            ]
+        ),
+    )
+    for src in _ALL_TESTS
+]
+
+test_suite(name = "suite")
+
+# Compile-only smoke coverage: builds every test, never runs it. The accelerator
+# follows the active config: aic100 (`--config=local-ai100`) or aic200
+# (`--config=local-ai200`).
+[
+    mojo_dragonfly_compile_test(
+        name = src + ".compile",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        legacy_only = src in _LEGACY_HOST_API_TESTS,
+        deps = (
+            ([] if src in _NO_TEST_UTILS else [
+                "//plugins/dragonfly/qaic_plugin/test/qaic_test_utils",
+            ]) + [
+                "//max:layout",
+                "//max:max_mojo",
+                ":common",
+            ]
+        ),
+    )
+    for src in _ALL_TESTS
+]
+
+mojo_dragonfly_compile_suite(
+    name = "compile",
+    legacy_only_targets = [src + ".compile" for src in _LEGACY_HOST_API_TESTS],
+    targets = [
+        src + ".compile"
+        for src in _ALL_TESTS
+        if src not in _LEGACY_HOST_API_TESTS
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Forwarders, so the documented labels keep working now that the tests they
+# name live in subpackages. `qccl_tests` selects no QCCL test, and never has:
+# every one of them is manual, and the list this suite replaced filtered manual
+# tests out.
+test_suite(
+    name = "qccl_tests",
+    tests = ["//plugins/dragonfly/qaic_plugin/test/qccl:suite"],
+    visibility = ["//visibility:public"],
+)
+
+test_suite(
+    name = "qshmem_tests",
+    tests = ["//plugins/dragonfly/qaic_plugin/test/qshmem:qshmem_tests"],
+    visibility = ["//visibility:public"],
+)
+
+test_suite(
+    name = "tp_tests",
+    tests = [src + ".test" for src in _TP_TESTS],
+    visibility = ["//visibility:public"],
+)
+
+test_suite(
+    name = "tp4_tests",
+    tests = [src + ".test" for src in _TP4_TESTS],
+    visibility = ["//visibility:public"],
+)

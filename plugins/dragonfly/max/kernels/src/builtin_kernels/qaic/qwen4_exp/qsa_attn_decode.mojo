@@ -1,0 +1,662 @@
+# ===----------------------------------------------------------------------=== #
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the MAX License:
+# https://modular.com/legal/max-license
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ===----------------------------------------------------------------------=== #
+"""Selected-token attention for the Qwen3.8 QSA layer at decode, on HVX."""
+
+from std.math import ceildiv, iota
+from std.memory import bitcast
+from std.sys import size_of
+
+from qaic_std.sync import _syncht, sync_hvx_and_dma_threads
+from qaic_std.target import is_hvx, npu_core_idx, npu_thread_idx
+
+from ..attention.fa_decode_hvx_ragged_paged import (
+    _dec_accum_chunk,
+    _dec_init_state,
+    _dec_mma_pv,
+    _dec_partial_weights,
+    _dec_qk_packed,
+    _dec_softmax,
+)
+from ..attention.msa_prefill import _msa_submit_selected_tile
+from ..attention.qsa.block_score import (
+    QSA_SCORE_DMA_THREAD,
+    QSA_SCORE_NUM_HVX_THREADS,
+)
+from ..glm53.dsa_decode_core import _dma, _vt
+from ..glm53.layer_trace import (
+    ST_QL_ATTN_BLOCKS,
+    ST_QL_ATTN_MERGE,
+    glm53_stamp,
+)
+from ..softmax.exp import exp_approx, exp_approx_fp32, rcp_approx_fp32
+from ..softmax.reduce import reduce_max
+from ..utils import DMAOps
+from .vtcm_map import RESIDENT_BASE
+
+comptime _F32P = Pointer[Float32, MutUnsafeAnyOrigin]
+comptime _F16P = Pointer[Float16, MutUnsafeAnyOrigin]
+comptime _I32P = Pointer[Int32, MutUnsafeAnyOrigin]
+comptime _U32P = Pointer[UInt32, MutUnsafeAnyOrigin]
+comptime _U8P = Pointer[UInt8, MutUnsafeAnyOrigin]
+
+comptime _BASE = 4096
+"""Past the 128 bytes the HMX bias init writes at the VTCM base."""
+comptime _NT = QSA_SCORE_NUM_HVX_THREADS
+comptime _KEY_GROUP = 32
+"""Keys one `_dec_qk_packed` call scores."""
+comptime _NEG = Float32(-1.0e30)
+comptime _LUT_WORDS = 8208
+"""Page-table words one row's VTCM copy holds (`_MSA_MAX_PAGES_PER_SEQ`)."""
+comptime _MAX_CORES = 16
+"""Partials per head in the m / l tables."""
+
+comptime _MERGE_UNITS = 8
+"""Row slices one pass of the merge stage loads, merges and stores together."""
+comptime _META_ROWS = 256
+"""Rows whose counts and cache lengths one pass of the partial stage stages."""
+
+comptime QSA_ATTN_FULL_POOLS = 512
+"""Pools of 4 keys a full selection holds (`TOP_K` blocks)."""
+
+
+@always_inline
+def qsa_attn_partial_row_floats(n_q: Int, head_dim: Int) -> Int:
+    """Fp32 words of one row's partial exchange region: `[core][n_q][D]` O
+    for `_MAX_CORES` cores, then m `[n_q][16]` (64 words), then l `[n_q][16]`
+    (64 words)."""
+    return _MAX_CORES * n_q * head_dim + 128
+
+
+@always_inline
+def _per_core[num_cores: Int](count: Int) -> Int:
+    """Keys per core: whole 4-token pools, `ceil(full pools / cores)` each."""
+    return 4 * ceildiv(count // 4, num_cores)
+
+
+@always_inline
+def _core_range[num_cores: Int](count: Int, core: Int, mut lo: Int) -> Int:
+    """The first key `lo` and the key count of core `core`'s slice of a
+    `count`-key selection; the core holding the last whole pool also takes the
+    tail, and cores past it get none."""
+    var per = _per_core[num_cores](count)
+    var pooled = 4 * (count // 4)
+    lo = core * per
+    if per == 0:
+        lo = 0
+        return count if core == 0 else 0
+    if lo >= pooled:
+        return 0
+    var hi = count if (core + 1) * per >= pooled else (core + 1) * per
+    return hi - lo
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _masked_max(sp: _F32P, key_begin: Int, valid: Int) -> Float32:
+    """Max of the first `valid` of the 32 scores at `sp[key_begin]`: the rest
+    hold the scores of rows this core did not load."""
+    comptime LANE = iota[DType.int32, 32]()
+    var v = sp.unsafe_load[width=32, alignment=128](key_begin)
+    v = LANE.lt(SIMD[DType.int32, 32](valid)).select(
+        v, SIMD[DType.float32, 32](_NEG)
+    )
+    return reduce_max(v)[0]
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _attn_parts[
+    n_q: Int, D: Int, PARTS: Int
+](
+    q: _F16P,
+    k: _F16P,
+    v: _F16P,
+    sp: _F32P,
+    pm: _F32P,
+    pl: _F32P,
+    pv: _F32P,
+    n: Int,
+    tid: Int,
+    scale: Float32,
+    tile_rows: Int,
+):
+    """HVX thread `tid`'s 32-key parts `p = tid, tid + _NT, ...` of the core's
+    tile, for all `n_q` heads: init each part's (m, l, O) state, then packed
+    QK, softmax and PV over its live keys."""
+    comptime D_VEC = D // 64
+    for p in range(tid, PARTS, _NT):
+        _dec_init_state[D, D_VEC, PARTS](n_q, p, pm, pl, pv)
+        var nk = min(n - _KEY_GROUP * p, _KEY_GROUP)
+        if nk > 0:
+            var kb = _KEY_GROUP * p
+            comptime for g in range(n_q):
+                var spg = sp.unsafe_offset(g * tile_rows)
+                _ = _dec_qk_packed[D, D_VEC, 0](
+                    k, q.unsafe_offset(g * D), spg, kb, scale, 0
+                )
+                var m = _masked_max(spg, kb, nk)
+                var l = Float32(0)
+                _dec_softmax(spg, kb, kb + nk, m, l)
+                var po = Array[SIMD[DType.float32, 64], D_VEC](
+                    fill=SIMD[DType.float32, 64](0)
+                )
+                _dec_mma_pv[D, D_VEC, PARTS, True, True](
+                    v, spg, kb, kb + nk, po, pm, pl, pv, g, p, m, l, Float32(1)
+                )
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _attn_combine[
+    n_q: Int, D: Int, PARTS: Int
+](
+    pm: _F32P,
+    pl: _F32P,
+    pv: _F32P,
+    out_o: _F32P,
+    out_m: _F32P,
+    out_l: _F32P,
+    core: Int,
+    tid: Int,
+):
+    """Combines the core's `PARTS` states per head into one partial: O at
+    `out_o[g * D]` in natural channel order (the PV accumulator is in the
+    MAC's even/odd lane order, undone here)."""
+    comptime D_VEC = D // 64
+    comptime for g in range(n_q):
+        var M = Float32(0)
+        var L = Float32(0)
+        var w = Array[Float32, PARTS](fill=Float32(0))
+        _dec_partial_weights[NPART=PARTS, MS_STRIDE=1](
+            pm, pl, g * PARTS, M, L, w
+        )
+        if tid == 0:
+            out_m[g * _MAX_CORES + core] = M
+            out_l[g * _MAX_CORES + core] = L
+        for vi in range(tid, D_VEC, _NT):
+            var acc = _dec_accum_chunk[NPART=PARTS, PART_STRIDE=D](
+                pv, g * PARTS, vi, w
+            )
+            var chans = acc.slice[32, offset=0]().interleave(
+                acc.slice[32, offset=32]()
+            )
+            out_o.unsafe_store[width=64](g * D + vi * 64, chans)
+
+
+@always_inline
+def _gather_row[
+    D: Int
+](
+    thread_id: UInt32,
+    t: Int,
+    n: Int,
+    lo: Int,
+    cl: Int,
+    o_ids: Int,
+    o_lut: Int,
+    o_q: Int,
+    o_k: Int,
+    o_v: Int,
+    selection: _I32P,
+    kv_lut: _U32P,
+    q: _F16P,
+    kv_blocks: _F16P,
+    width: Int,
+    lut_stride: Int,
+    qbytes: Int,
+    page_size: Int,
+    num_layers: Int,
+    layer_idx: Int,
+):
+    """DMA thread only: row `t`'s selected ids, page table and q into the VTCM
+    at `o_ids`, `o_lut`, `o_q`, then its `n` K and V rows into `o_k`, `o_v`,
+    waiting for every copy it issues."""
+    var tid = Int(thread_id)
+    var pages = min(cl // page_size + 1, _LUT_WORDS)
+    var h_ids = _dma(tid, o_ids, Int(selection) + (t * width + lo) * 4, n * 4)
+    var h_lut = _dma(tid, o_lut, Int(kv_lut) + t * lut_stride * 4, pages * 4)
+    var h_q = _dma(tid, o_q, Int(q) + t * qbytes, qbytes)
+    _ = DMAOps.wait(h_ids)
+    _ = DMAOps.wait(h_lut)
+    _ = DMAOps.wait(h_q)
+    var h_kv = _msa_submit_selected_tile[D, 1](
+        thread_id,
+        ImmPointer[Float16, ImmUntrackedOrigin](
+            unsafe_from_address=Int(kv_blocks)
+        ),
+        ImmPointer[UInt32, ImmUntrackedOrigin](unsafe_from_address=o_lut),
+        ImmPointer[Int32, ImmUntrackedOrigin](unsafe_from_address=o_ids),
+        page_size,
+        0,
+        layer_idx,
+        num_layers,
+        n,
+        MutPointer[UInt8, MutUntrackedOrigin](unsafe_from_address=o_k),
+        MutPointer[UInt8, MutUntrackedOrigin](unsafe_from_address=o_v),
+        ImmPointer[Float16, ImmUntrackedOrigin].unsafe_dangling(),
+        ImmPointer[UInt32, ImmUntrackedOrigin].unsafe_dangling(),
+        MutPointer[Float16, MutUntrackedOrigin].unsafe_dangling(),
+        MutPointer[Float16, MutUntrackedOrigin].unsafe_dangling(),
+    )
+    _ = DMAOps.wait(h_kv)
+
+
+@inline(.never)
+def qsa_attn_decode_partial_stage[
+    num_cores: Int,
+    n_q: Int,
+    head_dim: Int,
+    width: Int,
+](
+    q: _F16P,
+    kv_blocks: _F16P,
+    partials: _F32P,
+    selection: _I32P,
+    counts: _I32P,
+    kv_lut: _U32P,
+    cache_lengths: _U32P,
+    rows: Int,
+    lut_stride: Int,
+    num_layers: Int,
+    layer_idx: Int,
+    scale: Float32,
+    page_size: Int,
+):
+    """Each core's partial of every decode row's selected attention (row `t` is
+    sequence `t`): gathers its slice of the selection's K and V into VTCM."""
+    comptime D = head_dim
+    comptime assert D % 64 == 0 and n_q <= 4 and num_cores <= _MAX_CORES
+    comptime FULL = (width - 3) // 4
+    comptime KEYS_MAX = _per_core_const[num_cores, FULL]() + (width - 4 * FULL)
+    comptime PARTS = ceildiv(KEYS_MAX, _KEY_GROUP)
+    comptime TILE = PARTS * _KEY_GROUP
+    comptime QB = n_q * D * 2
+    comptime QSTRIDE = (QB + 2047) // 2048 * 2048
+    comptime SP_BYTES = (n_q * TILE * 4 + 2047) // 2048 * 2048
+    comptime PV_BYTES = (n_q * PARTS * D * 4 + 2047) // 2048 * 2048
+    comptime O_META = _BASE
+    comptime O_IDS = O_META + 2048
+    comptime O_Q = O_IDS + 2048
+    comptime O_SP = O_Q + 2 * QSTRIDE
+    comptime O_PM = O_SP + SP_BYTES
+    comptime O_PL = O_PM + 2 * 512
+    comptime O_PV = O_PL + 2 * 512
+    comptime O_LUT = O_PV + 2 * PV_BYTES
+    comptime O_K = (O_LUT + _LUT_WORDS * 4 + 2047) // 2048 * 2048
+    comptime KT_BYTES = TILE * D * 2
+    comptime O_V = O_K + 2 * KT_BYTES
+    comptime assert n_q * PARTS * 4 <= 512, "state scalars fit"
+    comptime assert KEYS_MAX <= TILE
+    comptime assert 2 * _META_ROWS * 4 <= 2048, "the row metadata fits"
+    comptime assert (
+        O_V + 2 * KT_BYTES <= RESIDENT_BASE
+    ), "the selected attention's VTCM reaches the resident slots"
+
+    var thread_id = UInt32(npu_thread_idx())
+    var hvx = is_hvx(Int(thread_id))
+    var dma = thread_id == QSA_SCORE_DMA_THREAD
+    if not hvx and not dma:
+        return
+    var tid = Int(thread_id)
+    var core = Int(npu_core_idx())
+
+    var meta = _I32P(unsafe_from_address=_vt(O_META))
+    var k_vt = _F16P(unsafe_from_address=_vt(O_K))
+    var v_vt = _F16P(unsafe_from_address=_vt(O_V))
+    var q_vt = _F16P(unsafe_from_address=_vt(O_Q))
+    var sp = _F32P(unsafe_from_address=_vt(O_SP))
+    var pm = _F32P(unsafe_from_address=_vt(O_PM))
+    var pl = _F32P(unsafe_from_address=_vt(O_PL))
+    var pv = _F32P(unsafe_from_address=_vt(O_PV))
+    var row_floats = qsa_attn_partial_row_floats(n_q, D)
+
+    for base in range(0, rows, _META_ROWS):
+        var m = min(_META_ROWS, rows - base)
+        if dma:
+            var h0 = _dma(tid, _vt(O_META), Int(counts) + base * 4, m * 4)
+            var h1 = _dma(
+                tid,
+                _vt(O_META) + _META_ROWS * 4,
+                Int(cache_lengths) + base * 4,
+                m * 4,
+            )
+            _ = DMAOps.wait(h0)
+            _ = DMAOps.wait(h1)
+        sync_hvx_and_dma_threads(thread_id)
+        if dma:
+            var lo = 0
+            var n = _core_range[num_cores](Int(meta[0]), core, lo)
+            if n > 0:
+                _gather_row[D](
+                    thread_id,
+                    base,
+                    n,
+                    lo,
+                    Int(meta[_META_ROWS]),
+                    _vt(O_IDS),
+                    _vt(O_LUT),
+                    _vt(O_Q),
+                    _vt(O_K),
+                    _vt(O_V),
+                    selection,
+                    kv_lut,
+                    q,
+                    kv_blocks,
+                    width,
+                    lut_stride,
+                    QB,
+                    page_size,
+                    num_layers,
+                    layer_idx,
+                )
+        sync_hvx_and_dma_threads(thread_id)
+        for r in range(m):
+            var cur = r & 1
+            var nxt = cur ^ 1
+            if dma and r + 1 < m:
+                var lo = 0
+                var n = _core_range[num_cores](Int(meta[r + 1]), core, lo)
+                if n > 0:
+                    _gather_row[D](
+                        thread_id,
+                        base + r + 1,
+                        n,
+                        lo,
+                        Int(meta[_META_ROWS + r + 1]),
+                        _vt(O_IDS),
+                        _vt(O_LUT),
+                        _vt(O_Q) + nxt * QSTRIDE,
+                        _vt(O_K) + nxt * KT_BYTES,
+                        _vt(O_V) + nxt * KT_BYTES,
+                        selection,
+                        kv_lut,
+                        q,
+                        kv_blocks,
+                        width,
+                        lut_stride,
+                        QB,
+                        page_size,
+                        num_layers,
+                        layer_idx,
+                    )
+            if hvx:
+                var lo = 0
+                var n = _core_range[num_cores](Int(meta[r]), core, lo)
+                _attn_parts[n_q, D, PARTS](
+                    q_vt.unsafe_offset(cur * (QSTRIDE // 2)),
+                    k_vt.unsafe_offset(cur * (TILE * D)),
+                    v_vt.unsafe_offset(cur * (TILE * D)),
+                    sp,
+                    pm.unsafe_offset(cur * 128),
+                    pl.unsafe_offset(cur * 128),
+                    pv.unsafe_offset(cur * (PV_BYTES // 4)),
+                    n,
+                    tid,
+                    scale,
+                    TILE,
+                )
+                if r > 0:
+                    var prow = partials.unsafe_offset(
+                        (base + r - 1) * row_floats
+                    )
+                    _attn_combine[n_q, D, PARTS](
+                        pm.unsafe_offset(nxt * 128),
+                        pl.unsafe_offset(nxt * 128),
+                        pv.unsafe_offset(nxt * (PV_BYTES // 4)),
+                        prow.unsafe_offset(core * n_q * D),
+                        prow.unsafe_offset(_MAX_CORES * n_q * D),
+                        prow.unsafe_offset(_MAX_CORES * n_q * D + 64),
+                        core,
+                        tid,
+                    )
+            sync_hvx_and_dma_threads(thread_id)
+        if hvx:
+            var last = (m - 1) & 1
+            var prow = partials.unsafe_offset((base + m - 1) * row_floats)
+            _attn_combine[n_q, D, PARTS](
+                pm.unsafe_offset(last * 128),
+                pl.unsafe_offset(last * 128),
+                pv.unsafe_offset(last * (PV_BYTES // 4)),
+                prow.unsafe_offset(core * n_q * D),
+                prow.unsafe_offset(_MAX_CORES * n_q * D),
+                prow.unsafe_offset(_MAX_CORES * n_q * D + 64),
+                core,
+                tid,
+            )
+    # The partials are HVX stores to DDR, read by DMA behind the layer's
+    # global barrier, which fences only its last arriver: each thread drains
+    # its own stores.
+    if hvx:
+        _syncht()
+    glm53_stamp(ST_QL_ATTN_BLOCKS)
+
+
+@always_inline
+def _per_core_const[num_cores: Int, full: Int]() -> Int:
+    """`_per_core` at compile time: keys per core of a full selection."""
+    return 4 * ceildiv(full, num_cores)
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _merge_slice[
+    n_q: Int, D: Int, NC: Int
+](
+    ostg: _F32P,
+    mb: _F32P,
+    lb: _F32P,
+    wb: _F32P,
+    gate: _F16P,
+    dst: _F16P,
+    base: Int,
+):
+    """Output dims `[base, base + 48)` of one row: merges the `NC` partials
+    staged in `ostg[core][64]` (lane `l` is dim `base + l`; lanes past 48
+    unused) with the per-head weights from the m / l tables `mb`, `lb`."""
+    comptime LANE = iota[DType.int32, 32]()
+    comptime NEG = SIMD[DType.float32, 32](_NEG)
+    var h0 = base // D
+    var h1 = min(h0 + 1, n_q - 1)
+    var ok = LANE.lt(SIMD[DType.int32, 32](NC))
+    var invs = Array[Float32, 2](fill=Float32(0))
+    for hh in range(2):
+        var h = h0 if hh == 0 else h1
+        var mv = ok.select(mb.unsafe_load[width=32, alignment=128](h * 32), NEG)
+        var M = reduce_max(mv)[0]
+        var w = ok.select(
+            exp_approx(mv - SIMD[DType.float32, 32](M)),
+            SIMD[DType.float32, 32](0),
+        )
+        wb.unsafe_store[width=32, alignment=128](h * 32, w)
+        var lv = lb.unsafe_load[width=32, alignment=128](h * 32)
+        var L = (ok.select(lv, SIMD[DType.float32, 32](0)) * w).reduce_add()
+        invs[hh] = (Float32(1) / L) if L > 0 else Float32(0)
+    for half in range(2):
+        var d = SIMD[DType.int32, 32](base + 32 * half) + LANE
+        var in_h1 = d.ge(SIMD[DType.int32, 32]((h0 + 1) * D))
+        var acc = SIMD[DType.float32, 32](0)
+        for j in range(NC):
+            var w0 = SIMD[DType.float32, 32](wb[h0 * 32 + j])
+            var w1 = SIMD[DType.float32, 32](wb[h1 * 32 + j])
+            acc += ostg.unsafe_load[width=32, alignment=128](
+                j * 64 + 32 * half
+            ) * (in_h1.select(w1, w0))
+        acc = acc * in_h1.select(
+            SIMD[DType.float32, 32](invs[1]), SIMD[DType.float32, 32](invs[0])
+        )
+        var attn = acc.cast[DType.float16]().cast[DType.float32]()
+        var gv = gate.unsafe_load[width=32, alignment=64](32 * half).cast[
+            DType.float32
+        ]()
+        var s = rcp_approx_fp32(
+            exp_approx_fp32(-gv.clamp(-30.0, 30.0))
+            + SIMD[DType.float32, 32](1.0)
+        )
+        var o = (attn * s.cast[DType.float16]().cast[DType.float32]()).cast[
+            DType.float16
+        ]()
+        dst.unsafe_store[alignment=64](32 * half, o)
+
+
+@inline(.never)
+def qsa_attn_decode_merge_gate_stage[
+    num_cores: Int,
+    n_q: Int,
+    head_dim: Int,
+](partials: _F32P, qg: _F16P, gated: _F16P, rows: Int,):
+    """`gated = merge(partials) * sigmoid(gate)` over `[rows, n_q * D]`: core
+    `c` takes output dims `[48 c, 48 c + 48)` of each row."""
+    comptime D = head_dim
+    comptime Q = n_q * D
+    comptime IN = 2 * Q
+    comptime SL = 48
+    comptime assert (
+        num_cores <= _MAX_CORES
+        and _MAX_CORES % num_cores == 0
+        and Q == _MAX_CORES * SL
+    )
+    comptime RATIO = _MAX_CORES // num_cores
+    comptime SLOT = 8192
+    comptime O_OSTG = 0
+    comptime O_MB = O_OSTG + _MAX_CORES * 256
+    comptime O_LB = O_MB + 512
+    comptime O_WB = O_LB + 512
+    comptime O_GB = O_WB + 512
+    comptime O_OUT = O_GB + 256
+    comptime assert O_OUT + 128 <= SLOT
+    comptime HANDLES = 6
+    var thread_id = UInt32(npu_thread_idx())
+    var hvx = is_hvx(Int(thread_id))
+    var dma = thread_id == QSA_SCORE_DMA_THREAD
+    if not hvx and not dma:
+        return
+    var tid = Int(thread_id)
+    var core = Int(npu_core_idx())
+    var row_floats = qsa_attn_partial_row_floats(n_q, D)
+
+    # Unit `u` is row `u // RATIO`, slice `u % RATIO`: a core takes `RATIO`
+    # consecutive 48-dim slices when the SoC has fewer than 16 cores.
+    var units = rows * RATIO
+    for u0 in range(0, units, _MERGE_UNITS):
+        var cn = min(_MERGE_UNITS, units - u0)
+        if dma:
+            var hs = Array[UInt32, _MERGE_UNITS * HANDLES](fill=UInt32(0))
+            for j in range(cn):
+                var t = (u0 + j) // RATIO
+                var base = (core * RATIO + (u0 + j) % RATIO) * SL
+                var h0 = base // D
+                var seg0 = min(base + SL, (h0 + 1) * D) - base
+                var seg1 = SL - seg0
+                var slot = _vt(_BASE + j * SLOT)
+                var prow = Int(partials) + t * row_floats * 4
+                hs[j * HANDLES] = DMAOps.submit_2d_region(
+                    thread_id,
+                    _U8P(unsafe_from_address=prow + (base) * 4),
+                    _U8P(unsafe_from_address=slot + O_OSTG),
+                    UInt32(num_cores),
+                    UInt32(seg0 * 4),
+                    UInt32(256),
+                    UInt32(Q * 4),
+                    True,
+                    False,
+                    0,
+                )
+                if seg1 > 0:
+                    hs[j * HANDLES + 1] = DMAOps.submit_2d_region(
+                        thread_id,
+                        _U8P(unsafe_from_address=prow + (base + seg0) * 4),
+                        _U8P(unsafe_from_address=slot + O_OSTG + seg0 * 4),
+                        UInt32(_MAX_CORES),
+                        UInt32(seg1 * 4),
+                        UInt32(256),
+                        UInt32(Q * 4),
+                        True,
+                        False,
+                        0,
+                    )
+                var ml = prow + _MAX_CORES * Q * 4
+                hs[j * HANDLES + 2] = DMAOps.submit_2d_region(
+                    thread_id,
+                    _U8P(unsafe_from_address=ml),
+                    _U8P(unsafe_from_address=slot + O_MB),
+                    UInt32(n_q),
+                    UInt32(_MAX_CORES * 4),
+                    UInt32(128),
+                    UInt32(_MAX_CORES * 4),
+                    True,
+                    False,
+                    0,
+                )
+                hs[j * HANDLES + 3] = DMAOps.submit_2d_region(
+                    thread_id,
+                    _U8P(unsafe_from_address=ml + 256),
+                    _U8P(unsafe_from_address=slot + O_LB),
+                    UInt32(n_q),
+                    UInt32(_MAX_CORES * 4),
+                    UInt32(128),
+                    UInt32(_MAX_CORES * 4),
+                    True,
+                    False,
+                    0,
+                )
+                var gsrc = (
+                    Int(qg) + (t * IN + (2 * h0 + 1) * D + (base - h0 * D)) * 2
+                )
+                hs[j * HANDLES + 4] = _dma(tid, slot + O_GB, gsrc, seg0 * 2)
+                if seg1 > 0:
+                    hs[j * HANDLES + 5] = _dma(
+                        tid,
+                        slot + O_GB + seg0 * 2,
+                        Int(qg) + (t * IN + (2 * (h0 + 1) + 1) * D) * 2,
+                        seg1 * 2,
+                    )
+            for j in range(cn):
+                var base = (core * RATIO + (u0 + j) % RATIO) * SL
+                var h0 = base // D
+                var seg1 = SL - (min(base + SL, (h0 + 1) * D) - base)
+                _ = DMAOps.wait(hs[j * HANDLES])
+                if seg1 > 0:
+                    _ = DMAOps.wait(hs[j * HANDLES + 1])
+                    _ = DMAOps.wait(hs[j * HANDLES + 5])
+                _ = DMAOps.wait(hs[j * HANDLES + 2])
+                _ = DMAOps.wait(hs[j * HANDLES + 3])
+                _ = DMAOps.wait(hs[j * HANDLES + 4])
+        sync_hvx_and_dma_threads(thread_id)
+        if hvx:
+            for j in range(tid, cn, _NT):
+                var slot = _BASE + j * SLOT
+                var base = (core * RATIO + (u0 + j) % RATIO) * SL
+                _merge_slice[n_q, D, num_cores](
+                    _F32P(unsafe_from_address=_vt(slot + O_OSTG)),
+                    _F32P(unsafe_from_address=_vt(slot + O_MB)),
+                    _F32P(unsafe_from_address=_vt(slot + O_LB)),
+                    _F32P(unsafe_from_address=_vt(slot + O_WB)),
+                    _F16P(unsafe_from_address=_vt(slot + O_GB)),
+                    _F16P(unsafe_from_address=_vt(slot + O_OUT)),
+                    base,
+                )
+        sync_hvx_and_dma_threads(thread_id)
+        if dma:
+            var hs = Array[UInt32, _MERGE_UNITS](fill=UInt32(0))
+            for j in range(cn):
+                var t = (u0 + j) // RATIO
+                var base = (core * RATIO + (u0 + j) % RATIO) * SL
+                hs[j] = _dma(
+                    tid,
+                    Int(gated) + (t * Q + base) * 2,
+                    _vt(_BASE + j * SLOT + O_OUT),
+                    SL * 2,
+                )
+            for j in range(cn):
+                _ = DMAOps.wait(hs[j])
+    glm53_stamp(ST_QL_ATTN_MERGE)
