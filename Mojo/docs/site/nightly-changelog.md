@@ -41,6 +41,12 @@ This version is still a work in progress.
   first nul byte when that byte is not the last one. Its `missing_nul` case
   means the span has no nul byte.
 
+- `forget_deinit()` is renamed to `unsafe_forget_deinit()`, because skipping
+  a value's deinitializer is unsafe. It leaks whatever a `Deinitable` value
+  owns, and for a `not Deinitable` type it skips the named deinitializer that
+  the type relies on to keep its invariants. `forget_deinit()` remains as a
+  deprecated alias.
+
 ## GPU programming
 
 ## Tooling changes

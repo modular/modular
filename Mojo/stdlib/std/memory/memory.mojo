@@ -742,19 +742,17 @@ def unsafe_destroy_n[T: Deinitable](pointer: MutPointer[T, _], count: Int):
 
 
 @inline(.nodebug)
-def forget_deinit[T: AnyType](var value: T):
-    """Takes ownership and skips running `__deinit__` deinitializers.
+def unsafe_forget_deinit[T: AnyType](var value: T):
+    """Takes ownership of a value and ends its lifetime without running any
+    deinitializer.
 
     This is a low-level operation, and should not be used unless necessary.
     Consider if refactoring to avoid needing this function would be more
     appropriate.
 
-    This operation is not considered unsafe, as Mojo can not guarantee in
-    general that destructors will eventually be run.
-
     Note: Take care to use `^` to transfer when passing `ImplicitlyCopyable`
-    values to `forget_deinit()`, to avoid forgetting a copy instead of the
-    original value.
+    values to `unsafe_forget_deinit()`, to avoid forgetting a copy instead of
+    the original value.
 
     Parameters:
         T: The type of the value to discard without running a deinitializer.
@@ -762,10 +760,19 @@ def forget_deinit[T: AnyType](var value: T):
     Args:
         value: The value to discard without running a deinitializer.
 
+    Safety:
+
+    - If `T` is `Deinitable`, its `__deinit__()` does not run, so any memory
+        or other resource that the value owns leaks.
+    - If `T` is not `Deinitable`, none of its named deinitializers run. Such
+        a type relies on one of them to keep its invariants, for example to
+        release a lock or to commit or roll back a transaction. The caller
+        must uphold those invariants itself.
+
     Example:
 
     ```mojo
-    from std.memory import forget_deinit
+    from std.memory import unsafe_forget_deinit
 
     @fieldwise_init
     struct Noisy:
@@ -776,14 +783,14 @@ def forget_deinit[T: AnyType](var value: T):
         var noisy = Noisy()
 
         # No deletion message is printed
-        forget_deinit(noisy^)
+        unsafe_forget_deinit(noisy^)
     ```
 
     This will skip the destructor for the "root" `value` object and all of
-    it's fields, recursively. Example:
+    its fields, recursively. Example:
 
     ```mojo
-    from std.memory import forget_deinit
+    from std.memory import unsafe_forget_deinit
 
     @fieldwise_init
     struct Parent:
@@ -801,7 +808,21 @@ def forget_deinit[T: AnyType](var value: T):
         var parent = Parent(Child())
 
         # Neither Parent.__deinit__ nor Child.__deinit__ is called.
-        forget_deinit(parent^)
+        unsafe_forget_deinit(parent^)
     ```
+    """
+    __mlir_op.`lit.ownership.mark_destroyed`(__get_mvalue_as_litref(value))
+
+
+@deprecated(use=unsafe_forget_deinit)
+@inline(.nodebug)
+def forget_deinit[T: AnyType](var value: T):
+    """Deprecated: The former name of `unsafe_forget_deinit()`.
+
+    Parameters:
+        T: The type of the value to discard without running a deinitializer.
+
+    Args:
+        value: The value to discard without running a deinitializer.
     """
     __mlir_op.`lit.ownership.mark_destroyed`(__get_mvalue_as_litref(value))

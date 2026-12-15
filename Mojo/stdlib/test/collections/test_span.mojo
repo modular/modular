@@ -23,7 +23,7 @@ from test_utils import (
     check_niches,
     check_write_to,
 )
-from std.memory import alloc, MaybeUninit, forget_deinit
+from std.memory import alloc, MaybeUninit, unsafe_forget_deinit
 from std.math import iota
 from std.hash import Hasher
 from std.collections.string._utf8 import _is_utf8_continuation_byte
@@ -717,7 +717,7 @@ def test_unsafe_deinit_elements() raises:
     ]
     Span(array).unsafe_deinit_elements()
 
-    forget_deinit(array^)
+    unsafe_forget_deinit(array^)
 
     # Both elements ran their deinitializer exactly once.
     assert_equal(count, 2)
@@ -869,7 +869,7 @@ def test_unsafe_init_move_from_non_trivial() raises:
 
     # Every element of `source` was moved out of, so its deinitializer must
     # not run over the uninitialized storage left behind.
-    forget_deinit(source^)
+    unsafe_forget_deinit(source^)
 
 
 def test_span_niche() raises:

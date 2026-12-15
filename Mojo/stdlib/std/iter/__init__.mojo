@@ -689,7 +689,7 @@ struct _ZipIterator[origin: Origin, *Ts: Iterator](
                 if i < initialized:
                     Pointer(to=res[i]).unsafe_deinit_pointee()
 
-            std.memory.forget_deinit(res^)
+            std.memory.unsafe_forget_deinit(res^)
             raise
 
     def bounds(self) -> Tuple[Int, Optional[Int]]:

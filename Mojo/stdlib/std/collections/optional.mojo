@@ -42,7 +42,7 @@ from std.builtin.rebind import downcast, rebind, rebind_var
 from std.builtin.variadics import ParameterList, TypeList, _MLIR
 from std.format._utils import FormatStruct, TypeNames, write_to, write_repr_to
 from std.hash import Hasher
-from std.memory import MaybeUninit, MutOpaquePointer, forget_deinit
+from std.memory import MaybeUninit, MutOpaquePointer, unsafe_forget_deinit
 from std.reflection import call_location, reflect
 from std.sys import align_of, size_of
 from std.utils._nicheable import (
@@ -688,7 +688,7 @@ struct Optional[T: AnyType](
         """Moves the element out of the `some` payload, without checking that
         the `Optional` holds one."""
         value = self._unsafe_element_ptr().unsafe_take_pointee()
-        forget_deinit(self._value^)
+        unsafe_forget_deinit(self._value^)
 
     # ===-------------------------------------------------------------------===#
     # EnumLike
@@ -1017,7 +1017,7 @@ struct Optional[T: AnyType](
         else:
             # SAFETY:
             # We are `None` therefore we can safely forget self.
-            forget_deinit(self^)
+            unsafe_forget_deinit(self^)
             return None
 
     def and_then[
@@ -1078,7 +1078,7 @@ struct Optional[T: AnyType](
             # would require `T: Deinitable`, ruling out linear `T`.
             # SAFETY:
             # We are `None` therefore we can safely forget self.
-            forget_deinit(self^)
+            unsafe_forget_deinit(self^)
             return None
 
 

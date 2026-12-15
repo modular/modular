@@ -46,7 +46,7 @@ from std.hash.hasher import Hasher
 from std.sys import size_of
 from std.memory import (
     MaybeUninit,
-    forget_deinit,
+    unsafe_forget_deinit,
     unsafe_destroy_n,
     unsafe_uninit_move_n,
     unsafe_uninit_copy_n,
@@ -189,7 +189,7 @@ struct _ArrayIterOwned[T: Movable & Deinitable, length: Int](
 
         # Mark the array as destroyed so Array.__deinit__ doesn't
         # double-destroy the elements we already handled.
-        forget_deinit(array^)
+        unsafe_forget_deinit(array^)
 
     @inline(.always)
     def __iter__(var self) -> Self.IteratorOwnedType:
@@ -459,7 +459,7 @@ struct Array[T: AnyType, length: Int](
             self.unsafe_ptr().unsafe_offset(i).unsafe_write_move_from(
                 unsafe_assume_initialized[i].unsafe_ptr()
             )
-        std.memory.forget_deinit(unsafe_assume_initialized^)
+        std.memory.unsafe_forget_deinit(unsafe_assume_initialized^)
 
     @inline(.always)
     def __init__(
@@ -629,7 +629,7 @@ struct Array[T: AnyType, length: Int](
                 initialized += 1
         except e:
             unsafe_destroy_n(ptr, initialized)
-            forget_deinit(self^)
+            unsafe_forget_deinit(self^)
             raise e^
 
     def __init__[

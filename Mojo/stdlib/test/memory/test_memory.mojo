@@ -25,7 +25,7 @@ from std.memory import (
     unsafe_destroy_n,
     unsafe_uninit_copy_n,
     unsafe_uninit_move_n,
-    forget_deinit,
+    unsafe_forget_deinit,
     dealloc,
 )
 from std.memory.memory import _memcmp_short_bytes
@@ -1375,14 +1375,14 @@ struct Child(Movable):
         abort("@ Child.__deinit__ should not have run")
 
 
-def test_forget_deinit() raises:
+def test_unsafe_forget_deinit() raises:
     # Test that simple case skips destructors
     var abort_on_del = AbortOnDel(0)
-    forget_deinit(abort_on_del^)
+    unsafe_forget_deinit(abort_on_del^)
 
     # Test that field destructors are skipped as well
     var parent = Parent(Child())
-    forget_deinit(parent^)
+    unsafe_forget_deinit(parent^)
 
 
 def main() raises:
