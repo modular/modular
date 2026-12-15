@@ -3757,6 +3757,7 @@ def foreach_out_func[
 # TensorCopy intrinsic used by the view ops (slice, reshape, transpose, ...).
 # z is a kernel output, and x a view of the input.
 @doc_hidden
+@register_internal("mogg.call.view_copy")
 @inline(.never)
 def view_copy_impl[
     dtype: DType,

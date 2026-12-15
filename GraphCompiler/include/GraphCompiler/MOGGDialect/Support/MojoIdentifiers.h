@@ -453,6 +453,7 @@ constexpr MojoStaticValue kMoggForeachTileRegistration =
 /// The guard `mogg.graph_blob.call` runs its region under.
 constexpr MojoStaticValue kMoggGraphBlobIsThreadActiveRegistration =
     "mogg.graph_blob.is_thread_active";
+constexpr MojoStaticValue kMoggViewCopyRegistration = "mogg.call.view_copy";
 constexpr MojoStaticValue kParameterSelf = "self";
 constexpr MojoStaticValue kParameterIdx = "idx";
 constexpr MojoStaticValue kParameterVal = "val";

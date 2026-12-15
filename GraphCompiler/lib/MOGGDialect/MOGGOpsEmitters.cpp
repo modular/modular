@@ -2858,6 +2858,34 @@ LogicalResult CallForeachTileOp::emitMojo(EmitMojoState &state) {
   return success();
 }
 
+/// Copies a view the device cannot read in place into its output through the
+/// registered `view_copy_impl` primitive, which reads the view through the
+/// source slice's strides:
+///
+///   view_copy_impl(<$output>, <$input>, <$context>)
+LogicalResult CallViewCopyOp::emitMojo(EmitMojoState &state) {
+  auto viewCopyPrimDecl =
+      state.registry.lookupPrimitive(kMoggViewCopyRegistration);
+  ASSERT_STREAM(viewCopyPrimDecl,
+                "Primitive not found for " << kMoggViewCopyRegistration);
+
+  auto inferParam = [&](StringRef paramName) -> ErrorOr<MojoValue> {
+    return state.inferDefaultKernelParamValue(*this, paramName);
+  };
+  auto maybeParams = inferKernelParameters(viewCopyPrimDecl, inferParam);
+  if (maybeParams.isError())
+    return emitOpError() << "Failed to infer all the view-copy parameters: "
+                         << maybeParams.takeError();
+
+  state.file->call(MojoValue(primitiveMojoName(viewCopyPrimDecl)),
+                   maybeParams->functionParameters,
+                   {state.getMojoValueFor(getOutput()),
+                    state.getMojoValueFor(getInput()),
+                    state.getMojoValueFor(getContext())});
+  state.genAllKeepAliveStatements();
+  return success();
+}
+
 LogicalResult TensorCreateEpilogueOp::emitMojo(EmitMojoState &state) {
   // Emit the output-store fusion functor + `_MoggOutputStoreFusionTensor`
   // wrapper for a MOGG-ABI fused output; `__call__` recursively lowers this

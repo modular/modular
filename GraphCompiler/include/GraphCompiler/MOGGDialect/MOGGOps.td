@@ -1934,6 +1934,7 @@ def MOGG_CallForeachTileOp : MOGG_Op<"call.foreach.tile", [
 }
 
 def MOGG_CallViewCopyOp : MOGG_Op<"call.view_copy", [
+  DeclareOpInterfaceMethods<EmitsMojoInterface, ["isThrows"]>,
   MOGG_CallLike,
 ]> {
   let summary = "Copy a view into a tensor through the registered view-copy primitive.";
