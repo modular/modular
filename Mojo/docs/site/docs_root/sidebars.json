@@ -57,6 +57,16 @@
       ]
     },
     {
+      "label": "Handling errors",
+      "type": "category",
+      "className": "sidebar-heading",
+      "collapsed": false,
+      "items": [
+        "docs/manual/errors/index",
+        "docs/manual/errors/context-managers"
+      ]
+    },
+    {
       "label": "Metaprogramming",
       "type": "category",
       "className": "sidebar-heading",
