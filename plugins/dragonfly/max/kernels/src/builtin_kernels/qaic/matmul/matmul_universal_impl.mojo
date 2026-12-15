@@ -17,7 +17,13 @@ from std.sys.info import size_of
 from std.sys.intrinsics import llvm_intrinsic
 from qaic_std.target import HVX_VECTOR_SIZE, num_hvx_threads
 from qaic_std.dma import DMAOps
-from qaic_std.qshim import qshim_udma_wait
+from qaic_std.qshim import (
+    QShim2DUdmaDescAttrs,
+    QShimUdmaDescCommonAttrs,
+    qshim_2d_udma_submit,
+    qshim_linear_udma_submit,
+    qshim_udma_wait,
+)
 from qaic_std.hmx import (
     QAicHMXDims,
     hmx_crouton_dims_from_flat,
@@ -32,6 +38,7 @@ from ..tile.hmx_crouton import (
     hmx_rm_matmul_lhs_to_crouton_16b,
     hmx_rm_matmul_rhs_to_crouton_16b,
 )
+from ..tile.batch_crouton import BATCH_CROUTON_ROWS
 from .matmul_smem_alloc import (
     MatmulGenericVtcm,
     _A_CHUNK_ROWS,
@@ -897,9 +904,11 @@ def _decompress_mxfp6_b_tile_generic[
 
 
 @inline(.always)
-def _dma_a_tile_generic(
+def _dma_a_tile_generic[
+    a_crouton: Bool = False
+](
     thread_id: UInt32,
-    A_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
+    A_dev: ImmPointer[UInt8, _],
     dst: Pointer[UInt8, MutUnsafeAnyOrigin],
     row_base: Int,
     p: Int,
@@ -919,6 +928,19 @@ def _dma_a_tile_generic(
     pad lanes for the caller's zero-fill to see. Clamp the width to the
     valid remainder; the caller zero-fills dst's [kc_valid, KC) tail.
     """
+    comptime if a_crouton:
+        debug_assert(row_base == 0, "packed A supports one full Crouton tile")
+        var attrs = QShimUdmaDescCommonAttrs(order_and_reserved=0)
+        var status: UInt32 = 0
+        return qshim_linear_udma_submit(
+            thread_id,
+            A_dev.unsafe_offset(p * KC * BATCH_CROUTON_ROWS * 2),
+            UInt32(KC * BATCH_CROUTON_ROWS * 2),
+            dst,
+            Pointer(to=attrs),
+            True,
+            Pointer(to=status),
+        )
     var kc_valid = K_real - p * KC
     if kc_valid > KC:
         kc_valid = KC
@@ -974,8 +996,8 @@ def _dma_b_ring_tile[
 ](
     is_hmx: Bool,
     thread_id: UInt32,
-    B_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
-    b_scratch: Pointer[UInt8, MutUnsafeAnyOrigin],
+    B_dev: ImmPointer[UInt8, _],
+    b_scratch: ImmPointer[UInt8, _],
     vtcm: MatmulGenericVtcm,
     seq: Int,
     count: Int,
@@ -1067,10 +1089,11 @@ def run_matmul_generic_batch[
     b_mxfp6_fixed_grid: Bool = False,
     b_mxfp4: Bool = False,
     b_mxfp8: Bool = False,
+    a_crouton: Bool = False,
 ](
     vtcm: MatmulGenericVtcm,
-    A_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
-    B_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
+    A_dev: ImmPointer[UInt8, _],
+    B_dev: ImmPointer[UInt8, _],
     m_idx: Int,
     n_start: Int,
     count: Int,
@@ -1085,7 +1108,7 @@ def run_matmul_generic_batch[
     N_pad: Int,
     thread_id: UInt32,
     is_hmx: Bool,
-    b_scratch: Pointer[UInt8, MutUnsafeAnyOrigin],
+    b_scratch: ImmPointer[UInt8, _],
     num_n_tiles: Int,
     k_rot: Int = 0,
     nk_slots: Int = 1,
@@ -1160,6 +1183,11 @@ def run_matmul_generic_batch[
     4096-element chunk geometry (requires `b_mxfp6_fixed_grid=True`; see
     `_dma_b`'s b_mxfp8 docs).
 
+    Pre-croutonized A (`a_crouton=True`): `A_dev` contains one
+    `BATCH_CROUTON_ROWS` tile in Crouton layout, with `K_real % 32 == 0`.
+    The HVX croutonize step is skipped; `Ac_crouton` and `Ac_raw` ping-pong
+    as HMX LHS buffers by `ks % 2`.
+
     K-slice rotation (`nk_slots == num_k_tiles > 1`): the k-slices are
     loaded and multiplied from `k_rot` on, wrapping, so that cores with
     different `k_rot` read different K column ranges of A and B at the same
@@ -1170,6 +1198,17 @@ def run_matmul_generic_batch[
     summed in k order into `vtcm.cc_out(gi * nk_slots)` by the same fp16
     adds as the in-order fold, so every output bit is the same.
     """
+    comptime if a_crouton:
+        debug_assert(
+            MC == BATCH_CROUTON_ROWS
+            and M_pad == BATCH_CROUTON_ROWS
+            and m_idx == 0,
+            "packed A requires a single full Crouton tile",
+        )
+        debug_assert(
+            K_real % 32 == 0 and num_k_tiles * KC == K_real,
+            "packed A requires whole K tiles",
+        )
     comptime SIMD_W: Int = 64
     comptime RING_DEPTH: Int = _B_RING_DEPTH
     comptime b_mx = b_mxfp6 or b_mxfp4 or b_mxfp8
@@ -1196,10 +1235,13 @@ def run_matmul_generic_batch[
     var h_a: UInt32 = 0
     var h_b0: UInt32 = 0
     if is_hmx:
-        h_a = _dma_a_tile_generic(
+        var first_a = vtcm.Ac_raw
+        comptime if a_crouton:
+            first_a = vtcm.Ac_crouton
+        h_a = _dma_a_tile_generic[a_crouton](
             thread_id,
             A_dev,
-            vtcm.Ac_raw,
+            first_a,
             row_base,
             k_rot,
             mc_rows,
@@ -1244,12 +1286,18 @@ def run_matmul_generic_batch[
             kc_valid = KC
         if kc_valid < 0:
             kc_valid = 0
+        # Keep this parity aligned with the first-slice DMA and next_a, so
+        # prefetch cannot overwrite the LHS that HMX is reading.
+        var a_for_hmx = vtcm.Ac_crouton
+        comptime if a_crouton:
+            if ks % 2 == 1:
+                a_for_hmx = vtcm.Ac_raw
 
         # ---- A for this k-slice: wait its DMA, croutonize ONCE (shared by all
         #      `count` tiles of this batch). ----
         if is_hmx:
             _ = qshim_udma_wait(h_a)
-        # Make Ac_raw visible to the HVX croutonize threads.
+        # Make the DMA-loaded A source visible to the worker threads.
         sync_threads(thread_id)
 
         # K-pad correctness: on the last K-tile, when K_real % HMX_M != 0
@@ -1263,24 +1311,25 @@ def run_matmul_generic_batch[
         # (0*B=0). Guarded on kc_valid < KC, so the common K%32==0 fast path
         # pays no extra barrier. Mirrors the historical batch_matmul /
         # matmul_device_n_partition A-pad fix (#91735/#91878).
-        if kc_valid < KC:
-            if not is_hmx and thread_id == UInt32(0):
-                var a_pad_ptr = vtcm.Ac_raw.unsafe_bitcast[Scalar[dtype]]()
-                for r in range(mc_rows):
-                    var rb = r * KC
-                    for c in range(kc_valid, KC):
-                        a_pad_ptr[rb + c] = Scalar[dtype](0)
-            sync_threads(thread_id)
+        comptime if not a_crouton:
+            if kc_valid < KC:
+                if not is_hmx and thread_id == UInt32(0):
+                    var a_pad_ptr = vtcm.Ac_raw.unsafe_bitcast[Scalar[dtype]]()
+                    for r in range(mc_rows):
+                        var rb = r * KC
+                        for c in range(kc_valid, KC):
+                            a_pad_ptr[rb + c] = Scalar[dtype](0)
+                sync_threads(thread_id)
 
-        _croutonize_a_tile_generic(
-            thread_id,
-            vtcm.Ac_raw,
-            vtcm.Ac_crouton,
-            vtcm.ac_chunk_cr,
-            vtcm.ac_chunk_flat,
-            KC,
-            n_chunks,
-        )
+            _croutonize_a_tile_generic(
+                thread_id,
+                vtcm.Ac_raw,
+                vtcm.Ac_crouton,
+                vtcm.ac_chunk_cr,
+                vtcm.ac_chunk_flat,
+                KC,
+                n_chunks,
+            )
         # The batch's first B tile must have landed before its croutonize.
         if is_hmx and ks == 0:
             _ = qshim_udma_wait(h_b0)
@@ -1340,10 +1389,14 @@ def run_matmul_generic_batch[
                     var k_next = k + 1
                     if k_next == num_k_tiles:
                         k_next = 0
-                    h_a = _dma_a_tile_generic(
+                    var next_a = vtcm.Ac_raw
+                    comptime if a_crouton:
+                        if ks % 2 == 1:
+                            next_a = vtcm.Ac_crouton
+                    h_a = _dma_a_tile_generic[a_crouton](
                         thread_id,
                         A_dev,
-                        vtcm.Ac_raw,
+                        next_a,
                         row_base,
                         k_next,
                         mc_rows,
@@ -1418,7 +1471,7 @@ def run_matmul_generic_batch[
                 _ = hmx_matmul_bias_init_16b()
                 _ = hmx_crouton_matmul_16b(
                     c_dst,
-                    vtcm.Ac_crouton,
+                    a_for_hmx,
                     b_for_hmx,
                     Pointer(to=tile_dims),
                     clear_acc=True,

@@ -59,6 +59,12 @@ from qaic_std.target import (
     npu_thread_idx,
     num_hvx_threads as target_num_hvx_threads,
 )
+from ..tile.batch_crouton import (
+    BATCH_CROUTON_ROWS,
+    batch_crouton_load_row,
+    batch_crouton_store_row,
+)
+
 from std.bit import log2_floor
 from std.math import ceildiv, iota as std_iota
 from std.memory import bitcast
@@ -124,7 +130,7 @@ comptime BN_DEC_PAGED: Int = 128
 # is what makes that helper's score store alignment thread-count-independent.
 comptime PACKED_KEYS_DEC: Int = 32
 comptime P_STAGES_DEC_PAGED: Int = 4
-comptime _FA_PAGED_DEC_MAX_BATCH: Int = 32
+comptime _FA_PAGED_DEC_MAX_BATCH: Int = BATCH_CROUTON_ROWS
 comptime _FA_PAGED_DEC_MAX_LUT_PAGES_PER_SEQ: Int = 1024
 
 # Multicast syncpoints the target exposes (MCSP_0 .. MCSP_15). The pairwise
@@ -309,6 +315,27 @@ def _dec_meta_dma[
     _ = qshim_udma_wait(hlut)
 
 
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _dec_crouton_q[
+    dtype: DType, //, D: Int, NHVX: Int
+](
+    q: ImmPointer[Scalar[dtype], _],
+    staged: MutPointer[UInt8, _],
+    row: Int,
+    first: Int,
+    count: Int,
+    tid: Int,
+):
+    for item in range(tid, count * (D // 64), NHVX):
+        var gi = item // (D // 64)
+        var col = (item % (D // 64)) * 64
+        staged.unsafe_bitcast[Scalar[dtype]]().unsafe_store[width=64](
+            gi * D + col,
+            batch_crouton_load_row(q, row, (first + gi) * D + col),
+        )
+
+
 @inline(.always)
 def _dec_prologue_dma[
     dtype: DType,
@@ -328,6 +355,7 @@ def _dec_prologue_dma[
     # (see `_kv_tile_start`); 0 = dense. Sparse tiles are fetched as one copy
     # whose single handle is stored in `K_handles`.
     selected_block_count: Int = 0,
+    crouton_io: Bool = False,
 ](
     thread_id: UInt32,
     q: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
@@ -366,22 +394,23 @@ def _dec_prologue_dma[
     DMA-only role -- caller gates the call with `if is_dma:` and the caller's
     post-prime team barrier is unchanged.
     """
-    for gi in range(group_count):
-        var h = group_first + gi
-        var hq2 = DMAOps.submit_linear(
-            thread_id,
-            q.unsafe_offset(q_seq_start * q_row_stride_elems)
-            .unsafe_offset(h * D)
-            .unsafe_bitcast[UInt8](),
-            UInt32(D * DT),
-            Q_v_base.unsafe_offset(gi * D * DT),
-            True,
-            0,
-        )
-        _dec_native_trace[
-            23, msg="[TRACE] DECODE NATIVE Q DMA SUBMIT RETURNED\n"
-        ]()
-        _ = qshim_udma_wait(hq2)
+    comptime if not crouton_io:
+        for gi in range(group_count):
+            var h = group_first + gi
+            var hq2 = DMAOps.submit_linear(
+                thread_id,
+                q.unsafe_offset(q_seq_start * q_row_stride_elems)
+                .unsafe_offset(h * D)
+                .unsafe_bitcast[UInt8](),
+                UInt32(D * DT),
+                Q_v_base.unsafe_offset(gi * D * DT),
+                True,
+                0,
+            )
+            _dec_native_trace[
+                23, msg="[TRACE] DECODE NATIVE Q DMA SUBMIT RETURNED\n"
+            ]()
+            _ = qshim_udma_wait(hq2)
     _dec_native_trace[21, msg="[TRACE] DECODE NATIVE Q DMA WAIT RETURNED\n"]()
     var n_prefetch = tile_count
     if n_prefetch > PRIME:
@@ -1258,6 +1287,7 @@ def _dec_epilogue[
     # of this kernel.
     use_out_scale: Bool = False,
     has_sink: Bool = False,
+    crouton_io: Bool = False,
 ](
     pm_p: Pointer[Float32, MutUnsafeAnyOrigin],
     pl_p: Pointer[Float32, MutUnsafeAnyOrigin],
@@ -1270,6 +1300,7 @@ def _dec_epilogue[
     out_scale: Float32 = 1.0,
     # This head's attention-sink logit, read only when `has_sink`.
     sink: Float32 = 0.0,
+    crouton_row: Int = 0,
 ):
     """HVX-side reduce over NPART partial (m, l, PV) states for one head, then
     normalize and write the output row to DDR.
@@ -1316,9 +1347,21 @@ def _dec_epilogue[
             var chans = acc.slice[32, offset=0]().interleave(
                 acc.slice[32, offset=32]()
             )
-            out_head_ddr.unsafe_store[width=64](vi * 64, chans.cast[dtype]())
+            comptime if crouton_io:
+                batch_crouton_store_row(
+                    out_head_ddr, crouton_row, vi * 64, chans.cast[dtype]()
+                )
+            else:
+                out_head_ddr.unsafe_store[width=64](
+                    vi * 64, chans.cast[dtype]()
+                )
         else:
-            out_head_ddr.unsafe_store[width=64](vi * 64, acc.cast[dtype]())
+            comptime if crouton_io:
+                batch_crouton_store_row(
+                    out_head_ddr, crouton_row, vi * 64, acc.cast[dtype]()
+                )
+            else:
+                out_head_ddr.unsafe_store[width=64](vi * 64, acc.cast[dtype]())
 
 
 @inline(.always)
@@ -1334,6 +1377,7 @@ def _dec_store_reduced[
     pv_fmac: Bool = True,
     use_out_scale: Bool = False,
     has_sink: Bool = False,
+    crouton_io: Bool = False,
 ](
     pm_p: Pointer[Float32, MutUnsafeAnyOrigin],
     pl_p: Pointer[Float32, MutUnsafeAnyOrigin],
@@ -1343,6 +1387,7 @@ def _dec_store_reduced[
     tidx: Int,
     out_scale: Float32 = 1.0,
     sink: Float32 = 0.0,
+    crouton_row: Int = 0,
 ):
     """`_dec_epilogue` behind a frame boundary, for the split paths.
 
@@ -1362,7 +1407,8 @@ def _dec_store_reduced[
         pv_fmac=pv_fmac,
         use_out_scale=use_out_scale,
         has_sink=has_sink,
-    ](pm_p, pl_p, pv_p, out_head_ddr, gi, tidx, out_scale, sink)
+        crouton_io=crouton_io,
+    ](pm_p, pl_p, pv_p, out_head_ddr, gi, tidx, out_scale, sink, crouton_row)
 
 
 @__llvm_metadata(`llvm.hexagon_hvx`)
@@ -2057,6 +2103,7 @@ def fa_decode_hvx_ragged_paged[
     # through the same ring and masked at their true positions. 0 = dense,
     # compiled byte-for-byte as before.
     selected_block_count: Int = 0,
+    crouton_io: Bool = False,
 ](
     q: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     kv_blocks: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
@@ -2566,7 +2613,7 @@ def fa_decode_hvx_ragged_paged[
     # sparse launch walks one query row at a time, so draft tokens are rows of
     # their own there too; dense decode takes one row per request.
     # Dense decode keeps its own text: none of this is evaluated for it.
-    comptime row_walk = engage_unit or selected_block_count > 0
+    comptime row_walk = engage_unit or selected_block_count > 0 or crouton_io
     var unit_rows = 0
     var unit_key_group = core_id
     var unit_slot = 0
@@ -2577,7 +2624,7 @@ def fa_decode_hvx_ragged_paged[
         unit_key_group = core_id & (SLICE_CORES - 1)
         unit_slot = core_id >> SLICE_ROUNDS
         num_items = ceildiv(unit_rows * Hkv, UNIT_SLOTS)
-    elif selected_block_count > 0:
+    elif selected_block_count > 0 or crouton_io:
         num_items = unit_rows
     for hvx_item in range(num_items):
         var b = hvx_item
@@ -2595,7 +2642,7 @@ def fa_decode_hvx_ragged_paged[
             while Int(q_offs[b + 1]) <= row:
                 b += 1
             unit_t = row - Int(q_offs[b])
-        elif selected_block_count > 0:
+        elif selected_block_count > 0 or crouton_io:
             b = 0
             while Int(q_offs[b + 1]) <= hvx_item:
                 b += 1
@@ -2604,13 +2651,13 @@ def fa_decode_hvx_ragged_paged[
         var q_len_b = Int(q_offs[b + 1]) - q_seq_start
         comptime if row_walk:
             q_seq_start += unit_t
-        comptime if not engage_unit and selected_block_count == 0:
+        comptime if not row_walk:
             if q_len_b != 1:
                 continue
         var cache_len_b = Int(c_lens[b])
         # See top-of-fn comment on _is_cache_length_accurate.
         var kv_len_b = cache_len_b
-        comptime if engage_unit or selected_block_count > 0:
+        comptime if row_walk:
             # Token `t` of the request sits at `cache_len + t` and sees the
             # keys up to it.
             comptime if _is_cache_length_accurate:
@@ -2769,8 +2816,14 @@ def fa_decode_hvx_ragged_paged[
             # ring (page-walked). ----
             var K_handles = Array[UInt32, P_STAGES](fill=UInt32(0))
             var V_handles = Array[UInt32, P_STAGES](fill=UInt32(0))
+            comptime if crouton_io:
+                if is_hvx and tidx < NHVX:
+                    _dec_crouton_q[D=D, NHVX=NHVX](
+                        q, Q_v_base, q_seq_start, group_first, group_count, tidx
+                    )
             if is_dma:
                 _dec_prologue_dma[
+                    crouton_io=crouton_io,
                     PRIME=P_STAGES - 1,
                     D=D,
                     DT=DT,
@@ -3030,11 +3083,13 @@ def fa_decode_hvx_ragged_paged[
 
             # ---- Final reduce + write output for each head in group. ----
             var out_row_ddr = output.unsafe_offset(
-                q_seq_start * o_row_stride_elems
+                (0 if crouton_io else q_seq_start * o_row_stride_elems)
             )
             for gi in range(group_count):
                 var h = group_first + gi
-                var out_head_ddr = out_row_ddr.unsafe_offset(h * out_dim)
+                var out_head_ddr = out_row_ddr.unsafe_offset(
+                    h * out_dim * (BATCH_CROUTON_ROWS if crouton_io else 1)
+                )
                 comptime if engage_slice:
                     if not slice_active:
                         # Fallback partition for this batch: this core owns one
@@ -3042,6 +3097,7 @@ def fa_decode_hvx_ragged_paged[
                         # unpaired epilogue.
                         if is_hvx and tidx < NHVX:
                             _dec_store_reduced[
+                                crouton_io=crouton_io,
                                 D=D,
                                 D_VEC=OUT_VEC,
                                 NHVX=NHVX,
@@ -3057,6 +3113,7 @@ def fa_decode_hvx_ragged_paged[
                                 gi,
                                 tidx,
                                 sink=head_sink[has_sink](sinks, h),
+                                crouton_row=q_seq_start,
                             )
                     elif gi == group_count - 1:
                         # ---- N-way reduce over the cores, once per batch. ----
@@ -3225,6 +3282,7 @@ def fa_decode_hvx_ragged_paged[
                                     hh * XCH_SLOT_F32
                                 )
                                 _dec_store_reduced[
+                                    crouton_io=crouton_io,
                                     D=D,
                                     D_VEC=OUT_VEC,
                                     NHVX=NHVX,
@@ -3237,13 +3295,18 @@ def fa_decode_hvx_ragged_paged[
                                     own.unsafe_offset(D).unsafe_offset(1),
                                     own,
                                     out_row_ddr.unsafe_offset(
-                                        (group_first + hh) * out_dim
+                                        (group_first + hh)
+                                        * out_dim
+                                        * (
+                                            BATCH_CROUTON_ROWS if crouton_io else 1
+                                        )
                                     ),
                                     0,
                                     tidx,
                                     sink=head_sink[has_sink](
                                         sinks, group_first + hh
                                     ),
+                                    crouton_row=q_seq_start,
                                 )
                 elif engage_pair:
                     if not split_active:
@@ -3252,6 +3315,7 @@ def fa_decode_hvx_ragged_paged[
                         # epilogue verbatim and role 1 has nothing to add.
                         if pair_role == 0 and is_hvx and tidx < NHVX:
                             _dec_store_reduced[
+                                crouton_io=crouton_io,
                                 D=D,
                                 D_VEC=OUT_VEC,
                                 NHVX=NHVX,
@@ -3267,6 +3331,7 @@ def fa_decode_hvx_ragged_paged[
                                 gi,
                                 tidx,
                                 sink=head_sink[has_sink](sinks, h),
+                                crouton_row=q_seq_start,
                             )
                     else:
                         # Each core reduces its NHVX thread states into one
@@ -3328,6 +3393,7 @@ def fa_decode_hvx_ragged_paged[
                         sync_threads[Int(THREAD_MASK)](thread_id)
                         if pair_role == 1 and is_hvx and tidx < NHVX:
                             _dec_store_reduced[
+                                crouton_io=crouton_io,
                                 D=D,
                                 D_VEC=OUT_VEC,
                                 NHVX=NHVX,
@@ -3343,6 +3409,7 @@ def fa_decode_hvx_ragged_paged[
                                 0,
                                 tidx,
                                 sink=head_sink[has_sink](sinks, h),
+                                crouton_row=q_seq_start,
                             )
                         elif pair_role == 1 and is_dma:
                             # The ack above is a user DMA. One that stalls on
@@ -3359,7 +3426,11 @@ def fa_decode_hvx_ragged_paged[
                 else:
                     if is_hvx and tidx < NHVX:
                         _dec_epilogue[
-                            D=D, D_VEC=OUT_VEC, NHVX=NHVX, has_sink=has_sink
+                            crouton_io=crouton_io,
+                            D=D,
+                            D_VEC=OUT_VEC,
+                            NHVX=NHVX,
+                            has_sink=has_sink,
                         ](
                             pm_p,
                             pl_p,
@@ -3368,6 +3439,7 @@ def fa_decode_hvx_ragged_paged[
                             gi,
                             tidx,
                             sink=head_sink[has_sink](sinks, h),
+                            crouton_row=q_seq_start,
                         )
             sync_threads[Int(THREAD_MASK)](thread_id)
             if is_dma:
