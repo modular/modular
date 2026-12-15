@@ -186,13 +186,13 @@ lit.fn @mutates_alias[mut a](%a: !lit.ref<index, mut a> mut) {
   // expected-note @+1 {{is read-only here}}
   lit.access.scope readonly [mut a] {
     lit.access.scope readonly [mut *"other"] {
-      // expected-error @below {{cannot mutate or consume origin}}
+      // expected-error @below {{cannot mutate origin 'origin_of(a).subtree'}}
       %inside = lit.call @mutate[mut #lit.origin.subtree<#kgen.param.decl.ref<"a"> : !lit.origin<true>>](%alias)
         : !lit.generator<[1](!lit.ref<index, mut *[0,0]> mut) -> !kgen.none>
       lit.access.yield
     }
     lit.ref.store %value, %other : <index, mut *"other">
-    // expected-error @below {{cannot mutate or consume origin}}
+    // expected-error @below {{cannot mutate origin 'a'}}
     lit.ref.store %value, %a : <index, mut a>
     lit.access.yield
   }
@@ -213,9 +213,9 @@ lit.fn @store_and_consume(%value: index) {
   // expected-note @+2 {{is read-only here}}
   // expected-note @+1 {{is read-only here}}
   lit.access.scope readonly [mut *"a"] {
-    // expected-error @below {{cannot mutate or consume origin}}
+    // expected-error @below {{cannot mutate origin 'a'}}
     lit.ref.store %value, %a : <index, mut *"a">
-    // expected-error @below {{cannot mutate or consume origin}}
+    // expected-error @below {{cannot mutate origin 'a'}}
     lit.ownership.mark_consumed %a : !lit.ref<index, mut *"a">
     lit.access.yield
   }
@@ -233,7 +233,7 @@ lit.fn @read_only_union(%unknown: !lit.ref<index, mut #lit.any.origin> mut,
   lit.access.scope readonly [mut {*"a", *"b"}] {
     lit.ref.store %value, %unknown : <index, mut #lit.any.origin>
     lit.ref.store %value, %c : <index, mut *"c">
-    // expected-error @below {{cannot mutate or consume origin}}
+    // expected-error @below {{cannot mutate origin 'b'}}
     lit.ref.store %value, %b : <index, mut *"b">
     lit.access.yield
   }
@@ -247,7 +247,7 @@ lit.fn @mutating_capture[mut a](
     %f: !lit.generator<:{mut a}:() -> !kgen.none>) {
   // expected-note @below {{is read-only here}}
   lit.access.scope readonly [mut a] {
-    // expected-error @below {{cannot mutate or consume origin}}
+    // expected-error @below {{cannot mutate origin 'a'}}
     %result = lit.call_indirect %f() : !lit.generator<:{mut a}:() -> !kgen.none>
     lit.access.yield
   }
@@ -268,7 +268,7 @@ lit.fn @throwing_mutation[mut a](
   lit.try {
     // expected-note @below {{is read-only here}}
     lit.access.scope readonly [mut a] {
-      // expected-error @below {{cannot mutate or consume origin}}
+      // expected-error @below {{cannot mutate origin 'a'}}
       %failed = lit.call_indirect %f[mut a, mut *"err", mut *"result"](%a, %err, %result) : !lit.generator<
         [3](!lit.ref<index, mut *[0,0]> mut,
             !lit.ref<@Error, mut *[0,1]> byref_error,

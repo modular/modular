@@ -680,13 +680,16 @@ def match_as_pattern(value: String):
     # `as` can be combined with a guard. The guard itself can use the binding.
     # CHECK:       [[S:%.*]] = lit.var.decl "s" ref
     # CHECK:       lit.ref.store %value, [[S]]
+    # CHECK:       [[GUARD:%.*]] = lit.access.scope readonly
     # CHECK:       [[R:%.*]] = lit.ref.load [[S]]
     # CHECK:       [[L0:%.*]] = lit.call {{.*}}@"byte_length({{.*}}([[R]])
     # CHECK:       [[L1:%.*]] = kgen.rebind [[L0]]
     # CHECK:       [[Z0:%.*]] = kgen.param.constant: !Int = <{:scalar<index> 0}>
     # CHECK:       [[NE0:%.*]] = lit.call {{.*}}@"__ne__({{.*}}([[L1]], [[Z0]])
     # CHECK:       [[B0:%.*]] = lit.call {{.*}}@"__mlir_bool__(::Bool)"([[NE0]])
-    # CHECK:       hlcf.if [[B0]] {
+    # CHECK-NEXT:  lit.access.yield [[B0]]
+    # CHECK-NEXT:  }
+    # CHECK-NEXT:  hlcf.if [[GUARD]] {
     # CHECK:       lit.call {{.*}}@"byte_length(
     # expected-warning @+1 {{'match' is not exhaustive; add a '_' case}}
     match value:

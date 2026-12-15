@@ -52,6 +52,10 @@ This version is still a work in progress.
 
 ## Fixed
 
+- [#7325](https://github.com/modular/modular/issues/7325) - Fixed pattern
+  matching to reject case guards that mutate or consume the match subject.
+  The selected case body can still modify the subject.
+
 - Fixed `List` iteration to diagnose use of an iterator or its element
   references after the list is mutated or reassigned, preventing access to
   invalidated storage.

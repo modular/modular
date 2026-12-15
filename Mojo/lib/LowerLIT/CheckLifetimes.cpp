@@ -1661,7 +1661,7 @@ void ValueSet::checkReadOnlyAccess(TypedAttr origin, Operation &op) {
       if (!originsOverlap(origin, readOnly, rootsMayOverlap))
         continue;
       auto diag = emitError(op.getLoc());
-      diag << "cannot mutate or consume origin '" << getOriginStr(origin)
+      diag << "cannot mutate origin '" << getOriginStr(origin)
            << "' in a read-only access scope";
       diag.attachNote(scope.getLoc())
           << "origin '" << getOriginStr(readOnly) << "' is read-only here";

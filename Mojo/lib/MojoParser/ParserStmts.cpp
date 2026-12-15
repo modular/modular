@@ -3171,13 +3171,36 @@ void StmtParser::emitCases(ArrayRef<MatchCaseEntry> caseEntries,
     // continues into the case body below.
     bool bodyEmittedIntoGuardThen = false;
     if (caseEntry.guardExpr) {
+      auto guardLoc = translateLocation(caseEntry.guardExpr->getLoc());
       IREmitter emitter = getEmitter();
+      LIT::AccessScopeOp accessScope;
+      // The next case can reuse tests of the subject if this guard fails.
+      // Keep those tests valid without restricting the selected case body.
+      if (auto refType =
+              dyn_cast<RefType>(emissionState.rootSubject.getType())) {
+        TypedAttr origin = refType.getOrigin();
+        Type boolType =
+            SIMDType::get(builder.getContext(), 1, KGENDType::kBool);
+        accessScope =
+            LIT::AccessScopeOp::create(builder, guardLoc, TypeRange{boolType},
+                                       ArrayRef<TypedAttr>{origin});
+        emitter.builder->setInsertionPointToStart(
+            &accessScope.getBody().emplaceBlock());
+      }
       RValue guardRVal =
           emitter.emitExprScalarBool(caseEntry.guardExpr, EC_BoolCondition);
       Value guardVal = emitter.emitSRValue(
           {AnyValue(guardRVal), caseEntry.guardExpr}, EC_BoolCondition);
+      if (accessScope) {
+        if (guardVal) {
+          LIT::AccessYieldOp::create(*emitter.builder, guardLoc,
+                                     ValueRange{guardVal});
+          guardVal = accessScope.getResult(0);
+        } else {
+          accessScope.erase();
+        }
+      }
       if (guardVal) {
-        auto guardLoc = translateLocation(caseEntry.guardExpr->getLoc());
         HLCF::IfOp::create(
             builder, guardLoc, TypeRange{}, guardVal,
             [&]() -> LogicalResult {
