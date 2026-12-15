@@ -608,43 +608,15 @@ def register_all_models() -> None:
     except ModuleNotFoundError:
         pass
 
-    # Optional: import the MiniMax-M3 model if available.
+    # Optional: import the MiniMax-M3 models if available: the backbone, its
+    # unified MTP, EAGLE3 and DSpark spec-decode models, and the DSpark draft.
     try:
-        from minimax_m3 import minimax_m3_arch  # type: ignore[import-not-found]
-
-        PIPELINE_REGISTRY.register(minimax_m3_arch)
-    except ModuleNotFoundError:
-        pass
-
-    # Optional: import the unified MiniMax-M3 + MTP model if available.
-    try:
-        from minimax_m3_mtp import (  # type: ignore[import-not-found]
-            unified_mtp_minimax_m3_arch,
+        from minimax_m3.arch import (  # type: ignore[import-not-found]
+            ARCHITECTURES as minimax_m3_architectures,
         )
 
-        PIPELINE_REGISTRY.register(unified_mtp_minimax_m3_arch)
-    except ModuleNotFoundError:
-        pass
-
-    # Optional: import the Eagle3 + MiniMax-M3 unified model if available.
-    try:
-        from minimax_m3 import (
-            eagle3_mha_minimax_m3_arch,
-        )
-
-        PIPELINE_REGISTRY.register(eagle3_mha_minimax_m3_arch)
-    except ModuleNotFoundError:
-        pass
-
-    # Optional: import the DSpark + MiniMax-M3 unified model if available.
-    try:
-        from minimax_m3_dspark import (  # type: ignore[import-not-found]
-            dspark_minimax_m3_draft_arch,
-            unified_dspark_minimax_m3_arch,
-        )
-
-        PIPELINE_REGISTRY.register(unified_dspark_minimax_m3_arch)
-        PIPELINE_REGISTRY.register(dspark_minimax_m3_draft_arch)
+        for arch in minimax_m3_architectures:
+            PIPELINE_REGISTRY.register(arch)
     except ModuleNotFoundError:
         pass
 

@@ -12805,10 +12805,6 @@ def _router_gate_mixed_gemv(
     """
     # This docstring is also the public doc of
     # ``max.nn.kernels.router_gate_mixed_gemv``, which wraps this builder.
-    # ``max_private``'s legacy Graph API gate
-    # (``minimax_m3/layers/moe_gate.py``) calls this builder directly on
-    # ``TensorValue`` arguments, without a wrapper, so a rename has to update
-    # that caller.
     _check_rank(2, hidden_states=hidden_states, gate_weight=gate_weight)
     _check_dtype(DType.bfloat16, hidden_states=hidden_states)
     if gate_weight.dtype not in (DType.float32, DType.bfloat16):

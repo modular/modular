@@ -169,12 +169,6 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
         ".qwen3_5_modulev3.spec_adapters"
     ),
     "Qwen4ExpForConditionalGeneration": "qwen4_exp_spec",
-    "UnifiedDSparkMiniMaxM3SparseForConditionalGeneration": (
-        "minimax_m3_dspark.spec_adapters"
-    ),
-    "UnifiedMTPMiniMaxM3SparseForConditionalGeneration": (
-        "minimax_m3_mtp.target_adapter"
-    ),
 }
 
 

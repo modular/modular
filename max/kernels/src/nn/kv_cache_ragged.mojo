@@ -1539,8 +1539,8 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_scale_float4[
 # bit-exact to running the QKV matmul and the IndexQK matmul separately ONLY
 # when every band boundary lands on a quantization SF-atom row group
 # (SF_VECTOR_SIZE divides each band width); for M3 all boundaries are multiples
-# of 128, which holds. See `_can_fuse_index_qk` in
-# minimax_m3/layers/sparse_indexer.py.
+# of 128, which holds. See `fused_index_qk` in
+# max_private/minimax_m3/attention.py.
 #
 # Column routing over col in [0, N_total) with
 #   N_total = q_dim + 2*kv_dim + iq_dim + ik_dim:
