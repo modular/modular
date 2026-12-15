@@ -409,7 +409,9 @@ def rotate_bits_left[
     Parameters:
         dtype: The `dtype` of the input and output SIMD vector. Must be integral.
         width: The width of the SIMD vector.
-        shift: The number of positions to rotate left.
+        shift: The number of positions to rotate left. The rotation uses
+            `shift` modulo the bit width of `dtype`, so a negative value
+            rotates right.
 
     Args:
         x: SIMD vector input.
@@ -418,14 +420,12 @@ def rotate_bits_left[
         SIMD vector with each element rotated left by `shift` bits.
     """
 
-    comptime if shift == 0:
-        return x
-    elif shift < 0:
-        return rotate_bits_right[-shift](x)
-    else:
-        return llvm_intrinsic["llvm.fshl", type_of(x), has_side_effect=False](
-            x, x, type_of(x)(shift)
-        )
+    # Floored modulo maps every `shift`, negative ones included, to the
+    # equivalent rotation in `[0, bit_width)`.
+    comptime normalized_shift = shift % bit_width_of[dtype]()
+    return llvm_intrinsic["llvm.fshl", type_of(x), has_side_effect=False](
+        x, x, type_of(x)(normalized_shift)
+    )
 
 
 # ===-----------------------------------------------------------------------===#
@@ -445,7 +445,9 @@ def rotate_bits_right[
     Parameters:
         dtype: The `dtype` of the input and output SIMD vector. Must be integral.
         width: The width of the SIMD vector.
-        shift: The number of positions to rotate right.
+        shift: The number of positions to rotate right. The rotation uses
+            `shift` modulo the bit width of `dtype`, so a negative value
+            rotates left.
 
     Args:
         x: SIMD vector input.
@@ -454,11 +456,9 @@ def rotate_bits_right[
         SIMD vector with each element rotated right by `shift` bits.
     """
 
-    comptime if shift == 0:
-        return x
-    elif shift < 0:
-        return rotate_bits_left[-shift](x)
-    else:
-        return llvm_intrinsic["llvm.fshr", type_of(x), has_side_effect=False](
-            x, x, type_of(x)(shift)
-        )
+    # Floored modulo maps every `shift`, negative ones included, to the
+    # equivalent rotation in `[0, bit_width)`.
+    comptime normalized_shift = shift % bit_width_of[dtype]()
+    return llvm_intrinsic["llvm.fshr", type_of(x), has_side_effect=False](
+        x, x, type_of(x)(normalized_shift)
+    )

@@ -505,12 +505,18 @@ def test_rotate_bits_int() raises:
     assert_equal(rotate_bits_left[-2](104), 26)
     assert_equal(rotate_bits_left[8](104), 26624)
     assert_equal(rotate_bits_left[-8](104), 7493989779944505344)
+    assert_equal(rotate_bits_left[66](104), 416)
+    assert_equal(rotate_bits_left[Int.min](104), 104)
+    assert_equal(rotate_bits_left[Int.min + 1](104), 208)
 
     assert_equal(rotate_bits_right[0](104), 104)
     assert_equal(rotate_bits_right[2](104), 26)
     assert_equal(rotate_bits_right[-2](104), 416)
     assert_equal(rotate_bits_right[8](104), 7493989779944505344)
     assert_equal(rotate_bits_right[-8](104), 26624)
+    assert_equal(rotate_bits_right[66](104), 26)
+    assert_equal(rotate_bits_right[Int.min](104), 104)
+    assert_equal(rotate_bits_right[Int.min + 1](104), 52)
 
 
 def test_rotate_bits_simd() raises:
@@ -531,6 +537,14 @@ def test_rotate_bits_simd() raises:
     assert_equal(rotate_bits_left[3](Scalar[dtype](96)), 3)
     assert_equal(rotate_bits_left[4](Scalar[dtype](96)), 6)
     assert_equal(rotate_bits_left[5](Scalar[dtype](96)), 12)
+    assert_equal(rotate_bits_left[-3](Scalar[dtype](96)), 12)
+    assert_equal(rotate_bits_left[Int.max](Scalar[dtype](96)), 48)
+    assert_equal(rotate_bits_left[Int.min](Scalar[dtype](96)), 96)
+    assert_equal(rotate_bits_left[Int.min + 3](Scalar[dtype](96)), 3)
+    assert_equal(
+        rotate_bits_left[Int.min + 2](SIMD[dtype, 2](104)),
+        SIMD[dtype, 2](161, 161),
+    )
 
     assert_equal(rotate_bits_right[0](UInt64(104)), 104)
     assert_equal(rotate_bits_right[0](SIMD[dtype, simd_width](104)), 104)
@@ -547,6 +561,14 @@ def test_rotate_bits_simd() raises:
     assert_equal(rotate_bits_right[4](Scalar[dtype](96)), 6)
     assert_equal(rotate_bits_right[5](Scalar[dtype](96)), 3)
     assert_equal(rotate_bits_right[6](Scalar[dtype](96)), 129)
+    assert_equal(rotate_bits_right[-3](Scalar[dtype](96)), 3)
+    assert_equal(rotate_bits_right[Int.max](Scalar[dtype](96)), 192)
+    assert_equal(rotate_bits_right[Int.min](Scalar[dtype](96)), 96)
+    assert_equal(rotate_bits_right[Int.min + 3](Scalar[dtype](96)), 12)
+    assert_equal(
+        rotate_bits_right[Int.min + 2](SIMD[dtype, 2](104)),
+        SIMD[dtype, 2](26, 26),
+    )
 
 
 def _log2_floor(n: Int) -> Int:
