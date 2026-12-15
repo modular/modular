@@ -193,6 +193,8 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3/dspark",
     ],
     deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/nn/_graph_ops",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3/dspark",
         "//max/python/max/pipelines/speculative",

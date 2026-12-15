@@ -620,11 +620,12 @@ class KimiK3KDAAttention(
         "original" gate, another accelerator -- keeps the unfused verify
         chain, byte for byte.
 
-        The batch must also be a uniform verify: the op holds every row to
-        one token and its drafts. A mixed verify carries prompt rows, which
-        commit on the chunk pipeline and are skipped by the serial ring; the
-        unfused arm runs those, and a symbolic shape is left to it rather
-        than guessed at.
+        The batch must have at least one token and its drafts per row: a
+        uniform verify runs the 1-launch fused kernel, while a mixed verify
+        (whose prompt rows are wider) delegates at run time to the mixed conv,
+        ring and gfx950 chunk pipeline inside the op. A symbolic shape keeps
+        the fused arm so served graphs take the fast kernel on decode-only
+        verify steps and the delegated chunk path on mixed steps.
         """
         if not (
             self.gate_lower_bound is not None
@@ -639,15 +640,14 @@ class KimiK3KDAAttention(
         drafts = _static_extent(verify_width.shape[0])
         if total is None or batch is None:
             # A served graph declares its token and offset extents
-            # symbolically, and the verify's own window is still uniform
-            # there: the op checks it at graph build and refuses a wider
-            # batch rather than place a wrong window, so a symbolic extent
-            # keeps the fused arm.
+            # symbolically: the op dispatches at run time between the fused
+            # uniform kernel and the mixed chunk pipeline.
             return True
         if drafts is None:
             return False
-        # A width of zero is the context step, whose arm takes any rows.
-        return drafts == 0 or total == (batch - 1) * (drafts + 1)
+        # Width 0 is the context step; with drafts, the op handles both
+        # uniform (`total == ...`) and mixed (`total > ...`) batches.
+        return drafts == 0 or total >= (batch - 1) * (drafts + 1)
 
     def _folds_gate_up(self, mesh_tp: int) -> bool:
         """Whether the fused verify op runs ``f_b_proj`` itself.

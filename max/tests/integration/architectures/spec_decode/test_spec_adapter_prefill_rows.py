@@ -60,6 +60,8 @@ PREFILL_ROW_PAIRS = {
     ("KimiK25ForConditionalGeneration", "eagle"),
     ("InklingForConditionalGeneration", "mtp"),
     ("Inkling2ForConditionalGeneration_ModuleV3", "dspark"),
+    ("KimiK3ForConditionalGeneration_ModuleV3", "dspark"),
+    ("KimiK31ForConditionalGeneration_ModuleV3", "dspark"),
 }
 
 # The pairings whose engine replays a cached prompt row's boundary token,
@@ -80,9 +82,23 @@ def _target_config() -> Any:
         linear_head_dim=128,
         linear_lower_bound=-5.0,
         state_pool_dtype=DType.float32,
+        # Kimi K3's KDA layers.
+        model=SimpleNamespace(kda_head_dim=128, kda_gate_lower_bound=-5.0),
+        recurrent_state_dtype=DType.float32,
     )
 
 
+@pytest.fixture
+def on_gfx950(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pins the accelerator to gfx950, where Kimi K3's KDA layers commit a
+    prompt row on the chunk pipeline."""
+    monkeypatch.setattr(kimi_delta, "accelerator_api", lambda: "hip")
+    monkeypatch.setattr(
+        kimi_delta, "accelerator_architecture_name", lambda: "gfx950"
+    )
+
+
+@pytest.mark.usefixtures("on_gfx950")
 def test_the_declared_pairings_take_prefill_rows() -> None:
     for arch, method in sorted(PREFILL_ROW_PAIRS):
         assert spec_adapters.verify_takes_prefill_rows(
@@ -97,6 +113,7 @@ def test_the_declared_pairings_replay_a_successor() -> None:
         )
 
 
+@pytest.mark.usefixtures("on_gfx950")
 def test_the_engine_registry_pairs_all_declare_prefill_rows() -> None:
     """Every mixed-verify pairing the registry serves declares a prefill
     row."""
@@ -125,6 +142,7 @@ def test_the_engine_registry_pairs_all_declare_prefill_rows() -> None:
             )
 
 
+@pytest.mark.usefixtures("on_gfx950")
 def test_every_other_pairing_leaves_prefill_rows_out() -> None:
     """No pairing outside the table declares a prefill row."""
     register_all_models()
@@ -228,4 +246,48 @@ def test_glm_5_3_flash_takes_prefill_rows_where_the_sm100_prefill_runs(
             "Glm5NextForConditionalGeneration_ModuleV3", "mtp", config
         )
         is takes
+    )
+
+
+@pytest.mark.parametrize(
+    "arch",
+    [
+        "KimiK3ForConditionalGeneration_ModuleV3",
+        "KimiK31ForConditionalGeneration_ModuleV3",
+    ],
+)
+@pytest.mark.parametrize(
+    ("api", "gpu", "lower_bound", "pool_dtype", "takes"),
+    [
+        ("hip", "gfx950", -5.0, DType.float32, True),
+        # The chunk pipeline takes a float32 pool and the bounded gate only.
+        ("hip", "gfx950", -5.0, DType.bfloat16, False),
+        ("hip", "gfx950", None, DType.float32, False),
+        ("hip", "gfx942", -5.0, DType.float32, False),
+        ("cuda", "sm_100a", -5.0, DType.float32, False),
+    ],
+)
+def test_kimi_k3_takes_prefill_rows_where_the_gfx950_chunk_pipeline_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    arch: str,
+    api: str,
+    gpu: str,
+    lower_bound: float | None,
+    pool_dtype: DType,
+    takes: bool,
+) -> None:
+    """Its KDA layers commit a prompt row on the gfx950 chunk pipeline alone;
+    elsewhere a mixed step raises, so the export declares no prompt rows."""
+    monkeypatch.setattr(kimi_delta, "accelerator_api", lambda: api)
+    monkeypatch.setattr(
+        kimi_delta, "accelerator_architecture_name", lambda: gpu
+    )
+    config = SimpleNamespace(
+        model=SimpleNamespace(
+            kda_head_dim=128, kda_gate_lower_bound=lower_bound
+        ),
+        recurrent_state_dtype=pool_dtype,
+    )
+    assert (
+        spec_adapters.verify_takes_prefill_rows(arch, "dspark", config) is takes
     )
