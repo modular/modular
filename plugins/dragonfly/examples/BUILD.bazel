@@ -1,0 +1,24 @@
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
+load("//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl", "mojo_dragonfly_test")
+
+package(default_visibility = ["//visibility:private"])
+
+_MANUAL_TESTS = [
+    "physarum_npu.mojo",  # Very slow test
+]
+
+[
+    mojo_dragonfly_test(
+        name = src + ".test",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        tags = ["manual"] if src in _MANUAL_TESTS else [],
+        deps = ["//max:max_mojo"],
+    )
+    for src in [
+        "physarum_npu.mojo",
+        "npu-intro/vector_add_user_friendly.mojo",
+    ]
+]
+
+test_suite(name = "suite")

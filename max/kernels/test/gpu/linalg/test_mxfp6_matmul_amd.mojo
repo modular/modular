@@ -105,7 +105,7 @@ def _fill_codes(
             # FP4-representable magnitudes land on every fourth E2M3 code.
             var magnitude = ((i * 5 + salt) % 8) * 4
             code = magnitude + (32 if (i + salt) % 3 == 0 else 0)
-        codes[unsafe_offset=i] = UInt8(code)
+        codes.unsafe_offset(i)[] = UInt8(code)
 
 
 def _fill_scales(
@@ -127,7 +127,7 @@ def _fill_scales(
                 exponent = 127 + ((row + 2 * col + salt) % 5) - 2
             else:
                 exponent = 127 + (10 if (row + col + salt) % 2 == 0 else -10)
-            scales[unsafe_offset=row * scale_cols + col] = UInt8(exponent)
+            scales.unsafe_offset(row * scale_cols + col)[] = UInt8(exponent)
 
 
 def _pack_fp6(
@@ -140,16 +140,16 @@ def _pack_fp6(
     var k_bytes = (K * 6) // 8
     for row in range(rows):
         for i in range(k_bytes):
-            packed[unsafe_offset=row * k_bytes + i] = UInt8(0)
+            packed.unsafe_offset(row * k_bytes + i)[] = UInt8(0)
         for col in range(K):
-            var code = Int(codes[unsafe_offset=row * K + col])
+            var code = Int(codes.unsafe_offset(row * K + col)[])
             var bit = col * 6
             var byte = row * k_bytes + bit // 8
             var shift = bit % 8
-            packed[unsafe_offset=byte] |= UInt8((code << shift) & 0xFF)
+            packed.unsafe_offset(byte)[] |= UInt8((code << shift) & 0xFF)
             # A code straddles into the next byte once it starts past bit 2.
             if shift > 2:
-                packed[unsafe_offset=byte + 1] |= UInt8(code >> (8 - shift))
+                packed.unsafe_offset(byte + 1)[] |= UInt8(code >> (8 - shift))
 
 
 @inline(.always)
@@ -181,7 +181,7 @@ def _fill_packed_random(
     var state = UInt64(salt * 2654435761 + 12345)
     for i in range(nbytes):
         state = state * 6364136223846793005 + 1442695040888963407
-        packed[unsafe_offset=i] = UInt8((state >> 33) & 0xFF)
+        packed.unsafe_offset(i)[] = UInt8((state >> 33) & 0xFF)
 
 
 @__llvm_metadata(
@@ -230,8 +230,12 @@ def _mxfp6_matmul_ref[
     var magnitude = Float32(0)
 
     for ko in range(k_groups):
-        var a_scale = a_sf_ptr[unsafe_offset=m * k_groups + ko].cast[.float32]()
-        var b_scale = b_sf_ptr[unsafe_offset=n * k_groups + ko].cast[.float32]()
+        var a_scale = a_sf_ptr.unsafe_offset(m * k_groups + ko)[].cast[
+            .float32
+        ]()
+        var b_scale = b_sf_ptr.unsafe_offset(n * k_groups + ko)[].cast[
+            .float32
+        ]()
 
         # 32 elements is one MX block = 24 packed bytes, always 8-byte aligned
         # because k_bytes is a multiple of 24 whenever K is a multiple of 32.
@@ -254,8 +258,8 @@ def _mxfp6_matmul_ref[
         accum += prod.reduce_add()
         magnitude += abs(prod).reduce_add()
 
-    c_ptr[unsafe_offset=m * N + n] = accum
-    mag_ptr[unsafe_offset=m * N + n] = magnitude
+    c_ptr.unsafe_offset(m * N + n)[] = accum
+    mag_ptr.unsafe_offset(m * N + n)[] = magnitude
 
 
 def run_case[

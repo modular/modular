@@ -23,6 +23,7 @@
 #include "MLRT/Driver/CAPI/DriverCAPI.h"
 
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 
 #include "CAPITestHelpers.h"
@@ -2009,6 +2010,7 @@ TEST(DriverCApi, UnregisterWaitsForACopyThroughTheHostPointer) {
 
 using M::ErrorOr;
 using M::Driver::DeviceContext;
+using M::Driver::DeviceContextInternal;
 using M::Driver::DeviceContextRef;
 
 namespace {
@@ -3080,7 +3082,8 @@ TEST(DriverCApi, ReservedBuffersCommitInArenaPages) {
   ASSERT_FALSE(ctx.isError()) << ctx.getError();
   ErrorOr<size_t> minGran = (*ctx)->device().vmmGranularity();
   ASSERT_FALSE(minGran.isError()) << minGran.getError();
-  const size_t page = (*ctx)->device().memoryManager().vmmPageSize();
+  const size_t page =
+      DeviceContextInternal::memoryManager((*ctx)->device()).vmmPageSize();
   if (page <= *minGran)
     GTEST_SKIP() << "the arena page is no larger than the mapping granularity";
   EXPECT_EQ(gran, (page + *minGran - 1) / *minGran * *minGran);

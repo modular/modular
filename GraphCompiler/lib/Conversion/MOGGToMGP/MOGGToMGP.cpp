@@ -708,14 +708,8 @@ static Value getRebindResTensor(MO::RebindOp rebindOp,
 LogicalResult MOGraphLowering::lower(MO::RebindOp rebindOp) {
   MGP::MOOpLoweringState opLoweringState(loweringState, rebindOp);
 
-  MO::TensorValue inputTensor = rebindOp.getInput();
   MO::TensorValue resTensor = rebindOp.getResult();
-
-  MO::TensorType inputTy = inputTensor.getType();
   MO::TensorType resTy = resTensor.getType();
-  if (inputTy.hasRank() != resTy.hasRank())
-    return rebindOp.emitOpError(
-        "rebind lowering doesn't support unknown shapes");
 
   // The input chain also guards the users of the reshaped buffer.
   Value inChain =
@@ -828,8 +822,7 @@ LogicalResult MOGraphLowering::lower(MO::ConstantExternalOp constExternalOp) {
   bool hasAlias = constExternalOp.getHasAlias();
   bool isPlaceholder = constExternalOp.getIsPlaceholder();
 
-  auto mojoStringType = MGP::OpaqueType::get(
-      builder.getContext(), builder.getStringAttr("mojo_string"), {});
+  auto mojoStringType = MGP::StringType::get(builder.getContext());
   auto name = MGP::StringCreateOp::create(
       builder, loc, mojoStringType,
       builder.getStringAttr(constExternalOp.getName()));

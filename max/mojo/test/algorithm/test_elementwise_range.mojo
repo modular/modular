@@ -43,10 +43,10 @@ def _check_range[simd_width: Int](shape: Coord, start: Int, end: Int) raises:
             rank == 1 and width == simd_width and col % simd_width != 0
         )
         if crosses_row or misaligned or width > simd_width:
-            violations_span.unsafe_ptr()[unsafe_offset=0] = 1
+            violations_span.unsafe_ptr().unsafe_offset(0)[] = 1
             return
         for lane in range(width):
-            counts_span.unsafe_ptr()[unsafe_offset=flat + lane] += 1
+            counts_span.unsafe_ptr().unsafe_offset(flat + lane)[] += 1
 
     elementwise_range[simd_width](func, shape, start, end)
 

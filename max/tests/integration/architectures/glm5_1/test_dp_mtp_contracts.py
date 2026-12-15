@@ -119,12 +119,30 @@ def test_variable_logits_gather_rows_before_vocab_projection(
         return selected.local_shards[0]
 
     model = text_model(mesh)
-    with patch.object(model, "_project", side_effect=project):
-        logits, logit_offsets = model._variable_logits(
+    if len(counts) == 1:
+        with patch.object(model, "_project", side_effect=project):
+            logits, logit_offsets = model._variable_logits(
+                h, query, Tensor([2], dtype=DType.int64)
+            )
+        expect_values(logits, expected)
+        expect_values(logit_offsets, np.arange(sum(counts) + 1) * 2)
+        return
+    # Under data parallelism each replica's own rows reach the head unjoined.
+    with patch.object(
+        model,
+        "_replica_logits",
+        side_effect=lambda rows: list(rows.local_shards),
+    ):
+        replicas = model._variable_logits(
             h, query, Tensor([2], dtype=DType.int64)
         )
-    expect_values(logits, expected)
-    expect_values(logit_offsets, np.arange(sum(counts) + 1) * 2)
+    for rank, (logits, count) in enumerate(zip(replicas, counts, strict=True)):
+        expect_values(
+            logits,
+            np.array(
+                [rank * 100 + row for row in range(2 * count)], np.float32
+            ).reshape(-1, 1),
+        )
 
 
 @pytest.mark.parametrize("dp", [1, 8])
@@ -150,7 +168,7 @@ def test_verify_preserves_host_offsets_contexts_and_cache_ownership(
         boundary: object,
         verify_lengths: Tensor | None = None,
         live_ends: Tensor | None = None,
-    ) -> tuple[Tensor, Tensor, Tensor]:
+    ) -> tuple[Tensor, ...]:
         # The batch carries no HiSparse tables and no stage boundary, so the
         # verify passes neither.
         assert hisparse is None
@@ -178,7 +196,10 @@ def test_verify_preserves_host_offsets_contexts_and_cache_ownership(
             expect_values(context, [3])
         _check_cache_mapping(kv, dp)
         _check_cache_mapping(indexer, dp)
-        return tokens, offsets, hidden
+        # One logits per replica under data parallelism, else the logits and
+        # their offsets.
+        heads = (tokens,) * dp if dp > 1 else (tokens, offsets)
+        return (*heads, hidden)
 
     language_model = text_model(mesh)
     target = object.__new__(Glm5_1Decoder)
@@ -196,9 +217,7 @@ def test_target_and_draft_gather_each_rows_verified_prefix(
     check_verified_prefix(dp, tp, k=2)
 
 
-def test_step_returns_global_hidden_for_driver_last_per_device_slicing() -> (
-    None
-):
+def test_step_keeps_each_replicas_rows() -> None:
     mesh = cpu_mesh(8)
     local = batch_shards([[[float(rank)]] for rank in range(8)], mesh)
     query = Tensor.from_shard_values(
@@ -222,7 +241,9 @@ def test_step_returns_global_hidden_for_driver_last_per_device_slicing() -> (
             proposer, "_decode", return_value=(local, local, query)
         ) as decode,
         patch.object(
-            proposer, "_project", side_effect=lambda h: h.local_shards[0]
+            proposer,
+            "_replica_project",
+            side_effect=lambda h: list(h.local_shards),
         ),
     ):
         result = proposer.step(
@@ -230,8 +251,14 @@ def test_step_returns_global_hidden_for_driver_last_per_device_slicing() -> (
             DraftStepInput(Tensor([1] * 8), list(local.local_shards), []),
             1,
         )
-    for shard in result.hidden:
-        expect_values(shard, np.arange(8).reshape(-1, 1))
+    # Each device keeps its replica's row, the carry the next step reads,
+    # and each replica's logits are its own row's.
+    assert result.replica_logits is not None
+    for rank, (shard, logits) in enumerate(
+        zip(result.hidden, result.replica_logits, strict=True)
+    ):
+        expect_values(shard, [[float(rank)]])
+        expect_values(logits, [[float(rank)]])
     normalized = decode.call_args.args[2]
     assert normalized.mapping.placements == (Sharded(0),)
 

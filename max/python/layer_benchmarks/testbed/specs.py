@@ -48,10 +48,6 @@ from testbed.harnesses.gemma4_attention import (
     Gemma4AttentionHarness,
     Gemma4AttentionStaticParams,
 )
-from testbed.harnesses.gpt_oss_attention import (
-    GptOssAttentionHarness,
-    GptOssAttentionStaticParams,
-)
 from testbed.harnesses.olmo2_attention import (
     Olmo2AttentionHarness,
     Olmo2AttentionStaticParams,
@@ -189,28 +185,6 @@ GEMMA4_ATTENTION = LayerSpec(
     ),
 )
 
-# openai/gpt-oss-120b config.
-GPT_OSS_ATTENTION = LayerSpec(
-    "gpt_oss_attention",
-    GptOssAttentionHarness,
-    GptOssAttentionStaticParams(
-        hidden_size=2880,
-        n_heads=64,
-        n_kv_heads=8,
-        head_dim=64,
-        max_seq_len=131072,
-        rope_theta=150000.0,
-        has_bias=True,
-        layer_type="full_attention",
-        local_window_size=128,
-        rope_factor=32.0,
-        rope_beta_fast=32.0,
-        rope_beta_slow=1.0,
-        rope_original_max_pos=4096,
-        rope_truncate=False,
-    ),
-)
-
 # OLMo-2-7B-like config.
 OLMO2_ATTENTION = LayerSpec(
     "olmo2_attention",
@@ -293,7 +267,6 @@ SPECS: Mapping[str, LayerSpec[Any, Any, Any]] = {
         ATTENTION_WITH_ROPE_FP4,
         GEMMA3_ATTENTION,
         GEMMA4_ATTENTION,
-        GPT_OSS_ATTENTION,
         OLMO2_ATTENTION,
         QWEN2_5VL_ATTENTION,
         QWEN3_ATTENTION,

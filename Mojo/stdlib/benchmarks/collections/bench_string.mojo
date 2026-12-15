@@ -25,7 +25,7 @@ from std.benchmark import Bench, BenchConfig, Bencher, BenchId, black_box, keep
 # Benchmark Data
 # ===-----------------------------------------------------------------------===#
 def make_string(length: Int, filename: String) -> String:
-    """Make a `String` made of items in the `./data` directory.
+    """Makes a `String` made of items in the `./data` directory.
 
     Args:
         length: The length in bytes of the resulting `String`. If == 0 -> the
@@ -350,7 +350,7 @@ def bench_write_utf8(mut b: Bencher, input: BenchInput) raises:
         for _ in range(10**6 // input.length):
             for i in range(len(codepoints)):
                 var res = black_box(codepoints.unsafe_get(i)).unsafe_write_utf8(
-                    black_box(data).unsafe_ptr()
+                    black_box(data).ptr()
                 )
                 keep(res)
 

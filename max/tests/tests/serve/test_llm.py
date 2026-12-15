@@ -51,7 +51,7 @@ from max.pipelines.modeling.types import (
     TextGenerationRequest,
 )
 from max.serve.api_server import ServingTokenGeneratorSettings, fastapi_app
-from max.serve.config import APIType, Settings
+from max.serve.config import Settings
 from max.serve.mocks.mock_api_requests import simple_openai_request
 from max.serve.pipelines.echo_gen import EchoTokenGenerator
 from max.serve.pipelines.llm import (
@@ -140,7 +140,7 @@ def app(
         tokenizer=MockTokenizer(),
     )
     app = fastapi_app(
-        Settings(api_types=[APIType.OPENAI], use_heartbeat=False),
+        Settings(use_heartbeat=False),
         serving_settings,
     )
     yield app

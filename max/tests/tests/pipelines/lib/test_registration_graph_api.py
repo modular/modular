@@ -520,7 +520,6 @@ class _HostEPInputs(ExpertParallelInputs):
 @dataclass(frozen=True)
 class _DeploymentConfig(ToyConfig, ExpertParallelDeploymentConfig):
     takes_batch_context_lengths: ClassVar[bool] = True
-    ep_dispatch_token_layout: ClassVar[str | None] = "tp_sharded"
     expert_parallel_inputs: ClassVar[ExpertParallelInputs] = _HostEPInputs()
     runtime: ModuleRuntime | None = None
     events: list[str] = field(default_factory=list, compare=False)
@@ -619,7 +618,6 @@ def test_deployment_is_completed_before_constructing_the_decoder(
     ]
     assert isinstance(spec.input_types["batch_context_lengths"], BatchContext)
     assert isinstance(spec.input_types["ep"], EPPayload)
-    assert type(model).ep_dispatch_token_layout == "tp_sharded"
 
 
 def test_a_plain_config_cannot_silently_ignore_expert_parallelism() -> None:

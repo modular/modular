@@ -46,7 +46,6 @@ from max.pipelines.architectures.dspine_modulev3 import (
     parse_dspine_config,
 )
 from max.pipelines.architectures.dspine_modulev3.model import (
-    _drafter_export,
     configure_dspine_draft,
 )
 from max.pipelines.lib import KVCacheConfig, SpeculativeConfig
@@ -182,15 +181,11 @@ def test_configure_accepts_the_8b_config_checkpoint(tmp_path: Path) -> None:
     assert config.max_seq_len == 2048
 
 
-def test_the_export_hook_records_the_drafts_contract(
+def test_the_export_records_the_drafts_engine_config(
     tmp_path: Path,
 ) -> None:
-    """The record carries the checkpoint's width, taps and block, and the
-    export's engine config carries the method and query length."""
+    """The export's engine config carries the method and query length."""
     pipeline = _pipeline_config()
-    pipeline.draft_model.resolved_weight_paths.return_value = [
-        tmp_path / "draft.safetensors"
-    ]
     requested = SpeculativeConfig(speculative_method="dspine")
     pipeline.speculative = SpeculativeConfig(
         speculative_method="dspine",
@@ -199,15 +194,10 @@ def test_the_export_hook_records_the_drafts_contract(
     context = _load_context(
         tmp_path, raw_checkpoint(), pipeline_config=pipeline
     )
-    config = configure_dspine_draft(context, {})
+    configure_dspine_draft(context, {})
 
-    export = _drafter_export(context, config)
     engine = pipeline_speculative_config(pipeline, max_batch_size=1)
 
-    assert export.directory == tmp_path
-    assert export.target_layer_ids == list(config.target_layer_ids)
-    assert export.num_speculative_tokens == 15
-    assert export.spec_block_size == 16
     assert engine is not None
     assert engine.speculative_method == "dspine"
     assert engine.draft_query_len == 15

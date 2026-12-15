@@ -120,6 +120,12 @@ public:
   /// Emit any after-call actions collected during call emission.
   void emitAfterCallActions() { afterCallActions.emit(); }
 
+  /// Keep memory-backed register borrows live through the call.
+  void emitRegisterBorrowUses() {
+    for (Value source : registerBorrowSources)
+      OwnershipUseOp::create(*emitter.builder, loc, source);
+  }
+
   /// Emit warnings about incorrect code in a direct call.
   void emitDirectCallWarnings(LIT::CallOp call,
                               const CallOperands &callOperands);
@@ -152,6 +158,8 @@ public:
   FnTypeGeneratorType calleeSig;
 
 private:
+  SmallVector<Value> registerBorrowSources;
+
   /// This struct accumulates information about IR to emit after the call, e.g.
   /// writebacks for computed mut lvalues, and origin markers.
   struct AfterCallActions {
@@ -311,8 +319,9 @@ AnyValue CallEmitter::emitOneArgVal(ASTExprAnd<AnyValue> operand, size_t argIdx,
   }
 
   switch (convention) {
+  case ArgConvention::DeinitReg:
   case ArgConvention::OwnedReg:
-    llvm_unreachable("not used by the mojo parser");
+    return emitter.emitRValue(operand, EC_CallArgValue, expectedType);
   case ArgConvention::PackImmMem:
   case ArgConvention::PackMut:
   case ArgConvention::PackOwnedMem:
@@ -885,6 +894,19 @@ CallEmitter::emitArgValues(const CallOperands &operands) {
   return std::make_pair(std::move(argumentValues), std::move(isDefaultMask));
 }
 
+/// Return the source reference if this owned register operand comes from a
+/// consuming load, looking through rebinds. Other conventions and values that
+/// arrive in a register without a consuming load (such as constructor results
+/// or forwarded block arguments) return null. Null is not an error: keep the
+/// normal operand checks and skip the additional check of the source origin.
+static Value getOwnedRegisterSource(Value value, ArgConvention convention) {
+  if (isOwnedRegisterArgument(convention))
+    if (auto load =
+            RefImmutOp::stripRebinds(value).getDefiningOp<LoadConsumeOp>())
+      return load.getRef();
+  return {};
+}
+
 /// Given a call to a function with a memory only result and the desired value
 /// destination, decide if it is safe to directly emit into the slot.  Doing so
 /// requires a form of alias analysis to determine whether any input arguments
@@ -989,6 +1011,10 @@ bool CallEmitter::isSafeToUseValueDestForDirectResult(
       continue;
 
     argTypes.push_back(value.getType());
+    // The register type no longer carries the source storage's origin. Include
+    // it so a direct result slot cannot alias storage consumed by this call.
+    if (Value source = getOwnedRegisterSource(value, convention))
+      argTypes.push_back(source.getType());
   }
 
   // We're doing field sensitive comparisons below, so we record a destination
@@ -1085,19 +1111,36 @@ Value CallEmitter::emitPreemittedArgumentAsDynamicValue(
   switch (convention) {
   case ArgConvention::Unresolved:
     llvm_unreachable("unresolved convention in a resolved signature");
+  case ArgConvention::DeinitReg:
   case ArgConvention::OwnedReg:
-    llvm_unreachable("not used by the mojo parser");
+    if (argValAndExpr.ir.isMValue() &&
+        !argValAndExpr.ir.getMValueType().isDefaultAddrSpace()) {
+      RValue copy =
+          emitter.emitCopyFromNonDefaultAddressSpace(argValAndExpr, ctx);
+      if (!copy)
+        return {};
+      argValAndExpr.ir = copy;
+    }
+    return emitter.emitSRValue(argValAndExpr, ctx);
   case ArgConvention::OwnedMem:
   case ArgConvention::DeinitMem:
   case ArgConvention::PackOwnedMem:
     // Promote PValue's if needed.
     return checkMValueAddrSpace(emitter.emitMRValue(argValAndExpr, ctx));
   case ArgConvention::ImmReg:
-    // If this is already an SValue, then use it.
     if (argValAndExpr.ir.isSValue())
       return argValAndExpr.ir.getSValueRegister();
 
-    // Otherwise, materialize or load the value.
+    // Loading for a borrow does not require the type to be copyable.
+    if (argValAndExpr.ir.isMValue()) {
+      Value source = argValAndExpr.ir.getMValueReference();
+      ASTType sourceType(argValAndExpr.ir.getMValueType().getElementType());
+      if (!sourceType.isTrivial(argValAndExpr.expr->getLoc(), emitter.shared))
+        registerBorrowSources.push_back(source);
+      return RefLoadOp::create(
+          *emitter.builder, argValAndExpr.expr->getLocation(emitter), source);
+    }
+
     return emitter.emitSRValue(argValAndExpr, ctx);
 
   case ArgConvention::ImmMem:
@@ -1669,6 +1712,14 @@ void ExclusivityChecker::checkCall(Operation &call) {
   }
 
   EffectiveCallAccesses effectiveAccesses(call, shared.cachedOriginFinder);
+  // Check a moved-from slot against the other arguments' accesses just as for
+  // an OwnedMem operand. Otherwise a sibling argument could borrow the same
+  // slot without conflicting with the ownership transfer into the register.
+  for (auto [index, argument] : llvm::enumerate(LIT::getCalleeArguments(&call)))
+    if (Value source = getOwnedRegisterSource(
+            argument, calleeType.getArgConvention(index)))
+      checkOriginAccess(source, index,
+                        cast<RefType>(source.getType()).getOrigin());
   for (const EffectiveCallAccess &access : effectiveAccesses.getAccesses())
     checkOriginAccess(access.value, access.argumentIndex, access.origin);
 }
@@ -1766,9 +1817,9 @@ void ExclusivityChecker::diagViolation(Value val, size_t argIdx,
     return;
   }
 
-  if (hasAddress(convention) &&
-      OriginMutCastAttr::strip(sugarCast<RefType>(val.getType()).getOrigin()) ==
-          origin) {
+  auto refType = sugarDynCast<RefType>(val.getType());
+  if ((hasAddress(convention) || isOwnedRegisterArgument(convention)) &&
+      refType && OriginMutCastAttr::strip(refType.getOrigin()) == origin) {
     diag << "'" << ASTType::getOriginAsString(origin, &shared)
          << "' value is passed through aliasing '" << getUserSyntax(convention)
          << "' argument " << calleeType.getArgName(argIdx)
@@ -2086,8 +2137,12 @@ CValue IREmitter::emitCallUnchecked(RValue callee,
       call.setTailKind(TailKind::Tail);
   }
 
-  if (callOp)
+  if (callOp) {
+    // Both the success and error paths must keep the source alive through
+    // the call.
+    callEmitter.emitRegisterBorrowUses();
     emitCallControlFlow(*callOp, calleeSig.getBodyFnType(), callExpr);
+  }
 
   // If there were any writebacks to handle, emit them before handling raised
   // errors.

@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "GraphCompiler/MAPDialect/Dialect/MAPOps.h"
+#include "GraphCompiler/MODialect/MODevices.h"
 #include "GraphCompiler/MODialect/MOTypes.h"
 #include "GraphCompiler/MODialect/MOUtils.h"
 #include "GraphCompiler/MOGGDialect/MOGGOps.h"
@@ -104,6 +105,17 @@ Value IterOpaqueOp::getOutputChain() {
 void IterOpaqueOp::setChain(Value chain) {
   if (chain)
     getInputChainMutable().assign(chain);
+}
+
+Operation *IterOpaqueOp::cloneEmpty(OpBuilder &builder, TypeRange resultTypes,
+                                    ValueRange inputs, Value chain) {
+  auto op = IterOpaqueOp::create(builder, getLoc(), resultTypes, inputs, chain,
+                                 /*fusionInfo=*/Attribute());
+  op.setDeviceRef(MO::getDeviceOrDefaultAny(*this));
+  op.setHasReadEffect(getHasReadEffect());
+  op.setHasWriteEffect(getHasWriteEffect());
+  op.setDispatch(getDispatch());
+  return op;
 }
 
 // Reports hasReadEffect/hasWriteEffect per mutable operand, falling back to an
@@ -234,6 +246,16 @@ void IterElementwiseOp::setChain(Value chain) {
     getChainMutable().assign(chain);
 }
 
+Operation *IterElementwiseOp::cloneEmpty(OpBuilder &builder,
+                                         TypeRange resultTypes,
+                                         ValueRange inputs, Value chain) {
+  auto op = IterElementwiseOp::create(
+      builder, getLoc(), resultTypes, getShape(), inputs, chain,
+      /*fusionInfo=*/nullptr, getHasReadEffect(), getHasWriteEffect());
+  op.setDispatch(getDispatch());
+  return op;
+}
+
 Block::BlockArgListType IterRowwiseOp::getInputBlockArgs() {
   return getBody().front().getArguments().take_front(getInputs().size());
 }
@@ -292,6 +314,17 @@ Value IterRowwiseOp::getOutputChain() {
 void IterRowwiseOp::setChain(Value chain) {
   if (chain)
     getChainMutable().assign(chain);
+}
+
+Operation *IterRowwiseOp::cloneEmpty(OpBuilder &builder, TypeRange resultTypes,
+                                     ValueRange inputs, Value chain) {
+  auto op = IterRowwiseOp::create(builder, getLoc(), resultTypes, getShape(),
+                                  getAxisAttr(), inputs, chain,
+                                  /*fusionInfo=*/{});
+  op.setHasReadEffect(getHasReadEffect());
+  op.setHasWriteEffect(getHasWriteEffect());
+  op.setDispatch(getDispatch());
+  return op;
 }
 
 void IterRowwiseOp::getEffects(
@@ -412,6 +445,8 @@ Value ReshapeIndexOp::createStridedView(OpBuilder &builder, Value tensor,
 
 // The view assumes row-major storage.
 bool ReshapeIndexOp::requiresContiguousSource() { return true; }
+
+bool ReshapeIndexOp::preservesLinearIndex() { return true; }
 
 Value TransposeIndexOp::createStridedView(OpBuilder &builder, Value tensor,
                                           const IRMapping &outerValues) {

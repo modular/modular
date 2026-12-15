@@ -1,0 +1,28 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//bazel:api.bzl", "mojo_library")
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS")
+
+package(default_visibility = ["//visibility:public"])
+
+# Declarations reproduced from the Qualcomm Cloud AI SDK, kept apart from
+# Modular code because they stay under Qualcomm's license (see README.md).
+
+# The `qaic_sdk` Mojo package. The package root is the directory of the first
+# source, `qaic_sdk/__init__.mojo`, so the package imports as `qaic_sdk`.
+mojo_library(
+    name = "qaic_sdk",
+    srcs = glob(["qaic_sdk/**/*.mojo"]),
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    # Incompatibility propagates to every dependent, like `qaic_std`.
+    target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
+    validate_missing_docs = False,
+    deps = ["@mojo//:std"],
+)
+
+# The C++ headers, included as `qaic_sdk/<name>`. They are textual because
+# they only compile when included inside namespace M::Driver.
+cc_library(
+    name = "headers",
+    includes = ["include"],
+    textual_hdrs = glob(["include/qaic_sdk/*"]),
+)

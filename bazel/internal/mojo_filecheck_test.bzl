@@ -15,6 +15,7 @@ def mojo_filecheck_test(
         expect_crash = False,
         expect_fail = False,
         main = None,
+        override_toolchain = None,
         size = None,
         tags = [],
         target_compatible_with = [],
@@ -34,6 +35,7 @@ def mojo_filecheck_test(
         srcs: The source files for the mojo_binary.
         size: The size of the test.
         main: The main source file for the mojo_binary. Only needed if multiple source files are passed.
+        override_toolchain: A `mojo_toolchain` to build the mojo_binary with instead of the resolved one.
         deps: Dependencies for the mojo_binary.
         tags: Tags to set on all underlying targets
         target_compatible_with: See upstream docs
@@ -56,6 +58,7 @@ def mojo_filecheck_test(
         copts = copts,
         srcs = srcs,
         main = main,
+        override_toolchain = override_toolchain,
         deps = deps,
         data = data + extra_data,
         env = env | runtime_sanitizer_env(),

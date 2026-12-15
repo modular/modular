@@ -24,12 +24,10 @@ def test_maybe_partial_load() raises:
 
     var a = Array[Float32, size](fill=1.0)
 
-    var vec = _simd_load_maybe_partial[simd_size, False](a.unsafe_ptr(), 0)
+    var vec = _simd_load_maybe_partial[simd_size, False](a.ptr(), 0)
     assert_equal(vec, SIMD[.float32, simd_size](1.0))
 
-    vec = _simd_load_maybe_partial[simd_size, True](
-        a.unsafe_ptr(), simd_size, 1
-    )
+    vec = _simd_load_maybe_partial[simd_size, True](a.ptr(), simd_size, 1)
     assert_equal(vec, SIMD[.float32, simd_size](1.0, 0.0, 0.0, 0.0))
 
 

@@ -3,7 +3,7 @@
 // COM: These tests are specific to ops, but verify properties that apply to all reduction ops.
 
 mo.graph @input_res_rank_mismatch(%input: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?], f32> {
-  // expected-error @below {{input and output must either both have dynamic ranks or both have the same size static ranks}}
+  // expected-error @below {{input and output ranks must match}}
   %output = mo.reduce.add(%input) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?], f32>
   mo.output %output : !mo.tensor<[?, ?], f32>
 }

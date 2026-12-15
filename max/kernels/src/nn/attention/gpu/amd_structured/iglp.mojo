@@ -29,14 +29,12 @@ expansion logic is shared; the per-cluster `(N, M)` defaults belong with
 each kernel (they're shape-dependent and kernel-specific).
 """
 
-from std.builtin._enum import EnumLike
 from std.sys import llvm_intrinsic
 
 from max.gpu.sync import AMDScheduleBarrierMask, schedule_group_barrier
 
 
-@fieldwise_init
-struct AMDIGLPStrategy(EnumLike, Equatable, Intable, TrivialRegisterPassable):
+enum AMDIGLPStrategy(Equatable, Intable, TrivialRegisterPassable):
     """Preset strategy values for the `llvm.amdgcn.iglp.opt` intrinsic.
 
     LLVM AMDGPU defines these as named presets in `AMDGPUIGroupLP.cpp`;
@@ -48,55 +46,40 @@ struct AMDIGLPStrategy(EnumLike, Equatable, Intable, TrivialRegisterPassable):
     the same scheduling region; pick one or the other per cluster.
     """
 
-    var _value: Int32
-
-    comptime MFMA_SMALL_GEMM = Self(0)
+    case MFMA_SMALL_GEMM
     """`MFMASmallGemmOpt`: interleaves 2 DS reads per 1 MFMA."""
 
-    comptime MFMA_SMALL_GEMM_SINGLE_WAVE = Self(1)
+    case MFMA_SMALL_GEMM_SINGLE_WAVE
     """`MFMASmallGemmSingleWaveOpt`: single-wave variant for small GEMMs."""
 
-    comptime MFMA_EXP_INTERLEAVE = Self(2)
+    case MFMA_EXP_INTERLEAVE
     """`MFMAExpInterleaveOpt`: multi-phase attention preset (MFMA + `exp2`).
 
     Drives the MFMA/VALU/TRANS triple interleave that flash-attention-style
     softmax wants (used by `mla_prefill`).
     """
 
-    comptime MFMA_EXP_SIMPLE_INTERLEAVE = Self(3)
+    case MFMA_EXP_SIMPLE_INTERLEAVE
     """`MFMAExpSimpleInterleaveOpt`: interleaves 1 TRANS per 1 MFMA."""
 
-    comptime _enum_case_names = ParameterList.Of[
-        "MFMA_SMALL_GEMM".value,
-        "MFMA_SMALL_GEMM_SINGLE_WAVE".value,
-        "MFMA_EXP_INTERLEAVE".value,
-        "MFMA_EXP_SIMPLE_INTERLEAVE".value,
-    ].values
+    def value(self) -> Int:
+        """Returns the integer encoding of this IGLP strategy.
 
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "AMDIGLPStrategy has no payload"
-
-    def __eq__(self, other: Self) -> Bool:
-        return self._value == other._value
-
-    def __ne__(self, other: Self) -> Bool:
-        return self._value != other._value
+        Returns:
+            The strategy ID passed to the AMDGPU IGLP optimization intrinsic.
+        """
+        match self:
+            case .MFMA_SMALL_GEMM:
+                return 0
+            case .MFMA_SMALL_GEMM_SINGLE_WAVE:
+                return 1
+            case .MFMA_EXP_INTERLEAVE:
+                return 2
+            case .MFMA_EXP_SIMPLE_INTERLEAVE:
+                return 3
 
     def __int__(self) -> Int:
-        return Int(self._value)
+        return self.value()
 
 
 @inline(.always)

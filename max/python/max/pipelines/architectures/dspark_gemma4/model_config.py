@@ -152,6 +152,9 @@ class Gemma4DSparkDraftArchConfig:
             n_kv_heads=draft.num_key_value_heads,
             head_dim=draft.head_dim,
             num_layers=draft.num_hidden_layers,
+            # The drafter's layers are full attention, so they read the whole
+            # context.
+            window=None,
         )
 
     @classmethod

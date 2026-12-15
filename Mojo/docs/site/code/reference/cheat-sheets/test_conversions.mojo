@@ -284,13 +284,13 @@ def test_array() raises:
     assert_equal(a[0], 10)
     # access: inline, contiguous storage like a C array
     assert_equal(size_of[Array[Int32, 4]](), 4 * size_of[Int32]())
-    var p = a.unsafe_ptr()
+    var p = a.ptr()
     assert_equal(p.unsafe_offset(3)[], a[3])
     assert_equal(Int(p.unsafe_offset(1)) - Int(p), size_of[Int32]())
     # a type-erased pointer reaches C as void *: memset(void*, int, size_t)
     var buf = Array[UInt8, 8](fill=7)
     _ = external_call["memset", OpaquePointer[MutAnyOrigin]](
-        buf.unsafe_ptr().unsafe_bitcast[NoneType](), Int32(0), 8
+        buf.ptr().unsafe_bitcast[NoneType](), Int32(0), 8
     )
     assert_equal(buf[7], 0)
 
@@ -319,9 +319,9 @@ def test_simd_array_list() raises:
     assert_equal(src.unsafe_ptr().unsafe_load[width=N]()[2], 3)
     var v = SIMD[DType.float32, 4](1, 2, 3, 4)
     var a = Array[Float32, 4](uninitialized=True)
-    a.unsafe_ptr().unsafe_store(v)  # SIMD -> Array: one vector store
+    a.ptr().unsafe_store(v)  # SIMD -> Array: one vector store
     assert_equal(a[3], 4.0)
-    var back = a.unsafe_ptr().unsafe_load[width=4]()  # Array -> SIMD
+    var back = a.ptr().unsafe_load[width=4]()  # Array -> SIMD
     assert_true(back == v)
     var l = List(a)
     var lv = l.unsafe_ptr().unsafe_load[width=4]()  # List -> SIMD

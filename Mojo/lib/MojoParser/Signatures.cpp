@@ -2358,13 +2358,17 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
   case ParsedArgument::kConventionByRefResult:
     llvm_unreachable("shouldn't occur in an argument list");
   case ParsedArgument::kConventionVar:
-    // Owned arguments are always passed in memory, allowing us to check for
-    // exclusivity and other requirements.  Register passable arguments are
-    // promoted to being passed in registers after elaboration.
     arg.kgenConvention = ArgConvention::OwnedMem;
+    if (arg.variadicKind == VariadicKind::None &&
+        type.getRegisterPassability(arg.loc, shared) !=
+            TypeConvention::MemoryOnly)
+      arg.kgenConvention = ArgConvention::OwnedReg;
     break;
   case ParsedArgument::kConventionDeinit:
     arg.kgenConvention = ArgConvention::DeinitMem;
+    if (type.getRegisterPassability(arg.loc, shared) ==
+        TypeConvention::RegisterPassable)
+      arg.kgenConvention = ArgConvention::DeinitReg;
     break;
   case ParsedArgument::kConventionRef: {
     if (arg.variadicKind != VariadicKind::None) {
@@ -2388,21 +2392,14 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
   }
   case ParsedArgument::kConventionImm: {
     arg.kgenConvention = ArgConvention::ImmMem;
-    TypeConvention conv = type.getRegisterPassability(arg.loc, shared);
-    // FIXME(MOCO-725): Borrows of non-trivial register-passable values don't
-    // have origins and can't be correctly tracked if captured in an async
-    // function. Emit an error to avoid a footgun.
-    if (arg.variadicKind != VariadicKind::PackVarArg &&
-        conv == TypeConvention::RegisterPassable &&
-        tcSignature.argList.effects.isAsync()) {
-      shared.emitError(
-          arg.loc, "TODO: read-only non-trivial register-passable arguments "
-                   "are not yet supported in async functions");
-    }
-    // We can pass trivial register borrowed arguments in a register.  We cannot
-    // pass non-trivial ones because we cannot diagnose ownership and have other
-    // lifetime issues.
-    if (conv == TypeConvention::RegisterPassableTrivial)
+    // A register borrow does not copy ownership. It only needs source storage
+    // through the call if destroying the source could invalidate the value.
+    if (arg.variadicKind == VariadicKind::None &&
+        type.getRegisterPassability(arg.loc, shared) !=
+            TypeConvention::MemoryOnly &&
+        type.isSpecialFunctionTrivial(arg.loc, SpecialFunctionKind::kDeinit,
+                                      shared, tcSignature.paramList.declScope)
+            .isTrue())
       arg.kgenConvention = ArgConvention::ImmReg;
     break;
   }
@@ -2730,7 +2727,7 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
   // Now that we have the user's result type, compute the full type of the
   // result, which can can be different when memory only, when throwing, etc.
   ASTType fullResultType = resultType;
-  TypeConvention rp = resultType.getRegisterPassability(resultArg.loc, shared);
+  bool useResultSlot = !resultType.isRegisterPassable(resultArg.loc, shared);
 
   if (tcSignature.partial && tcSignature.argList.effects == FnEffects()) {
     // TODO: set to a unresolved effect to match any effect in the contextual
@@ -2786,21 +2783,21 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
     // The ABI result type is an scalar<bool> indicating the error state.
     fullResultType = SIMDType::getScalarBoolType(shared.getContext());
     // The result value is always returned through memory.
-    rp = TypeConvention::MemoryOnly;
+    useResultSlot = true;
   }
 
   // Async functions always use in-memory results.
   if (tcSignature.argList.effects.isAsync())
-    rp = TypeConvention::MemoryOnly;
+    useResultSlot = true;
 
   // "out" arguments with specified origins or address spaces use a result slot.
   if (resultArg.refOriginExpr &&
       resultArg.convention == ParsedArgument::kConventionOut)
-    rp = TypeConvention::MemoryOnly;
+    useResultSlot = true;
 
   // If it is memory-only, pass it indirectly as the last argument to the
   // function by-reference.
-  if (rp == TypeConvention::MemoryOnly) {
+  if (useResultSlot) {
     // Synthesize a ByRefResult argument for the result.
     if (!resultArg.name)
       resultArg.name = StringAttr::get(shared.getContext(), "__result__");
@@ -2971,6 +2968,20 @@ void TypeCheckedFnSignature::checkAccessesSpec() {
         shared.emitError(
             parsed.loc,
             "'out' arguments cannot have refined access specifications");
+        continue;
+      }
+
+    // An owned register argument has no signature storage origin. Diagnose
+    // direct refinements of its storage before trying to resolve that origin.
+    // Paths through the value can still refer to embedded origins.
+    if (auto *declRef = dyn_cast<DeclRefNode>(parsed.originExpr))
+      if (llvm::any_of(argList.parsedArgs, [&](const ParsedArgument &arg) {
+            return arg.name && arg.name.strref() == declRef->spelling &&
+                   arg.kgenConvention == ArgConvention::OwnedReg;
+          })) {
+        shared.emitError(parsed.loc,
+                         "'var' arguments are always mutable and cannot have "
+                         "refined access specifications");
         continue;
       }
 
@@ -3202,9 +3213,11 @@ TypeCheckedFnSignature::TypeCheckedFnSignature(TypeCheckedParamList &paramList,
       return failure();
     }
 
-    // Trivial types are copyable with memcpy so they can't define copy ctor.
+    // TrivialRegisterPassable guarantees a compiler-synthesized copy.
     if (fnInfo.kind == SpecialFunctionKind::kCopyCtor &&
-        selfType.isTrivial(fnDecl->getLoc(), shared)) {
+        selfType.provenConformsToBuiltinTrait("TrivialRegisterPassable",
+                                              fnDecl->getLoc(), shared,
+                                              shared.noAssumptions)) {
       shared.emitError(fnDecl->getLoc())
           << "trivial types must not declare explicit copy constructors; "
              "they are trivially copyable";
@@ -3234,9 +3247,11 @@ TypeCheckedFnSignature::TypeCheckedFnSignature(TypeCheckedParamList &paramList,
     fnInfo = SpecialFunctionInfo();
   }
 
-  // Trivial types are copyable with memcpy so they can't define a dtor.
+  // TrivialRegisterPassable guarantees a compiler-synthesized destructor.
   if (fnInfo.kind == SpecialFunctionKind::kDeinit &&
-      selfType.isTrivial(fnDecl->getLoc(), shared)) {
+      selfType.provenConformsToBuiltinTrait("TrivialRegisterPassable",
+                                            fnDecl->getLoc(), shared,
+                                            shared.noAssumptions)) {
     fnDecl->setErroneous();
     auto diag =
         shared.emitError(fnDecl->getLoc(), "trivial types must not declare '");

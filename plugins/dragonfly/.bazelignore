@@ -1,0 +1,9 @@
+.derived
+.git
+
+bazel-bin
+bazel-out
+bazel-testlogs
+bazel-dragonfly
+node_modules
+bazel/lint/node_modules

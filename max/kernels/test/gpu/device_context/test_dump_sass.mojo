@@ -99,8 +99,6 @@ def test__dump_sass_compiles_for_the_named_target() raises:
             UInt32(100)
         )
 
-    # `TemporaryDirectory` swallows errors raised in its block, so the check
-    # runs after it.
     var used = String()
     with std.tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         var args = Path(tmpdir) / "args"

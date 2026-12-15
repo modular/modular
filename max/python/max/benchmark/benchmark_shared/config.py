@@ -163,6 +163,9 @@ PIXEL_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
 # image driver. Video backends can still supply a registered schema.
 IMAGE_ONLY_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
     "mach": "/v1/responses",
+    # TRT-LLM edits images through /v1/images/edits, which no driver sends.
+    "trtllm": "/v1/images/generations",
+    "trtllm-chat": "/v1/images/generations",
 }
 
 # Override endpoint per backend for video tasks (text-to-video and
@@ -173,6 +176,8 @@ VIDEO_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
     "vllm-chat": "/v1/videos/sync",
     "sglang": "/v1/videos",
     "sglang-chat": "/v1/videos",
+    "trtllm": "/v1/videos",
+    "trtllm-chat": "/v1/videos",
 }
 
 # Valid endpoints for pixel generation tasks (union of all backend defaults).
@@ -916,7 +921,7 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
 
     steady_state_filtering: bool = Field(
         default=True,
-        description="Report metrics over an auto-detected steady-state window, with per-request latency outlier rejection. With --no-steady-state-filtering, report over every successful request instead (after manual filters such as --skip-first-n-requests and --skip-last-n-requests) and with no outlier rejection.",
+        description="Report metrics over every request in an auto-detected steady-state window. With --no-steady-state-filtering, report over every successful request instead (after manual filters such as --skip-first-n-requests and --skip-last-n-requests).",
         json_schema_extra={"group": "Traffic Control"},
     )
 

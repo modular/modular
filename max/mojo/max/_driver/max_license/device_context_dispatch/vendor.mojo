@@ -88,7 +88,7 @@ def CUDA(stream: DeviceStream) raises -> CUstream:
         return rebind_var[CUstream](_legacy_CUDA(stream._impl))
     else:
         return unsafe_cast[Type=_CUstream_st, origin=UntrackedOrigin[mut=True]](
-            stream._native_stream()
+            Optional(stream._native_stream())
         )
 
 
@@ -150,7 +150,7 @@ def HIP(stream: DeviceStream) raises -> hipStream_t:
     else:
         return unsafe_cast[
             Type=_ihipStream_t, origin=UntrackedOrigin[mut=True]
-        ](stream._native_stream())
+        ](Optional(stream._native_stream()))
 
 
 def HIP_MODULE(func: DeviceFunction) raises -> hipModule_t:

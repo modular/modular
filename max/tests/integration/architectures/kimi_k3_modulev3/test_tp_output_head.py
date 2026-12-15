@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
 from max.driver import Accelerator
 from max.dtype import DType
 from max.nn.outputs import ReturnLogits
@@ -31,7 +30,6 @@ def _rel_error(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.max(np.abs(a - b)) / max(np.max(np.abs(b)), 1e-12))
 
 
-@pytest.mark.compile_on_gpu("the interpreter has no gather with uint32 indices")
 def test_output_head_tp2_matches_tp1() -> None:
     hidden, vocab = 16, 32
     rng = np.random.default_rng(0)

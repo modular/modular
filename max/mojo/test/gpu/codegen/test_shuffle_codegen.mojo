@@ -30,10 +30,10 @@ def _compile_shuffle_kernel[target: CompilationTarget]() raises -> String:
     # where the shuffles are rejected.
     def kernel(data: Pointer[Float32, MutAnyOrigin]):
         var val = data[]
-        data[unsafe_offset=0] = shuffle_idx(val, 1)
-        data[unsafe_offset=1] = shuffle_up(val, 1)
-        data[unsafe_offset=2] = shuffle_down(val, 1)
-        data[unsafe_offset=3] = shuffle_xor(val, 1)
+        data.unsafe_offset(0)[] = shuffle_idx(val, 1)
+        data.unsafe_offset(1)[] = shuffle_up(val, 1)
+        data.unsafe_offset(2)[] = shuffle_down(val, 1)
+        data.unsafe_offset(3)[] = shuffle_xor(val, 1)
 
     return String(compile_info[kernel, emission_kind="llvm", target=target]())
 

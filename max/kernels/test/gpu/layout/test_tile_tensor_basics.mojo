@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.itertools import product
+from std.math import nan
 from layout import (
     CoordLike,
     Coord,
@@ -120,18 +121,20 @@ def test_transpose_arithmetic() raises:
     transpose operation properly maintains stride information for arithmetic.
     """
     # Test with arange values: a = [[0, 1], [2, 3]]
-    var a_storage = Array[Float32, 4](uninitialized=True)
+    var a_storage = Array[Float32, 4](fill=0)
     var a = TileTensor(a_storage, row_major[2, 2]())
     arange(a)
 
-    var b_storage = Array[Float32, 4](uninitialized=True)
+    var b_storage = Array[Float32, 4](fill=0)
     var b = TileTensor(b_storage, row_major[2, 2]())
     _copy_transpose(a, b)
 
     # After transpose, a.transpose() = [[0, 2], [1, 3]] = b
     # Test subtraction: should be all zeros
     var a_transposed = a.transpose()
-    var sub_result_storage = Array[Float32, 4](uninitialized=True)
+    # NaN marks every element the op has not written, so a skipped write
+    # fails the checks below.
+    var sub_result_storage = Array[Float32, 4](fill=nan[.float32]())
     var sub_result = TileTensor(sub_result_storage, a_transposed.layout)
     type_of(sub_result).Engine.sub[
         LhsEngine=type_of(a_transposed).Engine, RhsEngine=type_of(b).Engine
@@ -146,7 +149,7 @@ def test_transpose_arithmetic() raises:
     assert_equal(sub_result[1, 1], 0.0)
 
     # Test addition: a.transpose() + b = 2 * [[0, 2], [1, 3]]
-    var add_result_storage = Array[Float32, 4](uninitialized=True)
+    var add_result_storage = Array[Float32, 4](fill=nan[.float32]())
     var add_result = TileTensor(add_result_storage, a_transposed.layout)
     type_of(add_result).Engine.add[
         LhsEngine=type_of(a_transposed).Engine, RhsEngine=type_of(b).Engine
@@ -161,7 +164,7 @@ def test_transpose_arithmetic() raises:
     assert_equal(add_result[1, 1], 6.0)
 
     # Test multiplication: element-wise product
-    var mul_result_storage = Array[Float32, 4](uninitialized=True)
+    var mul_result_storage = Array[Float32, 4](fill=nan[.float32]())
     var mul_result = TileTensor(mul_result_storage, a_transposed.layout)
     type_of(mul_result).Engine.mul[
         LhsEngine=type_of(a_transposed).Engine, RhsEngine=type_of(b).Engine
@@ -176,18 +179,18 @@ def test_transpose_arithmetic() raises:
     assert_equal(mul_result[1, 1], 9.0)  # 3 * 3
 
     # Test division with non-zero values: c = [[2, 4], [6, 8]]
-    var c_storage = Array[Float32, 4](uninitialized=True)
+    var c_storage = Array[Float32, 4](fill=0)
     var c = TileTensor(c_storage, row_major[2, 2]())
     for i, j in product(range(2), range(2)):
         c[i, j] = Float32((i * 2 + j + 1) * 2)
 
-    var d_storage = Array[Float32, 4](uninitialized=True)
+    var d_storage = Array[Float32, 4](fill=0)
     var d = TileTensor(d_storage, row_major[2, 2]())
     _copy_transpose(c, d)
 
     # c.transpose() / d should be all ones
     var c_transposed = c.transpose()
-    var div_result_storage = Array[Float32, 4](uninitialized=True)
+    var div_result_storage = Array[Float32, 4](fill=nan[.float32]())
     var div_result = TileTensor(div_result_storage, c_transposed.layout)
     type_of(div_result).Engine.truediv[
         LhsEngine=type_of(c_transposed).Engine, RhsEngine=type_of(d).Engine
@@ -208,18 +211,19 @@ def test_different_layouts_arithmetic() raises:
     This verifies that tensors with different memory layouts can still
     perform arithmetic operations correctly based on their logical indices.
     """
-    var a_storage = Array[Float32, 4](uninitialized=True)
+    var a_storage = Array[Float32, 4](fill=0)
     var a = TileTensor(a_storage, row_major[2, 2]())
     arange(a)
 
     # Create column-major tensor with same logical values
-    var b_storage = Array[Float32, 4](uninitialized=True)
+    var b_storage = Array[Float32, 4](fill=0)
     var b = TileTensor(b_storage, col_major[2, 2]())
     for i, j in product(range(2), range(2)):
         b[i, j] = a[i, j]
 
     # Subtraction should yield zeros despite different memory layouts
-    var result_storage = Array[Float32, 4](uninitialized=True)
+    # NaN marks every element the op has not written.
+    var result_storage = Array[Float32, 4](fill=nan[.float32]())
     var result = TileTensor(result_storage, a.layout)
     type_of(result).Engine.sub[
         LhsEngine=type_of(a).Engine, RhsEngine=type_of(b).Engine

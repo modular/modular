@@ -144,8 +144,8 @@ def MOGG_SliceOp : MOGG_Op<"slice", [
 
   let arguments = (ins
     MO_Tensor:$input,
-    MO_IndexScalarIfRanked:$start,
-    MO_IndexScalarIfRanked:$stop
+    MO_RankedScalarIndexTensor:$start,
+    MO_RankedScalarIndexTensor:$stop
   );
   let results = (outs MO_Tensor:$result);
 
@@ -1934,6 +1934,7 @@ def MOGG_CallForeachTileOp : MOGG_Op<"call.foreach.tile", [
 }
 
 def MOGG_CallViewCopyOp : MOGG_Op<"call.view_copy", [
+  DeclareOpInterfaceMethods<EmitsMojoInterface, ["isThrows"]>,
   MOGG_CallLike,
 ]> {
   let summary = "Copy a view into a tensor through the registered view-copy primitive.";
@@ -2454,6 +2455,7 @@ def MOGG_TensorCreateReshapeOp : MOGG_Op<"tensor.create.reshape", [
 def MOGG_TensorCreateCollapseOp : MOGG_Op<"tensor.create.collapse", [
   Pure,
   DeclareOpInterfaceMethods<EmitsMojoInterface>,
+  DeclareOpInterfaceMethods<MOGG_LaunchOperandInterface>,
   DeclareOpInterfaceMethods<MOGG_TensorCreateInterface>,
 ]> {
   let summary = "Build a codegen tensor that merges groups of adjacent dims of another.";

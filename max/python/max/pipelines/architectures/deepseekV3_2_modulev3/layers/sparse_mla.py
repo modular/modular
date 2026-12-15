@@ -198,6 +198,7 @@ class QuantizedSparseLatentAttentionWithRope(QuantizedLatentAttention):
         dcp_size: int = 1,
         dcp_interleave: int = 1,
         dcp_q_replicate: bool = True,
+        deterministic: bool = True,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -265,6 +266,7 @@ class QuantizedSparseLatentAttentionWithRope(QuantizedLatentAttention):
                 quant_config=indexer_quant_config,
                 dcp_size=dcp_size,
                 dcp_interleave=dcp_interleave,
+                deterministic=deterministic,
             )
 
     @property

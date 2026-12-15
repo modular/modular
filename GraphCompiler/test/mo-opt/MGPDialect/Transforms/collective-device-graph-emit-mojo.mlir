@@ -48,13 +48,13 @@
 // CHECK: {{[a-zA-Z_0-9]+}} = builtin_primitives.primitives.mogg_async_pack_value([[G1]]^)
 
 mgp.model @dg_collective device_graph devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu", 1>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>) {
+  init (%weights: !mgp.weights_registry, %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   mef.output %ch0, %ctx, %weights, %gpu0, %gpu1
-      : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">,
+      : !mef.chain, !mgp.context, !mgp.weights_registry,
         !mgp.device_context<<"gpu", 0>>, !mgp.device_context<<"gpu", 1>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">,
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry,
            %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>,
            %in0: !mgp.tensor<2x3xf32, <"gpu", 0>>, %in1: !mgp.tensor<2x3xf32, <"gpu", 1>>)
     -> (!mef.chain, !mgp.tensor<2x3xf32, <"gpu", 0>>, !mgp.tensor<2x3xf32, <"gpu", 1>>) {
@@ -101,13 +101,13 @@ mgp.model @dg_collective device_graph devices [#M.device_ref<"gpu", 0>, #M.devic
 // CHECK: builtin_primitives.primitives.mgp_device_graph_stable_tensor[2, 2, DType.float32]([[SLOT]], [[SPEC]])
 
 mgp.model @dg_collective_stable device_graph devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu", 1>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>) {
+  init (%weights: !mgp.weights_registry, %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   mef.output %ch0, %ctx, %weights, %gpu0, %gpu1
-      : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">,
+      : !mef.chain, !mgp.context, !mgp.weights_registry,
         !mgp.device_context<<"gpu", 0>>, !mgp.device_context<<"gpu", 1>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">,
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry,
            %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>,
            %in0: !mgp.tensor<2x3xf32, <"gpu", 0>>, %in1: !mgp.tensor<2x3xf32, <"gpu", 1>>)
     -> (!mef.chain, !mgp.tensor<2x3xf32, <"gpu", 0>>, !mgp.tensor<2x3xf32, <"gpu", 0>, stable>) {
@@ -163,13 +163,13 @@ mgp.model @dg_collective_stable device_graph devices [#M.device_ref<"gpu", 0>, #
 // CHECK-NEXT: var {{var[_0-9]+}} = {{.*}}.add_input({{.*}})
 
 mgp.model @dg_collective_shape_only device_graph devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu", 1>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>) {
+  init (%weights: !mgp.weights_registry, %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   mef.output %ch0, %ctx, %weights, %gpu0, %gpu1
-      : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">,
+      : !mef.chain, !mgp.context, !mgp.weights_registry,
         !mgp.device_context<<"gpu", 0>>, !mgp.device_context<<"gpu", 1>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">,
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry,
            %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>,
            %in0: !mgp.tensor<2x3xf32, <"gpu", 0>>, %in1: !mgp.tensor<2x3xf32, <"gpu", 1>>)
     -> (!mef.chain, !mgp.tensor<2x3xf32, <"gpu", 0>>, !mgp.tensor<2x3xf32, <"gpu", 1>>) {

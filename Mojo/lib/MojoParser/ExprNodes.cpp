@@ -1810,9 +1810,10 @@ CValue AttributeRefNode::emitStoredFieldRef(ASTExprAnd<CValue> base,
     return {};
   }
 
-  // If we got a trivial SSA value, extract the field and return as SBValue.
-  if (base.ir.isSValue() &&
-      base.ir.getRValueType().isTrivial(expr->getLoc(), emitter.shared)) {
+  // An SSA borrow can project another borrow without materializing storage.
+  if (base.ir.getIfSBValue() ||
+      (base.ir.isSValue() &&
+       base.ir.getRValueType().isTrivial(expr->getLoc(), emitter.shared))) {
     Value baseVal = base.ir.getSValueRegister();
     // StructExtract expects the value to be of struct type, so strip away any
     // sugar if present.
@@ -2227,6 +2228,19 @@ AnyValue emitGetterSetterAccess(const ExprNode *node, ASTExprAnd<CValue> base,
                    "for the new value"
                 << node->getRange();
     return {};
+  }
+
+  // A read-modify-write can pass the same operand to both accessors, and it is
+  // possible the getter would spill SRValues to memory to pass through generic
+  // args that need a borrowed memory argument.  To handle this, pre-opill owned
+  // register operands once so neither call has to move them into its own borrow
+  // slot.
+  for (auto &operand : operands.values) {
+    if (!operand.ir.getIfSRValue())
+      continue;
+    operand.ir = emitter.emitMRValue(operand, EC_Subscript);
+    if (!operand.ir)
+      return {};
   }
 
   // Otherwise, this expression may be used as an LValue so form it.
@@ -3704,12 +3718,74 @@ AnyValue ParenNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   return emitter.emitExpr(subExpr, dest);
 }
 
+/// Infer the element context from positional variadic constructor arguments,
+/// ignoring nonvariadic overloads. If their types disagree, leave the elements
+/// to ordinary inference.
+static ASTType getListLiteralElementType(ASTType contextualType,
+                                         const ExprNode *expr,
+                                         IREmitter &emitter) {
+  // Look up all the initializers to find the one with a __list_literal__
+  // argument.
+  auto constructors =
+      OverloadSet::lookup(emitter.declScope, contextualType, "__init__", expr,
+                          CallSyntax::kTypeCall);
+  if (constructors.isErroneous())
+    return {};
+
+  ASTType elementType;
+  for (auto *candidate : constructors.fnDecls) {
+    ASTType candidateContext = constructors.getContextualType(candidate);
+    auto signature = candidate->getDeclFullSignature(candidateContext);
+    // List literals are specifically marked with a __list_literal__ argument.
+    if (!llvm::any_of(signature.getArgListAttrs().getPogs(),
+                      [](PogMetadataAttr arg) {
+                        return arg.getName() == "__list_literal__";
+                      }))
+      continue;
+    // We only infer from variadics.
+    std::optional<size_t> variadicIndex = signature.findPosVarArgIndex();
+    if (!variadicIndex)
+      continue;
+
+    size_t index = *variadicIndex;
+    ASTType listType = RefType::stripRefConvention(
+        signature.getArgument(index), signature.getArgConvention(index));
+    Type candidateType = listType.getVariadicListInfo().elementType;
+    // A concrete List[Int] still has T in its constructor signature, so
+    // substitute the destination's bindings to recover Int. For a type
+    // generator, getDeclFullSignature already uses the generator's parameter
+    // space, which must not be rebound with the struct's parameters.
+    if (!StructTypeGenerator::dynCast(candidateContext)) {
+      SmallVector<TypedAttr> bindings(candidateContext.getParamBindings());
+      if (bindings.size() > signature.getInputParamTypes().size())
+        return {};
+      // Leave the constructor's own parameters unbound.
+      bindings.resize(signature.getInputParamTypes().size());
+      candidateType =
+          ParameterEvaluator(bindings).getReboundType(candidateType);
+    }
+    // Unbound constructor parameters (e.g. when we have List[_] as a contextual
+    // type) are not valid in the caller's context.
+    if (!candidateType || EscapingReferenceFinder::check(candidateType))
+      return {};
+    // If we have multiple overloads that take __list_literal__, make sure all
+    // the inferred types agree.
+    if (elementType && !elementType.isEqualCanon(candidateType))
+      return {};
+    elementType = candidateType;
+  }
+  return elementType;
+}
+
+/// Emit the elements with an optional contextual type, deferring collection
+/// construction until the destination type is known.
 static AnyValue emitListLiteral(const ExprNode *expr,
                                 ArrayRef<ExprNode *> elements,
-                                IREmitter &emitter) {
+                                IREmitter &emitter, ASTType elementType = {}) {
   CallOperands operands(CallSyntax::kTypeCall, expr, EC_CollectionLiteral);
   for (ExprNode *expr : elements) {
-    auto value = emitter.emitExpr(expr, EC_CollectionLiteral);
+    ExprDest elementDest = ExprDest(elementType, EC_CollectionLiteral);
+    auto value = emitter.emitExpr(expr, elementDest);
     if (!value)
       return {};
     operands.add({value, expr});
@@ -3748,7 +3824,12 @@ ExprNode::ELVIITResult ListLiteralNode::emitLCVIR(ExprDest &dest,
   }
 
   // Normal RHS emission: `[a, b, c]` as a list literal initializer.
-  return emitter.emitResult(emitListLiteral(this, exprs, emitter), this, dest);
+  ASTType elementType;
+  if (!exprs.empty())
+    if (ASTType contextualType = dest.getExpectedTypeIfSpecified())
+      elementType = getListLiteralElementType(contextualType, this, emitter);
+  return emitter.emitResult(emitListLiteral(this, exprs, emitter, elementType),
+                            this, dest);
 }
 
 LogicalResult
@@ -4622,7 +4703,6 @@ AnyValue UnaryOpNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
         dest.getPatternDeclKind() != PatternDeclKind::kBind) {
       emitter.emitWarning(getLoc()) << "nested 'var' or 'ref' patterns are "
                                        "redundant, remove the outer pattern";
-      return {};
     }
 
     dest.setPatternDeclKind(kind == kVarPat ? PatternDeclKind::kVar
@@ -5229,6 +5309,12 @@ AnyValue MagicFunctionNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
     return emitConformsTo(dest, emitter);
   }
 
+  if (kind == kBindDeviceFnFromHostTypes) {
+    if (!checkArgCount(2))
+      return {};
+    return emitBindDeviceFnFromHostTypes(dest, emitter);
+  }
+
   // struct_field_ref takes two arguments: index and struct reference.
   if (kind == kStructFieldRef) {
     if (!checkArgCount(2))
@@ -5426,6 +5512,41 @@ AnyValue MagicFunctionNode::emitConformsTo(ExprDest &dest,
       emitter.shared.getEvaluationContext().getAndFold<TypeConformsToTraitAttr>(
           checkedAttr, traitToCheck.get());
   return emitter.emitBool({conformToI1, this}, dest);
+}
+
+AnyValue
+MagicFunctionNode::emitBindDeviceFnFromHostTypes(ExprDest &dest,
+                                                 IREmitter &emitter) const {
+  ASSERT_STREAM(subExprs.size() == 2,
+                << "__bind_device_fn_from_host_types requires two operands");
+
+  // The first operand is the device function, which any thin function
+  // converts to for free.
+  auto anyFnPtrType = AnyFnPtrType::get(emitter.getContext());
+  PValue funcValue = emitter.emitExprPValue(
+      subExprs[0], EC_BindDeviceFnFromHostTypes, anyFnPtrType);
+  if (!funcValue)
+    return {};
+
+  // The second operand is the host argument types: either a `param_list` of
+  // types or a `TypeList`, whose bound values are the `param_list`.
+  ExprNode *typesExpr = subExprs[1];
+  PValue hostArgTypes =
+      emitter.emitExprPValue(typesExpr, EC_BindDeviceFnFromHostTypes);
+  if (!hostArgTypes)
+    return {};
+  TypedAttr typeList = hostArgTypes.get();
+  if (!sugarIsa<ParamListType>(typeList.getType()))
+    typeList = ASTType(typeList.getType()).getParameterListInfo().valueList;
+  if (!typeList || !LIT::isVariadicOfMetaType(typeList.getType())) {
+    emitter.emitError(typesExpr->getLoc(),
+                      "expected a 'TypeList' or a param_list of types")
+        << typesExpr->getRange();
+    return {};
+  }
+
+  auto bound = BindDeviceFnFromHostTypesAttr::get(funcValue.get(), typeList);
+  return emitter.emitResult(PValue(bound), this, dest);
 }
 
 AnyValue

@@ -60,7 +60,7 @@ from .polynomial import polynomial_evaluate
 
 @inline(.always)
 def floor[T: Floorable, //](value: T) -> T:
-    """Get the floor value of the given object.
+    """Gets the floor value of the given object.
 
     Parameters:
         T: The type conforming to `Floorable`.
@@ -81,7 +81,7 @@ def floor[T: Floorable, //](value: T) -> T:
 
 @inline(.always)
 def ceil[T: Ceilable, //](value: T) -> T:
-    """Get the ceiling value of the given object.
+    """Gets the ceiling value of the given object.
 
     Parameters:
         T: The type conforming to `Ceilable`.
@@ -102,7 +102,7 @@ def ceil[T: Ceilable, //](value: T) -> T:
 
 @inline(.always)
 def ceildiv[T: CeilDivable, //](numerator: T, denominator: T) -> T:
-    """Return the rounded-up result of dividing numerator by denominator.
+    """Returns the rounded-up result of dividing numerator by denominator.
 
     Parameters:
         T: A type that support floor division.
@@ -123,7 +123,7 @@ def ceildiv[T: CeilDivable, //](numerator: T, denominator: T) -> T:
 def ceildiv(
     numerator: IntLiteral, denominator: IntLiteral
 ) -> type_of(numerator.__ceildiv__(denominator)):
-    """Return the rounded-up result of dividing numerator by denominator.
+    """Returns the rounded-up result of dividing numerator by denominator.
 
     Args:
         numerator: The numerator.
@@ -142,7 +142,7 @@ def ceildiv(
 
 @inline(.always)
 def trunc[T: Truncable, //](value: T) -> T:
-    """Get the truncated value of the given object.
+    """Gets the truncated value of the given object.
 
     Parameters:
         T: The type conforming to Truncable.
@@ -1285,7 +1285,7 @@ def iota[
     len: Int,
     offset: Int = 0,
 ):
-    """Fill the buffer with numbers ranging from offset to offset + len - 1,
+    """Fills the buffer with numbers ranging from offset to offset + len - 1,
     spaced by 1.
 
     The function doesn't return anything, the buffer is updated inplace.
@@ -1307,7 +1307,7 @@ def iota[
 
 
 def iota[dtype: DType, //](span: MutSpan[Scalar[dtype], _], offset: Int = 0):
-    """Fill a Span with consecutive numbers starting from the specified offset.
+    """Fills a Span with consecutive numbers starting from the specified offset.
 
     Parameters:
         dtype: DType of the underlying data.
@@ -2692,7 +2692,7 @@ def scalb[
 
 
 def gcd(m: Int, n: Int, /) -> Int:
-    """Compute the greatest common divisor of two integers.
+    """Computes the greatest common divisor of two integers.
 
     Args:
         m: The first integer.
@@ -3120,7 +3120,7 @@ trait Ceilable:
     # TODO(MOCO-333): Reconsider the signature when we have parametric traits or
     # associated types.
     def __ceil__(self) -> Self:
-        """Return the ceiling of the Int value, which is itself.
+        """Returns the ceiling of the Int value, which is itself.
 
         Returns:
             The Int value itself.
@@ -3157,7 +3157,7 @@ trait Floorable:
     # TODO(MOCO-333): Reconsider the signature when we have parametric traits or
     # associated types.
     def __floor__(self) -> Self:
-        """Return the floor of the Int value, which is itself.
+        """Returns the floor of the Int value, which is itself.
 
         Returns:
             The Int value itself.
@@ -3192,7 +3192,7 @@ trait CeilDivable:
     """
 
     def __ceildiv__(self, denominator: Self) -> Self:
-        """Return the rounded-up result of dividing self by denominator.
+        """Returns the rounded-up result of dividing self by denominator.
 
         Args:
             denominator: The denominator.
@@ -3233,7 +3233,7 @@ trait Truncable:
     # TODO(MOCO-333): Reconsider the signature when we have parametric traits or
     # associated types.
     def __trunc__(self) -> Self:
-        """Return the truncated Int value, which is itself.
+        """Returns the truncated Int value, which is itself.
 
         Returns:
             The Int value itself.
@@ -3270,7 +3270,7 @@ trait Absable:
     # TODO(MOCO-333): Reconsider the signature when we have parametric traits or
     # associated types.
     def __abs__(self) -> Self:
-        """Get the absolute value of this instance.
+        """Gets the absolute value of this instance.
 
         Returns:
             The absolute value of the instance.
@@ -3280,7 +3280,7 @@ trait Absable:
 
 @inline(.always)
 def abs[T: Absable](value: T) -> T:
-    """Get the absolute value of the given object.
+    """Gets the absolute value of the given object.
 
     Parameters:
         T: The type conforming to Absable.
@@ -3670,7 +3670,7 @@ trait Roundable:
     # TODO(MOCO-333): Reconsider the signature when we have parametric traits or
     # associated types.
     def __round__(self) -> Self:
-        """Get a rounded value for the type.
+        """Gets a rounded value for the type.
 
         Returns:
             The rounded value.
@@ -3678,7 +3678,7 @@ trait Roundable:
         ...
 
     def __round__(self, ndigits: Int) -> Self:
-        """Get a rounded value for the type.
+        """Gets a rounded value for the type.
 
         Args:
             ndigits: Number of digits after the decimal point.
@@ -3691,7 +3691,7 @@ trait Roundable:
 
 @inline(.always)
 def round[T: Roundable, //](number: T) -> T:
-    """Get the rounded value of the given object.
+    """Gets the rounded value of the given object.
 
     Parameters:
         T: The type conforming to Roundable.
@@ -3707,7 +3707,7 @@ def round[T: Roundable, //](number: T) -> T:
 
 @inline(.always)
 def round[T: Roundable, //](number: T, ndigits: Int) -> T:
-    """Get the value of this object, rounded to a specified number of
+    """Gets the value of this object, rounded to a specified number of
     digits after the decimal point.
 
     Parameters:

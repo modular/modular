@@ -65,8 +65,8 @@ def zero_start_kernel(
     var n = Int(n_arg)
     var acc = Scalar[DTYPE](0)
     for i in range(n):
-        acc += src[unsafe_offset=i]
-    dst[unsafe_offset=Int(global_idx.x)] = acc
+        acc += src.unsafe_offset(i)[]
+    dst.unsafe_offset(Int(global_idx.x))[] = acc
 
 
 def sequential_kernel(
@@ -77,8 +77,8 @@ def sequential_kernel(
     var n = Int(n_arg)
     var acc = Scalar[DTYPE](0)
     for i in range(0, n):
-        acc += src[unsafe_offset=i]
-    dst[unsafe_offset=Int(global_idx.x)] = acc
+        acc += src.unsafe_offset(i)[]
+    dst.unsafe_offset(Int(global_idx.x))[] = acc
 
 
 def strided_static_step_kernel(
@@ -89,8 +89,8 @@ def strided_static_step_kernel(
     var n = Int(n_arg)
     var acc = Scalar[DTYPE](0)
     for i in range(0, n, STEP):
-        acc += src[unsafe_offset=i]
-    dst[unsafe_offset=Int(global_idx.x)] = acc
+        acc += src.unsafe_offset(i)[]
+    dst.unsafe_offset(Int(global_idx.x))[] = acc
 
 
 def strided_dynamic_step_kernel(
@@ -102,8 +102,8 @@ def strided_dynamic_step_kernel(
     var n = Int(n_arg)
     var acc = Scalar[DTYPE](0)
     for i in range(0, n, Int(step_arg)):
-        acc += src[unsafe_offset=i]
-    dst[unsafe_offset=Int(global_idx.x)] = acc
+        acc += src.unsafe_offset(i)[]
+    dst.unsafe_offset(Int(global_idx.x))[] = acc
 
 
 def strided_negative_step_kernel(
@@ -114,8 +114,8 @@ def strided_negative_step_kernel(
     var n = Int(n_arg)
     var acc = Scalar[DTYPE](0)
     for i in range(n - 1, -1, -STEP):
-        acc += src[unsafe_offset=i]
-    dst[unsafe_offset=Int(global_idx.x)] = acc
+        acc += src.unsafe_offset(i)[]
+    dst.unsafe_offset(Int(global_idx.x))[] = acc
 
 
 # A runtime step off a thread-dependent start, the cursor shape a grid-stride
@@ -132,8 +132,8 @@ def grid_stride_kernel(
     var acc = Scalar[DTYPE](0)
     var stride = Int(stride_arg)
     for i in range(Int(global_idx.x) % stride, n, stride):
-        acc += src[unsafe_offset=i]
-    dst[unsafe_offset=Int(global_idx.x)] = acc
+        acc += src.unsafe_offset(i)[]
+    dst.unsafe_offset(Int(global_idx.x))[] = acc
 
 
 @inline(.never)

@@ -452,6 +452,10 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
     (``deepseekV3_2_modulev3``'s ``resolve_dcp_q_replicate``).
     """
 
+    deterministic: bool = True
+    """Whether the gated DSA layers' indexer top-k is deterministic, from
+    :attr:`~max.pipelines.MAXModelConfig.deterministic`."""
+
     def finalize(
         self,
         huggingface_config: AutoConfig,
@@ -1111,6 +1115,7 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             dcp_q_replicate=resolve_dcp_q_replicate(
                 model_config.dcp_q_replicate
             ),
+            deterministic=model_config.deterministic,
             vision_config=vision_config,
         )
         config_instance = replace(

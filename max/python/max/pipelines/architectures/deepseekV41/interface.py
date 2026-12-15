@@ -842,7 +842,7 @@ def build_kv_params(
     ``kv_cache_config.to_params`` untouched.
 
     ``data_parallel_degree`` names each replica's row dim after its replica
-    (``replica_r_batch_size``, the deepseekV3 ``DP_EP`` pattern): replicas
+    (``replica_r_batch_size``, the deepseekV3_modulev3 ``DP_EP`` pattern): replicas
     carry different request counts, so their KV metadata rows must be
     distinct symbolic dims. Degree 1 keeps every device on
     ``replica_0_batch_size`` — the tensor-parallel shape, where all devices

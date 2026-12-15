@@ -440,20 +440,18 @@ def _collective_counts(text: str) -> tuple[int, int]:
 
 @dataclass
 class _GatherProbe:
-    """What the prefix-gather probe saw: the live ends and the degree."""
+    """The live ends the prefix-gather probe saw."""
 
     live_ends: Tensor | None = None
-    degree: int = 0
 
 
 def _record_live_ends(
     probe: _GatherProbe,
 ) -> Callable[
-    [Tensor, Tensor, Tensor, Tensor, DeviceMesh, int, Tensor | None],
-    tuple[Tensor, Tensor],
+    [Tensor, Tensor, Tensor, Tensor, DeviceMesh, Tensor | None], Tensor
 ]:
-    """Wraps the prefix gather, recording the live ends it receives."""
-    real = spec_driver.gather_prefix_rows
+    """Wraps the shared prefix gather, recording the live ends it gets."""
+    real = spec_driver._gather_prefix_rows
 
     def record(
         h: Tensor,
@@ -461,18 +459,15 @@ def _record_live_ends(
         verify_lengths: Tensor,
         return_n_logits: Tensor,
         mesh: DeviceMesh,
-        data_parallel_degree: int = 1,
         live_ends: Tensor | None = None,
-    ) -> tuple[Tensor, Tensor]:
+    ) -> Tensor:
         probe.live_ends = live_ends
-        probe.degree = data_parallel_degree
         return real(
             h,
             input_row_offsets,
             verify_lengths,
             return_n_logits,
             mesh,
-            data_parallel_degree,
             live_ends,
         )
 
@@ -490,7 +485,7 @@ def test_the_tp2_per_row_staging_keeps_the_replica_join_out() -> None:
 
     seen = _GatherProbe()
     with patch.object(
-        spec_driver, "gather_prefix_rows", _record_live_ends(seen)
+        spec_driver, "_gather_prefix_rows", _record_live_ends(seen)
     ):
         on_text, on_module = _staged_text(N_DEVICES, speculative=_per_row())
     driver = on_module.driver_call().driver
@@ -498,7 +493,6 @@ def test_the_tp2_per_row_staging_keeps_the_replica_join_out() -> None:
     # One replica: the probe sees the global ends unchanged, placed as
     # the offsets' _place places them.
     assert seen.live_ends is not None
-    assert seen.degree == 1
     ends = seen.live_ends
     assert all(
         isinstance(placement, Replicated)
@@ -513,12 +507,11 @@ def test_the_tp2_per_row_staging_keeps_the_replica_join_out() -> None:
 
 
 def test_the_dp2_per_row_staging_gathers_each_replicas_own_ends() -> None:
-    """At DP2xEP2 the per-row verify stages with the prefix gather's
-    own replica join and no trailing ``gather_replica_rows``: the
-    allgather count stays the flag-off build's, and the probe sees the
-    live ends placed per replica -- sharded over the batch axis, where a
-    bare broadcast would leave them Replicated. The rebase's values are
-    pinned on the CPU mesh by test_verify_per_row's DP case."""
+    """At DP2xEP2 each replica gathers its own rows' prefixes and keeps
+    them: no allgather joins them, and the probe sees the live ends placed
+    per replica -- sharded over the batch axis, where a bare broadcast
+    would leave them Replicated. The rebase's values are pinned on the CPU
+    mesh by test_verify_per_row's DP case."""
     off_text, _off_module = _staged_text(
         N_DEVICES, data_parallel_degree=N_DEVICES
     )
@@ -526,7 +519,7 @@ def test_the_dp2_per_row_staging_gathers_each_replicas_own_ends() -> None:
 
     seen = _GatherProbe()
     with patch.object(
-        spec_driver, "gather_prefix_rows", _record_live_ends(seen)
+        spec_driver, "_gather_prefix_rows", _record_live_ends(seen)
     ):
         on_text, on_module = _staged_text(
             N_DEVICES,
@@ -536,7 +529,6 @@ def test_the_dp2_per_row_staging_gathers_each_replicas_own_ends() -> None:
     driver = on_module.driver_call().driver
     assert driver.input_spec.include_per_row_verify
     assert seen.live_ends is not None
-    assert seen.degree == N_DEVICES
     # Each replica's ends are its own rows in its local frame; a bare
     # broadcast leaves them Replicated, which fails the placement below.
     ends = seen.live_ends
@@ -546,9 +538,9 @@ def test_the_dp2_per_row_staging_gathers_each_replicas_own_ends() -> None:
     # Per-row adds three broadcasts the flag-off tail never makes: the
     # verify lengths, the live ends, and the gather's slot range.
     assert on_broadcast == off_broadcast + 3
-    # The prefix gather's own join replaces the trailing
-    # gather_replica_rows one, so the allgather total is unchanged.
-    assert on_allgather == off_allgather
+    # Neither build joins the replicas' verify rows. The per-row head's one
+    # more allgather brings the drafts' scores to device 0 beside them.
+    assert on_allgather == off_allgather + 1
 
 
 # --------------------------------------------------------------------------- #
@@ -612,6 +604,7 @@ def _pipeline_config(
         speculative=(
             SimpleNamespace(draft_width=DRAFTS) if speculative else None
         ),
+        artifact_export=False,
     )
 
 
@@ -675,3 +668,27 @@ def test_the_ep_config_refuses_an_unbounded_verify_batch() -> None:
     )
     with pytest.raises(ValueError, match="needs max_batch_size"):
         _ep_config_of(_pipeline_config(max_batch_size=None), config)
+
+
+@pytest.mark.parametrize("per_row", [False, True], ids=["sampled", "per_row"])
+def test_each_replica_receives_its_own_logits(per_row: bool) -> None:
+    """At DP2xEP2 each replica verifies and drafts its own rows on its own
+    device: the head split over every device hands each replica only its
+    own rows of the verify's and the draft head's logits, in one
+    all-to-all each. Sampled drafts keep their distributions per replica; a
+    per-row verify gathers each replica's own row prefixes."""
+    text, module = _staged_text(
+        N_DEVICES,
+        data_parallel_degree=N_DEVICES,
+        speculative=SpeculativeConfig(
+            speculative_method="dflash",
+            num_speculative_tokens=DRAFTS,
+            draft_proposal="argmax" if per_row else "sampled",
+            per_row_verify=per_row,
+        ),
+    )
+    assert text.count("mo.distributed.all_to_all") == 2
+    driver = module.driver_call().driver
+    assert driver.input_spec.draft_probs_replicas == (
+        0 if per_row else N_DEVICES
+    )

@@ -2,12 +2,12 @@
 
 // Test basic memory planning with non-overlapping lifetimes
 // CHECK-LABEL: mgp.model @basic_memory_planning
-mgp.model @basic_memory_planning devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @basic_memory_planning devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index) -> !mef.chain {
-  // CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.opaque<"weights_registry">, %[[GPU_DEV:.*]]: !mgp.device_context<<"gpu", 0>>, %[[SIZE:.*]]: index) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index) -> !mef.chain {
+  // CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.weights_registry, %[[GPU_DEV:.*]]: !mgp.device_context<<"gpu", 0>>, %[[SIZE:.*]]: index) -> !mef.chain {
 
   // These allocations should be merged into a single pool
   // CHECK: %[[HIGH_WATER:.*]], %[[OFFSETS:.*]]:2 = mgp.buffer.plan
@@ -29,12 +29,12 @@ mgp.model @basic_memory_planning devices [#M.device_ref<"gpu", 0>] init (%arg0: 
 
 // Test that CPU allocations are ignored
 // CHECK-LABEL: mgp.model @cpu_allocations_ignored
-mgp.model @cpu_allocations_ignored devices [#M.device_ref<"cpu", 0>, #M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"cpu", 0>>, %arg2: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @cpu_allocations_ignored devices [#M.device_ref<"cpu", 0>, #M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"cpu", 0>>, %arg2: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"cpu", 0>>, %arg4: !mgp.device_context<<"gpu", 0>>, %arg5: index) -> !mef.chain {
-  // CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.opaque<"weights_registry">, %[[CPU_DEV:.*]]: !mgp.device_context<<"cpu", 0>>, %[[GPU_DEV:.*]]: !mgp.device_context<<"gpu", 0>>, %[[SIZE:.*]]: index) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"cpu", 0>>, %arg4: !mgp.device_context<<"gpu", 0>>, %arg5: index) -> !mef.chain {
+  // CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.weights_registry, %[[CPU_DEV:.*]]: !mgp.device_context<<"cpu", 0>>, %[[GPU_DEV:.*]]: !mgp.device_context<<"gpu", 0>>, %[[SIZE:.*]]: index) -> !mef.chain {
   // GPU allocations should be planned
   // CHECK: %[[GPU_HIGH_WATER:.*]], %[[GPU_OFFSETS:.*]]:2 = mgp.buffer.plan
   // CHECK: %[[GPU_POOL:.*]] = mgp.buffer.alloc %[[CHAIN]], %[[GPU_HIGH_WATER]], %[[GPU_DEV]], align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
@@ -58,12 +58,12 @@ mgp.model @cpu_allocations_ignored devices [#M.device_ref<"cpu", 0>, #M.device_r
 
 // Test single allocation is not planned
 // CHECK-LABEL: mgp.model @single_allocation_not_planned
-mgp.model @single_allocation_not_planned devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @single_allocation_not_planned devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index) -> !mef.chain {
-  // CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.opaque<"weights_registry">, %[[GPU_DEV:.*]]: !mgp.device_context<<"gpu", 0>>, %[[SIZE:.*]]: index) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index) -> !mef.chain {
+  // CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.weights_registry, %[[GPU_DEV:.*]]: !mgp.device_context<<"gpu", 0>>, %[[SIZE:.*]]: index) -> !mef.chain {
   // Single allocation should remain as-is
   // CHECK-NOT: mgp.buffer.plan
   // CHECK: %[[SINGLE_ALLOC:.*]] = mgp.buffer.alloc %[[CHAIN]], %[[SIZE]], %[[GPU_DEV]], align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
@@ -78,12 +78,12 @@ mgp.model @single_allocation_not_planned devices [#M.device_ref<"gpu", 0>] init 
 
 // Test different alignments
 // CHECK-LABEL: mgp.model @different_alignments
-mgp.model @different_alignments devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @different_alignments devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index) -> !mef.chain {
-  // CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.opaque<"weights_registry">, %[[GPU_DEV:.*]]: !mgp.device_context<<"gpu", 0>>, %[[SIZE:.*]]: index) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index) -> !mef.chain {
+  // CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.weights_registry, %[[GPU_DEV:.*]]: !mgp.device_context<<"gpu", 0>>, %[[SIZE:.*]]: index) -> !mef.chain {
   // Pool should use LCM alignment (64)
   // CHECK: %[[ALIGN_HIGH_WATER:.*]], %[[ALIGN_OFFSETS:.*]]:3 = mgp.buffer.plan
   // CHECK-SAME: alignments = [16, 32, 64]
@@ -104,12 +104,12 @@ mgp.model @different_alignments devices [#M.device_ref<"gpu", 0>] init (%arg0: !
 
 // Test multiple devices are handled separately
 // CHECK-LABEL: mgp.model @multiple_devices
-mgp.model @multiple_devices devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu", 1>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>, %arg2: !mgp.device_context<<"gpu", 1>>) {
+mgp.model @multiple_devices devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu", 1>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>, %arg2: !mgp.device_context<<"gpu", 1>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>, !mgp.device_context<<"gpu", 1>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: !mgp.device_context<<"gpu", 1>>, %arg5: index) -> !mef.chain {
-  // CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.opaque<"weights_registry">, %[[GPU0_DEV:.*]]: !mgp.device_context<<"gpu", 0>>, %[[GPU1_DEV:.*]]: !mgp.device_context<<"gpu", 1>>, %[[SIZE:.*]]: index) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>, !mgp.device_context<<"gpu", 1>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: !mgp.device_context<<"gpu", 1>>, %arg5: index) -> !mef.chain {
+  // CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.weights_registry, %[[GPU0_DEV:.*]]: !mgp.device_context<<"gpu", 0>>, %[[GPU1_DEV:.*]]: !mgp.device_context<<"gpu", 1>>, %[[SIZE:.*]]: index) -> !mef.chain {
   // Each device should get its own memory pool
   // CHECK-DAG: %[[GPU0_HIGH_WATER:.*]], %[[GPU0_OFFSETS:.*]]:2 = mgp.buffer.plan
   // CHECK-DAG: %[[GPU0_POOL:.*]] = mgp.buffer.alloc %[[CHAIN]], %[[GPU0_HIGH_WATER]], %[[GPU0_DEV]], align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
@@ -142,11 +142,11 @@ mgp.model @multiple_devices devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu
 // use (%ch1), so their lifetimes overlap and the planner must not share their
 // slot: canShare stays all-zero.
 // CHECK-LABEL: mgp.model @tensor_view_extends_lifetime
-mgp.model @tensor_view_extends_lifetime devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @tensor_view_extends_lifetime devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index) -> !mef.chain {
   // CHECK: mgp.buffer.plan
   // CHECK-SAME: canShare = <"0000">
   %allocA = mgp.buffer.alloc %arg0, %arg4, %arg3, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
@@ -167,11 +167,11 @@ mgp.model @tensor_view_extends_lifetime devices [#M.device_ref<"gpu", 0>] init (
 // A grt.if branch's allocations share one pool, allocated on the branch's
 // chain argument.
 // CHECK-LABEL: mgp.model @plan_in_control_flow_region
-mgp.model @plan_in_control_flow_region devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @plan_in_control_flow_region devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: i1) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: i1) -> !mef.chain {
   // CHECK: grt.if %{{.*}} (%[[CHAIN:[^:]*]]: !mef.chain, %[[GPU_DEV:[^:]*]]: !mgp.device_context<<"gpu", 0>>, %[[SIZE:[^:]*]]: index)
   // CHECK: %[[HIGH_WATER:.*]], %[[OFFSETS:.*]]:2 = mgp.buffer.plan
   // CHECK: %[[POOL:.*]] = mgp.buffer.alloc %[[CHAIN]], %[[HIGH_WATER]], %[[GPU_DEV]], align 16
@@ -195,11 +195,11 @@ mgp.model @plan_in_control_flow_region devices [#M.device_ref<"gpu", 0>] init (%
 // An if nested in a branch plans its own block: its pool is allocated on the
 // inner branch's chain, and the outer branch's single allocation is left as is.
 // CHECK-LABEL: mgp.model @plan_in_nested_control_flow_region
-mgp.model @plan_in_nested_control_flow_region devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @plan_in_nested_control_flow_region devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: i1) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: i1) -> !mef.chain {
   // CHECK: grt.if %{{.*}} (%[[OUTER_CHAIN:[^:]*]]: !mef.chain
   // CHECK-NOT: mgp.buffer.plan
   // CHECK: mgp.buffer.alloc %[[OUTER_CHAIN]]
@@ -233,11 +233,11 @@ mgp.model @plan_in_nested_control_flow_region devices [#M.device_ref<"gpu", 0>] 
 // A branch with allocations on two devices gets one pool per device, each on
 // its device's context.
 // CHECK-LABEL: mgp.model @plan_per_device_in_control_flow_region
-mgp.model @plan_per_device_in_control_flow_region devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu", 1>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>, %arg2: !mgp.device_context<<"gpu", 1>>) {
+mgp.model @plan_per_device_in_control_flow_region devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu", 1>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>, %arg2: !mgp.device_context<<"gpu", 1>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>, !mgp.device_context<<"gpu", 1>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: !mgp.device_context<<"gpu", 1>>, %arg5: index, %arg6: i1) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>, !mgp.device_context<<"gpu", 1>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: !mgp.device_context<<"gpu", 1>>, %arg5: index, %arg6: i1) -> !mef.chain {
   // CHECK: grt.if %{{.*}} (%[[CHAIN:[^:]*]]: !mef.chain, %[[GPU0:[^:]*]]: !mgp.device_context<<"gpu", 0>>, %[[GPU1:[^:]*]]: !mgp.device_context<<"gpu", 1>>
   // CHECK-DAG: mgp.buffer.alloc %[[CHAIN]], %{{.*}}, %[[GPU0]], align 16
   // CHECK-DAG: mgp.buffer.alloc %[[CHAIN]], %{{.*}}, %[[GPU1]], align 16
@@ -262,11 +262,11 @@ mgp.model @plan_per_device_in_control_flow_region devices [#M.device_ref<"gpu", 
 
 // A grt.while body is not planned: each of its allocations stays separate.
 // CHECK-LABEL: mgp.model @skip_while_body
-mgp.model @skip_while_body devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @skip_while_body devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: i1) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: i1) -> !mef.chain {
   // CHECK: grt.while
   // CHECK: } do {
   // CHECK-NOT: mgp.buffer.plan
@@ -289,11 +289,11 @@ mgp.model @skip_while_body devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.o
 
 // A grt.if in a grt.while body is not planned either.
 // CHECK-LABEL: mgp.model @skip_if_in_while_body
-mgp.model @skip_if_in_while_body devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @skip_if_in_while_body devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: i1) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: i1) -> !mef.chain {
   // CHECK: grt.while
   // CHECK: } do {
   // CHECK: grt.if
@@ -323,11 +323,11 @@ mgp.model @skip_if_in_while_body devices [#M.device_ref<"gpu", 0>] init (%arg0: 
 // A buffer that a grt.if branch returns stays its own allocation, out of the
 // branch's pool, so the pool does not outlive the branch.
 // CHECK-LABEL: mgp.model @keep_returned_buffer_out_of_pool
-mgp.model @keep_returned_buffer_out_of_pool devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @keep_returned_buffer_out_of_pool devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: i1) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: i1) -> !mef.chain {
   // CHECK: grt.if %{{.*}} (%[[CHAIN:[^:]*]]: !mef.chain, %[[GPU_DEV:[^:]*]]: !mgp.device_context<<"gpu", 0>>, %[[SIZE:[^:]*]]: index)
   // CHECK: %[[HIGH_WATER:.*]], %{{.*}}:2 = mgp.buffer.plan
   // CHECK: %[[RESULT:.*]] = mgp.buffer.alloc %[[CHAIN]], %[[SIZE]], %[[GPU_DEV]], align 16
@@ -354,11 +354,11 @@ mgp.model @keep_returned_buffer_out_of_pool devices [#M.device_ref<"gpu", 0>] in
 // A branch starts before its inputs are ready, so its pool waits for the
 // chains of the first op that uses it.
 // CHECK-LABEL: mgp.model @defer_branch_pool_to_first_use
-mgp.model @defer_branch_pool_to_first_use devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @defer_branch_pool_to_first_use devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: i1) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: i1) -> !mef.chain {
   // CHECK: grt.if %{{.*}} (%[[CHAIN:[^:]*]]: !mef.chain, %[[GPU_DEV:[^:]*]]: !mgp.device_context<<"gpu", 0>>, %{{[^:]*}}: index)
   // CHECK: %[[HIGH_WATER:.*]], %{{.*}}:2 = mgp.buffer.plan
   // CHECK: %[[READY:.*]] = "produce"(%[[CHAIN]])
@@ -382,11 +382,11 @@ mgp.model @defer_branch_pool_to_first_use devices [#M.device_ref<"gpu", 0>] init
 
 // A chain computed from a pool buffer does not gate the pool.
 // CHECK-LABEL: mgp.model @branch_pool_ignores_chain_from_pool
-mgp.model @branch_pool_ignores_chain_from_pool devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @branch_pool_ignores_chain_from_pool devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: i1) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index, %arg5: i1) -> !mef.chain {
   // CHECK: grt.if %{{.*}} (%[[CHAIN:[^:]*]]: !mef.chain, %[[GPU_DEV:[^:]*]]: !mgp.device_context<<"gpu", 0>>, %{{[^:]*}}: index)
   // CHECK: %[[HIGH_WATER:.*]], %[[OFFSETS:.*]]:2 = mgp.buffer.plan
   // CHECK: %[[POOL:.*]] = mgp.buffer.alloc %[[CHAIN]], %[[HIGH_WATER]], %[[GPU_DEV]], align 16
@@ -410,11 +410,11 @@ mgp.model @branch_pool_ignores_chain_from_pool devices [#M.device_ref<"gpu", 0>]
 // Two devices that run the same ops get the same plan, even though the join
 // lists GPU 0's uses in the opposite order from GPU 1's.
 // CHECK-LABEL: mgp.model @devices_get_identical_plans
-mgp.model @devices_get_identical_plans devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu", 1>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>, %arg2: !mgp.device_context<<"gpu", 1>>) {
+mgp.model @devices_get_identical_plans devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu", 1>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>, %arg2: !mgp.device_context<<"gpu", 1>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>, !mgp.device_context<<"gpu", 1>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: !mgp.device_context<<"gpu", 1>>, %arg5: index, %arg6: index) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>, !mgp.device_context<<"gpu", 1>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: !mgp.device_context<<"gpu", 1>>, %arg5: index, %arg6: index) -> !mef.chain {
   // CHECK: mgp.buffer.plan[[PLAN:\(.*]]
   // CHECK: mgp.buffer.plan[[PLAN]]
   %a0 = mgp.buffer.alloc %arg0, %arg5, %arg3, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
@@ -436,19 +436,19 @@ mgp.model @devices_get_identical_plans devices [#M.device_ref<"gpu", 0>, #M.devi
 // A size computed by a routine from scalars alone is plannable: the routine
 // body is isolated, so the size does not depend on any buffer's contents.
 // CHECK-LABEL: mgp.model @routine_sized_alloc_planned
-mgp.model @routine_sized_alloc_planned devices [#M.device_ref<"cpu", 0>, #M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"cpu", 0>>, %arg2: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @routine_sized_alloc_planned devices [#M.device_ref<"cpu", 0>, #M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"cpu", 0>>, %arg2: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>, !mgp.device_context<<"gpu", 0>>
+  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>, !mgp.device_context<<"gpu", 0>>
 } execute (
   %arg0: !mef.chain,
   %arg1: !mgp.context,
-  %arg2: !mgp.opaque<"weights_registry">,
+  %arg2: !mgp.weights_registry,
   %arg3: !mgp.device_context<<"cpu", 0>>,
   %arg4: !mgp.device_context<<"gpu", 0>>,
   %arg5: index
 ) -> !mef.chain {
-  // CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.opaque<"weights_registry">, %[[CPU_DEV:.*]]: !mgp.device_context<<"cpu", 0>>, %[[GPU_DEV:.*]]: !mgp.device_context<<"gpu", 0>>, %[[SIZE:.*]]: index) -> !mef.chain {
+  // CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.weights_registry, %[[CPU_DEV:.*]]: !mgp.device_context<<"cpu", 0>>, %[[GPU_DEV:.*]]: !mgp.device_context<<"gpu", 0>>, %[[SIZE:.*]]: index) -> !mef.chain {
   // CHECK: %[[HIGH_WATER:.*]], %[[OFFSETS:.*]]:2 = mgp.buffer.plan
   // CHECK: %[[POOL:.*]] = mgp.buffer.alloc %[[CHAIN]], %[[HIGH_WATER]], %[[GPU_DEV]], align 16
   // CHECK: %[[SLICES:.*]]:2 = mgp.buffer.bulk_slice %[[POOL]], %[[GPU_DEV]] offsets(%[[OFFSETS]]#0, %[[OFFSETS]]#1) sizes(%[[SIZE]], %[[ROUTINE_SIZE:.*]]) : <<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
@@ -480,11 +480,11 @@ mgp.model @routine_sized_alloc_planned devices [#M.device_ref<"cpu", 0>, #M.devi
 // A routine that takes a buffer or tensor may read it, so its result is
 // data-dependent and the allocation it sizes stays out of the pool.
 // CHECK-LABEL: mgp.model @routine_with_buffer_operand_not_planned
-mgp.model @routine_with_buffer_operand_not_planned devices [#M.device_ref<"cpu", 0>, #M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"cpu", 0>>, %arg2: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @routine_with_buffer_operand_not_planned devices [#M.device_ref<"cpu", 0>, #M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"cpu", 0>>, %arg2: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"cpu", 0>>, %arg4: !mgp.device_context<<"gpu", 0>>, %arg5: index, %arg6: !mgp.buffer<<"gpu", 0>>) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"cpu", 0>>, %arg4: !mgp.device_context<<"gpu", 0>>, %arg5: index, %arg6: !mgp.buffer<<"gpu", 0>>) -> !mef.chain {
   // CHECK-NOT: mgp.buffer.plan
   %dim = index.casts %arg5 : index to si64
   %scalar = pop.cast_from_builtin %dim : si64 to !kgen.scalar<si64>
@@ -511,11 +511,11 @@ mgp.model @routine_with_buffer_operand_not_planned devices [#M.device_ref<"cpu",
 // A routine whose result is a buffer or tensor does not count as trivial, so a
 // size derived from what it returns stays out of the pool.
 // CHECK-LABEL: mgp.model @routine_with_buffer_result_not_planned
-mgp.model @routine_with_buffer_result_not_planned devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @routine_with_buffer_result_not_planned devices [#M.device_ref<"gpu", 0>] init (%arg0: !mgp.weights_registry, %arg1: !mgp.device_context<<"gpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
-  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index) -> !mef.chain {
+  mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.weights_registry, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index) -> !mef.chain {
   // CHECK-NOT: mgp.buffer.plan
   %dim = index.casts %arg4 : index to si64
   %scalar = pop.cast_from_builtin %dim : si64 to !kgen.scalar<si64>

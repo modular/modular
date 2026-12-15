@@ -23,6 +23,7 @@
 #include "MLRT/Driver/DeviceContext/ErrorMacros.h"
 #include "MLRT/Driver/DeviceContext/LaunchTraceRegistry.h"
 #include "MLRT/lib/Driver/DeviceContext/AcceleratorArch.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/DeviceContext/HostMemoryInfo.h"
 #include "MLRT/lib/Driver/DeviceContext/PinnedCompletionFlag.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
@@ -2139,9 +2140,7 @@ bool HIPDeviceContext::flushIdleStreamViews() {
     auto &hipView = static_cast<HIPDeviceContext &>(*view);
     if (hipView.isGraphCapturing())
       continue;
-    // Only the ordinary free list: `graphFreeList` backs captured graphs that
-    // may still replay.
-    if (!hipView.freeList().deferCachedToParent())
+    if (!DeviceContextInternal::releaseCachedFrees(hipView))
       continue;
     flushed = true;
     // Sync after the defer: it records an event on the view's stream that

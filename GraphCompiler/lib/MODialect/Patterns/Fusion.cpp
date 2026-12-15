@@ -279,9 +279,8 @@ struct DecomposeSmallReduceAddPattern
           op, "reduce.add result does not feed an rms_norm");
 
     auto inputType = dyn_cast<MO::TensorType>(input.getType());
-    if (!inputType || !inputType.hasRank())
-      return rewriter.notifyMatchFailure(op,
-                                         "reduce input not statically ranked");
+    if (!inputType)
+      return rewriter.notifyMatchFailure(op, "reduce input is not a tensor");
 
     std::optional<int64_t> axisOr = op.getReductionAxis();
     if (!axisOr)
@@ -390,6 +389,8 @@ struct MatmulConstBPattern
 
     MO::TensorType weightsType = cast<MO::TensorType>(weight.getType());
     MO::LayoutAttr weightsLayout = op.getInputB().getType().getLayoutAttr();
+    if (!weightsLayout)
+      return rewriter.notifyMatchFailure(op, "weights have no layout");
     if (weightsLayout.getFormat() == "KNkni")
       return rewriter.notifyMatchFailure(op, "Matmul is already packed");
 
@@ -478,6 +479,8 @@ struct MatmulTranspBPattern
       return rewriter.notifyMatchFailure(op, "invalid transpose");
 
     MO::LayoutAttr weightLayout = op.getInputB().getType().getLayoutAttr();
+    if (!weightLayout)
+      return rewriter.notifyMatchFailure(op, "weights have no layout");
     if (weightLayout.getFormat() == "NK")
       return rewriter.notifyMatchFailure(op, "Matmul is already transposed");
 
@@ -535,7 +538,8 @@ struct ForceMatmulTransposeBForGPU
 
     DeviceRefAttr defaultDevice = getTargetDevice(matmul, targetDevice);
 
-    if (weights.getType().getLayoutAttr().getFormat() != "KN")
+    MO::LayoutAttr weightsLayout = weights.getType().getLayoutAttr();
+    if (!weightsLayout || weightsLayout.getFormat() != "KN")
       return rewriter.notifyMatchFailure(
           matmul, "Matmul use of weights is not annotated with the "
                   "expected default layout.");
@@ -736,6 +740,8 @@ struct ConvConstFilterPattern
     MO::TensorValue filter = op.getFilter();
     MO::TensorType filterType = filter.getType();
     MO::LayoutAttr filterLayout = filterType.getLayoutAttr();
+    if (!filterLayout)
+      return rewriter.notifyMatchFailure(op, "filter has no layout");
 
     if (llvm::is_contained({"FQRSCf", "FRSCf"}, filterLayout.getFormat()))
       return rewriter.notifyMatchFailure(op, "filter is already packed");
@@ -903,6 +909,8 @@ struct ConvTransposeConstFilterPattern
     MO::TensorValue filter = op.getFilter();
     MO::TensorType filterType = filter.getType();
     MO::LayoutAttr filterLayout = filterType.getLayoutAttr();
+    if (!filterLayout)
+      return rewriter.notifyMatchFailure(op, "filter has no layout");
 
     if (llvm::is_contained({"FQRSCf", "FRSCf"}, filterLayout.getFormat()))
       return rewriter.notifyMatchFailure(op, "filter is already packed");
@@ -1157,7 +1165,7 @@ matchQuantizeOp(Value val,
 static bool normMatchesInputDtype(MO::Composite::ReduceRMSNormOp rmsNormOp,
                                   TensorType inputTy) {
   auto normTy = dyn_cast<TensorType>(rmsNormOp.getResult().getType());
-  return normTy && normTy.hasRank() && normTy.getDtype() == inputTy.getDtype();
+  return normTy && normTy.getDtype() == inputTy.getDtype();
 }
 
 /// Validates the fused `allreduce + add + rms_norm [+ quantize_fp8]` chain.
@@ -1171,8 +1179,6 @@ verifyFusedAllReducePath(TensorType inputTy, MO::AddOp residualOp,
                          MO::Composite::QuantizeDynamicScaledFP8Op quantizeOp,
                          const MOGG::MojoRegistry &registry,
                          StringRef compositeName) {
-  if (!inputTy.hasRank())
-    return false;
   DeviceRefAttr device = inputTy.getDeviceRef();
   if (!device || !registry.resolvesKernel(compositeName, device))
     return false;
@@ -1229,7 +1235,7 @@ static Value getBroadcastScalarSource(Value v) {
     v = next;
   }
   auto ty = dyn_cast<MO::TensorType>(v.getType());
-  if (!ty || !ty.hasRank())
+  if (!ty)
     return nullptr;
   int64_t elems = 1;
   for (int64_t d : ty.getIntDims()) {
@@ -1288,22 +1294,25 @@ static std::optional<float> toFloat(std::optional<APFloat> value) {
 struct FuseAllReduceRMSNormFusedResidualAddMatcher {
 public:
   FuseAllReduceRMSNormFusedResidualAddMatcher(
-      MO::AllReduceSumOp allReduceOp, const MOGG::MojoRegistry &registry)
-      : allReduceOp(allReduceOp), registry(registry),
-        builder(allReduceOp->getContext()) {}
+      MO::AllReduceSumOp allReduceOp, const MOGG::MojoRegistry &registry,
+      mlir::RewriterBase &rewriter)
+      : allReduceOp(allReduceOp), registry(registry), rewriter(rewriter) {}
 
-  void apply() {
+  /// Whether matching moved a producer above the collective.
+  bool movedProducers() const { return moved; }
+
+  bool apply() {
     unsigned devicesCount = allReduceOp.getOutputs().size();
     if (devicesCount == 0)
-      return;
+      return false;
     // The composite has no group concept, so a grouped allreduce must not
     // fuse.
     int64_t groupSize = allReduceOp.getGroupSizeAttr().getInt();
     if (groupSize != 0 && groupSize != static_cast<int64_t>(devicesCount))
-      return;
+      return false;
     for (Value out : allReduceOp.getOutputs())
       if (!cast<TensorValue>(out).getType().getDeviceRef())
-        return;
+        return false;
     // Matching can move operands above the collective, so it runs only where
     // a kernel for one of the two composites resolves.
     bool unscaledResolves = resolvesOnEveryDevice(
@@ -1312,16 +1321,16 @@ public:
         MO::Composite::AllReduceRMSNormFusedScaledResidualAddOp::
             getOperationName());
     if (!unscaledResolves && !scaledResolves)
-      return;
+      return false;
     for (Value out : allReduceOp.getOutputs())
       if (!matchBoundary(cast<TensorValue>(out)))
-        return;
+        return false;
     if (outerNormOps.size() != devicesCount)
-      return;
+      return false;
     if (!(scaled ? scaledResolves : unscaledResolves))
-      return;
+      return false;
 
-    builder.setInsertionPointAfter(allReduceOp);
+    rewriter.setInsertionPointAfter(allReduceOp);
 
     llvm::SmallVector<Type> outputTypes, outResidualTypes;
     llvm::SmallVector<Value> residualOperands, gamma1Operands, gamma2Operands,
@@ -1343,12 +1352,13 @@ public:
     // `outChain`, so the rewiring is shared.
     auto rewireAndErase = [&](Value outChain, ValueRange outResidual,
                               ValueRange output) {
-      allReduceOp.getOutChain().replaceAllUsesWith(outChain);
+      rewriter.replaceAllUsesWith(allReduceOp.getOutChain(), outChain);
       for (auto [i, out] : llvm::enumerate(allReduceOp.getOutputs())) {
         DeviceRefAttr device = cast<TensorValue>(out).getType().getDeviceRef();
-        getPreOuter(device).replaceAllUsesExcept(outResidual[i],
-                                                 outerNormOps.at(device));
-        outerNormOps.at(device).getResult().replaceAllUsesWith(output[i]);
+        rewriter.replaceAllUsesExcept(getPreOuter(device), outResidual[i],
+                                      outerNormOps.at(device));
+        rewriter.replaceAllUsesWith(outerNormOps.at(device).getResult(),
+                                    output[i]);
       }
 
       // The collective writes its signal buffers, so DCE would keep it and
@@ -1356,19 +1366,19 @@ public:
       // when it goes.
       for (Value out : allReduceOp.getOutputs()) {
         DeviceRefAttr device = cast<TensorValue>(out).getType().getDeviceRef();
-        outerNormOps.at(device).erase();
+        rewriter.eraseOp(outerNormOps.at(device));
         if (scaled)
-          mulOps.at(device).erase();
-        addOps.at(device).erase();
-        innerNormOps.at(device).erase();
+          rewriter.eraseOp(mulOps.at(device));
+        rewriter.eraseOp(addOps.at(device));
+        rewriter.eraseOp(innerNormOps.at(device));
       }
-      allReduceOp.erase();
+      rewriter.eraseOp(allReduceOp);
     };
 
     if (scaled) {
       auto fusedOp =
           MO::Composite::AllReduceRMSNormFusedScaledResidualAddOp::create(
-              builder, allReduceOp.getLoc(),
+              rewriter, allReduceOp.getLoc(),
               /*output=*/outputTypes,
               /*outResidual=*/outResidualTypes,
               /*outChain=*/allReduceOp.getOutChain().getType(),
@@ -1378,19 +1388,19 @@ public:
               /*gamma1=*/gamma1Operands,
               /*gamma2=*/gamma2Operands,
               /*scale=*/scaleOperands,
-              /*epsilon1=*/builder.getF32FloatAttr(epsilon1),
-              /*epsilon2=*/builder.getF32FloatAttr(epsilon2),
-              /*weight_offset=*/builder.getF32FloatAttr(weightOffset),
+              /*epsilon1=*/rewriter.getF32FloatAttr(epsilon1),
+              /*epsilon2=*/rewriter.getF32FloatAttr(epsilon2),
+              /*weight_offset=*/rewriter.getF32FloatAttr(weightOffset),
               /*multiply_before_cast=*/
               outerNormOps.begin()->second.getMultiplyBeforeCastAttr(),
               /*inChain=*/allReduceOp.getInChain());
       rewireAndErase(fusedOp.getOutChain(), fusedOp.getOutResidual(),
                      fusedOp.getOutput());
-      return;
+      return true;
     }
 
     auto fusedOp = MO::Composite::AllReduceRMSNormFusedResidualAddOp::create(
-        builder, allReduceOp.getLoc(),
+        rewriter, allReduceOp.getLoc(),
         /*output=*/outputTypes,
         /*outResidual=*/outResidualTypes,
         /*outChain=*/allReduceOp.getOutChain().getType(),
@@ -1399,14 +1409,15 @@ public:
         /*residual=*/residualOperands,
         /*gamma1=*/gamma1Operands,
         /*gamma2=*/gamma2Operands,
-        /*epsilon1=*/builder.getF32FloatAttr(epsilon1),
-        /*epsilon2=*/builder.getF32FloatAttr(epsilon2),
-        /*weight_offset=*/builder.getF32FloatAttr(weightOffset),
+        /*epsilon1=*/rewriter.getF32FloatAttr(epsilon1),
+        /*epsilon2=*/rewriter.getF32FloatAttr(epsilon2),
+        /*weight_offset=*/rewriter.getF32FloatAttr(weightOffset),
         /*multiply_before_cast=*/
         outerNormOps.begin()->second.getMultiplyBeforeCastAttr(),
         /*inChain=*/allReduceOp.getInChain());
     rewireAndErase(fusedOp.getOutChain(), fusedOp.getOutResidual(),
                    fusedOp.getOutput());
+    return true;
   }
 
 private:
@@ -1534,7 +1545,8 @@ private:
     for (Value operand : def->getOperands())
       if (!makeAvailableBeforeAllReduce(operand))
         return false;
-    def->moveBefore(allReduceOp);
+    rewriter.moveOpBefore(def, allReduceOp);
+    moved = true;
     return true;
   }
 
@@ -1547,7 +1559,8 @@ private:
 
   MO::AllReduceSumOp allReduceOp;
   const MOGG::MojoRegistry &registry;
-  OpBuilder builder;
+  mlir::RewriterBase &rewriter;
+  bool moved = false;
   llvm::DenseMap<DeviceRefAttr, MO::Composite::ReduceRMSNormOp> innerNormOps;
   llvm::DenseMap<DeviceRefAttr, MO::Composite::ReduceRMSNormOp> outerNormOps;
   llvm::DenseMap<DeviceRefAttr, MO::MulOp> mulOps;
@@ -1567,27 +1580,27 @@ struct FuseAllReduceAddRMSNormQuantFP8PatternMatcher {
 public:
   FuseAllReduceAddRMSNormQuantFP8PatternMatcher(
       MO::AllReduceSumOp allReduceOp, DeviceRefAttr targetDevice,
-      const MOGG::MojoRegistry &registry)
+      const MOGG::MojoRegistry &registry, mlir::RewriterBase &rewriter)
       : allReduceOp(allReduceOp), targetDevice(targetDevice),
-        registry(registry), builder(allReduceOp->getContext()) {}
+        registry(registry), rewriter(rewriter) {}
 
-  void apply() {
+  bool apply() {
     unsigned devicesCount = allReduceOp.getOutputs().size();
     // The fused composite op has no group concept; a grouped allreduce
     // (independent subgroups, e.g. TP groups under DP) must not fuse.
     int64_t groupSize = allReduceOp.getGroupSizeAttr().getInt();
     if (groupSize != 0 && groupSize != static_cast<int64_t>(devicesCount))
-      return;
+      return false;
     for (Value out : allReduceOp.getOutputs()) {
       if (!matchFusedAllReducePath(cast<TensorValue>(out)))
-        return;
+        return false;
     }
     if (residualOps.size() != devicesCount)
-      return;
+      return false;
     // A mix of quantizing and plain chains has no composite to lower to.
     quantizes = !quantizeOps.empty();
     if (quantizes && quantizeOps.size() != devicesCount)
-      return;
+      return false;
     // The composite carries one epsilon, weight_offset and cast order for
     // every device.
     MO::Composite::ReduceRMSNormOp firstNorm = rmsNormOps.begin()->second;
@@ -1596,7 +1609,7 @@ public:
           rmsNormOp.getWeightOffsetAttr() != firstNorm.getWeightOffsetAttr() ||
           rmsNormOp.getMultiplyBeforeCast() !=
               firstNorm.getMultiplyBeforeCast())
-        return;
+        return false;
     // Whether the quantize folds in at all. The folded epilogue makes the
     // composite's output the quantized rows, so it replaces the norm's result:
     // a chain whose norm is read by anything other than the quantize keeps the
@@ -1604,14 +1617,14 @@ public:
     // without the rows it asked for.
     foldsQuantize = quantizes && normFeedsOnlyTheQuantize();
 
-    builder.setInsertionPointAfter(allReduceOp);
+    rewriter.setInsertionPointAfter(allReduceOp);
     // The stand-in for `scale_ub` is the compiler's own value, not something
     // the graph wrote, so it keeps the allreduce's location rather than joining
     // the composite's fused one.
     Location fusedLoc = fusedSourceLoc();
     if (!foldsQuantize)
       unreadScaleUb =
-          MO::ConstantOp::create(builder, allReduceOp.getLoc(), 1.0f)
+          MO::ConstantOp::create(rewriter, allReduceOp.getLoc(), 1.0f)
               .getResult();
 
     llvm::SmallVector<Type> outputTypes;
@@ -1633,7 +1646,7 @@ public:
 
     auto allReduceFusedOp =
         MO::Composite::AllReduceAddRMSNormQuantFP8Op::create(
-            builder, fusedLoc,
+            rewriter, fusedLoc,
             /*output=*/outputTypes,
             /*outScale=*/outScaleTypes,
             /*outResidual=*/outResidualTypes,
@@ -1648,32 +1661,45 @@ public:
             /*weight_offset=*/firstNorm.getWeightOffsetAttr(),
             /*multiply_before_cast=*/firstNorm.getMultiplyBeforeCastAttr());
 
-    allReduceOp.getOutChain().replaceAllUsesWith(
-        allReduceFusedOp.getOutChain());
+    rewriter.replaceAllUsesWith(allReduceOp.getOutChain(),
+                                allReduceFusedOp.getOutChain());
 
     for (auto [i, out] : llvm::enumerate(allReduceOp.getOutputs())) {
       DeviceRefAttr device = cast<TensorValue>(out).getType().getDeviceRef();
       MO::AddOp residualOp = residualOps.at(device);
       MO::Composite::ReduceRMSNormOp rmsNormOp = rmsNormOps.at(device);
       // Replace the intermediate result.
-      residualOp.getResult().replaceAllUsesExcept(
-          allReduceFusedOp.getOutResidual()[i], rmsNormOp);
+      rewriter.replaceAllUsesExcept(residualOp.getResult(),
+                                    allReduceFusedOp.getOutResidual()[i],
+                                    rmsNormOp);
 
-      normedResultFor(device).replaceAllUsesWith(
-          allReduceFusedOp.getOutput()[i]);
+      rewriter.replaceAllUsesWith(normedResultFor(device),
+                                  allReduceFusedOp.getOutput()[i]);
       // Unfolded, the quantize is that replacement's only user: it now reads
       // the fused norm and writes the scales itself.
       if (foldsQuantize)
-        quantizeOps.at(device).getResult(1).replaceAllUsesWith(
-            allReduceFusedOp.getOutScale()[i]);
+        rewriter.replaceAllUsesWith(quantizeOps.at(device).getResult(1),
+                                    allReduceFusedOp.getOutScale()[i]);
     }
+
+    for (Value out : allReduceOp.getOutputs()) {
+      DeviceRefAttr device = cast<TensorValue>(out).getType().getDeviceRef();
+      if (foldsQuantize)
+        rewriter.eraseOp(quantizeOps.at(device));
+      rewriter.eraseOp(rmsNormOps.at(device));
+      if (residualOps.at(device)->use_empty())
+        rewriter.eraseOp(residualOps.at(device));
+    }
+    if (allReduceOp->use_empty())
+      rewriter.eraseOp(allReduceOp);
+    return true;
   }
 
 private:
   MO::AllReduceSumOp allReduceOp;
   DeviceRefAttr targetDevice;
   const MOGG::MojoRegistry &registry;
-  OpBuilder builder;
+  mlir::RewriterBase &rewriter;
   llvm::DenseMap<DeviceRefAttr, MO::AddOp> residualOps;
   llvm::DenseMap<DeviceRefAttr, MO::Composite::ReduceRMSNormOp> rmsNormOps;
   llvm::DenseMap<DeviceRefAttr, MO::Composite::QuantizeDynamicScaledFP8Op>
@@ -1702,7 +1728,7 @@ private:
       if (foldsQuantize)
         locations.push_back(quantizeOps.at(device).getLoc());
     }
-    return FusedLoc::get(builder.getContext(), locations);
+    return FusedLoc::get(rewriter.getContext(), locations);
   }
 
   /// Whether every device's norm is read by nothing but its quantize.
@@ -1823,21 +1849,22 @@ static bool opsMatchModuloDevice(Operation *a, Operation *b) {
 struct FuseParallelBundledAllReduceAddRMSNormQuantFP8PatternMatcher {
 public:
   FuseParallelBundledAllReduceAddRMSNormQuantFP8PatternMatcher(
-      MO::BundledAllReduceSumOp allReduceOp, const MOGG::MojoRegistry &registry)
-      : allReduceOp(allReduceOp), registry(registry),
-        builder(allReduceOp->getContext()) {}
+      MO::BundledAllReduceSumOp allReduceOp, const MOGG::MojoRegistry &registry,
+      mlir::RewriterBase &rewriter)
+      : allReduceOp(allReduceOp), registry(registry), rewriter(rewriter) {}
 
-  void apply() {
+  bool apply() {
     if (!matchAll())
-      return;
+      return false;
     rewrite();
+    return true;
   }
 
 private:
   // Inputs.
   MO::BundledAllReduceSumOp allReduceOp;
   const MOGG::MojoRegistry &registry;
-  OpBuilder builder;
+  mlir::RewriterBase &rewriter;
 
   // Captured during matching.
   MO::ParallelOp parallelOp;
@@ -1979,12 +2006,12 @@ private:
   }
 
   void rewrite() {
-    auto *ctx = builder.getContext();
+    auto *ctx = rewriter.getContext();
     Location loc = parallelOp.getLoc();
     size_t numLaunches = unbundleOp.getNumResults();
 
     // 1. Build residual and gamma bundles immediately before the parallel.
-    builder.setInsertionPoint(parallelOp);
+    rewriter.setInsertionPoint(parallelOp);
     SmallVector<Type> residualElemTypes, gammaElemTypes;
     residualElemTypes.reserve(numLaunches);
     gammaElemTypes.reserve(numLaunches);
@@ -1995,9 +2022,9 @@ private:
     auto residualBundleTy = MO::BundleType::get(ctx, residualElemTypes);
     auto gammaBundleTy = MO::BundleType::get(ctx, gammaElemTypes);
     auto residualBundle = MO::TensorBundleOp::create(
-        builder, loc, residualBundleTy, residualValues);
+        rewriter, loc, residualBundleTy, residualValues);
     auto gammaBundle =
-        MO::TensorBundleOp::create(builder, loc, gammaBundleTy, gammaValues);
+        MO::TensorBundleOp::create(rewriter, loc, gammaBundleTy, gammaValues);
 
     // 2. Plan the new parallel's inputs and result types.
     SmallVector<Value> newInputs(parallelOp.getInputs().begin(),
@@ -2035,9 +2062,9 @@ private:
       newResultTypes.push_back(MO::ChainType::get(ctx));
     }
 
-    auto newParallel =
-        MO::ParallelOp::create(builder, loc, newInputs, parallelOp.getBuffers(),
-                               parallelOp.getInChain(), newResultTypes);
+    auto newParallel = MO::ParallelOp::create(
+        rewriter, loc, newInputs, parallelOp.getBuffers(),
+        parallelOp.getInChain(), newResultTypes);
 
     // 3. Splice the body via IRMapping. Clone every op in the old body
     //    except the seed (which we replace with the fused op).
@@ -2054,12 +2081,12 @@ private:
     if (parallelOp.hasChain())
       mapping.map(oldBody.getArguments().back(), newBody.getArguments().back());
 
-    OpBuilder bodyBuilder(ctx);
-    bodyBuilder.setInsertionPointToEnd(&newBody);
+    OpBuilder::InsertionGuard bodyGuard(rewriter);
+    rewriter.setInsertionPointToEnd(&newBody);
     for (Operation &op : oldBody.without_terminator()) {
       if (&op == allReduceOp.getOperation())
         continue;
-      bodyBuilder.clone(op, mapping);
+      rewriter.clone(op, mapping);
     }
 
     // Build the fused op in place of the seed. Peer inputs and the
@@ -2077,7 +2104,7 @@ private:
     Value fusedChain = mapping.lookupOrDefault(allReduceOp.getInChain());
 
     auto fusedOp = MO::Composite::BundledAllReduceAddRMSNormQuantFP8Op::create(
-        bodyBuilder, allReduceOp.getLoc(),
+        rewriter, allReduceOp.getLoc(),
         /*output=*/quantizeOps[0].getResult(0).getType(),
         /*outScale=*/quantizeOps[0].getResult(1).getType(),
         /*outResidual=*/addOps[0].getResult().getType(),
@@ -2108,53 +2135,54 @@ private:
         newYieldOperands.push_back(mapping.lookupOrDefault(v));
       }
     }
-    MO::YieldOp::create(bodyBuilder, yieldOp.getLoc(), newYieldOperands);
+    MO::YieldOp::create(rewriter, yieldOp.getLoc(), newYieldOperands);
 
     // 4. Unbundle each new bundle result and rewrite the per-device users.
     //    The post-add residual may have non-rms_norm consumers;
     //    replaceAllUsesExcept skips the rms_norm we're about to erase.
-    builder.setInsertionPointAfter(newParallel);
+    rewriter.setInsertionPointAfter(newParallel);
     size_t newOutIdx = *oldResultToNewIdx[yieldOperandIdx];
     Value outBundle = newParallel.getResult(newOutIdx);
     Value scaleBundle = newParallel.getResult(newOutIdx + 1);
     Value residualBundleOut = newParallel.getResult(newOutIdx + 2);
     auto outUnbundle = MO::TensorUnbundleOp::create(
-        builder, loc,
+        rewriter, loc,
         cast<MO::BundleType>(outBundle.getType()).getElementTypes(), outBundle);
     auto scaleUnbundle = MO::TensorUnbundleOp::create(
-        builder, loc,
+        rewriter, loc,
         cast<MO::BundleType>(scaleBundle.getType()).getElementTypes(),
         scaleBundle);
     auto residualUnbundle = MO::TensorUnbundleOp::create(
-        builder, loc,
+        rewriter, loc,
         cast<MO::BundleType>(residualBundleOut.getType()).getElementTypes(),
         residualBundleOut);
 
     for (size_t i = 0; i < numLaunches; ++i) {
-      quantizeOps[i].getResult(0).replaceAllUsesWith(outUnbundle.getResult(i));
-      quantizeOps[i].getResult(1).replaceAllUsesWith(
-          scaleUnbundle.getResult(i));
-      addOps[i].getResult().replaceAllUsesExcept(residualUnbundle.getResult(i),
-                                                 rmsNormOps[i]);
+      rewriter.replaceAllUsesWith(quantizeOps[i].getResult(0),
+                                  outUnbundle.getResult(i));
+      rewriter.replaceAllUsesWith(quantizeOps[i].getResult(1),
+                                  scaleUnbundle.getResult(i));
+      rewriter.replaceAllUsesExcept(
+          addOps[i].getResult(), residualUnbundle.getResult(i), rmsNormOps[i]);
     }
 
     // Route any non-seed bundle results and the chain to the new parallel.
     for (size_t i = 0; i < parallelOp.getNumResults(); ++i) {
       if (i == yieldOperandIdx)
         continue; // seed bundle is already routed via the new unbundles
-      parallelOp.getResult(i).replaceAllUsesWith(
-          newParallel.getResult(*oldResultToNewIdx[i]));
+      rewriter.replaceAllUsesWith(parallelOp.getResult(i),
+                                  newParallel.getResult(*oldResultToNewIdx[i]));
     }
 
     // 5. Erase the now-dead per-device chain ops, the old unbundle, and
     //    the old parallel.
     for (size_t i = 0; i < numLaunches; ++i) {
-      quantizeOps[i].erase();
-      rmsNormOps[i].erase();
-      addOps[i].erase();
+      rewriter.eraseOp(quantizeOps[i]);
+      rewriter.eraseOp(rmsNormOps[i]);
+      rewriter.eraseOp(addOps[i]);
     }
-    unbundleOp.erase();
-    parallelOp.erase();
+    rewriter.eraseOp(unbundleOp);
+    rewriter.eraseOp(parallelOp);
   }
 };
 
@@ -3722,34 +3750,60 @@ private:
   }
 };
 
+// Fuses an all-reduce with the add, rms_norm and optional quantize after it,
+// or with the sandwich-norm boundary after it.
+struct FuseAllReduceSumPattern : public OpRewritePattern<MO::AllReduceSumOp> {
+  FuseAllReduceSumPattern(MLIRContext *ctx, DeviceRefAttr targetDeviceRef,
+                          const MOGG::MojoRegistry &registry)
+      : OpRewritePattern(ctx), targetDeviceRef(targetDeviceRef),
+        registry(registry) {}
+
+  LogicalResult matchAndRewrite(MO::AllReduceSumOp op,
+                                PatternRewriter &rewriter) const override {
+    if (FuseAllReduceAddRMSNormQuantFP8PatternMatcher(op, targetDeviceRef,
+                                                      registry, rewriter)
+            .apply())
+      return success();
+    FuseAllReduceRMSNormFusedResidualAddMatcher matcher(op, registry, rewriter);
+    return success(matcher.apply() || matcher.movedProducers());
+  }
+
+private:
+  DeviceRefAttr targetDeviceRef;
+  const MOGG::MojoRegistry &registry;
+};
+
+// Fuses `mo.parallel { mo.bundled.allreduce.sum }` with the per-device add,
+// rms_norm and quantize chains after it.
+struct FuseBundledAllReduceSumPattern
+    : public OpRewritePattern<MO::BundledAllReduceSumOp> {
+  FuseBundledAllReduceSumPattern(MLIRContext *ctx,
+                                 const MOGG::MojoRegistry &registry)
+      : OpRewritePattern(ctx), registry(registry) {}
+
+  LogicalResult matchAndRewrite(MO::BundledAllReduceSumOp op,
+                                PatternRewriter &rewriter) const override {
+    return success(FuseParallelBundledAllReduceAddRMSNormQuantFP8PatternMatcher(
+                       op, registry, rewriter)
+                       .apply());
+  }
+
+private:
+  const MOGG::MojoRegistry &registry;
+};
+
 } // namespace
-
-void applyFuseAllReduceAddRMSNormQuantFP8(MO::AllReduceSumOp allReduceOp,
-                                          M::DeviceRefAttr targetDeviceRef,
-                                          const MOGG::MojoRegistry &registry) {
-  FuseAllReduceAddRMSNormQuantFP8PatternMatcher fuser(
-      allReduceOp, targetDeviceRef, registry);
-  fuser.apply();
-}
-
-void applyFuseAllReduceRMSNormFusedResidualAdd(
-    MO::AllReduceSumOp allReduceOp, const MOGG::MojoRegistry &registry) {
-  FuseAllReduceRMSNormFusedResidualAddMatcher(allReduceOp, registry).apply();
-}
-
-void applyFuseParallelBundledAllReduceAddRMSNormQuantFP8(
-    MO::BundledAllReduceSumOp bundledAllReduceOp,
-    const MOGG::MojoRegistry &registry) {
-  FuseParallelBundledAllReduceAddRMSNormQuantFP8PatternMatcher(
-      bundledAllReduceOp, registry)
-      .apply();
-}
 
 void populateFusionPatterns(mlir::RewritePatternSet &patterns,
                             PackParamCache &cache,
                             M::DeviceRefAttr targetDeviceRef,
                             const MOGG::MojoRegistry &registry) {
   mlir::MLIRContext *ctx = patterns.getContext();
+
+  patterns.add<FuseAllReduceSumPattern>(ctx, targetDeviceRef, registry);
+  patterns.add<FuseBundledAllReduceSumPattern>(ctx, registry);
+  // The RoPE and SwiGLU fusions match splits built from sibling slices.
+  patterns.add<SliceToSplitPattern</*AllowDynamicStop=*/true>>(ctx);
 
   patterns.add<MatmulConstBPattern>(ctx, cache, targetDeviceRef);
   patterns.add<ConvConstFilterPattern>(ctx, targetDeviceRef);
@@ -3768,15 +3822,13 @@ void populateFusionPatterns(mlir::RewritePatternSet &patterns,
   patterns.add<FuseMatmulReduceScatterPattern>(ctx, targetDeviceRef, registry);
 }
 
-void populateFusionMatmulAddPatterns(const MOGG::MojoRegistry &registry,
-                                     mlir::RewritePatternSet &patterns) {
-  patterns.add<MatmulAddPattern>(patterns.getContext(), registry);
-}
-
-void populateFusionMegaFFNPatterns(const MOGG::MojoRegistry &registry,
-                                   mlir::RewritePatternSet &patterns) {
-  patterns.add<MegaFFNNvfp4Pattern, MokaMegaFFNPattern>(patterns.getContext(),
-                                                        registry);
+void populateLateFusionPatterns(mlir::RewritePatternSet &patterns,
+                                const MOGG::MojoRegistry &registry,
+                                bool enableMegaFFN) {
+  mlir::MLIRContext *ctx = patterns.getContext();
+  patterns.add<MatmulAddPattern>(ctx, registry);
+  if (enableMegaFFN)
+    patterns.add<MegaFFNNvfp4Pattern, MokaMegaFFNPattern>(ctx, registry);
 }
 
 } // namespace M::MO

@@ -37,10 +37,13 @@ from max.gpu import (
     thread_idx,
 )
 import max.gpu.primitives.block as block
+from max.gpu.compute.mma import mma
 from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
-    pdl_launch_attributes,
+    launch_dependent_grids,
+    pdl_launch_config,
+    wait_on_dependent_grids,
 )
 from max.gpu.host import DeviceBuffer, DeviceContext, GridBlockLaunchConfig
 from max.gpu.host.info import _is_sm10x_gpu
@@ -1504,10 +1507,12 @@ def mla_fused_rope_rmsnorm_quantization[
             k_cache,
             epsilon,
             Int32(dcp_rank),
+            execution_config=pdl_launch_config(
+                grid_dim=(n_rope_blocks + n_rms_blocks, num_workers, 1),
+                block_dim=block_size,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(kv_input_fn,),
-            grid_dim=(n_rope_blocks + n_rms_blocks, num_workers, 1),
-            block_dim=block_size,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
         return
 
@@ -1544,10 +1549,685 @@ def mla_fused_rope_rmsnorm_quantization[
         gamma.as_imm(),
         k_cache,
         epsilon,
+        execution_config=pdl_launch_config(
+            grid_dim=(n_rope_blocks + n_rms_blocks, num_workers, 1),
+            block_dim=block_size,
+            pdl_level=PDLLevel.ON,
+        ),
         host_args=(kv_input_fn,),
-        grid_dim=(n_rope_blocks + n_rms_blocks, num_workers, 1),
-        block_dim=block_size,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+    )
+
+
+# ===-----------------------------------------------------------------------===#
+# MLA decode: absorbed query projection folded into the RoPE/RMSNorm launch
+# ===-----------------------------------------------------------------------===#
+
+
+@always_inline
+def _ssmax_load[T: OptionalPointer](ptr: T, i: Int) -> Scalar[DType.bfloat16]:
+    """Element `i` of a bf16 SSMax operand."""
+    comptime assert T.dtype == DType.bfloat16, "SSMax operands are bf16"
+    return rebind[Scalar[DType.bfloat16]](ptr.value().unsafe_load[width=1](i))
+
+
+@always_inline
+def _ssmax_factor(
+    log_pos: Scalar[DType.bfloat16],
+    s: Scalar[DType.bfloat16],
+    b: Scalar[DType.bfloat16],
+) -> Scalar[DType.bfloat16]:
+    """SSMax's per-(row, head) factor as the graph computes it.
+
+    The graph compiler contracts `log * s + b` into one fused multiply-add
+    (checked bit for bit against the compiled graph), so the product is not
+    rounded to bf16 before the add. Float32 holds the exact bf16 product.
+    """
+    return (
+        log_pos.cast[DType.float32]() * s.cast[DType.float32]()
+        + b.cast[DType.float32]()
+    ).cast[DType.bfloat16]()
+
+
+comptime _SSMAX_SCALE_THREADS = 128
+
+
+def _ssmax_scale_q_kernel[
+    SsmaxPtrType: OptionalPointer,
+    num_heads: Int,
+    head_dim: Int,
+](
+    out_ptr: MutPointer[Scalar[DType.bfloat16], MutAnyOrigin],
+    q_ptr: MutPointer[Scalar[DType.bfloat16], MutAnyOrigin],
+    ssmax_log: SsmaxPtrType,
+    ssmax_s: SsmaxPtrType,
+    ssmax_b: SsmaxPtrType,
+    num_vecs: Int32,
+):
+    """Writes `q * ssmax_factor` as bf16, eight head elements a thread."""
+    comptime vecs_per_head = head_dim // 8
+    var i = Int(global_idx.x)
+    if i >= Int(num_vecs):
+        return
+    var row_head, vec = divmod(i, vecs_per_head)
+    var row, head = divmod(row_head, num_heads)
+    var f = _ssmax_factor(
+        _ssmax_load(ssmax_log, row),
+        _ssmax_load(ssmax_s, head),
+        _ssmax_load(ssmax_b, head),
+    )
+    var val = q_ptr.unsafe_load[width=8, alignment=16](i * 8)
+    out_ptr.unsafe_store[alignment=16](i * 8, val * SIMD[DType.bfloat16, 8](f))
+
+
+def _ssmax_scale_q[
+    SsmaxPtrType: OptionalPointer, //, num_heads: Int, head_dim: Int
+](
+    q: TileTensor[.bfloat16, address_space=.generic, ...],
+    ssmax_log: SsmaxPtrType,
+    ssmax_s: SsmaxPtrType,
+    ssmax_b: SsmaxPtrType,
+    ctx: DeviceContext,
+) raises -> DeviceBuffer[DType.bfloat16]:
+    """Returns `q * ssmax_factor` in a new `[rows, heads, head_dim]` buffer.
+
+    The route for a query that cannot take the factor inside the absorbed-query
+    launch: a prefill batch, or a decode that does not take the fold.
+    """
+    comptime assert head_dim % 8 == 0, "the scale takes 8 elements a thread"
+    var rows = Int(q.dim(0))
+    var num_vecs = rows * num_heads * (head_dim // 8)
+    var scaled = ctx.enqueue_create_buffer[DType.bfloat16](
+        rows * num_heads * head_dim
+    )
+    var q_mut = (
+        q.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin]()
+    )
+    ctx.enqueue_function[
+        _ssmax_scale_q_kernel[SsmaxPtrType, num_heads, head_dim]
+    ](
+        scaled.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](),
+        q_mut,
+        ssmax_log,
+        ssmax_s,
+        ssmax_b,
+        Int32(num_vecs),
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=max(1, ceildiv(num_vecs, _SSMAX_SCALE_THREADS)),
+            block_dim=_SSMAX_SCALE_THREADS,
+        ),
+    )
+    return scaled
+
+
+comptime _ABSORB_TILE_ROWS = 16
+"""Query rows of one absorb tile: the rows of an `m16n8k16` MMA."""
+comptime _ABSORB_K_CHUNK = 32
+"""Contraction elements a lane loads per chunk: four lanes of 8 contiguous."""
+
+
+@always_inline
+def mla_absorb_q_core[
+    dtype: DType,
+    out_dtype: DType,
+    freq_dtype: DType,
+    PosFnType: ImplicitlyCopyable & RegisterPassable & def(Int) -> Int,
+    //,
+    num_heads: Int,
+    nope_dim: Int,
+    latent_dim: Int,
+    rope_dim: Int,
+    n_split: Int,
+    SsmaxPtrType: OptionalPointer = NullPointer[DType.bfloat16],
+](
+    q_ptr: ImmPointer[Scalar[dtype], _],
+    w_ptr: ImmPointer[Scalar[dtype], _],
+    out_ptr: MutPointer[Scalar[out_dtype], _],
+    freqs_ptr: ImmPointer[Scalar[freq_dtype], _],
+    freq_stride: Int,
+    num_rows: Int,
+    pos_of_row: PosFnType,
+    absorb_block: Int,
+    ssmax_log: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_s: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_b: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+):
+    """One CTA's share of the absorbed query: head `absorb_block // n_split`,
+    columns `absorb_block % n_split` of the latent, every 16-row tile of the
+    worker's stride.
+
+    `staged[row, head, :latent_dim] = e4m3(q_nope[row, head] @ w_uk[head]^T)` on
+    `m16n8k16` MMAs, and with `ns == 0` the same CTA writes the rotated rope
+    slice `staged[row, head, latent_dim:]`. This replaces the W_UK batched matmul
+    and the query half of `mla_fused_rope_rmsnorm_quantization`.
+
+    A warp owns 8-column tiles of the latent and keeps its slice of `w_uk` in
+    registers across the row tiles. The weight does not depend on the previous
+    kernel, so it is read before the programmatic wait.
+
+    The contraction order is permuted: lane `t` of a group holds the 8
+    contiguous elements `32c + 8t ..` of the chunk, so both operands load 16
+    bytes a lane; A and B use the same permutation, so the sum is the same up
+    to float32 association.
+
+    `q_ptr` is `[rows, heads, nope + rope]`, `w_ptr` is `[heads, latent, nope]`
+    and `out_ptr` is `[rows, heads, latent + rope]`, all contiguous;
+    `freqs_ptr` is the RoPE table with `freq_stride` elements a position, and
+    `pos_of_row` maps a row to its position.
+
+    With `SsmaxPtrType` non-null the query is the unscaled one and the role
+    applies SSMax itself: `ssmax_log` is each row's `log(pos + 1)` and
+    `ssmax_s` and `ssmax_b` are each head's scale and bias, all bf16. A query
+    element is scaled as `bf16(q * factor)`, the graph multiply's rounding,
+    before the projection and before the rope rotation, so the staged query is
+    bit-identical to the one a separate multiply gives. The log is read after
+    the programmatic wait because an earlier launch of the step wrote it.
+
+    The staged-query kernel and its Moka component (`Kernels/test/gpu/Moka/kernels/mla/absorb_q_plan.mojo`)
+    both call this.
+    """
+    comptime assert dtype == DType.bfloat16, "the absorb role takes bf16"
+    comptime assert WARP_SIZE == 32, "needs 32-lane warps"
+    comptime q_head_dim = nope_dim + rope_dim
+    comptime out_head_dim = latent_dim + rope_dim
+    comptime chunks = nope_dim // _ABSORB_K_CHUNK
+    comptime n_cta = latent_dim // n_split
+    comptime n_warp = n_cta // 4
+    comptime n_tiles = n_warp // 8
+    comptime assert nope_dim % _ABSORB_K_CHUNK == 0
+    comptime assert latent_dim % (n_split * 32) == 0
+    comptime assert rope_dim == 0 or rope_dim == 64, "rope_dim is 0 or 64"
+
+    # A worker past the last tile has no rows, so it skips the weight load.
+    if Int(block_idx.y) >= ceildiv(num_rows, _ABSORB_TILE_ROWS):
+        return
+
+    var head, ns = divmod(absorb_block, n_split)
+    var warp = thread_idx.x // WARP_SIZE
+    var lane = thread_idx.x % WARP_SIZE
+    var g = lane // 4
+    var t = lane % 4
+    var n_w0 = ns * n_cta + warp * n_warp
+
+    var s_head = Scalar[DType.bfloat16](1)
+    var b_head = Scalar[DType.bfloat16](0)
+    comptime if not SsmaxPtrType.is_null:
+        s_head = _ssmax_load(ssmax_s, head)
+        b_head = _ssmax_load(ssmax_b, head)
+
+    var w = StaticTuple[SIMD[DType.bfloat16, 8], n_tiles * chunks]()
+    comptime for j in range(n_tiles):
+        comptime for c in range(chunks):
+            w[j * chunks + c] = w_ptr.unsafe_load[width=8, alignment=16](
+                (head * latent_dim + n_w0 + 8 * j + g) * nope_dim
+                + c * _ABSORB_K_CHUNK
+                + 8 * t
+            ).cast[DType.bfloat16]()
+
+    wait_on_dependent_grids()
+
+    var num_tiles = ceildiv(num_rows, _ABSORB_TILE_ROWS)
+    for tile in range(Int(block_idx.y), num_tiles, Int(grid_dim.y)):
+        var row0 = tile * _ABSORB_TILE_ROWS
+        var row_t = row0 + g
+        var row_b = row0 + g + 8
+        # Rows past the end read the last row; their results are never stored.
+        var ld_t = min(row_t, num_rows - 1)
+        var ld_b = min(row_b, num_rows - 1)
+
+        var top = StaticTuple[SIMD[DType.bfloat16, 8], chunks]()
+        var bottom = StaticTuple[SIMD[DType.bfloat16, 8], chunks]()
+        comptime for c in range(chunks):
+            top[c] = q_ptr.unsafe_load[width=8, alignment=16](
+                (ld_t * num_heads + head) * q_head_dim
+                + c * _ABSORB_K_CHUNK
+                + 8 * t
+            ).cast[DType.bfloat16]()
+            bottom[c] = q_ptr.unsafe_load[width=8, alignment=16](
+                (ld_b * num_heads + head) * q_head_dim
+                + c * _ABSORB_K_CHUNK
+                + 8 * t
+            ).cast[DType.bfloat16]()
+
+        comptime if not SsmaxPtrType.is_null:
+            var f_t = _ssmax_factor(
+                _ssmax_load(ssmax_log, ld_t), s_head, b_head
+            )
+            var f_b = _ssmax_factor(
+                _ssmax_load(ssmax_log, ld_b), s_head, b_head
+            )
+            comptime for c in range(chunks):
+                top[c] = top[c] * SIMD[DType.bfloat16, 8](f_t)
+                bottom[c] = bottom[c] * SIMD[DType.bfloat16, 8](f_b)
+
+        comptime for j in range(n_tiles):
+            var acc = SIMD[DType.float32, 4](0)
+            comptime for c in range(chunks):
+                comptime for h in range(2):
+                    comptime o = 4 * h
+                    # A fragment order: (g, k), (g + 8, k), (g, k + 8),
+                    # (g + 8, k + 8), two values each.
+                    var a = (
+                        top[c]
+                        .slice[2, offset=o]()
+                        .join(bottom[c].slice[2, offset=o]())
+                        .join(
+                            top[c]
+                            .slice[2, offset=o + 2]()
+                            .join(bottom[c].slice[2, offset=o + 2]())
+                        )
+                    )
+                    mma(acc, a, w[j * chunks + c].slice[4, offset=o](), acc)
+            var col = n_w0 + 8 * j + 2 * t
+            if row_t < num_rows:
+                out_ptr.unsafe_store[alignment=2](
+                    (row_t * num_heads + head) * out_head_dim + col,
+                    cast_saturating[out_dtype](
+                        SIMD[DType.float32, 2](acc[0], acc[1])
+                    ),
+                )
+            if row_b < num_rows:
+                out_ptr.unsafe_store[alignment=2](
+                    (row_b * num_heads + head) * out_head_dim + col,
+                    cast_saturating[out_dtype](
+                        SIMD[DType.float32, 2](acc[2], acc[3])
+                    ),
+                )
+
+        comptime if rope_dim > 0:
+            if ns == 0:
+                # 16 rows x 8 lanes of 8 rope elements.
+                var row = row0 + thread_idx.x // 8
+                var part = thread_idx.x % 8
+                if row < num_rows:
+                    var f_c = freqs_ptr.unsafe_load[width=8](
+                        pos_of_row(row) * freq_stride + 8 * part
+                    )
+                    var val = q_ptr.unsafe_load[width=8, alignment=16](
+                        (row * num_heads + head) * q_head_dim
+                        + nope_dim
+                        + 8 * part
+                    )
+                    comptime if not SsmaxPtrType.is_null:
+                        val = (
+                            val.cast[DType.bfloat16]()
+                            * SIMD[DType.bfloat16, 8](
+                                _ssmax_factor(
+                                    _ssmax_load(ssmax_log, row),
+                                    s_head,
+                                    b_head,
+                                )
+                            )
+                        ).cast[dtype]()
+                    out_ptr.unsafe_store[alignment=8](
+                        (row * num_heads + head) * out_head_dim
+                        + latent_dim
+                        + 8 * part,
+                        cast_saturating[out_dtype](rope_value(val, f_c)),
+                    )
+
+    launch_dependent_grids()
+
+
+@__llvm_metadata(
+    MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(block_size))
+)
+@__name(
+    t"mla_absorb_q_rope_rmsnorm_{dtype}_{out_rope_dtype}{"_round_once" if kv_norm_multiply_before_cast else ""}{"" if SsmaxPtrType.is_null else "_ssmax"}"
+)
+def mla_absorb_q_rope_rmsnorm_kernel[
+    dtype: DType,
+    freq_dtype: DType,
+    gamma_dtype: DType,
+    QRopeOutputLayoutType: TensorLayout,
+    QRopeLayoutType: TensorLayout,
+    InputRowOffsetsLayoutType: TensorLayout,
+    FreqsCisLayoutType: TensorLayout,
+    GammaLayoutType: TensorLayout,
+    QLayoutType: TensorLayout,
+    WLayoutType: TensorLayout,
+    cache_t: KVCacheT,
+    block_size: Int,
+    n_rope_blocks: Int,
+    n_rms_blocks: Int,
+    out_rope_dtype: DType,
+    num_heads: Int,
+    nope_dim: Int,
+    latent_dim: Int,
+    n_split: Int,
+    KVInputFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[width: Int](Coord[Int, Int]) -> SIMD[DType.bfloat16, width],
+    *,
+    QRopeOutputEngine: TensorEngine,
+    QRopeEngine: TensorEngine,
+    InputRowOffsetsEngine: TensorEngine,
+    FreqsCisEngine: TensorEngine,
+    GammaEngine: TensorEngine,
+    QEngine: TensorEngine,
+    WEngine: TensorEngine,
+    kv_norm_multiply_before_cast: Bool = False,
+    SsmaxPtrType: OptionalPointer = NullPointer[DType.bfloat16],
+](
+    q_rope_output: TileTensor[
+        mut=True,
+        out_rope_dtype,
+        QRopeOutputLayoutType,
+        MutUntrackedOrigin,
+        Engine=QRopeOutputEngine,
+    ],
+    q_rope: TileTensor[
+        dtype, QRopeLayoutType, ImmUntrackedOrigin, Engine=QRopeEngine
+    ],
+    input_row_offsets: TileTensor[
+        .uint32,
+        InputRowOffsetsLayoutType,
+        ImmUntrackedOrigin,
+        Engine=InputRowOffsetsEngine,
+    ],
+    freqs_cis: TileTensor[
+        freq_dtype,
+        FreqsCisLayoutType,
+        ImmUntrackedOrigin,
+        Engine=FreqsCisEngine,
+    ],
+    gamma: TileTensor[
+        gamma_dtype, GammaLayoutType, ImmUntrackedOrigin, Engine=GammaEngine
+    ],
+    q: TileTensor[dtype, QLayoutType, ImmUntrackedOrigin, Engine=QEngine],
+    w_uk: TileTensor[dtype, WLayoutType, ImmUntrackedOrigin, Engine=WEngine],
+    k_cache: cache_t,
+    epsilon: Float32,
+    ssmax_log: SsmaxPtrType,
+    ssmax_s: SsmaxPtrType,
+    ssmax_b: SsmaxPtrType,
+    kv_input_fn: KVInputFnType,
+) -> None:
+    """One launch for the key half of `fused_rope_rmsnorm_quantization_kernel`
+    and the whole query side of an absorbed MLA decode.
+
+    The first `n_rope_blocks + n_rms_blocks` blocks of x run the store-only
+    RoPE and RMSNorm of the new latent rows. The remaining `num_heads *
+    n_split` blocks of x run `mla_absorb_q_core`: the W_UK projection of the nope
+    query and the RoPE of the rope query, written to the staged
+    `[rows, heads, latent + rope]` query, which starts `latent_dim` columns
+    before `q_rope_output`. Block y is the row worker of both
+    roles.
+
+    Parameters:
+        dtype: Data type of the query and weights, bf16.
+        freq_dtype: Data type of the RoPE coefficients.
+        gamma_dtype: Data type of the RMSNorm gamma.
+        QRopeOutputLayoutType: Layout of the staged rope output view.
+        QRopeLayoutType: Layout of the query rope view.
+        InputRowOffsetsLayoutType: Layout of the row offsets.
+        FreqsCisLayoutType: Layout of the frequency table.
+        GammaLayoutType: Layout of the gamma.
+        QLayoutType: Layout of the query, `[rows, heads, nope + rope]`.
+        WLayoutType: Layout of `w_uk`, `[heads, latent, nope]`.
+        cache_t: Type of the KV cache.
+        block_size: Threads per block.
+        n_rope_blocks: Blocks of the key RoPE.
+        n_rms_blocks: Blocks of the latent RMSNorm.
+        out_rope_dtype: Data type of the staged query.
+        num_heads: Query heads.
+        nope_dim: Contraction width of `w_uk`.
+        latent_dim: Latent width, the projection's output columns.
+        n_split: Blocks that share one head's latent columns.
+        KVInputFnType: Type of the closure that loads the latent rows.
+        QRopeOutputEngine: Engine of `q_rope_output`.
+        QRopeEngine: Engine of `q_rope`.
+        InputRowOffsetsEngine: Engine of `input_row_offsets`.
+        FreqsCisEngine: Engine of `freqs_cis`.
+        GammaEngine: Engine of `gamma`.
+        QEngine: Engine of `q`.
+        WEngine: Engine of `w_uk`.
+        kv_norm_multiply_before_cast: Whether the latent RMSNorm applies
+            `gamma` in float32 and rounds once.
+        SsmaxPtrType: `OptionalPointer` type of the SSMax operands; a null
+            type leaves `q` as given.
+
+    Args:
+        q_rope_output: The staged query's rope view, `[rows, heads, rope]`.
+        q_rope: Shape and rope width only; never read.
+        input_row_offsets: Row offsets of the requests.
+        freqs_cis: The RoPE table.
+        gamma: The latent RMSNorm gamma.
+        q: The query, `[rows, heads, nope + rope]`, contiguous.
+        w_uk: The projection, `[heads, latent, nope]`, contiguous.
+        k_cache: The latent cache to store into.
+        epsilon: The RMSNorm epsilon.
+        ssmax_log: Each row's `log(pos + 1)` in bf16, `[rows]`.
+        ssmax_s: Each head's SSMax scale in bf16, `[heads]`.
+        ssmax_b: Each head's SSMax bias in bf16, `[heads]`.
+        kv_input_fn: Loads the new latent rows.
+    """
+    if block_idx.x >= n_rope_blocks + n_rms_blocks:
+
+        def pos_of_row(row: Int) {var input_row_offsets, var k_cache} -> Int:
+            var batch_idx, token_idx = get_batch_and_token_idx_from_row_offsets(
+                input_row_offsets, row
+            )
+            return k_cache.cache_length(batch_idx) + token_idx
+
+        mla_absorb_q_core[
+            num_heads,
+            nope_dim,
+            latent_dim,
+            q_rope.static_shape[2],
+            n_split,
+        ](
+            q.unsafe_ptr(),
+            w_uk.unsafe_ptr(),
+            q_rope_output.unsafe_ptr().unsafe_offset(-latent_dim),
+            freqs_cis.unsafe_ptr(),
+            Int(freqs_cis.dim(1)),
+            Int(q.dim(0)),
+            pos_of_row,
+            Int(block_idx.x) - n_rope_blocks - n_rms_blocks,
+            ssmax_log,
+            ssmax_s,
+            ssmax_b,
+        )
+    else:
+        _fused_rope_rmsnorm_quantization_body[
+            dtype,
+            freq_dtype,
+            gamma_dtype,
+            QRopeOutputLayoutType,
+            QRopeLayoutType,
+            InputRowOffsetsLayoutType,
+            FreqsCisLayoutType,
+            GammaLayoutType,
+            cache_t,
+            block_size,
+            n_rope_blocks,
+            n_rms_blocks,
+            out_rope_dtype,
+            True,
+            KVInputFnType,
+            QRopeOutputEngine=QRopeOutputEngine,
+            QRopeEngine=QRopeEngine,
+            InputRowOffsetsEngine=InputRowOffsetsEngine,
+            FreqsCisEngine=FreqsCisEngine,
+            GammaEngine=GammaEngine,
+            dcp_size=1,
+            dcp_interleave=1,
+            zero_rope=False,
+            kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
+        ](
+            q_rope_output,
+            q_rope,
+            input_row_offsets,
+            freqs_cis,
+            gamma,
+            k_cache,
+            epsilon,
+            kv_input_fn,
+            ContextParallelLayout(0),
+        )
+
+
+@inline(.always)
+def mla_absorb_q_rope_rmsnorm[
+    dtype: DType,
+    freq_dtype: DType,
+    gamma_dtype: DType,
+    collection_t: KVCollectionT,
+    out_dtype: DType,
+    KVInputFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[width: Int](Coord[Int, Int]) -> SIMD[DType.bfloat16, width],
+    //,
+    n_split: Int = 4,
+    kv_norm_multiply_before_cast: Bool = False,
+    SsmaxPtrType: OptionalPointer = NullPointer[DType.bfloat16],
+](
+    q_rope_output: TileTensor[mut=True, out_dtype, ...],
+    q_rope: TileTensor[mut=False, dtype, ...],
+    q: TileTensor[mut=False, dtype, ...],
+    w_uk: TileTensor[mut=False, dtype, ...],
+    input_row_offsets: TileTensor[mut=False, .uint32, ...],
+    freqs_cis: TileTensor[mut=False, freq_dtype, ...],
+    gamma: TileTensor[mut=False, gamma_dtype, ...],
+    kv_collection: collection_t,
+    layer_idx: UInt32,
+    epsilon: Float32,
+    kv_input_fn: KVInputFnType,
+    ctx: DeviceContext,
+    ssmax_log: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_s: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_b: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+) raises:
+    """Launches the absorbed-query and key-store kernel of an MLA decode.
+
+    Replaces `mla_fused_rope_rmsnorm_quantization` followed by the W_UK
+    batched matmul of `mla_decode_branch_bf16`, for a bf16 query, an FP8
+    staged query and no decode context parallelism. `q_rope_output` is the
+    rope view of the staged query `[rows, heads, latent + rope]`;
+    `q_rope` is the query's rope view, read only for its shape.
+
+    Parameters:
+        dtype: Data type of the query and weights.
+        freq_dtype: Data type of the RoPE coefficients.
+        gamma_dtype: Data type of the RMSNorm gamma.
+        collection_t: Type of the KV cache collection.
+        out_dtype: Data type of the staged query.
+        KVInputFnType: Type of the closure that loads the latent rows.
+        n_split: Blocks that share one head's latent columns.
+        kv_norm_multiply_before_cast: Whether the latent RMSNorm applies
+            `gamma` in float32 and rounds once.
+        SsmaxPtrType: `OptionalPointer` type of the SSMax operands; a null
+            type takes `q` as already scaled.
+
+    Args:
+        q_rope_output: The rope view of the staged query the attention reads.
+        q_rope: The query's rope view.
+        q: The query, `[rows, heads, nope + rope]`.
+        w_uk: `[heads, latent, nope]`.
+        input_row_offsets: Row offsets of the requests.
+        freqs_cis: The RoPE table.
+        gamma: The latent RMSNorm gamma.
+        kv_collection: Paged KV cache collection.
+        layer_idx: Index of the current transformer layer.
+        epsilon: The RMSNorm epsilon.
+        kv_input_fn: Loads the new latent rows.
+        ctx: Device context.
+        ssmax_log: Each row's `log(pos + 1)` in bf16, `[rows]`; see
+            `mla_absorb_q_core`.
+        ssmax_s: Each head's SSMax scale in bf16, `[heads]`.
+        ssmax_b: Each head's SSMax bias in bf16, `[heads]`.
+    """
+    comptime hw_info = ctx.default_device_info
+    comptime sm_count = hw_info.sm_count
+    comptime num_heads = q.static_shape[1]
+    comptime rope_dim = q_rope_output.static_shape[2]
+    comptime kv_norm_dim = gamma.static_shape[0]
+    comptime nope_dim = w_uk.static_shape[2]
+    comptime latent_dim = w_uk.static_shape[1]
+    comptime assert kv_norm_dim == latent_dim, "the cache latent is w_uk's"
+    comptime assert (
+        _mla_cache_row_elems[
+            collection_t.kv_params, collection_t.CacheType.dtype
+        ]()
+        == latent_dim + rope_dim
+    ), "the staged query is a cache row wide"
+
+    comptime block_size = 128
+    comptime kernel_simd_width = simd_width_of[dtype, target=ctx.target]()
+    comptime n_rope_blocks = ceildiv(
+        ceildiv(rope_dim, kernel_simd_width), block_size
+    )
+    comptime n_rms_blocks = 1
+    comptime absorb_blocks = num_heads * n_split
+    comptime assert kv_norm_dim <= block_size * kernel_simd_width
+
+    var num_rows = Int(q.dim(0))
+    var max_workers = (
+        sm_count
+        * (hw_info.max_thread_block_size // block_size)
+        // (n_rope_blocks + n_rms_blocks + absorb_blocks)
+    )
+    var num_workers = min(max_workers, num_rows)
+
+    var k_cache = kv_collection.get_key_cache(Int(layer_idx))
+
+    comptime kernel = mla_absorb_q_rope_rmsnorm_kernel[
+        dtype,
+        freq_dtype,
+        gamma_dtype,
+        q_rope_output.LayoutType,
+        q_rope.LayoutType,
+        input_row_offsets.LayoutType,
+        freqs_cis.LayoutType,
+        gamma.LayoutType,
+        q.LayoutType,
+        w_uk.LayoutType,
+        type_of(k_cache),
+        block_size,
+        n_rope_blocks,
+        n_rms_blocks,
+        out_dtype,
+        num_heads,
+        nope_dim,
+        latent_dim,
+        n_split,
+        KVInputFnType=KVInputFnType,
+        QRopeOutputEngine=q_rope_output.Engine,
+        QRopeEngine=q_rope.Engine,
+        InputRowOffsetsEngine=input_row_offsets.Engine,
+        FreqsCisEngine=freqs_cis.Engine,
+        GammaEngine=gamma.Engine,
+        QEngine=q.Engine,
+        WEngine=w_uk.Engine,
+        kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
+        SsmaxPtrType=SsmaxPtrType,
+    ]
+
+    ctx.enqueue_function[kernel](
+        q_rope_output,
+        q_rope.as_imm(),
+        input_row_offsets.as_imm(),
+        freqs_cis.as_imm(),
+        gamma.as_imm(),
+        q.as_imm(),
+        w_uk.as_imm(),
+        k_cache,
+        epsilon,
+        ssmax_log,
+        ssmax_s,
+        ssmax_b,
+        host_args=(kv_input_fn,),
+        execution_config=pdl_launch_config(
+            grid_dim=(
+                n_rope_blocks + n_rms_blocks + absorb_blocks,
+                num_workers,
+                1,
+            ),
+            block_dim=block_size,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -2440,15 +3120,15 @@ def _amd_sparse_mla_compact_indices[
     var end = min(begin + run, scan_len)
     var count = Int32(0)
     for col in range(begin, end):
-        if d_indices[unsafe_offset=base + col] >= 0:
+        if d_indices.unsafe_offset(base + col)[] >= 0:
             count += 1
     var offset = block.prefix_sum[block_size=BLOCK_SIZE, exclusive=True](count)
     var written = block.sum[block_size=BLOCK_SIZE, broadcast=True](count)
     var dst = base + Int(offset)
     for col in range(begin, end):
-        var index = d_indices[unsafe_offset=base + col]
+        var index = d_indices.unsafe_offset(base + col)[]
         if index >= 0:
-            compact_indices[unsafe_offset=dst] = index
+            compact_indices.unsafe_offset(dst)[] = index
             dst += 1
 
     for col in range(Int(written) + tid, stride, BLOCK_SIZE):
@@ -4906,6 +5586,12 @@ def mla_decode_branch_bf16[
     OutputGatePtrType: OptionalPointer = NullPointer[DType.bfloat16],
     # Whether `q` and `kv_input_fn` carry no rope columns; see the docstring.
     nope_inputs: Bool = False,
+    # Whether the bf16-query, FP8-staged decode runs the W_UK projection and
+    # the query rope in the key-store launch; off keeps the batched matmul.
+    fused_absorb: Bool = True,
+    # Presence of the SSMax operands (inferred from them): the query is the
+    # unscaled one and the folded absorbed-query launch applies SSMax.
+    SsmaxPtrType: OptionalPointer = NullPointer[DType.bfloat16],
     *,
     # Selects the vendor's kernels; see `MLAGraphKernels`.
     kernels: MLAGraphKernels,
@@ -4953,6 +5639,11 @@ def mla_decode_branch_bf16[
     # The validated split of the batch into a decode and a prefill view;
     # a split runs one self-call per view, None keeps the whole-batch route.
     mixed_split: Optional[MixedSplit] = None,
+    # SSMax operands, bf16: each row's `log(pos + 1)` `[rows]` and each head's
+    # scale and bias `[heads]`. See the docstring.
+    ssmax_log: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_s: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_b: SsmaxPtrType = null_pointer[SsmaxPtrType](),
 ) raises:
     """BF16 MLA decode path.
 
@@ -4996,6 +5687,13 @@ def mla_decode_branch_bf16[
             without rope whose cache keeps the rope geometry (defaults to
             `False`). Both rope parts are then the zeros a zero-padded
             input holds, and neither is read.
+        fused_absorb: Whether an FP8-staged decode without context
+            parallelism folds the W_UK projection and the query rope into the
+            key-store launch (defaults to True).
+        SsmaxPtrType: `OptionalPointer` type of the SSMax operands (inferred,
+            defaults to `NullPointer`). When set, `q` is the unscaled query and
+            the folded launch applies SSMax before the projection; that needs
+            the fold (`fused_absorb` and the configuration it requires).
         kernels: The vendor's MLA graph kernels; see `MLAGraphKernels`.
         kv_norm_multiply_before_cast: Whether the latent RMSNorm applies
             `gamma` in float32 and rounds once, rather than rounding before
@@ -5059,6 +5757,10 @@ def mla_decode_branch_bf16[
         mixed_split: The validated split of the batch into a decode and a
             prefill view (defaults to None, one whole-batch route); the
             caller checks the record against the batch before passing one.
+        ssmax_log: Each row's `log(pos + 1)` in bf16, `[tot_seq_len]`
+            (defaults to null).
+        ssmax_s: Each head's SSMax scale in bf16, `[num_heads]`.
+        ssmax_b: Each head's SSMax bias in bf16, `[num_heads]`.
     """
     comptime kv_params = collection_t.kv_params
     comptime assert kv_params.is_mla, "kv_params.is_mla should be true"
@@ -5163,6 +5865,7 @@ def mla_decode_branch_bf16[
                         q_absorbed=q_absorbed,
                         latent_output=latent_output,
                         nope_inputs=nope_inputs,
+                        fused_absorb=fused_absorb,
                         kernels=kernels,
                         kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
                         allow_split=False,
@@ -5205,6 +5908,11 @@ def mla_decode_branch_bf16[
                             first_token * output_gate_row_stride,
                         ),
                         output_gate_row_stride=output_gate_row_stride,
+                        ssmax_log=_mla_split_offset_pointer(
+                            ssmax_log, first_token
+                        ),
+                        ssmax_s=ssmax_s,
+                        ssmax_b=ssmax_b,
                     )
                     _ = args_owned^
                     _ = rebased^
@@ -5222,6 +5930,20 @@ def mla_decode_branch_bf16[
         and _mla_native_fp8_cache[collection_t.CacheType]()
         and _is_sm10x_gpu(ctx.default_device_info)
     )
+
+    # One launch folds the W_UK projection and the query rope into the key
+    # store, for a bf16 query staged as FP8 without decode context parallelism.
+    comptime absorb_fused = (
+        fused_absorb
+        and native_fp8_sparse
+        and not q_absorbed
+        and not nope_inputs
+        and dcp_size == 1
+        and (qk_rope_head_dim == 0 or qk_rope_head_dim == 64)
+    )
+    comptime assert (
+        SsmaxPtrType.is_null or absorb_fused
+    ), "SSMax operands need the folded absorbed-query launch"
     comptime mla_decode_input_dtype = (
         DType.float8_e4m3fn if native_fp8_sparse else (
             DType.bfloat16 if sparse_mla else collection_t.CacheType.dtype
@@ -5293,7 +6015,27 @@ def mla_decode_branch_bf16[
         )
     )
 
-    comptime if fold_q_fp8:
+    comptime if absorb_fused:
+        mla_absorb_q_rope_rmsnorm[
+            kv_norm_multiply_before_cast=kv_norm_multiply_before_cast
+        ](
+            mla_decode_input_rope,
+            q_rope,
+            q,
+            w_uk,
+            input_row_offsets,
+            freqs_cis,
+            kv_norm_gamma,
+            kv_collection,
+            layer_idx,
+            epsilon,
+            kv_input_fn,
+            ctx,
+            ssmax_log,
+            ssmax_s,
+            ssmax_b,
+        )
+    elif fold_q_fp8:
         var q_attn = TileTensor(
             rebind[MutPointer[Scalar[.float8_e4m3fn], MutAnyOrigin]](
                 q_attn_buf.unsafe_ptr()
@@ -5367,7 +6109,9 @@ def mla_decode_branch_bf16[
         )
     )
 
-    comptime if q_absorbed:
+    comptime if absorb_fused:
+        pass
+    elif q_absorbed:
         _copy_latent_q(mla_decode_input_nope, q_nope_t, ctx)
     else:
         comptime if fold_q_fp8:
@@ -6234,6 +6978,10 @@ def mla_prefill_decode_graph_bf16[
     # Whether the sparse index rows are causal windows, which the prefill
     # branch's packed-window kernel needs; see `MLAGraphKernels.sparse_prefill`.
     index_is_window: Bool = False,
+    # Presence of the SSMax operands (inferred from them): `q` is unscaled and
+    # the op applies SSMax itself, in the decode branch's absorbed-query launch
+    # or in a scale pass before any other branch.
+    SsmaxPtrType: OptionalPointer = NullPointer[DType.bfloat16],
     *,
     # Selects the vendor's kernels; see `MLAGraphKernels`.
     kernels: MLAGraphKernels,
@@ -6279,6 +7027,11 @@ def mla_prefill_decode_graph_bf16[
     # docstring.
     output_gate: OutputGatePtrType = null_pointer[OutputGatePtrType](),
     output_gate_row_stride: Int = 0,
+    # SSMax operands, bf16: each row's `log(pos + 1)` `[rows]` and each head's
+    # scale and bias `[heads]`. See the docstring.
+    ssmax_log: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_s: SsmaxPtrType = null_pointer[SsmaxPtrType](),
+    ssmax_b: SsmaxPtrType = null_pointer[SsmaxPtrType](),
 ) raises:
     """BF16 MLA prefill/decode graph.
 
@@ -6312,6 +7065,10 @@ def mla_prefill_decode_graph_bf16[
         index_is_window: Whether the sparse index rows are causal windows,
             which the prefill branch's packed-window kernel needs (defaults to
             False); see `MLAGraphKernels.sparse_prefill`.
+        SsmaxPtrType: `OptionalPointer` type of the SSMax operands (inferred,
+            defaults to `NullPointer`). When set, `q` is the unscaled query:
+            the decode branch applies SSMax in its absorbed-query launch, and
+            any other branch runs on `bf16(q * factor)` from a scale pass.
         kernels: The vendor's MLA graph kernels; see `MLAGraphKernels`.
         allow_split: Whether a passed `mixed_split` may run as two
             self-calls (defaults to True); the per-view calls pass False.
@@ -6389,6 +7146,10 @@ def mla_prefill_decode_graph_bf16[
             falls back to one gated pass, which keeps the result identical at
             every row count. Null applies no gate.
         output_gate_row_stride: Row stride of `output_gate`, in elements.
+        ssmax_log: Each row's `log(pos + 1)` in bf16, `[tot_seq_len]`
+            (defaults to null).
+        ssmax_s: Each head's SSMax scale in bf16, `[num_heads]`.
+        ssmax_b: Each head's SSMax bias in bf16, `[num_heads]`.
     """
     comptime assert not sparse_mla or OutputGatePtrType.is_null, (
         "the sparse MLA prefill branch ignores the output gate; gate the"
@@ -6524,9 +7285,83 @@ def mla_prefill_decode_graph_bf16[
                             first_token * output_gate_row_stride,
                         ),
                         output_gate_row_stride=output_gate_row_stride,
+                        ssmax_log=_mla_split_offset_pointer(
+                            ssmax_log, first_token
+                        ),
+                        ssmax_s=ssmax_s,
+                        ssmax_b=ssmax_b,
                     )
                     _ = args^
                 return
+
+    # Only the decode branch folds SSMax; any other branch reads `q` scaled, so
+    # scale it once and run the whole call again without the operands. Past
+    # this point an instance with SSMax operands runs the decode branch only.
+    comptime if not SsmaxPtrType.is_null:
+        comptime ssmax_heads = q.static_shape[1]
+        if not mla_graph_takes_decode_branch[
+            collection_t.CacheType.dtype,
+            ssmax_heads,
+            sparse_mla,
+            mla_mask_places_query_span[mask_str](),
+        ](max_seq_len):
+            var scaled_q = _ssmax_scale_q[ssmax_heads, q.static_shape[2]](
+                q, ssmax_log, ssmax_s, ssmax_b, ctx
+            )
+            mla_prefill_decode_graph_bf16[
+                mask_str=mask_str,
+                sparse_mla=sparse_mla,
+                sparse_indices_stride=sparse_indices_stride,
+                physical_indices=physical_indices,
+                sparse_row=sparse_row,
+                AttnSinkPtrType=AttnSinkPtrType,
+                TopkLengthsPtrType=TopkLengthsPtrType,
+                nvfp4_convert_ratio=nvfp4_convert_ratio,
+                nvfp4_convert_max_rows=nvfp4_convert_max_rows,
+                OutputGatePtrType=OutputGatePtrType,
+                index_is_window=index_is_window,
+                kernels=kernels,
+                allow_split=False,
+                kv_norm_multiply_before_cast=kv_norm_multiply_before_cast,
+            ](
+                output,
+                TileTensor(
+                    scaled_q.unsafe_ptr(),
+                    row_major(
+                        Int(seq_len), Idx[ssmax_heads], Idx[q.static_shape[2]]
+                    ),
+                ),
+                input_row_offsets,
+                freqs_cis,
+                kv_norm_gamma,
+                kv_collection,
+                layer_idx,
+                scale,
+                epsilon,
+                buffer_row_offsets,
+                cache_offsets,
+                buffer_length,
+                max_seq_len,
+                w_k,
+                w_uk,
+                w_uv,
+                scalar_args_buf,
+                kv_input_fn,
+                ctx,
+                d_indices,
+                indices_stride,
+                topk_lengths,
+                attn_sink_ptr,
+                num_partitions_in,
+                prefill_d_indices,
+                selection_lag,
+                decode_num_partitions=decode_num_partitions,
+                row_invariant_verify=row_invariant_verify,
+                output_gate=output_gate,
+                output_gate_row_stride=output_gate_row_stride,
+            )
+            _ = scaled_q^
+            return
 
     @inline(.always)
     @__allow_legacy_any_origin_fields
@@ -6563,6 +7398,9 @@ def mla_prefill_decode_graph_bf16[
             row_invariant_verify=row_invariant_verify,
             output_gate=output_gate,
             output_gate_row_stride=output_gate_row_stride,
+            ssmax_log=ssmax_log,
+            ssmax_s=ssmax_s,
+            ssmax_b=ssmax_b,
         )
 
     comptime num_heads = q.static_shape[1]

@@ -176,7 +176,7 @@ MojoValue MojoValueOps<Storage>::operator[](ArrayRef<MojoValue> values) const {
 
 template <typename Storage>
 MojoValue MojoValueOps<Storage>::pointerOffsetGet(size_t index) const {
-  return llvm::formatv("{}[unsafe_offset={}]", text, index).str();
+  return llvm::formatv("{}.unsafe_offset({})[]", text, index).str();
 }
 
 template <typename Storage>

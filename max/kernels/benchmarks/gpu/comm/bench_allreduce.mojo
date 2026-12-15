@@ -181,8 +181,7 @@ def bench_reduce[
     comptime OutTensorType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
     ]
-    var in_tensors = Array[InTensorType, num_buffers](uninitialized=True)
-    var out_tensors = Array[OutTensorType, ngpus](uninitialized=True)
+    var in_tensors: Array[InTensorType, num_buffers]
 
     var multi_ptr = Optional[MutPointer[Scalar[dtype], MutAnyOrigin]]()
 
@@ -203,21 +202,29 @@ def bench_reduce[
             .as_unsafe_any_origin()
         )
         multi_ptr = ptr
-        in_tensors[0] = TileTensor(
-            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](ptr),
-            row_major(length),
+        in_tensors = Array[InTensorType, num_buffers](
+            fill=TileTensor(
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](ptr),
+                row_major(length),
+            )
         )
     else:
-        comptime for i in range(ngpus):
-            in_tensors[i] = TileTensor(
+        in_tensors = Array[InTensorType, num_buffers](
+            fill_with_unrolled=lambda [i](): TileTensor(
                 rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     cb_inputs[i].unsafe_ptr()
                 ),
                 row_major(length),
             )
+        )
 
+    var out_tensors = Array[OutTensorType, ngpus](
+        fill_with=lambda i {ref}: OutTensorType(
+            ptr=out_dev[i].unsafe_ptr().as_unsafe_any_origin(),
+            layout=row_major(length),
+        )
+    )
     for i in range(ngpus):
-        out_tensors[i] = TileTensor(out_dev[i], row_major(length))
         # Ensure setup has propagated.
         list_of_ctx[i].synchronize()
 

@@ -1,5 +1,20 @@
 [
   {
+    "source": "/docs/programming-manual.html",
+    "dest": "/docs/",
+    "status": 301
+  },
+  {
+    "source": "/docs/changelog.html",
+    "dest": "/releases/",
+    "status": 301
+  },
+  {
+    "source": "/docs/why-mojo.html",
+    "dest": "/project/vision/",
+    "status": 301
+  },
+  {
     "source": "/docs/manual/install/",
     "dest": "/install/",
     "status": 301
@@ -77,6 +92,11 @@
   {
     "source": "/docs/reference/decorators/extensibility-register/",
     "dest": "https://max.modular.com/api/mojo/extensibility/decorators/register/",
+    "status": 302
+  },
+  {
+    "source": "/api/mojo/(.*)",
+    "dest": "https://max.modular.com/api/mojo/{0}",
     "status": 302
   },
   {

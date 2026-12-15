@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import NamedTuple
 
 from max.dtype import DType
 from max.graph import (
@@ -40,18 +41,24 @@ from .ragged_token_merger import (
     _shape_to_scalar,
     compute_host_merged_offsets,
 )
+from .spec_input_types import draft_probs_rows_name
 from .verify_budget import unverified_draft_placeholders
 
 __all__ = [
     "TOPK_CANDIDATES_MAX",
+    "DraftRowParameters",
     "accept_and_pick_next_tokens",
+    "acceptance_verdict",
     "accepted_index_per_device",
     "apply_overlap_bitmask",
     "broadcast_per_device",
     "gather_accepted_hidden_states",
     "gather_rows_per_device",
-    "mask_padded_tail",
+    "join_replica_rows",
     "merge_tokens_and_host_offsets",
+    "pick_next_tokens",
+    "replica_rows",
+    "replica_verdict",
     "shift_corrected_tokens",
     "topk_candidates",
 ]
@@ -196,29 +203,6 @@ def broadcast_per_device(
     if n_devs == 1:
         return [value]
     return ops.distributed_broadcast(value, list(signal_buffers))
-
-
-def mask_padded_tail(
-    logits: TensorValue, vocab_size: int, unpadded_vocab_size: int | None
-) -> TensorValue:
-    """Sends the padding rows of a padded vocabulary to negative infinity.
-
-    A head padded past its tokenizer has live weights in those rows, so a
-    sampler could pick a token id no tokenizer decodes.
-    """
-    if unpadded_vocab_size is None or unpadded_vocab_size >= vocab_size:
-        return logits
-    device = logits.device
-    # Two broadcast scalars rather than a materialized row: keeps a
-    # vocab-sized fp32 constant out of the graph.
-    keep = ops.broadcast_to(
-        ops.constant(0.0, DType.float32, device=device), [unpadded_vocab_size]
-    )
-    drop = ops.broadcast_to(
-        ops.constant(float("-inf"), DType.float32, device=device),
-        [vocab_size - unpadded_vocab_size],
-    )
-    return logits + ops.cast(ops.concat([keep, drop]), logits.dtype)
 
 
 def gather_rows_per_device(
@@ -504,6 +488,76 @@ def merge_tokens_and_host_offsets(
     return merged_tokens, merged_offsets, host_merged_offsets
 
 
+def acceptance_verdict(
+    acceptance_sampler: AcceptanceSampler,
+    draft_tokens: TensorValue,
+    logits: TensorValue,
+    *,
+    seed: TensorValue,
+    temperature: TensorValue,
+    top_k: TensorValue,
+    max_k: TensorValue,
+    top_p: TensorValue,
+    min_top_p: TensorValue,
+    in_thinking_phase: TensorValue | None = None,
+    token_bitmasks: TensorValue | None = None,
+    draft_probs_full: TensorValue | None = None,
+    penalties: LogitPenalties | None = None,
+    verify_lengths: TensorValue | None = None,
+    rows: DimLike = "batch_size",
+) -> tuple[TensorValue, TensorValue, TensorValue]:
+    """Judges the drafts of the rows of ``logits``.
+
+    Under a per-row verify the sampled verdict judges with
+    ``verify_lengths``. The argmax verdicts reject a masked draft id
+    instead, so they take each row's drafts past its length as
+    placeholders; a synthetic rate refuses the pair.
+
+    Returns:
+        ``(first_rejected_idx, recovered_tokens, bonus_tokens)``, as
+        :class:`AcceptanceSampler` returns them.
+    """
+    if (
+        verify_lengths is not None
+        and acceptance_sampler.draft_proposal != "sampled"
+    ):
+        draft_tokens = unverified_draft_placeholders(
+            draft_tokens, verify_lengths
+        )
+        verify_lengths = None
+    return acceptance_sampler(
+        draft_tokens,
+        logits,
+        seed=seed,
+        temperature=temperature,
+        top_k=top_k,
+        max_k=max_k,
+        top_p=top_p,
+        min_top_p=min_top_p,
+        in_thinking_phase=in_thinking_phase,
+        token_bitmasks=token_bitmasks,
+        draft_probs_full=draft_probs_full,
+        penalties=penalties,
+        rows=rows,
+        verify_lengths=verify_lengths,
+    )
+
+
+def pick_next_tokens(
+    recovered: TensorValue, bonus: TensorValue, index: TensorValue
+) -> TensorValue:
+    """Returns the token each row commits at ``index`` of its verdict.
+
+    That is the target's token at the first rejected draft, or the bonus
+    when ``index`` is past every draft.
+    """
+    return ops.gather_nd(
+        ops.concat([recovered, bonus], axis=1),
+        ops.unsqueeze(index, axis=-1),
+        batch_dims=1,
+    )
+
+
 def accept_and_pick_next_tokens(
     acceptance_sampler: AcceptanceSampler,
     draft_tokens: TensorValue,
@@ -521,16 +575,10 @@ def accept_and_pick_next_tokens(
     penalties: LogitPenalties | None = None,
     verify_lengths: TensorValue | None = None,
 ) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue]:
-    """Run acceptance sampling and pick the next token at the first reject."""
-    # AcceptanceSampler defaults in_thinking_phase to None, so passing it
-    # through unconditionally is equivalent to omitting it for eagle/dflash.
-    # The argmax verdicts reject a masked draft id under a real verdict,
-    # so they take the placeholders; a synthetic rate refuses the pair.
-    takes_lengths = acceptance_sampler.draft_proposal == "sampled"
-    num_accepted, recovered, bonus = acceptance_sampler(
-        unverified_draft_placeholders(draft_tokens, verify_lengths)
-        if verify_lengths is not None and not takes_lengths
-        else draft_tokens,
+    """Judges the drafts, then picks each row's next token at its verdict."""
+    num_accepted, recovered, bonus = acceptance_verdict(
+        acceptance_sampler,
+        draft_tokens,
         logits,
         seed=seed,
         temperature=temperature,
@@ -542,17 +590,251 @@ def accept_and_pick_next_tokens(
         token_bitmasks=token_bitmasks,
         draft_probs_full=draft_probs_full,
         penalties=penalties,
-        verify_lengths=verify_lengths if takes_lengths else None,
+        verify_lengths=verify_lengths,
     )
-    # concat([recovered, bonus]) -> [batch, K+1]; gather_nd picks the token at
-    # index num_accepted[b] per batch element (target argmax at first reject).
-    target_tokens = ops.concat([recovered, bonus], axis=1)
-    next_tokens = ops.gather_nd(
-        target_tokens,
-        ops.unsqueeze(num_accepted, axis=-1),
-        batch_dims=1,
+    return (
+        num_accepted,
+        recovered,
+        bonus,
+        pick_next_tokens(recovered, bonus, num_accepted),
     )
-    return num_accepted, recovered, bonus, next_tokens
+
+
+class DraftRowParameters(NamedTuple):
+    """A sampled draft's per-row sampling parameters, each ``[rows]``."""
+
+    seed: TensorValue
+    temperature: TensorValue
+    top_k: TensorValue
+    top_p: TensorValue
+
+
+def replica_rows(
+    values: Sequence[TensorValue],
+    devices: Sequence[DeviceRef],
+    signal_buffers: Sequence[BufferValue],
+    data_parallel_splits: TensorValue,
+    name: str,
+    rows: Sequence[DimLike] | None = None,
+) -> list[list[TensorValue]]:
+    """Places each replica's rows of ``values`` on the replica's first device.
+
+    Each broadcast is a barrier, and a device can reach it before or after
+    its other work, so the values share as few broadcasts as their dtypes
+    allow: one per carrier dtype and shape.
+
+    Args:
+        values: ``[batch, ...]`` tensors on device 0.
+        devices: Every device, each replica's in turn.
+        signal_buffers: The devices' signal buffers.
+        data_parallel_splits: ``[replicas + 1]`` row offsets of the replicas.
+        name: Names each replica's slice ``{name}_{replica}``. Dims that
+            share a name share an extent, so each call site names its own.
+        rows: Each replica's row dim, :func:`draft_probs_rows_name` by
+            default.
+
+    Returns:
+        One list per value, of its ``[replica rows, ...]`` tensor per
+        replica.
+    """
+    n_replicas = int(data_parallel_splits.shape[0]) - 1
+    per_replica = len(devices) // n_replicas
+    splits = data_parallel_splits
+    if rows is None:
+        rows = [draft_probs_rows_name(replica) for replica in range(n_replicas)]
+    groups: list[tuple[DType, list[Dim], list[int]]] = []
+    for index, value in enumerate(values):
+        # Integers and booleans share an int64 carrier: the cast widens
+        # exactly, wraps same-width casts in two's complement and maps a
+        # boolean to 0 or 1 and back, so a uint64 seed round-trips. The graph
+        # has no bitcast, so each float dtype travels apart.
+        integral = value.dtype.is_integral() or value.dtype == DType.bool
+        carrier = DType.int64 if integral else value.dtype
+        shape = list(value.shape)
+        for group_carrier, group_shape, members in groups:
+            if group_carrier == carrier and group_shape == shape:
+                members.append(index)
+                break
+        else:
+            groups.append((carrier, shape, [index]))
+    placed: list[list[TensorValue]] = [[] for _ in values]
+    for carrier, _, members in groups:
+        if len({values[index].dtype for index in members}) == 1:
+            # A group of one dtype travels uncast.
+            carrier = values[members[0]].dtype
+        whole = broadcast_per_device(
+            ops.stack([values[index].cast(carrier) for index in members]),
+            signal_buffers,
+            len(devices),
+        )
+        for slot, index in enumerate(members):
+            value = values[index]
+            placed[index] = [
+                ops.slice_tensor(
+                    whole[replica * per_replica],
+                    [
+                        slot,
+                        (
+                            slice(splits[replica], splits[replica + 1]),
+                            f"{name}_{replica}",
+                        ),
+                        ...,
+                    ],
+                )
+                .cast(value.dtype)
+                .rebind([rows[replica], *value.shape[1:]])
+                for replica in range(n_replicas)
+            ]
+    return placed
+
+
+def join_replica_rows(
+    values: Sequence[TensorValue],
+    devices: Sequence[DeviceRef],
+    signal_buffers: Sequence[BufferValue],
+) -> TensorValue:
+    """Joins each replica's rows, on its first device, onto device 0.
+
+    The replicas' rows follow one another in replica order, which is the
+    batch's own. A replica's other devices contribute no rows, so the one
+    gather joins each replica's once.
+    """
+    per_replica = len(devices) // len(values)
+    joined = [
+        values[device // per_replica]
+        if device % per_replica == 0
+        else ops.broadcast_to(
+            ops.constant(0, values[0].dtype, device=devices[device]),
+            [0, *values[0].shape[1:]],
+        )
+        for device in range(len(devices))
+    ]
+    return ops.allgather(joined, list(signal_buffers))[0]
+
+
+def replica_verdict(
+    acceptance_sampler: AcceptanceSampler,
+    draft_tokens: TensorValue,
+    replica_logits: Sequence[TensorValue],
+    draft_probs: Sequence[TensorValue] | None,
+    *,
+    devices: Sequence[DeviceRef],
+    signal_buffers: Sequence[BufferValue],
+    data_parallel_splits: TensorValue,
+    seed: TensorValue,
+    temperature: TensorValue,
+    top_k: TensorValue,
+    max_k: TensorValue,
+    top_p: TensorValue,
+    min_top_p: TensorValue,
+    in_thinking_phase: TensorValue | None = None,
+    token_bitmasks: TensorValue | None = None,
+    verify_lengths: TensorValue | None = None,
+) -> tuple[TensorValue, TensorValue, TensorValue]:
+    """Judges each data-parallel replica's drafts on its first device.
+
+    ``replica_logits`` holds each replica's rows of the verify logits on its
+    first device, and ``draft_probs`` a sampled draft's distributions there,
+    which never leave that device. Every draw is keyed by its row's own seed
+    and position in the request, never by the row's slot, so a row gets the
+    verdict it would have in the whole batch. The per-row inputs reach the
+    replicas in one :func:`replica_rows` call, and only the small verdicts
+    return to device 0, in one gather.
+
+    Args:
+        acceptance_sampler: The sampler that judges each replica's rows.
+        draft_tokens: ``[batch, K]`` drafts, on device 0.
+        replica_logits: Each replica's verify logits, on its first device.
+        draft_probs: Each replica's draft distributions, on its first
+            device, under ``draft_proposal="sampled"``.
+        devices: Every device, each replica's in turn.
+        signal_buffers: The devices' signal buffers.
+        data_parallel_splits: ``[replicas + 1]`` row offsets of the replicas.
+        seed: Per-row RNG seed.
+        temperature: Per-row temperature.
+        top_k: Per-row top-k cutoff.
+        max_k: Largest ``top_k`` in the batch.
+        top_p: Per-row nucleus cutoff.
+        min_top_p: Smallest ``top_p`` in the batch.
+        in_thinking_phase: Per-row reasoning-span flags.
+        token_bitmasks: Packed grammar masks.
+        verify_lengths: Each row's verified draft count under a per-row
+            verify, which :func:`acceptance_verdict` judges with.
+
+    Returns:
+        ``(first_rejected_idx, recovered_tokens, bonus_tokens)`` for the
+        whole batch on device 0, as :class:`AcceptanceSampler` returns them.
+    """
+    n_replicas = len(replica_logits)
+    n = draft_tokens.shape[1]
+    per_row = {
+        "tokens": draft_tokens,
+        "seed": seed,
+        "temperature": temperature,
+        "top_k": top_k,
+        "top_p": top_p,
+        "bitmask": token_bitmasks,
+        "thinking": in_thinking_phase,
+        "lengths": verify_lengths,
+    }
+    given = {key: value for key, value in per_row.items() if value is not None}
+    placed = dict(
+        zip(
+            given,
+            replica_rows(
+                list(given.values()),
+                devices,
+                signal_buffers,
+                data_parallel_splits,
+                "replica_verdict",
+            ),
+            strict=True,
+        )
+    )
+    verdicts = []
+    dtypes: tuple[DType, DType, DType] | None = None
+    for replica in range(n_replicas):
+        own = {key: rows[replica] for key, rows in placed.items()}
+        first_rejected, recovered, bonus = acceptance_verdict(
+            acceptance_sampler,
+            own["tokens"],
+            replica_logits[replica],
+            seed=own["seed"],
+            temperature=own["temperature"],
+            top_k=own["top_k"],
+            max_k=max_k,
+            top_p=own["top_p"],
+            min_top_p=min_top_p,
+            in_thinking_phase=own.get("thinking"),
+            token_bitmasks=own.get("bitmask"),
+            draft_probs_full=(
+                draft_probs[replica] if draft_probs is not None else None
+            ),
+            rows=draft_probs_rows_name(replica),
+            verify_lengths=own.get("lengths"),
+        )
+        dtypes = (first_rejected.dtype, recovered.dtype, bonus.dtype)
+        # One int64 matrix per replica: ``[first_rejected | recovered |
+        # bonus]``, so a single gather carries all three.
+        verdicts.append(
+            ops.concat(
+                [
+                    ops.unsqueeze(first_rejected.cast(DType.int64), axis=1),
+                    recovered.cast(DType.int64),
+                    bonus.cast(DType.int64),
+                ],
+                axis=1,
+            )
+        )
+    gathered = join_replica_rows(verdicts, devices, signal_buffers).rebind(
+        ["batch_size", n + 2]
+    )
+    assert dtypes is not None
+    return (
+        ops.squeeze(gathered[:, 0:1], axis=1).cast(dtypes[0]),
+        gathered[:, 1:-1].cast(dtypes[1]),
+        gathered[:, -1:].cast(dtypes[2]),
+    )
 
 
 def shift_corrected_tokens(
@@ -600,11 +882,8 @@ def shift_corrected_tokens(
     )
     # Slot k_r of [recovered | bonus] is the target's token the row
     # commits at its first unverified position.
-    target_tokens = ops.concat([recovered, bonus], axis=1)
-    shift_next_tokens = ops.gather_nd(
-        target_tokens,
-        ops.unsqueeze(verify_lengths, axis=-1),
-        batch_dims=1,
+    shift_next_tokens = pick_next_tokens(
+        recovered, bonus, verify_lengths
     ).reshape((-1,))
     corrected_merged = ops.rebind(corrected_merged, ["merged_seq_len"])
     corrected_offsets = ops.rebind(corrected_offsets, ["input_row_offsets_len"])

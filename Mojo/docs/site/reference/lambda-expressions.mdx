@@ -2,349 +2,370 @@
 title: Mojo lambda expressions reference
 sidebar_label: Lambda expressions
 description: >
-  Reference for Mojo lambda expressions. Covers lambda signature
-  grammar, capture lists and return types, thin lambdas versus
-  lambda closures.
+  Reference for Mojo lambda expressions. Covers lambda syntax, argument and
+  return type inference, unparenthesized arguments, captures, thin lambdas,
+  compile-time use, and body rules.
 ---
 
 {/*
-Compiler verified: 2026-08-05, Mojo 1.0.0.dev0 (modular b6e7701fac1)
-Last updated: 2026-08-05 (new page); 2026-08-06 (polish, clarity)
+Compiler verified: 2026-12-14, Mojo 1.3.0.dev2026121017 (07012fe3)
+Last updated: 2026-12-14 (1.3 rewrite: type inference, optional parentheses,
+inferred return types; open return types and generic lambdas)
 
-VERIFIED: ParserExprs.cpp (parseLambda, lambda_expr grammar comment,
-kw_lambda in canParseAtom, unparenthesized-args diagnostic), ExprNodes.h /
-ExprNodes.cpp / ExprNodePrinters.cpp (LambdaNode), DeclResolution.cpp
-(LambdaNode::emitIR: isThin test = bodyCaptures.values.empty() &&
-node->captures.empty() && !node->captureAllByConvention, plus the
-input-param singleton test; promoteClosure fold; emitClosureInstance
-fallback; "cannot use a capturing lambda" diagnostics), Signatures.cpp
-(parseCaptureList, ParsedCaptureList, captureAllByConvention),
-mblib2to3/Grammar.txt (lambdef, old_lambdef), mblack/nodes.py (space after
-`lambda`). All runnable examples
-on this page execute in docs/code/reference/lambda-expressions/tests.mojo;
-the rejected forms were each confirmed against the compiler individually.
+VERIFIED: compiler probes p3_lambdas.py, p4_followups.py, p5.py, p7.py, and
+the page-block harness blocks.py in ~/here/studio-claude/fn-closures-lambdas/.
+Leads only: releases/v1.3.0.md, Mojo/test/mojo-parser/exprs/lambda_infer.mojo,
+Mojo/test/mojo-parser/exprs/lambda_infer_no_context.mojo.
 */}
 
-A *lambda* is an anonymous, single-expression function. It has no name,
-its body is a single expression, and it doesn't use `return`. Lambda
-expressions are commonly passed to other functions as arguments, making
-them useful for higher-order programming, callbacks, event handlers, and
-other localized behavior.
-
-In Mojo, lambda expressions are part of the function declaration family:
+A *lambda* is an anonymous function whose body is one expression. The
+expression's value is the result:
 
 ```mojo
 def main():
-    var inc = lambda (x: Int) -> Int: x + 1
-    print(inc(4))  # 5
+    var next_count = lambda (count: Int) -> Int: count + 1
+    print(next_count(41))  # 42
 ```
 
-This lambda is equivalent to the following function declaration:
+With a contextual type, a lambda can leave out every type:
 
 ```mojo
-def inc(x: Int) -> Int:
-    return x + 1
+def area(measure: Some[def(Int, Int) -> Int]) -> Int:
+    return measure(4, 5)
 
-print(inc(4))  # 5
+def main():
+    print(area(lambda width, height: width * height))  # 20
 ```
 
-Lambdas complement `def` functions. Use `def` for named, reusable
-functions and lambdas for short, inline behavior.
-
-:::caution
-Lambda expressions are under active development.
-
-Return-type inference isn't implemented. If you omit the return type, the
-lambda returns `None`, even when its body produces a value.
-
-The rules on this page describe Mojo's current behavior.
-:::
+Arguments, conventions, and effects follow the
+[function declaration](/docs/reference/function-declarations/) rules.
 
 ## Syntax
 
-Lambda expressions use a compact syntax. Most parts are optional,
-depending on what the lambda captures, accepts, and returns. Every lambda
-includes the `lambda` keyword, a body expression, and the `:` that
-introduces it:
-
 ```text
-lambda [[parameter-list]] [(argument-list)] [effects]
-       [{capture-list}] [-> ResultType] : expression
+lambda [parameter-list] (argument-list) effects {capture-list} -> ReturnType: expression
+lambda name, name {capture-list} -> ReturnType: expression
+lambda: expression
 ```
 
-The simplest lambda takes no arguments, captures nothing, and returns
-`None`:
-
-```text
-lambda: None
-```
-
-Each part follows the same convention as standard functions:
+Every part except `lambda`, `:`, and the expression is optional. Without an
+argument list, the lambda takes no arguments:
 
 ```mojo
 def main():
-    # Fully explicit. Uses an empty "no-capture" capture list `{}`
-    var a = lambda (x: Int) {} -> Int: x + 1
-
-    # Parameterized
-    var b = lambda [T: Intable](x: T) -> Int: Int(x) + 1
-
-    var y = 1
-    # Capture list omitted. `y` defaults to `imm`
-    var c = lambda (x: Int) -> Int: x * 2 + y
-
-    # Return type omitted (`None`)
-    var list: List[Int] = [1]
-    var d = lambda (x: Int) {mut list}: list.append(x)
-
-    # Arguments and return type omitted. Mutable capture
-    var e = lambda {mut list}: list.append(0)
-    print(a(4), b(4))  # 5 8
+    var answer = lambda: 42
+    print(answer())  # 42
 ```
 
-## Arguments
+An argument list without parentheses:
 
-Each argument must appear in parentheses and have a type. Types can be
-concrete (`String`) or parameterized (`T`, `Self.U`):
+- Holds names only, with no types or conventions.
+- Ends at `:`, `->`, or `{`.
+- Allows a trailing comma.
+- Can't be followed by effects. Write `lambda (count) raises: ...`.
 
-```mojo
-# Concrete argument
-var hello = lambda (x: String) {} -> String: "Hello, " + x
+## Type inference
 
-# Parameterized argument
-var inc = lambda [T: Intable](x: T) -> Int: Int(x) + 1
-```
+A lambda can leave out argument types, parameter types, and its return type.
+Mojo infers them from a *contextual type*: the function type the lambda must
+match.
 
-Omit the argument list for lambdas that don't take arguments:
+{/* markdownlint-disable MD013 */}
 
-```mojo
-var no_args = lambda -> Int: 42
-```
+| Form                                           | Argument types | Return type   |
+|------------------------------------------------|----------------|---------------|
+| `lambda (width: Int, height: Int) -> Int: ...` | Written        | Written       |
+| `lambda (width: Int): width * 2`               | Written        | From the body |
+| `lambda (width: Int, height): width * height`  | From context   | From the body |
+| `lambda (width, height): width * height`       | From context   | From the body |
+| `lambda width, height: width * height`         | From context   | From the body |
+| `lambda width -> Int: width * 2`               | From context   | Written       |
 
-### Argument conventions
+{/* markdownlint-enable MD013 */}
 
-Arguments use the same conventions as functions. The default convention is
-`imm`, which captures an immutable reference:
+A fully typed lambda needs no context. Its return type comes from the body
+when `->` is absent:
 
 ```mojo
 def main():
-    var read_arg = lambda (x: Int) {} -> Int: x + 1
-    # Same as: var read_arg = lambda (imm x: Int) {} -> Int: x + 1
-    var own_arg = lambda (var x: Int) {} -> Int: x + 1
-    var mut_arg = lambda (mut x: Int) {}: x.__iadd__(1)
-
-    var list: List[Int] = [1, 2, 3]
-    mut_arg(list[0])
-    print(list)  # [2, 2, 3]
+    var double = lambda (reading: Int): reading * 2
+    var doubled: Int = double(21)
+    print(doubled)  # 42
 ```
 
-### Variadic arguments
+### Contextual types
 
-Lambda expressions support `*args` and `**kwargs`, separately or together.
-`**kwargs` packs into an `OwnedKwargsDict`, so declare it with `var`:
+These positions supply a contextual type:
+
+```mojo
+def area(measure: Some[def(Int, Int) -> Int]) -> Int:
+    return measure(4, 5)
+
+def apply_thin[step: def(Int) thin -> Int]() -> Int:
+    return step(41)
+
+def combine[F: def(Int, Int) -> Int, //](
+    value: Int, merge: F = lambda left, right: left + right
+) -> Int:
+    return merge(value, value)
+
+def pick(negate: Bool) -> def(Int) thin -> Int:
+    if negate:
+        return lambda value: -value
+    return lambda value: value
+
+def main():
+    print(area(lambda width, height: width * height))  # 20 (argument)
+    print(apply_thin[lambda count: count + 1]())       # 42 (parameter)
+    print(combine(4))                                  # 8 (default value)
+    print(pick(True)(5))                               # -5 (return)
+
+    var halve: def(Int) thin -> Float64 = lambda total: Float64(total) / 2
+    print(halve(3))                                    # 1.5 (annotation)
+```
+
+### What context supplies
+
+Beyond argument and return types, context supplies:
+
+- Variadic forms. `lambda (*readings): len(readings)` matches
+  `def(*x: Int) -> Int`.
+- Argument conventions. `lambda (var name): name + "!"` matches
+  `def(var x: String) -> String`.
+- Parameter kinds. `lambda [*Ts](*fields): fields.__len__()` matches
+  `def[*Ts: AnyType](*x: *Ts) -> Int`.
+- Error types. `lambda (count) raises: check(count)` matches
+  `def(Int) raises E -> Int`. So does a lambda without `raises`.
+- The `abi(.c)` effect, for an untyped lambda assigned to an `abi(.c)` type.
+
+```mojo
+def run_all(step: Some[def(*x: Int) -> Int]) -> Int:
+    return step(120, 45, 300)
+
+def exclaim(step: Some[def(var x: String) -> String]) -> String:
+    return step("ready")
+
+def main():
+    print(run_all(lambda (*readings): len(readings)))  # 3
+    print(exclaim(lambda (var name): name + "!"))      # ready!
+
+    var c_add: def(Int32, Int32) thin abi(.c) -> Int32 = lambda lhs, rhs: (
+        lhs + rhs
+    )
+    print(c_add(40, 2))                                # 42
+```
+
+### Open return types
+
+Some contexts leave the return type open. `map` takes a function whose result
+type is one of `map`'s own parameters, so the lambda must name it. The
+argument type still comes from the context:
 
 ```mojo
 def main():
-    var count = lambda (*args: Int) {} -> Int: len(args)
-    var named = lambda (var **kwargs: Int) {} -> Int: len(kwargs)
-    print(count(10, 20, 30))  # 3
-    print(named(a=1, b=2))    # 2
+    var sides: List[Int] = [1, 2, 3, 4]
+    print(List(map(sides, lambda side -> Int: side * side)))  # [1, 4, 9, 16]
+    # map(sides, lambda side: side * side)  # Error: no return type to infer
 ```
 
-## Return types
+`filter` fixes its return type as `Bool`, so
+`filter(readings, lambda reading: reading > 0)` needs no types at all.
 
-When omitted, return types default to `None`:
+### Inference edge cases
 
-```mojo
-lambda: 5                     # Error: can't convert IntLiteral to None
-lambda (x: Int) {}: x + 1     # Error: can't convert Int to None
-```
+- An untyped lambda with no contextual type is an error. This includes
+  `var step = lambda count: count + 1` and calling an untyped lambda in place.
+- The lambda's argument count must match the context.
+- A fully typed lambda keeps its own effects. Assigning
+  `lambda (lhs: Int32, rhs: Int32) -> Int32: lhs + rhs` to a
+  `def(Int32, Int32) thin abi(.c) -> Int32` variable is an error. Write
+  `abi(.c)` in the lambda, or leave out its types.
+- An explicit `-> None` with a body that produces a value is an error.
 
-## Lambda closures and capture lists
+## Generic lambdas
 
-A lambda becomes a *closure* when it carries state from its enclosing
-scope or binds the parameters it declares at each call site.
+### Lambdas in generic code
 
-Lambda capture lists use the same
-[conventions](/docs/reference/closure-declarations/#capture-conventions) as
-nested `def` closures: `imm`, `mut`, `ref`, `var`, plus copyable and
-movable.
-
-A lambda becomes a closure under these circumstances:
-
-- The lambda body references a value from the enclosing scope.
-
-  ```mojo
-  var z = 10
-  var f = lambda (x: Int) -> Int: x + z  # `z` is captured
-  print(f(5))  # 15
-  ```
-
-  In the absence of an explicit capture list, the default capture
-  convention used here is an immutable reference (`imm`).
-
-- The lambda body uses an explicit capture convention.
-
-  ```mojo
-  var list: List[Int] = [1, 2, 3]
-  var f = lambda (x: Int) {mut list}: list.append(x)  # `list` is captured
-  f(10)
-  print(list)  # [1, 2, 3, 10]
-  ```
-
-  Using `{mut}` produces the same result, but `{mut list}` is more precise.
-  It limits captures to `list`. `{mut}` captures every outer value used in
-  the body. Explicitly naming captures turns accidental references into
-  errors instead of silent captures.
-
-- The lambda declares its own parameter list.
-
-  ```mojo
-  # N is lambda-owned, bound at each call
-  var f = lambda [N: Int](x: Int) {} -> Int: x + N
-  print(f[5](3))  # 8
-  ```
-
-Parameters declared by an enclosing scope are compile-time substituted,
-not captured:
+Inside a generic function, an untyped lambda takes the function's type
+parameters from its context. The lambda itself doesn't need to be generic:
 
 ```mojo
-def total_as_ints[T: Intable & Copyable](args: List[T]) -> Int:
-    var to_int: def(v: T) thin -> Int = lambda (v: T) -> Int: Int(v)
-    var total = 0
-    for ref a in args:
-        total += to_int(a)
-    return total
+def sort_descending[T: Comparable & Copyable](mut items: List[T]):
+    sort(items, lambda lhs, rhs: lhs > rhs)
 
 def main():
-    print(total_as_ints([1.5, 2.5, 3.9]))  # 6
+    var readings: List[Int] = [5480, 5530, 5500]
+    sort_descending(readings)
+    print(readings)  # [5530, 5500, 5480]
+
+    var joints: List[String] = ["elbow", "wrist", "shoulder"]
+    sort_descending(joints)
+    print(joints)    # [wrist, shoulder, elbow]
 ```
 
-An empty capture list (`{}`) means "capture nothing." It excludes the
-default `imm` convention, so using a variable from an enclosing scope is
-an error:
+Each call to `sort_descending` fixes `T`, and the lambda sees `lhs` and `rhs`
+as that `T`.
 
-```mojo
-var z = 10
-var f = lambda (x: Int) {} -> Int: x + z  # Error: z isn't captured
-```
+### Lambdas with their own type parameters
 
-Any explicit capture convention makes a lambda a closure, even when it
-captures nothing. For example, `lambda (x: Int) {imm} -> Int: x + 1` is a
-closure, while the same lambda with the capture list omitted is *thin*.
-
-## Thin lambdas {#thin}
-
-A lambda that isn't a closure is `thin`. To be thin, a lambda captures
-nothing, uses no explicit capture conventions, and doesn't declare its
-own parameters. Thin lambdas can be:
-
-- Used as a thin function pointer, including `abi(.c)` callbacks.
-- Passed as a thin function-type parameter.
-- Bound to a symbol with `comptime`.
-- Returned from a function.
-- Stored in a struct field.
-- Used as a default argument or parameter value.
-
-Thin matters when a lambda must outlive the scope that created it or is
-needed at compile time.
-
-### C ABI boundaries
-
-Thin lambdas can cross C ABI boundaries because they don't carry
-runtime state:
-
-```mojo
-var fp = lambda (a: Int32, b: Int32) abi(.c) -> Int32: a + b
-print(fp(1, 2))  # 3
-```
-
-The `abi(.c)` effect must appear on the lambda declaration. It's not
-enough to type the variable. If you choose to use explicit typing, the type
-must *also* carry the `abi(.c)` effect.
-
-### Compile-time use
-
-You can call any lambda directly. You can also pass any lambda as a
-runtime argument to higher-order functions with function-shaped infer-only
-parameter types:
-
-```mojo
-def hof[T: def(x: Int) -> Int, //](f: T): # ...
-```
-
-Compile-time parameters are different. Unless a parameter is typed as
-`thin`, you can't pass lambdas at compile time. When it *is*, the lambda
-must be thin.
-
-Mojo can execute thin lambdas at compile time, and assign the result to a
-comptime name:
+A lambda can declare type parameters, or use `Some[Trait]` for an argument:
 
 ```mojo
 def main():
-    comptime whole = (lambda (x: Int) {} -> Int: x * 2)(21)
-    print(whole)  # 42
+    var to_count = lambda (value: Some[Intable]): Int(value) + 1
+    print(to_count(41), to_count(Float64(2.5)))  # 42 3
+
+    var same = lambda [T: Writable & ImplicitlyCopyable, //](value: T) -> T: (
+        value
+    )
+    print(same(5500), same("shoulder"))  # 5500 shoulder
 ```
 
-## Effects
+A return type that depends on the lambda's own type parameter must be written
+out, as `-> T` or `-> type_of(value)`. Without it, the call is an error.
+`to_count` needs no `->` because its result, `Int`, doesn't depend on the
+argument's type.
 
-Place lambda effects after the argument list and before the capture list:
+## Captures
 
-```mojo
-def apply_raising(f: def(x: Int) raises thin -> Int, arg: Int) raises
-    -> Int:
-    return f(arg)
-
-def main() raises:
-    print(apply_raising(lambda (x: Int) raises -> Int: x + 1, 2))  # 3
-```
-
-Every lambda body is a single expression and can't contain a `raise`
-statement. Lambdas only raise by calling something else that raises.
-Declaring `raises` allows the lambda to propagate exceptions, not
-raise them.
-
-## Nesting
-
-Each lambda body can contain another lambda expression. The inner one
-captures the outer one's arguments through its own capture list, and
-references the outer one's parameters directly:
+A lambda without a capture list captures what it uses by `imm`:
 
 ```mojo
 def main():
-    var f = lambda (x: Int) {} -> Int: (
-        lambda (y: Int) {imm x} -> Int: y + x
+    var offset = 10
+    var shift = lambda (reading: Int): reading + offset  # imm capture
+    print(shift(5))  # 15
+
+    var log: List[Int] = [5500]
+    var record = lambda (reading: Int) {mut log}: log.append(reading)
+    record(5480)
+    print(log)       # [5500, 5480]
+```
+
+Lambda capture lists use the closure [capture list
+grammar](/docs/reference/closure-declarations/#capture-list-grammar) and
+[conventions](/docs/reference/closure-declarations/#capture-conventions).
+
+Edge cases:
+
+- Mutating an implicit `imm` capture is an error. Use `{mut name}`.
+- `{}` captures nothing. Referencing an outer value is then an error.
+- A lambda whose context is a `thin` type doesn't capture implicitly.
+  Referencing an outer value is an error.
+
+### Nested `def` versus `lambda`
+
+{/* markdownlint-disable MD013 */}
+
+| Behavior                 | Nested `def`     | `lambda`                        |
+|--------------------------|------------------|---------------------------------|
+| No capture list          | Captures nothing | Captures used values by `imm`   |
+| `{}`                     | Captures nothing | Captures nothing                |
+| Body                     | Statements       | One expression                  |
+| Untyped arguments        | Not allowed      | Allowed, with a contextual type |
+| Return type without `->` | `None`           | Inferred from the body          |
+
+{/* markdownlint-enable MD013 */}
+
+## Thin lambdas
+
+A lambda is *thin* when it:
+
+- Uses no enclosing-scope values.
+- Has no explicit capture convention. `{imm}` alone makes a lambda a closure.
+
+A lambda with its own parameter list can still be thin. Compile-time
+parameters carry no data; the compiler resolves them when they're bound. Once
+its parameters are bound, a parametric lambda converts to a plain `thin` type:
+
+```mojo
+def main():
+    comptime round_to = lambda [step: Int](value: Int): value // step * step
+    var to_tens: def(Int) thin -> Int = round_to[10]
+    print(to_tens(5487))  # 5480
+```
+
+A thin lambda converts to a `thin` function type. Only a thin lambda can:
+
+- Bind to a `comptime` name, and run at compile time.
+- Be passed as a `thin` compile-time parameter.
+- Be stored in a `thin` function-type field or returned from a function.
+- Use `abi(.c)` for a C callback.
+
+```mojo
+@fieldwise_init
+struct Transform(Copyable):
+    var apply: def(Int) thin -> Int
+
+struct Grid[columns: Int]:
+    comptime index = lambda (row: Int, column: Int): row * Self.columns + column
+
+def main():
+    comptime twice = lambda (value: Int): value * 2
+    comptime answer = twice(21)
+    print(answer)                        # 42
+
+    var scale = Transform(lambda (value: Int): value * 10)
+    print(scale.apply(4))                # 40
+    print(Grid[4].index(2, 3))           # 11
+
+    var c_add = lambda (lhs: Int32, rhs: Int32) abi(.c) -> Int32: lhs + rhs
+    print(c_add(40, 2))                  # 42
+```
+
+A `comptime` lambda inside a struct can use the struct's parameters, as
+`Self.columns` shows.
+
+A capturing lambda passes to a `Some[def(...)]` argument or a type parameter
+bounded by a function type:
+
+```mojo
+def scale_all[F: def(Int) -> Int, //](scale: F, value: Int) -> Int:
+    return scale(value)
+
+def main():
+    var factor = 3
+    print(scale_all(lambda reading: reading * factor, 5))  # 15
+```
+
+## Body rules
+
+- The body is one expression. There's no `return` and no statement.
+- A `raise` statement can't appear. A `raises` lambda raises by calling a
+  function that raises.
+- `thin` can't appear in a lambda signature.
+- A lambda can contain another lambda, and can be called in place:
+
+```mojo
+def main():
+    print((lambda (side: Int): side * side)(7))  # 49
+
+    var add_after = lambda (base: Int) {}: (
+        lambda (step: Int) {imm base}: step + base
     )(3)
-    print(f(6))  # 9
+    print(add_after(6))                          # 9
 ```
-
-## Restrictions
-
-Lambda expressions have the following restrictions:
-
-- **Single expression**: The body is one expression. There's no
-  `return`, no statement body, and no multi-statement form.
-- **No return-type inference**: An omitted return type is `None`, not a
-  solved type.
-- **Arguments need types**: There's no argument-type inference from the
-  use site.
-- **No `thin` in the signature**: `thin` applies to function *types*, not
-  to lambda declarations. So long as the lambda doesn't declare any
-  parameters that must be supplied from call sites, adding the `{}`
-  capture list ensures the lambda is thin.
 
 ## Errors
 
 {/* markdownlint-disable MD013 */}
 
-| Compiler complaint                            | Trigger                                                                             |
-|-----------------------------------------------|-------------------------------------------------------------------------------------|
-| Can't convert value to `None` in return value | Returns a value from a lambda with no return type                                   |
-| Could not infer capture convention            | Excludes capture conventions (`{}`) but references a value from the enclosing scope |
-| Mutating method on an immutable value         | Mutation through an `imm` capture                                                   |
-| Capturing lambda in comptime initializer      | A lambda closure bound to a `comptime` name                                         |
-| Capturing lambda in type parameter            | A lambda closure passed to a type parameter                                         |
-| Capturing lambda in default parameter         | A lambda closure used as a default parameter value                                  |
-| Can't implicitly convert to a `thin` type     | A lambda closure passed where a thin function is required                           |
+| Complaint                                    | Trigger                                                                       |
+|----------------------------------------------|-------------------------------------------------------------------------------|
+| Lambda isn't fully typed                     | An untyped lambda with no contextual type                                     |
+| Expected arguments count                     | A lambda whose argument count doesn't match the contextual type               |
+| Expected `:`                                 | Effects after an unparenthesized argument list                                |
+| Can't convert to `None`                      | A body value with an explicit `-> None`                                       |
+| No matching function                         | An untyped result where the context's return type is open, as in `map`        |
+| Can't convert to the type parameter          | A generic lambda whose result depends on its own type parameter, with no `->` |
+| Can't infer capture convention               | A `{}` lambda, or one assigned to a `thin` variable, uses an outer value      |
+| Mutating method on an rvalue                 | Mutation through an implicit `imm` capture                                    |
+| Capturing lambda in a comptime initializer   | Binding a capturing lambda to a `comptime` name                               |
+| Capturing lambda in a parameter list         | Passing an untyped capturing lambda as a `thin` compile-time parameter        |
+| Capturing lambda in a type parameter         | Passing a fully typed capturing lambda as a `thin` compile-time parameter     |
+| Lambda with captures can't convert to `thin` | Passing a lambda with a capture list, such as `{imm}`, as a `thin` type       |
+| Can't convert to `abi("C")` type             | A fully typed lambda without `abi(.c)` assigned to an `abi(.c)` type          |
+| `thin` only on function types                | `thin` in a lambda signature                                                  |
+| Unexpected token                             | A statement, such as `raise`, in the body                                     |
 
 {/* markdownlint-enable MD013 */}

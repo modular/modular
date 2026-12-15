@@ -39,7 +39,6 @@ from max.graph import (
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import (
     KVCacheInputsPerDevice,
-    MultiKVCacheParams,
     RecurrentLeafInputs,
     RecurrentStateInputsPerDevice,
 )
@@ -81,14 +80,8 @@ from max.pipelines.speculative.block_driver import (
     ArgmaxDraftSampler,
     BlockBatch,
 )
-from max.pipelines.speculative.draft_scores import (
-    lowest_argmax,
-    top_token_logit,
-)
 from max.tensor import Tensor, default_device
 from max.tensor.realization_context import (
-    EagerRealizationContext,
-    current_realization_context,
     ensure_context,
 )
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated, Sharded
@@ -194,7 +187,7 @@ def test_trunk_tap_captures_the_layer_entry_stream(
 
     run_trunk = cast(
         Callable[..., tuple[Tensor, Tensor, dict[int, Tensor] | None]],
-        DeepseekV41._run_trunk,
+        DeepseekV41.run_trunk,
     )
     _, _, taps = run_trunk(model, batch, carried, pre, (tap_layer_id,))
 
@@ -581,9 +574,7 @@ class _RecordingDPTarget(_RecordingTarget):
     """The recording trunk over two CPU replicas.
 
     Each rank's hidden rows are its own replica's slice of the marked
-    window, in its local row frame, as the trunk's DP split leaves them;
-    the joined logits come back off rank 0, as the allgathered head
-    reads them.
+    window, in its local row frame, as the trunk's DP split leaves them.
     """
 
     def __init__(self, lengths: list[int]) -> None:
@@ -654,9 +645,6 @@ class _RecordingDPTarget(_RecordingTarget):
             positions=self.positions,
             live_ends=live_ends,
         )
-
-    def logits_all_rows(self, hidden: Tensor) -> Tensor:
-        return hidden.local_shards[0]
 
 
 class _TP4RecordingTarget(_RecordingTarget):
@@ -754,26 +742,35 @@ def test_verify_at_full_width_gathers_the_uniform_rows() -> None:
     assert torch.equal(rows, torch.tensor([0, 1, 2, 6, 7, 8]))
 
 
-def test_dp_verify_gathers_each_replicas_prefix_in_its_local_frame() -> None:
-    """Each replica gathers its own rows from its rebased offsets.
-
-    The global verify lengths are split per rank, and the joined block
-    holds the replicas' rows in request order.
-    """
+def test_dp_replica_verify_keeps_each_replicas_prefix_on_its_device() -> None:
+    """Each replica gathers its own rows' prefixes from its rebased
+    offsets and keeps them, unjoined, and the head split over the replicas
+    hands each replica only its own rows' logits."""
     lengths = [3, 6]
     with _eager():
+        target = _RecordingDPTarget(lengths)
+        # An identity head, split by vocabulary over the replicas, so each
+        # row's logits are its own mark.
+        eye = torch.eye(HIDDEN, dtype=torch.bfloat16)
+        half = HIDDEN // _DP
+        target.head = SimpleNamespace(
+            weight=Tensor.from_shard_values(
+                [_to_max(eye[r * half : (r + 1) * half]) for r in range(_DP)],
+                _DP_ROWS,
+            )
+        )
         adapter = DeepseekV41BlockTarget(
-            cast(DeepseekV41, _RecordingDPTarget(lengths)), _kv_params_stub()
+            cast(DeepseekV41, target), _kv_params_stub()
         )
         verified = adapter(_dp_batch(lengths=lengths, verify_lengths=[1, 2]))
-        got = as_tensors(verified.logits)
+        assert verified.replica_logits is not None
+        replicas = [as_tensors(value) for value in verified.replica_logits]
 
-    got = _torch(got)
-    assert tuple(got.shape) == (2 * (BLOCK + 1), HIDDEN)
-    rows = got[:, 0].to(torch.int32)
+    rows = [_torch(logits)[:, 0].to(torch.int32) for logits in replicas]
     # Replica 0's local rows 1, 2, 2 are global 1, 2, 2; replica 1's
     # local 3, 4, 5 are global 6, 7, 8.
-    assert torch.equal(rows, torch.tensor([1, 2, 2, 6, 7, 8]))
+    assert torch.equal(rows[0], torch.tensor([1, 2, 2]))
+    assert torch.equal(rows[1], torch.tensor([6, 7, 8]))
 
 
 def test_verify_carries_the_taps_with_the_rows_that_produced_them() -> None:
@@ -1273,66 +1270,6 @@ def test_head_greedy_drafts_the_reference_tokens(tp: int) -> None:
         assert torch.equal(_torch(shard).to(torch.int64), ref)
 
 
-def _vocab_parallel_drafts(
-    drafter: DSparkDrafter,
-    head_weight: Tensor,
-    hidden: torch.Tensor,
-    anchors: torch.Tensor,
-) -> torch.Tensor:
-    with _eager():
-        got = drafter.draft_vocab_parallel(
-            F.distributed_broadcast(_to_max(hidden), _TP4_MESH),
-            head_weight,
-            F.distributed_broadcast(_to_max(anchors), _TP4_MESH),
-        )
-    assert not isinstance(got, tuple)
-    assert got.dtype == DType.int32
-    drafts = _torch(got).to(torch.int64)
-    assert tuple(drafts.shape) == (BATCH, BLOCK)
-    return drafts
-
-
-def test_vocab_parallel_head_drafts_the_joined_heads_tokens() -> None:
-    config = _small_tp4_config()
-    head_weight = _head_weight_on(_TP4_MESH, _TP4_VOCAB)
-    hidden = torch.randn(BATCH * BLOCK, HIDDEN).to(torch.bfloat16)
-    anchors = torch.randint(0, _TP4_VOCAB, (BATCH,), dtype=torch.int32)
-    drafter = _drafter_on(_TP4_MESH, config, live_markov=True)
-
-    got = _vocab_parallel_drafts(drafter, head_weight, hidden, anchors)
-
-    with _eager():
-        want, _ = drafter.draft(
-            F.distributed_broadcast(
-                drafter.logits(
-                    F.distributed_broadcast(_to_max(hidden), _TP4_MESH),
-                    head_weight,
-                ),
-                _TP4_MESH,
-            ),
-            F.distributed_broadcast(_to_max(anchors), _TP4_MESH),
-        )
-    assert torch.equal(got, _torch(want).to(torch.int64))
-
-
-def test_vocab_parallel_head_breaks_cross_shard_ties_to_the_lowest_index() -> (
-    None
-):
-    config = _small_tp4_config()
-    weight = torch.empty(_TP4_VOCAB, HIDDEN).uniform_(-0.5, 0.5)
-    weight[7] = weight[71] = 1.0
-    head_weight = Tensor(weight.to(torch.bfloat16), device=_TP4_MESH).to(
-        DeviceMapping(_TP4_MESH, (Sharded(0),))
-    )
-    hidden = torch.ones(BATCH * BLOCK, HIDDEN).to(torch.bfloat16)
-    anchors = torch.zeros(BATCH, dtype=torch.int32)
-    drafter = _drafter_on(_TP4_MESH, config, live_markov=False)
-
-    got = _vocab_parallel_drafts(drafter, head_weight, hidden, anchors)
-
-    assert torch.equal(got, torch.full((BATCH, BLOCK), 7, dtype=torch.int64))
-
-
 def test_the_mesh_greedy_picks_full_vocab_columns_on_every_rank() -> None:
     config = _small_tp4_config()
     # Six block rows, request-major at BLOCK columns each. The fourth row
@@ -1635,48 +1572,19 @@ def test_context_store_origins_are_the_staged_lengths_unshifted() -> None:
     )
 
 
-def test_replica_proposals_enable_replica_verify_logits() -> None:
-    """The q and target-logit ownership must select the same replica path."""
-    with F.lazy():
-        config = _small_config()
-        drafter = DSparkDrafter(config, _MESH, rope=_rope())
-        target = _target(0)
-        assert isinstance(config.kv_params, MultiKVCacheParams)
-        verify = DeepseekV41BlockTarget(target, config.kv_params)
-        proposer = spec_adapters.block_proposer(
-            verify,
-            drafter,
-            config,
-            cast(
-                Any,
-                SimpleNamespace(
-                    draft_probs_layout="replica",
-                    draft_head_parallelism="replica",
-                    per_row_verify=False,
-                    draft_score_source=None,
-                ),
-            ),
-        )
-    assert verify.replica_logits
-    assert proposer.per_replica_head
-    assert proposer.per_replica_probs
-
-
 def test_the_replica_head_refuses_head_scores() -> None:
-    """The per-replica head mounts no confidence head, so a per-row boot
-    asking for head scores fails at construction, not at serve time."""
+    """The per-replica head mounts no confidence head, so a data-parallel
+    per-row boot asking for head scores fails at construction, not at
+    serve time."""
     with F.lazy():
         config = _small_config()
-        drafter = DSparkDrafter(config, _MESH, rope=_rope())
+        drafter = DSparkDrafter(
+            config, _DP_MESH, rope=_rope(), data_parallel_degree=_DP
+        )
         target = _target(0)
         with pytest.raises(ValueError, match="head-free only"):
             spec_adapters.DSparkDeepseekV41Proposer(
-                drafter,
-                target,
-                config,
-                per_replica_head=True,
-                scores=True,
-                head_scores=True,
+                drafter, target, config, scores=True, head_scores=True
             )
 
 
@@ -1686,13 +1594,7 @@ def test_replica_proposals_do_not_use_the_joined_draft_head(
     with F.lazy():
         config = _small_config()
         drafter = DSparkDrafter(config, _MESH, rope=_rope())
-        proposer = DSparkDeepseekV41Proposer(
-            drafter,
-            _target(0),
-            config,
-            per_replica_head=True,
-            per_replica_probs=True,
-        )
+        proposer = DSparkDeepseekV41Proposer(drafter, _target(0), config)
     proposer.dp = 8
     hidden, expected = object(), object()
     monkeypatch.setattr(spec_adapters, "as_tensors", lambda value: value)
@@ -1815,259 +1717,6 @@ def test_head_free_scores_fill_the_member_without_the_head() -> None:
     )
 
 
-def test_head_free_scores_take_the_vocab_parallel_route() -> None:
-    """The head-free source rides the vocab-parallel route: the scores
-    equal the joined route's ``top_token_logit`` over the same biased
-    logits, and the drafts are unchanged with scores on versus off."""
-    torch.manual_seed(0)
-    config = _small_tp4_config()
-    head_weight = _head_weight_on(_TP4_MESH, _TP4_VOCAB)
-    hidden = torch.randn(BATCH * BLOCK, HIDDEN).to(torch.bfloat16)
-    anchors = torch.randint(0, _TP4_VOCAB, (BATCH,), dtype=torch.int32)
-    target = SimpleNamespace(head=SimpleNamespace(weight=head_weight))
-    with default_device(_TP4_MESH):
-        drafter = DSparkDrafter(config, _TP4_MESH, rope=_rope())
-        proposer = DSparkDeepseekV41Proposer(
-            drafter, cast(DeepseekV41, target), config, scores=True
-        )
-    proposer.vocab_parallel_draft = True
-    accepted = SimpleNamespace(next_tokens=_to_max(anchors))
-    batch = _batch(lengths=[BLOCK] * BATCH)
-
-    with _eager():
-        block_hs = F.distributed_broadcast(_to_max(hidden), _TP4_MESH)
-        headed = proposer.head(
-            batch, block_hs, cast(Accepted, accepted), ArgmaxDraftSampler()
-        )
-        assert isinstance(headed, tuple)
-        drafts, scores = headed
-        drafts = as_tensors(drafts)
-        scores = as_tensors(scores)
-        # The joined route's own reference: the same biased logits the
-        # joined head materializes, scored by the same helper.
-        logits = F.distributed_broadcast(
-            drafter.logits(block_hs, head_weight), _TP4_MESH
-        )
-        want_drafts, biased = drafter.draft(
-            logits, F.distributed_broadcast(_to_max(anchors), _TP4_MESH)
-        )
-        reference = top_token_logit(biased)
-        # The drafts are unchanged with scores on versus off.
-        bare = drafter.draft_vocab_parallel(
-            block_hs,
-            head_weight,
-            F.distributed_broadcast(_to_max(anchors), _TP4_MESH),
-        )
-
-    assert tuple(drafts.shape) == (BATCH, BLOCK)
-    assert tuple(scores.shape) == (BATCH, BLOCK)
-    assert scores.dtype == DType.float32
-    # The route's drafts are int32; the joined head's are int64 --
-    # torch.equal compares values across the promotion.
-    assert torch.equal(_torch(drafts), _torch(want_drafts).to(torch.int64))
-    assert torch.equal(_torch(drafts), _torch(bare).to(torch.int64))
-    torch.testing.assert_close(
-        _torch(scores), _torch(reference), rtol=1e-5, atol=1e-5
-    )
-    # An independent float64 reference over the same tensor: the
-    # in-context assert above cannot see a helper-internal error.
-    wide = _torch(biased).to(torch.float64)
-    gap = wide.max(dim=-1).values - torch.logsumexp(wide, dim=-1)
-    want = gap - torch.log1p(-torch.exp(gap))
-    torch.testing.assert_close(
-        _torch(scores), want.to(torch.float32), rtol=1e-4, atol=1e-4
-    )
-
-
-def _excluded_mass(logits: Tensor) -> Tensor:
-    """The unfused excluded mass: ``sum(exp(l_j - max))`` minus one top."""
-    logits = F.cast(logits, DType.float32)
-    top = F.max(logits, axis=-1)
-    shifted = F.exp(logits - top)
-    is_top = F.equal(logits, top)
-    background = F.sum(
-        shifted * F.cast(F.logical_not(is_top), DType.float32), axis=-1
-    )
-    ties = F.sum(F.cast(is_top, DType.float32), axis=-1)
-    # Reduce the tie term before the add: a float32 sum near one would
-    # absorb the small deficit the excluded sum keeps.
-    return F.squeeze(background + (ties - 1.0), axis=-1)
-
-
-def _combine_shard_logit(
-    maxima: Tensor, indices: Tensor, excluded: Tensor, top_index: Tensor
-) -> Tensor:
-    """The unfused per-position combine over ``[shards, b]`` pieces."""
-    maxima = F.cast(maxima, DType.float32)
-    l_top = F.squeeze(F.max(maxima, axis=0), axis=0)
-    rescaled = F.exp(maxima - l_top)
-    mass = F.sum(excluded * rescaled, axis=0)
-    is_top_shard = F.equal(indices, F.cast(top_index, indices.dtype))
-    restored = F.sum(
-        rescaled * F.cast(F.logical_not(is_top_shard), DType.float32),
-        axis=0,
-    )
-    return F.squeeze(-F.log(mass + restored), axis=0)
-
-
-def test_vocab_parallel_scores_match_the_unfused_pieces() -> None:
-    """The fused branch's drafts and scores equal the unfused ops on
-    the same shard logits: one fused launch replaces the max, argmax
-    and excluded-mass reductions per position per rank."""
-    torch.manual_seed(0)
-    config = _small_tp4_config()
-    head_weight = _head_weight_on(_TP4_MESH, _TP4_VOCAB)
-    hidden = torch.randn(BATCH * BLOCK, HIDDEN).to(torch.bfloat16)
-    anchors = torch.randint(0, _TP4_VOCAB, (BATCH,), dtype=torch.int32)
-    with default_device(_TP4_MESH):
-        drafter = DSparkDrafter(config, _TP4_MESH, rope=_rope())
-
-    with _eager():
-        block_hs = F.distributed_broadcast(_to_max(hidden), _TP4_MESH)
-        mesh_anchors = F.distributed_broadcast(_to_max(anchors), _TP4_MESH)
-        drawn = drafter.draft_vocab_parallel(
-            block_hs, head_weight, mesh_anchors, with_scores=True
-        )
-        assert isinstance(drawn, tuple)
-        fused, fused_scores = drawn
-        # The unfused reference: the ops the branch ran before the
-        # fused kernel, over each rank's own shard of the same biased
-        # logits.
-        logits = (drafter.norm(block_hs) @ head_weight.T).local_shards
-        embeds = drafter.markov_head.embed.weight.local_shards
-        markov = drafter.markov_head.head.weight.local_shards
-        widths = [int(shard.shape[-1]) for shard in logits]
-        starts = [sum(widths[:rank]) for rank in range(len(widths))]
-        steps = [
-            F.reshape(
-                F.rebind(shard.cast(DType.float32), [BATCH * BLOCK, w]),
-                [BATCH, BLOCK, w],
-            )
-            for shard, w in zip(logits, widths, strict=True)
-        ]
-        current = [
-            anchor.cast(DType.int32) for anchor in mesh_anchors.local_shards
-        ]
-        want_drafts = []
-        want_scores = []
-        for i in range(BLOCK):
-            columns = []
-            for rank, step_logits in enumerate(steps):
-                step = (
-                    step_logits[:, i]
-                    + F.gather(embeds[rank], current[rank], axis=0).cast(
-                        DType.float32
-                    )
-                    @ markov[rank][starts[rank] : starts[rank] + widths[rank]]
-                    .cast(DType.float32)
-                    .T
-                )
-                index = (F.argmax(step, axis=-1) + starts[rank]).cast(
-                    DType.float32
-                )
-                columns.append(
-                    F.concat(
-                        [
-                            F.max(step, axis=-1),
-                            index,
-                            F.unsqueeze(_excluded_mass(step), -1),
-                        ],
-                        axis=-1,
-                    )
-                )
-            gathered = F.allgather(
-                Tensor.from_shard_values(
-                    [F.unsqueeze(col, 0) for col in columns],
-                    DeviceMapping(_TP4_MESH, (Sharded(0),)),
-                ),
-                tensor_axis=0,
-            )
-            joined = gathered.local_shards[0]
-            top, _ = lowest_argmax(joined, config.vocab_size)
-            want_drafts.append(top)
-            want_scores.append(
-                _combine_shard_logit(
-                    joined[:, :, 0],
-                    joined[:, :, 1],
-                    joined[:, :, 2],
-                    top,
-                )
-            )
-            current = [
-                lowest_argmax(shard, config.vocab_size)[0]
-                for shard in gathered.local_shards
-            ]
-
-    assert torch.equal(
-        _torch(fused),
-        torch.stack([_torch(d) for d in want_drafts], dim=1).to(torch.int64),
-    )
-    # The one batched combine must reproduce the per-position combines
-    # exactly, not within a tolerance.
-    assert torch.equal(
-        _torch(fused_scores),
-        torch.stack([_torch(s) for s in want_scores], dim=1),
-    )
-
-
-def test_vocab_parallel_scores_combine_once_for_the_block(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The with_scores path runs one combine over the stacked pieces
-    after the loop, not one per position: the realized graph holds one
-    shard-axis reduction set for the whole block, and adds no
-    transpose over the plain path."""
-    config = _small_tp4_config()
-    head_weight = _head_weight_on(_TP4_MESH, _TP4_VOCAB)
-    hidden = torch.randn(BATCH * BLOCK, HIDDEN).to(torch.bfloat16)
-    anchors = torch.randint(0, _TP4_VOCAB, (BATCH,), dtype=torch.int32)
-    with default_device(_TP4_MESH):
-        drafter = DSparkDrafter(config, _TP4_MESH, rope=_rope())
-
-    with _eager():
-        block_hs = F.distributed_broadcast(_to_max(hidden), _TP4_MESH)
-        mesh_anchors = F.distributed_broadcast(_to_max(anchors), _TP4_MESH)
-        squeezes: list[object] = []
-        real_squeeze = F.squeeze
-
-        def counting_squeeze(*args: object, **kwargs: object) -> Tensor:
-            squeezes.append(args)
-            return real_squeeze(*args, **kwargs)
-
-        with monkeypatch.context() as patched:
-            patched.setattr(F, "squeeze", counting_squeeze)
-            bare = drafter.draft_vocab_parallel(
-                block_hs, head_weight, mesh_anchors
-            )
-        ctx = current_realization_context()
-        assert isinstance(ctx, EagerRealizationContext)
-        # The eager graph accumulates, so the plain call's ops come out
-        # of the delta the scored call adds to this snapshot.
-        plain_trace = str(ctx.graph)
-        drawn = drafter.draft_vocab_parallel(
-            block_hs, head_weight, mesh_anchors, with_scores=True
-        )
-        assert isinstance(drawn, tuple)
-        drafts, scores = drawn
-        scored_trace = str(ctx.graph)
-
-    # The drafts are unchanged with scores on versus off.
-    assert torch.equal(_torch(drafts), _torch(bare).to(torch.int64))
-    assert tuple(_torch(scores).shape) == (BATCH, BLOCK)
-    # The combine's own ops: one exp and one log for the whole block,
-    # where the per-position path ran one per position.
-    assert scored_trace.count("mo.exp") - plain_trace.count("mo.exp") == 1
-    assert scored_trace.count("mo.log") - plain_trace.count("mo.log") == 1
-    # The combine moves no axis of its own: no permute reaches the
-    # graph. The with_scores branch's extra operand transposes over the
-    # plain call come from the fused pieces op taking no matmul
-    # epilogue; the old per-position path carried the same set.
-    assert "mo.permute" not in scored_trace
-    # Main's plain path squeezes only the drafted ids, once per shard and
-    # step; the scored path squeezes the step maxima outside the argmax.
-    assert len(squeezes) == BLOCK * len(_TP4_MESH.devices), len(squeezes)
-
-
 def test_a_tp4_per_row_verify_places_the_lengths_on_the_mesh() -> None:
     """A TP mesh with dp == 1 still broadcasts the verify lengths.
 
@@ -2099,10 +1748,8 @@ def test_a_tp4_per_row_verify_places_the_lengths_on_the_mesh() -> None:
             hidden,
             row_offsets,
             verify_lengths,
-            None,
             return_n_logits,
             _TP4_MESH,
-            1,
         )
         got = as_tensors(var_h)
 
@@ -2127,7 +1774,6 @@ def test_a_tp4_per_row_verify_places_the_lengths_on_the_mesh() -> None:
             verify_lengths: Tensor,
             return_n_logits: Tensor,
             mesh: DeviceMesh,
-            data_parallel_degree: int = 1,
             live_ends: Tensor | None = None,
         ) -> tuple[Tensor, Tensor]:
             seen.append(verify_lengths)
@@ -2137,7 +1783,6 @@ def test_a_tp4_per_row_verify_places_the_lengths_on_the_mesh() -> None:
                 verify_lengths,
                 return_n_logits,
                 mesh,
-                data_parallel_degree,
                 live_ends,
             )
 

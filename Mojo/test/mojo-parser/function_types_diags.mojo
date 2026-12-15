@@ -246,6 +246,15 @@ def refined_var_access(var x: Int) __accesses(imm x):
     pass
 
 
+struct RefinedAccessRegisterValue(RegisterPassable):
+    var value: Int
+
+
+# expected-error @below {{'var' arguments are always mutable and cannot have refined access specifications}}
+def refined_register_var_access(var x: RefinedAccessRegisterValue) __accesses(imm x):
+    pass
+
+
 # expected-error @below {{'out' arguments cannot have refined access specifications}}
 def refined_out_access(out x: Int) __accesses(imm x):
     pass

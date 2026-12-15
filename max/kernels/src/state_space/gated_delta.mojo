@@ -1548,7 +1548,7 @@ def gated_delta_conv_replay_gpu[
             if src < 0 or src >= Int(plan_rows):
                 return
             value = Scalar[state_dtype](
-                window[unsafe_offset=src * _conv_dim + channel_read_idx].cast[
+                window.unsafe_offset(src * _conv_dim + channel_read_idx)[].cast[
                     state_dtype
                 ]()
             )

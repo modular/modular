@@ -182,7 +182,7 @@ def test_discovery_finds_the_known_tokenizers() -> None:
     # loss of coverage; extend it when an architecture is added.
     assert {
         "gemma4",
-        "idefics3",
+        "idefics3_modulev3",
         "kimik2_5",
         "kimik2_5_modulev3",
         "qwen2_5vl",

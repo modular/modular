@@ -116,6 +116,8 @@ def _driver(
         _vocab_size=_VOCAB,
         _skips_draft_rows=False,
         _head_free_scores=True,
+        _replica_heads=False,
+        _replica_probs=False,
         num_draft_steps=_K,
         data_parallel_degree=1,
         devices=[_CPU],

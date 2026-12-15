@@ -199,7 +199,7 @@ Add the following code to your `vector_addition.mojo` file:
 from max.gpu import block_idx, thread_idx
 
 def print_threads():
-    """Print thread IDs."""
+    """Prints thread IDs."""
 
     print(block_idx.x, thread_idx.x, sep="\t")
 ```
@@ -221,7 +221,7 @@ from max.gpu import block_idx, thread_idx
 
 
 def print_threads():
-    """Print thread IDs."""
+    """Prints thread IDs."""
 
     print(block_idx.x, thread_idx.x, sep="\t")
 
@@ -393,7 +393,7 @@ components of the thread block and thread indices for each thread.
 
 ```mojo title="vector_addition.mojo"
 def print_threads():
-    """Print thread IDs."""
+    """Prints thread IDs."""
 
     print(
         block_idx.x,
@@ -697,7 +697,7 @@ def vector_addition(
     rhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
     out_tensor: MutTileTensor[float_dtype, type_of(layout), MutUntrackedOrigin],
 ):
-    """Calculate the element-wise sum of two vectors on the GPU."""
+    """Calculates the element-wise sum of two vectors on the GPU."""
 
     # Calculate the index of the vector element for the thread to process
     var tid = block_idx.x * block_dim.x + thread_idx.x
@@ -809,7 +809,7 @@ def vector_addition(
     rhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
     out_tensor: MutTileTensor[float_dtype, type_of(layout), MutUntrackedOrigin],
 ):
-    """Calculate the element-wise sum of two vectors on the GPU."""
+    """Calculates the element-wise sum of two vectors on the GPU."""
 
     # Calculate the index of the vector element for the thread to process
     var tid = block_idx.x * block_dim.x + thread_idx.x

@@ -25,7 +25,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass
-from typing import Any, Literal, NamedTuple, ParamSpec, TypeVar, cast
+from typing import Any, Literal, NamedTuple, ParamSpec, TypeVar, cast, overload
 
 import numpy as np
 from max._core.dialects import builtin, kgen, mo
@@ -1265,6 +1265,100 @@ def indexer_k_norm_quant_store(
     )
 
 
+def _check_indexer_k_operands(
+    op_name: str,
+    kv_collection: PagedCacheValues,
+    keys: TensorValue,
+    k_norm_weight: TensorValue,
+    k_norm_bias: TensorValue,
+    *,
+    key_col_offset: int,
+) -> tuple[BufferValue, TensorValue, TensorValue]:
+    """Checks the key-side operands of the indexer key-store ops.
+
+    Returns:
+        The cache's ``kv_scales``, ``scales_page_stride``, and
+        ``scales_lookup_table``.
+
+    Raises:
+        ValueError: If ``keys`` is not a rank-2 BF16 tensor, if
+            ``k_norm_weight`` or ``k_norm_bias`` is not rank 1, if ``keys``
+            has a static width other than ``key_col_offset + 128``, or if
+            ``kv_collection`` lacks its scale operands.
+    """
+    _check_rank(2, keys=keys)
+    _check_dtype(DType.bfloat16, keys=keys)
+    _check_rank(1, k_norm_weight=k_norm_weight, k_norm_bias=k_norm_bias)
+    if (
+        isinstance(keys.shape[1], StaticDim)
+        and int(keys.shape[1]) != key_col_offset + 128
+    ):
+        raise ValueError(
+            f"an index key is 128 channels at offset {key_col_offset}; got a"
+            f" {int(keys.shape[1])}-wide operand"
+        )
+    kv_scales = kv_collection.kv_scales
+    scales_page_stride = kv_collection.scales_page_stride
+    scales_lookup_table = kv_collection.scales_lookup_table
+    if (
+        kv_scales is None
+        or scales_page_stride is None
+        or scales_lookup_table is None
+    ):
+        raise ValueError(f"{op_name} needs a cache with scales")
+    return kv_scales, scales_page_stride, scales_lookup_table
+
+
+def _check_indexer_ssmax_operands(
+    positions: TensorValue, ssmax_s: TensorValue, ssmax_b: TensorValue
+) -> None:
+    """Checks the SSMax operands of the indexer query ops.
+
+    Raises:
+        ValueError: If ``ssmax_s`` or ``ssmax_b`` is not BF16, or if
+            ``positions`` is not uint32.
+    """
+    _check_dtype(DType.bfloat16, ssmax_s=ssmax_s, ssmax_b=ssmax_b)
+    _check_dtype(DType.uint32, positions=positions)
+
+
+def _indexer_q_operands(
+    q: TensorValue,
+    freqs_cis: TensorValue,
+    input_row_offsets: TensorValue,
+    start_pos: TensorValue,
+    *,
+    rope_dim: int,
+) -> TensorValue:
+    """Checks the query-side operands of the indexer query ops.
+
+    Returns:
+        ``freqs_cis`` on the device of ``q``.
+
+    Raises:
+        ValueError: If ``q`` is not a rank-3 BF16 tensor, if
+            ``input_row_offsets`` or ``start_pos`` is not uint32, or if
+            ``rope_dim`` is nonzero and ``freqs_cis`` is not BF16 or not
+            ``rope_dim`` columns wide.
+    """
+    _check_rank(3, q=q)
+    _check_dtype(DType.bfloat16, q=q)
+    _check_dtype(
+        DType.uint32, input_row_offsets=input_row_offsets, start_pos=start_pos
+    )
+    if rope_dim:
+        _check_dtype(DType.bfloat16, freqs_cis=freqs_cis)
+        if int(freqs_cis.shape[1]) != rope_dim:
+            raise ValueError(
+                f"freqs_cis is {freqs_cis.shape[1]} wide; rope_dim={rope_dim}"
+            )
+    # As in `rope_ragged`: a cross-device table must be materialized on the
+    # kernel's device rather than fused in as a view.
+    if freqs_cis.device != q.device:
+        freqs_cis = freqs_cis.to(q.device)
+    return freqs_cis
+
+
 @_rejects_split_head_dims
 def indexer_k_quantize_store(
     kv_collection: PagedCacheValues,
@@ -1328,23 +1422,16 @@ def indexer_k_quantize_store(
         ValueError: If ``kv_collection`` lacks ``kv_scales``,
             ``scales_page_stride``, or ``scales_lookup_table``.
     """
-    _check_rank(2, keys=keys)
-    _check_dtype(DType.bfloat16, keys=keys)
-    _check_rank(1, k_norm_weight=k_norm_weight, k_norm_bias=k_norm_bias)
-    if (
-        isinstance(keys.shape[1], StaticDim)
-        and int(keys.shape[1]) != key_col_offset + 128
-    ):
-        raise ValueError(
-            f"an index key is 128 channels at offset {key_col_offset}; got a"
-            f" {int(keys.shape[1])}-wide operand"
+    kv_scales, scales_page_stride, scales_lookup_table = (
+        _check_indexer_k_operands(
+            "indexer_k_quantize_store",
+            kv_collection,
+            keys,
+            k_norm_weight,
+            k_norm_bias,
+            key_col_offset=key_col_offset,
         )
-    if (
-        kv_collection.kv_scales is None
-        or kv_collection.scales_page_stride is None
-        or kv_collection.scales_lookup_table is None
-    ):
-        raise ValueError("indexer_k_quantize_store needs a cache with scales")
+    )
     ops.inplace_custom(
         "indexer.k.quantize_store.fp8.paged.ragged",
         device=keys.device,
@@ -1357,9 +1444,9 @@ def indexer_k_quantize_store(
             input_row_offsets,
             kv_collection.max_prompt_length,
             kv_collection.max_cache_length,
-            kv_collection.kv_scales,
-            kv_collection.scales_page_stride,
-            kv_collection.scales_lookup_table,
+            kv_scales,
+            scales_page_stride,
+            scales_lookup_table,
             layer_idx,
             k_norm_weight,
             k_norm_bias,
@@ -1406,21 +1493,9 @@ def _indexer_q_quantize(
         ValueError: If a shared operand has the wrong rank or dtype, or if the
             RoPE table is not ``rope_dim`` wide.
     """
-    _check_rank(3, q=q)
-    _check_dtype(DType.bfloat16, q=q)
-    _check_dtype(
-        DType.uint32, input_row_offsets=input_row_offsets, start_pos=start_pos
+    freqs_cis = _indexer_q_operands(
+        q, freqs_cis, input_row_offsets, start_pos, rope_dim=rope_dim
     )
-    if rope_dim:
-        _check_dtype(DType.bfloat16, freqs_cis=freqs_cis)
-        if int(freqs_cis.shape[1]) != rope_dim:
-            raise ValueError(
-                f"freqs_cis is {freqs_cis.shape[1]} wide; rope_dim={rope_dim}"
-            )
-    # As in `rope_ragged`: a cross-device table must be materialized on the
-    # kernel's device rather than fused in as a view.
-    if freqs_cis.device != q.device:
-        freqs_cis = freqs_cis.to(q.device)
     result = ops.custom(
         op_name,
         device=q.device,
@@ -1488,8 +1563,7 @@ def indexer_q_ssmax_rope_quantize(
         ValueError: If ``rope_dim`` is nonzero and ``freqs_cis`` is not BF16
             or not ``rope_dim`` columns wide.
     """
-    _check_dtype(DType.bfloat16, ssmax_s=ssmax_s, ssmax_b=ssmax_b)
-    _check_dtype(DType.uint32, positions=positions)
+    _check_indexer_ssmax_operands(positions, ssmax_s, ssmax_b)
     return _indexer_q_quantize(
         "indexer.q.ssmax_rope_quantize.fp8",
         q,
@@ -1500,6 +1574,152 @@ def indexer_q_ssmax_rope_quantize(
         scales_dtype=DType.float8_e8m0fnu,
         rope_dim=rope_dim,
     )
+
+
+@_rejects_split_head_dims
+def indexer_qk_ssmax_rope_quantize_store(
+    q: TensorValue,
+    positions: TensorValue,
+    ssmax_s: TensorValue,
+    ssmax_b: TensorValue,
+    kv_collection: PagedCacheValues,
+    keys: TensorValue,
+    k_norm_weight: TensorValue,
+    k_norm_bias: TensorValue,
+    k_norm_epsilon: float,
+    freqs_cis: TensorValue,
+    input_row_offsets: TensorValue,
+    start_pos: TensorValue,
+    layer_idx: TensorValue,
+    quantization_granularity: int,
+    *,
+    rope_dim: int,
+    key_col_offset: int = 0,
+) -> tuple[TensorValue, TensorValue]:
+    """Runs the query and key indexer epilogues on the same rows in one launch.
+
+    This is :func:`indexer_q_ssmax_rope_quantize` and
+    :func:`indexer_k_quantize_store` as one op, and it refuses every operand
+    either of them refuses.
+
+    The results are bit-identical to the two ops: the query and its scales
+    as :func:`indexer_q_ssmax_rope_quantize` returns them, and the keys and
+    their scales stored in ``kv_collection`` as
+    :func:`indexer_k_quantize_store` stores them. Both halves read the same
+    ``freqs_cis``, ``input_row_offsets`` and ``start_pos``, and rotate the
+    same ``rope_dim`` columns. A row at offset ``j`` within request ``b``
+    uses RoPE position ``start_pos[b] + j``, and its key is stored at cache
+    position ``cache_lengths[b] + j``. The op skips rows at or past
+    ``input_row_offsets[-1]``: it leaves their query and scales unwritten
+    and does not store their keys.
+
+    The op requires a GPU with 32-lane warps.
+
+    Args:
+        q: The BF16 query projection, ``[rows, heads, 128]``.
+        positions: The uint32 absolute position of each row for SSMax,
+            ``[rows]``.
+        ssmax_s: The BF16 SSMax scale of each head, ``[heads]``.
+        ssmax_b: The BF16 SSMax bias of each head, ``[heads]``.
+        kv_collection: The indexer's paged key cache, with FP8 E4M3 blocks and
+            float32 scales. Its ``kv_scales``, ``scales_page_stride``, and
+            ``scales_lookup_table`` must be set.
+        keys: The BF16 key projection, ``[rows, key_col_offset + 128]``. The
+            key is the last 128 columns.
+        k_norm_weight: The key LayerNorm scale weight, ``[128]``.
+        k_norm_bias: The key LayerNorm bias weight, ``[128]``.
+        k_norm_epsilon: The key LayerNorm epsilon.
+        freqs_cis: The BF16 interleaved RoPE table, ``[positions, rope_dim]``.
+            The op copies it to the device of ``q`` when it is on another
+            device.
+        input_row_offsets: The uint32 ragged row offsets, ``[batch + 1]``.
+        start_pos: The uint32 RoPE start position of each request,
+            ``[batch]``, with at least one entry per request.
+        layer_idx: The uint32 scalar that selects the cache layer.
+        quantization_granularity: The number of channels each stored key
+            scale covers. It must be ``128``.
+        rope_dim: The number of leading columns of each query head and each
+            key to rotate, at most 128. ``0`` rotates none. It must be a
+            multiple of 128 divided by the GPU's warp size, which is 4 on the
+            32-lane warp the op requires.
+        key_col_offset: The column of ``keys`` where the key starts, which is
+            the width of the columns before it in a merged projection.
+            Defaults to ``0``.
+
+    Returns:
+        A tuple of the FP8 E4M3 queries, ``[rows, heads, 128]``, and their
+        E8M0 scales, ``[rows, heads]``, both on the device of ``q``.
+
+    Raises:
+        ValueError: If the cache's key and value head dims differ.
+        ValueError: If ``q`` is not a rank-3 BF16 tensor, or ``keys`` is not
+            a rank-2 BF16 tensor.
+        ValueError: If ``ssmax_s`` or ``ssmax_b`` is not BF16.
+        ValueError: If ``positions``, ``input_row_offsets``, or ``start_pos``
+            is not uint32.
+        ValueError: If ``k_norm_weight`` or ``k_norm_bias`` is not rank 1.
+        ValueError: If ``rope_dim`` is nonzero and ``freqs_cis`` is not BF16
+            or not ``rope_dim`` columns wide.
+        ValueError: If ``keys`` has a static width other than
+            ``key_col_offset + 128``.
+        ValueError: If ``kv_collection`` lacks ``kv_scales``,
+            ``scales_page_stride``, or ``scales_lookup_table``.
+    """
+    _check_indexer_ssmax_operands(positions, ssmax_s, ssmax_b)
+    # The key checks run before the query operands, which can stage a
+    # ``freqs_cis`` transfer, so a rejected call leaves the graph unchanged.
+    kv_scales, scales_page_stride, scales_lookup_table = (
+        _check_indexer_k_operands(
+            "indexer_qk_ssmax_rope_quantize_store",
+            kv_collection,
+            keys,
+            k_norm_weight,
+            k_norm_bias,
+            key_col_offset=key_col_offset,
+        )
+    )
+    freqs_cis = _indexer_q_operands(
+        q, freqs_cis, input_row_offsets, start_pos, rope_dim=rope_dim
+    )
+    result = ops.inplace_custom(
+        "indexer.qk.ssmax_rope_quantize_store.fp8.paged.ragged",
+        device=q.device,
+        values=[
+            q,
+            positions,
+            ssmax_s,
+            ssmax_b,
+            keys,
+            kv_collection.kv_blocks,
+            kv_collection.page_stride,
+            kv_collection.cache_lengths,
+            kv_collection.lookup_table,
+            input_row_offsets,
+            kv_collection.max_prompt_length,
+            kv_collection.max_cache_length,
+            kv_scales,
+            scales_page_stride,
+            scales_lookup_table,
+            layer_idx,
+            k_norm_weight,
+            k_norm_bias,
+            ops.constant(k_norm_epsilon, DType.float32, device=DeviceRef.CPU()),
+            freqs_cis,
+            start_pos,
+        ],
+        out_types=[
+            TensorType(DType.float8_e4m3fn, q.shape, device=q.device),
+            TensorType(
+                DType.float8_e8m0fnu, [q.shape[0], q.shape[1]], device=q.device
+            ),
+        ],
+        parameters={
+            "quantization_granularity": quantization_granularity,
+            "rope_dim": rope_dim,
+            "key_col_offset": key_col_offset,
+        },
+    )
+    return result[0].tensor, result[1].tensor
 
 
 def indexer_q_rope_quantize(
@@ -4744,10 +4964,10 @@ def _mla_fp8_index_top_k(
         "quantization_granularity": quantization_granularity,
         "mask_str": mask_str,
     }
-    # Set only when asked for, so the graphs of the models that leave it off
-    # are unchanged.
-    if deterministic:
-        parameters["deterministic"] = True
+    # The kernels default it to True, so only an opt-out is named. That leaves
+    # the graphs of the models that take the default unchanged.
+    if not deterministic:
+        parameters["deterministic"] = False
     if own_group:
         if kpool < 2:
             raise ValueError("own_group needs a pooled (kpool > 1) selection.")
@@ -4814,7 +5034,7 @@ def mla_fp8_index_top_k(
     mask_variant: MHAMaskVariant = MHAMaskVariant.CAUSAL_MASK,
     kpool: int = 1,
     *,
-    deterministic: bool = False,
+    deterministic: bool = True,
     own_group: bool = False,
 ) -> TensorValue:
     """Selects each token's top-k cached keys from an FP8 indexer cache.
@@ -4851,7 +5071,8 @@ def mla_fp8_index_top_k(
             run to run, and so can which of several keys tied at the threshold
             the op keeps. The column order changes the float32 summation order
             of ops that reduce over the columns, such as the sparse MLA ops.
-            Defaults to ``False``.
+            ``False`` also lets a few-row, long-context selection take a
+            faster kernel that gives up this guarantee. Defaults to ``True``.
         own_group: Whether to leave out the pool that the query's last visible
             token falls in, so the candidates are the pools strictly before
             the query's own group. Requires ``kpool`` greater than 1. For a
@@ -4976,7 +5197,7 @@ def mla_fp8_index_top_k_with_physical(
     quantization_granularity: int,
     mask_variant: MHAMaskVariant = MHAMaskVariant.CAUSAL_MASK,
     *,
-    deterministic: bool = False,
+    deterministic: bool = True,
 ) -> tuple[TensorValue, TensorValue]:
     """Selects each token's top-k keys as positions and MLA cache rows.
 
@@ -5007,7 +5228,7 @@ def mla_fp8_index_top_k_with_physical(
             ``MHAMaskVariant.NULL_MASK``. Defaults to ``CAUSAL_MASK``.
         deterministic: Whether the same input always returns the same keys in
             the same columns, as for :func:`mla_fp8_index_top_k`. Defaults to
-            ``False``.
+            ``True``.
 
     Returns:
         A tuple of the logical positions and the physical rows. The
@@ -5059,7 +5280,7 @@ def mla_fp8_index_top_k_physical(
     quantization_granularity: int,
     mask_variant: MHAMaskVariant = MHAMaskVariant.CAUSAL_MASK,
     *,
-    deterministic: bool = False,
+    deterministic: bool = True,
 ) -> TensorValue:
     """Selects each token's top-k keys and returns their MLA cache rows.
 
@@ -5091,7 +5312,7 @@ def mla_fp8_index_top_k_physical(
             ``MHAMaskVariant.NULL_MASK``. Defaults to ``CAUSAL_MASK``.
         deterministic: Whether the same input always returns the same rows in
             the same columns, as for :func:`mla_fp8_index_top_k`. Defaults to
-            ``False``.
+            ``True``.
 
     Returns:
         The int32 physical rows, ``[total_seq_len, top_k]``, ``-1`` past a
@@ -9491,6 +9712,9 @@ def mla_prefill_decode_graph(
     kv_norm_multiply_before_cast: bool = False,
     index_kpool_own_group: bool = False,
     sparse_indices_window: bool = False,
+    ssmax_log: TensorValue | None = None,
+    ssmax_s: TensorValue | None = None,
+    ssmax_b: TensorValue | None = None,
 ) -> TensorValue:
     """Computes MLA prefill or decode attention over a paged latent cache.
 
@@ -9612,6 +9836,15 @@ def mla_prefill_decode_graph(
             result is the same. Requires ``sparse_indices``, BF16 weights, a
             plain top-k row layout, a stride that is a multiple of 128, and a
             cache that isn't NVFP4. Defaults to ``False``.
+        ssmax_log: Each row's ``log(pos + 1)`` for SSMax, bfloat16,
+            ``[total_seq_len]``. Set it with ``ssmax_s`` and ``ssmax_b`` and
+            pass ``q`` unscaled: the op multiplies each head of ``q`` by
+            ``bf16(ssmax_log * ssmax_s + ssmax_b)`` (one fused multiply-add,
+            as the graph compiler fuses ``scale_by_log``), which a decode step
+            does inside its absorbed-query launch. Requires the sparse op with
+            BF16 weights and an FP8 cache. Defaults to ``None``.
+        ssmax_s: Each head's SSMax scale, bfloat16, ``[num_heads]``.
+        ssmax_b: Each head's SSMax bias, bfloat16, ``[num_heads]``.
 
     Returns:
         The attention output, ``[total_seq_len, num_heads, v_head_dim]``, in
@@ -9646,6 +9879,9 @@ def mla_prefill_decode_graph(
             cache.
         ValueError: If ``sparse_indices_window`` is set on a call that does
             not meet its requirements.
+        ValueError: If only some of ``ssmax_log``, ``ssmax_s`` and ``ssmax_b``
+            are set, one is not a bfloat16 vector, or the call does not
+            resolve to the sparse op with BF16 weights and an FP8 cache.
     """
     _validate_mla_prefill_decode_graph_inputs(
         q,
@@ -9687,6 +9923,27 @@ def mla_prefill_decode_graph(
                 f" {output_gate.shape[1]}"
             )
         parameters["has_output_gate"] = True
+
+    ssmax_operands = (ssmax_log, ssmax_s, ssmax_b)
+    has_ssmax = ssmax_log is not None
+    if any(v is not None for v in ssmax_operands) and not all(
+        v is not None for v in ssmax_operands
+    ):
+        raise ValueError(
+            "ssmax_log, ssmax_s and ssmax_b are set together or not at all"
+        )
+    if has_ssmax:
+        for name, operand in zip(
+            ("ssmax_log", "ssmax_s", "ssmax_b"), ssmax_operands, strict=True
+        ):
+            assert operand is not None
+            if operand.dtype != DType.bfloat16 or operand.rank != 1:
+                raise ValueError(
+                    f"{name} must be a bfloat16 vector, got {operand.dtype}"
+                    f" of rank {operand.rank}"
+                )
+        # Emitted only when set, so every other caller's op is unchanged.
+        parameters["has_ssmax"] = True
 
     input_values: MutableSequence[Value[Any]] = [q]
     if folds_output_gate:
@@ -9791,6 +10048,14 @@ def mla_prefill_decode_graph(
         parameters["nvfp4_convert_max_rows"] = (
             nvfp4_mla_prefill_convert_max_rows()
         )
+    if has_ssmax and (
+        op_name != "attention.mla.graph.prefill.decode.paged.sparse"
+        or kv_params.dtype != DType.float8_e4m3fn
+    ):
+        raise ValueError(
+            "ssmax_log needs the sparse op with BF16 weights and an FP8"
+            f" cache; {op_name} over a {kv_params.dtype} cache cannot take it"
+        )
     if sparse_split_rows_per_request:
         if op_name != "attention.mla.graph.prefill.decode.paged.sparse":
             raise ValueError(
@@ -9823,6 +10088,12 @@ def mla_prefill_decode_graph(
         input_values.append(
             _mixed_step_split_value(kv_collection.mixed_step_split)
         )
+    if op_name == "attention.mla.graph.prefill.decode.paged.sparse":
+        # The sparse op always takes the three SSMax operands. Absent ones
+        # reuse `kv`, a bf16 operand the op never reads for them, so a call
+        # without SSMax stages no extra ops.
+        for operand in ssmax_operands:
+            input_values.append(operand if operand is not None else kv)
 
     return ops.inplace_custom(
         op_name,
@@ -11344,6 +11615,85 @@ def moe_router_group_limited(
     return (results[0].tensor, results[1].tensor)
 
 
+def moe_router_softmax_single_group(
+    expert_logits: TensorValue,
+    expert_bias: TensorValue,
+    n_routed_experts: int,
+    n_experts_per_tok: int,
+    norm_weights: bool,
+    routed_scaling_factor: float,
+) -> tuple[TensorValue, TensorValue]:
+    """Softmaxes each token's logits and selects its top-k experts.
+
+    Equal to :func:`moe_router_group_limited` with ``n_groups=1`` on
+    ``softmax(expert_logits, axis=-1)``, computed in one launch: each token's
+    warp softmaxes its row, then selects from it, so no softmax launch runs
+    first. The row must be 128 wide. The op requires a GPU.
+
+    Args:
+        expert_logits: The logit of each expert for each token, float32,
+            ``[num_tokens, 128]``.
+        expert_bias: The selection bias of each expert, ``[128]``.
+        n_routed_experts: The total number of experts, 128.
+        n_experts_per_tok: The number of experts selected per token.
+        norm_weights: Whether to normalize each token's selected weights to
+            sum to 1 before scaling.
+        routed_scaling_factor: The factor multiplied into every weight after
+            normalization.
+
+    Returns:
+        The int32 expert indices and the float32 expert weights, each
+        ``[num_tokens, n_experts_per_tok]``.
+
+    Raises:
+        ValueError: If ``expert_bias`` is not rank 1 or does not match the
+            logits' expert count, or if the logits are not float32.
+    """
+    if expert_bias.rank != 1:
+        raise ValueError(
+            f"expected expert_bias of rank 1 but got {expert_bias.rank}"
+        )
+    if expert_bias.shape[0] != expert_logits.shape[1]:
+        raise ValueError(
+            "expected expert_bias of shape [num_experts] but got"
+            f" {expert_bias.shape}"
+        )
+    if expert_logits.dtype != DType.float32:
+        raise ValueError(
+            f"expected float32 logits but got {expert_logits.dtype}"
+        )
+
+    results = ops.custom(
+        "moe.single.group.router.softmax",
+        device=expert_logits.device,
+        values=[
+            expert_logits,
+            expert_bias,
+            ops.constant(
+                routed_scaling_factor, DType.float32, device=DeviceRef.CPU()
+            ),
+        ],
+        out_types=[
+            TensorType(
+                dtype=DType.int32,
+                shape=[expert_logits.shape[0], n_experts_per_tok],
+                device=expert_logits.device,
+            ),
+            TensorType(
+                dtype=expert_logits.dtype,
+                shape=[expert_logits.shape[0], n_experts_per_tok],
+                device=expert_logits.device,
+            ),
+        ],
+        parameters={
+            "n_routed_experts": n_routed_experts,
+            "n_experts_per_tok": n_experts_per_tok,
+            "norm_weights": norm_weights,
+        },
+    )
+    return (results[0].tensor, results[1].tensor)
+
+
 def moe_single_group_router_packed(
     expert_scores: TensorValue,
     expert_bias: TensorValue,
@@ -12455,10 +12805,6 @@ def _router_gate_mixed_gemv(
     """
     # This docstring is also the public doc of
     # ``max.nn.kernels.router_gate_mixed_gemv``, which wraps this builder.
-    # ``max_private``'s legacy Graph API gate
-    # (``minimax_m3/layers/moe_gate.py``) calls this builder directly on
-    # ``TensorValue`` arguments, without a wrapper, so a rename has to update
-    # that caller.
     _check_rank(2, hidden_states=hidden_states, gate_weight=gate_weight)
     _check_dtype(DType.bfloat16, hidden_states=hidden_states)
     if gate_weight.dtype not in (DType.float32, DType.bfloat16):
@@ -20846,6 +21192,12 @@ def top_k_per_row(
     return values.tensor, indices.tensor
 
 
+def _sampler_parameters(deterministic: bool) -> dict[str, bool] | None:
+    # The op defaults to True, so only an opt-out is named. That leaves the
+    # graphs that take the default unchanged.
+    return None if deterministic else {"deterministic": False}
+
+
 def topk_fused_sampling(
     logits: TensorValue,
     top_k: TensorValueLike,
@@ -20856,6 +21208,7 @@ def topk_fused_sampling(
     top_p: TensorValueLike = 1.0,
     min_p: TensorValueLike | None = None,
     seed: TensorValueLike = 0,
+    deterministic: bool = True,
 ) -> TensorValue:
     """Performs top-k sampling with temperature scaling.
 
@@ -20875,6 +21228,9 @@ def topk_fused_sampling(
             [batch_size]. Tokens with probability below
             ``min_p * max_prob`` are zeroed before sampling.
         seed: Seed for the random number generator. Can be a scalar or tensor.
+        deterministic: Whether the GPU sampler takes its deterministic path.
+            ``False`` lets it take a faster path that gives up that
+            guarantee. The CPU sampler ignores it. Defaults to ``True``.
 
     Returns:
         Sampled tokens tensor of shape [batch_size, 1].
@@ -21002,6 +21358,7 @@ def topk_fused_sampling(
                 dtype=DType.int64, shape=batch_shape + [1], device=device
             )
         ],
+        parameters=_sampler_parameters(deterministic),
     )[0].tensor
 
 
@@ -21012,6 +21369,7 @@ def topk_fused_sampling_with_dist(
     temperature: TensorValue,
     top_p: TensorValue,
     seed: TensorValue,
+    deterministic: bool = True,
 ) -> tuple[TensorValue, TensorValue]:
     """Samples a token per row and returns the distribution it came from.
 
@@ -21035,6 +21393,8 @@ def topk_fused_sampling_with_dist(
             clamped, collapsing the row to its argmax.
         top_p: Per-row nucleus threshold ``[rows]``, float32.
         seed: Per-row RNG seed ``[rows]``, uint64.
+        deterministic: Whether the sampler takes its deterministic path, as
+            for :func:`topk_fused_sampling`. Defaults to ``True``.
 
     Returns:
         ``(token_ids, distribution)``: int64 ``[rows]`` and float32
@@ -21083,6 +21443,7 @@ def topk_fused_sampling_with_dist(
             TensorType(dtype=DType.int64, shape=[rows], device=device),
             TensorType(dtype=DType.float32, shape=logits.shape, device=device),
         ],
+        parameters=_sampler_parameters(deterministic),
     )
     return results[0].tensor, results[1].tensor
 
@@ -21359,9 +21720,33 @@ def gumbel_argmax_from_residual(
     )[0].tensor
 
 
+@overload
 def argmax_with_bias(
-    logits: TensorValue, bias: TensorValue, *, position: int
-) -> TensorValue:
+    logits: TensorValue,
+    bias: TensorValue,
+    *,
+    position: int,
+    with_score: Literal[False] = False,
+) -> TensorValue: ...
+
+
+@overload
+def argmax_with_bias(
+    logits: TensorValue,
+    bias: TensorValue,
+    *,
+    position: int,
+    with_score: Literal[True],
+) -> tuple[TensorValue, TensorValue]: ...
+
+
+def argmax_with_bias(
+    logits: TensorValue,
+    bias: TensorValue,
+    *,
+    position: int,
+    with_score: bool = False,
+) -> TensorValue | tuple[TensorValue, TensorValue]:
     """Takes each row's argmax of one position's logits plus a bias.
 
     Computes ``argmax(logits[:, position, :].cast(float32) +
@@ -21372,13 +21757,22 @@ def argmax_with_bias(
     caller that walks the positions of a ``[rows, positions, vocab]`` tensor
     never relays it out. GPU-only.
 
+    With ``with_score``, returns ``(ids, scores)``, the scores fused into the
+    same scan. For a row whose float32 sum has a finite maximum the score is
+    the one ``top_token_logit`` gives for that sum; a row whose sum holds
+    ``+inf`` or has no finite element scores ``+inf``, a rule of this op's
+    own, since ``top_token_logit`` skips ``+inf`` elements. Without it,
+    returns the ids alone and the kernel never touches the score output.
+
     Args:
         logits: ``[rows, positions, vocab_size]`` logits.
         bias: ``[rows, vocab_size]`` bias.
         position: The position of ``logits`` to read.
+        with_score: Also return the per-row score.
 
     Returns:
-        The argmax per row, ``int64 [rows]``.
+        The argmax per row, ``int64 [rows]``, or with ``with_score`` the
+        pair ``(ids, scores)`` with the scores ``float32 [rows]``.
 
     Raises:
         ValueError: If the ranks are wrong, the position is out of range, or
@@ -21397,7 +21791,7 @@ def argmax_with_bias(
             f"position {position} is outside the {int(positions)} positions"
         )
 
-    return ops.custom(
+    results = ops.custom(
         "sampler.argmax_with_bias",
         device=logits.device,
         values=[
@@ -21410,9 +21804,20 @@ def argmax_with_bias(
                 dtype=DType.int64,
                 shape=[logits.shape[0]],
                 device=logits.device,
-            )
+            ),
+            # Without the score the kernel never touches this output, so
+            # it has no rows.
+            TensorType(
+                dtype=DType.float32,
+                shape=[logits.shape[0] if with_score else 0],
+                device=logits.device,
+            ),
         ],
-    )[0].tensor
+        parameters={"with_score": with_score},
+    )
+    if with_score:
+        return results[0].tensor, results[1].tensor
+    return results[0].tensor
 
 
 def top_token_logit(logits: TensorValue) -> TensorValue:
@@ -21455,53 +21860,6 @@ def top_token_logit(logits: TensorValue) -> TensorValue:
                 device=logits.device,
             ),
         ],
-    )[0].tensor
-
-
-def top_token_pieces(logits: TensorValue, start: int) -> TensorValue:
-    """Reduces each row to its top token's allgather pieces.
-
-    The pieces are the row max, the lowest index of the max plus
-    ``start`` (the shard's start in the joined vocabulary), and the
-    excluded mass ``sum(exp(l_j - max))`` over every element except one
-    top element, with tied maxima summed back minus one. Masked
-    ``-inf`` logits contribute nothing. Runs on CPU and GPU in one
-    launch.
-
-    Args:
-        logits: Logits ``[rows, vocab_size]``, float32 or bfloat16.
-        start: The shard's start in the joined vocabulary, added to
-            each row's local max index.
-
-    Returns:
-        The per-row pieces, float32 ``[rows, 3]`` in the column order
-        ``(max, index, excluded mass)``.
-
-    Raises:
-        ValueError: If the logits are not rank-2 floating-point.
-    """
-    if logits.rank != 2:
-        raise ValueError(
-            f"top_token_pieces requires rank-2 logits, got {logits.rank}"
-        )
-    if not logits.dtype.is_float():
-        raise ValueError(
-            f"top_token_pieces requires floating-point logits, got"
-            f" {logits.dtype}"
-        )
-
-    return ops.custom(
-        "spec.top_token_pieces",
-        device=logits.device,
-        values=[logits],
-        out_types=[
-            TensorType(
-                dtype=DType.float32,
-                shape=[logits.shape[0], Dim(3)],
-                device=logits.device,
-            ),
-        ],
-        parameters={"start": start},
     )[0].tensor
 
 
@@ -24023,6 +24381,118 @@ MEGA_MHC_COUNTERS = 1136
 the count."""
 
 
+def _mega_mhc(
+    x: TensorValue,
+    residual: TensorValue,
+    post: TensorValue,
+    comb: TensorValue,
+    previous_pre: TensorValue | None,
+    projection: TensorValue,
+    mix_scales: TensorValue,
+    mix_bias: TensorValue,
+    norm_weight: TensorValue,
+    hc_norm_eps: float,
+    hc_pre_eps: float,
+    hc_post_scale: float,
+    sinkhorn_eps: float,
+    sinkhorn_iters: int,
+    rms_norm_eps: float,
+) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue, TensorValue]:
+    """Runs one ``hyper_connection.mega_mhc``, shifted given ``previous_pre``.
+
+    Returns:
+        The new streams, the new site's ``pre``, ``post`` and ``comb``, and
+        the next sublayer's normalized input.
+
+    Raises:
+        ValueError: If a dtype, rank or device does not match, or the streams
+            are not four of a static width.
+    """
+    _check_rank(2, x=x, post=post)
+    _check_rank(3, residual=residual, comb=comb)
+    _check_dtype(
+        DType.bfloat16, x=x, residual=residual, norm_weight=norm_weight
+    )
+    _check_dtype(
+        DType.float32,
+        post=post,
+        comb=comb,
+        projection=projection,
+        mix_scales=mix_scales,
+        mix_bias=mix_bias,
+    )
+    _check_same_device(
+        x=x,
+        residual=residual,
+        post=post,
+        comb=comb,
+        projection=projection,
+        mix_scales=mix_scales,
+        mix_bias=mix_bias,
+        norm_weight=norm_weight,
+    )
+    if previous_pre is not None:
+        _check_rank(2, previous_pre=previous_pre)
+        _check_dtype(DType.float32, previous_pre=previous_pre)
+        _check_same_device(x=x, previous_pre=previous_pre)
+    hc_dim, hidden_dim = residual.shape[1], residual.shape[2]
+    if not isinstance(hidden_dim, StaticDim) or hc_dim != 4:
+        raise ValueError(
+            "expected four streams of a static width, got residual"
+            f" {residual.shape}"
+        )
+    hc_mult, hidden = 4, int(hidden_dim)
+    device = residual.device
+    rows = residual.shape[0]
+    results = ops.inplace_custom(
+        "hyper_connection.mega_mhc",
+        device=device,
+        values=[
+            x,
+            residual,
+            post,
+            ops.reshape(comb, [rows, hc_mult * hc_mult]),
+            # The unshifted collapse never reads this slot.
+            previous_pre if previous_pre is not None else post,
+            projection,
+            mix_scales,
+            mix_bias,
+            norm_weight,
+            ops.buffer_create(
+                BufferType(DType.uint64, [MEGA_MHC_COUNTERS], device=device),
+                init_value=0,
+            ),
+        ],
+        out_types=[
+            TensorType(DType.bfloat16, [rows, hc_mult, hidden], device),
+            TensorType(DType.float32, [rows, hc_mult], device),
+            TensorType(DType.float32, [rows, hc_mult], device),
+            TensorType(DType.float32, [rows, hc_mult * hc_mult], device),
+            TensorType(DType.bfloat16, [rows, hidden], device),
+        ],
+        parameters={
+            "hidden": hidden,
+            "shifted": previous_pre is not None,
+            "hc_norm_eps": hc_norm_eps,
+            "hc_pre_eps": hc_pre_eps,
+            "hc_post_scale": hc_post_scale,
+            "sinkhorn_eps": sinkhorn_eps,
+            "sinkhorn_iters": sinkhorn_iters,
+            "rms_norm_eps": rms_norm_eps,
+        },
+    )
+    new_residual, new_pre, new_post, new_comb, output = (
+        r.tensor for r in results
+    )
+    return (
+        new_residual,
+        new_pre,
+        new_post,
+        ops.reshape(new_comb, [rows, hc_mult, hc_mult]),
+        output,
+    )
+
+
 def mega_mhc(
     x: TensorValue,
     residual: TensorValue,
@@ -24080,79 +24550,99 @@ def mega_mhc(
         ValueError: If a dtype, rank or device does not match, or the streams
             are not four of a static width.
     """
-    _check_rank(2, x=x, post=post)
-    _check_rank(3, residual=residual, comb=comb)
-    _check_dtype(
-        DType.bfloat16, x=x, residual=residual, norm_weight=norm_weight
+    new_residual, _, new_post, new_comb, output = _mega_mhc(
+        x,
+        residual,
+        post,
+        comb,
+        None,
+        projection,
+        mix_scales,
+        mix_bias,
+        norm_weight,
+        hc_norm_eps,
+        hc_pre_eps,
+        hc_post_scale,
+        sinkhorn_eps,
+        sinkhorn_iters,
+        rms_norm_eps,
     )
-    _check_dtype(
-        DType.float32,
-        post=post,
-        comb=comb,
-        projection=projection,
-        mix_scales=mix_scales,
-        mix_bias=mix_bias,
-    )
-    _check_same_device(
-        x=x,
-        residual=residual,
-        post=post,
-        comb=comb,
-        projection=projection,
-        mix_scales=mix_scales,
-        mix_bias=mix_bias,
-        norm_weight=norm_weight,
-    )
-    hc_dim, hidden_dim = residual.shape[1], residual.shape[2]
-    if not isinstance(hidden_dim, StaticDim) or hc_dim != 4:
-        raise ValueError(
-            "expected four streams of a static width, got residual"
-            f" {residual.shape}"
-        )
-    hc_mult, hidden = 4, int(hidden_dim)
-    device = residual.device
-    rows = residual.shape[0]
-    results = ops.inplace_custom(
-        "hyper_connection.mega_mhc",
-        device=device,
-        values=[
-            x,
-            residual,
-            post,
-            ops.reshape(comb, [rows, hc_mult * hc_mult]),
-            # Read only by the shifted collapse.
-            post,
-            projection,
-            mix_scales,
-            mix_bias,
-            norm_weight,
-            ops.buffer_create(
-                BufferType(DType.uint64, [MEGA_MHC_COUNTERS], device=device),
-                init_value=0,
-            ),
-        ],
-        out_types=[
-            TensorType(DType.bfloat16, [rows, hc_mult, hidden], device),
-            TensorType(DType.float32, [rows, hc_mult], device),
-            TensorType(DType.float32, [rows, hc_mult], device),
-            TensorType(DType.float32, [rows, hc_mult * hc_mult], device),
-            TensorType(DType.bfloat16, [rows, hidden], device),
-        ],
-        parameters={
-            "hidden": hidden,
-            "shifted": False,
-            "hc_norm_eps": hc_norm_eps,
-            "hc_pre_eps": hc_pre_eps,
-            "hc_post_scale": hc_post_scale,
-            "sinkhorn_eps": sinkhorn_eps,
-            "sinkhorn_iters": sinkhorn_iters,
-            "rms_norm_eps": rms_norm_eps,
-        },
-    )
-    new_residual, _, new_post, new_comb, output = (r.tensor for r in results)
-    return (
-        new_residual,
-        new_post,
-        ops.reshape(new_comb, [rows, hc_mult, hc_mult]),
-        output,
+    return new_residual, new_post, new_comb, output
+
+
+def mega_mhc_shifted(
+    x: TensorValue,
+    residual: TensorValue,
+    post: TensorValue,
+    comb: TensorValue,
+    previous_pre: TensorValue,
+    projection: TensorValue,
+    mix_scales: TensorValue,
+    mix_bias: TensorValue,
+    norm_weight: TensorValue,
+    hc_norm_eps: float,
+    hc_pre_eps: float,
+    hc_post_scale: float,
+    sinkhorn_eps: float,
+    sinkhorn_iters: int,
+    rms_norm_eps: float,
+) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue, TensorValue]:
+    """Runs one shifted ``hyper_connection.mega_mhc`` step.
+
+    As :func:`mega_mhc`, but the collapse weights the streams with the
+    previous site's ``pre`` and the new site's own ``pre`` is returned for
+    the next site or the final collapse. SM100 only; the hidden size must
+    be a multiple of 1024.
+
+    Args:
+        x: The previous sublayer's output, bfloat16. Shape:
+            ``[total_seq_len, hidden_size]``.
+        residual: The incoming streams, bfloat16. Shape: ``[total_seq_len, 4,
+            hidden_size]``.
+        post: The previous site's ``post``, float32. Shape:
+            ``[total_seq_len, 4]``.
+        comb: The previous site's stream mixer, float32. Shape:
+            ``[total_seq_len, 4, 4]``.
+        previous_pre: The previous site's collapse weights, float32. Shape:
+            ``[total_seq_len, 4]``.
+        projection: The gates' projection, float32. Shape: ``[24, 4 *
+            hidden_size]``.
+        mix_scales: The gates' scales, float32. Shape: ``[3]``.
+        mix_bias: The gates' bias, float32. Shape: ``[24]``.
+        norm_weight: The next sublayer's RMS norm weight, bfloat16. Shape:
+            ``[hidden_size]``.
+        hc_norm_eps: The epsilon of the gates' RMS norm.
+        hc_pre_eps: The epsilon of the ``pre`` gate.
+        hc_post_scale: The scale of the ``post`` gate.
+        sinkhorn_eps: The epsilon of the Sinkhorn iterations.
+        sinkhorn_iters: The number of Sinkhorn iterations.
+        rms_norm_eps: The epsilon of the next sublayer's RMS norm.
+
+    Returns:
+        The new streams, bfloat16 ``[total_seq_len, 4, hidden_size]``; the
+        new site's ``pre``, ``post``, both float32 ``[total_seq_len, 4]``,
+        and ``comb``, float32 ``[total_seq_len, 4, 4]``; and the next
+        sublayer's normalized input, bfloat16 ``[total_seq_len,
+        hidden_size]``.
+
+    Raises:
+        ValueError: If a dtype, rank or device does not match, or the streams
+            are not four of a static width.
+    """
+    return _mega_mhc(
+        x,
+        residual,
+        post,
+        comb,
+        previous_pre,
+        projection,
+        mix_scales,
+        mix_bias,
+        norm_weight,
+        hc_norm_eps,
+        hc_pre_eps,
+        hc_post_scale,
+        sinkhorn_eps,
+        sinkhorn_iters,
+        rms_norm_eps,
     )

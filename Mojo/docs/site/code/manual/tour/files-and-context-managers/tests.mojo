@@ -46,8 +46,8 @@
 #      `prefix`, and the directory is gone after the block.
 #      -> test_temporary_directory
 #  11. When work inside the block raises, `TemporaryDirectory` removes the
-#      directory, discards the error, and execution continues after it.
-#      -> test_temporary_directory_discards_error
+#      directory and the error reaches the caller.
+#      -> test_temporary_directory_propagates_error
 #  12. Test yourself: `name()` is the whole last segment, `suffix()` starts at
 #      its last dot.
 #      -> test_inspect_compound_path
@@ -59,9 +59,9 @@
 #  15. Test yourself: `"w"` in a loop keeps only `blue`; `"a"` keeps all
 #      three colors.
 #      -> test_file_mode_bug
-#  16. Test yourself: the unguarded block reaches `Finished`, and the fixed
-#      form reports the parse error.
-#      -> test_discarded_error, test_discarded_error_fixed
+#  16. Test yourself: the unguarded block raises the parse error before
+#      `Finished`, and the fixed form reports it.
+#      -> test_unhandled_error, test_handled_error
 #
 # Not tested (compile errors; a passing build can't contain them. Each is
 # hand-verified with `mojo build`):
@@ -238,15 +238,13 @@ def test_temporary_directory() raises:
     assert_false(Path(directory_name).exists())
 
 
-def test_temporary_directory_discards_error() raises:
-    var directory_name: String
-    var reached_after_block: Bool
-    with TemporaryDirectory(prefix="scratch-") as directory:
-        directory_name = directory
-        (Path(directory) / "notes.txt").write_text("temporary text\n")
-        raise Error("work failed")
-    reached_after_block = True
-    assert_true(reached_after_block)
+def test_temporary_directory_propagates_error() raises:
+    var directory_name = String()
+    with assert_raises(contains="work failed"):
+        with TemporaryDirectory(prefix="scratch-") as directory:
+            directory_name = directory
+            (Path(directory) / "notes.txt").write_text("temporary text\n")
+            raise Error("work failed")
     assert_false(Path(directory_name).exists())
 
 
@@ -305,21 +303,22 @@ def test_file_mode_bug() raises:
         assert_equal(path.read_text(), "red\ngreen\nblue\n")
 
 
-# --- Find the discarded error ---
+# --- Follow the error ---
 
 
-def test_discarded_error() raises:
-    var report = List[String]()
-    var directory_name: String
+def read_score_unhandled(mut report: List[String]) raises:
     with TemporaryDirectory() as directory:
-        directory_name = directory
         var path = Path(directory) / "score.txt"
         path.write_text("unknown")
         report.append(String(Int(path.read_text())))
     report.append("Finished")
-    assert_equal(len(report), 1)
-    assert_equal(report[0], "Finished")
-    assert_false(Path(directory_name).exists())
+
+
+def test_unhandled_error() raises:
+    var report = List[String]()
+    with assert_raises(contains="not convertible to integer"):
+        read_score_unhandled(report)
+    assert_equal(len(report), 0)
 
 
 def read_score(mut report: List[String]) raises:
@@ -332,7 +331,7 @@ def read_score(mut report: List[String]) raises:
             report.append(String(t"Could not read the score: {e}"))
 
 
-def test_discarded_error_fixed() raises:
+def test_handled_error() raises:
     var report = List[String]()
     read_score(report)
     assert_true(report[0].startswith("Could not read the score: "))
@@ -353,10 +352,10 @@ def main() raises:
     test_remove_notes()
     test_remove_missing_raises()
     test_temporary_directory()
-    test_temporary_directory_discards_error()
+    test_temporary_directory_propagates_error()
     test_inspect_compound_path()
     test_fix_out_of_scope_value()
     test_split_versus_splitlines()
     test_file_mode_bug()
-    test_discarded_error()
-    test_discarded_error_fixed()
+    test_unhandled_error()
+    test_handled_error()

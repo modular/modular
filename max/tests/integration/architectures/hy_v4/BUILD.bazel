@@ -44,6 +44,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/hy_v4",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/speculative",
+        "//max/tests/integration/architectures/hy_v4/dfly:hy4_dfly_fixtures",
     ],
 )
 

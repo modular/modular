@@ -551,21 +551,13 @@ TensorType TensorType::cloneWith(DeviceRefAttr deviceRef) const {
   return TensorType::get(getShape(), getDtype(), deviceRef, getMetadata());
 }
 
-bool TensorType::hasRank() const {
-  // verify guarantees a ShapeAttr, which is always ranked. Kept for parity
-  // with ShapedTypeInterface.
-  return true;
-}
-
 size_t TensorType::getRank() const { return getShape().getRank(); }
 
 size_t TensorType::getRankNonZero() const {
   return std::max<size_t>(1, getRank());
 }
 
-bool TensorType::hasStaticShape() const {
-  return hasRank() && getShape().isStatic();
-}
+bool TensorType::hasStaticShape() const { return getShape().isStatic(); }
 
 Type TensorType::getElementType() const {
   ErrorOr<Type> errOrType = toMLIRType(getContext(), getDtype());
@@ -621,9 +613,6 @@ TypedAttr TensorType::getSymbolicNumElements() const {
 }
 
 std::optional<int64_t> TensorType::getNumElements() const {
-  if (!hasRank())
-    return {};
-
   TypedAttr attr = getSymbolicNumElements();
   auto numElements = ShapeAttr::getStaticDim(attr);
   if (!numElements.has_value())

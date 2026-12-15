@@ -75,14 +75,14 @@ struct Python(Defaultable, ImplicitlyCopyable):
     # ===-------------------------------------------------------------------===#
 
     def __init__(out self):
-        """Construct a new `Python` instance."""
+        """Constructs a new `Python` instance."""
         try:
             self._impl = _get_python_interface()
         except e:
             abort[prefix="ERROR:"](String(e))
 
     def __init__(out self, ref[ImmStaticOrigin] cpython: CPython):
-        """Construct a `Python` instance from an existing reference
+        """Constructs a `Python` instance from an existing reference
         to the lower-level singleton `CPython` instance.
 
         Args:
@@ -325,7 +325,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
         var name: String,
         value: PythonObject,
     ) raises:
-        """Add a new object to `module` with the given name and value.
+        """Adds a new object to `module` with the given name and value.
 
         The provided object can be any type of Python object: an instance,
         a type object, a function, etc.
@@ -356,7 +356,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
 
     @staticmethod
     def dict(var **kwargs: PythonObject) raises -> PythonObject:
-        """Construct an Python dictionary from keyword arguments.
+        """Constructs an Python dictionary from keyword arguments.
 
         Args:
             kwargs: The keyword arguments to construct the dictionary with.
@@ -387,7 +387,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
     def dict(
         tuples: Span[Tuple[PythonObject, PythonObject], _]
     ) raises -> PythonObject:
-        """Construct an Python dictionary from a list of key-value tuples.
+        """Constructs an Python dictionary from a list of key-value tuples.
 
         Args:
             tuples: The list of key-value tuples to construct the dictionary
@@ -413,7 +413,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
 
     @staticmethod
     def list(values: Span[PythonObject, _]) raises -> PythonObject:
-        """Initialize the object from a list of values.
+        """Initializes the object from a list of values.
 
         Args:
             values: The values to initialize the list with.
@@ -433,7 +433,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
 
     @staticmethod
     def list(var *values: PythonObject) raises -> PythonObject:
-        """Construct an Python list of objects.
+        """Constructs an Python list of objects.
 
         Args:
             values: The values to initialize the list with.
@@ -453,7 +453,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
 
     @staticmethod
     def tuple(var *values: PythonObject) raises -> PythonObject:
-        """Construct an Python tuple of objects.
+        """Constructs an Python tuple of objects.
 
         Args:
             values: The values to initialize the tuple with.
@@ -474,7 +474,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
 
     @inline(.never)
     def as_string_slice(self, obj: PythonObject) -> StringSpan[ImmAnyOrigin]:
-        """Return a string representing the given Python object.
+        """Returns a string representing the given Python object.
 
         Args:
             obj: The Python object.
@@ -502,7 +502,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
 
     @staticmethod
     def none() -> PythonObject:
-        """Get a `PythonObject` representing `None`.
+        """Gets a `PythonObject` representing `None`.
 
         Returns:
             `PythonObject` representing `None`.
@@ -511,7 +511,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
 
     @staticmethod
     def str(obj: PythonObject) raises -> PythonObject:
-        """Convert a PythonObject to a Python `str`.
+        """Converts a PythonObject to a Python `str`.
 
         Args:
             obj: The PythonObject to convert.
@@ -530,7 +530,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
 
     @staticmethod
     def int(obj: PythonObject) raises -> PythonObject:
-        """Convert a PythonObject to a Python `int` (i.e. arbitrary precision
+        """Converts a PythonObject to a Python `int` (i.e. arbitrary precision
         integer).
 
         Args:
@@ -550,7 +550,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
 
     @staticmethod
     def float(obj: PythonObject) raises -> PythonObject:
-        """Convert a PythonObject to a Python `float` object.
+        """Converts a PythonObject to a Python `float` object.
 
         Args:
             obj: The PythonObject to convert.
@@ -573,7 +573,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
 
     @staticmethod
     def py_long_as_ssize_t(obj: PythonObject) raises -> Py_ssize_t:
-        """Get the value of a Python `long` object.
+        """Gets the value of a Python `long` object.
 
         Args:
             obj: The Python `long` object.
@@ -595,7 +595,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
 
     @staticmethod
     def py_long_as_size_t(obj: PythonObject) raises -> c_size_t:
-        """Get the value of a Python `long` object as an unsigned `size_t`.
+        """Gets the value of a Python `long` object as an unsigned `size_t`.
 
         Args:
             obj: The Python `long` object.
@@ -618,7 +618,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
 
     @staticmethod
     def is_true(obj: PythonObject) raises -> Bool:
-        """Check if the PythonObject is truthy.
+        """Checks if the PythonObject is truthy.
 
         Args:
             obj: The PythonObject to check.

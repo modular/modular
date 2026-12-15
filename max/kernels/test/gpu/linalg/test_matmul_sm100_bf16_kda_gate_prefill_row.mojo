@@ -69,7 +69,7 @@ def _fill_kernel(
         x ^= x >> 16
         x *= 0x7FEB352D
         x ^= x >> 15
-        ptr[unsafe_offset=i] = (
+        ptr.unsafe_offset(i)[] = (
             Float32(Int32(x >> 8) - Int32(1 << 23)) / Float32(1 << 23)
         ).cast[DType.bfloat16]()
         i += grid_dim.x * block_dim.x

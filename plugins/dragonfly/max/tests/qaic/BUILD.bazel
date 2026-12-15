@@ -1,0 +1,1171 @@
+load(
+    "//bazel:api.bzl",
+    "modular_py_library",
+    "mojo_library",
+    "requirement",
+)
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS")
+load("//plugins/dragonfly/bazel:dragonfly_py_test.bzl", "dragonfly_py_test")
+
+package(default_visibility = ["//visibility:private"])
+
+mojo_library(
+    name = "ops",
+    srcs = glob(["ops/*.mojo"]),
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    validate_missing_docs = False,
+    visibility = ["//plugins/dragonfly:__subpackages__"],
+    deps = [
+        "//max:extensibility",
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+dragonfly_py_test(
+    name = "tests",
+    # test_msa_ops compiles over a dozen graphs, each rebuilding the kernel
+    # package, which runs past the moderate timeout.
+    timeout = "long",
+    srcs = [
+        "test_activations_dragonfly.py",
+        "test_concat_dragonfly.py",
+        "test_gdn_conv1d_op.py",
+        "test_gdn_recurrence_op.py",
+        "test_int8_kv_ops.py",
+        "test_msa_ops.py",
+        "test_qsa_store_index_key.py",
+        "test_sharding_primitives_dragonfly.py",
+    ],
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//plugins/dragonfly/max/kv_cache",
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
+# Compiles its graphs on the host and replays them on the device.
+dragonfly_py_test(
+    name = "test_graph_e2e_basic",
+    srcs = ["test_graph_e2e_basic.py"],
+    mojo_deps = [":ops"],
+    precompile_mefs = True,
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_library(
+    name = "_kernel_launches",
+    srcs = ["_kernel_launches.py"],
+    imports = ["."],
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    visibility = ["//plugins/dragonfly:__subpackages__"],
+)
+
+dragonfly_py_test(
+    name = "test_pool_view_mapping",
+    size = "large",
+    srcs = ["test_pool_view_mapping.py"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_engram_gate_op",
+    size = "large",
+    srcs = ["test_engram_gate_op.py"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_pad_constant_dragonfly",
+    srcs = ["test_pad_constant_dragonfly.py"],
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_rope_position_ids",
+    srcs = ["test_rope_position_ids.py"],
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/flux2",
+        requirement("numpy"),
+    ],
+)
+
+# Compiles its graphs on a CPU executor and replays them on the device.
+dragonfly_py_test(
+    name = "test_rope_ragged",
+    srcs = ["test_rope_ragged.py"],
+    precompile_mefs = True,
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        requirement("numpy"),
+    ],
+)
+
+# Compiles its graphs on a CPU executor and replays them on the device.
+dragonfly_py_test(
+    name = "test_cross_attention_ragged",
+    srcs = ["test_cross_attention_ragged.py"],
+    precompile_mefs = True,
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
+        requirement("numpy"),
+    ],
+)
+
+# Runs in presubmit: the only check that the elementwise hook skips an empty
+# output. Compiles its graphs on a CPU executor and replays them on the device.
+dragonfly_py_test(
+    name = "test_range",
+    srcs = ["test_range.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_dragonfly_trace_convert",
+    srcs = ["test_dragonfly_trace_convert.py"],
+    tags = ["manual"],
+    deps = ["//plugins/dragonfly/python/dragonfly_profiler"],
+)
+
+# The raw op sources, for tests outside this package that load them through
+# `custom_extensions`.
+filegroup(
+    name = "ops_srcs",
+    srcs = glob(["ops/*.mojo"]),
+    visibility = ["//plugins/dragonfly:__subpackages__"],
+)
+
+# Experimental-sharding collectives on a simulated mesh. MAX_EAGER_EXECUTOR=
+# compile skips the interpreter fast-path (which tries to JIT a bmm for the NPU,
+# fails, and falls back ~60s/test); with it the suite runs in ~70s.
+dragonfly_py_test(
+    name = "test_sharding_dragonfly",
+    srcs = ["test_sharding_dragonfly.py"],
+    env = {"MAX_EAGER_EXECUTOR": "compile"},
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_ops",
+    srcs = ["test_ops.py"],
+    # The MXFP6 cases pack their weights with the real checkpoint converter.
+    data = [
+        "//plugins/dragonfly:max/tests/data/gemma4/convert_fp16_to_crouton_to_mxfp6.py",
+    ],
+    env = {"QAIC_DEVICE_COUNT": "2"},
+    # The converter imports safetensors; the test loads it with importlib,
+    # which the dependency check cannot see.
+    ignore_extra_deps = [requirement("safetensors")],
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        ":_kernel_launches",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
+        requirement("numpy"),
+        requirement("safetensors"),
+    ],
+)
+
+# A graph's `mo.silu` runs the dragonfly registration rather than the generic
+# `silu`, which runs one element at a time on HVX. Which registration the graph
+# compiler picks is invisible to the kernel tests.
+dragonfly_py_test(
+    name = "test_silu_registration",
+    srcs = ["test_silu_registration.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# Module V3's one-op eager interpreter path and the compiled graph must both
+# resolve softmax to the Dragonfly kernel overlay.
+dragonfly_py_test(
+    name = "test_softmax",
+    srcs = ["test_softmax.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    # The eager interpreter loads this Mojo-backed package through
+    # max._interpreter's optional runtime import, which pydeps cannot see.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max:interpreter",
+        "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/nn",
+        requirement("numpy"),
+    ],
+)
+
+# Two allreduce groups of one size in one graph, as pipeline stages of TP
+# groups run. Needs 16 devices.
+dragonfly_py_test(
+    name = "test_collective_groups",
+    timeout = "long",
+    srcs = ["test_collective_groups.py"],
+    env = {"QAIC_DEVICE_COUNT": "16"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_kernel_cache_key_dragonfly",
+    srcs = ["test_kernel_cache_key_dragonfly.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+mojo_library(
+    name = "declarative_fusion_ops",
+    srcs = glob(["declarative_fusion_ops/*.mojo"]),
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    validate_missing_docs = False,
+    deps = [
+        "//max:extensibility",
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
+        "@mojo//:std",
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_declarative_fusion",
+    srcs = ["test_declarative_fusion.py"],
+    data = [
+        ":declarative_fusion_ops",
+    ],
+    env = {
+        "MODULAR_QAIC_DECLARATIVE_FUSION_PATH": "$(rootpath :declarative_fusion_ops)",
+    },
+    # The test kernels import these.
+    mojo_deps = ["//plugins/dragonfly/qaic_plugin/mojo/qaic_std"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+mojo_library(
+    name = "declarative_workspace_ops",
+    srcs = glob(["declarative_workspace_ops/*.mojo"]),
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    validate_missing_docs = False,
+    deps = [
+        "//max:extensibility",
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
+        "@mojo//:std",
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_declarative_ops",
+    srcs = ["test_declarative_ops.py"],
+    data = [":declarative_workspace_ops"],
+    env = {
+        "MODULAR_QAIC_DECLARATIVE_WORKSPACE_PATH": "$(rootpath :declarative_workspace_ops)",
+    },
+    # The test kernels import this.
+    mojo_deps = ["//plugins/dragonfly/qaic_plugin/mojo/qaic_std"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# The stock `ep.fused_silu` through a graph, which must bind to the dragonfly kernel.
+dragonfly_py_test(
+    name = "test_fused_silu",
+    srcs = ["test_fused_silu.py"],
+    precompile_mefs = True,
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+        requirement("numpy"),
+    ],
+)
+
+# `dragonfly.swiglu` through a graph, on rows wider than `[gate | up]` as in
+# FLUX.2's single-stream blocks.
+dragonfly_py_test(
+    name = "test_swiglu",
+    srcs = ["test_swiglu.py"],
+    precompile_mefs = True,
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# Gemma4 runs at TP=4 while test_ops pins QAIC_DEVICE_COUNT=2, and a rule-level
+# `env` cannot be raised from the command line — hence a separate target for the
+# four-rank collectives.
+dragonfly_py_test(
+    name = "test_collectives_tp4",
+    srcs = ["test_collectives_tp4.py"],
+    env = {"QAIC_DEVICE_COUNT": "4"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# Its own target rather than a case in test_ops: an InferenceSession that
+# dispatches a qshmem-backed collective claims the device's one JIT
+# functional stream for the process, and a later, independent session in
+# the same process dispatching a qccl_all_reduce/qccl_all_gather collective
+# can then time out waiting on its own collective stream (a pre-existing
+# QAIC runtime stream-scoping fragility, not something exercised
+# correctly here) -- see the module docstring in test_qaic_allreduce.py.
+dragonfly_py_test(
+    name = "test_qaic_allreduce",
+    srcs = ["test_qaic_allreduce.py"],
+    env = {"QAIC_DEVICE_COUNT": "2"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_qaic_strided_groups",
+    srcs = ["test_qaic_strided_groups.py"],
+    env = {"QAIC_DEVICE_COUNT": "4"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_qaic_strided_groups_whole",
+    srcs = ["test_qaic_strided_groups.py"],
+    env = {
+        "QAIC_DEVICE_COUNT": "4",
+        "STRIDED_GROUPS_WHOLE": "1",
+    },
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# The two-level routes (allreduce and allgather) forced at 4 ranks: groups
+# {0, 1} and {2, 3}, then {0, 2} and {1, 3}.
+dragonfly_py_test(
+    name = "test_qaic_allreduce_hier_4dev",
+    srcs = ["test_qaic_allreduce.py"],
+    env = {
+        "QAIC_DEVICE_COUNT": "4",
+        "QAIC_HIER_COLLECTIVES": "1",
+    },
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# The same, split into as many groups as possible: three groups of 2 at 6
+# ranks, eight at 16; and into two groups of 8 at 16.
+dragonfly_py_test(
+    name = "test_qaic_allreduce_hier_6dev",
+    srcs = ["test_qaic_allreduce.py"],
+    env = {
+        "QAIC_DEVICE_COUNT": "6",
+        "QAIC_HIER_COLLECTIVES": "2",
+    },
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_qaic_allreduce_hier_16dev",
+    srcs = ["test_qaic_allreduce.py"],
+    env = {
+        "QAIC_DEVICE_COUNT": "16",
+        "QAIC_HIER_COLLECTIVES": "1",
+    },
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_qaic_allreduce_hier_many_16dev",
+    srcs = ["test_qaic_allreduce.py"],
+    env = {
+        "QAIC_DEVICE_COUNT": "16",
+        "QAIC_HIER_COLLECTIVES": "2",
+    },
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# The reduce-scatter at two and four ranks, on each collective transport. A
+# process uses one transport for all its collectives, so the QCCL runs are
+# targets of their own.
+[
+    dragonfly_py_test(
+        name = "test_qaic_reducescatter_{}dev{}".format(count, suffix),
+        srcs = ["test_qaic_reducescatter.py"],
+        env = {"QAIC_DEVICE_COUNT": str(count)} | transport_env,
+        mojo_deps = [":ops"],
+        precompile_device_count = count,
+        precompile_mefs = True,
+        tags = [
+            "manual",
+            "no-mypy",  # FIXME (SDLC-4326)
+        ],
+        deps = [
+            "//max/python/max/driver",
+            "//max/python/max/dtype",
+            "//max/python/max/engine",
+            "//max/python/max/graph",
+            requirement("numpy"),
+        ],
+    )
+    for count in (2, 4)
+    for suffix, transport_env in (
+        ("", {}),
+        (
+            "_qccl",
+            {"QAIC_ENABLE_QSHMEM": "0"},
+        ),
+    )
+]
+
+# The same tests at rank counts that are not a power of two.
+dragonfly_py_test(
+    name = "test_qaic_allreduce_3dev",
+    srcs = ["test_qaic_allreduce.py"],
+    env = {"QAIC_DEVICE_COUNT": "3"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_qaic_allreduce_6dev",
+    srcs = ["test_qaic_allreduce.py"],
+    env = {"QAIC_DEVICE_COUNT": "6"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# The same test across 16 ranks. Every collective op checks its rank count
+# against a compile-time cap, so this checks that a TP=16 graph builds and
+# runs. Needs 16 local devices; raise `--local_resources=gpu-count` until
+# `qaic_device_exec_properties` fits it.
+dragonfly_py_test(
+    name = "test_qaic_allreduce_16dev",
+    srcs = ["test_qaic_allreduce.py"],
+    env = {"QAIC_DEVICE_COUNT": "16"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# Broadcast and the fused allreduce + norm at 16 ranks, like the target above.
+dragonfly_py_test(
+    name = "test_qaic_broadcast_16dev",
+    srcs = ["test_qaic_broadcast.py"],
+    env = {"QAIC_DEVICE_COUNT": "16"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_qaic_allreduce_add_rms_norm_16dev",
+    srcs = ["test_qaic_allreduce_add_rms_norm.py"],
+    env = {"QAIC_DEVICE_COUNT": "16"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# The graph collectives past one communicator: 24 ranks split into two
+# groups of 12 on their own. Needs 24 local SoCs; compiling takes minutes.
+dragonfly_py_test(
+    name = "test_qaic_allreduce_24dev",
+    timeout = "long",
+    srcs = ["test_qaic_allreduce.py"],
+    env = {
+        "QAIC_DEVICE_COUNT": "24",
+    },
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_qaic_allreduce_add_rms_norm_24dev",
+    timeout = "long",
+    srcs = ["test_qaic_allreduce_add_rms_norm.py"],
+    env = {
+        "QAIC_DEVICE_COUNT": "24",
+    },
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# The fused allreduce + norm through the two-level route, forced at 16 ranks
+# into two groups of 8.
+dragonfly_py_test(
+    name = "test_qaic_allreduce_add_rms_norm_hier_16dev",
+    timeout = "long",
+    srcs = ["test_qaic_allreduce_add_rms_norm.py"],
+    env = {
+        "QAIC_DEVICE_COUNT": "16",
+        "QAIC_HIER_COLLECTIVES": "1",
+    },
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_qaic_allreduce_add_rms_norm",
+    srcs = ["test_qaic_allreduce_add_rms_norm.py"],
+    env = {"QAIC_DEVICE_COUNT": "2"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# Its own target rather than a case in test_ops: four parametrizations at three
+# graph compilations each runs for minutes, which would push the whole op suite
+# past the default medium timeout.
+dragonfly_py_test(
+    name = "test_collective_completion",
+    timeout = "long",
+    srcs = ["test_collective_completion.py"],
+    env = {"QAIC_DEVICE_COUNT": "2"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# Graph-level guard for the fused MXFP6 attention op. One device, so it runs in
+# the normal (non-manual) set alongside the other single-device e2e tests.
+dragonfly_py_test(
+    name = "test_gemma4_fused_attn",
+    # Nine cases, each compiling two graphs; the graph compiles dominate.
+    timeout = "long",
+    srcs = ["test_gemma4_fused_attn.py"],
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//plugins/dragonfly/max/kv_cache",
+        requirement("numpy"),
+    ],
+)
+
+# FLUX.2 VAE decoder kernels at the 384x384 to 1024x1024 images' shapes, on
+# one device. The group norm cases have their own target below, so each stays
+# within the long timeout.
+dragonfly_py_test(
+    name = "test_flux2_vae_kernels",
+    timeout = "long",
+    srcs = ["test_flux2_vae_kernels.py"],
+    # Quoted because bazel splits `args` the way a shell would.
+    args = [
+        "-k",
+        "'not group_norm'",
+    ],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_flux2_vae_kernels_group_norm",
+    timeout = "long",
+    srcs = ["test_flux2_vae_kernels.py"],
+    args = [
+        "-k",
+        "group_norm",
+    ],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_qshmem_chained_allreduce",
+    srcs = ["test_qshmem_chained_allreduce.py"],
+    env = {"QAIC_DEVICE_COUNT": "4"},
+    tags = [
+        "exclusive",
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/legacy",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_qshmem_ep_graph",
+    srcs = ["test_qshmem_ep_graph.py"],
+    env = {"QAIC_DEVICE_COUNT": "4"},
+    tags = [
+        "exclusive",
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//plugins/dragonfly/max/collectives",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_qshmem_sp_graph",
+    srcs = ["test_qshmem_sp_graph.py"],
+    env = {"QAIC_DEVICE_COUNT": "4"},
+    tags = [
+        "exclusive",
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//plugins/dragonfly/max/collectives",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_gpt2",
+    srcs = [
+        "conftest.py",
+        "test_gpt2.py",
+    ],
+    args = ["--ci"],
+    data = glob(["data/gpt2/long_prompts*.json"]) + [
+        "@gpt2-weights-fp16//:gpt2-weights-fp16",
+    ],
+    env = {
+        "GPT2_BIN_PATH": "$(location @gpt2-weights-fp16)",
+    },
+    mojo_deps = [":ops"],
+    tags = [
+        # FIXME (SDLC-4326)
+        "no-mypy",
+    ],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        requirement("numpy"),
+    ],
+)
+
+# The serving GPT-2 architecture with the built-in and the Dragonfly-only declarative
+# RoPE store and attention.
+dragonfly_py_test(
+    name = "test_gpt2_declarative_kv_ops",
+    # Compiles and runs GPT-2 small three times.
+    timeout = "long",
+    srcs = ["test_gpt2_declarative_kv_ops.py"],
+    data = ["@gpt2-weights-fp16//:gpt2-weights-fp16"],
+    env = {
+        "GPT2_BIN_PATH": "$(location @gpt2-weights-fp16)",
+    },
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/lib",
+        "//plugins/dragonfly/max/pipelines/architectures/gpt2",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "bench_gpt2",
+    timeout = "long",
+    srcs = [
+        "conftest.py",
+        "test_gpt2.py",
+    ],
+    args = ["--bench"],
+    data = glob(["data/gpt2/long_prompts*.json"]) + [
+        "@gpt2-weights-fp16//:gpt2-weights-fp16",
+    ],
+    env = {
+        "GPT2_BIN_PATH": "$(location @gpt2-weights-fp16)",
+    },
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        requirement("numpy"),
+    ],
+)
+
+# GLM-5.3-Flash op probe (harness H2): each generic op GLM emits outside its
+# dedicated kernels, at the per-SoC TP8 shape and dtype, on one SoC against
+# numpy. Prints the op table; a failing op needs a kernel.
+dragonfly_py_test(
+    name = "test_glm53_op_probe",
+    # One graph per op and token count, each compiled and loaded on its own.
+    timeout = "eternal",
+    srcs = ["test_glm53_op_probe.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# GLM-5.3-Flash first sign of life (H4) at TP4 on one AI100 card: the layer 0
+# dense FFN and the layer 3 MoE FFN with the converted weights at
+# GLM53_CHECKPOINT against float32 numpy from the source FP8 weights. Manual:
+# it needs the checkpoints and all four SoCs.
+# Shared pieces of the GLM-5.3-Flash isolated-layer tests (numpy only).
+modular_py_library(
+    name = "_glm53_common",
+    srcs = ["_glm53_common.py"],
+    imports = ["."],
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    visibility = ["//plugins/dragonfly:__subpackages__"],
+    deps = [requirement("numpy")],
+)
+
+# Virtual-device mode latches process-wide at the first device creation, so
+# this gets a target of its own rather than sharing one. It is the one test
+# here that wants no hardware: holding a device while proving a compile needs
+# none would defeat the point.
+dragonfly_py_test(
+    name = "test_virtual_compile",
+    srcs = ["test_virtual_compile.py"],
+    mojo_deps = [":ops"],
+    needs_device = False,
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+    ],
+)
+
+# A dragonfly registration is instantiated only at graph compile, so this is
+# where a mismatch with the op shows. Its own target because virtual-device
+# mode latches process-wide.
+dragonfly_py_test(
+    name = "test_reducescatter_virtual_compile",
+    srcs = ["test_reducescatter_virtual_compile.py"],
+    mojo_deps = [":ops"],
+    needs_device = False,
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+    ],
+)

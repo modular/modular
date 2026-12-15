@@ -183,6 +183,12 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         tags=["model:qwen3_vl"],
         description="Qwen3-VL model-specific tests",
     ),
+    "qwen3_5": ModelProfile(
+        name="qwen3_5",
+        default_port=8960,
+        tags=["model:qwen3_5"],
+        description="Qwen3.5 model-specific tests",
+    ),
 }
 
 

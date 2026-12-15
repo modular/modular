@@ -544,34 +544,24 @@ FnOp StructEmitter::synthesizeFieldwiseInit() {
   SmallVector<StringAttr> argNames;
   SmallVector<PassingKind> argPassingKinds;
 
-  // We declare all of the operands to the init constructor as owned.  This
-  // enables it to work with move-only fields, and, for copyable types, forces
-  // the copy into the caller, which can then be elided with a consume or
-  // RValue.
+  // Pass fields by ownership so copies happen at the call site and can be
+  // avoided by passing a temporary or transferring an existing value.
   for (auto fieldOp : structDeclOp.getFieldDecls()) {
     ASTType fieldType = fieldOp.getType();
-    ArgConvention conv;
-    switch (fieldType.getRegisterPassability(structDecl.getLoc(), shared)) {
-    case TypeConvention::MemoryOnly:
-    case TypeConvention::Unspecified:
-    case TypeConvention::RegisterPassable:
-      fieldType = fieldType.getRefForArgument(fieldOp.getName().str(),
-                                              /*isMut=*/true);
-      conv = ArgConvention::OwnedMem;
-      break;
-    case TypeConvention::RegisterPassableTrivial:
-      conv = ArgConvention::ImmReg;
-      break;
-    }
-    argTypes.push_back(fieldType);
-    argConventions.push_back(conv);
+    StringRef name = fieldOp.getName();
+    // A field named 'self' must not share the result slot's origin.
+    StringRef originName = name == "self" ? "self.field" : name;
+    argTypes.push_back(fieldType.getRefForArgument(originName, /*isMut=*/true));
+    argConventions.push_back(ArgConvention::OwnedMem);
     argNames.push_back(fieldOp.getNameAttr());
     argPassingKinds.push_back(PassingKind::PosOrKw);
   }
 
   // Add the 'out self' argument if memory-only.
-  Type litResultType = selfType;
-  if (!selfType.isRegisterPassable(structDecl.getLoc(), shared)) {
+  ASTType litResultType = selfType;
+  bool hasRegisterResult =
+      selfType.isRegisterPassable(structDecl.getLoc(), shared);
+  if (!hasRegisterResult) {
     litResultType = shared.getNoneType();
     argTypes.push_back(selfType.getRefForArgument("self", /*isMut=*/true));
     argConventions.push_back(ArgConvention::ByRefResult);
@@ -579,20 +569,10 @@ FnOp StructEmitter::synthesizeFieldwiseInit() {
     argPassingKinds.push_back(PassingKind::Implicit);
   }
 
-  return synthesizeFieldwiseInit(
-      argTypes, argConventions,
-      PogListAttr::get(getContext(), argNames, argPassingKinds), litResultType);
-}
-
-FnOp StructEmitter::synthesizeFieldwiseInit(
-    ArrayRef<Type> argTypes, ArrayRef<ArgConvention> argConventions,
-    PogListAttr argListAttrs,
-    // None or Self if register passable.
-    ASTType litReturnType) {
-
   // Create the FnOp and ASTDecl for the method.
-  auto [funcOp, _] = synthesizeMethodInStruct(
-      "__init__", argTypes, argConventions, argListAttrs, litReturnType,
+  auto [funcOp, funcDecl] = synthesizeMethodInStruct(
+      "__init__", argTypes, argConventions,
+      PogListAttr::get(getContext(), argNames, argPassingKinds), litResultType,
       SpecialFunctionKind::kInit);
   assert(funcOp && "couldn't synthesize method or had a conflict?");
   funcOp.setInlineLevelAttr(
@@ -604,8 +584,6 @@ FnOp StructEmitter::synthesizeFieldwiseInit(
   Block *body = funcOp.getBody();
   builder.setInsertionPointToStart(body);
   builder.setLoc(funcOp->getLoc());
-  ASTDecl *funcDecl = shared.declResolver->getDeclForFuncSymbol(
-      getFullyResolvedSymbolRef(funcOp));
   IREmitter emitter(*funcDecl, builder);
 
   DebugInfo::DIBuilder::ScopeGuard diScopeGuard;
@@ -613,14 +591,11 @@ FnOp StructEmitter::synthesizeFieldwiseInit(
     diScopeGuard = shared.diBuilder->pushScopeGuard(funcOp.getLocScope());
 
   Value selfValue;
-  bool hasResultTemp = false;
-  if (!argConventions.empty() &&
-      argConventions.back() == ArgConvention::ByRefResult) {
+  if (!hasRegisterResult) {
     selfValue = body->getArgument(body->getNumArguments() - 1);
   } else {
     // Register result needs a temporary.
-    hasResultTemp = true;
-    selfValue = emitter.emitVarDecl("self", litReturnType, funcOp.getLoc(),
+    selfValue = emitter.emitVarDecl("self", litResultType, funcOp.getLoc(),
                                     VarDeclKind::InitOutArg);
   }
 
@@ -643,35 +618,17 @@ FnOp StructEmitter::synthesizeFieldwiseInit(
       return {};
     }
 
-    // Add the block argument, get it as an RValue since it is owned. Skip the
-    // self argument.
-    BlockArgument arg = body->getArgument(idx);
-    CValue argVal;
-    switch (argConventions[idx]) {
-    default:
-      llvm_unreachable("unknown convention");
-    case ArgConvention::ImmReg:
-      argVal = SRValue(arg);
-      break;
-    case ArgConvention::OwnedMem:
-      argVal = MRValue(arg);
-      break;
-    case ArgConvention::ImmMem:
-      argVal = MBValue(arg);
-      break;
-    }
-
     // Project self to the right field and store the RValue.
     auto fieldRef = RefStructGEROp::create(builder, selfValue, fieldOp,
                                            &shared.getEvaluationContext());
     SyntheticNode node(structDecl.getLoc());
-    emitter.emitStoreToLValue({argVal, &node}, MLValue(fieldRef),
-                              EC_AttributeRefBase);
+    emitter.emitStoreToLValue({MRValue(body->getArgument(idx)), &node},
+                              MLValue(fieldRef), EC_AttributeRefBase);
   }
 
   // For a register-passable result, load the result from the temporary.
   Value returnVal;
-  if (hasResultTemp) {
+  if (hasRegisterResult) {
     SyntheticNode exprTmp(funcDecl->getLoc());
     returnVal =
         emitter.emitSRValue({MRValue(selfValue), &exprTmp}, EC_ReturnValue);
@@ -754,21 +711,25 @@ void StructEmitter::diagnoseNonDeinitableFields(
                        structDecl.getContext()));
   for (StructFieldOp fieldOp : structDeclOp.getFieldDecls()) {
     ASTType fieldType = fieldOp.getType();
+    // Raw MLIR fields have no destructor to call.
+    if (sugarIsa<NonStructTypeType>(fieldType.extractMetaType()))
+      continue;
+
     TriBool confResult =
         fieldType
             .conformsToBuiltinTrait("Deinitable", structDecl.getLoc(), shared,
                                     assumptions)
             .first;
-    if (!confResult.isTrue() &&
-        !fieldConditionallyConformsToBuiltin(fieldType, "Deinitable", shared,
-                                             structDecl, assumptions) &&
-        !fieldType.isTrivialRegisterType(structDecl.getLoc(), shared)) {
-      emitError(fieldOp.getLoc())
-          << "field '" << fieldOp.getName() << "' has non-'Deinitable' type "
-          << fieldType;
-      dtorDecl.setErroneous();
-      break;
-    }
+    if (confResult.isTrue())
+      continue; // Yes, obviously conforms.
+    if (fieldConditionallyConformsToBuiltin(fieldType, "Deinitable", shared,
+                                            structDecl, assumptions))
+      continue;
+
+    emitError(fieldOp.getLoc()) << "field '" << fieldOp.getName()
+                                << "' has non-'Deinitable' type " << fieldType;
+    dtorDecl.setErroneous();
+    break;
   }
 }
 
@@ -1092,9 +1053,10 @@ TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
       continue;
     auto fnOp = fnDecl->getOp();
     if (fnOp.getSpecialFunctionKind() == kind) {
-      // If has a user provided implementation, consider them as non-trivial.
+      // A user implementation is nontrivial. Use a scalar constant so
+      // forming the witness does not resolve Bool's initializers.
       if (!decl->getCursor().isInvalid())
-        return emitBoolAttr(BoolAttr::get(emitter.getContext(), false));
+        return emitBoolAttr(SIMDAttr::getScalarBool(getContext(), false));
     }
   }
 
@@ -1124,13 +1086,14 @@ TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
                                                   fieldASTDecl.getLoc())))
       return nullptr;
 
-    if (ASTType(fieldOp.getType())
-            .isTrivialRegisterType(fieldASTDecl.getLoc(), shared))
-      continue; // skip MLIR types and TrivialRegisterPassable types.
+    ASTType fieldType = fieldOp.getType();
+    // Raw MLIR fields have no lifecycle witnesses.
+    if (!fieldType.getDecl(shared))
+      continue;
 
     TypedAttr fieldIsTrivial =
         getScalarBool(shared.getEvaluationContext().getAndFold<GetWitnessAttr>(
-            PValue(fieldOp.getType()), traitSymbol, witnessName, boolType));
+            PValue(fieldType), traitSymbol, witnessName, boolType));
     // Relying on POC::And for folding.
     ret = ParamOperatorAttr::get(POC::And, ret, fieldIsTrivial);
   }

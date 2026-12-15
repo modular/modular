@@ -28,10 +28,11 @@ reads each device's memory manager:
   pool the captured graphs keep for good beside the eager forwards.
 
 The cache gets, on the device with the least left, ``total *
-device_memory_utilization - resident - eager - capture - margin``; ``max_length``
-is clamped to what that cache holds, and an unset ``max_batch_size`` is
-halved while the warmups run out of memory or leave no room for one prefill
-chunk. The pipeline then swaps the null cache for the real one. Graph
+device_memory_utilization - resident - eager - capture - margin``, less a
+host reserve on unified memory; ``max_length`` is clamped to what that cache
+holds, and an unset ``max_batch_size`` is halved while the warmups run out of
+memory or leave no room for one prefill chunk. The pipeline then swaps the
+null cache for the real one. Graph
 capture runs after, against the real cache's addresses, and
 :func:`check_capture` holds it to its share: the graphs a model captures
 share one memory pool and replay one at a time, so they keep about what
@@ -72,6 +73,7 @@ __all__ = [
     "run_warmups",
     "size_kv_cache",
     "sizes_after_load",
+    "unified_manager_budget",
     "unmeasured_budget",
 ]
 
@@ -85,6 +87,9 @@ DEFAULT_MARGIN_BYTES = GIB
 UNMEASURED_TRANSIENT_BYTES = 6 * GIB
 """Held back per device when nothing can be measured (no memory manager, a
 host-only pipeline, or measuring turned off)."""
+
+_UNIFIED_HOST_RESERVE_BYTES = 8 * GIB
+"""Held back for the host on a GPU that shares its memory."""
 
 MARGIN_ENV = "MAX_MEMORY_LEDGER_MARGIN_BYTES"
 DISABLE_ENV = "MAX_MEMORY_MEASURE_DISABLE"
@@ -147,6 +152,26 @@ def measures(devices: Sequence[Device]) -> bool:
     return not measuring_disabled() and sizes_after_load(devices)
 
 
+def _host_reserve_bytes(device: Device) -> int:
+    """Bytes a GPU that shares its memory with the host holds back for it."""
+    if _is_gpu(device) and device.is_host_unified:
+        return _UNIFIED_HOST_RESERVE_BYTES
+    return 0
+
+
+def unified_manager_budget(device: Device, utilization: float) -> int | None:
+    """The memory manager budget for a unified-memory GPU, else ``None``.
+
+    It matches what the ledger can hand out: ``total * utilization`` less
+    what is in use and the host reserve.
+    """
+    reserve = _host_reserve_bytes(device)
+    if not reserve:
+        return None
+    total = int(device.stats["total_memory"])
+    return int(total * utilization) - _used_bytes(device) - reserve
+
+
 def _is_gpu(device: Device) -> bool:
     """Whether ``device`` is a GPU, which allocates its transients per step."""
     return not device.is_host and device.api in ("cuda", "hip")
@@ -168,6 +193,7 @@ class DeviceLedger:
     """What captured graphs keep for good: the decode warmup's peak when
     graph capture is on, since every captured graph shares one pool."""
     driver_fallbacks: int = 0
+    host_reserve_bytes: int = 0
 
     @property
     def transient_bytes(self) -> int:
@@ -176,7 +202,11 @@ class DeviceLedger:
 
     def usable_bytes(self, utilization: float) -> int:
         """Memory this device may give the KV cache under ``utilization``."""
-        return int(self.total_bytes * utilization) - self.resident_bytes
+        return (
+            int(self.total_bytes * utilization)
+            - self.resident_bytes
+            - self.host_reserve_bytes
+        )
 
     def cache_bytes(self, utilization: float, margin: int) -> int:
         """What this device leaves for the cache once every claim is paid."""
@@ -252,6 +282,7 @@ def _unmeasured_share(device: Device, utilization: float) -> int:
             int(total * utilization)
             - _used_bytes(device)
             - UNMEASURED_TRANSIENT_BYTES
+            - _host_reserve_bytes(device)
         )
     free = device.stats.get("free_memory")
     return int((int(free) if free is not None else total) * utilization)
@@ -784,9 +815,20 @@ def run_warmups(
     return peaks
 
 
+_MANAGER_BUDGET_MISSES = (
+    "request exceeds memory manager chunk size",
+    "remaining memory manager capacity is insufficient",
+)
+"""Memory manager misses that a smaller batch can avoid, unlike its setup
+failures."""
+
+
 def _is_oom(e: BaseException) -> bool:
+    message = str(e).lower()
     return (
-        "out of memory" in str(e).lower() or "oom" in type(e).__name__.lower()
+        "out of memory" in message
+        or any(reason in message for reason in _MANAGER_BUDGET_MISSES)
+        or "oom" in type(e).__name__.lower()
     )
 
 
@@ -828,6 +870,7 @@ def _measure(
                 if captures
                 else 0,
                 driver_fallbacks=stats["driver_fallbacks"],
+                host_reserve_bytes=_host_reserve_bytes(d),
             )
         )
     return out
@@ -1036,7 +1079,7 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
             raise RuntimeError(
                 f"The model does not fit at max_batch_size={batch}: {detail}. "
                 "Try a smaller --max-batch-size, a smaller "
-                "--max-batch-input-tokens, a higher "
+                "--max-batch-input-tokens, a smaller --max-length, a higher "
                 "--device-memory-utilization, or more devices."
             )
         logger.warning(
@@ -1054,7 +1097,10 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
                 max_seq_len=max_length,
                 max_num_input_tokens=config.runtime.max_num_input_tokens,
             ),
-            dataclasses.replace(plan, planned_max_batch_size=batch),
+            # The planned vision row has no bytes until finish() carves them.
+            dataclasses.replace(
+                plan, planned_max_batch_size=batch, vision_cache_plan=None
+            ),
         )
     for i, m in enumerate(ledgers):
         if m.driver_fallbacks:

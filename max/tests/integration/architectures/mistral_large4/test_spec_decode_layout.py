@@ -38,7 +38,7 @@ from max.driver import CPU
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.ep_config import EPConfig
-from max.nn.kv_cache import MultiKVCacheParams
+from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
 from max.nn.legacy.graph_groups import EPPayload
 from max.pipelines.architectures.dspark_mistral_large4_modulev3.arch import (
     dspark_mistral_large4_modulev3_draft_arch,
@@ -122,8 +122,9 @@ def checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return directory
 
 
-def _pipeline_config(checkpoint: Path) -> Any:
-    """What the pairing reads of a served config that prefers ModuleV3.
+def _pipeline_config(checkpoint: Path, *, export: bool = False) -> Any:
+    """What the pairing reads of a served config that prefers ModuleV3, or of
+    an export when ``export`` is set.
 
     ``checkpoint`` stands in for the served model directory: the drafter's
     geometry comes from the checkpoint's ``params.json``, so the fixture copies
@@ -141,6 +142,7 @@ def _pipeline_config(checkpoint: Path) -> Any:
             speculative=SpeculativeConfig(
                 speculative_method="dspark", num_speculative_tokens=3
             ),
+            artifact_export=export,
             needs_bitmask_constraints=True,
             runtime=SimpleNamespace(
                 # EP8 beside TP8 attention: no data-parallel axis, but every
@@ -183,9 +185,9 @@ def _pairing() -> _Pairing:
     )
 
 
-def _tree(checkpoint: Path) -> MultiKVCacheParams:
+def _tree(checkpoint: Path, *, export: bool = False) -> MultiKVCacheParams:
     """The KV tree the fused graph declares, as the pipeline builds it."""
-    config = _pipeline_config(checkpoint)
+    config = _pipeline_config(checkpoint, export=export)
     target = MistralLarge4Config.construct_kv_params(
         config.model.huggingface_config,
         config,
@@ -336,6 +338,16 @@ def _named_inputs(checkpoint: Path, *, ep: bool = True) -> Any:
         str(t) for t in driver.input_types(kv)
     ]
     return named
+
+
+def test_an_export_keeps_only_the_drafters_window(checkpoint: Path) -> None:
+    """In an artifact the drafter's cache is the window its checkpoint's
+    ``mtp.ragged_attention`` declares, replayed; MAX Serve keeps the whole
+    cache."""
+    for export, window in [(True, 2048), (False, None)]:
+        draft = _tree(checkpoint, export=export).children["draft"]
+        assert isinstance(draft, KVCacheParams)
+        assert (draft.window_size, draft.replayed_window) == (window, export)
 
 
 def test_the_named_inputs_hold_the_kv_tree_and_the_ep_payload(

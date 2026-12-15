@@ -207,9 +207,9 @@ def max_reduce_kernel[
     var tid = thread_idx.x
     var bid = block_idx.x
 
-    var local_relative_error = relative_error._storage[
-        unsafe_offset=offset * elements * bid
-    ]
+    var local_relative_error = relative_error._storage.unsafe_offset(
+        offset * elements * bid
+    )[]
 
     # Parallel reduction loop: for(int i = elements >> 1; i > 0; i = i >> 1)
     var i = elements >> 1

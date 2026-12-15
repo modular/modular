@@ -37,6 +37,7 @@
 #include "mlir/Analysis/SymbolTableAnalysis.h"
 #include "mlir/IR/AttrTypeSubElements.h"
 #include "mlir/IR/ImplicitLocOpBuilder.h"
+#include "mlir/IR/Iterators.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/BitVector.h"
@@ -201,8 +202,37 @@ struct LITLowerer {
 };
 } // namespace
 
+/// Flatten a scope, forwarding its yielded values to its users. If the body
+/// exits instead, its terminator replaces the enclosing block's placeholder.
+/// For example:
+///
+///   lit.access.scope readonly [mut a] {
+///     hlcf.return
+///   }
+///   hlcf.unreachable
+///
+/// becomes just `hlcf.return`.
+static LogicalResult lowerAccessScope(AccessScopeOp scope) {
+  Block &body = scope.getBody().front();
+  if (auto yield = dyn_cast<AccessYieldOp>(body.back())) {
+    scope->replaceAllUsesWith(yield.getOperands());
+    yield.erase();
+  } else {
+    auto unreachable =
+        dyn_cast_or_null<HLCF::UnreachableOp>(scope->getNextNode());
+    if (!unreachable)
+      return scope.emitOpError("expected an unreachable after a scope that "
+                               "does not yield");
+    unreachable.erase();
+  }
+  scope->getBlock()->getOperations().splice(scope->getIterator(),
+                                            body.getOperations());
+  scope.erase();
+  return success();
+}
+
 void LITLowerer::lowerLITOps(FnOp func, bool &hadErrors) {
-  func.getBodyRegion().walk([&](Operation *op) {
+  auto lowerOp = [&](Operation *op) {
     // Lower any aliases within the function body to param declare.
     IRRewriter b{OpBuilder(op)};
     if (AliasDeclOp alias = dyn_cast<AliasDeclOp>(op)) {
@@ -217,6 +247,9 @@ void LITLowerer::lowerLITOps(FnOp func, bool &hadErrors) {
       op->erase();
     } else if (auto loadConsume = dyn_cast<LoadConsumeOp>(op)) {
       b.replaceOpWithNewOp<RefLoadOp>(loadConsume, loadConsume.getRef());
+    } else if (auto scope = dyn_cast<AccessScopeOp>(op)) {
+      if (failed(lowerAccessScope(scope)))
+        hadErrors = true;
     } else if (auto call = dyn_cast<LIT::CallOp>(op)) {
       auto callee = FuncSymbolGenerator::dynCast(call.getCallee());
       if (callee && callee.isFullyBound()) {
@@ -241,7 +274,11 @@ void LITLowerer::lowerLITOps(FnOp func, bool &hadErrors) {
     } else if (auto returnOp = dyn_cast<ErrorReturnOp>(op)) {
       b.replaceOpWithNewOp<HLCF::ReturnOp>(returnOp, returnOp.getResult());
     }
-  });
+  };
+  // Visit trailing placeholders before their scopes so erasing them cannot
+  // invalidate the walk. Start at the op: Region::walk visits top-level ops
+  // in forward order even with a reverse iterator.
+  func->walk<mlir::WalkOrder::PostOrder, mlir::ReverseIterator>(lowerOp);
 }
 
 /// Rename the given symbol operation to its flattened/mangled name, remove it

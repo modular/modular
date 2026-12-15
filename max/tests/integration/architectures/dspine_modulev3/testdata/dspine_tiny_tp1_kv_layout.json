@@ -113,6 +113,7 @@
           "bytes_per_page": 49152,
           "group": "sliding_window",
           "leaf_id": "draft.sliding_window_group(8192)",
+          "replayed_window": true,
           "stride_alignment": null,
           "window_size": 8192
         }

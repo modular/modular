@@ -72,6 +72,8 @@ def TargetType : DialectType<(type)>;
 
 def BuildInfoType : DialectType<(type)>;
 
+def AnyFnPtrType : DialectType<(type)>;
+
 def StructType : DialectType<(type
   TypedAttr:$elementTypesVariadic,
   TypedAttr:$isMemoryOnly,
@@ -136,6 +138,7 @@ def KGENDialectTypes : DialectTypes<"kgen"> {
     NeverType,
     SIMDType,
     WrappedUntaggedUnionType,
+    AnyFnPtrType,
   ];
 }
 

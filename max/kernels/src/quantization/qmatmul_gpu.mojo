@@ -46,7 +46,7 @@ from max.gpu.host.info import is_gpu
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.gpu.memory import (
@@ -1616,11 +1616,13 @@ def multistage_gemm_q[
                         c,
                         a,
                         b,
+                        execution_config=pdl_launch_config(
+                            grid_dim=adjusted_config.grid_dim(M, N),
+                            block_dim=adjusted_config.block_dim(),
+                            shared_mem_bytes=adjusted_smem,
+                            pdl_level=pdl_level,
+                        ),
                         host_args=(epilogue_fn,),
-                        grid_dim=adjusted_config.grid_dim(M, N),
-                        block_dim=adjusted_config.block_dim(),
-                        shared_mem_bytes=adjusted_smem,
-                        attributes=pdl_launch_attributes(pdl_level),
                     )
 
                     return
@@ -1645,11 +1647,13 @@ def multistage_gemm_q[
         c,
         a,
         b,
+        execution_config=pdl_launch_config(
+            grid_dim=runtime_config.grid_dim(M, N),
+            block_dim=runtime_config.block_dim(),
+            shared_mem_bytes=smem_usage,
+            pdl_level=pdl_level,
+        ),
         host_args=(epilogue_fn,),
-        grid_dim=runtime_config.grid_dim(M, N),
-        block_dim=runtime_config.block_dim(),
-        shared_mem_bytes=smem_usage,
-        attributes=pdl_launch_attributes(pdl_level),
     )
 
 

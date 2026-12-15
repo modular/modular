@@ -51,8 +51,8 @@ from max.nn.legacy.transformer.distributed_transformer import (
 )
 from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 
-from ..deepseekV3.deepseekV3 import deepseek_logits_postprocess
 from ..deepseekV3_2.deepseekV3_2 import DeepseekV3_2DecoderLayer
+from ..deepseekV3_common.deepseekV3 import deepseek_logits_postprocess
 from .model_config import DeepseekV3_2NextNConfig
 
 

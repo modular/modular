@@ -66,8 +66,8 @@ protected:
     // These are common leaf attributes that we know are never parameterized.
     if constexpr (std::is_base_of_v<Type, T>) {
       if (isa<NonStructTypeType, TypeType, DTypeType, StringType,
-              KGEN::NoneType, TargetType, BuildInfoType, IntegerType,
-              FloatType>(value))
+              KGEN::NoneType, TargetType, BuildInfoType, AnyFnPtrType,
+              IntegerType, FloatType>(value))
         return value;
     } else {
       if (isa<NoneAttr, IntegerAttr, FloatAttr, DTypeConstantAttr, MLIROpAttr>(

@@ -32,7 +32,17 @@ from .interfaces.pipeline_model import ModelLoadContext
 from .registration_draft import DraftRegistration, TargetHiddenStates
 from .weight_transform import WeightRule
 
-__all__ = ["dfly_draft_arch"]
+__all__ = ["NoOwnKvDraftConfig", "dfly_draft_arch"]
+
+
+class NoOwnKvDraftConfig:
+    """A DFly2 drafter's config mixin: no KV leaf of its own.
+
+    A marker mixin: a draft config that subclasses it owns no KV leaf, so
+    the shared KV tree grows no draft child. It replaces a
+    ``construct_kv_params`` override, which cannot share a class with the
+    target's own method since their return types differ.
+    """
 
 
 def _target_hidden_states(

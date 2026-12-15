@@ -57,6 +57,7 @@ __all__ = [
     "linear_attn_field",
     "recurrent_state_bytes",
     "resolve_layer_types",
+    "sparse_cache_indices",
     "stage_layer_types",
     "stage_slots",
 ]
@@ -94,6 +95,35 @@ class _KdaDims(NamedTuple):
 def layer_indices(layer_types: Sequence[str], kind: str) -> tuple[int, ...]:
     """Returns the indices of the layers of type ``kind``."""
     return tuple(i for i, t in enumerate(layer_types) if t == kind)
+
+
+def sparse_cache_indices(
+    layer_types: Sequence[str], target_layers: Sequence[int]
+) -> tuple[int, ...]:
+    """Returns each target layer's slot in the sparse-family caches.
+
+    Only the sparse-MLA layers hold a KV cache, so a drafter's model-layer
+    index resolves to its ordinal among them
+    (``Glm5NextTextModel.run_layers`` addresses its layers the same way).
+
+    Raises:
+        ValueError: If a target layer is out of range or not a
+            sparse-attention layer.
+    """
+    sparse = layer_indices(layer_types, SPARSE_ATTENTION)
+    indices = []
+    for layer in target_layers:
+        if not 0 <= layer < len(layer_types):
+            raise ValueError(
+                f"no layer {layer} in a {len(layer_types)}-layer schedule"
+            )
+        if layer_types[layer] != SPARSE_ATTENTION:
+            raise ValueError(
+                f"layer {layer} is a {layer_types[layer]} layer, not a"
+                f" sparse-attention layer, so it holds no cache slot"
+            )
+        indices.append(sparse.index(layer))
+    return tuple(indices)
 
 
 def stage_layer_types(
@@ -290,7 +320,11 @@ def construct_kv_params(
             f"layer_types resolved to {len(layer_types)} entries with none."
         )
     num_draft_layers = 0
-    if pipeline_config.speculative:
+    # The MTP layer's row is added only when the checkpoint's
+    # own MTP layer is the drafter; an external drafter owns
+    # no KV group, so the pools stay at the target's own
+    # layer count.
+    if pipeline_config.speculative and pipeline_config.draft_model is None:
         num_draft_layers = getattr(text_config, "num_nextn_predict_layers", 1)
         if num_draft_layers == 0:
             raise ValueError(

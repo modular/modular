@@ -107,7 +107,7 @@ def layer_norm[
         var inv_std = Float32(1) / sqrt(variance / Float32(length) + epsilon)
         for c in range(length):
             var normed = (rebind[Float32](src[row, c]) - mean) * inv_std
-            output[unsafe_offset=row * length + c] = normed * rebind[Float32](
+            output.unsafe_offset(row * length + c)[] = normed * rebind[Float32](
                 gamma[c]
             ) + rebind[Float32](beta[c])
 
@@ -121,8 +121,8 @@ def gelu[
     """Applies GPT-2's tanh approximation of GELU to each of `x`'s `n`
     values."""
     for i in range(first_item(), n, item_stride()):
-        var v = x[unsafe_offset=i]
-        output[unsafe_offset=i] = (
+        var v = x.unsafe_offset(i)[]
+        output.unsafe_offset(i)[] = (
             0.5 * v * (1 + tanh(SQRT_2_OVER_PI * (v + 0.044715 * v * v * v)))
         )
 

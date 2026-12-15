@@ -15,7 +15,6 @@
 #include "Mojo/Support/Configuration.h"
 
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/Support/Process.h"
 
 #include <dlfcn.h>
 #include <string>
@@ -42,17 +41,14 @@ bool Plugin::isLoaded() const { return handle != nullptr; }
 //===----------------------------------------------------------------------===//
 
 PluginManager::PluginManager() {
-  // `mojo_plugin_paths` in modular.cfg overrides MODULAR_COMPILER_PLUGINS.
-  // With neither set, dlopen looks up the default name on the library path.
-  std::string defaultPaths = "libmojo-compiler-plugin.so";
-  if (auto envPaths = llvm::sys::Process::GetEnv("MODULAR_COMPILER_PLUGINS"))
-    defaultPaths = *envPaths;
-
   ErrorOr<MojoConfig> config = MojoConfig::open();
   if (config.isError())
     return;
 
-  for (const std::string &path : config->getPluginPaths(defaultPaths)) {
+  // When neither MODULAR_COMPILER_PLUGINS nor `mojo_plugin_paths` names a
+  // plugin, dlopen looks up the default name on the library path.
+  for (const std::string &path :
+       config->getPluginPaths("libmojo-compiler-plugin.so")) {
     auto plugin = std::make_unique<Plugin>(path);
     if (!plugin->isLoaded())
       continue;

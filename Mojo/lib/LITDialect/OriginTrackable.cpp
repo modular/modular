@@ -126,66 +126,69 @@ ImplicitOriginRefAttr LIT::getImplicitAccessRoot(TypedAttr origin) {
   return dyn_cast<ImplicitOriginRefAttr>(origin);
 }
 
-// Return whether projections from a common base prove that two origins are
-// disjoint.
-static bool areDisjointProjections(TypedAttr lhs, TypedAttr rhs) {
+bool LIT::originsOverlap(
+    TypedAttr lhs, TypedAttr rhs,
+    llvm::function_ref<bool(TypedAttr, TypedAttr)> rootsMayOverlap) {
   struct Projection {
     Attribute value;
     bool isElement;
   };
 
-  auto collectProjections = [](TypedAttr &origin,
+  auto collectProjections = [](TypedAttr origin,
                                SmallVectorImpl<Projection> &projections) {
     while (true) {
+      origin = OriginType::stripMutCastAndRebind(getCanonicalAttr(origin));
       if (auto field = dyn_cast<OriginFieldAttr>(origin)) {
         projections.push_back({field.getField(), /*isElement=*/false});
         origin = field.getBase();
       } else if (auto element = dyn_cast<OriginElementAttr>(origin)) {
-        projections.push_back({element.getIndex(), /*isElement=*/true});
+        projections.push_back(
+            {getCanonicalAttr(element.getIndex()), /*isElement=*/true});
         origin = element.getBase();
+      } else if (auto interior = dyn_cast<InteriorOriginAttr>(origin)) {
+        // An access to the owner may invalidate any of its interior storage.
+        projections.clear();
+        origin = interior.getBase();
+      } else if (auto subtree = dyn_cast<OriginSubtreeAttr>(origin)) {
+        projections.clear();
+        origin = subtree.getBase();
       } else {
-        break;
+        return origin;
       }
     }
   };
 
-  lhs = normalizeAccessOrigin(lhs);
-  rhs = normalizeAccessOrigin(rhs);
-  SmallVector<Projection> lhsProjections;
-  SmallVector<Projection> rhsProjections;
-  collectProjections(lhs, lhsProjections);
-  collectProjections(rhs, rhsProjections);
-  if (lhs != rhs)
-    return false;
+  SmallVector<Projection, 4> lhsProjections, rhsProjections;
+  TypedAttr lhsRoot = collectProjections(lhs, lhsProjections);
+  TypedAttr rhsRoot = collectProjections(rhs, rhsProjections);
+  // When a projection has a union base, conservatively compare its members
+  // without the outer projection.
+  if (auto origins = dyn_cast<OriginUnionAttr>(lhsRoot))
+    return llvm::any_of(origins.getOperands(), [&](TypedAttr member) {
+      return originsOverlap(member, rhs, rootsMayOverlap);
+    });
+  if (auto origins = dyn_cast<OriginUnionAttr>(rhsRoot))
+    return llvm::any_of(origins.getOperands(), [&](TypedAttr member) {
+      return originsOverlap(lhs, member, rootsMayOverlap);
+    });
+
+  if (lhsRoot != rhsRoot || isa<AnyOriginAttr>(lhsRoot))
+    return !rootsMayOverlap || rootsMayOverlap(lhsRoot, rhsRoot);
 
   for (auto [lhsProjection, rhsProjection] : llvm::zip(
            llvm::reverse(lhsProjections), llvm::reverse(rhsProjections))) {
     if (lhsProjection.isElement != rhsProjection.isElement)
-      return false;
+      break;
     if (lhsProjection.value == rhsProjection.value)
       continue;
     if (!lhsProjection.isElement)
-      return true;
+      return false;
     auto lhsIndex = cast<TypedAttr>(lhsProjection.value);
     auto rhsIndex = cast<TypedAttr>(rhsProjection.value);
     if (ParameterAttr::isSimpleConstant(lhsIndex) &&
         ParameterAttr::isSimpleConstant(rhsIndex))
-      return true;
+      return false;
   }
-  return false;
-}
-
-// Return whether two origins may designate overlapping memory. This is
-// conservative for unrelated origin parameters because they may be
-// instantiated with the same origin.
-bool LIT::originsOverlap(TypedAttr lhs, TypedAttr rhs) {
-  if (isUnspecializedOriginWithin(lhs, rhs) ||
-      isUnspecializedOriginWithin(rhs, lhs))
-    return true;
-  if (areDisjointProjections(lhs, rhs))
-    return false;
-
-  // Distinct origin parameters may be instantiated with the same origin.
   return true;
 }
 
@@ -509,9 +512,11 @@ OriginTrackable::OriginTrackable(Value v) {
       return;
     }
 
-    // The results of an if/elif operation can be owned.
-    if (isa<HLCF::IfOp, HLCF::ComptimeIfOp>(res.getOwner())) {
-      name = StringAttr::get(v.getContext(), "(if result)");
+    // Structured regions can yield owned values.
+    if (isa<HLCF::IfOp, HLCF::ComptimeIfOp, AccessScopeOp>(res.getOwner())) {
+      name = StringAttr::get(v.getContext(), isa<AccessScopeOp>(res.getOwner())
+                                                 ? "(access scope result)"
+                                                 : "(if result)");
       isIndirect = false;
       startsUninit = true;
       endInitState = EndsUninit;
@@ -554,6 +559,7 @@ OriginTrackable::OriginTrackable(Value v) {
     endInitState = EndsInit;
     break;
 
+  case ArgConvention::DeinitReg:
   case ArgConvention::OwnedReg:
     isIndirect = false;
     startsUninit = false;
@@ -676,6 +682,7 @@ void OperationEffects::analyzeCallOp(Operation &op) {
     switch (conv) {
     case ArgConvention::Unresolved:
       llvm_unreachable("unresolved convention in a resolved signature");
+    case ArgConvention::DeinitReg:
     case ArgConvention::OwnedReg:
       return OperandEffect::regConsume;
     case ArgConvention::OwnedMem:
@@ -1017,13 +1024,13 @@ OverallOpValueEffect OperationEffects::analyze(Operation &op) {
   }
   // A return consumes all the live-out values from the function.
   if (isa<HLCF::ReturnOp, LIT::ErrorReturnOp, HLCF::UnreachableOp,
-          HLCF::YieldOp>(op)) {
+          HLCF::YieldOp, AccessYieldOp>(op)) {
     // We always consume the result register - even if it is often trivial.
     for (auto o : op.getOperands())
       operands.push_back({o, OperandEffect::regConsume});
 
     // Yield doesn't need any special processing, just handling of its operands.
-    if (isa<HLCF::YieldOp>(op))
+    if (isa<HLCF::YieldOp, AccessYieldOp>(op))
       return {};
 
     return OverallOpValueEffect::terminatorOp;
@@ -1104,6 +1111,15 @@ OverallOpValueEffect OperationEffects::analyze(Operation &op) {
       results.push_back(resultEffect);
     }
     return OverallOpValueEffect::matchOp;
+  }
+
+  // lit.access.scope op just propagates a value from the yield to its result.
+  if (isa<AccessScopeOp>(op)) {
+    for (Value result : op.getResults())
+      results.push_back(isTypeObviouslyTrivial(result.getType())
+                            ? ResultEffect::ignore
+                            : ResultEffect::regDefine);
+    return OverallOpValueEffect::accessScopeOp;
   }
 
   /// This is HLCF::LoopOp.

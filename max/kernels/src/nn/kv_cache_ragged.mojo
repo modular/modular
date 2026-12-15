@@ -29,7 +29,7 @@ from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
 )
 from std.collections import Optional, OptionalReg
 from kv_cache.context_parallel import ContextParallelLayout
@@ -1539,8 +1539,8 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_scale_float4[
 # bit-exact to running the QKV matmul and the IndexQK matmul separately ONLY
 # when every band boundary lands on a quantization SF-atom row group
 # (SF_VECTOR_SIZE divides each band width); for M3 all boundaries are multiples
-# of 128, which holds. See `_can_fuse_index_qk` in
-# minimax_m3/layers/sparse_indexer.py.
+# of 128, which holds. See `fused_index_qk` in
+# max_private/minimax_m3/attention.py.
 #
 # Column routing over col in [0, N_total) with
 #   N_total = q_dim + 2*kv_dim + iq_dim + ik_dim:
@@ -2788,7 +2788,7 @@ def _matmul_kv_cache_ragged_impl[
     var v_cache_reg = rebind[cache_t](v_cache)
 
     @inline(.always)
-    def write_to_cache_continuous[
+    def write_to_cache[
         dtype: DType, width: SIMDLength, *, alignment: Int
     ](idx: Coord, val: SIMD[dtype, width]) {
         var k_cache_reg, var v_cache_reg, var input_row_offsets, var k_offset
@@ -2807,7 +2807,7 @@ def _matmul_kv_cache_ragged_impl[
                 val,
             )
 
-    _matmul_common(hidden_state, weight, ctx, write_to_cache_continuous)
+    _matmul_common(hidden_state, weight, ctx, write_to_cache)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -3194,7 +3194,7 @@ def unfused_qkv_matmul_ragged_paged_gguf_quantized[
 ) raises:
     """Performs a quantized matmul, writing the output into a mutable PagedKVCacheCollection object.
 
-    Unlike the un-quantized version (kv_matmul_ragged_continuous_batching), this
+    Unlike the un-quantized version (`_fused_qkv_matmul_kv_cache_ragged_impl`), this
     implementation does not concat the q, k, and v weights together. Instead, it
     performs three matmuls. This allows the q, k, and v weights to have different
     quantization encodings.
@@ -4676,9 +4676,11 @@ def kv_cache_row_offsets_ragged_paged(
         cache_row_offsets,
         input_row_offsets,
         cache_lengths,
-        grid_dim=max(ceildiv(batch_size, 128), 1),
-        block_dim=128,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=max(ceildiv(batch_size, 128), 1),
+            block_dim=128,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 

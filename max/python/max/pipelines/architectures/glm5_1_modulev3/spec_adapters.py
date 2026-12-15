@@ -25,17 +25,20 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from max import functional as F
-from max.driver import CPU
 from max.dtype import DType
-from max.graph import BufferType, DimLike, TensorType, TensorValue
+from max.graph import BufferType, DimLike, TensorType
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.common_layers.lm_head import replica_logits
 from max.nn.common_layers.mesh_axis import DP
 from max.nn.common_layers.multi_latent_attention import (
     MLAPrefillMetadata,
 )
 from max.nn.ep import init as ep_init
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
-from max.pipelines.lib.data_parallel import replica_mapping
+from max.pipelines.lib.data_parallel import (
+    replica_context_lengths,
+    replica_mapping,
+)
 from max.pipelines.lib.utils import (
     _split_replicated_row_values,
     split_replicated_batch,
@@ -46,7 +49,6 @@ from max.pipelines.speculative._tensor_compat import (
 )
 from max.pipelines.speculative.block_driver import (
     BlockBatch,
-    batch_data_parallel_splits,
 )
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.driver import (
@@ -61,6 +63,8 @@ from max.pipelines.speculative.driver import (
     gather_variable_rows,
     gather_verify_prefix,
     replica_size,
+    replica_variable_rows,
+    replica_verify_prefix,
 )
 from max.pipelines.speculative.spec_adapters import (
     HISPARSE_INPUTS,
@@ -140,20 +144,16 @@ def _replica_rows(mesh: DeviceMesh) -> DeviceMapping:
     )
 
 
-def _context_lengths(batch: _Batch) -> Tensor:
+def _context_lengths(batch: _Batch, mesh: DeviceMesh) -> Tensor:
     """The host cache-length bound the MLA prefill plan reads.
 
-    One per replica under data parallelism, where each replica's batch has
-    its own longest context.
+    Under data parallelism each replica's batch has its own longest context,
+    placed as the decoder places it
+    (:func:`~max.pipelines.lib.data_parallel.replica_context_lengths`).
     """
     if batch.data_parallel_degree == 1:
         return batch.batch_context_lengths[0]
-    degree = batch.data_parallel_degree
-    cpu_mesh = DeviceMesh(tuple(CPU() for _ in range(degree)), (degree,), (DP,))
-    return Tensor.from_shard_values(
-        [TensorValue(length) for length in batch.batch_context_lengths],
-        DeviceMapping(cpu_mesh, (Replicated(),)),
-    )
+    return replica_context_lengths(batch.batch_context_lengths, mesh)
 
 
 def _replica_live_ends(batch: _Batch) -> Tensor | None:
@@ -224,7 +224,7 @@ class Glm5_1Target:
             if HISPARSE_INPUTS in batch.extra
             else None
         )
-        logits, _, hidden = language_model(
+        *heads, hidden = language_model(
             batch.merged_tokens,
             PagedCacheValues.from_upstream(batch.kv_collections, kv_mapping),
             PagedCacheValues.from_upstream(
@@ -234,7 +234,7 @@ class Glm5_1Target:
             # The target broadcasts the merged tokens and offsets itself, and
             # under data parallelism splits them over its replicas.
             batch.merged_offsets,
-            _context_lengths(batch),
+            _context_lengths(batch, mesh),
             data_parallel_splits,
             merged_offsets_i64,
             ep,
@@ -250,7 +250,17 @@ class Glm5_1Target:
             live_ends=_replica_live_ends(batch),
         )
         # Under data parallelism each device's shard is its replica's rows,
-        # the layout the proposer's step 0 reads.
+        # the layout the proposer's step 0 reads, and the heads are each
+        # replica's logits on its first device. Otherwise they are the
+        # logits and their offsets, which the verify does not read.
+        if batch.data_parallel_degree > 1:
+            assert len(heads) == batch.data_parallel_degree
+            return Verified(
+                logits=heads[0],
+                replica_logits=heads,
+                hidden=list(hidden.local_shards),
+            )
+        logits, _offsets = heads
         return Verified(logits=logits, hidden=list(hidden.local_shards))
 
 
@@ -270,7 +280,7 @@ class Glm5_1MTPProposer(TensorAdapter):
     draft_cache = DraftCache.OWN
     split_prefix = "mtp"
     carry_dim_names = CarryDimNames(prefix="mtp_step", per_device=True)
-    step_hidden_mode = ReturnHiddenStates.LAST_PER_DEVICE
+    step_hidden_mode = ReturnHiddenStates.ALL
     uses_thinking_phase = True
     supports_zero_draft_rows = False
     reads_verify_lengths = True
@@ -314,35 +324,52 @@ class Glm5_1MTPProposer(TensorAdapter):
         )
         # Every row's hidden state and the logits of each request's last
         # ``return_n_logits`` rows, which the driver gathers at the accepted
-        # position. Under data parallelism the hidden states and top-k stay
-        # with their replica, and only the logit rows join the whole batch.
-        # A per-row window holds only the row's first k_r drafts, so the
-        # fixed-stride tail gather would read rows no draft of its own owns.
-        if batch.verify_lengths is not None:
-            rows, _ = gather_verify_prefix(
-                h,
-                offsets,
-                as_tensors(batch.verify_lengths),
-                batch_data_parallel_splits(batch),
-                batch.return_n_logits,
-                self.mesh,
-                batch.data_parallel_degree,
-                live_ends=self._local_live_ends(batch),
-            )
-        else:
-            rows, _ = gather_variable_rows(
-                h,
-                offsets,
-                batch.return_n_logits,
-                self.mesh,
-                data_parallel_degree=batch.data_parallel_degree,
-            )
+        # position. Under data parallelism the hidden states, top-k and
+        # logits stay with their replica.
         reuse: list[Tensor] = []
         if self.reuse is not None:
             # Only a draft without DCP reuses its selection, and only a
             # predicated (PCP, so DCP) prefill splits it.
             assert isinstance(topk, Tensor), type(topk)
             reuse = list(topk.local_shards)
+        # A per-row window holds only the row's first k_r drafts, so the
+        # fixed-stride tail gather would read rows no draft of its own owns.
+        if batch.data_parallel_degree > 1:
+            if batch.verify_lengths is not None:
+                assert batch.distributed is not None
+                replica_rows = replica_verify_prefix(
+                    h,
+                    offsets,
+                    as_tensors(batch.verify_lengths),
+                    batch.distributed.data_parallel_splits,
+                    batch.return_n_logits,
+                    self.mesh,
+                    batch.data_parallel_degree,
+                    live_ends=self._local_live_ends(batch),
+                )
+            else:
+                replica_rows = replica_variable_rows(
+                    h, offsets, batch.return_n_logits, self.mesh
+                )
+            return Proposed(
+                logits=None,
+                replica_logits=self._replica_project(replica_rows),
+                hidden=list(h.local_shards),
+                reuse=reuse,
+            )
+        if batch.verify_lengths is not None:
+            rows, _ = gather_verify_prefix(
+                h,
+                offsets,
+                as_tensors(batch.verify_lengths),
+                batch.return_n_logits,
+                self.mesh,
+                live_ends=self._local_live_ends(batch),
+            )
+        else:
+            rows, _ = gather_variable_rows(
+                h, offsets, batch.return_n_logits, self.mesh
+            )
         return Proposed(
             logits=self._project(rows),
             hidden=list(h.local_shards),
@@ -371,10 +398,14 @@ class Glm5_1MTPProposer(TensorAdapter):
             split_prefix=f"mtp_step_{index}",
         )
         last = gather_last_tokens(h, offsets)
+        # Each device keeps its replica's rows, which is the carry the next
+        # step reads.
         if batch.data_parallel_degree > 1:
-            # LAST_PER_DEVICE hands the driver the whole batch on every
-            # device, which it slices back to each replica's rows.
-            last = F.allgather(last, tensor_axis=0)
+            return Proposed(
+                logits=None,
+                replica_logits=self._replica_project(last),
+                hidden=list(last.local_shards),
+            )
         return Proposed(
             logits=self._project(last), hidden=list(last.local_shards)
         )
@@ -405,6 +436,13 @@ class Glm5_1MTPProposer(TensorAdapter):
             self._rows(batch),
             replica_size(self.mesh),
             prefix="mtp_prefill_live_ends",
+        )
+
+    def _replica_project(self, rows: Tensor) -> list[Tensor]:
+        return replica_logits(
+            self.draft.shared_head_norm(rows),
+            self.language_model.lm_head.weight,
+            self.draft.config.unpadded_vocab_size,
         )
 
     def _project(self, h: Tensor) -> Tensor:
@@ -481,7 +519,9 @@ class Glm5_1MTPProposer(TensorAdapter):
                 offsets, kv_collection
             )
             # Host-substitute the D2H buffer_length copy, as the target does.
-            mla_prefill_metadata.buffer_lengths = _context_lengths(batch)
+            mla_prefill_metadata.buffer_lengths = _context_lengths(
+                batch, self.mesh
+            )
 
         assert self.draft.ep_config is None or batch.ep_inputs is not None
         ep = ep_init.flat_buffers(
@@ -518,7 +558,7 @@ class Glm5_1MTPProposer(TensorAdapter):
         # its rows as the target does, with its own plan over its own caches:
         # the NextN layer's attention runs both paths, each on its rows.
         attention = self.draft.decoder_layer.self_attn
-        context_lengths = _context_lengths(batch)
+        context_lengths = _context_lengths(batch, self.mesh)
         active = prefill_predicate(embedded, offsets, context_lengths)
         pcp = PrefillContextParallelStep(
             dcp=attention.dcp_size,
@@ -614,15 +654,9 @@ def _per_row_layout_error(
     n_devices: int,
 ) -> str | None:
     """Returns why a layout cannot serve the per-row MTP verify."""
-    del decode_context_parallel_degree
+    del data_parallel_degree, decode_context_parallel_degree, n_devices
     if hisparse:
         return "per-row verify is not checked on HiSparse builds"
-    if 1 < data_parallel_degree < n_devices:
-        return (
-            "per-row verify is not checked on tensor-parallel replicas: a"
-            " --data-parallel-degree that leaves more than one device per"
-            " replica needs a gather over replicas the join does not do"
-        )
     return None
 
 
@@ -644,6 +678,6 @@ ADAPTER = TargetAdapter(
     speculates_on_last_stage=True,
     per_row_verify_methods=frozenset({"mtp"}),
     # HiSparse's hot buffer mirrors whole pages, so the per-row verify's
-    # ragged reads are unchecked there; the join serves one-device replicas.
+    # ragged reads are unchecked there.
     per_row_verify_layout_error=_per_row_layout_error,
 )

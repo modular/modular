@@ -12,13 +12,41 @@ modular_py_library(
     srcs = ["speculative_test_helpers.py"],
     imports = ["."],
     deps = [
-        "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
         "//max/python/max/pipelines/speculative",
         "//max/tests/tests/pipelines/driver_steps:cpu_step_session",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_library(
+    name = "dfly_contract_cases",
+    testonly = True,
+    srcs = ["dfly_contract_cases.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_library(
+    name = "dfly_test_helpers",
+    testonly = True,
+    srcs = ["dfly_test_helpers.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
         requirement("numpy"),
     ],
 )

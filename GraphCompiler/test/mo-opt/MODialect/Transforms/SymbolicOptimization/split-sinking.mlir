@@ -204,11 +204,13 @@ mo.graph @reshape_1_in_middle(%in: !mo.tensor<[2, 8, 2], f32>) -> (!mo.tensor<[2
 
 // -----
 
+// The split sinks below the reshape, then lowers to slices: on axis 0 they
+// are contiguous, so the output may read them.
 // CHECK-LABEL:  mo.graph @reshape_mixed_but_trailing_dimensions
-// CHECK-NEXT:    %[[SIZES:.*]] = mo.constant <#M.dense_array<4, 4> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
-// CHECK-NEXT:    %[[RESHAPE:.*]] = mo.static.reshape(%arg0) : !mo.tensor<[4, 2], f32> -> !mo.tensor<[8], f32>
-// CHECK-NEXT:    %[[SPLIT:.*]]:2 = mo.split(%[[RESHAPE]], %[[SIZES]]) [axis = 0] : (!mo.tensor<[8], f32>, !mo.tensor<[2], si64>) -> (!mo.tensor<[4], f32>, !mo.tensor<[4], f32>)
-// CHECK-NEXT:    mo.output %[[SPLIT]]#0, %[[SPLIT]]#1 : !mo.tensor<[4], f32>, !mo.tensor<[4], f32>
+// CHECK:         %[[RESHAPE:.*]] = mo.static.reshape(%arg0) : !mo.tensor<[4, 2], f32> -> !mo.tensor<[8], f32>
+// CHECK-NEXT:    %[[FIRST:.*]] = mo.slice(%[[RESHAPE]], {{.*}}) : {{.*}} -> !mo.tensor<[4], f32>
+// CHECK-NEXT:    %[[SECOND:.*]] = mo.slice(%[[RESHAPE]], {{.*}}) : {{.*}} -> !mo.tensor<[4], f32>
+// CHECK-NEXT:    mo.output %[[FIRST]], %[[SECOND]] : !mo.tensor<[4], f32>, !mo.tensor<[4], f32>
 
 mo.graph @reshape_mixed_but_trailing_dimensions(%in: !mo.tensor<[4, 2], f32>) -> (!mo.tensor<[4], f32>, !mo.tensor<[4], f32>) {
   %1 = mo.constant <#M.dense_array<2, 2> : tensor<2xsi64>> : !mo.tensor<[2], si64>
@@ -220,11 +222,13 @@ mo.graph @reshape_mixed_but_trailing_dimensions(%in: !mo.tensor<[4, 2], f32>) ->
 
 // -----
 
+// The split sinks below the reshape, then lowers to slices: on axis 0 they
+// are contiguous, so the output may read them.
 // CHECK-LABEL:  mo.graph @reshape_mixed_but_look_right
-// CHECK-NEXT:    %[[SIZES:.*]] = mo.constant <#M.dense_array<100, 100> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
-// CHECK-NEXT:    %[[RESHAPE:.*]] = mo.static.reshape(%arg0) : !mo.tensor<[2, 100], f32> -> !mo.tensor<[200], f32>
-// CHECK-NEXT:    %[[SPLIT:.*]]:2 = mo.split(%[[RESHAPE]], %[[SIZES]]) [axis = 0] : (!mo.tensor<[200], f32>, !mo.tensor<[2], si64>) -> (!mo.tensor<[100], f32>, !mo.tensor<[100], f32>)
-// CHECK-NEXT:    mo.output %[[SPLIT]]#0, %[[SPLIT]]#1 : !mo.tensor<[100], f32>, !mo.tensor<[100], f32>
+// CHECK:         %[[RESHAPE:.*]] = mo.static.reshape(%arg0) : !mo.tensor<[2, 100], f32> -> !mo.tensor<[200], f32>
+// CHECK-NEXT:    %[[FIRST:.*]] = mo.slice(%[[RESHAPE]], {{.*}}) : {{.*}} -> !mo.tensor<[100], f32>
+// CHECK-NEXT:    %[[SECOND:.*]] = mo.slice(%[[RESHAPE]], {{.*}}) : {{.*}} -> !mo.tensor<[100], f32>
+// CHECK-NEXT:    mo.output %[[FIRST]], %[[SECOND]] : !mo.tensor<[100], f32>, !mo.tensor<[100], f32>
 
 mo.graph @reshape_mixed_but_look_right(%in: !mo.tensor<[2, 100], f32>) -> (!mo.tensor<[100], f32>, !mo.tensor<[100], f32>) {
   %1 = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>

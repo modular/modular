@@ -747,6 +747,72 @@ async def test_finished_request_clears_the_running_gauge_once(
     assert running_gauge == [1, -1]
 
 
+async def _salt_app(
+    route: Literal["chat", "completions"],
+    spy: _SpyPipeline,
+    runtime: LocalRuntime,
+    honors: bool,
+) -> FastAPI:
+    settings = Settings(use_client_cache_salt=honors)
+    app = FastAPI()
+    if route == "chat":
+        app.include_router(await build_router(spy, runtime, settings=settings))
+    else:
+        app.include_router(await completions.build_router(spy, settings))
+    return app
+
+
+_SALT_BODIES: dict[str, tuple[str, dict[str, object]]] = {
+    "chat": (
+        "/v1/chat/completions",
+        {"messages": [{"role": "user", "content": "hi"}]},
+    ),
+    "completions": ("/v1/completions", {"prompt": "hi"}),
+}
+
+
+@pytest.mark.parametrize("route", ["chat", "completions"])
+@pytest.mark.parametrize(
+    ("honors", "headers", "body_salt", "expected"),
+    [
+        (True, {"X-Cache-Salt": "from-header"}, "from-body", "from-header"),
+        (True, {}, "from-body", "from-body"),
+        (True, {}, None, None),
+        (False, {"X-Cache-Salt": "from-header"}, "from-body", None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_cache_salt_reaches_the_pipeline_when_honored(
+    spy: _SpyPipeline,
+    runtime: LocalRuntime,
+    route: Literal["chat", "completions"],
+    honors: bool,
+    headers: dict[str, str],
+    body_salt: str | None,
+    expected: str | None,
+) -> None:
+    # The standard server's rule: the header wins, and neither counts unless
+    # MAX_SERVE_USE_CLIENT_CACHE_SALT is on.
+    path, body = _SALT_BODIES[route]
+    app = await _salt_app(route, spy, runtime, honors)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        resp = await c.post(
+            path,
+            headers=headers,
+            json={
+                "model": "",
+                "max_tokens": 1,
+                **body,
+                **({"cache_salt": body_salt} if body_salt else {}),
+            },
+        )
+    assert resp.status_code == 200, resp.text
+    assert spy.last_request is not None
+    assert spy.last_request.text.cache_salt == expected
+
+
 @pytest.mark.asyncio
 async def test_completions_forward_the_dkv_cache_hint(
     spy: _SpyPipeline,

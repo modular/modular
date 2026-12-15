@@ -13,7 +13,7 @@
 """MMA warp logic for FA4 (SM100 Flash Attention)."""
 
 from std.math import align_up, ceildiv
-from std.sys import size_of, get_defined_bool, get_defined_int
+from std.sys import size_of, get_defined_int
 from std.time import sleep
 from max.gpu.compute.arch.mma_nvidia_sm100 import (
     MMASmemDescriptorPair,
@@ -25,7 +25,6 @@ from nn.attention.gpu.nvidia.sm100.attention import (
 )
 from nn.attention.gpu.nvidia.sm100.attention_utils import (
     SharedMemPointer,
-    blasst_vote_unanimous,
     elect,
     elect_mma_arrive,
     SM100TensorAccumulator,
@@ -301,14 +300,6 @@ def fa4_mma[
 
     var e = elect()
 
-    # BLASST (arXiv 2512.12087): skip P@V (UMMA1) when all 4 of a WG's softmax
-    # warps voted to skip; QK' (UMMA0) and the V load are never skipped. `and
-    # not config.use_ws` since main's `_pv_ws` P@V path has no BLASST analog.
-    comptime ENABLE_BLASST = get_defined_bool[
-        "ENABLE_BLASST", False
-    ]() and not config.use_ws
-    var blasst_vote = smem.blasst_vote_smem()
-
     # The 1Q shared-KV schedule emits and consumes KV in CONSUMPTION order
     # (K_e[n] | V_o[n-1] | K_o[n] | V_e[n]) rather than block order, taking the
     # ring SPAN floor from `2*num_qk_stages` to `num_qk_stages`. Producer and
@@ -317,7 +308,7 @@ def fa4_mma[
     # is UNSOUND on the unrotated schedule, so the rotation cannot be disabled
     # without hanging any config with `num_kv_stages` in [S, 2*S).
 
-    # Cross-stage P (BLASST enabler, 2Q + non-WS only): the MMA runs the
+    # Cross-stage P (2Q + non-WS only): the MMA runs the
     # QK0-first schedule (see the gated block below) and reads each stage's P
     # from the OTHER stage's S columns (TMEM_P{wg}). Shared-KV path only (the
     # headline config); split-KV is rejected at compile time.
@@ -325,13 +316,6 @@ def fa4_mma[
     comptime FA4_TEST_DELAY_LAST_PV1_NS = get_defined_int[
         "FA4_TEST_DELAY_LAST_PV1_NS", 0
     ]()
-
-    # Called after consumer_s[*].wait(phase), which orders the vote write
-    # (softmax) before this read. Peel writes no vote -> reads 0 -> never skips.
-    @inline(.always)
-    @__allow_legacy_any_origin_fields
-    def blasst_should_skip(wg: UInt32, phase: UInt32) {imm} -> Bool:
-        return blasst_vote_unanimous(blasst_vote, wg, phase)
 
     @inline(.always)
     def _commit(
@@ -424,21 +408,11 @@ def fa4_mma[
         c_scale: UInt32,
         *,
         valid_k_mmas: UInt32 = 0,
-        wg: UInt32 = 0,
     ) {imm}:
         comptime assert not config.use_ws, (
             "_pv is the non-WS P@V; warp-specialized configs route through"
             " _pv_ws"
         )
-        # BLASST (gated): the wait always runs -- it orders the vote read --
-        # and only the P@V UMMA is skipped on a unanimous vote, so O keeps its
-        # prior value. The waits hoist above the walk so the vote is read once
-        # they retire; the early return keeps the walk below un-nested.
-        comptime if ENABLE_BLASST:
-            comptime for p_stage in range(num_pv_stages):
-                _ = consumer_s[p_stage].wait(wait_phase)
-            if blasst_should_skip(wg, wait_phase):
-                return
         # V-smem tile outer; P-tmem stage inner. V-smem is the binding
         # constraint, so each V region is fully contracted before the next.
         # `valid_k_mmas` is the KEY count, identical across V regions, so it
@@ -447,8 +421,8 @@ def fa4_mma[
             comptime for p_stage in range(num_pv_stages):
                 # First V pass: wait each P sub-stage exactly once (P stays
                 # live in TMEM across all V regions; preserves the 3/4 + 1/4
-                # P-stage overlap). Hoisted above instead under BLASST.
-                comptime if v_stage == 0 and not ENABLE_BLASST:
+                # P-stage overlap).
+                comptime if v_stage == 0:
                     _ = consumer_s[p_stage].wait(wait_phase)
                 comptime if partial:
                     UMMA1Type.mma_maybe_partial_k[stage_idx=p_stage](
@@ -486,8 +460,6 @@ def fa4_mma[
         wait_phase: UInt32,
         c_scale: UInt32,
         v_eff: UInt32,
-        *,
-        wg: UInt32 = 0,
     ) {imm}:
         comptime if CUT_LAST_TILE:
             _pv[partial=True](
@@ -498,10 +470,9 @@ def fa4_mma[
                 wait_phase,
                 c_scale,
                 valid_k_mmas=_vkm_tile0(v_eff),
-                wg=wg,
             )
         else:
-            _pv(s_tmem, v, o_tmem, consumer_s, wait_phase, c_scale, wg=wg)
+            _pv(s_tmem, v, o_tmem, consumer_s, wait_phase, c_scale)
 
     # `is_last` is RUNTIME with a constant default: the 2Q main-loop sites
     # contract the last tile only on their final trip and pass
@@ -518,7 +489,6 @@ def fa4_mma[
         v_eff: UInt32,
         total_iters: UInt32,
         *,
-        wg: UInt32 = 0,
         is_last: Bool = True,
     ) {imm}:
         comptime if CUT_LAST_TILE:
@@ -533,10 +503,9 @@ def fa4_mma[
                 wait_phase,
                 c_scale,
                 valid_k_mmas=vkm,
-                wg=wg,
             )
         else:
-            _pv(s_tmem, v, o_tmem, consumer_s, wait_phase, c_scale, wg=wg)
+            _pv(s_tmem, v, o_tmem, consumer_s, wait_phase, c_scale)
 
     # `num_q` selects the whole schedule, so the 1Q and 2Q bodies are separate
     # `def`s. `use_ws` implies `num_q == 1` AND `use_shared_kv`, so every
@@ -1217,7 +1186,6 @@ def fa4_mma[
                         wait_phase,
                         c_scale,
                         valid_k_mmas=valid_k_mmas,
-                        wg=wg,
                     )
 
             # The last-tile cut for this arm: `_pv_tile0` / `_pv_final`'s gate,
@@ -1356,15 +1324,11 @@ def fa4_mma[
             # flip this there too. It must stay a RUNTIME value: that rebind is
             # a runtime `if`, so both parities reach the epilogue.
             #
-            # TWO consumers now, which is why the name under-describes it. Off
-            # the shared-key path it is BLASST's vote index and is DCE'd when
-            # BLASST is off; under `ws_shared_key` it ALSO selects which of the
-            # two `p_smem` tiles the SS P@V takes as its A operand. Getting that
-            # wrong is silent -- the epilogue still waits WG0's barrier
-            # successfully and simply contracts WG1's P, so only odd `T` is
-            # wrong. A rename wants a sweep of the three sibling copies in arms
-            # this change does not touch.
-            var blasst_epi_wg: UInt32 = 1
+            # Under `ws_shared_key` it selects which of the two `p_smem` tiles
+            # the SS P@V takes as its A operand. Getting that wrong is silent --
+            # the epilogue still waits WG0's barrier successfully and simply
+            # contracts WG1's P, so only odd `T` is wrong.
+            var epi_wg: UInt32 = 1
 
             # 1Q: release V_e[0] (all sub-slots). V_o[0]'s acquire is deferred
             # into the first main-loop trip, so `v_prev_idx` stays on V_e[0]
@@ -1451,7 +1415,7 @@ def fa4_mma[
                     o1_tmem = o0_tmem
                     consumer_s1 = consumer_s0
                     pipeline_o1 = pipeline_o0
-                    blasst_epi_wg = 0  # aliased to WG0 side
+                    epi_wg = 0  # aliased to WG0 side
                     phase ^= 1  # advance from this iter's K@s1 phase
                     # to the V@o0 phase the s0 wait needs.
                     break
@@ -1515,7 +1479,7 @@ def fa4_mma[
                 c_scale,
                 v_eff_keys,
                 total_iters_runtime,
-                wg=blasst_epi_wg,
+                wg=epi_wg,
             )
             _commit(pipeline_o1.producer_mbar())
             _v_release_first(v_prev_idx)  # V_last_d0
@@ -1635,10 +1599,6 @@ def fa4_mma[
 
             var c_scale: UInt32 = 0
 
-            # BLASST: see the fused-mode `blasst_epi_wg` above -- same 1Q tail
-            # flip.
-            var blasst_epi_wg: UInt32 = 1
-
             # Release V_e[0] (single use); advance to V_o[0]; load
             # and HOLD vlatest = V_o[0] in vo_prev_idx for the first
             # main-loop iter's P_o @ V_o[0] MMA. State is pre-advanced
@@ -1673,9 +1633,7 @@ def fa4_mma[
                 _commit(pipeline_s0.producer_mbar())
 
                 # O_o + P_o @ V_o[n-1].
-                _pv(
-                    s1_tmem, vlatest, o1_tmem, consumer_s1, phase, c_scale, wg=1
-                )
+                _pv(s1_tmem, vlatest, o1_tmem, consumer_s1, phase, c_scale)
                 _commit(pipeline_o1.producer_mbar())
                 c_scale = 1
                 # Release V_o[n-1] at vo_prev_idx (state was pre-advanced
@@ -1699,7 +1657,6 @@ def fa4_mma[
                     o1_tmem = o0_tmem
                     consumer_s1 = consumer_s0
                     pipeline_o1 = pipeline_o0
-                    blasst_epi_wg = 0  # aliased to WG0 side
                     phase ^= 1
                     break
                 iter_count -= 1
@@ -1745,7 +1702,6 @@ def fa4_mma[
                 c_scale,
                 v_eff_keys,
                 total_iters_runtime,
-                wg=blasst_epi_wg,
             )
             _commit(pipeline_o1.producer_mbar())
 
@@ -1999,7 +1955,6 @@ def fa4_mma[
                         consumer_s1,
                         xphase,
                         xcscale,
-                        wg=1,
                     )
                     _commit(pipeline_o1.producer_mbar())
 
@@ -2037,7 +1992,6 @@ def fa4_mma[
                     xcscale,
                     v_eff_keys,
                     total_iters_runtime,
-                    wg=1,
                 )
                 _commit(pipeline_o1.producer_mbar())
                 # release V_{NT-1} (pos 2NT-1)
@@ -2087,11 +2041,6 @@ def fa4_mma[
 
             var c_scale: UInt32 = 0
 
-            # BLASST: epilogue P@V is WG1 by default; the 1Q odd-T tail
-            # re-points s1 aliases to WG0, so flip this there too (DCE'd when
-            # off).
-            var blasst_epi_wg: UInt32 = 1
-
             # ---- Main loop ----
             while iter_count != 0:
                 iter_count -= 1
@@ -2117,7 +2066,6 @@ def fa4_mma[
                     consumer_s1,
                     phase,
                     c_scale,
-                    wg=1,
                 )
                 _commit(pipeline_o1.producer_mbar())
                 c_scale = 1
@@ -2164,7 +2112,6 @@ def fa4_mma[
                 c_scale,
                 v_eff_keys,
                 total_iters_runtime,
-                wg=blasst_epi_wg,
             )
             _commit(pipeline_o1.producer_mbar())
             _commit(kv_pipeline.consumer_mbar(v_prev_idx))  # V_last_d0
@@ -2242,9 +2189,6 @@ def fa4_mma[
 
             var c_scale: UInt32 = 0
 
-            # BLASST: see the fused-mode `blasst_epi_wg` above.
-            var blasst_epi_wg: UInt32 = 1
-
             while iter_count != 0:
                 iter_count -= 1
                 # Q_0 @ K_n', staged over num_qk_stages.
@@ -2260,9 +2204,7 @@ def fa4_mma[
                 _commit(pipeline_s0.producer_mbar())
 
                 # O_1 + P_1 @ V_{n-1}.
-                _pv(
-                    s1_tmem, vlatest, o1_tmem, consumer_s1, phase, c_scale, wg=1
-                )
+                _pv(s1_tmem, vlatest, o1_tmem, consumer_s1, phase, c_scale)
                 _commit(pipeline_o1.producer_mbar())
                 c_scale = 1
                 # Release V_{n-1} at the current pipeline state.
@@ -2307,7 +2249,6 @@ def fa4_mma[
                 c_scale,
                 v_eff_keys,
                 total_iters_runtime,
-                wg=blasst_epi_wg,
             )
             _commit(pipeline_o1.producer_mbar())
 

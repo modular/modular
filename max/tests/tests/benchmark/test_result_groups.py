@@ -44,7 +44,6 @@ def _text_result(**kwargs: object) -> BenchmarkResult:
         "steady_state_detected": True,
         "steady_state_window_count": 3,
         "steady_state_mode": "mad",
-        "num_outliers_rejected": 2,
         "text_data": make_text_aggregates(
             latency_ms=StandardPercentileMetrics(
                 [0.114, 0.115], scale_factor=1000.0, unit="ms"
@@ -111,7 +110,6 @@ def test_text_groups_cover_expected_sections() -> None:
 
     assert groups.diagnostics is not None
     assert groups.diagnostics.steady_state_detected is True
-    assert groups.diagnostics.num_outliers_rejected == 2
 
 
 def test_request_mix_group_holds_the_mix_rates() -> None:

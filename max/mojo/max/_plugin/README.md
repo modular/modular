@@ -138,9 +138,11 @@ a vendor registers it in the layout library's `_overlay.mojo`.
 
 ## Codegen backend plugin
 
-The Mojo compiler loads codegen backends as shared libraries from the plugin
-paths in `modular.cfg` or, if it lists none, from
-`MODULAR_COMPILER_PLUGINS`, a `;`-separated list of paths. A backend exports
+The Mojo compiler loads codegen backends as shared libraries. It first loads
+the paths listed in `MODULAR_COMPILER_PLUGINS`, separated by `;`. If that
+variable is unset or empty, it loads the paths in `modular.cfg` instead. Then it
+loads every shared library in its compiler plugin directory. That directory
+holds the backends that ship with the compiler. A backend exports
 `M_KGEN_getTargetLowering`, `M_KGEN_getTargetTraits`, and
 `M_KGEN_getTargetBackend`, and the compiler skips any entry point a backend
 leaves out. A backend can wrap an existing LLVM backend for the device.

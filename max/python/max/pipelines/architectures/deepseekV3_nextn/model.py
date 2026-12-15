@@ -39,7 +39,7 @@ from max.pipelines.lib.memory_plan import MemoryPlan
 from typing_extensions import override
 
 from ..deepseekV2.model import DeepseekV2Model
-from ..deepseekV3.model import DeepseekV3Inputs, DeepseekV3Model
+from ..deepseekV3_common.model import DeepseekV3Inputs, DeepseekV3Model
 from .batch_processor import DeepseekV3NextNBatchProcessor
 from .deepseekV3_nextn import DeepseekV3NextN
 from .model_config import DeepseekV3NextNConfig

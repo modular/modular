@@ -46,6 +46,7 @@ modular_py_test(
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
+        "//max/python/max/nn",
         "//max/python/max/pipelines/speculative",
     ],
 )
@@ -168,7 +169,6 @@ modular_py_test(
     ignore_extra_deps = [
         "//max/python/max/pipelines",
         # Resolve each target's architecture by name at runtime.
-        "//max/python/max/pipelines/architectures/deepseekV3",
         "//max/python/max/pipelines/architectures/deepseekV4",
         "//max/python/max/pipelines/architectures/gemma4",
         "//max/python/max/pipelines/architectures/glm5_1_modulev3",
@@ -180,7 +180,6 @@ modular_py_test(
     ],
     deps = [
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/deepseekV3",
         "//max/python/max/pipelines/architectures/deepseekV4",
         "//max/python/max/pipelines/architectures/gemma4",
         "//max/python/max/pipelines/architectures/glm5_1_modulev3",

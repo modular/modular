@@ -71,16 +71,16 @@ def seal_kernel[
             done = True
             break
     if not done:
-        status[unsafe_offset=t] = 1
+        status.unsafe_offset(t)[] = 1
         return
     A.AsyncEngine.Barrier.Wait()(mbar, .even)
-    status[unsafe_offset=t] = 0
+    status.unsafe_offset(t)[] = 0
 
     var peer = (t + 1) % THREADS
     for i in range(VALUES):
-        dst[unsafe_offset=t * VALUES + i] = smem[
-            unsafe_offset=peer * VALUES + i
-        ]
+        dst.unsafe_offset(t * VALUES + i)[] = smem.unsafe_offset(
+            peer * VALUES + i
+        )[]
 
 
 def test_seal_arrives_once_copies_complete() raises:

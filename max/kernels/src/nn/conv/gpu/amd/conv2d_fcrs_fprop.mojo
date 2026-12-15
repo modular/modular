@@ -306,16 +306,16 @@ def _store_strip[
                         (row, channel), v
                     )
                 comptime if has_residual:
-                    var skip = source[
-                        unsafe_offset=row * config.F + channel
-                    ].cast[.float32]()
+                    var skip = source.unsafe_offset(
+                        row * config.F + channel
+                    )[].cast[.float32]()
                     v = (v.cast[.float32]() + beta * skip).cast[dt]()
                 comptime if has_epilogue_fn:
                     epilogue_fn[dt, 1, alignment=align_of[Scalar[dt]]()](
                         Coord(row, channel), v
                     )
                 else:
-                    y[unsafe_offset=row * config.F + channel] = v
+                    y.unsafe_offset(row * config.F + channel)[] = v
 
 
 @__llvm_metadata(

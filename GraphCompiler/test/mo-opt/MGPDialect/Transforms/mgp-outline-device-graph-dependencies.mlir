@@ -39,11 +39,11 @@ mogg.func @stub_1 private dispatch(deferred) (%in: !mogg.tensor, %ctx: !mogg.con
 // CHECK: mogg.call @stub_1
 // CHECK: mogg.output
 mgp.model @dg device_graph devices [#M.device_ref<"gpu", 0>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+  init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
-  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>, %in: !mgp.tensor<2x3xf32, <"gpu", 0>>) -> (!mef.chain) {
+  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>, %in: !mgp.tensor<2x3xf32, <"gpu", 0>>) -> (!mef.chain) {
   mgp.device_graph.collective builder(%b) stable() <"gpu", 0> {
     %node = mgp.device_graph.dependencies builder(%b) dependencies() {
     ^bb0(%dep_builder: !mgp.device_graph.builder):
@@ -70,11 +70,11 @@ mgp.model @dg device_graph devices [#M.device_ref<"gpu", 0>]
 // CHECK-NEXT: %{{.*}} = "test.value"()
 // CHECK-NEXT: mgp.device_graph.dependencies.yield %{{.*}} : !mgp.buffer<<"gpu", 0>>
 mgp.model @dg_results device_graph devices [#M.device_ref<"gpu", 0>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+  init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
-  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
+  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
   mgp.device_graph.collective builder(%b) stable() <"gpu", 0> {
     %node, %r = mgp.device_graph.dependencies builder(%b) dependencies() {
     ^bb0(%dep_builder: !mgp.device_graph.builder):
@@ -104,11 +104,11 @@ mogg.func @stub_1 private dispatch(deferred) ()
 }
 
 mgp.model @dg_outlined device_graph devices [#M.device_ref<"gpu", 0>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+  init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
-  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
+  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
   mgp.device_graph.collective builder(%b) stable() <"gpu", 0> {
     %node = mgp.device_graph.dependencies builder(%b) dependencies() {
     ^bb0(%dep_builder: !mgp.device_graph.builder):
@@ -142,11 +142,11 @@ mogg.func @stub_1 private dispatch(deferred) (%in: !mogg.tensor, %ctx: !mogg.con
 }
 
 mgp.model @dg_dup device_graph devices [#M.device_ref<"gpu", 0>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+  init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
-  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>, %in0: !mgp.tensor<2x3xf32, <"gpu", 0>>, %in1: !mgp.tensor<2x3xf32, <"gpu", 0>>) -> (!mef.chain) {
+  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>, %in0: !mgp.tensor<2x3xf32, <"gpu", 0>>, %in1: !mgp.tensor<2x3xf32, <"gpu", 0>>) -> (!mef.chain) {
   mgp.device_graph.collective builder(%b) stable() <"gpu", 0> {
     %node0 = mgp.device_graph.dependencies builder(%b) dependencies() {
     ^bb0(%dep_builder0: !mgp.device_graph.builder):
@@ -190,11 +190,11 @@ mgp.model @dg_dup device_graph devices [#M.device_ref<"gpu", 0>]
 // CHECK: "test.use"(%{{.*}}, %{{.*}}) : (!mgp.buffer, !mgp.tensor<2x3xf32, <"gpu", 0>>) -> ()
 // CHECK-NEXT: mogg.output %{{.*}} : !mgp.tensor<2x3xf32, <"gpu", 0>>
 mgp.model @create device_graph devices [#M.device_ref<"gpu", 0>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+  init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
-  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>, %in: !mgp.tensor<2x3xf32, <"gpu", 0>>) -> (!mef.chain, !mgp.tensor<2x3xf32, <"gpu", 0>>) {
+  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>, %in: !mgp.tensor<2x3xf32, <"gpu", 0>>) -> (!mef.chain, !mgp.tensor<2x3xf32, <"gpu", 0>>) {
   %cache = "test.cache"() : () -> !mgp.device_graph.cache
   %graphs = mgp.device_graph.collective.create %ctx cache(%cache : !mgp.device_graph.cache) graph(%gpu : !mgp.device_context<<"gpu", 0>>) builder(%b) inputs(%in : !mgp.tensor<2x3xf32, <"gpu", 0>>) {
     %c = mgp.buffer.constant #M.aligned_bytes<"0x01", align 8> : !M.array<1xui8>
@@ -216,11 +216,11 @@ mgp.model @create device_graph devices [#M.device_ref<"gpu", 0>]
 // CHECK: mogg.func @[[STUB]] private (%{{.*}}: !mgp.tensor<2x3xf32, <"gpu", 0>>) -> (!mgp.tensor<2x3xf32, <"gpu", 0>>, !mgp.tensor<2x3xf32, <"gpu", 0>>) attributes {abi = #mogg.abi<MOGG>,
 // CHECK: mogg.output %{{.*}}, %{{.*}} : !mgp.tensor<2x3xf32, <"gpu", 0>>, !mgp.tensor<2x3xf32, <"gpu", 0>>
 mgp.model @create_pair device_graph devices [#M.device_ref<"gpu", 0>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+  init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
-  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>, %in: !mgp.tensor<2x3xf32, <"gpu", 0>>) -> (!mef.chain, !mgp.tensor<2x3xf32, <"gpu", 0>>, !mgp.tensor<2x3xf32, <"gpu", 0>>) {
+  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>, %in: !mgp.tensor<2x3xf32, <"gpu", 0>>) -> (!mef.chain, !mgp.tensor<2x3xf32, <"gpu", 0>>, !mgp.tensor<2x3xf32, <"gpu", 0>>) {
   %cache = "test.cache"() : () -> !mgp.device_graph.cache
   %graphs = mgp.device_graph.collective.create %ctx cache(%cache : !mgp.device_graph.cache) graph(%gpu : !mgp.device_context<<"gpu", 0>>) builder(%b) inputs(%in : !mgp.tensor<2x3xf32, <"gpu", 0>>) {
     %a = "test.a"(%in) : (!mgp.tensor<2x3xf32, <"gpu", 0>>) -> !mgp.tensor<2x3xf32, <"gpu", 0>>
@@ -246,11 +246,11 @@ mogg.func @device_graph_build private (%b: !mgp.device_graph.builder, %ctx: !mgp
 }
 
 mgp.model @create_outlined device_graph devices [#M.device_ref<"gpu", 0>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+  init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
-  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>, %in: !mgp.tensor<2x3xf32, <"gpu", 0>>) -> (!mef.chain, !mgp.tensor<2x3xf32, <"gpu", 0>>) {
+  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>, %in: !mgp.tensor<2x3xf32, <"gpu", 0>>) -> (!mef.chain, !mgp.tensor<2x3xf32, <"gpu", 0>>) {
   %cache = "test.cache"() : () -> !mgp.device_graph.cache
   %graphs = mgp.device_graph.collective.create %ctx cache(%cache : !mgp.device_graph.cache) graph(%gpu : !mgp.device_context<<"gpu", 0>>) builder(%b) inputs(%in : !mgp.tensor<2x3xf32, <"gpu", 0>>) {
     %out = mogg.call @device_graph_build %b, %ctx, %in : !mgp.device_graph.builder, !mgp.context, !mgp.tensor<2x3xf32, <"gpu", 0>> -> !mgp.tensor<2x3xf32, <"gpu", 0>>
@@ -271,11 +271,11 @@ mgp.model @create_outlined device_graph devices [#M.device_ref<"gpu", 0>]
 // CHECK-NEXT: }
 // CHECK-NOT: mogg.func @__device_graph_dependencies
 mgp.model @single_op device_graph devices [#M.device_ref<"gpu", 0>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+  init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
-  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
+  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
   mgp.device_graph.collective builder(%b) stable() <"gpu", 0> {
     %node = mgp.device_graph.dependencies builder(%b) dependencies() {
     ^bb0(%dep_builder: !mgp.device_graph.builder):
@@ -302,11 +302,11 @@ mgp.model @single_op device_graph devices [#M.device_ref<"gpu", 0>]
 // CHECK-NEXT: "test.use2"()
 // CHECK-NEXT: mogg.output
 mgp.model @unused_builder device_graph devices [#M.device_ref<"gpu", 0>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+  init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
-  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
+  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
   mgp.device_graph.collective builder(%b) stable() <"gpu", 0> {
     %node = mgp.device_graph.dependencies builder(%b) dependencies() {
     ^bb0(%dep_builder: !mgp.device_graph.builder):
@@ -336,11 +336,11 @@ mgp.model @unused_builder device_graph devices [#M.device_ref<"gpu", 0>]
 // CHECK: mgp.tensor.create %{{.*}}, %{{.*}}, %{{.*}} : !mgp.tensor<2x3xf32, <"gpu", 0>>
 // CHECK: mogg.output
 mgp.model @chain device_graph devices [#M.device_ref<"gpu", 0>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+  init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
-  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>, %in: !mgp.tensor<2x3xf32, <"gpu", 0>>) -> (!mef.chain) {
+  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>, %in: !mgp.tensor<2x3xf32, <"gpu", 0>>) -> (!mef.chain) {
   mgp.device_graph.collective builder(%b) stable() <"gpu", 0> {
     %chain = mogg.chain.dummy()
     %spec = mgp.tensor_spec.create : !mgp.tensor_spec<2x3xf32>
@@ -374,11 +374,11 @@ mgp.model @chain device_graph devices [#M.device_ref<"gpu", 0>]
 // CHECK-NOT: mgp.buffer.constant
 // CHECK: mogg.call @[[UNIT]] %{{.*}} : !mgp.buffer
 mgp.model @create_nested_const device_graph devices [#M.device_ref<"gpu", 0>]
-  init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+  init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
-  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>, %in: !mgp.tensor<2x3xf32, <"gpu", 0>>) -> (!mef.chain, !mgp.tensor<2x3xf32, <"gpu", 0>>) {
+  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>, %in: !mgp.tensor<2x3xf32, <"gpu", 0>>) -> (!mef.chain, !mgp.tensor<2x3xf32, <"gpu", 0>>) {
   %cache = "test.cache"() : () -> !mgp.device_graph.cache
   %graphs = mgp.device_graph.collective.create %ctx cache(%cache : !mgp.device_graph.cache) graph(%gpu : !mgp.device_context<<"gpu", 0>>) builder(%b) inputs(%in : !mgp.tensor<2x3xf32, <"gpu", 0>>) {
     %node = mgp.device_graph.dependencies builder(%b) dependencies() {

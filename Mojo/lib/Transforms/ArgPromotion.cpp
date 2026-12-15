@@ -218,6 +218,7 @@ static std::pair<bool, bool> getInOutFlags(ArgConvention conv) {
   case ArgConvention::Unresolved:
     llvm_unreachable("unresolved convention in a resolved signature");
   case ArgConvention::ImmReg:
+  case ArgConvention::DeinitReg:
   case ArgConvention::OwnedReg:
     llvm_unreachable("these conventions should be treated as capturing");
 

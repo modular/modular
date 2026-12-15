@@ -21,6 +21,7 @@
 #include "GraphCompiler/MGPDialect/Dialect/MGPTypes.h"
 #include "GraphCompiler/MGPDialect/Dialect/MGPUtils.h"
 #include "GraphCompiler/MODialect/MODevices.h"
+#include "GraphCompiler/MODialect/MOOps.h"
 #include "GraphCompiler/MODialect/ShapeFunctions.h"
 #include "GraphCompiler/MOGGDialect/Analysis/KernelDeclAdaptor.h"
 #include "GraphCompiler/MOGGDialect/Analysis/MojoRegistry.h"
@@ -2190,14 +2191,13 @@ static MOSH::ShapeAttr captureShape(Value tensor) {
 }
 namespace {
 
-/// The tile fusion-struct flavors, one per trait in managed_tensor_slice.mojo.
+/// The tile epilogue fusion-struct flavors, one per trait in
+/// managed_tensor_slice.mojo.
 enum class TileFusionKind {
   /// `ComputeOutputFusionTile`: returns the tile for the kernel to store.
   Compute,
   /// `OutputFusionTile`: owns the store.
   Store,
-  /// `ElementwiseFusionTile`: a standalone body, whose driver stores the tile.
-  Elementwise,
 };
 
 struct TileCapture {
@@ -2227,7 +2227,7 @@ static FailureOr<TileCapture> makeTileCapture(Operation *op, Value tensor,
 }
 
 /// The tile of `field` at `tile_coords`, `get_kernel_tile_shape` big. The
-/// kernel must use the same shape (TODO(GEX-3905)).
+/// kernel must use the same shape (TODO(GEX-4467)).
 static MojoValue emitCaptureTileAt(MojoBuilder &declarations,
                                    const MojoValue &field, unsigned rank,
                                    StringRef device) {
@@ -2295,9 +2295,7 @@ emitTileFusionMethodSignature(TileFusionKind lane,
   if (isStore)
     methodArgs.push_back(NamedMojoDef::asVerbatim(kParameterStoreCopier,
                                                   kParameterStoreCopierType));
-  methodArgs.push_back(NamedMojoDef::asVerbatim(
-      lane == TileFusionKind::Elementwise ? kParameterDst : kParameterVal,
-      tileTensorType));
+  methodArgs.push_back(NamedMojoDef::asVerbatim(kParameterVal, tileTensorType));
   if (!isStore)
     returnType = tileTensorType;
 }
@@ -2311,8 +2309,6 @@ emitTileFusionStruct(Operation *op, EmitMojoState &state, TileFusionKind lane,
                      Value value, Value storeTarget, DType dtype,
                      StringRef device) {
   bool isStore = lane == TileFusionKind::Store;
-  bool isElementwise = lane == TileFusionKind::Elementwise;
-  StringRef dstArg = isElementwise ? kParameterDst : kParameterVal;
 
   // Local staging tiles are allocated with the method's `dtype`.
   for (const TileCapture &cap : captures)
@@ -2340,9 +2336,8 @@ emitTileFusionStruct(Operation *op, EmitMojoState &state, TileFusionKind lane,
     captureFor[cap.arg] = &cap;
   }
 
-  StringRef traitName = isStore         ? kTraitOutputFusionTile
-                        : isElementwise ? kTraitElementwiseFusionTile
-                                        : kTraitComputeOutputFusionTile;
+  StringRef traitName =
+      isStore ? kTraitOutputFusionTile : kTraitComputeOutputFusionTile;
 
   MojoBuilder &declarations = state.file.declarations();
   MojoValue name =
@@ -2376,9 +2371,10 @@ emitTileFusionStruct(Operation *op, EmitMojoState &state, TileFusionKind lane,
                 if (load.getCoord() != index || fieldIt == fieldFor.end())
                   return unsupported(load, "a load must read a capture at "
                                            "the loop index");
-                tileFor[load.getResult()] = emitTileCopierLoad(
-                    declarations, fieldIt->second,
-                    captureFor[load.getTensor()]->rank(), dstArg, device);
+                tileFor[load.getResult()] =
+                    emitTileCopierLoad(declarations, fieldIt->second,
+                                       captureFor[load.getTensor()]->rank(),
+                                       kParameterVal, device);
                 continue;
               }
               if (auto constant = dyn_cast<ConstantScalarOp>(bodyOp)) {
@@ -2395,11 +2391,6 @@ emitTileFusionStruct(Operation *op, EmitMojoState &state, TileFusionKind lane,
                 if (!ewAdaptor.isTileElementwise())
                   return unsupported(call, "the kernel has no TileTensor "
                                            "elementwise overload");
-                // One tile argument more than the op's operands is a
-                // destination to fill (`mo.cast`).
-                bool takesDestination =
-                    ewAdaptor.tileElementwiseFunction->inputArguments.size() ==
-                    call.getInputs().size() + 1;
                 SmallVector<MojoValue> inputs;
                 // A constant operand is a comptime parameter of the
                 // overload.
@@ -2418,8 +2409,6 @@ emitTileFusionStruct(Operation *op, EmitMojoState &state, TileFusionKind lane,
                                              "be a tile or a constant");
                   inputs.push_back(it->second);
                 }
-                if (takesDestination && isElementwise)
-                  inputs.insert(inputs.begin(), kParameterDst);
                 FailureOr<MojoValue> expr = emitElementwiseCallExpr(
                     state, call, KernelFunctionKind::TileElementwise, inputs,
                     scalarParams);
@@ -2565,9 +2554,248 @@ LogicalResult TileCreateEpilogueOp::emitMojo(EmitMojoState &state) {
   return emitLegacyTileTraitEpilogue(state);
 }
 
-/// Drives a standalone elementwise body through an `ElementwiseFusionTile`
-/// struct with `foreach_fusion_tile`, which stores each tile `compute` returns
-/// into the output.
+/// Declares the `TileCompute` function for a standalone body and returns its
+/// name. It sets `scratchDtypes` to the dtype of each of its scratch tiles, and
+/// `storedSlot` to the slot that holds the result, which the loop stores. It
+/// names each tile by slot: `tile0` is `dst`, `tile1` to `tileN` are the staged
+/// operands in capture order, and later slots are scratch tiles. Each tile op
+/// writes its result into its first operand's slot, so an operand that a later
+/// op still reads is first copied into a free slot.
+static FailureOr<MojoValue>
+emitTileComputeFusion(Operation *op, EmitMojoState &state, Block &body,
+                      ArrayRef<TileCapture> inputs, Value index,
+                      Value storeTarget, DType dtype, DeviceRefAttr device,
+                      SmallVectorImpl<DType> &scratchDtypes,
+                      unsigned &storedSlot) {
+  for (const TileCapture &cap : inputs)
+    if (cap.dtype != dtype)
+      return op->emitOpError("a tile fusion requires every captured operand "
+                             "to share one dtype");
+
+  // Every load of a capture reads the same staged slot, so a load stands for
+  // its capture.
+  auto keyOf = [](Value value) -> Value {
+    if (auto load = value.getDefiningOp<TileLoadOp>())
+      return load.getTensor();
+    return value;
+  };
+  DenseMap<Value, unsigned> lastUse;
+  for (auto [opIndex, bodyOp] : llvm::enumerate(body))
+    for (Value operand : bodyOp.getOperands())
+      lastUse[keyOf(operand)] = opIndex;
+  // The loop reads the stored tile after the body has run.
+  for (auto store : body.getOps<TileStoreOp>())
+    lastUse[keyOf(store.getValue())] = body.getOperations().size();
+  auto usedFrom = [&](Value key, unsigned opIndex) {
+    auto it = lastUse.find(key);
+    return it != lastUse.end() && it->second >= opIndex;
+  };
+
+  SmallVector<Value> slotHolds(1 + inputs.size());
+  DenseMap<Value, unsigned> slotOf;
+  DenseSet<Value> captureArgs;
+  for (auto [inputIndex, cap] : llvm::enumerate(inputs)) {
+    slotHolds[inputIndex + 1] = cap.arg;
+    slotOf[cap.arg] = inputIndex + 1;
+    captureArgs.insert(cap.arg);
+  }
+  // Slot 0 is `dst`. The body binds `tile0` only when a statement uses it.
+  bool dstNamed = false;
+  auto slotName = [&](unsigned slot) {
+    dstNamed |= slot == 0;
+    return MojoValue("tile" + std::to_string(slot));
+  };
+  // A slot that no op from `opIndex` on reads, so not an operand of op
+  // `opIndex`; a new scratch tile otherwise.
+  auto freeSlot = [&](unsigned opIndex) -> unsigned {
+    for (auto [slot, held] : llvm::enumerate(slotHolds))
+      if (!held || !usedFrom(held, opIndex))
+        return slot;
+    slotHolds.push_back(Value());
+    return slotHolds.size() - 1;
+  };
+
+  SmallVector<MojoValue> statements;
+  // A copy is a same-dtype `Cast`, a tile op that each target implements for
+  // its own tiles.
+  std::optional<MojoValue> castFn;
+  auto emitCopy = [&](unsigned to, unsigned from) -> LogicalResult {
+    if (!castFn) {
+      StringRef castName = MO::CastOp::getOperationName();
+      if (!state.registry.containsKernel(castName))
+        return op->emitOpError("in a tile fusion: no kernel for ") << castName;
+      ErrorOr<KernelDeclOp> castDecl =
+          state.registry.getResolvedKernel(castName, device);
+      if (castDecl.isError())
+        return op->emitOpError(castDecl.getError());
+      KernelDeclAdaptor castAdaptor(*castDecl);
+      if (!castAdaptor.isTileElementwise())
+        return op->emitOpError("in a tile fusion: ")
+               << castName << " has no TileTensor elementwise overload";
+      castFn = MojoValue(
+          castAdaptor.tileElementwiseFunction->fullyResolvedName.strref());
+    }
+    statements.push_back(
+        MojoValue("_ = " + (*castFn)({slotName(to), slotName(from)}).text));
+    return success();
+  };
+  DenseMap<Value, MojoValue> scalarFor;
+  std::optional<unsigned> resultSlot;
+  for (auto [opIndex, bodyOp] : llvm::enumerate(body)) {
+    if (auto load = dyn_cast<TileLoadOp>(bodyOp)) {
+      if (load.getCoord() != index || !captureArgs.contains(load.getTensor()))
+        return load.emitOpError(
+            "in a tile fusion: a load must read a capture at the loop index");
+      continue;
+    }
+    if (auto constant = dyn_cast<ConstantScalarOp>(bodyOp)) {
+      std::optional<MojoValue> literal =
+          scalarConstantAttrToMojoLiteral(constant.getValue());
+      ErrorOr<DType> constDtype = M::MO::fromMLIRType(
+          getElementTypeOrSelf(constant.getValue().getType()));
+      if (!literal || constDtype.isError())
+        return constant.emitOpError(
+            "in a tile fusion: unsupported scalar type");
+      // A bare literal would default to Float64.
+      scalarFor[constant.getResult()] =
+          scalarOfDType(state.mlirDTypeToMojoType(*constDtype))({*literal});
+      continue;
+    }
+    if (auto call = dyn_cast<CallElementwiseOp>(bodyOp)) {
+      KernelDeclAdaptor ewAdaptor(
+          state.registry.lookupKernelBySymName(call.getCallee()));
+      if (!ewAdaptor.isTileElementwise())
+        return call.emitOpError("in a tile fusion: the kernel has no "
+                                "TileTensor elementwise overload");
+      // Every slot holds the fusion's dtype, so every op must produce it.
+      // TODO(GEX-4488): take ops that change the dtype.
+      auto resultType =
+          dyn_cast<ElementTypeInterface>(call.getOutputs().front().getType());
+      if (!resultType)
+        return call.emitOpError("in a tile fusion: an untyped result");
+      ErrorOr<DType> resultDtype =
+          M::MO::fromMLIRType(resultType.getElementType());
+      if (resultDtype.isError() || *resultDtype != dtype)
+        return call.emitOpError(
+            "in a tile fusion: every op must produce the output's dtype");
+      // One tile argument more than the op's operands is a destination to
+      // fill (`mo.cast`).
+      bool takesDestination =
+          ewAdaptor.tileElementwiseFunction->inputArguments.size() ==
+          call.getInputs().size() + 1;
+      SmallVector<Value> tileKeys;
+      SmallVector<MojoValue> scalarParams;
+      for (Value in : call.getInputs()) {
+        if (auto it = scalarFor.find(in); it != scalarFor.end()) {
+          scalarParams.push_back(MojoValue("scalar").equal(it->second));
+          continue;
+        }
+        Value key = keyOf(in);
+        if (!slotOf.count(key))
+          return call.emitOpError("in a tile fusion: every elementwise operand "
+                                  "must be a tile or a constant");
+        tileKeys.push_back(key);
+      }
+      if (tileKeys.empty())
+        return call.emitOpError(
+            "in a tile fusion: an elementwise op needs a tile operand");
+
+      SmallVector<MojoValue> args;
+      unsigned target;
+      if (takesDestination) {
+        target = freeSlot(opIndex);
+      } else {
+        target = slotOf[tileKeys.front()];
+        if (usedFrom(tileKeys.front(), opIndex + 1) ||
+            llvm::is_contained(ArrayRef(tileKeys).drop_front(),
+                               tileKeys.front())) {
+          unsigned copy = freeSlot(opIndex);
+          if (failed(emitCopy(copy, target)))
+            return failure();
+          target = copy;
+        }
+        tileKeys.erase(tileKeys.begin());
+      }
+      args.push_back(slotName(target));
+      for (Value key : tileKeys)
+        args.push_back(slotName(slotOf[key]));
+      FailureOr<MojoValue> expr = emitElementwiseCallExpr(
+          state, call, KernelFunctionKind::TileElementwise, args, scalarParams);
+      if (failed(expr))
+        return failure();
+      statements.push_back(MojoValue("_ = " + expr->text));
+      Value result = call.getOutputs().front();
+      slotHolds[target] = result;
+      slotOf[result] = target;
+      continue;
+    }
+    if (auto store = dyn_cast<TileStoreOp>(bodyOp)) {
+      Value key = keyOf(store.getValue());
+      if (store.getCoord() != index || store.getTensor() != storeTarget ||
+          !slotOf.count(key))
+        return store.emitOpError("in a tile fusion: a store must write a tile "
+                                 "to the output at the loop index");
+      resultSlot = slotOf[key];
+      continue;
+    }
+    if (isa<YieldOp>(bodyOp))
+      continue;
+    return bodyOp.emitOpError("in a tile fusion: unsupported op");
+  }
+  if (!resultSlot)
+    return op->emitOpError("in a tile fusion: the body must store its result");
+  // The loop stores the result from its slot, so it needs no copy into `dst`.
+  storedSlot = *resultSlot;
+  scratchDtypes.assign(slotHolds.size() - 1 - inputs.size(), dtype);
+
+  // One concrete tile type: the tile ops need it, and the aliasing rule needs
+  // `MutAnyOrigin` to pass one slot's view twice.
+  auto tileType = [&](StringRef spelledDtype) {
+    return llvm::formatv("{0}[{1}, type_of(dst)._LayoutType, {2}, "
+                         "Engine=type_of(dst)._Engine, "
+                         "address_space=type_of(dst).address_space]",
+                         kStructTileTensor.text, spelledDtype,
+                         kComptimeMutAnyOrigin.text)
+        .str();
+  };
+
+  MojoBuilder &declarations = state.file.declarations();
+  MojoValue name =
+      declarations.newVar(declarations.getIdentifier("tile_fusion"));
+  auto declarationScope = state.file.enterDeclarations();
+  declarations.def(
+      name,
+      {NamedMojoDef::asVerbatim(kParameterOutDType, kStructDType),
+       NamedMojoDef::asVerbatim("//"),
+       NamedMojoDef::asVerbatim("*StagedTypes", kTraitTileTensorLike)},
+      {NamedMojoDef::asVerbatim("index", kStructCoord),
+       NamedMojoDef::asVerbatim(
+           kParameterDst, MojoValue(llvm::formatv("{0}[mut=True, {1}, ...]",
+                                                  kStructTileTensor.text,
+                                                  kParameterOutDType.text)
+                                        .str())),
+       NamedMojoDef::asVerbatim("operands", MojoValue("Tuple[*StagedTypes]"))},
+      /*returnType=*/std::nullopt, /*exported=*/false, /*raises=*/false,
+      /*isAlwaysInline=*/true, [&](const FunctionBody &) {
+        declarations.verbatim(
+            MojoValue("comptime Tile = " +
+                      tileType(state.mlirDTypeToMojoType(dtype).text)));
+        if (dstNamed)
+          declarations.verbatim(MojoValue("var tile0 = rebind[Tile](dst)"));
+        for (unsigned slot = 1; slot < slotHolds.size(); ++slot)
+          declarations.verbatim(
+              MojoValue(llvm::formatv("var {0} = rebind[Tile](operands[{1}])",
+                                      slotName(slot).text, slot - 1)
+                            .str()));
+        for (const MojoValue &statement : statements)
+          declarations.verbatim(statement);
+      });
+  return name;
+}
+
+/// Runs a standalone elementwise body with `foreach_fusion_tile`, which stages
+/// each operand tile, calls the generated `TileCompute` function and stores
+/// the tile that holds the result.
 LogicalResult CallForeachTileOp::emitMojo(EmitMojoState &state) {
   Block &body = getBody().front();
   ValueRange capturing = getCapturing();
@@ -2591,23 +2819,70 @@ LogicalResult CallForeachTileOp::emitMojo(EmitMojoState &state) {
     inputs.push_back(*input);
   }
 
-  FailureOr<MojoValue> name = emitTileFusionStruct(
-      *this, state, TileFusionKind::Elementwise, body, inputs,
-      /*index=*/body.getArguments().back(), /*value=*/Value(),
-      /*storeTarget=*/storeArg, outCapture->dtype, getDevice());
-  if (failed(name))
+  DeviceRefAttr device =
+      DeviceRefAttr::get((*this)->getContext(), getDevice(), 0);
+  SmallVector<DType> scratchDtypes;
+  unsigned storedSlot = 0;
+  FailureOr<MojoValue> expr = emitTileComputeFusion(
+      *this, state, body, inputs, /*index=*/body.getArguments().back(),
+      /*storeTarget=*/storeArg, outCapture->dtype, device, scratchDtypes,
+      storedSlot);
+  if (failed(expr))
     return failure();
-  MojoValue functor = instantiateTileFusionStruct(state, *name, inputs);
+  MojoBuilder &builder = *state.file;
+  auto tileOf = [&](Value tensor) {
+    return builder.var(
+        ManagedTensorSliceRef(state.getMojoValueFor(tensor)).toTileTensor());
+  };
+  SmallVector<MojoValue> loopArgs{tileOf(output)};
+  for (const TileCapture &cap : inputs)
+    loopArgs.push_back(tileOf(cap.tensor));
+  loopArgs.push_back(
+      kParameterForeachCtx.equal(state.getMojoValueFor(getContext())));
 
-  auto driverDecl =
-      state.registry.lookupPrimitive(kMoggForeachTileRegistration);
-  ASSERT_STREAM(driverDecl,
+  auto loopDecl = state.registry.lookupPrimitive(kMoggForeachTileRegistration);
+  ASSERT_STREAM(loopDecl,
                 "Primitive not found for " << kMoggForeachTileRegistration);
-  state.file->call(
-      primitiveMojoName(driverDecl), {},
-      {kParameterForeachTensor.equal(state.getMojoValueFor(output)),
-       kParameterForeachElem.equal(functor),
-       kParameterForeachCtx.equal(state.getMojoValueFor(getContext()))});
+  SmallVector<MojoValue> loopParams{*expr};
+  if (!scratchDtypes.empty()) {
+    SmallVector<MojoValue> spelled;
+    for (DType scratchDtype : scratchDtypes)
+      spelled.push_back(state.mlirDTypeToMojoType(scratchDtype));
+    loopParams.push_back(kParameterScratchDTypes.equal(
+        MojoValue(kStructParameterListOf)[spelled]({})));
+  }
+  if (storedSlot != 0)
+    loopParams.push_back(kParameterResultSlot.equal(
+        MojoValue(static_cast<int64_t>(storedSlot))));
+  builder.call(primitiveMojoName(loopDecl), loopParams, loopArgs);
+  return success();
+}
+
+/// Copies a view the device cannot read in place into its output through the
+/// registered `view_copy_impl` primitive, which reads the view through the
+/// source slice's strides:
+///
+///   view_copy_impl(<$output>, <$input>, <$context>)
+LogicalResult CallViewCopyOp::emitMojo(EmitMojoState &state) {
+  auto viewCopyPrimDecl =
+      state.registry.lookupPrimitive(kMoggViewCopyRegistration);
+  ASSERT_STREAM(viewCopyPrimDecl,
+                "Primitive not found for " << kMoggViewCopyRegistration);
+
+  auto inferParam = [&](StringRef paramName) -> ErrorOr<MojoValue> {
+    return state.inferDefaultKernelParamValue(*this, paramName);
+  };
+  auto maybeParams = inferKernelParameters(viewCopyPrimDecl, inferParam);
+  if (maybeParams.isError())
+    return emitOpError() << "Failed to infer all the view-copy parameters: "
+                         << maybeParams.takeError();
+
+  state.file->call(MojoValue(primitiveMojoName(viewCopyPrimDecl)),
+                   maybeParams->functionParameters,
+                   {state.getMojoValueFor(getOutput()),
+                    state.getMojoValueFor(getInput()),
+                    state.getMojoValueFor(getContext())});
+  state.genAllKeepAliveStatements();
   return success();
 }
 
@@ -3114,8 +3389,11 @@ LogicalResult AsyncPackOp::emitMojo(EmitMojoState &state) {
     // warnings, or fails to compile when the emitter produced a literal
     // rather than a var.
     //
-    // Opaque Mojo values may be move-only, so the pack must consume them.
-    bool isMoveOnly = isa<MGP::OpaqueType, MGP::DeviceGraphType>(inputType);
+    // These types hold Mojo values that may be move-only, so the pack must
+    // consume them.
+    bool isMoveOnly =
+        isa<MGP::WeightsRegistryType, MGP::StringType, MGP::DeviceGraphType>(
+            inputType);
     if (!isa<mlir::IndexType, mlir::IntegerType, KGEN::SIMDType>(inputType) &&
         (isMoveOnly || getInput().hasOneUse()))
       input = input.transfer();

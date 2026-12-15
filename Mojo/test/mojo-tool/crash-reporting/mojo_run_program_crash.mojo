@@ -18,13 +18,15 @@
 # `not --crash` sets LLVM_DISABLE_CRASH_REPORT, which makes LLVM's signal setup
 # on macOS remove the port that Crashpad receives crashes on. Crashpad's handler
 # can write a dump after `mojo` is gone, so wait for it to exit before listing.
+# The `[.]` keeps `pgrep` from matching the `bash` command that holds the path.
+# TODO(llvm/llvm-project#249895): drop bash once lit's internal shell supports loops.
 # DEFINE: %{case} =
 # DEFINE: %{dumps} = rm -rf %t && env TEST_TMPDIR=%t not --crash \
 # DEFINE:   env -u LLVM_DISABLE_CRASH_REPORT %mojo %s %{case} 2>&1 \
 # DEFINE:   | FileCheck %s --check-prefix=%{case} \
 # DEFINE:     --implicit-check-not="Failed to initialize Crashpad" && \
-# DEFINE:   for i in $(seq 100); do \
-# DEFINE:     pgrep -f %t/.modular/crashdb > /dev/null || break; sleep 0.1; done && \
+# DEFINE:   bash -c 'for i in $(seq 100); do \
+# DEFINE:     pgrep -f %t/[.]modular/crashdb > /dev/null || break; sleep 0.1; done' && \
 # DEFINE:   find %t/.modular/crashdb -name '*.dmp'
 
 # REDEFINE: %{case} = FORK

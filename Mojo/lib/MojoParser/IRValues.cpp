@@ -640,8 +640,7 @@ FnTypeGeneratorType LambdaUValue::finalizeWithoutCtxSig(IREmitter &emitter,
 
   Type abiResultType = resultType;
   if (effects.isThrows() || effects.isAsync() ||
-      ASTType(resultType).getRegisterPassability(storage->loc, shared) ==
-          TypeConvention::MemoryOnly) {
+      !ASTType(resultType).isRegisterPassable(storage->loc, shared)) {
     assert(hasResultSlot && "a partial signature always has a result slot");
     addSlot(resultType, ArgConvention::ByRefResult, argPogs.back());
     if (effects.isThrows())

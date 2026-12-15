@@ -29,11 +29,7 @@ from max.algorithm.reduction import (
     _get_nd_indices_from_flat_index,
     _reduce_generator,
 )
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from std.bit import log2_floor
 from max.gpu import (
     WARP_SIZE,
@@ -861,10 +857,12 @@ def _softmax_gpu[
                 ]
                 ctx.enqueue_function[warp_kernel](
                     output,
+                    execution_config=pdl_launch_config(
+                        grid_dim=warp_num_blocks,
+                        block_dim=WARP_BLOCK_SIZE,
+                        pdl_level=PDLLevel.ON,
+                    ),
                     host_args=(input_fn_wrapper,),
-                    grid_dim=warp_num_blocks,
-                    block_dim=WARP_BLOCK_SIZE,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
             else:
                 var num_blocks = min(
@@ -939,10 +937,12 @@ def _softmax_gpu[
                             Int32(num_splits),
                             partial_max,
                             partial_sum,
+                            execution_config=pdl_launch_config(
+                                grid_dim=num_pairs,
+                                block_dim=BLOCK_SIZE,
+                                pdl_level=PDLLevel.ON,
+                            ),
                             host_args=(input_fn_wrapper,),
-                            grid_dim=num_pairs,
-                            block_dim=BLOCK_SIZE,
-                            attributes=pdl_launch_attributes(PDLLevel.ON),
                         )
 
                         comptime combine_kernel = _softmax_split_combine_kernel[
@@ -964,10 +964,12 @@ def _softmax_gpu[
                             Int32(num_splits),
                             partial_max,
                             partial_sum,
+                            execution_config=pdl_launch_config(
+                                grid_dim=num_pairs,
+                                block_dim=BLOCK_SIZE,
+                                pdl_level=PDLLevel.ON,
+                            ),
                             host_args=(input_fn_wrapper,),
-                            grid_dim=num_pairs,
-                            block_dim=BLOCK_SIZE,
-                            attributes=pdl_launch_attributes(PDLLevel.ON),
                         )
                         _ = partial_max^
                         _ = partial_sum^
@@ -989,10 +991,12 @@ def _softmax_gpu[
                         output,
                         Float32(1),
                         null_temp_arr,
+                        execution_config=pdl_launch_config(
+                            grid_dim=num_blocks,
+                            block_dim=BLOCK_SIZE,
+                            pdl_level=PDLLevel.ON,
+                        ),
                         host_args=(input_fn_wrapper,),
-                        grid_dim=num_blocks,
-                        block_dim=BLOCK_SIZE,
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
                     )
 
                 unswitch(
@@ -1025,10 +1029,12 @@ def _softmax_gpu[
             shape,
             output,
             sink_weights.unsafe_value(),
+            execution_config=pdl_launch_config(
+                grid_dim=num_blocks,
+                block_dim=BLOCK_SIZE,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(input_fn_wrapper,),
-            grid_dim=num_blocks,
-            block_dim=BLOCK_SIZE,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 

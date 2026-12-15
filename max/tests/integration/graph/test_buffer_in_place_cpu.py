@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from fusion_utils import check_fusion
 from max.driver import Buffer
 from max.dtype import DType
 from max.engine import InferenceSession, Model
@@ -85,9 +86,10 @@ with _graph("load_add_mean", _buffer([2, 3]), _tensor([2, 3])) as load_add_mean:
 
 
 def test_load_feeds_reduction(models: dict[str, Model]) -> None:
-    """Checks a buffer load that feeds a reduction through an elementwise op,
-    and that the load leaves the buffer unchanged."""
+    """Checks a buffer load that feeds a reduction through an elementwise op
+    fuses into the reduction kernel, and leaves the buffer unchanged."""
     model = models[load_add_mean.name]
+    check_fusion(model, r"mo\.mutable\.load.*mo\.add.*mo\.reduce\.add")
     rng = np.random.default_rng(0)
     b = rng.standard_normal((2, 3)).astype(np.float32)
     t = rng.standard_normal((2, 3)).astype(np.float32)

@@ -33,11 +33,7 @@ from max.gpu import (
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import is_cpu
 from max.gpu.sync import barrier
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 
 from std.utils.index import StaticTuple
 
@@ -826,9 +822,11 @@ def non_max_suppression_gpu[
         Int32(cap),
         iou_threshold,
         score_threshold,
-        block_dim=_NMS_BLOCK_SIZE,
-        grid_dim=1,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=1,
+            block_dim=_NMS_BLOCK_SIZE,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 

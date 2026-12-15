@@ -96,6 +96,11 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
     selection_layers: tuple[int, ...] = ()
     """The DSA layers whose selection the text model also returns, for a
     speculative draft that reads them."""
+    deterministic: bool = True
+    """Whether the indexers' top-k is deterministic, from
+    :attr:`~max.pipelines.MAXModelConfig.deterministic`. The sparse attention
+    reduces over a row's columns in order, so with ``False`` its result can
+    vary from one launch to the next."""
 
     vocab_size: int
     hidden_size: int
@@ -477,6 +482,7 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
             quant=quant,
             max_seq_len=max_seq_len,
             pipeline_config=pipeline_config,
+            deterministic=model_config.deterministic,
             vocab_size=text.vocab_size,
             hidden_size=text.hidden_size,
             intermediate_size=text.intermediate_size,

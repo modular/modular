@@ -13,9 +13,8 @@
 
 # RUN: not %mojo %s 2>&1 | FileCheck %s
 
-# The pointer from `List.unsafe_ptr()` carries the list's interior origin. A
-# `mut self` method or a reassignment can move the list's storage, so it
-# invalidates the pointer at compile time.
+# Pointers, element references, and iterators carry the list's interior
+# origin. Mutating or reassigning the list invalidates them.
 
 
 def unsafe_ptr_then_append():
@@ -43,7 +42,65 @@ def unsafe_ptr_then_clear():
     print(ptr[])
 
 
-def main():
+def getitem_then_append():
+    var values: List = [1]
+    ref element = values[0]
+    values.append(2)
+    # CHECK: use of invalidated interior reference 'values["element"]'
+    print(element)
+
+
+def iterator_then_reassign():
+    var values: List = [1]
+    var it = values.__iter__()
+    values = [2]
+    # CHECK: use of invalidated interior reference 'values["element"]'
+    for element in it:
+        print(element)
+
+
+def generic_iterator_then_append():
+    var values: List = [1]
+    var it = iter(values)
+    values.append(2)
+    # CHECK: use of invalidated interior reference 'values["element"]'
+    for element in it:
+        print(element)
+
+
+def reversed_iterator_then_clear():
+    var values: List = [1]
+    var it = reversed(values)
+    values.clear()
+    # CHECK: use of invalidated interior reference 'values["element"]'
+    for element in it:
+        print(element)
+
+
+def iterator_element_then_append() raises:
+    var values: List = [1]
+    var it = values.__iter__()
+    ref element = it.__next__()
+    values.append(2)
+    # CHECK: use of invalidated interior reference 'values["element"]'
+    print(element)
+
+
+def comprehension_reassign():
+    var values: List[Int] = [1, 2, 3]
+    # MOCO-5404: The destination is initialized before the comprehension runs.
+    # CHECK: use of invalidated interior reference 'values["element"]'
+    values = [value + 1 for value in values]
+    print(len(values))
+
+
+def main() raises:
     unsafe_ptr_then_append()
     unsafe_ptr_then_reassign()
     unsafe_ptr_then_clear()
+    getitem_then_append()
+    iterator_then_reassign()
+    generic_iterator_then_append()
+    reversed_iterator_then_clear()
+    iterator_element_then_append()
+    comprehension_reassign()

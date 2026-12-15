@@ -13,6 +13,8 @@
 // RUN: cat %t/*.mojo | FileCheck %s --check-prefix=STORE-CALL
 // RUN: cat %t/*.mojo | FileCheck %s --check-prefix=EW
 // RUN: cat %t/*.mojo | FileCheck %s --check-prefix=EW-CALL
+// RUN: cat %t/*.mojo | FileCheck %s --check-prefixes=EW-REUSE,EW-SCRATCH
+// RUN: cat %t/*.mojo | FileCheck %s --check-prefix=EW-SCRATCH-CALL
 
 // The sm_100a tile `mo.matmul` declares its output with
 // `_LegacyTileComputeOutput`, so the fused add becomes a
@@ -61,21 +63,56 @@ mo.graph @rms_norm_mul(%x: !mo.tensor<[256, 256], f32, gpu:0>, %gamma: !mo.tenso
   mo.output %1 : !mo.tensor<[256, 256], f32, gpu:0>
 }
 
-// A standalone elementwise chain becomes an `ElementwiseFusionTile` whose
-// `compute` stages every input like the driver's `dst` and returns the tile
-// `foreach_fusion_tile` stores.
-// EW: struct FusionStruct_{{[0-9]+}}[spec_0: {{.*}}, spec_1: {{.*}}, spec_2: {{.*}}](managed_tensor_slice.ElementwiseFusionTile):
-// EW:   def compute[dtype : DType, rank : Int, LayoutType : layout.TensorLayout, Copier : layout.tile_io.TileCopier](self, tile_coords: std.utils.coord.DynamicCoord[DType.int, rank], copier: Copier, dst: layout.TileTensor[dtype, LayoutType, MutAnyOrigin]) -> layout.TileTensor[dtype, LayoutType, MutAnyOrigin]:
-// EW:     layout.TileTensor({{.*}}, dst.layout)
-// EW:     copier.copy(
-// EW:     var [[SUM:.*]] = builtin_kernels.elementwise.Add.elementwise(
-// EW:     var [[PROD:.*]] = builtin_kernels.elementwise.Mul.elementwise([[SUM]],
-// EW:     return rebind[layout.TileTensor[dtype, LayoutType, MutAnyOrigin]]([[PROD]])
-// EW-CALL: builtin_primitives.primitives.foreach_fusion_tile(tensor = {{.*}}, elem = var__{{[0-9]+}}, ctx = {{.*}})
+// A standalone elementwise chain becomes a `TileCompute` function that works in
+// slots (`tile0` is `dst`, then the staged operands). The function gets the
+// staged operand tiles as one `Tuple`. Each tile op writes through its first
+// operand, so
+// `(a + b) * c` computes in `tile1`, and the loop stores `tile1`
+// (`result_slot = 1`) with no copy into `dst`.
+// EW: def tile_fusion_{{[0-9]+}}[out_dtype : DType, //, *StagedTypes : layout.tile_tensor._TileTensorLike](index: layout.Coord, dst: layout.TileTensor[mut=True, out_dtype, ...], operands: Tuple[*StagedTypes]):
+// EW-NEXT:     comptime Tile = layout.TileTensor[DType.float32, type_of(dst)._LayoutType, MutAnyOrigin, Engine=type_of(dst)._Engine, address_space=type_of(dst).address_space]
+// EW-NEXT:     var tile1 = rebind[Tile](operands[0])
+// EW-NEXT:     var tile2 = rebind[Tile](operands[1])
+// EW-NEXT:     var tile3 = rebind[Tile](operands[2])
+// EW-NEXT:     _ = builtin_kernels.elementwise.Add.elementwise(tile1, tile2)
+// EW-NEXT:     _ = builtin_kernels.elementwise.Mul.elementwise(tile1, tile3)
+// EW-CALL: builtin_primitives.primitives.foreach_fusion_tile[tile_fusion_{{[0-9]+}}, result_slot = 1](var__{{[0-9]+}}, var__{{[0-9]+}}, var__{{[0-9]+}}, var__{{[0-9]+}}, ctx = {{.*}})
 
 mo.graph @add_mul(%a: !mo.tensor<[256, 256], f32, gpu:0>, %b: !mo.tensor<[256, 256], f32, gpu:0>, %c: !mo.tensor<[256, 256], f32, gpu:0>) -> !mo.tensor<[256, 256], f32, gpu:0> {
   %0 = mo.add(%a, %b) : !mo.tensor<[256, 256], f32, gpu:0>
   %1 = mo.mul(%0, %c) : !mo.tensor<[256, 256], f32, gpu:0>
   mo.output %1 : !mo.tensor<[256, 256], f32, gpu:0>
+}
+
+// `(a + b) * a`: `a` has a later user, so the sum is computed in a copy of
+// `a` in `dst`.
+// EW-REUSE: _ = builtin_kernels.elementwise.Cast.elementwise(tile0, tile1)
+// EW-REUSE-NEXT: _ = builtin_kernels.elementwise.Add.elementwise(tile0, tile2)
+// EW-REUSE-NEXT: _ = builtin_kernels.elementwise.Mul.elementwise(tile0, tile1)
+
+mo.graph @add_mul_reuse(%a: !mo.tensor<[256, 256], f32, gpu:0>, %b: !mo.tensor<[256, 256], f32, gpu:0>) -> !mo.tensor<[256, 256], f32, gpu:0> {
+  %0 = mo.add(%a, %b) : !mo.tensor<[256, 256], f32, gpu:0>
+  %1 = mo.mul(%0, %a) : !mo.tensor<[256, 256], f32, gpu:0>
+  mo.output %1 : !mo.tensor<[256, 256], f32, gpu:0>
+}
+
+// `((a + b) + a * b) * a`: `a` is copied twice. The first copy goes in `dst`,
+// which then holds the sum. At `a * b`, `dst`, `a` and `b` are all live, so
+// the second copy takes a scratch tile. The body starts with the same two
+// lines as the reuse body, so one FileCheck run checks both, in order.
+// EW-SCRATCH-CALL: foreach_fusion_tile[tile_fusion_{{[0-9]+}}, scratch_dtypes = ParameterList.Of[DType.float32]()](
+// EW-SCRATCH: _ = builtin_kernels.elementwise.Cast.elementwise(tile0, tile1)
+// EW-SCRATCH-NEXT: _ = builtin_kernels.elementwise.Add.elementwise(tile0, tile2)
+// EW-SCRATCH-NEXT: _ = builtin_kernels.elementwise.Cast.elementwise(tile3, tile1)
+// EW-SCRATCH-NEXT: _ = builtin_kernels.elementwise.Mul.elementwise(tile3, tile2)
+// EW-SCRATCH-NEXT: _ = builtin_kernels.elementwise.Add.elementwise(tile0, tile3)
+// EW-SCRATCH-NEXT: _ = builtin_kernels.elementwise.Mul.elementwise(tile0, tile1)
+
+mo.graph @add_mul_scratch(%a: !mo.tensor<[256, 256], f32, gpu:0>, %b: !mo.tensor<[256, 256], f32, gpu:0>) -> !mo.tensor<[256, 256], f32, gpu:0> {
+  %0 = mo.add(%a, %b) : !mo.tensor<[256, 256], f32, gpu:0>
+  %1 = mo.mul(%a, %b) : !mo.tensor<[256, 256], f32, gpu:0>
+  %2 = mo.add(%0, %1) : !mo.tensor<[256, 256], f32, gpu:0>
+  %3 = mo.mul(%2, %a) : !mo.tensor<[256, 256], f32, gpu:0>
+  mo.output %3 : !mo.tensor<[256, 256], f32, gpu:0>
 }
 }

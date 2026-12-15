@@ -50,8 +50,8 @@ def _vote_probe[
     out_masks: Pointer[UInt64, MutAnyOrigin],
 ):
     var lane = Int(lane_id())
-    out_masks[unsafe_offset=lane] = vote[ret_type](
-        preds[unsafe_offset=lane] != 0
+    out_masks.unsafe_offset(lane)[] = vote[ret_type](
+        preds.unsafe_offset(lane)[] != 0
     ).cast[.uint64]()
 
 

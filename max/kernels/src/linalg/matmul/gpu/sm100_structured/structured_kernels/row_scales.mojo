@@ -108,7 +108,7 @@ struct RealRowScales(RowScales):
         Returns:
             The row's scale, widened to `float32`.
         """
-        return self.ptr[unsafe_offset=row].cast[.float32]()
+        return self.ptr.unsafe_offset(row)[].cast[.float32]()
 
     def _to_device_type(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]

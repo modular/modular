@@ -40,8 +40,70 @@ from linalg.matmul.gpu.tile_scheduler import RasterOrder
 from std.utils.coord import Coord
 
 
+trait CLCWorkInfo(TrivialRegisterPassable):
+    """A work item handed out by a `CLCScheduler`."""
+
+    def is_valid(self) -> Bool:
+        """Returns whether the work item is in bounds."""
+        ...
+
+
+trait CLCScheduler(TrivialRegisterPassable):
+    """A Cluster Launch Control scheduler that the shared work iterators drive.
+
+    The scheduler owns the CLC response slots and barriers. The iterators own
+    the pipeline states and step them.
+    """
+
+    comptime num_clc_stages: Int
+    """Number of CLC pipeline stages for work distribution."""
+
+    comptime WorkInfoType: CLCWorkInfo
+    """The work item type the scheduler hands out."""
+
+    def fetch_next_work(
+        self,
+        work_info: Self.WorkInfoType,
+        consumer_state: PipelineState[Self.num_clc_stages],
+    ) -> Self.WorkInfoType:
+        """Waits for the next CLC response and returns its work item.
+
+        Args:
+            work_info: The current work item.
+            consumer_state: Consumer state of the CLC response pipeline.
+
+        Returns:
+            The next work item.
+        """
+        ...
+
+    def advance_to_next_work(
+        self,
+        mut clc_state: PipelineState[Self.num_clc_stages],
+    ) -> PipelineState[Self.num_clc_stages]:
+        """Issues the next CLC work request.
+
+        Args:
+            clc_state: Producer state of the CLC response pipeline.
+
+        Returns:
+            The producer state for the next request.
+        """
+        ...
+
+    def clc_throttle_pipeline(
+        self,
+    ) -> ProducerConsumerPipeline[Self.num_clc_stages]:
+        """Returns the pipeline that paces the scheduler warp."""
+        ...
+
+    def clc_empty_mbar(self) -> SMemPtr[SharedMemBarrier]:
+        """Returns the barriers that signal a free CLC response slot."""
+        ...
+
+
 @fieldwise_init
-struct WorkInfo(TrivialRegisterPassable, Writable):
+struct WorkInfo(CLCWorkInfo, Writable):
     """Describes a single output tile's work assignment.
 
     Holds the (m, n) coordinates of the tile in the output matrix, the
@@ -82,6 +144,7 @@ struct WorkInfo(TrivialRegisterPassable, Writable):
 
 
 struct WaitAndAdvanceContext[
+    WorkInfoType: CLCWorkInfo,
     work_origin: MutOrigin,
 ](TrivialRegisterPassable):
     """Context for waiting on CLC barrier and advancing work iterator.
@@ -92,6 +155,7 @@ struct WaitAndAdvanceContext[
     - __exit__: Assigns fetched work as current
 
     Parameters:
+        WorkInfoType: The work item type.
         work_origin: Memory origin of the `work_info_ptr` pointer
             (inferred).
 
@@ -102,20 +166,20 @@ struct WaitAndAdvanceContext[
         # After exit, work_iter.work_info is the NEXT work item
     """
 
-    var work_info_ptr: Pointer[WorkInfo, Self.work_origin]
-    var next_work: WorkInfo
+    var work_info_ptr: Pointer[Self.WorkInfoType, Self.work_origin]
+    var next_work: Self.WorkInfoType
 
     @inline(.always)
     def __init__(
         out self,
-        work_info_ptr: Pointer[WorkInfo, Self.work_origin],
-        next_work: WorkInfo,
+        work_info_ptr: Pointer[Self.WorkInfoType, Self.work_origin],
+        next_work: Self.WorkInfoType,
     ):
         self.work_info_ptr = work_info_ptr
         self.next_work = next_work
 
     @inline(.always)
-    def __enter__(self) -> WorkInfo:
+    def __enter__(self) -> Self.WorkInfoType:
         return self.work_info_ptr[]
 
     @inline(.always)
@@ -164,10 +228,7 @@ struct WaitAndAdvanceHandle[
 
 
 struct WorkIterator[
-    num_stages: Int,
-    cluster_shape: Coord[Int, Int, Int],
-    rasterize_order: RasterOrder,
-    block_swizzle_size: Int,
+    SchedulerType: CLCScheduler,
 ](Copyable, Iterable, Iterator, RegisterPassable):
     """Per-warp work iterator that owns work_info and pipeline state.
 
@@ -176,12 +237,7 @@ struct WorkIterator[
     pipeline is obtained from the scheduler.
 
     Parameters:
-        num_stages: Number of CLC pipeline stages for work distribution.
-        cluster_shape: Cluster tile counts as `(m, n, k)`.
-        rasterize_order: Order CLC rasterizes tiles across the cluster
-            grid.
-        block_swizzle_size: Block swizzle factor for tile remapping, one
-            of 0, 1, 2, 4, or 8.
+        SchedulerType: The CLC scheduler that hands out work.
 
     Usage:
         var work_iter = scheduler.work_iterator()
@@ -190,17 +246,11 @@ struct WorkIterator[
             do_work(current)
     """
 
-    comptime Element = WorkInfo
-
-    comptime SchedulerType = TileScheduler[
-        Self.num_stages,
-        Self.cluster_shape,
-        Self.rasterize_order,
-        Self.block_swizzle_size,
-    ]
+    comptime Element = Self.SchedulerType.WorkInfoType
+    comptime num_stages = Self.SchedulerType.num_clc_stages
 
     var scheduler: Self.SchedulerType
-    var work_info: WorkInfo
+    var work_info: Self.Element
     var consumer_state: PipelineState[Self.num_stages]
     var needs_fetch: Bool
 
@@ -209,11 +259,13 @@ struct WorkIterator[
     ]: Iterator = Self
 
     @inline(.always)
-    def __init__(out self, scheduler: Self.SchedulerType, work_info: WorkInfo):
+    def __init__(
+        out self, scheduler: Self.SchedulerType, work_info: Self.Element
+    ):
         """Create work iterator with initial work_info.
 
         Args:
-            scheduler: TileScheduler owning the CLC and throttle state.
+            scheduler: Scheduler owning the CLC and throttle state.
             work_info: Initial work item for the iterator.
         """
         self.scheduler = scheduler
@@ -226,7 +278,7 @@ struct WorkIterator[
         return self.copy()
 
     @inline(.always)
-    def __next__(mut self) raises StopIteration -> WorkInfo:
+    def __next__(mut self) raises StopIteration -> Self.Element:
         """Return current work item, deferring fetch to next call.
 
         On the first call, returns the initial work_info without fetching.
@@ -255,10 +307,7 @@ struct WorkIterator[
 
 
 struct SchedulerWorkIterator[
-    num_stages: Int,
-    cluster_shape: Coord[Int, Int, Int],
-    rasterize_order: RasterOrder,
-    block_swizzle_size: Int,
+    SchedulerType: CLCScheduler,
 ](Copyable, Iterable, Iterator, RegisterPassable):
     """Work iterator for Scheduler warp - owns work_info and both pipeline states.
 
@@ -268,11 +317,7 @@ struct SchedulerWorkIterator[
     3. Drain pending requests at exit via drain()
 
     Parameters:
-        num_stages: Number of CLC pipeline stages for work distribution.
-        cluster_shape: Cluster tile counts as `(m, n, k)`.
-        rasterize_order: Order CLC rasterizes tiles across the cluster grid.
-        block_swizzle_size: Block swizzle factor for tile remapping, one
-            of 0, 1, 2, 4, or 8.
+        SchedulerType: The CLC scheduler that hands out work.
 
     Usage:
         var sched_iter = scheduler.scheduler_iterator()
@@ -281,21 +326,14 @@ struct SchedulerWorkIterator[
         sched_iter.drain()
     """
 
-    comptime Element = WorkInfo
-
-    comptime SchedulerType = TileScheduler[
-        Self.num_stages,
-        Self.cluster_shape,
-        Self.rasterize_order,
-        Self.block_swizzle_size,
-    ]
-    comptime ThrottlePipeline = Self.SchedulerType.ThrottlePipeline
+    comptime Element = Self.SchedulerType.WorkInfoType
+    comptime num_stages = Self.SchedulerType.num_clc_stages
 
     var scheduler: Self.SchedulerType
-    var work_info: WorkInfo
+    var work_info: Self.Element
     var consumer_state: PipelineState[Self.num_stages]
     var producer_state: PipelineState[Self.num_stages]
-    var throttle_pipeline: Self.ThrottlePipeline
+    var throttle_pipeline: ProducerConsumerPipeline[Self.num_stages]
     var needs_fetch: Bool
 
     comptime IteratorType[
@@ -303,18 +341,20 @@ struct SchedulerWorkIterator[
     ]: Iterator = Self
 
     @inline(.always)
-    def __init__(out self, scheduler: Self.SchedulerType, work_info: WorkInfo):
+    def __init__(
+        out self, scheduler: Self.SchedulerType, work_info: Self.Element
+    ):
         """Create scheduler iterator. Throttle pipeline from scheduler.
 
         Args:
-            scheduler: TileScheduler owning the CLC and throttle state.
+            scheduler: Scheduler owning the CLC and throttle state.
             work_info: Initial work item for the iterator.
         """
         self.scheduler = scheduler
         self.work_info = work_info
         self.consumer_state = PipelineState[Self.num_stages]()
         self.producer_state = PipelineState[Self.num_stages](0, 1, 0)
-        self.throttle_pipeline = scheduler.throttle_pipeline
+        self.throttle_pipeline = scheduler.clc_throttle_pipeline()
         self.needs_fetch = False
 
     @inline(.always)
@@ -322,7 +362,7 @@ struct SchedulerWorkIterator[
         return self.copy()
 
     @inline(.always)
-    def __next__(mut self) raises StopIteration -> WorkInfo:
+    def __next__(mut self) raises StopIteration -> Self.Element:
         """Return current work item, deferring fetch to next call.
 
         Raises:
@@ -364,7 +404,7 @@ struct SchedulerWorkIterator[
         """
 
         comptime for i in range(Self.num_stages):
-            self.scheduler.empty_mbar[self.producer_state.index()].wait(
+            self.scheduler.clc_empty_mbar()[self.producer_state.index()].wait(
                 self.producer_state.phase()
             )
             self.producer_state.step()
@@ -375,7 +415,7 @@ struct TileScheduler[
     cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     rasterize_order: RasterOrder = RasterOrder.AlongM,
     block_swizzle_size: Int = 8,
-](TrivialRegisterPassable):
+](CLCScheduler):
     """Schedules output-tile work across CTAs and clusters via Cluster Launch Control.
 
     Owns the CLC response, full/empty barrier, and throttle pipeline state
@@ -402,6 +442,8 @@ struct TileScheduler[
     comptime log_cluster_k = FastDiv[.uint32](Self.cluster_shape[2])
 
     comptime ThrottlePipeline = ProducerConsumerPipeline[Self.num_stages]
+    comptime num_clc_stages = Self.num_stages
+    comptime WorkInfoType = WorkInfo
 
     # Typed barrier array aliases for clean API
     comptime ClcResponseArray = SMemArray[UInt128, Self.num_stages]
@@ -617,6 +659,16 @@ struct TileScheduler[
             self.log_cluster_dim_n,
         )
 
+    @inline(.always)
+    def clc_throttle_pipeline(
+        self,
+    ) -> ProducerConsumerPipeline[Self.num_stages]:
+        return self.throttle_pipeline
+
+    @inline(.always)
+    def clc_empty_mbar(self) -> SMemPtr[SharedMemBarrier]:
+        return self.empty_mbar
+
     # =========================================================================
     # CLC Throttle (Producer Side)
     # =========================================================================
@@ -646,7 +698,7 @@ struct TileScheduler[
         self,
         ref[work_origin] work_info: WorkInfo,
         mut consumer_state: PipelineState[Self.num_stages],
-    ) -> WaitAndAdvanceContext[work_origin]:
+    ) -> WaitAndAdvanceContext[WorkInfo, work_origin]:
         """Wait for next work from CLC and advance.
 
         Encapsulates the CLC barrier wait (called on scheduler directly).
@@ -673,12 +725,7 @@ struct TileScheduler[
     @inline(.always)
     def work_iterator(
         self,
-    ) -> WorkIterator[
-        Self.num_stages,
-        Self.cluster_shape,
-        Self.rasterize_order,
-        Self.block_swizzle_size,
-    ]:
+    ) -> WorkIterator[Self]:
         """Create a per-warp work iterator using __next__-style iteration.
 
         Each warp should create its own work iterator. The iterator owns
@@ -695,12 +742,7 @@ struct TileScheduler[
     @inline(.always)
     def scheduler_iterator(
         self,
-    ) -> SchedulerWorkIterator[
-        Self.num_stages,
-        Self.cluster_shape,
-        Self.rasterize_order,
-        Self.block_swizzle_size,
-    ]:
+    ) -> SchedulerWorkIterator[Self]:
         """Create iterator for Scheduler warp (owns work_info and both pipeline states).
 
         The Scheduler warp uniquely needs to both consume work responses and

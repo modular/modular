@@ -48,7 +48,7 @@ def _bytes_of(attr: LaunchAttribute) -> List[UInt8]:
     var ptr = Pointer(to=attr).unsafe_bitcast[UInt8]()
     var bytes = List[UInt8]()
     for i in range(size_of[LaunchAttribute]()):
-        bytes.append(ptr[unsafe_offset=i])
+        bytes.append(ptr.unsafe_offset(i)[])
     return bytes^
 
 

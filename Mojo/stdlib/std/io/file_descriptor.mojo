@@ -121,7 +121,7 @@ struct RawFileDescriptor(
     @inline(.always)
     def write_bytes(mut self, bytes: Span[Byte, _]):
         """
-        Write a span of bytes to the file.
+        Writes a span of bytes to the file.
 
         Args:
             bytes: The byte span to write to this file.
@@ -135,7 +135,7 @@ struct RawFileDescriptor(
 
     def write_string(mut self, string: StringSpan):
         """
-        Write a `StringSpan` to this `RawFileDescriptor`.
+        Writes a `StringSpan` to this `RawFileDescriptor`.
 
         This method is required by the `Writer` trait.
 
@@ -146,7 +146,7 @@ struct RawFileDescriptor(
 
     @inline(.always)
     def read_bytes(mut self, buffer: MutSpan[Byte, _]) raises IOError -> Int:
-        """Read a number of bytes from the file into a buffer.
+        """Reads a number of bytes from the file into a buffer.
 
         Args:
             buffer: A `Span[Byte]` to read bytes into. Read up to `len(buffer)` number of bytes.

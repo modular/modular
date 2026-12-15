@@ -43,6 +43,10 @@ from max.pipelines.architectures.muse_spark.spec_adapters import (
     MuseSparkBlockTarget,
     block_proposer,
 )
+from max.pipelines.architectures.speculators_common import (
+    DSparkSpeculatorsDraftArchConfig,
+    DSparkSpeculatorsDraftConfig,
+)
 from max.pipelines.lib import (
     KVCacheConfig,
     MemoryPlan,
@@ -156,6 +160,7 @@ def test_configured_query_heads_and_mask_windows() -> None:
     pipeline.speculative = SpeculativeConfig(
         speculative_method="dspark", num_speculative_tokens=7
     )
+    pipeline.artifact_export = False
     devices = [DeviceRef.CPU()]
     cache = KVCacheConfig()
     target = AutoConfig.from_pretrained(str(_TESTDATA / "config_nvfp4.json"))
@@ -179,6 +184,26 @@ def test_configured_query_heads_and_mask_windows() -> None:
         assert (leaf.num_q_heads, leaf.attention_mask_window) == (heads, 2048)
         assert leaf.window_size is None
 
+    # Only an artifact's draft cache keeps just the drafter's window, from
+    # Muse's builder and from the speculators format's own.
+    pipeline.artifact_export = True
+    # The speculators builder reads the pipeline's own KV cache config.
+    pipeline.model.kv_cache = cache
+    for arch in (
+        MuseSparkDSparkDraftArchConfig,
+        DSparkSpeculatorsDraftArchConfig,
+    ):
+        leaf = arch.construct_kv_params(
+            draft, pipeline, devices, cache, DType.bfloat16
+        )
+        assert isinstance(leaf, MHAKVCacheParams)
+        assert leaf.window_size == 2048, arch
+    spec = DSparkSpeculatorsDraftConfig.from_huggingface_config(draft)
+    assert (spec.cache_window, replace(spec, sliding=False).cache_window) == (
+        2048,
+        None,
+    )
+
 
 def test_spec_decoding_holds_a_call_for_the_registered_target() -> None:
     # A registered decoder verifies drafts only under its exact arch name.
@@ -188,6 +213,7 @@ def test_spec_decoding_holds_a_call_for_the_registered_target() -> None:
 def test_partial_proposals_export_the_trained_query_width() -> None:
     config = NonCallableMock(spec=PipelineConfig)
     config.model.data_parallel_degree = 1
+    config.artifact_export = True
     config.runtime = PipelineRuntimeConfig.model_construct(
         enable_spec_decode_mixed_batches=False,
         ep_size=1,

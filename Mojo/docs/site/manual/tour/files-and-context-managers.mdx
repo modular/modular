@@ -242,9 +242,9 @@ def main() raises:
 False
 ```
 
-If an error occurs inside the block, `TemporaryDirectory` discards it as long as
-cleanup succeeds. If you need to handle or report the error, put a `try`
-statement inside the block:
+If an error occurs inside the block, `TemporaryDirectory` still removes the
+directory, and then the error continues to the caller. To handle the error
+while the directory still exists, put a `try` statement inside the block:
 
 ```mojo
 from std.pathlib import Path
@@ -267,9 +267,8 @@ def main() raises:
   block ends and removes the directory and everything in it.
 - The constructor accepts an optional prefix for the generated name, in case
   you want to avoid conflicts with other temporary directories.
-- `TemporaryDirectory` discards errors raised inside the `with` block
-  if cleanup succeeds. Handle errors inside the block if you need to
-  report them.
+- An error raised inside the `with` block still reaches the caller, after
+  `TemporaryDirectory` removes the directory.
 
 :::
 
@@ -404,7 +403,7 @@ before the loop. (Remember to delete `colors.txt` between runs.)
 
 </details>
 
-### Find the discarded error
+### Follow the error
 
 What does this print?
 
@@ -423,16 +422,16 @@ def main() raises:
 <details>
 <summary>Answer</summary>
 
-There's an error in the code even though it appears to work fine:
+It never prints `Finished`:
 
 ```output
-Finished
+Unhandled exception caught during execution: String is not convertible to integer with base 10: 'unknown'
 ```
 
 The conversion to `Int` raises an error because `"unknown"` isn't a valid
-integer string. `TemporaryDirectory` discards the error after cleanup, so
-execution continues after the block. Put a `try` statement inside the block
-if you need to report the error:
+integer string. `TemporaryDirectory` removes the directory, and then the error
+leaves `main()` before the line after the block runs. Put a `try` statement
+inside the block to report the error and keep going:
 
 ```mojo
     with TemporaryDirectory() as directory:

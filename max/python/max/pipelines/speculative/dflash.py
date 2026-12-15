@@ -21,6 +21,7 @@ from max import functional as F
 from max.dtype import DType
 from max.graph import BufferValue, TensorValue, ops
 from max.nn import Module as ModuleV3
+from max.nn._graph_ops.sampling import mask_padded_tail
 from max.nn.kv_cache import KVCacheInputsPerDevice, PagedCacheValues
 from max.nn.legacy.embedding import Embedding, VocabParallelEmbedding
 from max.nn.legacy.linear import ColumnParallelLinear, Linear
@@ -35,7 +36,7 @@ from .block_driver import (
     local_row_offsets,
 )
 from .driver import TensorAdapter
-from .unified_graph_ops import broadcast_per_device, mask_padded_tail
+from .unified_graph_ops import broadcast_per_device
 
 __all__ = [
     "DFlashDraft",

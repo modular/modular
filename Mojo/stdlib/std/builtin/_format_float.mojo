@@ -102,7 +102,7 @@ struct FP[dtype: DType, carrier_dtype: DType = FPUtils[dtype].uint_type](
 def _write_float[
     W: Writer, dtype: DType, //
 ](mut writer: W, value: Scalar[dtype]) where dtype.is_floating_point():
-    """Write a SIMD float type into a Writer, using the dragonbox algorithm for
+    """Writes a SIMD float type into a Writer, using the dragonbox algorithm for
     perfect roundtrip, shortest representable format, and high performance.
     Paper: https://github.com/jk-jeon/dragonbox/blob/master/other_files/Dragonbox.pdf
     Reference Implementation: https://github.com/jk-jeon/dragonbox.
@@ -185,7 +185,7 @@ def _write_float[
             writer.write_string(
                 StringSpan(
                     unsafe_from_utf8=Span(
-                        unsafe_ptr=digits.unsafe_ptr().unsafe_offset(pos + 1),
+                        unsafe_ptr=digits.ptr().unsafe_offset(pos + 1),
                         length=11 - pos,
                     )
                 )
@@ -211,7 +211,7 @@ def _write_float[
             writer.write_string(
                 StringSpan(
                     unsafe_from_utf8=Span(
-                        unsafe_ptr=frac_digits.unsafe_ptr(),
+                        unsafe_ptr=frac_digits.ptr(),
                         length=frac_len,
                     )
                 )
@@ -326,7 +326,7 @@ def _write_float[
 def _to_decimal[
     carrier_dtype: DType, //, dtype: DType
 ](mut sig: Scalar[carrier_dtype], mut exp: Int):
-    """Transform the raw binary significand to decimal significand,
+    """Transforms the raw binary significand to decimal significand,
     and biased binary exponent into a decimal power of 10 exponent.
     """
     var two_fc = sig * 2
@@ -654,7 +654,7 @@ def _divide_by_pow10[
 
 
 def _umul192_lower128(x: UInt64, y: UInt128) -> UInt128:
-    """Get lower 128-bits of multiplication of a 64-bit unsigned integer and a
+    """Gets lower 128-bits of multiplication of a 64-bit unsigned integer and a
     128-bit unsigned integer.
     """
     var high = x * _uint128_high(y)

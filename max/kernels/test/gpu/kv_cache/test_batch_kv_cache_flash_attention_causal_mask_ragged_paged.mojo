@@ -16,7 +16,6 @@ from std.random import random_ui64, seed
 from std.sys.defines import get_defined_int
 from max.gpu.host import DeviceContext
 from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
     KVCacheStaticParams,
     PagedKVCacheCollection,
 )
@@ -54,6 +53,8 @@ def execute_ragged_flash_attention[
         return
 
     comptime page_size = get_defined_int["page_size", 256]()
+    # The reference gives each sequence one page that holds its whole context.
+    comptime ref_page_size = 2048
 
     var batch_size = len(valid_lengths)
     assert len(valid_lengths) == len(
@@ -70,6 +71,9 @@ def execute_ragged_flash_attention[
         )
         max_prompt_length = max(max_prompt_length, valid_lengths[i])
         total_length += valid_lengths[i]
+    assert (
+        max_full_context_length <= ref_page_size
+    ), "a reference page must hold the longest context"
 
     var q_layout = row_major(
         total_length, Idx[num_q_heads], Idx[kv_params.head_size]
@@ -104,17 +108,17 @@ def execute_ragged_flash_attention[
     random(q_ragged.host_tensor())
     q_ragged.to_device()
 
-    var num_continuous_blocks = batch_size + 2
+    var num_ref_blocks = batch_size + 2
     var num_paged_blocks = (
         ceildiv(max_full_context_length, page_size) * batch_size
     )
 
     # KV block shapes
-    var kv_block_continuous_shape = (
-        num_continuous_blocks,
+    var kv_block_ref_shape = (
+        num_ref_blocks,
         2,
         num_layers,
-        max_full_context_length,
+        ref_page_size,
         kv_params.num_heads,
         kv_params.head_size,
     )
@@ -133,13 +137,13 @@ def execute_ragged_flash_attention[
         padded_lut_cols(ceildiv(max_full_context_length, page_size)),
     )
 
-    # Build host/device tensors for continuous and paged KV state.
-    var kv_block_continuous = HostDeviceTileTensor[dtype](
+    # Build host/device tensors for the reference and paged KV state.
+    var kv_block_ref = HostDeviceTileTensor[dtype](
         row_major(
-            Int64(num_continuous_blocks),
-            Int64(2),
+            Int64(num_ref_blocks),
+            Idx[2],
             Int64(num_layers),
-            Int64(max_full_context_length),
+            Idx[ref_page_size],
             Idx[kv_params.num_heads],
             Idx[kv_params.head_size],
         ),
@@ -156,41 +160,47 @@ def execute_ragged_flash_attention[
         ),
         ctx,
     )
-    var lookup_table = HostDeviceTileTensor[.uint32](lengths_layout, ctx)
+    var ref_lut = HostDeviceTileTensor[.uint32](
+        row_major(Int64(batch_size), Int64(padded_lut_cols(1))), ctx
+    )
     var paged_lut = HostDeviceTileTensor[.uint32](
         row_major(Int64(paged_lut_shape[0]), Int64(paged_lut_shape[1])),
         ctx,
     )
 
-    # Initialize kv_block_continuous with random data
-    var kv_block_continuous_tensor = kv_block_continuous.host_tensor()
-    random(kv_block_continuous_tensor)
-    var lookup_table_host = lookup_table.host_tensor()
+    # Initialize kv_block_ref with random data
+    var kv_block_ref_tensor = kv_block_ref.host_tensor()
+    random(kv_block_ref_tensor)
+    var ref_lut_host = ref_lut.host_tensor()
 
-    # Assign each batch entry a distinct continuous block. `random_ui64` is
-    # inclusive, so the original draw range `[0, num_continuous_blocks - 1]`
-    # is a population of `num_continuous_blocks` blocks.
-    var continuous_blocks = random_distinct(num_continuous_blocks, batch_size)
+    # Assign each batch entry a distinct reference block.
+    var ref_blocks = random_distinct(num_ref_blocks, batch_size)
     for idx in range(batch_size):
-        lookup_table_host[idx] = UInt32(continuous_blocks[idx])
-    kv_block_continuous.to_device()
-    lookup_table.to_device()
+        ref_lut_host[idx, 0] = UInt32(ref_blocks[idx])
+    kv_block_ref.to_device()
+    ref_lut.to_device()
 
-    comptime ContinuousCollection = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
+    comptime RefCollection = PagedKVCacheCollection[
+        dtype,
+        kv_params,
+        ref_page_size,
+        MutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
+        MutAnyOrigin,
     ]
     var cache_lengths_device = (
         cache_lengths_managed.device_tensor().as_imm().as_unsafe_any_origin()
     )
-    var kv_collection_continuous_device = ContinuousCollection(
-        kv_block_continuous.device_tensor().as_unsafe_any_origin(),
+    var kv_collection_ref_device = RefCollection(
+        kv_block_ref.device_tensor().as_unsafe_any_origin(),
         cache_lengths_device,
-        lookup_table.device_tensor().as_imm().as_unsafe_any_origin(),
+        ref_lut.device_tensor().as_imm().as_unsafe_any_origin(),
         UInt32(max_prompt_length),
         UInt32(max_full_context_length),
     )
 
-    # Initialize paged KV cache by copying from continuous
+    # Initialize the paged KV cache by copying from the reference
     var kv_block_paged_tensor = kv_block_paged.host_tensor()
     var paged_lut_tensor = paged_lut.host_tensor()
 
@@ -205,7 +215,7 @@ def execute_ragged_flash_attention[
     var page_pos = 0
     for bs in range(batch_size):
         var seq_len = cache_lengths[bs] + valid_lengths[bs]
-        var continuous_idx = Int(lookup_table_host[bs])
+        var ref_idx = Int(ref_lut_host[bs, 0])
 
         for block_idx in range(0, ceildiv(seq_len, page_size)):
             var randval = paged_blocks[page_pos]
@@ -232,34 +242,34 @@ def execute_ragged_flash_attention[
                     * kv_block_paged_shape[4]
                     * kv_block_paged_shape[5]
                 )
-                var continuous_offset = (
-                    continuous_idx
-                    * kv_block_continuous_shape[1]
-                    * kv_block_continuous_shape[2]
-                    * kv_block_continuous_shape[3]
-                    * kv_block_continuous_shape[4]
-                    * kv_block_continuous_shape[5]
+                var ref_offset = (
+                    ref_idx
+                    * kv_block_ref_shape[1]
+                    * kv_block_ref_shape[2]
+                    * kv_block_ref_shape[3]
+                    * kv_block_ref_shape[4]
+                    * kv_block_ref_shape[5]
                     + kv_idx
-                    * kv_block_continuous_shape[2]
-                    * kv_block_continuous_shape[3]
-                    * kv_block_continuous_shape[4]
-                    * kv_block_continuous_shape[5]
+                    * kv_block_ref_shape[2]
+                    * kv_block_ref_shape[3]
+                    * kv_block_ref_shape[4]
+                    * kv_block_ref_shape[5]
                     + layer_idx
-                    * kv_block_continuous_shape[3]
-                    * kv_block_continuous_shape[4]
-                    * kv_block_continuous_shape[5]
+                    * kv_block_ref_shape[3]
+                    * kv_block_ref_shape[4]
+                    * kv_block_ref_shape[5]
                     + block_idx
                     * page_size
-                    * kv_block_continuous_shape[4]
-                    * kv_block_continuous_shape[5]
+                    * kv_block_ref_shape[4]
+                    * kv_block_ref_shape[5]
                 )
                 var n_cpy = block_sz * kv_params.num_heads * kv_params.head_size
                 unsafe_memcpy(
                     dest=kv_block_paged_tensor.unsafe_ptr().unsafe_offset(
                         paged_offset
                     ),
-                    src=kv_block_continuous_tensor.unsafe_ptr().unsafe_offset(
-                        continuous_offset
+                    src=kv_block_ref_tensor.unsafe_ptr().unsafe_offset(
+                        ref_offset
                     ),
                     count=n_cpy,
                 )
@@ -297,12 +307,12 @@ def execute_ragged_flash_attention[
     var ref_output_lt = ref_output.device_tensor()
     var test_output_lt = test_output.device_tensor()
 
-    # continuous execution
+    # reference execution
     flash_attention[ragged=True](
         ref_output_lt,
         q_ragged_lt,
-        kv_collection_continuous_device.get_key_cache(layer_idx),
-        kv_collection_continuous_device.get_value_cache(layer_idx),
+        kv_collection_ref_device.get_key_cache(layer_idx),
+        kv_collection_ref_device.get_value_cache(layer_idx),
         mask,
         input_row_offsets.device_tensor(),
         rsqrt(Float32(kv_params.head_size)),
@@ -322,7 +332,7 @@ def execute_ragged_flash_attention[
     )
     # Catch NaN/Inf before the tolerance comparison — gives a clear, named
     # failure if either path produces non-finite output.
-    assert_no_nan_inf(ref_output, "ref_output_continuous")
+    assert_no_nan_inf(ref_output, "ref_output")
     assert_no_nan_inf(test_output, "test_output_paged")
 
     # Fetch host views for verification (`assert_no_nan_inf` already copied

@@ -410,28 +410,6 @@ trait OutputFusionTile(TrivialRegisterPassable):
         ...
 
 
-trait ElementwiseFusionTile(TrivialRegisterPassable):
-    """The `TileTensor` variant of `ElementwiseFusion`: a tile-based pure
-    elementwise fusion struct emitted by the graph compiler.
-
-    `compute` fills the driver-provided `dst` tile (which carries the tile
-    layout) and returns it.
-    """
-
-    def compute[
-        dtype: DType,
-        rank: Int,
-        LayoutType: TensorLayout,
-        Copier: TileCopier,
-    ](
-        self,
-        tile_coords: DynamicCoord[DType.int, rank],
-        copier: Copier,
-        dst: TileTensor[dtype, LayoutType, MutAnyOrigin],
-    ) -> TileTensor[dtype, LayoutType, MutAnyOrigin]:
-        ...
-
-
 def _coord_sentinel_value[*element_types: CoordLike]() -> Coord[*element_types]:
     """A `Coord` of these types with each dynamic component set to -1.
 
@@ -1385,7 +1363,7 @@ struct ManagedTensorSlice[
             not Self._has_input_fusion
         ), "Direct load on fused tensor is forbidden"
         var offset = self._compute_offset(indices)
-        return self._ptr[unsafe_offset=offset]
+        return self._ptr.unsafe_offset(offset)[]
 
     @inline(.always)
     def __getitem__(self, indices: Coord) -> Scalar[Self.dtype]:
@@ -1401,7 +1379,7 @@ struct ManagedTensorSlice[
         comptime assert (
             not Self._has_input_fusion
         ), "Direct load on fused tensor is forbidden"
-        return self._ptr[unsafe_offset=self._compute_offset(indices)]
+        return self._ptr.unsafe_offset(self._compute_offset(indices))[]
 
     @inline(.always)
     def __getitem__(self, *indices: Int) -> Scalar[Self.dtype]:
@@ -1453,7 +1431,7 @@ struct ManagedTensorSlice[
             not Self._has_output_store_fusion
         ), "Direct store on fused tensor is forbidden"
         var offset = self._compute_offset(indices)
-        self._ptr[unsafe_offset=offset] = val
+        self._ptr.unsafe_offset(offset)[] = val
 
     @inline(.always)
     def __setitem__(self, indices: Coord, val: Scalar[Self.dtype]):
@@ -1468,7 +1446,7 @@ struct ManagedTensorSlice[
         comptime assert (
             not Self._has_output_store_fusion
         ), "Direct store on fused tensor is forbidden"
-        self._ptr[unsafe_offset=self._compute_offset(indices)] = val
+        self._ptr.unsafe_offset(self._compute_offset(indices))[] = val
 
     @inline(.always)
     def shape(self) -> IndexList[Self.rank]:

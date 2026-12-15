@@ -17,7 +17,7 @@ from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
 
-from ..deepseekV3.model_config import DeepseekV3Config
+from ..deepseekV3_common.model_config import DeepseekV3Config
 from ..deepseekV3_nextn.deepseekV3_nextn import DeepseekV3NextN
 from .model import MTPDeepseekV3DraftArchConfig, mtp_draft_registration
 from .weight_adapters import convert_mtp_safetensor_state_dict

@@ -70,7 +70,7 @@ def cwd() raises -> Path:
     comptime MAX_CWD_BUFFER_SIZE = 1024
     var buf = Array[c_char, MAX_CWD_BUFFER_SIZE](uninitialized=True)
 
-    var ptr = buf.unsafe_ptr()
+    var ptr = buf.ptr()
     var res = external_call[
         "getcwd", Optional[Pointer[c_char, origin_of(buf)]]
     ](ptr, Int(MAX_CWD_BUFFER_SIZE))
@@ -210,7 +210,7 @@ struct Path(
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the repr of this `Path` to a writer.
+        """Writes the repr of this `Path` to a writer.
 
         Writes the path in the format `Path('...')`.
 

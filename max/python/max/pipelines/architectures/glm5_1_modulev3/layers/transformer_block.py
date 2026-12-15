@@ -236,6 +236,7 @@ class Glm5_1TransformerBlock(Module[..., BlockOutput]):
             dcp_size=config.decode_context_parallel_degree,
             dcp_interleave=config.decode_context_parallel_interleave,
             dcp_q_replicate=config.dcp_q_replicate,
+            deterministic=config.deterministic,
         )
         if self.mode is not ParallelismMode.DP_EP:
             tensor_parallel_sparse_latent_attention_with_rope(

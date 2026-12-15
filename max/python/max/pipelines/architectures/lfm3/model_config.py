@@ -30,6 +30,7 @@ from max.nn.outputs import ReturnLogits
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
+from max.pipelines.lib.hybrid_kv_params_util import hybrid_swa_full_kv_params
 from max.pipelines.lib.interfaces import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
@@ -41,8 +42,6 @@ from max.pipelines.modeling.config_enums import (
 )
 from transformers import AutoConfig
 from typing_extensions import Self
-
-from ..gpt_oss.hybrid_kv_params_util import hybrid_swa_full_kv_params
 
 CONV = "conv"
 SLIDING_ATTENTION = "sliding_attention"

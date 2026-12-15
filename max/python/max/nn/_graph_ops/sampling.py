@@ -101,6 +101,29 @@ caller this fold was not written for and keeps the chain.
 """
 
 
+def mask_padded_tail(
+    logits: TensorValue, vocab_size: int, unpadded_vocab_size: int | None
+) -> TensorValue:
+    """Sends the padding rows of a padded vocabulary to negative infinity.
+
+    A head padded past its tokenizer has live weights in those rows, so a
+    sampler could pick a token id no tokenizer decodes.
+    """
+    if unpadded_vocab_size is None or unpadded_vocab_size >= vocab_size:
+        return logits
+    device = logits.device
+    # Two broadcast scalars rather than a materialized row: keeps a
+    # vocab-sized fp32 constant out of the graph.
+    keep = ops.broadcast_to(
+        ops.constant(0.0, DType.float32, device=device), [unpadded_vocab_size]
+    )
+    drop = ops.broadcast_to(
+        ops.constant(float("-inf"), DType.float32, device=device),
+        [vocab_size - unpadded_vocab_size],
+    )
+    return logits + ops.cast(ops.concat([keep, drop]), logits.dtype)
+
+
 @dataclass(frozen=True)
 class LogitPenalties:
     """Presence/frequency penalties, one CSR row per logit row.
@@ -981,7 +1004,7 @@ class AcceptanceSampler:
             penalties: Presence/frequency penalties, one CSR row per row of
                 ``target_logits``, subtracted before anything is sampled.
             rows: The name of the batch dimension, for a caller that verifies
-                a slice of the batch (the stochastic and synthetic paths).
+                a slice of the batch.
             verify_lengths: Each row's verified draft count ``[batch]``
                 int32, in ``0..=num_steps`` (the sampled-proposal stochastic
                 path only). Argmax-family callers mask the draft ids past
@@ -989,10 +1012,6 @@ class AcceptanceSampler:
                 raises; a synthetic rate refuses the pair at config
                 validation.
         """
-        if rows != "batch_size" and self.acceptance_rule == "greedy":
-            raise ValueError(
-                "a named row dimension needs stochastic or synthetic acceptance"
-            )
         if verify_lengths is not None and self._draft_proposal != "sampled":
             raise ValueError(
                 "verify_lengths needs draft_proposal='sampled': the"

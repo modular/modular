@@ -14,6 +14,7 @@
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
 #include "AsyncRT/Runtime/Globals/VirtualDeviceGlobals.h"
 #include "MLRT/Driver/DeviceContext/CPU/CpuDeviceContext.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "ScopedEnvVar.h"
 #include "Target/lib/Support/HostMemory.h"
@@ -674,7 +675,8 @@ TEST(DeviceContextTest, MemoryManager) {
   CpuDeviceRef device = CpuDeviceRef::create(memInfo);
   size_t allocAlignment = device->allocationAlignment();
 
-  MemoryManagerFreeList &bufCache = *device->memoryManager().freeList();
+  MemoryManagerFreeList &bufCache =
+      *DeviceContextInternal::memoryManager(*device).freeList();
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
   ASSIGN_NO_ERR(void *, base, bufCache.allocate(1, mode));

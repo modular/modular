@@ -1,0 +1,28 @@
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
+load("//plugins/dragonfly/bazel:mojo_dragonfly_binary.bzl", "mojo_dragonfly_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+# QCCL communication performance benchmark. Times collectives / point-to-point
+# ops across one or more communicators and emits CSV to stdout; the Python
+# orchestrator (run_qccl_perf.py) drives it and the plotter (plot_qccl_perf.py)
+# renders the results.
+mojo_dragonfly_binary(
+    name = "bench_qccl",
+    srcs = ["bench_qccl.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    # Drives JIT buffers and QCCL through the legacy host API, which the HAL
+    # DeviceContext doesn't serve.
+    legacy_only = True,
+    deps = [
+        "//max:internal_utils",
+    ],
+)
+
+filegroup(
+    name = "scripts",
+    srcs = [
+        "plot_qccl_perf.py",
+        "run_qccl_perf.py",
+    ],
+)

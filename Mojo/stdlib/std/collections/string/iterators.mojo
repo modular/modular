@@ -72,7 +72,7 @@ struct CodepointSliceIter[
     # ===-------------------------------------------------------------------===#
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        """Iterate over the `StringSpan` yielding individual characters.
+        """Iterates over the `StringSpan` yielding individual characters.
 
         Returns:
             An iterator over the characters in the string slice.
@@ -81,7 +81,7 @@ struct CodepointSliceIter[
 
     @inline(.always)
     def __next__(mut self) raises StopIteration -> StringSpan[Self.origin]:
-        """Get the next codepoint in the underlying string slice.
+        """Gets the next codepoint in the underlying string slice.
 
         This returns the next single-codepoint substring slice encoded in the
         underlying string, and advances the iterator state.
@@ -126,7 +126,7 @@ struct CodepointSliceIter[
     # ===-------------------------------------------------------------------===#
 
     def peek_next(self) -> Optional[StringSpan[Self.origin]]:
-        """Check what the next single-codepoint slice in this iterator is,
+        """Checks what the next single-codepoint slice in this iterator is,
         without advancing the iterator state.
 
         Repeated calls to this method will return the same value.
@@ -173,7 +173,7 @@ struct CodepointSliceIter[
             return None
 
     def peek_back(mut self) -> Optional[StringSpan[Self.origin]]:
-        """Check what the last single-codepoint slice in this iterator is,
+        """Checks what the last single-codepoint slice in this iterator is,
         without advancing the iterator state.
 
         Repeated calls to this method will return the same value.
@@ -231,7 +231,7 @@ struct CodepointSliceIter[
             return None
 
     def next(mut self) -> Optional[StringSpan[Self.origin]]:
-        """Get the next codepoint slice in the underlying string slice, or None
+        """Gets the next codepoint slice in the underlying string slice, or None
         if the iterator is empty.
 
         This returns the next single-codepoint substring encoded in the
@@ -254,7 +254,7 @@ struct CodepointSliceIter[
         return result
 
     def next_back(mut self) -> Optional[StringSpan[Self.origin]]:
-        """Get the last single-codepoint slice in this iterator is, or None
+        """Gets the last single-codepoint slice in this iterator, or None
         if the iterator is empty.
 
         This returns the last codepoint slice in this iterator, and advances
@@ -321,7 +321,7 @@ struct CodepointsIter[origin: ImmOrigin](
         return self.copy()
 
     def __next__(mut self) raises StopIteration -> Codepoint:
-        """Get the next codepoint in the underlying string slice.
+        """Gets the next codepoint in the underlying string slice.
 
         This returns the next `Codepoint` encoded in the underlying string, and
         advances the iterator state.
@@ -353,7 +353,7 @@ struct CodepointsIter[origin: ImmOrigin](
     # ===-------------------------------------------------------------------===#
 
     def peek_next(self) -> Optional[Codepoint]:
-        """Check what the next codepoint in this iterator is, without advancing
+        """Checks what the next codepoint in this iterator is, without advancing
         the iterator state.
 
         Repeated calls to this method will return the same value.
@@ -397,7 +397,7 @@ struct CodepointsIter[origin: ImmOrigin](
             return None
 
     def next(mut self) -> Optional[Codepoint]:
-        """Get the next codepoint in the underlying string slice, or None if
+        """Gets the next codepoint in the underlying string slice, or None if
         the iterator is empty.
 
         This returns the next `Codepoint` encoded in the underlying string, and
@@ -516,7 +516,7 @@ struct GraphemeSliceIter[
 
     @doc_hidden
     def __init__(out self, str_slice: StringSpan[Self.origin]):
-        """Construct from a string slice.
+        """Constructs from a string slice.
 
         Args:
             str_slice: The string slice to iterate over.
@@ -532,7 +532,7 @@ struct GraphemeSliceIter[
     # ===-------------------------------------------------------------------===#
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        """Return an iterator over grapheme clusters.
+        """Returns an iterator over grapheme clusters.
 
         Returns:
             A copy of this iterator.
@@ -541,7 +541,7 @@ struct GraphemeSliceIter[
 
     @inline(.always)
     def __next__(mut self) raises StopIteration -> StringSpan[Self.origin]:
-        """Get the next grapheme cluster.
+        """Gets the next grapheme cluster.
 
         If `forward` is set to `False`, this will return the next grapheme
         cluster from the end of the string.
@@ -560,7 +560,7 @@ struct GraphemeSliceIter[
             return self.next_back().value()
 
     def __len__(self) -> Int:
-        """Return the number of remaining grapheme clusters.
+        """Returns the number of remaining grapheme clusters.
 
         This is an O(n) operation that scans all remaining bytes to count
         grapheme cluster boundaries.
@@ -626,7 +626,7 @@ struct GraphemeSliceIter[
         return self._slice.byte_length()
 
     def next(mut self) -> Optional[StringSpan[Self.origin]]:
-        """Get the next grapheme cluster, or `None` if exhausted.
+        """Gets the next grapheme cluster, or `None` if exhausted.
 
         Returns:
             The next grapheme cluster as a `StringSpan`, or `None`.
@@ -690,7 +690,7 @@ struct GraphemeSliceIter[
         )
 
     def peek_back(mut self) -> Optional[StringSpan[Self.origin]]:
-        """Return the last grapheme cluster without advancing the iterator.
+        """Returns the last grapheme cluster without advancing the iterator.
 
         Repeated calls return the same value. The first reverse call (`peek_back`
         or `next_back`) does the backward scan to find a safe restart boundary
@@ -715,7 +715,7 @@ struct GraphemeSliceIter[
         )
 
     def next_back(mut self) -> Optional[StringSpan[Self.origin]]:
-        """Get the last grapheme cluster in the underlying string, or `None`
+        """Gets the last grapheme cluster in the underlying string, or `None`
         if the iterator is empty.
 
         This consumes one grapheme from the end of the remaining range. It
@@ -758,7 +758,7 @@ struct GraphemeSliceIter[
 
     @doc_hidden
     def _grapheme_start_of_last_cluster(mut self, end: Int) -> Int:
-        """Return the byte offset in `self._slice[:end]` where the last
+        """Returns the byte offset in `self._slice[:end]` where the last
         grapheme cluster begins, using the cached safe-start when available.
 
         Args:
@@ -846,7 +846,7 @@ struct GraphemeIndicesIter[origin: ImmOrigin](
         self._byte_offset = 0
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        """Iterate over the grapheme indices in the underlying string slice.
+        """Iterates over the grapheme indices in the underlying string slice.
 
         Returns:
             An iterator yielding `(byte_offset, grapheme)` pairs.
@@ -857,7 +857,7 @@ struct GraphemeIndicesIter[origin: ImmOrigin](
     def __next__(
         mut self,
     ) raises StopIteration -> Tuple[Int, StringSpan[Self.origin]]:
-        """Get the next `(byte_offset, grapheme)` pair.
+        """Gets the next `(byte_offset, grapheme)` pair.
 
         Returns:
             The byte offset at which the next grapheme starts and the
@@ -923,7 +923,7 @@ struct BytesIter[origin: ImmOrigin](
 
     @inline(.always)
     def __next__(mut self) raises StopIteration -> Byte:
-        """Get the next byte in the underlying string slice.
+        """Gets the next byte in the underlying string slice.
 
         Returns:
             The next byte in the string.

@@ -29,7 +29,7 @@ from max.pipelines.speculative.driver import SequentialBatch
 from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
 from max.pipelines.speculative.spec_target import DistributedVerify, Verified
 
-from ..deepseekV3.spec_adapters import ep_input_tree
+from ..deepseekV3_common.spec_adapters import ep_input_tree
 
 if TYPE_CHECKING:
     from max.pipelines.speculative.spec_adapters import VerifyFn
@@ -53,9 +53,16 @@ def verify(
 
     Raises:
         ValueError: If the target wasn't built to return the layers its
-            draft names.
+            draft names, or it serves data-parallel replicas.
     """
-    del target_config, draft_config
+    del draft_config
+    if target_config.data_parallel_degree > 1:
+        raise ValueError(
+            "A Kimi K2.5 target speculates only with data_parallel_degree=1:"
+            " under data parallelism the speculative drivers judge each"
+            " replica's drafts on its own device, from logits this target"
+            " joins onto device 0."
+        )
     if hidden_states != ReturnHiddenStates.SELECTED_LAYERS:
         raise ValueError(
             "A Kimi K2.5 target verifies only for drafts that read its"
