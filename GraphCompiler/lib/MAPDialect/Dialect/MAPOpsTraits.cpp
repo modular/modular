@@ -416,11 +416,8 @@ Value BroadcastIndexOp::createStridedView(OpBuilder &builder, Value tensor,
 // in place leaves what its readers need as it is; any other is an index the
 // width inference can't follow.
 TypedAttr ReshapeIndexOp::getMaxSimdWidth() {
-  ViewSignatureAttr signature = getSpec().getSignature();
-  int64_t rank = signature.getOut().getRank();
-  std::optional<SmallVector<int64_t>> dims =
-      mapLoopDimsThroughUnitDims(signature.getIn(), signature.getOut(),
-                                 llvm::to_vector(llvm::seq<int64_t>(0, rank)));
+  int64_t rank = getSpec().getSignature().getOut().getRank();
+  std::optional<SmallVector<int64_t>> dims = mapIdentityLoopDims();
   if (dims && !dims->empty() && dims->back() == rank - 1)
     return nullptr;
   return MOSH::ShapeAttr::getDim(getContext(), 1);

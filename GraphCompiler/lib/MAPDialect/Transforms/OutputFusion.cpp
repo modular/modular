@@ -474,7 +474,8 @@ IterOpaqueOp fuseOutputOnce(const OutputFusionEdge &edge,
     load.getResult().replaceAllUsesWith(val);
     load.erase();
   }
-  if (reshape)
+  // Loads of other inputs can share the reshape (CSE merges equal ones).
+  if (reshape && reshape->use_empty())
     reshape.erase();
 
   // Every other input becomes a fresh epilogue capture, threaded through a new

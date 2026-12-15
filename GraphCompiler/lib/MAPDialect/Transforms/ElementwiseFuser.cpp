@@ -60,8 +60,8 @@ bool isCheapToDuplicate(IterElementwiseOp op,
 }
 
 // Whether each load `dst` makes of `src`'s result is at the loop's own index
-// or through slices and transposes only. Such a load reads each element at
-// most once, so splicing `src` into it adds no work per element.
+// or through slices, transposes and reshapes only. Such a load reads each
+// element at most once, so splicing `src` into it adds no work per element.
 // TODO(AGENT-823): two loads can still read one element, so `src` is computed
 // once per distinct load index, with no cap on the number of loads.
 bool eachLoadReadsElementAtMostOnce(IterElementwiseOp dst,
@@ -79,7 +79,7 @@ bool eachLoadReadsElementAtMostOnce(IterElementwiseOp dst,
       if (dataflowGraphContains<WalkDirection::Producers>(
               load.getIndex().getDefiningOp(), [](Operation *o) {
                 return isa<IndexTransformOpInterface>(o) &&
-                       !isa<SliceIndexOp, TransposeIndexOp>(o);
+                       !isa<SliceIndexOp, TransposeIndexOp, ReshapeIndexOp>(o);
               }))
         return false;
     }

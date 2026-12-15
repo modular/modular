@@ -1428,6 +1428,14 @@ def MAP_ReshapeIndexOp : MAP_Op<"index.reshape", [
     static std::optional<::llvm::SmallVector<int64_t>>
     mapLoopDimsThroughUnitDims(::M::MOSH::ShapeAttr in, ::M::MOSH::ShapeAttr out,
                 ::llvm::ArrayRef<int64_t> dims);
+
+    /// `mapLoopDims` of the identity: the input dim each output dim maps to,
+    /// or nullopt unless the reshape only adds or drops unit dims.
+    std::optional<::llvm::SmallVector<int64_t>> mapIdentityLoopDims();
+
+    /// Whether this reshape only adds or drops unit dims, so it maps each
+    /// coordinate to one coordinate.
+    bool onlyAddsOrDropsUnitDims() { return mapIdentityLoopDims().has_value(); }
   }];
 }
 
