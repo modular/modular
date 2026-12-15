@@ -18,6 +18,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
 from max.graph import (
@@ -122,6 +123,10 @@ class _MarkedTarget(MiMoV2Decoder):
         # The caller passes arange, so each row's token id is its index.
         return h.cast(DType.float32)
 
+    def _replica_logits(self, rows: Tensor) -> list[Tensor]:
+        # Each replica's rows keep their marks, on the replica's device.
+        return [shard.cast(DType.float32) for shard in rows.local_shards]
+
 
 def _verify_logits(
     target: _MarkedTarget,
@@ -168,7 +173,9 @@ def _verify_logits(
         target, vocab_size=1, sampleable_vocab_size=1
     )
     verified = block_target._verify(as_tensors(batch))
-    return verified.logits
+    if verified.replica_logits is None:
+        return verified.logits
+    return F.concat(verified.replica_logits, axis=0)
 
 
 class _Verify(Module[..., Tensor]):

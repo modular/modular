@@ -21,9 +21,7 @@ print(CompilationTarget.is_x86())
 ```
 """
 
-from std.builtin._enum import EnumLike
 from std.builtin.rebind import downcast
-from std.builtin.variadics import _MLIR
 from std.collections.string.string_span import _get_kgen_string
 from std.ffi import _external_call_const, external_call
 
@@ -40,7 +38,7 @@ def _current_target() -> _TargetType:
 
 
 def current_accelerator() -> type_of(CompilationTarget.current()):
-    """Get the current compilation target, which must be an accelerator.
+    """Gets the current compilation target, which must be an accelerator.
 
     This function returns a value identical to `CompilationTarget.current()`,
     but will error during compilation if the current target is not an
@@ -117,7 +115,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
 
     @always_inline("builtin")
     def __init__(out self):
-        """Initialize a `CompilationTarget` with the default target."""
+        """Initializes a `CompilationTarget` with the default target."""
         self._dummy = 0
 
     # ===-------------------------------------------------------------------===#
@@ -225,7 +223,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
     @inline(.nodebug)
     @staticmethod
     def __arch() -> StringLiteral[Self._arch_value]:
-        """Get the target processor string from the compilation target.
+        """Gets the target processor string from the compilation target.
 
         Returns:
             The CPU model for a host target (e.g., "znver3", "neoverse-n1") or
@@ -262,7 +260,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
     @inline(.nodebug)
     @staticmethod
     def __triple_arch() -> StringLiteral[Self._triple_arch_value]:
-        """Get the architecture of the compilation target's triple.
+        """Gets the architecture of the compilation target's triple.
 
         Returns:
             The canonical LLVM architecture name (e.g., "x86_64", "aarch64").
@@ -594,7 +592,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
 
     @staticmethod
     def is_apple_m1() -> Bool:
-        """Check if the target is an Apple M1 system.
+        """Checks if the target is an Apple M1 system.
 
         Returns:
             True if the host system is an Apple M1, False otherwise.
@@ -603,7 +601,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
 
     @staticmethod
     def is_apple_m2() -> Bool:
-        """Check if the target is an Apple M2 system.
+        """Checks if the target is an Apple M2 system.
 
         Returns:
             True if the host system is an Apple M2, False otherwise.
@@ -612,7 +610,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
 
     @staticmethod
     def is_apple_m3() -> Bool:
-        """Check if the target is an Apple M3 system.
+        """Checks if the target is an Apple M3 system.
 
         Returns:
             True if the host system is an Apple M3, False otherwise.
@@ -621,7 +619,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
 
     @staticmethod
     def is_apple_m4() -> Bool:
-        """Check if the target is an Apple M4 system.
+        """Checks if the target is an Apple M4 system.
 
         Returns:
             True if the host system is an Apple M4, False otherwise.
@@ -630,7 +628,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
 
     @staticmethod
     def is_apple_m5() -> Bool:
-        """Check if the target is an Apple M5 system.
+        """Checks if the target is an Apple M5 system.
 
         Returns:
             True if the host system is an Apple M5, False otherwise.
@@ -639,7 +637,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
 
     @staticmethod
     def is_apple_m6() -> Bool:
-        """Check if the target is an Apple M6 system.
+        """Checks if the target is an Apple M6 system.
 
         Returns:
             True if the host system is an Apple M6, False otherwise.
@@ -648,7 +646,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
 
     @staticmethod
     def is_apple_silicon() -> Bool:
-        """Check if the host system is an Apple Silicon with AMX support.
+        """Checks if the host system is an Apple Silicon with AMX support.
 
         Returns:
             True if the host system is an Apple Silicon with AMX support, and
@@ -1342,7 +1340,7 @@ def _is_amd_cdna() -> Bool:
     )
 
 
-struct Endian(EnumLike, Equatable, TrivialRegisterPassable, Writable):
+enum Endian(Equatable, TrivialRegisterPassable, Writable):
     """A byte order: the order in which a multi-byte value's bytes are stored.
 
     `big` stores the most significant byte first, which is also the network
@@ -1356,13 +1354,6 @@ struct Endian(EnumLike, Equatable, TrivialRegisterPassable, Writable):
     var bytes = UInt16(8080).as_bytes[endian=.big]()  # [0x1F, 0x90]
     ```
     """
-
-    var _value: Int8
-
-    @doc_hidden
-    @inline(.always)
-    def __init__(out self, *, _value: Int8):
-        self._value = _value
 
     @staticmethod
     @inline(.always)
@@ -1391,32 +1382,11 @@ struct Endian(EnumLike, Equatable, TrivialRegisterPassable, Writable):
         ]
         return .big if is_big else .little
 
-    comptime big = Self(_value=0)
+    case big
     """Most significant byte first."""
 
-    comptime little = Self(_value=1)
+    case little
     """Least significant byte first."""
-
-    # Case names are listed in `_value` order, so `_value` is the
-    # discriminant.
-    comptime _enum_case_names = ParameterList.Of[
-        "big".value, "little".value
-    ].values
-    comptime _enum_case_types: _MLIR.KGENParamListType[
-        AnyType
-    ] = TypeList.Splat[2, Tuple[]].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "Endian does not have a payload"
 
 
 @inline(.nodebug)

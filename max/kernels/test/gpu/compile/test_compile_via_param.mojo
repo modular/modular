@@ -26,7 +26,7 @@ def test_compile_function() raises:
     print("== test_compile_function")
 
     def kernel[x_origin: MutOrigin](x: Pointer[Int, x_origin]):
-        x[unsafe_offset=0] = thread_idx.x
+        x.unsafe_offset(0)[] = thread_idx.x
 
     # CHECK: tid.x
 

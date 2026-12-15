@@ -327,14 +327,11 @@ CValue IREmitter::emitRValue(ASTExprAnd<AnyValue> value, ExprDest &dest) {
     return emitCResult(rvRep, value.expr, dest);
 
   // If the value dest expects a different result type than the lvalue or bvalue
-  // that we have, then we'll need to do a conversion, and that conversion will
-  // return an rvalue. Use it first which may avoid a copy of a value.
+  // that we have, convert before copying. A conversion such as rebinding a
+  // thin function can preserve the borrow; the caller will copy if needed.
   if (auto knownDestType = dest.getExpectedTypeIfSpecified()) {
-    if (!cValue.getRValueType().isEqualCanon(knownDestType)) {
-      return emitConstructorCall(
-          knownDestType, CallOperands(CallSyntax::kImplicitConvert, value.expr,
-                                      std::move(dest), value));
-    }
+    if (!cValue.getRValueType().isEqualCanon(knownDestType))
+      return emitCResult(cValue, value.expr, dest);
   }
 
   // Otherwise, this is an LValue or BValue, emit a copy.
@@ -747,17 +744,31 @@ MBValue IREmitter::emitMBValue(ASTExprAnd<AnyValue> value, ExprContext context,
   if (auto mbp = bValue.getIfMBPValue())
     return MBValue(mbp);
 
-  // Mojo can't turn an SBValue into an MBValue - the former only occurs in
-  // special places, and cannot be lifetime tracked back to the original RValue
-  // it was derived from.  If this assert fires, something is wrong up-stack of
-  // this code.
-  assert((!bValue.getIfSBValue() || bValue.getRValueType().isRegisterPassable(
-                                        value.expr->getLoc(), shared)) &&
-         "Cannot convert an SBValue to an MBValue");
+  // If we have an SBValue, we can drop it into memory: we know it is trivially
+  // movable because only RP values are eligible to be an S*Value.  This can
+  // come up for example with `forward(x: RP): borrow_generic(x)`.
+  // If RP is register-passable with a trivial destructor, `x` arrives in a
+  // register, but the generic callee's `T: AnyType` argument needs an address.
+  // This is only invoked when the type has a trivial destructor, so we know
+  // there is no cleanup needed.
+  if (auto sb = bValue.getIfSBValue()) {
+    ASTType type(sb.getType());
+    assert(type.isSpecialFunctionTrivial(value.expr->getLoc(),
+                                         SpecialFunctionKind::kDeinit, shared,
+                                         declScope)
+               .isTrue() &&
+           "borrowed SSA value must have a trivial destructor");
+    auto mlirLoc = value.expr->getLocation(*this);
+    auto slot =
+        emitVarDecl("anonymous*", type, mlirLoc, VarDeclKind::Synthesized);
+    if (!slot)
+      return {};
+    RefStoreOp::create(*builder, mlirLoc, sb, slot);
+    return MBValue(slot);
+  }
 
-  // PValue's and SValues need to be emitted into an owned memory temporary,
-  // which we can then decay to an MBValue.
-  assert(bValue.getIfPValue() || bValue.isSValue());
+  // Materialize a PValue in memory and borrow the resulting temporary.
+  assert(bValue.getIfPValue());
   auto mrVal = emitMRValue({bValue, value.expr}, context);
   if (!mrVal)
     return {};
@@ -1303,35 +1314,49 @@ RValue IREmitter::emitCopyFromNonDefaultAddressSpace(ASTExprAnd<AnyValue> value,
   assert(value.ir.isMValue() &&
          !value.ir.getMValueType().isDefaultAddrSpace() &&
          "expected a reference outside the default address space");
-  // Only a trivial copy can read from another address space. emitCopyOfValue
-  // makes it with a load or a memcpy.
   ASTType valueType(value.ir.getMValueType().getElementType());
   SMLoc loc = value.expr->getLoc();
+  if (MRValue mrValue = value.ir.getIfMRValue()) {
+    if (!valueType
+             .isSpecialFunctionTrivial(loc, SpecialFunctionKind::kMoveCtor,
+                                       shared, declScope)
+             .isTrue()) {
+      emitError(loc, "non-trivially movable value cannot be moved "
+                     "from a non-default address space")
+          << value.expr->getRange();
+      return {};
+    }
+
+    // If this is a register-passable value, then we can just load the memory
+    // value directly into a register.
+    if (valueType.isRegisterPassable(loc, shared))
+      return emitSRValue(value, context);
+
+    // Otherwise we need to performance a memcpy into a temporary.
+    if (!builder) {
+      emitErrorForDynamicValueInParameter(value.expr);
+      return {};
+    }
+    // The move constructor cannot take its source in this address space.
+    // Relocate the bytes and end the source lifetime without a destructor.
+    Location irLoc = value.expr->getLocation(*this);
+    auto storage =
+        emitVarDecl("anonymous*", valueType, irLoc, VarDeclKind::Synthesized);
+    if (!storage)
+      return {};
+    MemcpyOp::create(*builder, irLoc, mrValue, storage);
+    OwnershipMarkDestroyedOp::create(*builder, irLoc, mrValue);
+    return MRValue(storage);
+  }
+
+  // Otherwise, the memory value isn't owned, we're going to need to copy it.
+  // Generate a custom error message for the failure if invalid.
   if (!valueType.isProvablyImplicitlyTriviallyCopyable(loc, shared,
                                                        declScope)) {
     emitError(loc, "non-implicitly trivially copyable value cannot be copied "
                    "from a non-default address space")
         << value.expr->getRange();
     return {};
-  }
-
-  // A transfer gives an owned value that is still in the other address space.
-  // The trivial copy moves it to the default address space, so the copy owns
-  // the value and the original ends without a destructor.
-  if (MRValue mrValue = value.ir.getIfMRValue()) {
-    if (!builder) {
-      emitErrorForDynamicValueInParameter(value.expr);
-      return {};
-    }
-    ExprDest dest(context);
-    CValue copy = emitCopyOfValue({mrValue, value.expr}, dest);
-    if (!copy) {
-      dest.resetForError(*this);
-      return {};
-    }
-    OwnershipMarkDestroyedOp::create(*builder, value.expr->getLocation(*this),
-                                     mrValue);
-    return copy.getIfRValue();
   }
   return emitRValue(value, context);
 }
@@ -1434,11 +1459,15 @@ CValue IREmitter::emitStoreToLValue(ASTExprAnd<CValue> value, LValue destLV,
 
   bool isRegisterPassable = valueType.isRegisterPassable(exprLoc, shared);
   bool isDefaultAS = cast<RefType>(destRef.getType()).isDefaultAddrSpace();
+  bool isOwnedRValue = value.ir.getIfRValue() && !value.ir.getIfPValue();
 
-  // Verify that the result MLValue is in the right address space for a
-  // copy/move constructor call, if it would come down to that.
-  if (!isDefaultAS && !valueType.isProvablyImplicitlyTriviallyCopyable(
-                          exprLoc, shared, declScope)) {
+  // A copy or move constructor takes `self` in the default address space, so
+  // storing into another address space must not call one. Moving an owned
+  // register-passable value is a plain store; anything else is copied, which
+  // must be implicit and trivial.
+  if (!isDefaultAS && !(isOwnedRValue && isRegisterPassable) &&
+      !valueType.isProvablyImplicitlyTriviallyCopyable(exprLoc, shared,
+                                                       declScope)) {
     emitError(exprLoc, "value of type ")
         << valueType
         << " cannot be copied or moved into a non-default address space"
@@ -1449,8 +1478,7 @@ CValue IREmitter::emitStoreToLValue(ASTExprAnd<CValue> value, LValue destLV,
   // If the input is an LValue/BValue (incl PValue) that we don't own, or if it
   // has no move ctor, or it's invalid to use its move ctor, then copy it
   // into the destination.
-  if (!value.ir.getIfRValue() || value.ir.getIfPValue() ||
-      (!isDefaultAS && !isRegisterPassable)) {
+  if (!isOwnedRValue || (!isDefaultAS && !isRegisterPassable)) {
     ExprDest dest(destLV, context);
     auto result = emitCopyOfValue(value, dest);
     if (!result)
@@ -2610,12 +2638,7 @@ void IREmitter::emitNormalReturn(ImplicitLocOpBuilder &builder, Value value,
           ParamConstantOp::create(builder, NoneAttr::get(func.getContext()));
   }
 
-  // Handle any `deinit` argument by marking it destroyed.
-  for (auto [conv, arg] : llvm::zip(signature.getArgConventions(),
-                                    func.getBody()->getArguments())) {
-    if (conv == ArgConvention::DeinitMem)
-      LIT::OwnershipMarkDestroyedOp::create(builder, arg);
-  }
+  markDeinitArgumentsDestroyed(func, builder);
 
   // Finally we emit a normal return with lit.return.
   assert(value && "Didn't specify a return value for the function");

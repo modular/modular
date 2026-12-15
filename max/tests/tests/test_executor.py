@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import threading
+import warnings
 from collections.abc import Sequence
 from concurrent.futures import Future
 from typing import cast
@@ -74,16 +75,18 @@ def _add_graph() -> tuple[Graph, Buffer]:
     return graph, _float_buffer([3.0, 4.0])
 
 
-def _cpu_bfloat16_cast_graph() -> tuple[Graph, Buffer]:
-    """Returns a float32-to-bfloat16 cast on CPU and a matching input.
+def _uint64_gather_graph() -> tuple[Graph, Buffer]:
+    """Returns a gather with uint64 indices on CPU and a matching input.
 
-    The interpreter's cast family has no bfloat16 on CPU, so it refuses this
-    graph at dispatch, while the compiler serves it.
+    The interpreter's gather family has no uint64 indices, so it refuses this
+    graph at dispatch, while the compiler serves it. If gather gains uint64
+    indices, use another refused graph here.
     """
     input_type = TensorType(DType.float32, [2], CPU())
-    with Graph("cast_bf16", input_types=[input_type]) as graph:
+    with Graph("gather_uint64", input_types=[input_type]) as graph:
         (x,) = graph.inputs
-        graph.output(ops.cast(x.tensor, DType.bfloat16))
+        indices = ops.constant([1, 0], dtype=DType.uint64, device=CPU())
+        graph.output(ops.gather(x.tensor, indices, axis=0))
     return graph, _float_buffer([3.0, 4.0])
 
 
@@ -203,8 +206,8 @@ class TestInterpreterExecutor:
             InterpreterExecutor().execute(graph, [])
 
     def test_refuses_unsupported_variant_at_dispatch(self) -> None:
-        graph, buf = _cpu_bfloat16_cast_graph()
-        with pytest.raises(UnsupportedGraphError, match="Unsupported cast"):
+        graph, buf = _uint64_gather_graph()
+        with pytest.raises(UnsupportedGraphError, match="Unsupported gather"):
             InterpreterExecutor().execute(graph, [buf])
 
     def test_refuses_graph_over_max_ops(self) -> None:
@@ -275,10 +278,26 @@ class TestJitExecutor:
         assert not pending_pool.submissions
 
     def test_refused_graph_waits_for_compile(self) -> None:
-        """A graph the interpreter refuses waits for its compiled model."""
+        """A graph the interpreter refuses waits for its compiled model.
+
+        A refusal is expected, so it raises no warning.
+        """
         graph, buf = _add_graph()
         executor = JitExecutor(interpreter=InterpreterExecutor(max_ops=0))
-        (out,) = executor.execute(graph, [buf])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            (out,) = executor.execute(graph, [buf])
+        assert _values(out) == pytest.approx([4.0, 5.0])
+
+    def test_interpreter_runtime_error_falls_back_with_warning(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A mid-execution interpreter failure warns and serves compiled."""
+        monkeypatch.setattr(_interpreter, "execute", _failing_execute)
+        graph, buf = _add_graph()
+        executor = JitExecutor(interpreter=InterpreterExecutor())
+        with pytest.warns(UserWarning, match="file a bug"):
+            (out,) = executor.execute(graph, [buf])
         assert _values(out) == pytest.approx([4.0, 5.0])
 
     def test_refused_graph_raises_when_sync_disabled(
@@ -550,10 +569,9 @@ class TestFallbackExecutor:
         executor = _FallbackExecutor(
             interpreter=InterpreterExecutor(), refusals_only=True
         )
-        graph, buf = _cpu_bfloat16_cast_graph()
+        graph, buf = _uint64_gather_graph()
         (out,) = executor.execute(graph, [buf])
-        assert out is not None
-        assert out.dtype == DType.bfloat16
+        assert _values(out) == pytest.approx([4.0, 3.0])
         assert len(executor.cache) == 1
 
 

@@ -168,6 +168,10 @@ struct OffloadInfo {
     /// used to name the GPU ASM output file when --emit=asm is requested.
     /// Not set when the source name could not be determined.
     std::optional<StringAttr> sourceName;
+    /// The location of the `kgen.compile_offload` op that requested this
+    /// kernel, wrapped in the host call sites of one call path that reached
+    /// it. Null when not recorded.
+    mlir::LocationAttr launchLoc;
   };
 
   struct Group {

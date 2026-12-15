@@ -50,5 +50,5 @@ struct Point[T: Copyable & Deinitable]:
 
 def main():
     var point = Point(1, 2)
-    # expected-error @below {{cannot implicitly convert 'Point[FloatDyn]' value to 'Point[Int]'}}
+    # expected-error @below {{cannot implicitly convert 'Point[FloatDyn]' value to 'Point[Int]': no implicit constructor found}}
     point = Point(1.5, 2.5)

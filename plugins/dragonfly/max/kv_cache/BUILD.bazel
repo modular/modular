@@ -1,0 +1,10 @@
+load("@rules_python//python:defs.bzl", "py_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# Model-agnostic KV-cache helpers shared by the Dragonfly architectures and tests.
+py_library(
+    name = "kv_cache",
+    srcs = ["mxint8.py"],
+    imports = ["."],  # exposes `import mxint8`
+)

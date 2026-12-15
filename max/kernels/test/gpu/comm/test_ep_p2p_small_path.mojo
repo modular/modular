@@ -310,9 +310,11 @@ def row_key(
     """A hash of row `r`'s bytes and scales."""
     var h = UInt64(1469598103934665603)
     for i in range(HIDDEN):
-        h = (h ^ UInt64(tok[unsafe_offset=r * HIDDEN + i])) * 1099511628211
+        h = (h ^ UInt64(tok.unsafe_offset(r * HIDDEN + i)[])) * 1099511628211
     for g in range(N_SCALES):
-        var bits = scl.unsafe_bitcast[UInt32]()[unsafe_offset=g * MAX_RECV + r]
+        var bits = scl.unsafe_bitcast[UInt32]().unsafe_offset(
+            g * MAX_RECV + r
+        )[]
         h = (h ^ UInt64(bits)) * 1099511628211
     return h
 
@@ -325,11 +327,11 @@ def fill_expert_out(
     """Expert output of each row: a function of its bytes and its group."""
     for g in range(N_LOCAL + 1):
         for r in range(
-            Int(off[unsafe_offset=g]), Int(off[unsafe_offset=g + 1])
+            Int(off.unsafe_offset(g)[]), Int(off.unsafe_offset(g + 1)[])
         ):
             for i in range(HIDDEN):
-                var b = Int(tok[unsafe_offset=r * HIDDEN + i])
-                dst[unsafe_offset=r * HIDDEN + i] = BFloat16(
+                var b = Int(tok.unsafe_offset(r * HIDDEN + i)[])
+                dst.unsafe_offset(r * HIDDEN + i)[] = BFloat16(
                     Float32(b - 128) * Float32(0.01) * Float32(g % 7 + 1)
                 )
 

@@ -114,6 +114,27 @@ mo.graph @eq_expressions<X, Y>(%arg0: !mo.tensor<[X, Y], f32>) {
 
 // -----
 
+// identical(X, Y, 2) is the conjunction of X == 2 and Y == 2.
+// CHECK-LABEL: mgp.model @identical_three_operands
+// CHECK: } execute
+mo.graph @identical_three_operands<X, Y>(%arg0: !mo.tensor<[X, Y], f32>) {
+  //     CHECK: %[[DIM0:.*]] = mgp.tensor_spec.get_dim[0] %{{.*}}
+  //     CHECK: %[[DIM1:.*]] = mgp.tensor_spec.get_dim[1] %{{.*}}
+  // CHECK-DAG: %[[I0:.*]] = index.casts %[[DIM0]]
+  // CHECK-DAG: %[[I1:.*]] = index.casts %[[DIM1]]
+  // CHECK-DAG: %[[D0:.*]] = pop.cast_from_builtin %[[I0]] : si64 to !kgen.scalar<si64>
+  // CHECK-DAG: %[[D1:.*]] = pop.cast_from_builtin %[[I1]] : si64 to !kgen.scalar<si64>
+  // CHECK-DAG: %[[C2:.*]] = kgen.param.constant: scalar<si64> = <2>
+  //     CHECK: %[[EQ0:.*]] = pop.cmp eq(%[[D0]], %[[D1]])
+  //     CHECK: %[[EQ1:.*]] = pop.cmp eq(%[[D0]], %[[C2]])
+  //     CHECK: pop.simd.and %[[EQ0]], %[[EQ1]]
+  //     CHECK: mef.output
+  kgen.param.declare E0: scalar<bool> = <identical(:scalar<si64> X, Y, 2)>
+  mo.output
+}
+
+// -----
+
 // CHECK-LABEL: mgp.model @lt_expressions
 // CHECK: } execute
 mo.graph @lt_expressions<X, Y>(%arg0: !mo.tensor<[X, Y], f32>) {

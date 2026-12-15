@@ -20,11 +20,7 @@ from std.math import ceildiv, clamp, floor
 
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import is_gpu
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu import block_dim, block_idx, grid_dim, thread_idx
 from layout import (
     Coord,
@@ -354,9 +350,11 @@ def resize_bicubic[
         ctx.enqueue_function[kernel](
             output,
             input.as_imm(),
-            grid_dim=(N, C, pixel_blocks),
-            block_dim=(block_size,),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(N, C, pixel_blocks),
+                block_dim=(block_size,),
+                pdl_level=PDLLevel.ON,
+            ),
         )
     else:
         cpu_bicubic_kernel(output, input)

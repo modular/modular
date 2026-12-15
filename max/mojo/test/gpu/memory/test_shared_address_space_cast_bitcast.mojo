@@ -30,7 +30,7 @@ def _kernel(out_ptr: Pointer[UInt16, MutAnyOrigin]):
     var smem = smem_storage.unsafe_ptr()
 
     if thread_idx.x == 0:
-        smem[unsafe_offset=0] = UInt32(0xCAFEBABE)
+        smem.unsafe_offset(0)[] = UInt32(0xCAFEBABE)
     barrier()
 
     # Erase-then-reinterpret is what triggers the crash.
@@ -38,8 +38,8 @@ def _kernel(out_ptr: Pointer[UInt16, MutAnyOrigin]):
     var halves = generic.unsafe_bitcast[UInt16]()
 
     if thread_idx.x == 0:
-        out_ptr[unsafe_offset=0] = halves[unsafe_offset=0]
-        out_ptr[unsafe_offset=1] = halves[unsafe_offset=1]
+        out_ptr.unsafe_offset(0)[] = halves.unsafe_offset(0)[]
+        out_ptr.unsafe_offset(1)[] = halves.unsafe_offset(1)[]
 
 
 # CHECK-LABEL: == test_shared_address_space_cast_bitcast

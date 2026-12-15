@@ -27,6 +27,12 @@ _LIT_TESTS = [
 lit_tests(
     name = "lit_tests",
     srcs = _LIT_TESTS,
+    # The NVIDIA tests here run on every host. The toolchain provides the
+    # plugin only to NVIDIA builds.
+    data = ["//bazel/internal:mojo_compiler_nvptx_plugin"],
+    env = {
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //bazel/internal:mojo_compiler_nvptx_plugin)",
+    },
     mojo_deps = [
         "//max:max_mojo",
         "@mojo//:std",

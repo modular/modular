@@ -92,6 +92,7 @@ class KimiK3Decoder(Module[[DecoderInputs], DecoderOutputs]):
                     config.decode_context_parallel_interleave
                 ),
                 dcp_q_replicate=config.dcp_q_replicate,
+                deterministic=config.deterministic,
             )
             if config.ep_config is not None:
                 expert_parallel_kimi_k3_model(model, mesh)

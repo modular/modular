@@ -119,11 +119,13 @@ def bundled_allreduce_build_graph_test[
         # Every peer, this device's included, is read through its slot, as
         # the kernel's `build_graph` reads its `Stable` inputs.
         comptime InType = StableTileTensor[dtype, type_of(row_major(length))]
-        var in_tensors = Array[InType, ngpus](uninitialized=True)
-        for j in range(ngpus):
-            in_tensors[j] = stable_tile_tensor[dtype](
-                builder.get_stable(j), row_major(length)
+
+        def make_in_tensor(i: Int) raises {ref builder, imm} -> InType:
+            return stable_tile_tensor[dtype](
+                builder.get_stable(i), row_major(length)
             )
+
+        var in_tensors = Array[InType, ngpus](fill_with=make_in_tensor)
 
         allreduce[ngpus=ngpus](
             in_tensors,

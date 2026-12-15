@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, cast
 from max import functional as F
 from max.dtype import DType
 from max.graph import TensorValue
+from max.nn._graph_ops.sampling import mask_padded_tail
 from max.nn.ep import init as ep_init
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.outputs import ReturnHiddenStates
@@ -46,7 +47,6 @@ from max.pipelines.speculative.spec_adapters.target_adapter import (
     always_takes_prefill_rows,
 )
 from max.pipelines.speculative.spec_target import Verified
-from max.pipelines.speculative.unified_graph_ops import mask_padded_tail
 from max.tensor import Tensor
 from max.tensor.realization_context import ensure_context
 from max.tensor.sharding import DeviceMapping, DeviceMesh

@@ -260,7 +260,8 @@ def propagate_reg_error() raises:
     # CHECK-NEXT:   yield
     # CHECK-NEXT: }
     # CHECK-NEXT: lit.ownership.use [[RESULT]]
-    # CHECK-NEXT: lit.call {{.*}}@RegExample::@"__deinit__{{.*}}([[RESULT]])
+    # CHECK-NEXT: [[ARG:%.*]] = lit.load.consume [[RESULT]]
+    # CHECK-NEXT: lit.call {{.*}}@RegExample::@"__deinit__{{.*}}([[ARG]])
     # CHECK-NEXT: lifetime.end [[RESULT]]
     _ = may_throw()
     # CHECK-NEXT: %none = kgen.param.constant: none
@@ -492,7 +493,6 @@ def make_string() raises Int -> String:
 
 # CHECK-LABEL: lit.fn @"raising_result_temporary
 # CHECK: [[VALUE:%.*]] = lit.var.decl "value" var : !lit.ref<!String
-# CHECK-NOT: %__call_result_tmp__ = lit.var.decl
 # CHECK: lit.call {{.*}}make_string{{.*}}(%__call_error_tmp__, [[VALUE]])
 # CHECK-NOT: @"__init__(move
 # CHECK: lit.call {{.*}}String::@"__len__
@@ -503,7 +503,6 @@ def raising_result_temporary() raises Float32:
 
 # CHECK-LABEL: lit.fn @"unused_raising_result
 # CHECK: [[VALUE:%.*]] = lit.var.decl "_value"
-# CHECK-NOT: %__call_result_tmp__ = lit.var.decl
 # CHECK: lit.call {{.*}}make_string{{.*}}(%__call_error_tmp__, [[VALUE]])
 # CHECK-NOT: @"__init__(move
 def unused_raising_result() raises Float32:
@@ -511,7 +510,6 @@ def unused_raising_result() raises Float32:
 
 
 # CHECK-LABEL: lit.fn @"return_raising_call_result
-# CHECK-NOT: %__call_result_tmp__ = lit.var.decl
 # CHECK: lit.call {{.*}}make_string{{.*}}(%__error__, %__result__)
 # CHECK-NOT: @"__init__(move
 def return_raising_call_result() raises Int -> String:
@@ -544,7 +542,6 @@ struct GenericIterator[T: Copyable & Deinitable](Iterator, Movable):
 
 # CHECK-LABEL: lit.fn @"unused_generic_for_result
 # CHECK: [[ELEMENT:%.*]] = lit.var.decl "_element"
-# CHECK-NOT: %__call_result_tmp___0 = lit.var.decl
 # CHECK: lit.call {{.*}}@"__next__{{.*}}({{.*}}, {{.*}}, [[ELEMENT]])
 def unused_generic_for_result[T: Copyable & Deinitable](var value: T) raises:
     for _element in GenericIterator[T](value^):

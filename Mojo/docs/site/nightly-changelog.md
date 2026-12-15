@@ -10,6 +10,11 @@ This version is still a work in progress.
 
 ## Language enhancements
 
+- Extended ownership transfer in pattern matching. In an unguarded case,
+  `var` bindings can now move values out of owned nested tuple, struct field,
+  and union payload values. List and dictionary patterns do not yet
+  support moving elements out of the matched value.
+
 ## Language changes
 
 - Delete `RaisingCoroutine`. We are rebuilding the library components for Mojo
@@ -25,13 +30,41 @@ This version is still a work in progress.
 
 ## Library changes
 
+- `Array` has a new `ptr()` method, which returns a `Pointer` to the first
+  element like `unsafe_ptr()` does, but only compiles when the array is known
+  to be non-empty. A function that is generic over the length needs a
+  `where n > 0` clause before it can call `ptr()`.
+
+- `CStringSpan`'s initializers from a `StringSpan` or a `Span[Byte]` now
+  raise `NulTerminationError` instead of `Error`. Its `interior_nul` case
+  holds an `InteriorNulError`, whose `at` field is the byte index of the
+  first nul byte when that byte is not the last one. Its `missing_nul` case
+  means the span has no nul byte.
+
+- `forget_deinit()` is renamed to `unsafe_forget_deinit()`, because skipping
+  a value's deinitializer is unsafe. It leaks whatever a `Deinitable` value
+  owns, and for a `not Deinitable` type it skips the named deinitializer that
+  the type relies on to keep its invariants. `forget_deinit()` remains as a
+  deprecated alias.
+
 ## GPU programming
 
 ## Tooling changes
 
 ## Removed
 
+- The experimental `__guard` spelling is no longer supported. Use `guard`
+  instead.
+
 ## Fixed
+
+- [#7325](https://github.com/modular/modular/issues/7325) - Fixed pattern
+  matching to reject case guards that mutate or consume the match subject.
+  The selected case body can still modify the subject.
+
+- Fixed `List` iteration to diagnose use of an iterator or its element
+  references after the list is mutated or reassigned, preventing access to
+  invalidated storage.
 
 - Fixed a hang in `gcd()` when an input is `Int.MIN`. Contributed by
   [@MSedgeMC](https://github.com/MSedgeMC) in
@@ -40,3 +73,9 @@ This version is still a work in progress.
 - [#7787](https://github.com/modular/modular/issues/7787) - A field can now be
   moved out of a value before a nested loop when an assignment restores the
   field after the loop. Previously the compiler rejected this.
+
+- [#8028](https://github.com/modular/modular/issues/8028) - An error raised
+  inside a `with TemporaryDirectory()` block now reaches the caller after the
+  directory is removed, even if removing it fails. Previously
+  `TemporaryDirectory` discarded the error whenever cleanup succeeded, so a
+  failed assertion inside the block could not fail a test.

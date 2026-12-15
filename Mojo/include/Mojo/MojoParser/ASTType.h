@@ -138,9 +138,8 @@ public:
                                              SharedState &shared,
                                              ASTDecl &scope) const;
 
-  /// Return true if this type is implicitly/explicitly copyable, either because
-  /// it is trivial or conforms to (Implicitly)Copyable trait. Note:
-  /// this resolves the body of a struct type.
+  /// Return true for raw MLIR types and types that conform to the corresponding
+  /// (Implicitly)Copyable trait.
   ///
   /// `scope` is required so where-clause assumptions from the scope are used
   /// to prove conditional conformances (e.g., a synthesized copy ctor's
@@ -159,11 +158,6 @@ public:
   /// `scope` is required so where-clause assumptions from the scope are used
   /// to prove conditional conformances.
   bool isMovable(llvm::SMLoc loc, SharedState &shared, ASTDecl &scope) const;
-
-  /// Return true if this type is trivial register passable
-  /// or conforms to TrivialRegisterPassable trait.
-  /// Note: this resolves the body of a struct type.
-  bool isTrivialRegisterType(llvm::SMLoc loc, SharedState &shared) const;
 
   TraitType getProvidedTrait(SharedState &shared);
 

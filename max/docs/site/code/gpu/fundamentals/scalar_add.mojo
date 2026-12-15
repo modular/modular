@@ -53,7 +53,7 @@ def scalar_add(
     if idx < Int(size):
         # Each thread adds the scalar to its corresponding vector element
         # This operation happens in parallel across all GPU threads
-        vector[unsafe_offset=idx] += scalar
+        vector.unsafe_offset(idx)[] += scalar
 
 
 def main() raises:

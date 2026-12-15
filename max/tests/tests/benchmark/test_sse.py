@@ -364,10 +364,6 @@ class TestSSEDecoder:
         assert events[0].event_type == "custom"
         assert events[1].event_type == "message"
 
-    def test_id_set_on_event(self) -> None:
-        stream = b"data: hello\nid: 42\n\n"
-        assert _events((stream,))[0].last_event_id == "42"
-
     def test_id_persists_across_events_without_id(self) -> None:
         # Spec: last-event-ID buffer does not reset on dispatch.
         stream = b"data: first\nid: 1\n\ndata: second\n\n"

@@ -14,11 +14,7 @@
 
 from max.gpu import block_dim, block_idx, thread_idx
 from max.gpu.host import DeviceContext
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import (
     TensorLayout,
     TensorEngine,
@@ -253,7 +249,9 @@ def spatial_merge[
         Int32(batch_size),
         Int32(hidden_size),
         Int32(merge_size),
-        grid_dim=(num_blocks, 1, 1),
-        block_dim=(threads_per_block, 1, 1),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=(num_blocks, 1, 1),
+            block_dim=(threads_per_block, 1, 1),
+            pdl_level=PDLLevel.ON,
+        ),
     )

@@ -44,5 +44,5 @@ def read_f32(path: String, count: Int) raises -> List[Float32]:
     var out = List[Float32](length=count, fill=0)
     var src = raw.unsafe_ptr().unsafe_bitcast[Float32]()
     for i in range(count):
-        out[i] = src[unsafe_offset=i]
+        out[i] = src.unsafe_offset(i)[]
     return out^

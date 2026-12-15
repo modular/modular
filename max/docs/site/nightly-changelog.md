@@ -10,7 +10,32 @@ This version is still a work in progress.
 
 ## Models
 
+- GPT-OSS is now served by the ModuleV3 `gpt_oss_modulev3` architecture. It
+  supports bfloat16 and float16; the MXFP4 (`float4_e2m1fnx2`) encoding of the
+  `openai/gpt-oss-20b` and `openai/gpt-oss-120b` checkpoints is no longer
+  served. Use the bfloat16 `unsloth/gpt-oss-20b-BF16` checkpoint instead.
+
+- DeepSeek-V3 and Kimi-K2.5 speculative decoding now needs
+  `data_parallel_degree=1`. Under data parallelism, the speculative drivers
+  verify each replica's drafts on the replica's first device, and these targets
+  don't support that. The DeepSeek-V3 `nvfp4_mtp_8x_b200.yaml` recipe and
+  both Kimi-K2.5 `nvfp4_dflash_dp_8x_b200.yaml` recipes are removed. Use
+  `nvfp4_mtp_tpep_8x_b200.yaml` and `nvfp4_dflash_tp_8x_b200.yaml`, which run
+  the same drafts with tensor-parallel attention.
+
 ## Inference server
+
+- Safetensors checkpoints are read into the page cache ahead of the copy pass
+  that faults them in. On a cold checkpoint on a network volume that reads
+  17-18x faster than the fault-driven pass, and the copy pass then reads RAM.
+
+- Removed `MAX_SERVE_API_TYPES` (`Settings.api_types`, `APIType`) and the
+  unimplemented KServe `/v2/*` stub routes. `max serve` now automatically mounts
+  every API route supported by the served model — including `/v1/responses` for
+  image, video, and audio generation models — without requiring an environment
+  variable. Deployments that still set `MAX_SERVE_API_TYPES` will continue to
+  start, and the variable is ignored; restrict exposed routes in ingress
+  configuration if needed.
 
 ### Server metrics
 
@@ -20,9 +45,31 @@ This version is still a work in progress.
   `--cascade-remote-gpu-workers` flags. Cascade runs every worker in the
   server process.
 
+- Removed the `--draft-head-parallelism` and `--draft-probs-layout` flags.
+  Under data parallelism, a block draft such as DSpark always drafts and
+  verifies each replica's requests on that replica's first device.
+
+- Added the `--deterministic/--no-deterministic` model option, on by default.
+  It runs the sparse attention indexer's top-k and the fused top-k/top-p token
+  sampler on their deterministic kernels, so the same input and seed give the
+  same tokens on every run. `--no-deterministic` lets those ops take faster
+  kernels without that guarantee.
+
+- `max benchmark` no longer drops per-request latency outliers inside the
+  steady-state window, so TTFT, TPOT, ITL and latency percentiles cover every
+  request in that window and the tail percentiles include the slowest ones.
+  The steady-state window itself is unchanged. The `num_outliers_rejected`
+  result field is removed.
+
 ## Python API
 
 ## C API
+
+- Safetensors loads read a checkpoint's tensors straight into device memory from
+  a bounded set of bounce buffers, instead of mapping the file and copying each
+  tensor after. On a 64 MiB checkpoint this reads 2.8x faster than the mapping
+  path and allocates one device buffer instead of one per tensor.
+  (`M_loadSafetensors` with an accelerator device.)
 
 ## Kernels and GPU programming
 

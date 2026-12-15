@@ -66,20 +66,9 @@ def KGEN_FuncOp : KGENOp<"func", [
     }
     ```
 
-    There are cases where we might have a `kgen.func` with a
-    `precompiledBodyRef` attribute, like so:
-
-    ```mlir
-    kgen.func @someFn(%arg0: index) -> index {
-      ...
-    } attributes {precompiledBodyRef = @importedLib}
-    ```
-
-    The presence of this attribute means that the function was already compiled
-    all the way to an object file once, so we should avoid doing it again.
-
     The function can be provided opaque attributes to pass onto LLVM, either on
-    the function itself (fnAttrs) or on its arguments (fnArgAttrs).
+    the function itself (fnAttrs) or on its arguments (fnArgAttrs). A non-empty
+    `fnArgAttrs` must have one entry per function argument.
   }];
 
   let arguments = (ins
@@ -162,7 +151,7 @@ def KGEN_GeneratorOp : KGENOp<"generator", [
   let summary = "Function generator definition.";
   let description = [{
     The `kgen.generator` operation defines a function generator. A generator is
-    a parametric template for a function. It can have input parameters and
+    a parametric template for a function. It can have input parameters but no
     result parameters. Uses of parameters inside the function must obey the
     parameter use-def graph; there can be no cycles. Each input parameter as it
     is declared in the signature of the generator can be used in the declaration
@@ -435,12 +424,7 @@ def KGEN_ConformanceOp : KGENOp<"conformance", [
     Its body contains the conformance table entries that map trait requirements
     to the struct type's definitions.
 
-    - The `sym_name` parameter is the flattened name of the trait being
-      conformed to, which is what a `#kgen.get_witness` looks this table up by.
-    - The optional `traitSymbol` parameter references the trait declaration
-      that `sym_name` is the flattened form of. It is present until `lower-lit`
-      erases the trait declarations, after which nothing can resolve it and the
-      flattened `sym_name` is the only identity that remains.
+    - The `traitSymbol` parameter references the trait being conformed to.
     - The `immediateParents` parameter names the conformance tables that this
       conformance table directly inherits from, sorted by flattened name. It
       only includes the first level of parents, not any further ancestors.
@@ -462,7 +446,7 @@ def KGEN_ConformanceOp : KGENOp<"conformance", [
     ```mlir
     kgen.struct.generator @SIMD<type: dtype, size> = ... {
       kgen.conformance @Boolable {
-        kgen.witness @"__bool__" : (!kgen.simd<size, type>) -> i1
+        kgen.witness "__bool__" : (!kgen.simd<size, type>) -> i1
           = @"SIMD::__bool__(::SIMD[$0, $1])"<:dtype type, size>
       }
       ...
@@ -473,9 +457,9 @@ def KGEN_ConformanceOp : KGENOp<"conformance", [
 
     ```mlir
     kgen.struct.generator @List<T: type> = ... {
-      kgen.conformance @Copyable where #kgen.constraint<conforms_to(T, Copyable), loc> {
+      kgen.conformance @Copyable {
         ...
-      }
+      } where #kgen.constraint<conforms_to(T, Copyable), loc>
       ...
     }
     ```
@@ -538,7 +522,7 @@ def KGEN_WitnessOp : KGENOp<"witness", [
     ```mlir
     kgen.struct.generator @SIMD<type: dtype, size> = ... {
       kgen.conformance @Boolable {
-        kgen.witness @"__bool__" : (!kgen.simd<size, type>) -> i1
+        kgen.witness "__bool__" : (!kgen.simd<size, type>) -> i1
           = @"SIMD::__bool__(::SIMD[$0, $1])"<:dtype type, size>
       }
       ...
@@ -582,7 +566,7 @@ def KGEN_CallOp : KGEN_CallOpBase<"call",
     Example:
 
     ```mlir
-    kgen.func @foo(%arg0: index) {
+    kgen.func @foo(%arg0: index) -> index {
       hlcf.return %arg0 : index
     }
 
@@ -590,18 +574,18 @@ def KGEN_CallOp : KGEN_CallOpBase<"call",
     ```
 
     Specify values for the input parameters to the callee using a parameter
-    binding list and declarations for result parameters with a parameter
-    declaration list.
+    binding list.
 
     Example:
 
     ```mlir
-    kgen.generator @add2<N -> index>() {
-      kgem.param.result_bind<add(N, 2)>
-      hlcf.return
+    kgen.generator @addN<N>(%arg0: index) -> index {
+      %0 = kgen.param.constant = <N>
+      %1 = index.add %arg0, %0
+      hlcf.return %1 : index
     }
 
-    kgen.call @add2<N = 2 -> NPlus2>() : () -> ()
+    %1 = kgen.call @addN<2>(%arg0) : (index) -> index
     ```
   }];
 
@@ -676,7 +660,7 @@ def KGEN_CallParamOp : KGEN_CallOpBase<"call_param",
     %0 = kgen.call_param[(index) -> index: @someFn](%arg0)
 
     // Parameter reference callee.
-    %1 = kgen.call_param[<N>() -> index: foo]<N = 4>()
+    %1 = kgen.call_param[() -> index: foo]()
     ```
   }];
 
@@ -862,6 +846,7 @@ def KGEN_ParamApplyOp : KGENOp<"param.apply",
     operator as an operation.
 
     The callee is limited to a single result value with no result parameters.
+    The callee signature must be concrete, with no input parameters.
 
     Example:
 
@@ -1009,7 +994,7 @@ def KGEN_CallIndirectOp : KGENOp<"call_indirect", [
 
     ```mlir
     %0 = kgen.call_indirect %closure(%arg0, %arg1)
-      : (index, index) capturing -> index
+      : (index, index) -> index
     ```
   }];
 
@@ -1112,6 +1097,9 @@ def KGEN_CreateRegStubOp : KGENOp<"create_reg_stub", [Pure,
       <(!kgen.pointer<struct<(index) memoryOnly>> owned_in_mem,
       !kgen.scalar<si16> borrow) -> !kgen.none>
     ```
+
+    Neither signature may throw, and every result of the result signature must
+    be `!kgen.none`.
   }];
 
   let arguments = (ins AttrOfType<KGEN_FuncTypeGeneratorType>:$callee);
@@ -1335,7 +1323,7 @@ def KGEN_StructReplaceOp : KGENOp<"struct.replace", [Pure,
   let description = [{
     The `kgen.struct.replace` operation inserts the given value into the struct
     at the element reached by taking each index in turn. It returns a new
-    struct with the inserted value.
+    struct with the inserted value. Every index must be a constant.
 
     Example:
 
@@ -1512,13 +1500,11 @@ def KGEN_VariantCreateOp : KGENOp<"variant.create", [Pure,
     ```mlir
     // Create an `std::optional<T>` variant.
     %none = kgen.struct.create() : !kgen.struct<()>
-    %0 = kgen.variant.create %none, 0 : !kgen.struct<()>
-        -> !kgen.variant<struct<()>, T>
+    %0 = kgen.variant.create %none, 0 : !kgen.variant<struct<()>, T>
 
     // Create a variant of either a scalar float or integer.
     %1 = kgen.param.constant: scalar<f64> = <<"0.0">>
-    %2 = kgen.variant.create %1, 1 : !kgen.scalar<f64>
-        -> !kgen.variant<scalar<i64>, scalar<f64>>
+    %2 = kgen.variant.create %1, 1 : !kgen.variant<scalar<i64>, scalar<f64>>
     ```
   }];
 
@@ -1636,7 +1622,7 @@ def KGEN_CompileOffloadOp: KGENOp<"compile_offload">  {
      Example:
 
      ```mlir
-     %0 = kgen.compile_offload<target, 0, "", : ()->() @kernel> : !kgen.none
+     %0 = kgen.compile_offload<target, 0, "", "", : ()->() @kernel> : !kgen.none
      ```
    }];
 
@@ -1664,6 +1650,14 @@ def KGEN_CompileOffloadOp: KGENOp<"compile_offload">  {
     /// `target_attrs` dictionary on the compiled kernel function.
     static constexpr llvm::StringLiteral getTargetAttrsForwardedAttrName() {
       return "kgen.target_attrs";
+    }
+
+    /// Name of the discardable attribute that holds the host location that
+    /// requested an offload compilation. The offload compiler sets it on the
+    /// generator the compilation starts from. The elaborator reports an error
+    /// in that generator as called from this location.
+    static constexpr llvm::StringLiteral getLaunchLocAttrName() {
+      return "kgen.offload_launch_loc";
     }
    }];
 }
@@ -1716,7 +1710,7 @@ def KGEN_DeferredOp: KGENOp<"deferred"> {
 
     ```mlir
     kgen.deferred "index.cmp"(%a, %b : !Int, !Int) {
-      %pred = #kgen<deferred #index<cmp_predicate sle>> : !kgen.deferred } : i1
+      pred = #kgen<deferred #index.cmp_predicate<sle>> : !kgen.deferred } : i1
 
     kgen.deferred "index.cmp"(%a, %b : !Int, !Int) {
       pred = #kgen.param.expr<apply,

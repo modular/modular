@@ -23,9 +23,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from max.driver import Device, DeviceSpec
+from max.dtype import DType
 from max.nn.legacy.comm import MulticastPool
 from max.pipelines.lib import memory_ledger
 from max.pipelines.lib.memory_plan import FreeMemory, MemoryPlan
+from max.pipelines.lib.vision_encoder_cache import VisionCachePlan
 from test_common.mocks import DummyPipelineConfig
 from test_common.pipeline_model_dummy import DUMMY_LLAMA_ARCH
 
@@ -36,6 +38,7 @@ _CONFIG = "max.pipelines.lib.config.config"
 def _device_with_stats(**stats: int | None) -> MagicMock:
     device = MagicMock(spec=Device)
     device.stats = stats
+    device.is_host_unified = False
     return device
 
 
@@ -421,6 +424,40 @@ def test_size_kv_cache__claims_eager_plus_capture_and_installs_once(
     assert pipeline.memory_ledger.devices[0].capture_bytes == 2 * GIB
 
 
+def test_size_kv_cache__unified_memory_reserves_for_the_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(memory_ledger.MARGIN_ENV, str(GIB))
+    pipeline = _sizing_pipeline(max_batch_size=None)
+    pipeline._devices[0].is_host_unified = True
+    pipeline._devices[0].api = "cuda"
+    plan = MemoryPlan(
+        planned_max_batch_size=64,
+        footprint=0,
+        planned_max_length=32768,
+        device_specs=(),
+    )
+    with (
+        patch.object(
+            memory_ledger,
+            "run_warmups",
+            return_value={"prefill": [9 * GIB], "decode": [2 * GIB]},
+        ),
+        patch("max.pipelines.kv_cache.kv_cache_memory_size", return_value=GIB),
+        patch(
+            "max.pipelines.kv_cache.max_seq_len_fitting_in_cache",
+            return_value=None,
+        ),
+        patch("max.pipelines.kv_cache.load_kv_manager"),
+    ):
+        got = memory_ledger.size_kv_cache(pipeline, plan)
+    # 90 - 50 resident - 9 eager - 2 capture - 1 margin - the host reserve.
+    assert (
+        got.available_cache_memory
+        == 28 * GIB - memory_ledger._UNIFIED_HOST_RESERVE_BYTES
+    )
+
+
 def test_size_kv_cache__eager_skips_the_warmups(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -552,7 +589,11 @@ def test_size_kv_cache__halves_an_unset_batch_after_an_oom(
         footprint=0,
         planned_max_length=4096,
         device_specs=(),
+        vision_cache_plan=VisionCachePlan(
+            bytes_per_device=0, hidden_size=8, dtype=DType.bfloat16
+        ),
     )
+    pipeline.pipeline_config.runtime.vision_cache_utilization = 0.1
     calls: list[int] = []
 
     def warmups(
@@ -575,6 +616,35 @@ def test_size_kv_cache__halves_an_unset_batch_after_an_oom(
         got = memory_ledger.size_kv_cache(pipeline, plan)
     assert calls == [64, 32, 16]
     assert got.planned_max_batch_size == 16
+    null_plans = [
+        c.args[1]
+        for c in pipeline.install_kv_manager.call_args_list
+        if c.args[0] is not None
+    ][:-1]
+    assert [p.planned_max_batch_size for p in null_plans] == [32, 16]
+    assert all(p.vision_cache_plan is None for p in null_plans)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "CUDA error: out of memory",
+        "Memory manager cannot satisfy allocation (request exceeds memory "
+        "manager chunk size)",
+    ],
+)
+def test_is_oom__driver_and_memory_manager_errors(
+    message: str,
+) -> None:
+    assert memory_ledger._is_oom(RuntimeError(message))
+
+
+def test_is_oom__memory_manager_setup_failure_is_not_oom() -> None:
+    assert not memory_ledger._is_oom(
+        RuntimeError(
+            "Memory manager cannot satisfy allocation (arena unavailable)"
+        )
+    )
 
 
 def test_size_kv_cache__a_user_batch_that_does_not_fit_raises(

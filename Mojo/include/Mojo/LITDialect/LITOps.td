@@ -207,13 +207,12 @@ def LIT_CallOp : LITOp<"call", [
   let summary = "call a function";
   let description = [{
     The `lit.call` operation is a call to comptime parameter of function type.
-    It contains optional parameter declarations for
-    any callee result parameters and bindings for implicit origin parameters.
+    It contains optional bindings for implicit origin parameters.
 
     Example:
 
     ```mlir
-    lit.call @callee[*"a`"]<1, :dtype f32 -> out: type>(%arg0) : (!Int) -> ()
+    lit.call @callee[*"a`"]<1, :dtype f32>(%arg0) : (!Int) -> ()
     ```
   }];
 
@@ -464,7 +463,7 @@ def LIT_StructDeclOp : LITOp<"struct.decl", [
     }
     ```
 
-    The `registerPassable` is used to indicate structs that are preferably
+    The `convention` property is used to indicate structs that are preferably
     passed around as SSA values instead of being processed in memory.  This is
     true for simple values like F32 and Bool but not for complex aggregates like
     a SmallVector that can't be bitwise copied around or a Dictionary that
@@ -472,6 +471,9 @@ def LIT_StructDeclOp : LITOp<"struct.decl", [
 
     This includes a 'moveInit' field if the type implements the move ctor special
     functions if present.
+
+    Field names and enum case names must be unique, and at most one of
+    `isEnum` and `isUnion` may be set.
   }];
 
   let arguments = (ins
@@ -849,8 +851,8 @@ def LIT_TraitDeclOp : LITOp<"trait.decl", [
   let description = [{
     The `lit.trait.decl` operation is a top-level operation used to declare
     LIT trait types. Trait declarations are named with a symbol.
-    The body contains `lit.trait.field` operations that declare the contents
-    of the struct.
+    The body contains `lit.fn` and `lit.alias.decl` operations that declare
+    the contents of the trait.
 
     Example:
 
@@ -918,6 +920,46 @@ def LIT_TraitDeclOp : LITOp<"trait.decl", [
 }
 
 //===----------------------------------------------------------------------===//
+// AccessScopeOp
+//===----------------------------------------------------------------------===//
+
+def LIT_AccessScopeOp : LITOp<"access.scope", [NoRegionArguments,
+    DeclareOpInterfaceMethods<ControlFlowNode>]> {
+  let summary = "restrict the accesses allowed within a region";
+  let description = [{
+    Executes the body once. Within the body, explicit accesses that overlap
+    the listed origins must not mutate or consume them. Nested scopes add
+    restrictions. Leaving the region ends this scope's restrictions,
+    including on a nonlocal exit.
+
+    Listing an origin is not a use. It neither delays nor restricts implicit
+    destruction.
+
+    The region takes no block arguments. On normal completion,
+    `lit.access.yield` forwards its operands to the results of the scope.
+    The scope does not change the types of references or the access contracts
+    of calls within it.
+  }];
+
+  let arguments = (ins KGEN_ParameterExprArrayAttr:$readOnlyOrigins);
+  let results = (outs Variadic<AnyType>:$results);
+  let regions = (region SizedRegion<1>:$body);
+  let assemblyFormat = [{
+    `readonly` custom<OriginParams>($readOnlyOrigins)
+    (`->` type($results)^)? $body attr-dict
+  }];
+  let hasVerifier = 1;
+}
+
+def LIT_AccessYieldOp : LITOp<"access.yield", [Pure, Terminator,
+    HasParent<"AccessScopeOp">,
+    DeclareOpInterfaceMethods<ControlFlowTerminator>]> {
+  let summary = "exit an access scope normally";
+  let arguments = (ins Variadic<AnyType>:$operands);
+  let assemblyFormat = "($operands^ `:` type($operands))? attr-dict";
+}
+
+//===----------------------------------------------------------------------===//
 // TryOp
 //===----------------------------------------------------------------------===//
 
@@ -969,8 +1011,12 @@ def LIT_TryOp : LITOp<"try",
         return
       } except {
         ...
+      } else {
+        ...
       }
     } except (%err: !lit.struct<@Error>) {
+      ...
+    } else {
       ...
     }
     ```
@@ -1044,6 +1090,8 @@ def LIT_TryRaiseOp : LITOp<"try.raise", [Terminator,
     The `lit.try.raise` operation is used within a `lit.try` try region to
     propagate an error to the except region selected by `handlerIndex`. The
     label identifies the target try when control crosses a nested try.
+    The label must name an enclosing `lit.try`, and `handlerIndex` must select
+    one of its except regions.
   }];
 
   let arguments = (ins
@@ -1156,7 +1204,7 @@ def LIT_VarDeclOp : LITOp<"var.decl", [
     Example:
 
     ```mlir
-    %foo = lit.var.decl "foo" var : !lit.ref<index, foo>
+    %foo = lit.var.decl "foo" var : !lit.ref<index, mut foo>
     ```
   }];
 
@@ -1224,7 +1272,7 @@ def LIT_AsyncCallOp : LITOp<"async.call", [
     Example:
 
     ```mlir
-    %coro = lit.async.call[:() -> index: @foo]()
+    %coro = lit.async.call[!lit.generator<() async -> index>: @foo]()
     ```
   }];
 
@@ -1296,17 +1344,6 @@ def LIT_ReturnOp : LITOp<"return", []> {
     lit.fn @foobar(%foo: i32, %bar: i32) -> i32 {
       lit.return %foo : i32
       lit.return %bar : i32
-      lit.end_fn
-    }
-    ```
-
-    The operation also specifies the return parameters of the function.
-
-    Example:
-
-    ```mlir
-    lit.fn @foobar<() -> index>() {
-      lit.return<5>
       lit.end_fn
     }
     ```
@@ -1469,7 +1506,8 @@ def LIT_ContinueOp : LITOp<"continue"> {
   let description = [{
     The `lit.continue` operation is not a terminator, but it corresponds to a
     continue statement in Lit. The operation indicates that control-flow should
-    branch to after the enclosing loop.  This is lowered by LowerSemanticCF.
+    branch to the beginning of the enclosing loop.  This is lowered by
+    LowerSemanticCF.
 
     Example:
 
@@ -1974,10 +2012,10 @@ def LIT_RefStructGEROp : LITOp<"ref.struct.ger", [Pure,
     }
 
     // Field name access
-    %0 = lit.ref.struct.ger %struct[a] : <@MyStruct<...>, mut life> -> i32
+    %0 = lit.ref.struct.ger %struct[a] : <@MyStruct<...>, mut life> -> <i32, mut life>
 
     // Index access (concrete)
-    %1 = lit.ref.struct.ger %struct[idx 0] : <@MyStruct<...>, mut life> -> i32
+    %1 = lit.ref.struct.ger %struct[idx 0] : <@MyStruct<...>, mut life> -> <i32, mut life>
 
     // Index access (parametric - in generic context)
     %2 = lit.ref.struct.ger %struct[idx I] : <!kgen.param<T>, mut life> -> ...
@@ -2103,7 +2141,7 @@ def LIT_MemcpyOp : LITOp<"memcpy"> {
     ```mlir
     lit.memcpy %src0, %dst0 : !lit.ref<scalar<f32>> -> !lit.ref<scalar<f32>>
     lit.memcpy %src1, %dst1 : !lit.ref<simd<4, type>> -> !lit.ref<simd<4, type>>
-    lit.memcpy %src2, %dst2 : !lit.ref<scalar<f32>, immut> -> !lit.ref<scalar<f32>, mut>
+    lit.memcpy %src2, %dst2 : !lit.ref<scalar<f32>, imm> -> !lit.ref<scalar<f32>, mut>
     ```
   }];
 
@@ -2140,6 +2178,7 @@ def LIT_LoopOp: LITOp<"loop"> {
     } else {
       lit.loop.yield
     }
+    ```
   }];
 
   let results = (outs);
@@ -2163,7 +2202,7 @@ def LIT_LoopOp: LITOp<"loop"> {
 def LIT_RefPackCreateOp : LITOp<"ref.pack.create", [Pure]> {
   let summary = "create a reference pack";
   let description = [{
-    The `kgen.ref.pack.create` operation creates a value of `!lit.ref.pack`
+    The `lit.ref.pack.create` operation creates a value of `!lit.ref.pack`
     type, populated with the given SSA values.  The elements should all have
     reference type with matching origin and address space.
 

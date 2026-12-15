@@ -388,7 +388,7 @@ struct LegacyHostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             The scalar value at the specified index.
         """
         comptime assert not is_gpu(), "HostBuffer is not supported on GPUs"
-        return self._host_ptr[unsafe_offset=idx]
+        return self._host_ptr.unsafe_offset(idx)[]
 
     @inline(.always)
     def __setitem__(self, idx: Int, val: Scalar[Self.dtype]):
@@ -402,7 +402,7 @@ struct LegacyHostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             val: The new value to store at the specified index.
         """
         comptime assert not is_gpu(), "HostBuffer is not supported on GPUs"
-        self._host_ptr[unsafe_offset=idx] = val
+        self._host_ptr.unsafe_offset(idx)[] = val
 
     # ===-------------------------------------------------------------------===#
     # Trait implementations
@@ -2799,7 +2799,10 @@ struct LegacyDeviceFunction[
         # Space to store the arguments to the kernel that have been converted
         # from host dtype to device dtype. Shared by both the Metal and the
         # default branch below. The extra `args_layout.align` bytes let the
-        # arguments start at an aligned address.
+        # arguments start at an aligned address. It is not zero-filled: this
+        # code is inlined into every launch site, and a fill there costs
+        # compile time for padding bytes that nothing reads.
+        # TODO: Replace this with type-safe uninitialized memory handling.
         var translated_args = Array[Byte, args_layout.size + args_layout.align](
             uninitialized=True
         )
@@ -2867,9 +2870,9 @@ struct LegacyDeviceFunction[
                 var translated_arg_offset = translated_arg_offsets[i]
                 if translated_arg_offset >= 0:
                     var first_word_addr = Pointer(
-                        to=translated_args.unsafe_ptr()[
-                            unsafe_offset=translated_arg_offset + extra_align
-                        ]
+                        to=translated_args.unsafe_ptr().unsafe_offset(
+                            translated_arg_offset + extra_align
+                        )[]
                     ).unsafe_bitcast[NoneType]()
                     args[i]._to_device_type(
                         device_type_encoder, first_word_addr
@@ -3251,7 +3254,7 @@ struct LegacyDeviceExternalFunction[
                     shared_mem_bytes.or_else(0),
                     attributes.unsafe_ptr(),
                     len(attributes),
-                    metal_args_addrs.unsafe_ptr(),
+                    metal_args_addrs.ptr(),
                     UInt32(num_args),
                     no_arg_sizes,
                 ),

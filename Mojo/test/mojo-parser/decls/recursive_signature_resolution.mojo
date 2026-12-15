@@ -17,10 +17,11 @@
 # conversion during constraint checking produces a normal cycle diagnostic
 # instead of crashing.
 
-# CHECK: error: attempt to resolve a recursive reference to declaration 'MyInt.__init__'
+# CHECK: error: attempt to resolve a recursive reference to declaration 'orig'
 # CHECK: note: referenced from here
-# CHECK: note: referenced through this use
 # CHECK: note: by declaration 'MyInt.__init__'
+# CHECK: note: referenced through this use
+# CHECK: note: by declaration 'orig'
 
 @fieldwise_init
 struct Wrapper(ImplicitlyCopyable, RegisterPassable):

@@ -115,7 +115,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
 
     @staticmethod
     def get_type_name() -> String:
-        """Get the human-readable type name for this `StaticTuple`.
+        """Gets the human-readable type name for this `StaticTuple`.
 
         Returns:
             A string representation of the type, e.g. "StaticTuple[Int, 3]".
@@ -224,7 +224,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
         return self._unsafe_ref(index(idx))
 
     @inline(.nodebug)
-    def __setitem__[I: Indexer, //](mut self, idx: I, val: Self.T):
+    def __setitem__[I: Indexer, //](mut self, idx: I, value: Self.T):
         """Stores a single value into the tuple at the specified dynamic index.
 
         Parameters:
@@ -232,10 +232,10 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
 
         Args:
             idx: The index into the tuple.
-            val: The value to store.
+            value: The value to store.
         """
         assert Self.size > index(idx), "index must be within bounds"
-        self._unsafe_ref(index(idx)) = val
+        self._unsafe_ref(index(idx)) = value
 
     @inline(.nodebug)
     def get[index: Int](self) -> Self.T:

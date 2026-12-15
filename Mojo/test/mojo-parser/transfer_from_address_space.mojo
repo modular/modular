@@ -63,3 +63,32 @@ def use_after_transfer():
     var s = MemTC()  # expected-note {{'s' declared here}}
     take_owned(s^)
     take_ref(s)  # expected-error {{use of uninitialized value 's'}}
+
+
+# MOCO-5730: An owned read needs a trivial move, not a copy constructor.
+struct MoveOnly(Movable):
+    var value: Int
+
+
+# CHECK-LABEL: lit.fn @"move_from_pointer
+# CHECK: [[SRC:%.*]] = lit.ref.from_pointer {{.*}}end_uninit
+# CHECK: [[TMP:%.*]] = lit.var.decl "anonymous
+# CHECK-NEXT: lit.memcpy [[SRC]], [[TMP]]
+# CHECK-NEXT: lit.ownership.mark_destroyed [[SRC]]
+def move_from_pointer[o: MutOrigin](
+    p: Pointer[MoveOnly, o, address_space=.shared],
+) -> MoveOnly:
+    return __get_address_as_owned_value(p._get_kgen_pointer())
+
+
+struct RegisterMoveOnly(RegisterPassable):
+    var value: Int
+
+
+# CHECK-LABEL: lit.fn @"move_register_from_pointer
+# CHECK: [[SRC:%.*]] = lit.ref.from_pointer {{.*}}end_uninit
+# CHECK: lit.load.consume [[SRC]]
+def move_register_from_pointer[o: MutOrigin](
+    p: Pointer[RegisterMoveOnly, o, address_space=.shared],
+) -> RegisterMoveOnly:
+    return __get_address_as_owned_value(p._get_kgen_pointer())

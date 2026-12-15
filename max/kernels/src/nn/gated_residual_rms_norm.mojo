@@ -264,8 +264,8 @@ def _gated_residual_ring[
     var bars = smem.unsafe_offset(_BARS).unsafe_bitcast[SharedMemBarrier]()
     if thread_idx.x == 0:
         comptime for s in range(SLOTS):
-            bars[unsafe_offset=s].init(1)
-            bars[unsafe_offset=SLOTS + s].init(Int32(WORKERS))
+            bars.unsafe_offset(s)[].init(1)
+            bars.unsafe_offset(SLOTS + s)[].init(Int32(WORKERS))
         fence_mbarrier_init()
     barrier()
     var wide = wide_tier != 0
@@ -280,7 +280,9 @@ def _gated_residual_ring[
         for i in range(trips):
             var slot = i % SLOTS
             var full = bars.unsafe_offset(slot)
-            bars[unsafe_offset=SLOTS + slot].wait(UInt32((i // SLOTS) & 1) ^ 1)
+            bars.unsafe_offset(SLOTS + slot)[].wait(
+                UInt32((i // SLOTS) & 1) ^ 1
+            )
             # the work warps read the slot through the generic proxy, and
             # the copies write it through the async one
             fence_async_view_proxy()
@@ -321,7 +323,7 @@ def _gated_residual_ring[
     var red = smem.unsafe_offset(_RED).unsafe_bitcast[Float32]()
     for i in range(trips):
         var slot = i % SLOTS
-        bars[unsafe_offset=slot].wait(UInt32((i // SLOTS) & 1))
+        bars.unsafe_offset(slot)[].wait(UInt32((i // SLOTS) & 1))
         var t = cta + i * grid
         var bs = smem.unsafe_offset(slot * 2 * ROW_BYTES).unsafe_bitcast[
             BFloat16
@@ -343,14 +345,14 @@ def _gated_residual_ring[
         if lane == 0:
             comptime for p in range(PIECES):
                 if p == 0 or wide:
-                    sums[unsafe_offset=red_index(p, wid, wide)] = s1[p]
+                    sums.unsafe_offset(red_index(p, wid, wide))[] = s1[p]
         # each reader releases its own reads: an arrive for the whole warp
         # does not order the other lanes' reads before the async refill
-        _ = bars[unsafe_offset=SLOTS + slot].arrive()
+        _ = bars.unsafe_offset(SLOTS + slot)[].arrive()
         named_barrier[Int32(WORKERS)](1)
 
         var inv1 = inv_rms(
-            block_sum(sums[unsafe_offset=lane] if lane < n else 0), a.post_eps
+            block_sum(sums.unsafe_offset(lane)[] if lane < n else 0), a.post_eps
         )
         var h = Array[Piece, PIECES](fill=Piece(0))
         var sp = a.stream.unsafe_offset(t * HIDDEN)
@@ -367,14 +369,14 @@ def _gated_residual_ring[
         if lane == 0:
             comptime for p in range(PIECES):
                 if p == 0 or wide:
-                    sums[
-                        unsafe_offset=WIDE_WARPS + red_index(p, wid, wide)
-                    ] = s2[p]
+                    sums.unsafe_offset(
+                        WIDE_WARPS + red_index(p, wid, wide)
+                    )[] = s2[p]
         named_barrier[Int32(WORKERS)](2)
 
         var at = (0 if poison == 4 else WIDE_WARPS) + lane
         var inv2 = inv_rms(
-            block_sum(sums[unsafe_offset=at] if lane < n else 0), a.norm_eps
+            block_sum(sums.unsafe_offset(at)[] if lane < n else 0), a.norm_eps
         )
         var np = a.normed.unsafe_offset(t * HIDDEN)
         comptime for p in range(PIECES):
@@ -474,14 +476,14 @@ def _cluster_total(
     # the component's rank-0 reduce warp
     if rank == 0 and warp_id() == 0:
         gather[].wait_acquire[Scope.CLUSTER](0)
-        var total = block_sum(mail[unsafe_offset=lane])
+        var total = block_sum(mail.unsafe_offset(lane)[])
         if lane < SPLIT:
             bcast[].arrive_and_expect_bytes(4, UInt32(lane), UInt32(1))
         if lane == 0:
             comptime for peer in range(SPLIT):
                 _st_async(tot, 0, peer, total, bcast)
     bcast[].wait_acquire[Scope.CLUSTER](0)
-    return tot[unsafe_offset=0]
+    return tot.unsafe_offset(0)[]
 
 
 @__name(t"gated_residual_split_{scale}")
@@ -511,10 +513,10 @@ def _gated_residual_split[scale: Bool](a: GatedResidualArgs):
     var tot2_storage = Array[Float32, 1](uninitialized=True)
     var tot2 = tot2_storage.unsafe_ptr()
     if thread_idx.x == 0:
-        bars[unsafe_offset=0].init(SPLIT)
-        bars[unsafe_offset=1].init(1)
-        bars[unsafe_offset=2].init(SPLIT)
-        bars[unsafe_offset=3].init(1)
+        bars.unsafe_offset(0)[].init(SPLIT)
+        bars.unsafe_offset(1)[].init(1)
+        bars.unsafe_offset(2)[].init(SPLIT)
+        bars.unsafe_offset(3)[].init(1)
         fence_mbarrier_init()
     var scale_w = Piece(1)
     comptime if scale:

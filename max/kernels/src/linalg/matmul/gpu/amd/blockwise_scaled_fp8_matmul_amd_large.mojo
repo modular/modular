@@ -375,7 +375,9 @@ def tile_gemm[
         ).unsafe_offset(
             Int(bs_base) + k0 // SCALE_BLOCK
         )
-        return SIMD[DType.float32, 2](p[unsafe_offset=0], p[unsafe_offset=1])
+        return SIMD[DType.float32, 2](
+            p.unsafe_offset(0)[], p.unsafe_offset(1)[]
+        )
 
     fill_b(0)
     fill_a(0, 0)

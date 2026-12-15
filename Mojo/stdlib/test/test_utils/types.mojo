@@ -74,7 +74,7 @@ struct ExplicitDestroyKey(
     """Int data."""
 
     def __eq__(self, other: Self) -> Bool:
-        """Compare two keys on their payload.
+        """Compares two keys on their payload.
 
         Args:
             other: The other key to compare against.
@@ -85,7 +85,7 @@ struct ExplicitDestroyKey(
         return self.value == other.value
 
     def __hash__[H: Hasher](self, mut hasher: H):
-        """Hash the payload using the given hasher.
+        """Hashes the payload using the given hasher.
 
         Parameters:
             H: The hasher type.
@@ -123,7 +123,7 @@ struct CopyableExplicitDestroyKey(
     """Int data."""
 
     def __eq__(self, other: Self) -> Bool:
-        """Compare two keys on their payload.
+        """Compares two keys on their payload.
 
         Args:
             other: The other key to compare against.
@@ -134,7 +134,7 @@ struct CopyableExplicitDestroyKey(
         return self.value == other.value
 
     def __hash__[H: Hasher](self, mut hasher: H):
-        """Hash the payload using the given hasher.
+        """Hashes the payload using the given hasher.
 
         Parameters:
             H: The hasher type.
@@ -171,7 +171,7 @@ struct MoveOnly[T: Movable & Deinitable](
 
     @implicit
     def __init__(out self, var i: Self.T):
-        """Construct a MoveOnly providing the payload data.
+        """Constructs a MoveOnly providing the payload data.
 
         Args:
             i: The test data payload.
@@ -179,7 +179,7 @@ struct MoveOnly[T: Movable & Deinitable](
         self.data = i^
 
     def __eq__(self, other: Self) -> Bool where conforms_to(Self.T, Equatable):
-        """Compare two `MoveOnly` instances for equality on their payload.
+        """Compares two `MoveOnly` instances for equality on their payload.
 
         Args:
             other: The other instance to compare against.
@@ -192,7 +192,7 @@ struct MoveOnly[T: Movable & Deinitable](
     def __hash__[
         H: Hasher
     ](self, mut hasher: H) where conforms_to(Self.T, Hashable):
-        """Hash the payload using the given hasher.
+        """Hashes the payload using the given hasher.
 
         Parameters:
             H: The hasher type.
@@ -205,7 +205,7 @@ struct MoveOnly[T: Movable & Deinitable](
     def write_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable):
-        """Write the payload to a `Writer`.
+        """Writes the payload to a `Writer`.
 
         Args:
             writer: The writer to write to.

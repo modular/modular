@@ -12,7 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
     KVCacheStaticParams,
     PagedKVCache,
     PagedKVCacheCollection,
@@ -883,138 +882,6 @@ def test_paged_rows_view_offsets_a_padded_lookup_table_by_its_row_stride() raise
         )
 
 
-comptime _ContinuousBatchingCollection[
-    kv_params_small: KVCacheStaticParams,
-    blocks_origin: MutOrigin,
-    cache_lengths_origin: ImmOrigin,
-    lookup_table_origin: ImmOrigin,
-] = ContinuousBatchingKVCacheCollection[
-    .float32,
-    kv_params_small,
-    blocks_origin,
-    cache_lengths_origin,
-    lookup_table_origin,
-]
-
-
-def _build_continuous_batching_rows_view_collection[
-    kv_params_small: KVCacheStaticParams
-](
-    mut blocks_ptr: List[Float32],
-    mut cache_lengths_ptr: List[UInt32],
-    mut lookup_table_ptr: List[UInt32],
-) raises -> _ContinuousBatchingCollection[
-    kv_params_small,
-    type_of(Span(blocks_ptr)).origin,
-    ImmOrigin(type_of(Span(cache_lengths_ptr)).origin),
-    ImmOrigin(type_of(Span(lookup_table_ptr)).origin),
-]:
-    """Returns a whole continuous-batching collection over the caller's
-    lists, which this fills.
-
-    Rows carry distinct cache lengths and distinct lookup rows, so a view
-    that offsets by the wrong row reads a different row's data.
-    """
-    comptime batch_size = 4
-    comptime num_blocks = 4
-
-    comptime num_layers = 1
-    comptime max_seq_len = 8
-    comptime blocks_shape = IndexList[6](
-        num_blocks,
-        2,
-        num_layers,
-        max_seq_len,
-        kv_params_small.num_heads,
-        kv_params_small.head_size,
-    )
-    comptime Collection = _ContinuousBatchingCollection[
-        kv_params_small,
-        type_of(Span(blocks_ptr)).origin,
-        ImmOrigin(type_of(Span(cache_lengths_ptr)).origin),
-        ImmOrigin(type_of(Span(lookup_table_ptr)).origin),
-    ]
-    blocks_ptr = List(length=blocks_shape.flattened_length(), fill=Float32(0))
-    var blocks = TileTensor(
-        Span(blocks_ptr), row_major(blocks_shape.flattened_length())
-    ).reshape(
-        Coord(
-            Int64(blocks_shape[0]),
-            Int64(blocks_shape[1]),
-            Int64(blocks_shape[2]),
-            Int64(blocks_shape[3]),
-            Idx[kv_params_small.num_heads],
-            Idx[kv_params_small.head_size],
-        )
-    )
-
-    cache_lengths_ptr = List[UInt32](
-        length=batch_size,
-        fill_with=lambda i: UInt32(i + 1),
-    )
-    var cache_lengths = TileTensor(
-        Span(cache_lengths_ptr), row_major(batch_size)
-    ).reshape(Coord(Int64(batch_size)))
-
-    # Row `i` resolves through physical block `i`.
-    lookup_table_ptr = List[UInt32](
-        length=batch_size, fill_with=lambda i: UInt32(i)
-    )
-    var lookup_table = TileTensor(
-        Span(lookup_table_ptr), row_major(batch_size)
-    ).reshape(Coord(Int64(batch_size)))
-
-    return Collection(
-        rebind[Collection.blocks_tt_type](blocks),
-        cache_lengths.as_imm(),
-        lookup_table.as_imm(),
-        UInt32(2048),
-        UInt32(2048),
-    )
-
-
-def test_continuous_batching_rows_view_matches_whole_collection() raises:
-    """A continuous-batching view's `cache_length`, key-cache lookup row and
-    max lengths must match the whole collection at `first_row + i`.
-    """
-    comptime kv_params_small = KVCacheStaticParams(num_heads=1, head_size=4)
-    var blocks_ptr = List[Float32]()
-    var cache_lengths_ptr = List[UInt32]()
-    var lookup_table_ptr = List[UInt32]()
-    var collection = _build_continuous_batching_rows_view_collection[
-        kv_params_small
-    ](blocks_ptr, cache_lengths_ptr, lookup_table_ptr)
-    var view = collection.rows_view(1, 2, UInt32(8), UInt32(16))
-
-    for i in range(2):
-        assert_true(
-            view.cache_length(i) == collection.cache_length(1 + i),
-            "view cache_length does not match the whole collection",
-        )
-
-    var whole_cache = collection.get_key_cache(0)
-    var view_cache = view.get_key_cache(0)
-    for i in range(2):
-        var whole_ptr = whole_cache.block_paged_ptr[1](1 + i, 0, 0)
-        var view_ptr = view_cache.block_paged_ptr[1](i, 0, 0)
-        assert_true(
-            Int(whole_ptr) == Int(view_ptr),
-            (
-                "view key cache addresses a different block than the whole"
-                " collection"
-            ),
-        )
-
-    assert_true(
-        view.max_seq_length == UInt32(8),
-        "view max_seq_length is not the given one",
-    )
-    assert_true(
-        view.max_cache_length == UInt32(16),
-        "view max_cache_length is not the given one",
-    )
-
-
 def main() raises:
     test_page_stride_of_minus_one_keeps_pages_packed()
     test_page_stride_overrides_the_packed_distance()
@@ -1026,7 +893,6 @@ def main() raises:
     test_paged_rows_view_values_and_scales_follow_their_own_tables()
     test_paged_rows_view_scales_follow_the_aliased_values_table()
     test_paged_rows_view_offsets_a_padded_lookup_table_by_its_row_stride()
-    test_continuous_batching_rows_view_matches_whole_collection()
     do_test[16, 16]()
     do_test[64, 16]()
     do_test[128, 64]()

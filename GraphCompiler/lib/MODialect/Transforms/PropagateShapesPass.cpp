@@ -361,7 +361,7 @@ static ErrorOr<TypedAttr> tryStaticizeImpl(Value val, ParamExprBuilder &b) {
     return TypedAttr{};
 
   TensorType tensorTy = tensorVal.getType();
-  if (!tensorTy.hasRank() || tensorTy.getRank() > 2)
+  if (tensorTy.getRank() > 2)
     return TypedAttr{};
 
   if (!isa<IntegerType>(tensorTy.getElementType()))
@@ -1043,30 +1043,27 @@ struct PropagateShapes {
         }
 
       } else if (auto shapeOfOp = dyn_cast<ShapeOfOp>(op)) {
-        // A still dynamically ranked input here means a real dynamic rank,
-        // which isn't supported.
-        if (auto inputShape = shapeOfOp.getInput().getType().getShape()) {
-          // Change
-          //   mo.shape_of<() -> D1> : [N1, N2] -> [D1]
-          // to
-          //   kgen.param.declare D1 = <2>
-          //   mo.shape_of : [N1, N2] -> [D1]
-          ArrayRef<KGEN::ParamDeclAttr> outParamDecls =
-              shapeOfOp.getOutputParamDecls();
-          if (!outParamDecls.empty()) {
-            KGEN::ParamDeclAttr decl = outParamDecls.front();
-            ASSERT_STREAM(outParamDecls.size() == 1 &&
-                              ShapeAttr::isDimType(decl.getType()),
-                          << "expect only 1 output dimension parameter");
-            ImplicitLocOpBuilder builder(op->getLoc(), op);
-            auto rankAttr =
-                ShapeAttr::getDim(builder.getContext(), inputShape.getRank());
-            auto declOp = KGEN::ParamDeclareOp::create(builder, decl, rankAttr);
-            shapeOfOp.setOutputParamDecls({});
-            worklist.push_back(op);
-            worklist.push_back(declOp);
-            continue;
-          }
+        ShapeAttr inputShape = shapeOfOp.getInput().getType().getShape();
+        // Change
+        //   mo.shape_of<() -> D1> : [N1, N2] -> [D1]
+        // to
+        //   kgen.param.declare D1 = <2>
+        //   mo.shape_of : [N1, N2] -> [D1]
+        ArrayRef<KGEN::ParamDeclAttr> outParamDecls =
+            shapeOfOp.getOutputParamDecls();
+        if (!outParamDecls.empty()) {
+          KGEN::ParamDeclAttr decl = outParamDecls.front();
+          ASSERT_STREAM(
+              outParamDecls.size() == 1 && ShapeAttr::isDimType(decl.getType()),
+              << "expect only 1 output dimension parameter");
+          ImplicitLocOpBuilder builder(op->getLoc(), op);
+          auto rankAttr =
+              ShapeAttr::getDim(builder.getContext(), inputShape.getRank());
+          auto declOp = KGEN::ParamDeclareOp::create(builder, decl, rankAttr);
+          shapeOfOp.setOutputParamDecls({});
+          worklist.push_back(op);
+          worklist.push_back(declOp);
+          continue;
         }
       }
 

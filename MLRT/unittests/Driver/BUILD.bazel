@@ -93,6 +93,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
@@ -127,6 +128,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
@@ -156,6 +158,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
@@ -185,6 +188,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
@@ -253,6 +257,7 @@ _MEMORY_MANAGER_OOM_ENV = {
         deps = [
             ":TestUtils",
             "//MLRT:Driver/DeviceContextImpl",
+            "//MLRT:Driver/DeviceContextInternal",
             "//MLRT:Driver/MemoryManager",
             "//Support:Base",
             "@llvm-project//llvm:Support",
@@ -288,6 +293,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
@@ -379,6 +385,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
@@ -493,6 +500,7 @@ modular_cc_test(
         deps = [
             ":TestUtils",
             "//MLRT:Driver/DeviceContextImpl",
+            "//MLRT:Driver/DeviceContextInternal",
             "//MLRT:Driver/MemoryManager",
             "//Support:Base",
             "@llvm-project//llvm:Support",
@@ -547,6 +555,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
@@ -578,6 +587,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
@@ -642,6 +652,7 @@ modular_cc_test(
         ":TestUtils",
         "//AsyncRT:RuntimeGlobals.static",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "//Target:Support",
@@ -1121,6 +1132,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
     ],
@@ -1136,6 +1148,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
     ],
@@ -1172,6 +1185,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
     ],
@@ -1391,6 +1405,7 @@ modular_cc_test(
         ":TestUtils",
         "//AsyncRT:Runtime",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@bazel_tools//tools/cpp/runfiles",
@@ -1417,6 +1432,7 @@ modular_cc_test(
         ":TestUtils",
         "//AsyncRT:Runtime",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@bazel_tools//tools/cpp/runfiles",
@@ -1549,6 +1565,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
@@ -1590,6 +1607,23 @@ modular_cc_test(
     tags = ["ci-mojo-hal"],
     deps = [
         ":TestUtils",
+        "//MLRT:Driver/MemoryManager",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+# The factories' rules over a fake device and config, so no device and no gpu
+# tag.
+modular_cc_test(
+    name = "MemoryManagerFactoryTest",
+    size = "small",
+    srcs = [
+        "MemoryManagerFactoryTest.cpp",
+        "MemoryManagerFakes.h",
+    ],
+    tags = ["ci-mojo-hal"],
+    deps = [
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
@@ -1674,6 +1708,7 @@ modular_cc_test(
         "//MLRT:Driver/CAPI",
         "//MLRT:Driver/DeviceContextAPI",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
     ],

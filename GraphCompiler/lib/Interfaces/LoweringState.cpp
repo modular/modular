@@ -100,14 +100,6 @@ MOGraphLoweringState::lowerElementsAttr(ElementsAttr elementsAttr) {
       "missing case for implementation of HasAlignedBytesInterface");
 }
 
-TypedValue<MGP::TensorSpecType>
-MOGraphLoweringState::getShape(Location loc, Value loweredTensor,
-                               DeviceRefAttr device) {
-  OpBuilder &builder = getExecuteOpBuilder();
-  return getBufferBuilder(device).tensorExtractTensorSpec(builder, loc,
-                                                          loweredTensor);
-}
-
 Value MOGraphLoweringState::joinControlFlowChains(Location loc) {
   if (execute.controlFlowChains.empty())
     return execute.currentChain;
@@ -197,14 +189,6 @@ MOGraphLoweringState::lowerArg(Region *parentRegion, BlockArgument inArg,
     DeviceRefAttr argDevice = MO::getDeviceOrDefault(argType);
     if (argType.hasStaticShape()) {
       // No parameters to deal with.
-    } else if (auto inShapeParam =
-                   dyn_cast<KGEN::ParamDeclRefAttr>(argType.getShape())) {
-      // A whole-shape parameter maps to the runtime MGP shape (a tensor_spec
-      // of unknown dtype), on its first occurrence only.
-      hasParams = true;
-      if (!params.lookupLowered(parentRegion, inShapeParam))
-        params.emplaceLowered(parentRegion, inShapeParam,
-                              getShape(loc, outArg, argDevice));
     } else {
       // Map each dim parameter to its runtime dimension on first occurrence.
       // Dims are extracted as a group regardless; DCE cleans up if all were
@@ -565,12 +549,17 @@ ErrorOr<Value> MOGraphLoweringState::lowerExpressionImpl(
   } else if (auto opAttr = dyn_cast<KGEN::ParamOperatorAttr>(attr)) {
     return lowerParamOperator(builder, loc, opAttr, operands);
   } else if (auto identical = dyn_cast<KGEN::ParamIdenticalAttr>(attr)) {
-    // Scalar int-like `eq` canonicalizes to `identical`, which lowers the same
-    // way: a compare of the two operands.
-    ASSERT_STREAM(identical.getNumOperands() == 2,
-                  "expected binary identity from scalar eq");
-    return pocToMopInteger(KGEN::POC::EQ, builder, loc, operands,
-                           identical.getType());
+    // Scalar int-like `eq` canonicalizes to `identical`, and a conjunction of
+    // equalities merges into one class: identical(a, b, c) lowers to
+    // and(eq(a, b), eq(a, c)).
+    Type boolType = identical.getType();
+    SmallVector<Value> equalities;
+    for (Value operand : operands.drop_front())
+      equalities.push_back(KGEN::POP::CmpOp::create(builder, loc, boolType,
+                                                    KGEN::CmpPredicate::EQ,
+                                                    operands.front(), operand));
+    return buildVariadicOp<KGEN::POP::SIMDAndOp>(builder, loc, equalities,
+                                                 boolType);
   } else if (auto opAttr = dyn_cast<KGEN::MLIROpAttr>(attr)) {
     StringAttr opName = opAttr.getName();
     if (opName != MO::AssertOp::getOperationName()) {

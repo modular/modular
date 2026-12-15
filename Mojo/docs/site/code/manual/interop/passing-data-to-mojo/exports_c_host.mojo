@@ -43,7 +43,7 @@
 # COM:   takes a literal path, so the extension is cosmetic.
 # RUN: mkdir -p %t.dir
 # RUN: %mojo-build %s -o %t.dir/libexports.dylib --emit shared-lib
-# RUN: $(dirname %s)/c_host %t.dir/libexports.dylib | FileCheck %s
+# RUN: %S/c_host %t.dir/libexports.dylib | FileCheck %s
 
 # CHECK: stats mean = 3.0000
 # CHECK-NEXT: distance = 5.0000
@@ -146,7 +146,7 @@ struct Label(Movable):
 
 @export("label_id_plus_length")
 def label_id_plus_length(label: Label) abi(.c) -> c_int:
-    var length = Int(external_call["strlen", c_size_t](label.name.unsafe_ptr()))
+    var length = Int(external_call["strlen", c_size_t](label.name.ptr()))
     return label.id * 100 + c_int(length)
 
 

@@ -29,10 +29,6 @@ llvm_source.configure(
         # not the low bit of each byte:
         # https://github.com/llvm/llvm-project/pull/250554
         "//bazel/public-patches:llvm-hexagon-hvx-trunc-bool.patch",
-        # Don't fold to a floating-point vector constant of illegal scalars
-        # once types are legal:
-        # https://github.com/llvm/llvm-project/pull/247214
-        "//bazel/public-patches:llvm-hexagon-fp-const-illegal-scalar.patch",
         # Convert a qf value that reaches a spill through a phi:
         # https://github.com/llvm/llvm-project/pull/251040
         "//bazel/public-patches:llvm-hexagon-qfp-phi-spill.patch",

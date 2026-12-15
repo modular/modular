@@ -64,7 +64,7 @@ def pingpong(
         # have set round k + 1's value, so wait for at least v, not exactly v.
         shmem_signal_wait_until(sig, SHMEM_CMP_GE, v)
 
-    out_ns[unsafe_offset=0] = UInt64(global_perf_counter_ns()) - t0
+    out_ns.unsafe_offset(0)[] = UInt64(global_perf_counter_ns()) - t0
 
 
 def _cell(

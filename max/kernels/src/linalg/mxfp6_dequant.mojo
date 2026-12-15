@@ -23,11 +23,7 @@ from std.math import ceildiv
 from max.gpu import block_idx, thread_idx, grid_dim, block_dim
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import get_gpu_info
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from std.utils import StaticTuple
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA
 from layout import TensorEngine, TileTensor
@@ -227,7 +223,9 @@ def dequant_mxfp6[
         scales_tt,
         Int32(num_rows),
         Int32(num_cols),
-        block_dim=block_dim_val,
-        grid_dim=grid_dim_val,
-        attributes=pdl_launch_attributes(pdl_level),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_dim_val,
+            block_dim=block_dim_val,
+            pdl_level=pdl_level,
+        ),
     )

@@ -1,0 +1,124 @@
+load(
+    "//bazel:api.bzl",
+    "modular_py_library",
+    "mojo_library",
+    "requirement",
+)
+load("//plugins/dragonfly/bazel:dragonfly_py_test.bzl", "dragonfly_py_test")
+
+package(default_visibility = ["//visibility:private"])
+
+_TESTS = [
+    "test_ex1_graph_basics.py",
+    "test_ex2_dragonfly_kernels.py",
+    "test_ex3_custom_op.py",
+    "test_ex4_transformer_block.py",
+    "test_ex5_gpt2.py",
+]
+
+_PY_DEPS = [
+    "//max/python/max/driver",
+    "//max/python/max/dtype",
+    "//max/python/max/engine",
+    "//max/python/max:tensor",
+    "//max/python/max/nn",
+    "//max/python/max/graph",
+    requirement("numpy"),
+]
+
+modular_py_library(
+    name = "common",
+    testonly = True,
+    srcs = ["common.py"],
+    imports = ["."],
+    tags = ["no-mypy"],  # FIXME (SDLC-4326)
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/engine",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_library(
+    name = "starters",
+    testonly = True,
+    srcs = glob(["ex*.py"]),
+    imports = ["."],
+    tags = ["no-mypy"],  # FIXME (SDLC-4326)
+    deps = _PY_DEPS,
+)
+
+modular_py_library(
+    name = "solutions",
+    testonly = True,
+    srcs = glob(["solutions/*.py"]),
+    imports = ["."],
+    tags = ["no-mypy"],  # FIXME (SDLC-4326)
+    deps = _PY_DEPS,
+)
+
+# The Mojo packages `custom_extensions` kernels compile against: the dragonfly
+# overlays of `std` and `max`, plus `extensibility`.
+_MOJO_DEPS = [
+    "//max:extensibility",
+    "//max:max_mojo",
+    "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+    "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
+    "@mojo//:std",
+]
+
+# Compile-checks the exercise 3 reference kernels at build time.
+mojo_library(
+    name = "ex3_kernels_solution",
+    testonly = True,
+    srcs = glob(["solutions/ex3_kernels/*.mojo"]),
+    validate_missing_docs = False,
+    deps = _MOJO_DEPS,
+)
+
+# `custom_extensions` compiles the raw kernel sources at runtime.
+_DATA = glob(["**/*.mojo"]) + ["@gpt2-weights-fp16//:gpt2-weights-fp16"]
+
+_GPT2_ENV = {"GPT2_BIN_PATH": "$(location @gpt2-weights-fp16)"}
+
+# Your work: one target per exercise, for example `:test_ex1_graph_basics`.
+dragonfly_py_test(
+    name = "exercises",
+    timeout = "long",
+    srcs = _TESTS,
+    data = _DATA,
+    env = _GPT2_ENV,
+    # `common.load_impl` imports these with importlib, which pydeps can't see.
+    ignore_extra_deps = [":starters"],
+    mojo_deps = _MOJO_DEPS,
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        ":common",
+        ":starters",
+    ] + _PY_DEPS,
+)
+
+# The same tests against the reference solutions, for example
+# `:solution_test_ex1_graph_basics`.
+dragonfly_py_test(
+    name = "solution_tests",
+    timeout = "long",
+    srcs = _TESTS,
+    data = _DATA,
+    env = _GPT2_ENV | {"MAX_EXERCISES_SOLUTIONS": "1"},
+    # `common.load_impl` imports these with importlib, which pydeps can't see.
+    ignore_extra_deps = [":solutions"],
+    mojo_deps = _MOJO_DEPS + [":ex3_kernels_solution"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    test_name_prefix = "solution_",
+    deps = [
+        ":common",
+        ":solutions",
+    ] + _PY_DEPS,
+)

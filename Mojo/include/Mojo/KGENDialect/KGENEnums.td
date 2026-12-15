@@ -277,7 +277,10 @@ def KGEN_ArgConvention : I32EnumAttr<"ArgConvention",
 
   // A special convention that ONLY exists in a partially resolved fn
   // type.
-  I32EnumAttrCase<"Unresolved", 13, "unresolved">
+  I32EnumAttrCase<"Unresolved", 13, "unresolved">,
+
+  /// A deinit argument whose owned value is passed directly.
+  I32EnumAttrCase<"DeinitReg", 14, "deinit_in_reg">
 ]> {
   let cppNamespace = "M::KGEN";
 }

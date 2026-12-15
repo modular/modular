@@ -3,6 +3,8 @@
 This guide sets the style rules for docstrings across the Mojo standard
 library. Docstrings are written in Markdown, not reStructuredText.
 
+Unit test docstrings are outside the scope of this guide.
+
 ## Why docstrings matter
 
 Code is read more often than it's written. Docstrings are for developers,
@@ -923,9 +925,12 @@ Two rules govern everything below:
 
 The voice has four characteristics:
 
-- **Subjectless, present-tense, declarative.** "Returns the referenced value,
-  aborting if empty." No subject and no "this function"—start with the verb,
-  in the present tense ("expects," "returns," "raises").
+- **Describes what the function does.** Start the docstring with the verb
+  you'd use after "this function," but omit those two words. For example,
+  instead of "This function returns the largest item, aborting if empty,"
+  write "Returns the largest item, aborting if empty." Use the third-person
+  singular form in the present tense, as in "Returns X." Don't write
+  "Return X" because it reads as an instruction to the reader.
 
 - **States the guarantee and the rationale, not the mechanism.** Honest about
   non-guarantees too: "Do not rely on `size_of()`. Treat the result as a

@@ -304,7 +304,7 @@ def test_field_at_usable_as_type_annotation() raises:
 
 
 def _field_base_names_generic[T: AnyType]() -> String:
-    """Recover each field's concrete type by index through a generic `T`."""
+    """Recovers each field's concrete type by index through a generic `T`."""
     comptime r = reflect[T]
     var seen = String("")
     comptime for i in range(r.field_count()):

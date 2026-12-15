@@ -14,6 +14,11 @@ _PDL_CONTRACT_GUARD_TESTS = [
 ]
 
 _EXTRA_CONSTRAINTS = {
+    # The fused add, norm and FP8 quantize is built for SM100 only.
+    "test_add_rms_norm_quantize_fp8_block.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     # The decode context-parallel indexer runs on the SM100 and gfx950 FP8
     # scorers.
     "test_mla_index_fp8_cp.mojo": select({
@@ -48,6 +53,7 @@ _EXTRA_CONSTRAINTS = {
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_indexer_q_rope_weights_quantize.mojo": ["//:nvidia_gpu"],
+    "test_indexer_qk_quantize_store.mojo": ["//:nvidia_gpu"],
     # MXFP4 packing uses SM100 conversion instructions.
     "test_indexer_k_store.mojo": select({
         "//:b200_gpu": [],
@@ -271,6 +277,10 @@ _EXTRA_CONSTRAINTS = {
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    "test_conv2d_sm100_pair_route.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     "test_conv_sm100_flux.mojo": select({
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -453,6 +463,11 @@ _EXTRA_CONSTRAINTS = {
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    # The fused absorb kernel stages Q in FP8 for the SM100 native sparse decode.
+    "test_mla_decode_absorb_q.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     # The merge cases run the backend's own sparse decode: SM10x through the
     # `.cp` op's kernels, gfx950 through the graph's AMD sparse arm, whose
     # in-place and gather sub-arms write `lse_out` per S=1 row.
@@ -614,6 +629,11 @@ _EXTRA_CONSTRAINTS = {
     "test_moe_routing_pdl.mojo": select({
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    # TODO(GEX-3342): the router's warp bitonic top-k is wrong on Metal.
+    "test_moe_routing_softmax.mojo": select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
     }),
     # The router's warp-bitonic top-k and lane-group reductions have never
     # been exercised on Metal; opt out until someone confirms them there.
@@ -805,6 +825,12 @@ _EXTRA_CONSTRAINTS = {
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
+    # Apple GPUs have no deterministic sampler path, and the fused sampler
+    # rejects `emit_dist` on Apple GPUs at compile time.
+    "test_topk_coop_token_identity.mojo": select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     "test_scatter_set_constant.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -849,6 +875,7 @@ _EXTRA_DEPS = {
         "//max:kv_cache",
     ],
     "test_indexer_k_quantize_store.mojo": ["//max:kv_cache"],
+    "test_indexer_qk_quantize_store.mojo": ["//max:kv_cache"],
     "test_mla_index_windowed_keep.mojo": ["//max:kv_cache"],
     "attention/test_mha_sm100_depth512_sink.mojo": ["//max:kv_cache"],
     "test_mla_layout_g_mma_smoke.mojo": ["//max:max_mojo"],
@@ -856,6 +883,7 @@ _EXTRA_DEPS = {
     "test_layer_norm_rope_ragged.mojo": ["//max:builtin_kernels"],
     "test_mma_ws_ts_pv_m32.mojo": ["//max:max_mojo"],
     "test_rms_norm_residual_add.mojo": ["//max:builtin_kernels"],
+    "test_add_rms_norm_quantize_fp8_block.mojo": ["//max:builtin_kernels"],
     "test_row_mean_of_squares.mojo": ["//max:builtin_kernels"],
     "test_row_mean_of_squares_qk.mojo": ["//max:builtin_kernels"],
     "test_rowwise_determinism.mojo": [
@@ -863,10 +891,6 @@ _EXTRA_DEPS = {
         "//max:builtin_primitives",
     ],
     "test_top_token_logit.mojo": [
-        "//max:builtin_kernels",
-        "//max/kernels/test/common/top_token_test_utils",
-    ],
-    "test_top_token_pieces.mojo": [
         "//max:builtin_kernels",
         "//max/kernels/test/common/top_token_test_utils",
     ],

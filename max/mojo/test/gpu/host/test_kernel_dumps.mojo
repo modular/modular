@@ -42,7 +42,7 @@ def _assert_dumped() raises:
 
 def test_compile_function_dumps() raises:
     def kernel[x_origin: MutOrigin](x: Pointer[Int, x_origin]):
-        x[unsafe_offset=0] = thread_idx.x
+        x.unsafe_offset(0)[] = thread_idx.x
 
     with DeviceContext() as ctx:
         _clear_dump()
@@ -52,7 +52,7 @@ def test_compile_function_dumps() raises:
 
 def test_enqueue_function_dumps() raises:
     def kernel[x_origin: MutOrigin](x: MutPointer[Int32, x_origin]):
-        x[unsafe_offset=0] = Int32(thread_idx.x)
+        x.unsafe_offset(0)[] = Int32(thread_idx.x)
 
     with DeviceContext() as ctx:
         var buf = ctx.enqueue_create_buffer[.int32](1)

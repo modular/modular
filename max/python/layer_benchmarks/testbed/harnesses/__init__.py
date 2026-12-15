@@ -20,7 +20,6 @@ Importing this package registers every harness module with the global
 import testbed.harnesses.attention_with_rope
 import testbed.harnesses.gemma3_attention
 import testbed.harnesses.gemma4_attention
-import testbed.harnesses.gpt_oss_attention
 import testbed.harnesses.olmo2_attention
 import testbed.harnesses.qwen2_5vl_attention
 import testbed.harnesses.qwen3_attention

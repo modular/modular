@@ -35,8 +35,12 @@ private:
   llvm::DenseSet<const void *> typesAndAttrsWithoutOrigins;
 };
 
-/// Return true unless the origin model proves that two origins are disjoint.
-bool originsOverlap(TypedAttr lhs, TypedAttr rhs);
+/// Return whether two origins may overlap. Compare projections from a common
+/// root, considering every member of a union. Distinct roots and
+/// `#lit.any.origin` may alias unless `rootsMayOverlap` says otherwise.
+bool originsOverlap(
+    TypedAttr lhs, TypedAttr rhs,
+    llvm::function_ref<bool(TypedAttr, TypedAttr)> rootsMayOverlap = {});
 
 /// Return true if `origin` is `root` or is projected from it.
 ///
@@ -269,6 +273,9 @@ enum class OverallOpValueEffect {
 
   /// This is HLCF::MatchOp.
   matchOp,
+
+  /// This is LIT::AccessScopeOp.
+  accessScopeOp,
 
   /// This is HLCF::LoopOp.
   loopOp,

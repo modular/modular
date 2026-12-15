@@ -1,0 +1,65 @@
+##===----------------------------------------------------------------------===##
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the MAX License:
+# https://modular.com/legal/max-license
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+##===----------------------------------------------------------------------===##
+
+# Matmul shapes of one FLUX.2-dev denoise step on one device at TP=4, in the
+# Dragonfly kbench schema (mirrors bench_matmul_gemma4.yaml), from the step graph's
+# IR. The weights are stored N x K (layout NK), so B is transposed.
+#
+# M is the token count: 1536 / 4608 (text + image) at 512x512 / 1024x1024 in
+# the single blocks, the image stream's 1024 / 4096 and the text stream's 512
+# in the double blocks. The two single-block shapes carry 86% of the step's
+# matmul FLOPs; decode_profile's compute ceiling is measured at them.
+#
+# `$`-prefixed keys become runtime args (--M=...); bare keys become Mojo
+# compile-time defines (-DN=...).
+
+name: bench_qaic_matmul_flux2
+file: $DRAGONFLY_BENCHMARKS_ROOT/qaic/linalg/bench_matmul.mojo
+
+params:
+
+  # Single block, fused q/k/v + MLP-in projection
+  - $M: [1536, 4608]
+    N: 13824
+    K: 6144
+    b_transposed: True
+
+  # Single block, output projection (attention + MLP out)
+  - $M: [1536, 4608]
+    N: 6144
+    K: 6144
+    b_transposed: True
+
+  # Double block, MLP gate + up
+  - $M: [512, 1024, 4096]
+    N: 9216
+    K: 6144
+    b_transposed: True
+
+  # Double block, q, k or v projection
+  - $M: [512, 1024, 4096]
+    N: 1536
+    K: 6144
+    b_transposed: True
+
+  # Double block, MLP down
+  - $M: [512, 1024, 4096]
+    N: 6144
+    K: 4608
+    b_transposed: True
+
+  # Double block, attention output
+  - $M: [512, 1024, 4096]
+    N: 6144
+    K: 1536
+    b_transposed: True

@@ -47,7 +47,7 @@ def reduce_add(
     if tid >= len:
         return
 
-    _ = Atomic.fetch_add(res_add, vec[unsafe_offset=tid])
+    _ = Atomic.fetch_add(res_add, vec.unsafe_offset(tid)[])
 
 
 def reduce_add_via_cas(
@@ -66,7 +66,7 @@ def reduce_add_via_cas(
     # failure just costs one extra loop iteration.
     var expected = Atomic.load(res_add)
     while True:
-        var desired = expected + vec[unsafe_offset=tid]
+        var desired = expected + vec.unsafe_offset(tid)[]
         if Atomic.compare_exchange[weak=True](res_add, expected, desired):
             return
 
@@ -86,7 +86,7 @@ def reduce_add_via_shared_cas(
     var shared = shared_storage.unsafe_ptr()
 
     if thread_idx.x == 0:
-        shared[unsafe_offset=0] = 0
+        shared.unsafe_offset(0)[] = 0
 
     barrier()
 
@@ -94,14 +94,14 @@ def reduce_add_via_shared_cas(
     if tid < len:
         var expected = Atomic.load(shared)
         while True:
-            var desired = expected + vec[unsafe_offset=tid]
+            var desired = expected + vec.unsafe_offset(tid)[]
             if Atomic.compare_exchange[weak=True](shared, expected, desired):
                 break
 
     barrier()
 
     if thread_idx.x == 0:
-        _ = Atomic.fetch_add(res_add, shared[unsafe_offset=0])
+        _ = Atomic.fetch_add(res_add, shared.unsafe_offset(0)[])
 
 
 def reduce_min_max(
@@ -117,8 +117,8 @@ def reduce_min_max(
     if tid >= len:
         return
 
-    Atomic.min(res_min, vec[unsafe_offset=tid])
-    Atomic.max(res_max, vec[unsafe_offset=tid])
+    Atomic.min(res_min, vec.unsafe_offset(tid)[])
+    Atomic.max(res_max, vec.unsafe_offset(tid)[])
 
 
 def run_reduce(fill_strategy: FillStrategy, ctx: DeviceContext) raises:

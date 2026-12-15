@@ -76,3 +76,47 @@ def reject_transitive_pointee_mutation[origin: MutOrigin](
 ) __accesses(imm origin):
     # expected-error @below {{function access contract does not permit mutating origin}}
     mutate_through_pointer(ptr)
+
+
+def clear(mut subject: Optional[Int]) -> Bool:
+    subject = None
+    return False
+
+
+# Related to https://github.com/modular/modular/issues/7325.
+# A failed guard must leave the subject intact for the next case.
+def clear_subject_in_guard() -> Int:
+    var subject = Optional(13)
+    match subject:
+    case .none:
+        return 0
+    # expected-note @+2 {{origin 'subject' is read-only here}}
+    # expected-error @+1 {{cannot mutate origin 'subject' in a read-only access scope}}
+    case .some(_) if clear(subject):
+        return -1
+    case .some(ref payload):
+        return payload
+
+
+def increment(mut value: Int) -> Bool:
+    value += 1
+    return True
+
+
+def mutate_payload_in_guard(mut subject: Optional[Int]):
+    match subject:
+    # expected-note @+2 {{origin 'subject' is read-only here}}
+    # expected-error @+1 {{cannot mutate origin 'subject["value"]' in a read-only access scope}}
+    case .some(ref payload) if increment(payload):
+        pass
+    case _:
+        pass
+
+
+def allow_guard_to_read_and_mutate_other_storage(mut subject: Optional[Int]):
+    var count = 0
+    match subject:
+    case .some(ref payload) if payload > 0 and increment(count):
+        _ = clear(subject)
+    case _:
+        pass

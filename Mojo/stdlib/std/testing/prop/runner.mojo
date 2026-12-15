@@ -27,7 +27,7 @@ struct PropTestConfig(Copyable):
     """The seed for the random number generator."""
 
     def __init__(out self, *, runs: Int = 100, seed: Optional[Int] = None):
-        """Construct a new property test configuration.
+        """Constructs a new property test configuration.
 
         Args:
             runs: The number of successful test runs to achieve before stopping the test.
@@ -43,7 +43,7 @@ struct PropTest(Movable):
     var _config: PropTestConfig
 
     def __init__(out self):
-        """Construct a new property test runner with the default configuration.
+        """Constructs a new property test runner with the default configuration.
 
         Returns:
             A new property test runner with the default configuration.
@@ -51,7 +51,7 @@ struct PropTest(Movable):
         self = Self(config=PropTestConfig())
 
     def __init__(out self, *, var config: PropTestConfig):
-        """Construct a new property test runner.
+        """Constructs a new property test runner.
 
         Args:
             config: The configuration for the property test.
@@ -65,7 +65,7 @@ struct PropTest(Movable):
         var strategy: StrategyType,
         f: Some[def(var StrategyType.Value) raises],
     ) raises:
-        """Run a property test with the given strategy.
+        """Runs a property test with the given strategy.
 
         Parameters:
             StrategyType: The strategy type to use for the property test.

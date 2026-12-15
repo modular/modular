@@ -33,15 +33,14 @@ Several values that HF derives inside the forward are graph INPUTS here,
 because the host already knows them when it builds the request (all
 built in numpy by the batch processor):
 
-- `pos_idx` / `pos_w` — the bilinear placement of each patch: which
-  four rows of the learned 256-entry position table (a 16x16 grid, a
-  checkpoint WEIGHT) the patch reads and with what weights. The batch
-  processor computes torch-bilinear coordinates per grid; the graph
-  gathers with them. Plain bilinear, no antialias: antialias only
-  engages when a per-axis target is SMALLER than 16 patches, and the
-  batch processor refuses those grids rather than place patches against
-  the wrong embeddings — TODO(lfm2vl): replicate torch's antialiased
-  downscale and lift the refusal.
+- `pos_weights` — the placement of each patch on the learned
+  256-entry position table (a 16x16 grid, a checkpoint WEIGHT), as a
+  [num_patches, 256] weight matrix the graph multiplies into the
+  table. HF resizes the grid with `F.interpolate(mode="bilinear",
+  align_corners=False, antialias=True)`; when an axis shrinks, the
+  antialias filter widens and a patch reads more than two rows on it,
+  so the weights are dense rather than a fixed set of taps. The batch
+  processor builds them in numpy from per-axis weights.
 - `tile_offsets` — the `cu_seqlens` that make each tile its own
   attention row, [num_tiles + 1] uint32;
 - `max_tile_len` — the largest tile's patch count, a CPU uint32 the
@@ -59,6 +58,7 @@ from __future__ import annotations
 from collections import OrderedDict
 
 from max import functional as F
+from max._artifact.vision import VisionMetadata
 from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.nn import Module, as_subgraph
@@ -72,9 +72,15 @@ from max.nn.legacy.graph_groups import (
 from max.nn.linear import Linear
 from max.nn.norm import LayerNorm
 from max.nn.sequential import ModuleList
+from max.pipelines.lib import PipelineConfig
+from max.pipelines.lib.graph_specs import GraphSpec
 from max.tensor import Tensor
 
 from ..model_config import Lfm2VlConfig
+from ..vision_preprocess import (
+    checkpoint_vision_metadata,
+    checkpoint_vision_preprocess_spec,
+)
 from .attention import Lfm2VlVisionAttention
 from .projector import Lfm2VlMultiModalProjector
 
@@ -86,8 +92,8 @@ class Lfm2VlVisionEmbeddings(Module[..., Tensor]):
     (already flattened by `convert_image_to_patches`, channel-last: 16 x
     16 x 3 = 768) and adds the NaFlex position TERM, interpolated from
     the [num_patches, hidden] table (read as a
-    sqrt(num_patches) x sqrt(num_patches) grid) with the four per-patch
-    gathers and weights the batch processor supplies.
+    sqrt(num_patches) x sqrt(num_patches) grid) with the position
+    weights the batch processor supplies.
     """
 
     def __init__(self, config: Lfm2VlConfig) -> None:
@@ -102,32 +108,18 @@ class Lfm2VlVisionEmbeddings(Module[..., Tensor]):
             config.vision_num_patches, dim=config.vision_hidden_size
         )
 
-    def forward(
-        self, pixel_values: Tensor, pos_idx: Tensor, pos_w: Tensor
-    ) -> Tensor:
-        """Patch-embed the rows and add their bilinear position terms."""
+    def forward(self, pixel_values: Tensor, pos_weights: Tensor) -> Tensor:
+        """Patch-embed the rows and add their resized position terms."""
         table = self.position_embedding.weight
-        # The interpolation weights arrive fp32 (host-computed), but the
-        # whole tower graph runs at the graph dtype: a bf16 table row
-        # times an fp32 weight PROMOTES the position term to fp32, and
-        # the post-encoder LayerNorm then sees an fp32 input against its
-        # bf16 gamma — the graph compiler rejects the mixed dtype pair
-        # at kernel binding. Cast the weights at the boundary; the
-        # checkpoint's own reference keeps the tower uniformly bf16.
-        w = F.cast(pos_w, table.dtype)
-        # Same boundary rule for the pixels: the processor hands fp32
-        # rows; the reference casts inputs to the model dtype on entry,
-        # and an fp32 pixel row would otherwise promote the patch
-        # matmul, the residual chain, and post_layernorm's input to
-        # fp32 while its bf16 gamma stays bf16.
-        pixels = F.cast(pixel_values, self.patch_embedding.weight.dtype)
-        # Bilinear position rows from the four table entries each patch
-        # reads; the gather indices and weights are host-computed.
-        g00 = F.gather(table, pos_idx[:, 0], axis=0) * w[:, 0][:, None]
-        g10 = F.gather(table, pos_idx[:, 1], axis=0) * w[:, 1][:, None]
-        g01 = F.gather(table, pos_idx[:, 2], axis=0) * w[:, 2][:, None]
-        g11 = F.gather(table, pos_idx[:, 3], axis=0) * w[:, 3][:, None]
-        positions = (g00 + g10) + (g01 + g11)
+        # The reference resizes the table in float32 accumulation and
+        # rounds once to the model dtype, so the weights stay fp32 and
+        # the product is cast back at the end. The cast also keeps the
+        # residual chain at the graph dtype: post_layernorm rejects an
+        # fp32 input against a bf16 gamma.
+        positions = (pos_weights @ table.cast(DType.float32)).cast(table.dtype)
+        # The processor hands fp32 rows; the reference casts inputs to the
+        # model dtype on entry.
+        pixels = pixel_values.cast(self.patch_embedding.weight.dtype)
         return self.patch_embedding(pixels) + positions
 
 
@@ -225,14 +217,13 @@ class Lfm2VlVisionModel(Module[..., Tensor]):
     def forward(
         self,
         pixel_values: Tensor,
-        pos_idx: Tensor,
-        pos_w: Tensor,
+        pos_weights: Tensor,
         tile_offsets: Tensor,
         max_tile_len: Tensor,
         block_gather: Tensor,
     ) -> Tensor:
         """The whole vision graph: embed, encode, norm, fold, project."""
-        h = self.embeddings(pixel_values, pos_idx, pos_w)
+        h = self.embeddings(pixel_values, pos_weights)
         h = self.encoder(h, tile_offsets, max_tile_len)
         h = self.post_layernorm(h)
         return self.multi_modal_projector(h, block_gather)
@@ -258,6 +249,26 @@ class Lfm2VlVision(Lfm2VlVisionModel):
         """Builds the tower unless the image cap of 0 serves text only."""
         return config.vision is not None
 
+    @classmethod
+    def vision_metadata(
+        cls, pipeline_config: PipelineConfig, config: Lfm2VlConfig
+    ) -> VisionMetadata:
+        """Returns the image layout the checkpoint is served with."""
+        del cls
+        return checkpoint_vision_metadata(pipeline_config, config)
+
+    @classmethod
+    def vision_preprocess_spec(
+        cls, pipeline_config: PipelineConfig, config: Lfm2VlConfig
+    ) -> GraphSpec:
+        """Returns the CPU graph that prepares one image's tower inputs.
+
+        ``max export`` ships it beside the layout, so a serving engine lays
+        out and preprocesses each image from the artifact alone.
+        """
+        del cls
+        return checkpoint_vision_preprocess_spec(pipeline_config, config)
+
     def __init__(self, config: Lfm2VlConfig) -> None:
         super().__init__(config)
         # The decoder's vision input types come from these two: the merge
@@ -276,11 +287,10 @@ class Lfm2VlVision(Lfm2VlVisionModel):
                     ["num_patches", self.config.vision_patch_dim],
                     device=device,
                 ),
-                pos_idx=TensorType(
-                    DType.uint32, ["num_patches", 4], device=device
-                ),
-                pos_w=TensorType(
-                    DType.float32, ["num_patches", 4], device=device
+                pos_weights=TensorType(
+                    DType.float32,
+                    ["num_patches", self.config.vision_num_patches],
+                    device=device,
                 ),
             ),
             segments=VisionSegments(

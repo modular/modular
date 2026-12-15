@@ -5731,9 +5731,9 @@ struct EPDispatchKernel[
                 comptime for i in range(n_rows):
                     var _tok = Int(tid) + i * WARP_SIZE
                     if _tok < _count:
-                        var _rank = Int(tok_rank_map[unsafe_offset=_tok])
+                        var _rank = Int(tok_rank_map.unsafe_offset(_tok)[])
                         var _rank_base = (
-                            Int(rank_prefix[unsafe_offset=_rank - 1]) if _rank
+                            Int(rank_prefix.unsafe_offset(_rank - 1)[]) if _rank
                             > 0 else 0
                         )
                         rows[i] = Self.token_index_ptr(
@@ -5743,7 +5743,7 @@ struct EPDispatchKernel[
                 comptime for i in range(n_rows):
                     var _tok = Int(tid) + i * WARP_SIZE
                     if _tok < _count:
-                        tok_row_map[unsafe_offset=_tok] = rows[i]
+                        tok_row_map.unsafe_offset(_tok)[] = rows[i]
 
         # Wait for the auxiliary SM to signal that all offsets are ready.
         if warp_id() - comm_warp_base == 0:
@@ -5830,7 +5830,7 @@ struct EPDispatchKernel[
                         Self.token_buf_layout(
                             (
                                 src_rank,
-                                Int(tok_row_map[unsafe_offset=tok_local]),
+                                Int(tok_row_map.unsafe_offset(tok_local)[]),
                                 Idx[0],
                             )
                         )

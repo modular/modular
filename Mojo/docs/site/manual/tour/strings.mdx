@@ -330,7 +330,7 @@ program prints an error message and exits with status `1`.
   isn't a valid number for the target type.
 - `half()` accepts a `StringSpan`, so it reads the field without
   copying its text.
-- [`raises`](/docs/reference/function-declarations/#raises) marks a
+- [`raises`](/docs/reference/function-declarations/#effects) marks a
   function that can raise an error. A caller must either handle the
   error with `try`/`except` or declare `raises` to let the error
   propagate. Here, `half()` calls `Float64()`, and `main()` calls

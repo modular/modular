@@ -40,7 +40,9 @@ from max.pipelines.architectures.gemma_common.model_config import Gemma3Config
 from max.pipelines.architectures.glm5_1_modulev3.model_config import (
     Glm5_1Config,
 )
-from max.pipelines.architectures.gpt_oss.model_config import GptOssConfig
+from max.pipelines.architectures.gpt_oss_modulev3.model_config import (
+    GptOssConfig,
+)
 from max.pipelines.architectures.llama3.model_config import Llama3Config
 from max.pipelines.architectures.qwen3_common.model_config import Qwen3Config
 from max.pipelines.kv_cache import JengaKVCacheManager

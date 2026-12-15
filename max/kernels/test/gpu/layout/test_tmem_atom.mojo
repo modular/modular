@@ -92,7 +92,7 @@ def tmem_atom_kernel[
         )
     wait_issues[TMemLoad[.float32, ATOM_COLS].AsyncEngine]()
     comptime for c in range(NUM_COLS):
-        output[unsafe_offset=lane * NUM_COLS + c] = back[Idx[0], Idx[c]]
+        output.unsafe_offset(lane * NUM_COLS + c)[] = back[Idx[0], Idx[c]]
 
     barrier()
     if warp_id() == 0:

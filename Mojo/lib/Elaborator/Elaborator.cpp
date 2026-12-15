@@ -36,7 +36,9 @@
 #include "Mojo/TransformUtils/EliminateDeadSymbolUtils.h"
 #include "Mojo/TransformUtils/ManglingUtils.h"
 #include "Support/Compiler/DiagnosticHandler.h"
+#include "Support/Compiler/Error.h"
 #include "Support/Compiler/Threading.h"
+#include "Support/DebugInfoDialect/IR/DebugInfoAttrs.h"
 #include "Support/DebugInfoDialect/IR/DebugInfoOps.h"
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/Dialect/Index/IR/IndexDialect.h"
@@ -2046,6 +2048,22 @@ ErrorTreeOrSuccess Elaborator::bundleOffloadModules() {
 }
 
 //===----------------------------------------------------------------------===//
+// Offload launch locations
+//===----------------------------------------------------------------------===//
+
+/// When `gen` is the generator an offload compilation starts from, return
+/// `err` as called from the host location that requested the compilation.
+static ErrorTree addOffloadLaunchLoc(GeneratorOpInterface gen, ErrorTree err) {
+  auto launchLoc = gen->getAttrOfType<LocationAttr>(
+      CompileOffloadOp::getLaunchLocAttrName());
+  if (!launchLoc)
+    return err;
+  Location loc = DebugInfo::appendCallee(
+      launchLoc, DebugInfo::flattenCallSites(err.getLoc()));
+  return ErrorTree(loc, err.takeError(), err.getCauses());
+}
+
+//===----------------------------------------------------------------------===//
 // Elaborator::bundleCompileOffloadOp
 //===----------------------------------------------------------------------===//
 
@@ -2076,6 +2094,8 @@ ErrorTreeOrSuccess Elaborator::bundleCompileOffloadOp(CompileOffloadOp op,
   // primary generator, and the functor will return an error.
 
   DictionaryAttr targetAttrs = op.getTargetAttrsAttr();
+
+  Location launchLoc = getOffloadLaunchLoc(op);
 
   targetOffloadInfos.modify([&](auto &info) {
     OffloadInfo::Group &offloadInfo =
@@ -2161,10 +2181,15 @@ ErrorTreeOrSuccess Elaborator::bundleCompileOffloadOp(CompileOffloadOp op,
     auto pair = iter->second.insert(
         {symbol.getInstantiatedFuncSymbol(),
          OffloadInfo::KernelInfo{
-             name, offloadInfo.numKernels, {}, sourceName}});
+             name, offloadInfo.numKernels, {}, sourceName, launchLoc}});
 
     if (pair.second)
       offloadInfo.numKernels += 1;
+
+    // Ops that offload the same kernel arrive in no fixed order. Keeping the
+    // first launch in the source makes the error trace the same in every run.
+    if (DebugInfo::isBeforeInSource(launchLoc, pair.first->second.launchLoc))
+      pair.first->second.launchLoc = launchLoc;
 
     pair.first->second.emissionKinds.insert(emissionKind);
 
@@ -2172,6 +2197,50 @@ ErrorTreeOrSuccess Elaborator::bundleCompileOffloadOp(CompileOffloadOp op,
     op.setKernelIDAttr(b.getIndexAttr(pair.first->second.kernelId));
   });
   return success();
+}
+
+//===----------------------------------------------------------------------===//
+// Elaborator::getOffloadLaunchLoc
+//===----------------------------------------------------------------------===//
+
+Location Elaborator::getOffloadLaunchLoc(CompileOffloadOp op) {
+  Location loc = DebugInfo::flattenCallSites(op.getLoc());
+  DenseMap<ParamNode *, DenseMap<ParamNode *, std::vector<Location>>> &graph =
+      callInstantiationGraph.get();
+  DenseSet<ParamNode *> visited;
+  ParamNode *node = compileOffloadNodes.get().lookup(op.getOperation());
+  while (node && visited.insert(node).second) {
+    auto callers = graph.find(node);
+    if (callers == graph.end())
+      break;
+
+    // Callers come in no fixed order, so pick the first call site in the
+    // source and break ties by mangled name.
+    ParamNode *caller = nullptr;
+    Location callLoc = loc;
+    for (auto &[candidate, locs] : callers->second) {
+      if (visited.contains(candidate))
+        continue;
+      for (Location candidateLoc : locs) {
+        bool isFirst =
+            !caller || DebugInfo::isBeforeInSource(candidateLoc, callLoc);
+        if (!isFirst && !DebugInfo::isBeforeInSource(callLoc, candidateLoc)) {
+          isFirst = candidate->getMangledName().getValue() <
+                    caller->getMangledName().getValue();
+        }
+        if (isFirst) {
+          caller = candidate;
+          callLoc = candidateLoc;
+        }
+      }
+    }
+    if (!caller || (!options.elaborationErrorIncludePrelude &&
+                    isLocationInPrelude(callLoc)))
+      break;
+    loc = DebugInfo::appendCallee(callLoc, loc);
+    node = caller;
+  }
+  return loc;
 }
 
 //===----------------------------------------------------------------------===//
@@ -2215,6 +2284,8 @@ ElaborationState Elaborator::processCompileOffload(ImplNode *parent,
   }
 
   compileOffloadOps.modify([&](auto &set) { set.insert(op); });
+  compileOffloadNodes.modify(
+      [&](auto &map) { map.try_emplace(op.getOperation(), parent->parent); });
 
   return ElaborationState::advance();
 }
@@ -2771,10 +2842,10 @@ bool Elaborator::checkCodeGenUnreachable(ModuleOp module,
         seenParents.contains(node)) {
       emitLimitedError(
           [&] {
-            return std::move(cause).emit(
-                [](Location loc) { return mlir::emitError(loc); },
-                "call expansion failed",
-                options.elaborationErrorIncludePrelude);
+            return addOffloadLaunchLoc(node->gen, std::move(cause))
+                .emit([](Location loc) { return mlir::emitError(loc); },
+                      "call expansion failed",
+                      options.elaborationErrorIncludePrelude);
           },
           errorLimit);
       return;
@@ -2897,10 +2968,10 @@ LogicalResult Elaborator::run(
       failed = true;
       emitLimitedError(
           [&]() {
-            return err.takeError().emit(
-                [](Location loc) { return mlir::emitError(loc); },
-                "call expansion failed",
-                options.elaborationErrorIncludePrelude);
+            return addOffloadLaunchLoc(genNode->gen, err.takeError())
+                .emit([](Location loc) { return mlir::emitError(loc); },
+                      "call expansion failed",
+                      options.elaborationErrorIncludePrelude);
           },
           errorLimit);
     }

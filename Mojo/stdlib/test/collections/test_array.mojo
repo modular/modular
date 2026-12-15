@@ -23,6 +23,7 @@ from std.traits import (
 )
 from test_utils import (
     CopyCounter,
+    DelCounter,
     DelRecorder,
     ExplicitDestroy,
     MoveCounter,
@@ -288,7 +289,7 @@ def test_array_default_init() raises:
 def test_array_int_pointer() raises:
     var arr: Array[Int, 3] = [0, 10, 20]
 
-    var ptr = arr.unsafe_ptr()
+    var ptr = arr.ptr()
     assert_equal(ptr.unsafe_offset(0)[], 0)
     assert_equal(ptr.unsafe_offset(1)[], 10)
     assert_equal(ptr.unsafe_offset(2)[], 20)
@@ -343,6 +344,58 @@ def test_array_unsafe_assume_initialized_constructor_string() raises:
     # might want to add a test for that in the future.
 
 
+def test_array_uninitialized() raises:
+    var storage = Array[Int, 3].uninitialized()
+    comptime assert type_of(storage) == Array[MaybeUninit[Int], 3]
+    for i in range(len(storage)):
+        storage[i].write(i + 1)
+
+    assert_equal(Span(storage).unsafe_assume_init(), Span([1, 2, 3]))
+
+
+def test_array_uninitialized_empty() raises:
+    var storage = Array[String, 0].uninitialized()
+    assert_equal(len(storage^.unsafe_assume_init()), 0)
+
+
+def test_array_uninitialized_in_parametric_address_space() raises:
+    def first_of_written[address_space: AddressSpace]() -> Int:
+        @__address_space(address_space)
+        var storage = Array[Int, 2].uninitialized()
+        comptime assert (
+            type_of(Pointer(to=storage)).address_space == address_space
+        )
+        var ptr = storage.ptr().unsafe_assume_init()
+        ptr[] = 7
+        ptr.unsafe_offset(1)[] = 8
+        return Span(storage).unsafe_assume_init()[0]
+
+    assert_equal(first_of_written[.generic](), 7)
+
+
+def test_array_unsafe_assume_init() raises:
+    var storage = Array[Int, 3].uninitialized()
+    for i in range(len(storage)):
+        storage[i].write(i * 10)
+
+    var initialized = storage^.unsafe_assume_init()
+    comptime assert type_of(initialized) == Array[Int, 3]
+    assert_equal(initialized, [0, 10, 20])
+
+
+def test_array_unsafe_assume_init_destroys_each_element_once() raises:
+    var del_count = 0
+    comptime Counter = DelCounter[origin_of(del_count)]
+    var storage = Array[Counter, 3].uninitialized()
+    for i in range(len(storage)):
+        storage[i].unsafe_write(Counter(Pointer(to=del_count)))
+
+    var initialized = storage^.unsafe_assume_init()
+    assert_equal(del_count, 0)
+    _ = initialized^
+    assert_equal(del_count, 3)
+
+
 def test_array_contains() raises:
     var arr: Array[String, 3] = ["hi", "hello", "hey"]
     assert_true("hi" in arr)
@@ -376,9 +429,38 @@ def test_unsafe_ptr() raises:
     for i in range(N):
         arr[i] = i
 
-    var ptr = arr.unsafe_ptr()
+    var ptr = arr.ptr()
     for i in range(N):
         assert_equal(arr[i], ptr.unsafe_offset(i)[])
+
+
+def test_ptr() raises:
+    var arr: Array[Int, 3] = [1, 2, 3]
+    var ptr = arr.ptr()
+    assert_equal(Int(ptr), Int(arr.ptr()))
+    assert_equal(ptr[], 1)
+    ptr[] = 10
+    assert_equal(arr[0], 10)
+
+
+def first_element(arr: Array[Int, 3]) -> Int:
+    var ptr = arr.ptr()
+    comptime assert not type_of(ptr).mut
+    return ptr[]
+
+
+def test_ptr_immutable() raises:
+    var arr: Array[Int, 3] = [4, 5, 6]
+    assert_equal(first_element(arr), 4)
+
+
+def first_of_non_empty[n: Int](arr: Array[Int, n]) -> Int where n > 0:
+    return arr.ptr()[]
+
+
+def test_ptr_generic_length() raises:
+    var arr: Array[Int, 2] = [7, 8]
+    assert_equal(first_of_non_empty(arr), 7)
 
 
 def _test_size_of_array[current_type: Copyable, capacity: Int]() raises:

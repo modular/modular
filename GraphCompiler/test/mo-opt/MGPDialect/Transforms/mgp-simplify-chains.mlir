@@ -1,12 +1,12 @@
 // RUN: mo-opt %s --allow-unregistered-dialect --mgp-async-dataflow-dependencies-test --mgp-simplify-chains --cse --mlir-disable-threading | FileCheck %s
 
-// CHECK-LABEL: mgp.model @chains devices [#M.device_ref<"cpu", 0>] init (%arg0: !mgp.opaque{{.*}}
-mgp.model @chains devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+// CHECK-LABEL: mgp.model @chains devices [#M.device_ref<"cpu", 0>] init (%arg0: !mgp.weights_registry
+mgp.model @chains devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 0
-  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
+  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
 // CHECK: execute (%[[CH0:.*]]: !mef.chain,
-} execute (%ch0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+} execute (%ch0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
   // %ch1 -> %ch0
   %ch1 = grt.chain.create (%ch0)
   // %ch2 -> %ch0
@@ -48,13 +48,13 @@ mgp.model @chains devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<
 }
 
 // CHECK-LABEL: mgp.model @arg0_not_always_ready
-mgp.model @arg0_not_always_ready devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @arg0_not_always_ready devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 0
   %2 = "some.op" (%0) : (!mef.chain) -> !mef.chain
-  mef.output %2, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
+  mef.output %2, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
 // CHECK: execute (%[[CH0:.*]]: !mef.chain,
-} execute (%ch0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+} execute (%ch0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
   // CHECK-NEXT: %{{.*}} = grt.chain.create ()
   %ch1 = grt.chain.create ()
   mef.output %ch1 : !mef.chain
@@ -62,12 +62,12 @@ mgp.model @arg0_not_always_ready devices [#M.device_ref<"cpu", 0>] init (%weight
 
 
 // CHECK-LABEL: mgp.model @chain_merge_canonicalized
-mgp.model @chain_merge_canonicalized devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @chain_merge_canonicalized devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 0
-  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
+  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
 // CHECK: execute
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
   // CHECK-NEXT: %[[CH0:.*]] = "some.op"()
   %ch0 = "some.op"() : () -> !mef.chain
   // CHECK-NEXT: %[[CH1:.*]] = "some.op"()
@@ -84,12 +84,12 @@ mgp.model @chain_merge_canonicalized devices [#M.device_ref<"cpu", 0>] init (%we
 }
 
 // CHECK-LABEL: mgp.model @chain_merge_fold_empty_operands
-mgp.model @chain_merge_fold_empty_operands devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @chain_merge_fold_empty_operands devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 0
-  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
+  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
   // CHECK: execute (%[[CH0:.*]]: !mef.chain
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
   // CHECK: %[[CH1:.*]] = grt.chain.create ()
   %ch1 = grt.chain.create ()
   // CHECK-NEXT: mef.output %[[CH1]] : !mef.chain
@@ -97,12 +97,12 @@ mgp.model @chain_merge_fold_empty_operands devices [#M.device_ref<"cpu", 0>] ini
 }
 
 // CHECK-LABEL: mgp.model @chain_merge_fold_consecutive
-mgp.model @chain_merge_fold_consecutive devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @chain_merge_fold_consecutive devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 0
-  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
+  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
 // CHECK: execute
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
   // CHECK-NEXT: %[[CH0:.*]] = "some.op"()
   %ch0 = "some.op"() : () -> !mef.chain
   // CHECK-NEXT: %[[CH1:.*]] = "some.op"()
@@ -119,12 +119,12 @@ mgp.model @chain_merge_fold_consecutive devices [#M.device_ref<"cpu", 0>] init (
 }
 
 // CHECK-LABEL: mgp.model @chain_merge_fold_operands_uniqued
-mgp.model @chain_merge_fold_operands_uniqued devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @chain_merge_fold_operands_uniqued devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 0
-  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
+  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
 // CHECK: execute
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
   // CHECK-NEXT: %[[RES:.*]] = "some.op"()
   %ch0 = "some.op"() : () -> !mef.chain
 
@@ -136,12 +136,12 @@ mgp.model @chain_merge_fold_operands_uniqued devices [#M.device_ref<"cpu", 0>] i
 }
 
 // CHECK-LABEL: mgp.model @chain_singletons
-mgp.model @chain_singletons devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @chain_singletons devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 0
-  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
+  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
 // CHECK: execute (%[[ARG0:.*]]: !mef.chain,
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
   %ch1 = grt.chain.create (%arg0)
   // CHECK-NEXT: %[[X:.*]] = "some.op"() : () -> tensor<1xf32>
   %x = "some.op"() : () -> tensor<1xf32>
@@ -154,12 +154,12 @@ mgp.model @chain_singletons devices [#M.device_ref<"cpu", 0>] init (%weights: !m
 
 // Only the result of %a that %b depends on is implied by %b.
 // CHECK-LABEL: mgp.model @multi_result_producer
-mgp.model @multi_result_producer devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @multi_result_producer devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 0
-  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
+  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
 // CHECK: execute
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
   // CHECK-NEXT: %[[A:.*]]:2 = "some.op"()
   %a:2 = "some.op"() : () -> (!mef.chain, !mef.chain)
   // CHECK-NEXT: %[[B:.*]] = "some.op"(%[[A]]#1)
@@ -173,12 +173,12 @@ mgp.model @multi_result_producer devices [#M.device_ref<"cpu", 0>] init (%weight
 // A block argument is implied by a value that depends on it, and kept
 // otherwise.
 // CHECK-LABEL: mgp.model @block_argument_operands
-mgp.model @block_argument_operands devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @block_argument_operands devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   %0 = grt.chain.create ()
   %1 = mgp.context.create 0
-  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
+  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
 // CHECK: execute (%[[ARG0:.*]]: !mef.chain,
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
   // CHECK-NEXT: %[[X:.*]] = "some.op"(%[[ARG0]])
   %x = "some.op"(%arg0) : (!mef.chain) -> !mef.chain
   // CHECK-NEXT: %[[Y:.*]] = "some.op"()

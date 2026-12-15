@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from max.driver import Buffer
 from max.nn.kv_cache import KVCacheInputs
-from max.pipelines.architectures.deepseekV3.batch_processor import (
+from max.pipelines.architectures.deepseekV3_common.batch_processor import (
     DeepseekV3BatchProcessorBase,
 )
 from max.pipelines.context import TextContext

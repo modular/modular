@@ -788,6 +788,7 @@ modular_py_test(
         "test_buffer_in_place_cpu.py",
     ],
     deps = [
+        ":fusion_utils",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
@@ -1245,8 +1246,14 @@ modular_py_test(
     srcs = [
         "test_mega_ffn_nvfp4_fusion_ir.py",
     ],
-    # The checks read the IR dump a compile writes, which a cache hit skips.
-    env = {"MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false"},
+    data = ["//bazel/internal:mojo_compiler_nvptx_plugin"],
+    env = {
+        # The checks read the IR dump a compile writes, which a cache hit skips.
+        "MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false",
+        # The test compiles for virtual NVIDIA GPUs on a CPU host. The toolchain
+        # provides the NVPTX compiler plugin only to NVIDIA builds.
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //bazel/internal:mojo_compiler_nvptx_plugin)",
+    },
     # The checks target a virtual device, so the host CPU doesn't matter; run
     # them on m7i only.
     # TODO(SDLC-4684): run on asan in a scheduled tier once CI supports one.

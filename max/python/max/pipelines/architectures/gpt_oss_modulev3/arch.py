@@ -14,12 +14,13 @@
 
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextContext
-from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
+from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.modeling.types import PipelineTask
 
 from . import weight_adapters
 from .gpt_oss import GptOss
 from .model_config import GptOssConfig
+from .tokenizer import GptOssTokenizer
 
 gpt_oss_modulev3_arch = SupportedArchitecture(
     name="GptOssForCausalLM_ModuleV3",
@@ -32,7 +33,7 @@ gpt_oss_modulev3_arch = SupportedArchitecture(
     supported_encodings=GptOssConfig.SUPPORTED_ENCODINGS,
     modules={GraphRole.DECODER: GptOss},
     task=PipelineTask.TEXT_GENERATION,
-    tokenizer=TextTokenizer,
+    tokenizer=GptOssTokenizer,
     context_type=TextContext,
     default_weights_format=WeightsFormat.safetensors,
     multi_gpu_supported=True,

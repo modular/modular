@@ -70,9 +70,9 @@ mojo_test(
     ],
 )
 
-# GPU integration test for the `foreach_fusion_tile` driver: needs
-# builtin_primitives (the driver), builtin_kernels (the `Add` op the fusion
-# struct uses), and a GPU.
+# GPU integration test for the `foreach_fusion_tile` fusion loop: needs
+# builtin_primitives (the loop), builtin_kernels (the tile ops the expressions
+# use), and a GPU.
 mojo_test(
     name = "test_foreach_fusion_tile_gpu.mojo.test",
     srcs = ["test_foreach_fusion_tile_gpu.mojo"],

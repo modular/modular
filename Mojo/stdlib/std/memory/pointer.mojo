@@ -537,7 +537,7 @@ struct Pointer[
     @doc_hidden
     @inline(.always)
     def __init__(out self, *, kgen_pointer: Self._mlir_kgen_pointer_type):
-        """Create a pointer from a low-level KGEN pointer.
+        """Creates a pointer from a low-level KGEN pointer.
 
         Args:
             kgen_pointer: The raw pointer to wrap.
@@ -556,7 +556,7 @@ struct Pointer[
     @inline(.always)
     @stable(since="1.3")
     def __init__(out self, *, unsafe_from_address: Int):
-        """Create a pointer from a raw address.
+        """Creates a pointer from a raw address.
 
         On a CPU, aborts if `unsafe_from_address` is `0`: `Pointer` is
         non-nullable. Use `Optional[Pointer]` to model an absent address. An
@@ -603,7 +603,7 @@ struct Pointer[
     @inline(.always)
     @doc_hidden
     def __init__(out self, *, unsafe_from_address: IntLiteral):
-        """Create a pointer from a raw address.
+        """Creates a pointer from a raw address.
 
         This checks at compile time if the address is invalid and emits a compilation error.
         """
@@ -652,7 +652,7 @@ struct Pointer[
         *,
         ref[Self.origin] unchecked_downcast_value: PythonObject,
     ):
-        """Downcast a `PythonObject` known to contain a Mojo object to a pointer.
+        """Downcasts a `PythonObject` known to contain a Mojo object to a pointer.
 
         This operation is only valid if the provided Python object contains
         an initialized Mojo object of matching type.
@@ -702,7 +702,7 @@ struct Pointer[
     ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
         none Self.origin
     ):
-        """Return a reference to the underlying data.
+        """Returns a reference to the underlying data.
 
         Returns:
             A reference to the value.
@@ -715,7 +715,7 @@ struct Pointer[
     ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
         none Self.origin
     ):
-        """Return a reference to the underlying data, offset by the given index.
+        """Returns a reference to the underlying data, offset by the given index.
 
         Args:
             unsafe_offset: The number of elements of `T` to offset by.
@@ -739,7 +739,7 @@ struct Pointer[
     ](self, *, unsafe_offset: I) -> ref[
         Self.origin, Self.address_space
     ] Self.T __accesses(none Self.origin):
-        """Return a reference to the underlying data, offset by the given index.
+        """Returns a reference to the underlying data, offset by the given index.
 
         Parameters:
             I: A type that can be used as an index.
@@ -770,7 +770,7 @@ struct Pointer[
     ](self, offset: I) -> ref[
         Self.origin, Self.address_space
     ] Self.T __accesses(none Self.origin):
-        """Return a reference to the underlying data, offset by the given index.
+        """Returns a reference to the underlying data, offset by the given index.
 
         Parameters:
             I: A type that can be used as an index.
@@ -854,7 +854,7 @@ struct Pointer[
     @inline(.nodebug)
     @deprecated(use=unsafe_offset)
     def __add__[I: Indexer, //](self, offset: I) -> Self:
-        """Return a pointer at an offset from the current one.
+        """Returns a pointer at an offset from the current one.
 
         Parameters:
             I: A type that can be used as an index.
@@ -1191,7 +1191,7 @@ struct Pointer[
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the string representation of the Pointer.
+        """Writes the string representation of the Pointer.
 
         Args:
             writer: The object to write to.
@@ -1433,7 +1433,7 @@ struct Pointer[
     def swap_pointees[
         U: Movable
     ](self: MutPointer[U, _], other: MutPointer[U, _],):
-        """Swap the values at the pointers.
+        """Swaps the values at the pointers.
 
         This function assumes that `self` and `other` _may_ overlap in memory.
         If that is not the case, or when references are available, you should
@@ -1488,7 +1488,7 @@ struct Pointer[
 
     @inline(.nodebug)
     def unsafe_as_noalias(self) -> Self:
-        """Cast the pointer to a new pointer that is known not to locally alias
+        """Casts the pointer to a new pointer that is known not to locally alias
         any other pointer. In other words, the pointer transitively does not
         comptime any other memory value declared in the local function context.
 
@@ -2180,6 +2180,53 @@ struct Pointer[
         _free(self)
 
     @inline(.always)
+    @__allow_legacy_custom_self_type
+    def unsafe_assume_init[
+        U: AnyType
+    ](
+        self: Pointer[
+            MaybeUninit[U], Self.origin, address_space=Self.address_space
+        ]
+    ) -> Pointer[U, Self.origin, address_space=Self.address_space] __accesses(
+        none Self.origin
+    ):
+        """Reinterprets this pointer to a `MaybeUninit[U]` as a pointer to a
+        `U`.
+
+        This neither reads nor changes the memory it points to.
+
+        Parameters:
+            U: The type held by the `MaybeUninit` this pointer points to.
+
+        Returns:
+            A pointer to the same address, typed as `U`, with the same origin
+            and address space.
+
+        Safety:
+
+        - Reading through the returned pointer, or deinitializing its
+          pointee, is undefined behavior unless the memory holds a live `U`.
+        - Initializing the memory through the returned pointer with
+          `unsafe_write()` is valid whether or not it holds a live `U`. If it
+          does, that `U` is not destroyed, and leaks whatever it owns.
+
+        Examples:
+
+        ```mojo
+        var storage = Array[Int, 3].uninitialized()
+        var ptr = storage.unsafe_ptr().unsafe_assume_init()
+        for i in range(3):
+            ptr.unsafe_offset(i).unsafe_write(i * 10)
+
+        # SAFETY: the loop above wrote every element.
+        print(Span(storage).unsafe_assume_init())  # [0, 10, 20]
+        ```
+        """
+        # SAFETY: `MaybeUninit[U]` has the layout of `U`. The caller makes the
+        # pointee live before reading through the result.
+        return self.unsafe_bitcast[U]()
+
+    @inline(.always)
     @stable(since="1.3")
     def unsafe_bitcast[
         U: AnyType, /
@@ -2403,7 +2450,7 @@ struct Pointer[
         and Self.address_space == .generic
         and conforms_to(Self.T, Movable)
     ):
-        """Move the value at the pointer out, leaving it uninitialized.
+        """Moves the value at the pointer out, leaving it uninitialized.
 
         This performs a _consuming_ move, ending the origin of the value stored
         in this pointer memory location. Subsequent reads of this pointer are
@@ -2432,7 +2479,10 @@ struct Pointer[
         self,
         *,
         init_with: Some[def() -> Self.T],
-    ) where Self.mut and Self.address_space == .generic:
+    ) where Self.mut and (
+        Self.address_space == .generic
+        or conforms_to(Self.T, TrivialRegisterPassable)
+    ):
         """Initializes the pointee in place using the value returned by `f`.
 
         The value returned by `init_with` is constructed directly into the pointer's
@@ -2456,6 +2506,10 @@ struct Pointer[
         dealloc(allocation^)
         ```
 
+        Constraints:
+            The pointer must be mutable, and in the generic address space
+            unless `Self.T` conforms to `TrivialRegisterPassable`.
+
         Args:
             init_with: A function that constructs and returns the value to emplace.
 
@@ -2466,20 +2520,28 @@ struct Pointer[
           already holds one overwrites it without running its destructor,
           leaking any resources it owned.
         """
-        __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
-        ) = init_with()
+        comptime if conforms_to(Self.T, TrivialRegisterPassable):
+            # SAFETY: The `where` clause requires `Self.mut`. Assigning over
+            # uninitialized memory is a plain store for a trivial `Self.T`.
+            self.unsafe_mut_cast[True]()[] = init_with()
+        else:
+            __get_address_as_uninit_lvalue(
+                self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
+            ) = init_with()
 
     @inline(.always)
     def write(
         self, var value: Self.T, /
     ) where (
         Self.mut
-        and Self.address_space == .generic
+        and (
+            Self.address_space == .generic
+            or conforms_to(Self.T, TrivialRegisterPassable)
+        )
         and conforms_to(Self.T, Movable)
         and is_trivially_deinitable[Self.T]
     ):
-        """Write `value` into the pointer location, moving from `value`.
+        """Writes `value` into the pointer location, moving from `value`.
 
         Unlike `unsafe_write()`, this is safe to call even when the pointee
         already holds a live value: `Self.T` is constrained to be trivially
@@ -2499,22 +2561,34 @@ struct Pointer[
         dealloc(allocation^)
         ```
 
+        Constraints:
+            The pointer must be mutable, and in the generic address space
+            unless `Self.T` conforms to `TrivialRegisterPassable`.
+
         Args:
             value: The value to emplace.
         """
-        __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
-        ) = (value^)
+        comptime if conforms_to(Self.T, TrivialRegisterPassable):
+            # SAFETY: The `where` clause requires `Self.mut`. Assigning over
+            # uninitialized memory is a plain store for a trivial `Self.T`.
+            self.unsafe_mut_cast[True]()[] = value
+        else:
+            __get_address_as_uninit_lvalue(
+                self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
+            ) = (value^)
 
     @inline(.always)
     def unsafe_write(
         self, var value: Self.T, /
     ) where (
         Self.mut
-        and Self.address_space == .generic
+        and (
+            Self.address_space == .generic
+            or conforms_to(Self.T, TrivialRegisterPassable)
+        )
         and conforms_to(Self.T, Movable)
     ):
-        """Write `value` into the pointer location, moving from `value`.
+        """Writes `value` into the pointer location, moving from `value`.
 
         The pointer memory location is assumed to contain uninitialized data,
         and consequently the current contents of this pointer are not
@@ -2537,6 +2611,10 @@ struct Pointer[
         `write()` instead: it overwrites safely, since there's no
         destructor that a previous value could leak.
 
+        Constraints:
+            The pointer must be mutable, and in the generic address space
+            unless `Self.T` conforms to `TrivialRegisterPassable`.
+
         Args:
             value: The value to emplace.
 
@@ -2547,19 +2625,27 @@ struct Pointer[
           already holds one overwrites it without running its destructor,
           leaking any resources it owned.
         """
-        __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
-        ) = (value^)
+        comptime if conforms_to(Self.T, TrivialRegisterPassable):
+            # SAFETY: The `where` clause requires `Self.mut`. Assigning over
+            # uninitialized memory is a plain store for a trivial `Self.T`.
+            self.unsafe_mut_cast[True]()[] = value
+        else:
+            __get_address_as_uninit_lvalue(
+                self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
+            ) = (value^)
 
     @inline(.always)
     def unsafe_write(
         self, *, copy: Self.T
     ) where (
         Self.mut
-        and Self.address_space == .generic
+        and (
+            Self.address_space == .generic
+            or conforms_to(Self.T, TrivialRegisterPassable)
+        )
         and conforms_to(Self.T, Copyable)
     ):
-        """Write a copy of `copy` into the pointer location.
+        """Writes a copy of `copy` into the pointer location.
 
         The pointer memory location is assumed to contain uninitialized data,
         and consequently the current contents of this pointer are not deinitialized
@@ -2568,6 +2654,10 @@ struct Pointer[
         When compared to calling the positional `unsafe_write()` overload with
         a value you copied yourself, this avoids an extra move on the callee
         side.
+
+        Constraints:
+            The pointer must be mutable, and in the generic address space
+            unless `Self.T` conforms to `TrivialRegisterPassable`.
 
         Args:
             copy: The value to copy.
@@ -2579,9 +2669,14 @@ struct Pointer[
           already holds one overwrites it without running its destructor,
           leaking any resources it owned.
         """
-        __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
-        ) = copy.copy()
+        comptime if conforms_to(Self.T, TrivialRegisterPassable):
+            # SAFETY: The `where` clause requires `Self.mut`. Assigning over
+            # uninitialized memory is a plain store for a trivial `Self.T`.
+            self.unsafe_mut_cast[True]()[] = copy
+        else:
+            __get_address_as_uninit_lvalue(
+                self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
+            ) = copy.copy()
 
     @inline(.always)
     def unsafe_write_move_from(

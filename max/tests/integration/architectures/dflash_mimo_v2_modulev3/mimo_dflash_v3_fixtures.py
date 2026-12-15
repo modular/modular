@@ -26,7 +26,6 @@ from collections import OrderedDict
 from collections.abc import Iterator
 from dataclasses import replace
 from functools import partial
-from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
@@ -78,7 +77,6 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _SpecDecodeModule,
 )
 from max.pipelines.speculative import (
-    DrafterExport,
     SpeculativeConfig,
     spec_adapters,
 )
@@ -538,12 +536,6 @@ def build_module(
     draft_config = DFlashMiMoV2DraftConfig(
         module=draft,
         sampleable_vocab_size=SAMPLEABLE,
-        drafter_export=DrafterExport(
-            directory=Path(),
-            target_layer_ids=list(draft.target_layer_ids),
-            num_speculative_tokens=DRAFTS,
-            spec_block_size=BLOCK,
-        ),
     )
     declared = len(devices) == 1
     return _SpecDecodeModule(

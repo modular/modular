@@ -90,7 +90,7 @@ def _monotonic_nanoseconds() -> Int:
 
 @inline(.always)
 def perf_counter() -> Float64:
-    """Return the value (in fractional seconds) of a performance counter, i.e.
+    """Returns the value (in fractional seconds) of a performance counter, i.e.
     a clock with the highest available resolution to measure a short duration.
     It does include time elapsed during sleep and is system-wide. The reference
     point of the returned value is undefined, so that only the difference
@@ -109,7 +109,7 @@ def perf_counter() -> Float64:
 
 @inline(.always)
 def perf_counter_ns() -> Int:
-    """Return the value (in nanoseconds) of a performance counter, i.e.
+    """Returns the value (in nanoseconds) of a performance counter, i.e.
     a clock with the highest available resolution to measure a short duration.
     It does include time elapsed during sleep and is system-wide. The reference
     point of the returned value is undefined, so that only the difference

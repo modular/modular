@@ -1,0 +1,4 @@
+package(default_visibility = ["//visibility:public"])
+
+# The wheels that ship this notice are built in `internal/packaging`.
+exports_files(["NOTICE"])

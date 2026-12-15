@@ -60,10 +60,6 @@ _EXTRA_DEPS = {
         "//max:builtin_kernels",
         "//max/kernels/test/common/top_token_test_utils",
     ],
-    "test_top_token_pieces_cpu.mojo": [
-        "//max:builtin_kernels",
-        "//max/kernels/test/common/top_token_test_utils",
-    ],
     "test_toppminp.mojo": ["//max:max_mojo"],
 }
 

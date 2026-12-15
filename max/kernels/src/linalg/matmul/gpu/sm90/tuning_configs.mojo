@@ -19,44 +19,27 @@ pre-tuned BF16 lookup table of kernel hyperparameters for specific
 
 from ..tile_scheduler import MatmulSchedule, RasterOrder
 from internal_utils import TuningConfig
-from std.builtin._enum import EnumLike
 from std.collections import OptionalReg
 from max.gpu.host.info import H100
 
 
-@fieldwise_init
-struct TuningGroup(EnumLike, Equatable, TrivialRegisterPassable, Writable):
-    var _value: Int32
+enum TuningGroup(Equatable, TrivialRegisterPassable, Writable):
+    """Identifies a group of SM90 matmul tuning configurations."""
 
-    comptime CORE = Self(0)
-    comptime MISCELLANEOUS = Self(1)
-    comptime INTERNVL = Self(2)
-    comptime LLAMA_3_3_70B = Self(3)
-    comptime GEMMA_3_27B = Self(4)
+    case CORE
+    """Core configurations."""
 
-    comptime _enum_case_names = ParameterList.Of[
-        "CORE".value,
-        "MISCELLANEOUS".value,
-        "INTERNVL".value,
-        "LLAMA_3_3_70B".value,
-        "GEMMA_3_27B".value,
-    ].values
+    case MISCELLANEOUS
+    """Miscellaneous configurations."""
 
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
+    case INTERNVL
+    """InternVL configurations."""
 
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
+    case LLAMA_3_3_70B
+    """Llama 3.3 70B configurations."""
 
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "TuningGroup has no payload"
+    case GEMMA_3_27B
+    """Gemma 3 27B configurations."""
 
 
 struct TuningConfigSM90(RegisterPassable, TuningConfig):
@@ -99,7 +82,7 @@ struct TuningConfigSM90(RegisterPassable, TuningConfig):
         schedule: MatmulSchedule = MatmulSchedule.NONE,
         splits: OptionalReg[Int] = None,
         raster_order: OptionalReg[RasterOrder] = None,
-        dispatch_group: TuningGroup = TuningGroup.CORE,
+        dispatch_group: TuningGroup = .CORE,
     ):
         self.M = M
         self.N = N
@@ -1223,7 +1206,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(1),
+            dispatch_group=.MISCELLANEOUS,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [57]
@@ -1243,7 +1226,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(1),
+            dispatch_group=.MISCELLANEOUS,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [58]
@@ -1263,7 +1246,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(1),
+            dispatch_group=.MISCELLANEOUS,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [59]
@@ -1287,7 +1270,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [60]
@@ -1311,7 +1294,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [61]
@@ -1335,7 +1318,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [62]
@@ -1359,7 +1342,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [63]
@@ -1383,7 +1366,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [64]
@@ -1407,7 +1390,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [65]
@@ -1431,7 +1414,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [66]
@@ -1455,7 +1438,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [67]
@@ -1479,7 +1462,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [68]
@@ -1503,7 +1486,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [69]
@@ -1527,7 +1510,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [70]
@@ -1551,7 +1534,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [71]
@@ -1575,7 +1558,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [72]
@@ -1599,7 +1582,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [73]
@@ -1623,7 +1606,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [74]
@@ -1647,7 +1630,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [75]
@@ -1671,7 +1654,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [76]
@@ -1695,7 +1678,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [77]
@@ -1719,7 +1702,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [78]
@@ -1743,7 +1726,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [79]
@@ -1767,7 +1750,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [80]
@@ -1791,7 +1774,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [81]
@@ -1815,7 +1798,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [82]
@@ -1839,7 +1822,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [83]
@@ -1863,7 +1846,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [84]
@@ -1887,7 +1870,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [85]
@@ -1911,7 +1894,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [86]
@@ -1935,7 +1918,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [87]
@@ -1959,7 +1942,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [88]
@@ -1983,7 +1966,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [89]
@@ -2007,7 +1990,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [90]
@@ -2031,7 +2014,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [91]
@@ -2055,7 +2038,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [92]
@@ -2079,7 +2062,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [93]
@@ -2103,7 +2086,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [94]
@@ -2127,7 +2110,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(2),
+            dispatch_group=.INTERNVL,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [95]
@@ -2151,7 +2134,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(3),
+            dispatch_group=.LLAMA_3_3_70B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [96]
@@ -2175,7 +2158,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if True else None,
-            dispatch_group=TuningGroup(3),
+            dispatch_group=.LLAMA_3_3_70B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [97]
@@ -2199,7 +2182,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(3),
+            dispatch_group=.LLAMA_3_3_70B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [98]
@@ -2223,7 +2206,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(3),
+            dispatch_group=.LLAMA_3_3_70B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [99]
@@ -2247,7 +2230,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(3),
+            dispatch_group=.LLAMA_3_3_70B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [100]
@@ -2267,7 +2250,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if True else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [101]
@@ -2287,7 +2270,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if True else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [102]
@@ -2307,7 +2290,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if True else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [103]
@@ -2327,7 +2310,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if True else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [104]
@@ -2347,7 +2330,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if True else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [105]
@@ -2367,7 +2350,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if True else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [106]
@@ -2387,7 +2370,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if True else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [107]
@@ -2407,7 +2390,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if True else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [108]
@@ -2427,7 +2410,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [109]
@@ -2447,7 +2430,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [110]
@@ -2467,7 +2450,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [111]
@@ -2487,7 +2470,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [112]
@@ -2507,7 +2490,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [113]
@@ -2527,7 +2510,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [114]
@@ -2547,7 +2530,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [115]
@@ -2567,7 +2550,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [116]
@@ -2587,7 +2570,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [117]
@@ -2607,7 +2590,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [118]
@@ -2627,7 +2610,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [119]
@@ -2647,7 +2630,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [120]
@@ -2667,7 +2650,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [121]
@@ -2687,7 +2670,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [122]
@@ -2707,7 +2690,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [123]
@@ -2727,7 +2710,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [124]
@@ -2747,7 +2730,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [125]
@@ -2767,7 +2750,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [126]
@@ -2787,7 +2770,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [127]
@@ -2807,7 +2790,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [128]
@@ -2827,7 +2810,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [129]
@@ -2847,7 +2830,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [130]
@@ -2867,7 +2850,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [131]
@@ -2887,7 +2870,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [132]
@@ -2907,7 +2890,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [133]
@@ -2927,7 +2910,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [134]
@@ -2947,7 +2930,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [135]
@@ -2967,7 +2950,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [136]
@@ -2987,7 +2970,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [137]
@@ -3007,7 +2990,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [138]
@@ -3027,7 +3010,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [139]
@@ -3047,7 +3030,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [140]
@@ -3067,7 +3050,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [141]
@@ -3087,7 +3070,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [142]
@@ -3107,7 +3090,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [143]
@@ -3127,7 +3110,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [144]
@@ -3147,7 +3130,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [145]
@@ -3167,7 +3150,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [146]
@@ -3187,7 +3170,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [147]
@@ -3207,7 +3190,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [148]
@@ -3227,7 +3210,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [149]
@@ -3247,7 +3230,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [150]
@@ -3267,7 +3250,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [151]
@@ -3287,7 +3270,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [152]
@@ -3307,7 +3290,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [153]
@@ -3327,7 +3310,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [154]
@@ -3347,7 +3330,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [155]
@@ -3367,7 +3350,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [156]
@@ -3387,7 +3370,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # Automatically generated from [max/kernels/src/linalg/matmul/gpu/sm90/tuning_table_bf16.yaml]
         # index: [157]
@@ -3407,7 +3390,7 @@ def _get_tuning_list_bf16[
             raster_order=OptionalReg[RasterOrder](
                 RasterOrder.AlongM
             ) if False else None,
-            dispatch_group=TuningGroup(4),
+            dispatch_group=.GEMMA_3_27B,
         ),
         # ----------------END-TUNING-LIST-BF16-SMALL----------------
     ]

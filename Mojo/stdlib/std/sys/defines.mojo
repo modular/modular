@@ -44,7 +44,7 @@ from std.collections.string.string_span import _get_kgen_string
 
 
 def is_defined[name: StaticString]() -> Bool:
-    """Return true if the named value is defined.
+    """Returns true if the named value is defined.
 
     Parameters:
         name: The name to test.
@@ -79,10 +79,10 @@ def _is_bool_like[val: StaticString]() -> Bool:
 
 
 def get_defined_bool[name: StaticString, default: Bool = False]() -> Bool:
-    """Get a boolean-valued define. If the name is not defined, return a default
-    value instead. If the name is defined this will return `True` if the value
-    is ("1", "true", "True", "TRUE", "on", "On", "ON") otherwise it will return
-    `False`.
+    """Gets a boolean-valued define. If the name is not defined, returns a
+    default value instead. If the name is defined this will return `True` if the
+    value is ("1", "true", "True", "TRUE", "on", "On", "ON") otherwise it will
+    return `False`.
 
     Parameters:
         name: The name of the define.
@@ -107,7 +107,7 @@ def get_defined_bool[name: StaticString, default: Bool = False]() -> Bool:
 
 
 def get_defined_int[name: StaticString]() -> Int:
-    """Try to get an integer-valued define. Compilation fails if the
+    """Tries to get an integer-valued define. Compilation fails if the
     name is not defined.
 
     Parameters:
@@ -126,8 +126,8 @@ def get_defined_int[name: StaticString]() -> Int:
 
 
 def get_defined_int[name: StaticString, default: Int]() -> Int:
-    """Try to get an integer-valued define. If the name is not defined,
-    return a default value instead.
+    """Tries to get an integer-valued define. If the name is not defined,
+    returns a default value instead.
 
     Parameters:
         name: The name of the define.
@@ -165,7 +165,7 @@ def get_defined_int[name: StaticString, default: Int]() -> Int:
 
 
 def get_defined_string[name: StaticString]() -> StaticString:
-    """Try to get a string-valued define. Compilation fails if the
+    """Tries to get a string-valued define. Compilation fails if the
     name is not defined.
 
     Parameters:
@@ -185,8 +185,8 @@ def get_defined_string[name: StaticString]() -> StaticString:
 def get_defined_string[
     name: StaticString, default: StaticString
 ]() -> StaticString:
-    """Try to get a string-valued define. If the name is not defined,
-    return a default value instead.
+    """Tries to get a string-valued define. If the name is not defined,
+    returns a default value instead.
 
     Parameters:
         name: The name of the define.
@@ -203,8 +203,8 @@ def get_defined_string[
 
 
 def get_defined_dtype[name: StaticString, default: DType]() -> DType:
-    """Try to get a DType-valued define. If the name is not defined,
-    return a default value instead.
+    """Tries to get a DType-valued define. If the name is not defined,
+    returns a default value instead.
 
     Parameters:
         name: The name of the define.

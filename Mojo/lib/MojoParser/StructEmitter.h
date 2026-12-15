@@ -98,20 +98,8 @@ public:
   /// provided fnDecl is marked erroneous. Otherwise returns success().
   LogicalResult populateDefaultedTraitFunction(DefASTDecl &fnDecl);
 
-  /// Add a attribute initializer method for this struct with a body.
+  /// Synthesize an initializer that takes ownership of each field operand.
   FnOp synthesizeFieldwiseInit();
-
-  /// This synthesizes an __init__ method that accepts values for every field of
-  /// a struct, making it easy for external clients to initialize it.
-  /// The `injectedFields` argument can be specified when creating an init
-  /// method for memory-only types where not all fields are initialized, though
-  /// this requires manual modification of the returned FnOp to initialize any
-  /// omitted fields.
-  FnOp synthesizeFieldwiseInit(ArrayRef<Type> argTypes,
-                               ArrayRef<ArgConvention> argConventions,
-                               PogListAttr argListAttrs,
-                               // None or Self if register passable.
-                               ASTType litReturnType);
 
   /// Create a FnOp within the scope of the given Struct. The body is not
   /// populated. `suffix` is appended to the mangled function name.

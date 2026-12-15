@@ -27,7 +27,6 @@ from builtin_kernels.rowwise_reductions import (
     top_token_columns,
     TopTokenColumns,
     TopTokenLogitColumns,
-    TopTokenPiecesColumns,
 )
 
 from max.gpu.host import DeviceContext
@@ -1128,43 +1127,3 @@ struct TopTokenLogitOp:
             Error: If `output` does not have shape `[rows, 1]`.
         """
         _top_token_execute[TopTokenLogitColumns](output, input, ctx)
-
-
-@extensibility.register("spec.top_token_pieces")
-struct TopTokenPiecesOp:
-    """Registers the `spec.top_token_pieces` graph op.
-
-    Reduces each row of a `[rows, vocab]` logits tensor to the three
-    pieces a vocabulary-sharded greedy drafter allgathers — the row
-    max, the lowest index of the max plus `start`, and the excluded
-    mass — one launch per call on CPU and GPU. Masked `-inf` logits
-    contribute nothing; a row whose only finite logit is the top
-    leaves an excluded mass of zero.
-    """
-
-    @staticmethod
-    def execute[
-        start: Int,
-        _trace_name: StaticString,
-    ](
-        output: Some[Output & Tensor],
-        input: Some[Input & Fused & LoadAccess & Tensor],
-        ctx: DeviceContext,
-    ) raises:
-        """Executes the `spec.top_token_pieces` graph op.
-
-        Parameters:
-            start: The shard's start in the joined vocabulary, added
-                to each row's local max index.
-            _trace_name: Name used for tracing and debugging.
-
-        Args:
-            output: Output tensor of shape `[rows, 3]` receiving the
-                per-row pieces.
-            input: Logits tensor of shape `[rows, vocab]`.
-            ctx: Device context used to enqueue the kernel.
-
-        Raises:
-            Error: If `output` does not have shape `[rows, 3]`.
-        """
-        _top_token_execute[TopTokenPiecesColumns[start]](output, input, ctx)

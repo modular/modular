@@ -41,7 +41,7 @@ struct DefaultHashBuilder[H: Hasher & Defaultable & Deinitable](
     """Type of the produced Hasher."""
 
     def build_hasher(self) -> Self.Hasher:
-        """Produce the hasher by default initialization.
+        """Produces the hasher by default initialization.
 
         Returns:
             A new defaulted hasher.
@@ -59,7 +59,7 @@ trait HasherBuilder:
     """Type of the produced hasher."""
 
     def build_hasher(self) -> Self.Hasher:
-        """Construct the hasher.
+        """Constructs the hasher.
 
         Returns:
             The hasher.
@@ -67,7 +67,7 @@ trait HasherBuilder:
         ...
 
     def hash[T: Hashable](self, hashable: T) -> UInt64:
-        """Hash a value using a newly constructed hasher.
+        """Hashes a value using a newly constructed hasher.
 
         Parameters:
             T: Type of hashable.
@@ -109,7 +109,7 @@ trait Hasher:
         ...
 
     def update(mut self, value: ImmSpan[Byte, _]):
-        """Update the hash with a value.
+        """Updates the hash with a value.
 
         Args:
             value: The value to incorporate into the hash.

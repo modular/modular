@@ -625,7 +625,7 @@ struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
     def _into_allocation(
         deinit self,
     ) -> Allocation[Self.T, alignment=Self.alignment]:
-        """Return the underlying `Allocation`."""
+        """Returns the underlying `Allocation`."""
         return self._alloc^
 
     # Forming a view does not change the allocation, so a call through a

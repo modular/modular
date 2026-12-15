@@ -149,6 +149,7 @@ from ..module_registration import (
 )
 from ..pipeline_parallel import PipelinedModel
 from ..pipeline_stage import PipelineStage
+from ..registration_dfly import NoOwnKvDraftConfig
 from ..registration_draft import (
     DraftRegistration,
     RegisteredDraftBuilder,
@@ -164,7 +165,13 @@ from ..registration_runtime import (
 )
 from ..shape_dispatch import StepLimits
 from ..utils import CompilationTimer, start_checkpoint_prefetch
-from ..vision_encoder_cache import SupportsVisionEncoding, VisionEncodeResult
+from ..vision_encoder_cache import (
+    SupportsPooledVisionMetrics,
+    SupportsVisionEncoding,
+    VideoEncoderMetrics,
+    VisionEncodeResult,
+    VisionEncoderMetrics,
+)
 from ..weight_transform import (
     CheckpointRole,
     WeightEntry,
@@ -183,7 +190,6 @@ __all__ = [
     "_UnifiedSpecDecodeModelMixin",
     "build_spec_graph",
     "extra_output_count",
-    "legacy_spec_pair",
     "pairing_draft_architecture_name",
     "route_per_row_verify_layout_error",
     "route_verifies_per_row",
@@ -243,8 +249,7 @@ class _UnifiedSpecDecodeModelMixin:
         """
         outputs = self._spec_decode_model.output_metadata
         skip = extra_output_count(self.pipeline_config)
-        # One distribution, or one per replica under
-        # draft_probs_layout="replica".
+        # One distribution, or one per data-parallel replica.
         if len(outputs) < 4 + skip:
             return None
         shape = outputs[3 + skip].shape
@@ -684,7 +689,6 @@ def spec_decode_architecture(
             method in proposers.BLOCK_METHODS
             and base.supports_spec_decode_mixed_batches
         ),
-        per_row_sampling_acceptance=draft.per_row_sampling_acceptance,
     )
 
 
@@ -749,49 +753,10 @@ def _adapter_arch(target_arch: str, target: SupportedArchitecture) -> str:
     return target.name
 
 
-_LEGACY_DRAFT_PAIRS: Mapping[
-    tuple[str, str], tuple[str, SpeculativeMethod | None]
-] = {
-    ("MiniMaxM3SparseForConditionalGeneration", "DSparkMiniMaxDraftModel"): (
-        "UnifiedDSparkMiniMaxM3SparseForConditionalGeneration",
-        "dspark",
-    ),
-    ("MiniMaxM3SparseForConditionalGeneration", "LlamaForCausalLMEagle3"): (
-        "Eagle3MHAMiniMaxM3SparseForConditionalGeneration",
-        None,
-    ),
-}
-_LEGACY_SELF_DRAFT_PAIRS: Mapping[tuple[str, str], str] = {
-    ("MiniMaxM3SparseForConditionalGeneration", "mtp"): (
-        "UnifiedMTPMiniMaxM3SparseForConditionalGeneration"
-    ),
-}
-
-
-def legacy_spec_pair(
-    target_arch: str, method: str | None, draft_arch: str | None
-) -> tuple[str | None, SpeculativeMethod | None]:
-    """Returns the legacy pair's runtime architecture and required method."""
-    if draft_arch is not None:
-        return _LEGACY_DRAFT_PAIRS.get((target_arch, draft_arch), (None, None))
-    if method is None:
-        return None, None
-    return _LEGACY_SELF_DRAFT_PAIRS.get((target_arch, method)), None
-
-
 def _route_adapter_arch(
-    target_arch: str,
-    method: str,
-    draft_arch: str | None,
-    *,
-    prefer_module_v3: bool,
+    target_arch: str, draft_arch: str | None, *, prefer_module_v3: bool
 ) -> str:
     """Resolves the adapter name before the export builds the pipeline."""
-    pair_arch, required_method = legacy_spec_pair(
-        target_arch, method, draft_arch
-    )
-    if pair_arch is not None and required_method in (None, method):
-        return pair_arch
     target = _target_architecture(target_arch, prefer_module_v3, draft_arch)
     return target_arch if target is None else _adapter_arch(target_arch, target)
 
@@ -816,7 +781,7 @@ def route_verifies_per_row(
     """
     return spec_adapters.verifies_per_row(
         _route_adapter_arch(
-            target_arch, method, draft_arch, prefer_module_v3=prefer_module_v3
+            target_arch, draft_arch, prefer_module_v3=prefer_module_v3
         ),
         method,
         data_parallel_degree=data_parallel_degree,
@@ -841,12 +806,14 @@ def route_per_row_verify_layout_error(
 
     It answers before the pipeline is built, from the target variant the
     build would pick; a route with no adapter, or whose adapter declares
-    no layout rule, serves every layout.
+    no layout rule, serves every layout. The answer comes from the
+    method's own adapter, not the trunk's.
     """
     return spec_adapters.per_row_verify_layout_error(
         _route_adapter_arch(
-            target_arch, method, draft_arch, prefer_module_v3=prefer_module_v3
+            target_arch, draft_arch, prefer_module_v3=prefer_module_v3
         ),
+        method,
         data_parallel_degree=data_parallel_degree,
         hisparse=hisparse,
         decode_context_parallel_degree=decode_context_parallel_degree,
@@ -980,6 +947,27 @@ def _with_num_draft_tokens(
     )
 
 
+def _replayed_windows(
+    params: CacheLeafParamInterface,
+) -> CacheLeafParamInterface:
+    """Marks every window cache of a draft's KV params tree replayed.
+
+    See :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.replayed_window`.
+    """
+    if isinstance(params, KVCacheParams):
+        if params.window_size is None or params.request_private:
+            return params
+        return replace(params, replayed_window=True)
+    if not isinstance(params, MultiKVCacheParams):
+        return params
+    return MultiKVCacheParams.from_params(
+        {
+            name: _replayed_windows(child)
+            for name, child in params.children.items()
+        }
+    )
+
+
 def _kv_tree(
     pipeline_config: PipelineConfig,
     pairing: _Pairing,
@@ -990,22 +978,30 @@ def _kv_tree(
     The draft's params are its own config's, on the target's devices, page
     size and cache dtype, which the shared pool requires. A draft whose
     config has none reads and writes the target's leaves, so the tree has
-    no draft child.
+    no draft child. A block draft writes its KV at a position from the
+    target's state there and reads its window only from the prompt end on,
+    so an artifact records its window caches replayed; MAX Serve's KV
+    manager shares every window.
     """
     pool = _first_leaf(target_kv)
-    draft_kv = _config_cls(pairing.draft).construct_kv_params(
-        _draft_checkpoint(pipeline_config).huggingface_config,
-        pipeline_config,
-        list(pool.devices),
-        # Only the target's latent offloads to a HiSparse host mirror; the
-        # draft's cache stays resident.
-        pipeline_config.model.kv_cache.model_copy(
-            update={
-                "kv_cache_page_size": pool.page_size,
-                "hisparse_offload": False,
-            }
-        ),
-        pool.dtype,
+    config_cls = _config_cls(pairing.draft)
+    draft_kv = (
+        None
+        if issubclass(config_cls, NoOwnKvDraftConfig)
+        else config_cls.construct_kv_params(
+            _draft_checkpoint(pipeline_config).huggingface_config,
+            pipeline_config,
+            list(pool.devices),
+            # Only the target's latent offloads to a HiSparse host mirror; the
+            # draft's cache stays resident.
+            pipeline_config.model.kv_cache.model_copy(
+                update={
+                    "kv_cache_page_size": pool.page_size,
+                    "hisparse_offload": False,
+                }
+            ),
+            pool.dtype,
+        )
     )
     # Every leaf is stamped with the draft width; the pool adds a block
     # draft's extra slot itself. A draft whose block outgrows the width it
@@ -1016,6 +1012,10 @@ def _kv_tree(
             {TARGET_KV: _with_num_draft_tokens(target_kv, width)}
         )
     width = max(width, _first_leaf(draft_kv).num_draft_tokens)
+    speculative = pipeline_config.speculative
+    assert speculative is not None
+    if pipeline_config.artifact_export and speculative.is_block_draft():
+        draft_kv = _replayed_windows(draft_kv)
     return MultiKVCacheParams.from_params(
         {
             TARGET_KV: _with_num_draft_tokens(target_kv, width),
@@ -1473,6 +1473,26 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
         assert isinstance(self._target_batching, SupportsVisionEncoding)
         return self._target_batching
 
+    def pop_vision_metrics(self) -> VisionEncoderMetrics | None:
+        """Returns and clears the target batching's image encoder metrics.
+
+        ``None`` when the target's batching counts none.
+        """
+        batching = self._target_batching
+        if isinstance(batching, SupportsPooledVisionMetrics):
+            return batching.pop_vision_metrics()
+        return None
+
+    def pop_video_metrics(self) -> VideoEncoderMetrics | None:
+        """Returns and clears the target batching's video encoder metrics.
+
+        ``None`` when the target's batching counts none.
+        """
+        batching = self._target_batching
+        if isinstance(batching, SupportsPooledVisionMetrics):
+            return batching.pop_video_metrics()
+        return None
+
     def prepare_initial_token_inputs(
         self,
         replica_batches: Sequence[Sequence[TextContext]],
@@ -1620,11 +1640,7 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
                 np.array([0, len(lengths)], dtype=np.int64)
             )
         if context_lengths is None:
-            # Under tensor parallelism every device takes the one replica's.
-            devices = len(self.runtime.devices)
-            context_lengths = self._context_lengths.update(
-                list(replica_batches) * (devices // len(replica_batches))
-            )
+            context_lengths = self._context_lengths.update(replica_batches)
         return _Inputs(
             tokens=target.tokens,
             input_row_offsets=target.input_row_offsets,
@@ -1655,11 +1671,19 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
         """Each device's context length, for a target's batching without them.
 
         A registered decoder's batching keeps one per replica, and only for
-        the graph it serves alone.
+        the graph it serves alone. Each replica's length fills its devices,
+        which sit in a row on the mesh, and takes the dtype the graph declares
+        it in.
         """
+        spec = self.spec_config.input_spec
+        assert spec is not None, "the unified graph has not been built"
+        model = self.runtime.pipeline_config.model
+        replicas = max(1, model.data_parallel_degree)
         return BatchContextLengths(
-            len(self.runtime.devices),
-            self.runtime.pipeline_config.model.kv_cache.kv_cache_page_size,
+            replicas,
+            model.kv_cache.kv_cache_page_size,
+            devices_per_replica=len(self.runtime.devices) // replicas,
+            dtype=DType.uint32 if spec.total_context_length else DType.int32,
         )
 
     @cached_property
@@ -1792,18 +1816,9 @@ class SpecDecodePipelineModel(
         del arch
         return _Pairing.from_pipeline_config(config).target
 
-    drafter_export: object | None = None
-    """What the graph bakes in of a draft that records it, which an export's
-    sidecar carries (Mach's ``gen_mef`` reads it)."""
-    export_input_types: Sequence[TensorType | BufferType] = ()
-    """The fused graph's declared inputs. The compiled graph drops their
-    devices and symbolic dimensions, which an export's sidecar keeps."""
-    export_acceptance_mode: str | None = None
-    """The rule the fused graph verifies with; an export's sidecar must
-    record the same."""
     export_synthetic_acceptance_length: float | None = None
     """The mean accepted length a synthetic verdict targets, or ``None`` when
-    the fused graph verifies for real; an export's sidecar records it."""
+    the fused graph verifies for real; the export records it."""
     replay_model: Model | None = None
     """The replay graph, compiled beside :attr:`model` and sharing its
     weights, when the target's adapter enables one."""
@@ -1864,8 +1879,7 @@ class SpecDecodePipelineModel(
         """
         outputs = self.model.output_metadata
         skip = extra_output_count(self.pipeline_config)
-        # One distribution, or one per replica under
-        # draft_probs_layout="replica".
+        # One distribution, or one per data-parallel replica.
         if len(outputs) < 4 + skip:
             return None
         shape = outputs[3 + skip].shape
@@ -1982,8 +1996,7 @@ class SpecDecodePipelineModel(
     def verify_commits_long_rows(self) -> bool:
         """Whether the verify commits a long row in every recurrent leaf.
 
-        A long row is longer than the verify window. An export's sidecar carries
-        this (Mach's ``gen_mef`` reads it).
+        A long row is longer than the verify window. The export records this.
         """
         speculative = self.pipeline_config.speculative
         assert speculative is not None
@@ -2138,8 +2151,6 @@ class SpecDecodePipelineModel(
         if spec.input_tree is not None:
             self._batching.bind_input_tree(spec.input_tree)
         config.input_spec = spec.input_spec
-        self.export_input_types = spec.input_types
-        self.export_acceptance_mode = spec.acceptance_mode
         self.export_synthetic_acceptance_length = (
             spec.synthetic_acceptance_length
         )
@@ -2264,12 +2275,6 @@ class SpecDecodePipelineModel(
             self.huggingface_config.get_text_config(),
             reads.layer_ids,
         )
-        if registration is None:
-            self.drafter_export = getattr(draft_config, "drafter_export", None)
-        elif registration.drafter_export is not None:
-            self.drafter_export = registration.drafter_export(
-                draft_context, draft_config
-            )
         # The target verifies every row the driver scores, and returns the
         # hidden states the draft reads.
         hidden_states = reads.mode
@@ -2410,12 +2415,6 @@ class SpecGraph:
     weights_registry: dict[str, Any]
     """The loaded weights, empty for a graph built without them."""
     input_spec: SpecDecodeInputTypeSpec
-    input_types: Sequence[TensorType | BufferType]
-    """The declared inputs. The compiled graph drops their devices and
-    symbolic dimensions."""
-    acceptance_mode: str
-    """The acceptance the built driver verifies with, for the export's
-    sidecar cross-check."""
     synthetic_acceptance_length: float | None
     """The mean accepted length the driver's synthetic verdict targets, or
     ``None`` when it verifies for real."""
@@ -2515,8 +2514,6 @@ def build_spec_graph(
         graph=graph,
         weights_registry=weights_registry,
         input_spec=nn_model.input_spec,
-        input_types=call.input_types,
-        acceptance_mode=call.acceptance_mode,
         synthetic_acceptance_length=call.synthetic_acceptance_length,
         input_tree=call.input_tree,
     )
@@ -2540,11 +2537,6 @@ class _DriverCall:
     boundary_types: Sequence[TensorType]
     """A later pipeline stage's boundary inputs, the trailing inputs before
     the replay graph's own."""
-    acceptance_mode: str = ""
-    """The acceptance the built driver verifies with, ``"greedy"`` or
-    ``"stochastic"``: what the export's sidecar records, read off the
-    driver's own sampler so a builder that pins a mode the flag disagrees
-    with fails the export's cross-check."""
     synthetic_acceptance_length: float | None = None
     """The mean accepted length the driver's synthetic verdict targets, or
     ``None`` when it verifies for real."""
@@ -2798,9 +2790,10 @@ def _input_type_spec(
     Two of them are the target *adapter's* to declare rather than the
     caller's: where its trace places the signal buffers, and whether it
     declares the expert-parallel collectives on an undistributed signature
-    (an EP target at one attention replica). A spec built anywhere else has
-    to go through this, or it can silently disagree with the graph the driver
-    declares.
+    (an EP target at one attention replica). A registered decoder that takes
+    each device's total context length, as it declares serving alone, takes
+    it in the fused graph too. A spec built anywhere else has to go through
+    this, or it can silently disagree with the graph the driver declares.
 
     Args:
         pipeline_config: The pipeline's config, for the data-parallel degree and
@@ -2853,6 +2846,9 @@ def _input_type_spec(
         ),
         ep_tail=ep_tail,
         ep_tail_arity=ep_tail_arity if ep_tail else 0,
+        total_context_length=getattr(
+            type(target), "takes_total_context_length", False
+        ),
     )
 
 
@@ -3028,14 +3024,6 @@ def _driver_call(
         penalties=penalties,
         input_types=input_types,
         boundary_types=boundary_types,
-        # Read off the driver's own sampler, not the flag: a builder that
-        # pins an acceptance mode the flag disagrees with fails the export's
-        # cross-check rather than writing a sidecar that misrecords it.
-        acceptance_mode=(
-            "stochastic"
-            if nn_model.acceptance_sampler.use_stochastic
-            else "greedy"
-        ),
         synthetic_acceptance_length=(
             nn_model.acceptance_sampler.synthetic_acceptance_length
         ),
@@ -3079,6 +3067,17 @@ class _SpecDecodeVisionPipelineModel(SpecDecodePipelineModel):
         return target.vision_preprocess_video_spec_for(
             self.pipeline_config, config.target
         )
+
+    def pop_vision_metrics(self) -> VisionEncoderMetrics | None:
+        """Returns and clears the target's image encoder metrics."""
+        return self._batching.pop_vision_metrics()
+
+    def pop_video_metrics(self) -> VideoEncoderMetrics | None:
+        """Returns and clears the target's video encoder metrics.
+
+        The pipeline reads video metrics only from its model.
+        """
+        return self._batching.pop_video_metrics()
 
     @traced
     def load_model(self, session: InferenceSession) -> Model:
@@ -3260,8 +3259,6 @@ class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
         if call.input_tree is not None:
             self._batching.bind_input_tree(call.input_tree)
         config.input_spec = call.driver.input_spec
-        self.export_input_types = call.input_types
-        self.export_acceptance_mode = call.acceptance_mode
         self.export_synthetic_acceptance_length = (
             call.synthetic_acceptance_length
         )
@@ -3321,11 +3318,6 @@ class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
                 GraphRole.SPEC_DECODER: compiled,
             }
         config.input_spec = call.driver.input_spec
-        self.export_input_types = tree.leaves(
-            traced.input_tree,
-            leaf=lambda v: isinstance(v, (TensorType, BufferType)),
-        )
-        self.export_acceptance_mode = call.acceptance_mode
         limits = traced.step_limits
         assert limits is None or isinstance(limits, StepLimits)
         self.step_limits = limits

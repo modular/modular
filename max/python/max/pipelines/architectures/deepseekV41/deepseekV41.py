@@ -33,9 +33,11 @@ from max.nn._graph_ops.data_parallel import split_batch_replicated
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.common_layers.linear import ColumnParallelLinear
+from max.nn.common_layers.lm_head import gather_replica_rows
 from max.nn.ep import EPBuffers
 from max.nn.ep import init as ep_init
 from max.nn.ep_config import EPConfig
+from max.nn.hyper_connection import mhc_final_collapse
 from max.nn.kv_cache import (
     KVCacheInputsPerDevice,
     MultiKVCacheParams,
@@ -47,7 +49,6 @@ from max.nn.sequential import ModuleList
 from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.data_parallel import (
     gather_last_tokens,
-    gather_replica_rows,
     replica_mapping,
     replica_rows_mapping,
 )
@@ -80,9 +81,14 @@ from .layers.attention import (
     mask_padded_positions,
     row_ids,
 )
-from .layers.block import DecoderLayer, leaf_values, slot_constants
+from .layers.block import (
+    SELECTING_GROUPS,
+    DecoderLayer,
+    leaf_values,
+    slot_constants,
+)
 from .layers.engram import Engram, join_engram_side_stream
-from .layers.mhc import mhc_final_collapse, mhc_identity_writeback, mhc_post
+from .layers.mhc import mhc_identity_writeback, mhc_post
 from .layers.norm import RMSNorm
 from .layers.rope import RopeParams
 from .model_config import (
@@ -985,7 +991,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
             )
         return stream, pre
 
-    def _run_trunk(
+    def run_trunk(
         self,
         b: Batch,
         stream: Tensor,
@@ -1184,7 +1190,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
                 taps[layer.layer_id] = _hc_mean(entry)
             # A selection's owner also built the group's index list: it is
             # the last of the layer's produced values.
-            if layer.group in ("full_r2", "full_r1_cand", "reindex_r1"):
+            if layer.group in SELECTING_GROUPS:
                 selection["index_list"] = produced[-1]
             if layer.group == "full_r2":
                 selection["top_k_r2"] = produced[0]
@@ -1283,7 +1289,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
     def run_trunk_with_taps(
         self, b: Batch, stream: Tensor, pre: Tensor
     ) -> tuple[Tensor, Tensor, Tensor]:
-        """:meth:`_run_trunk`, also returning the DSpark taps.
+        """:meth:`run_trunk`, also returning the DSpark taps.
 
         Returns:
             ``(stream, pre, taps)`` with ``taps`` the hc-mean of the stream
@@ -1291,7 +1297,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
             concatenated in that order: ``[rows, hidden * n_taps]``.
         """
         tap_ids = validate_dspark_taps(self.config)
-        stream, pre, taps = self._run_trunk(b, stream, pre, tap_ids)
+        stream, pre, taps = self.run_trunk(b, stream, pre, tap_ids)
         assert taps is not None
         # The trunk captures in layer order; ``main_proj`` was trained on
         # the configured order.
@@ -1381,7 +1387,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
             ),
         )
         stream, pre = self.embed_stream(b)
-        stream, pre, _ = self._run_trunk(b, stream, pre, ())
+        stream, pre, _ = self.run_trunk(b, stream, pre, ())
         hidden = mhc_final_collapse(stream, pre)
         return self._outputs(
             hidden, b.row_offsets, return_n_logits, live_ends=b.live_ends

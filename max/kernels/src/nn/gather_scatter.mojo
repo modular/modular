@@ -20,7 +20,6 @@ from layout import (
     UNKNOWN_VALUE,
     row_major,
 )
-from std.builtin._enum import EnumLike
 from std.collections.string.string_span import get_static_string
 from std.math import align_down, ceildiv, iota
 from std.sys import align_of, bit_width_of, simd_width_of, size_of
@@ -1081,47 +1080,21 @@ def _gather_impl[
 # ===-----------------------------------------------------------------------===#
 
 
-@fieldwise_init
-struct ScatterOobIndexStrategy(
-    EnumLike, Equatable, ImplicitlyCopyable, Writable
-):
+enum ScatterOobIndexStrategy(Equatable, ImplicitlyCopyable, Writable):
     """Valid indices are within the range [-dim_size, dim_size). Indices which
     fall outside of that can be handled using different strategies. Note that
     negative indices are allowed in order to support negative relative indexing.
        Eg: x[-1] == x[dim_size - 1].
     """
 
-    var _value: Int32
-
-    comptime UNDEFINED = Self(0)
+    case UNDEFINED
     """Users must not pass in invalid indices. If passed, the scatter method may
     raise an error or return undefined results. Today, the scatter_nd kernel uses
     `_unsafe_normalize_neg_index` which will render the output contents invalid."""
 
-    comptime SKIP = Self(1)
+    case SKIP
     """Users may pass in indices outside of the range [-dim_size, dim_size). In
     which case the corresponding update will be skipped."""
-
-    comptime _enum_case_names = ParameterList.Of[
-        "UNDEFINED".value,
-        "SKIP".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "ScatterOobIndexStrategy has no payload"
 
 
 @inline(.always)

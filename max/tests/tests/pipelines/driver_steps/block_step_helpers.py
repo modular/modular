@@ -142,10 +142,8 @@ def _per_row_driver(
                 Tensor.from_graph_value(logits),
                 Tensor.from_graph_value(batch.merged_offsets),
                 Tensor.from_graph_value(batch.verify_lengths),
-                None,
                 Tensor.from_graph_value(batch.return_n_logits),
                 mesh,
-                1,
                 live_ends=Tensor.from_graph_value(batch.merged_live_ends),
             )
         gathered = rows.local_shards[0].graph_values[0]
@@ -159,6 +157,7 @@ def _per_row_driver(
         _bitmask_side_stream=False,
         _skips_draft_rows=False,
         _sampled=False,
+        _replica_verify=False,
         _replica_probs=False,
         _ctx_at_draft_cache_length=False,
         block_size=PER_ROW_K + 1,

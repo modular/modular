@@ -254,6 +254,8 @@ transformNonResultValue(Transform *transform, unsigned operandIndex,
 
   Type type = transform->typeOfValueAt(operandIndex);
   ArgConvention convention = conventions[argConventionIndex];
+  if (convention == ArgConvention::DeinitReg)
+    conventions[argConventionIndex] = convention = ArgConvention::OwnedReg;
   const TargetLowering *lowering = nullptr;
   if (transform->target) {
     ErrorOr<const TargetLowering *> loweringOr =

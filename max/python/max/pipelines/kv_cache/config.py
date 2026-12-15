@@ -563,7 +563,7 @@ class KVCacheConfig(ConfigModel):
                 pages instead of sharing them (see
                 :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.request_private`).
             replayed_window: Whether the window cache is a drafter's, which a
-                prefix hit rebuilds by replay (see
+                prefix hit needs only from the prompt end on (see
                 :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.replayed_window`).
 
         Returns:

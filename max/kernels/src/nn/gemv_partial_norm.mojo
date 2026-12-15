@@ -59,7 +59,7 @@ from max.gpu.memory import cp_async_bulk_prefetch
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 
@@ -570,9 +570,11 @@ def _gemv_partial_norm_fused[
         Int32(k),
         Int32(n_normed),
         Int32(num_normed_blocks),
-        grid_dim=(1, num_blocks),
-        block_dim=num_threads,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=(1, num_blocks),
+            block_dim=num_threads,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 

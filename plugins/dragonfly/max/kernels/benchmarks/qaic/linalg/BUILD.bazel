@@ -1,0 +1,159 @@
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
+load("//plugins/dragonfly/bazel:mojo_dragonfly_binary.bzl", "mojo_dragonfly_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+# QAIC matmul benchmark. Mirrors the monorepo layout
+# (max/kernels/benchmarks/gpu/linalg/bench_matmul.mojo) and drives the
+# canonical fp16 matmul from //max/kernels/src/qaic via the ctx API.
+mojo_dragonfly_binary(
+    name = "bench_matmul",
+    srcs = ["bench_matmul.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    deps = [
+        "//max:internal_utils",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+# fp16 packed-crouton (b_packed) vs MXFP6-compressed (b_mxfp6) B-tile
+# comparison for MATMUL_GENERIC_KIND — see the module docstring.
+mojo_dragonfly_binary(
+    name = "bench_matmul_mxfp6",
+    srcs = ["bench_matmul_mxfp6.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+# MXFP6 chunk-decompress element order + unpack throughput, no DMA in the
+# timed window — see the module docstring.
+mojo_dragonfly_binary(
+    name = "bench_mxfp6_unpack",
+    srcs = ["bench_mxfp6_unpack.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+# MXFP6 decode GEMV vs the tiled MXFP6 matmul at the real decode shapes.
+mojo_dragonfly_binary(
+    name = "bench_gemv_mxfp6",
+    srcs = ["bench_gemv_mxfp6.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+# Where the batched MXFP6 GEMV stops beating the tiled matmul, in M and in N —
+# the evidence behind the adapter's `_GEMV_MXFP6_BATCH_*` band.
+mojo_dragonfly_binary(
+    name = "bench_gemv_mxfp6_batched",
+    srcs = ["bench_gemv_mxfp6_batched.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+# The batched MXFP8 GEMV's M sweep at the decode projections, with a bit-for-bit
+# check against one-row launches.
+mojo_dragonfly_binary(
+    name = "bench_gemv_mxfp8_batched",
+    srcs = ["bench_gemv_mxfp8_batched.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    deps = [
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+filegroup(
+    name = "kbench_configs",
+    srcs = ["bench_matmul.yaml"],
+)
+
+# Fixed costs of DMA submits and waits, thread syncs, the all-core barrier and
+# scalar DDR access, the pieces a decode layer's short phases are made of.
+mojo_dragonfly_binary(
+    name = "bench_device_primitives",
+    srcs = ["bench_device_primitives.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    deps = [
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+# In-kernel `qshim_mmap`/`qshim_unmap` cost of a deferred-map buffer's
+# regions, at the sizes a decode layer's routed experts take.
+mojo_dragonfly_binary(
+    name = "bench_device_mmap",
+    srcs = ["bench_device_mmap.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    # Drives JIT buffers or QCCL through the legacy host API.
+    legacy_only = True,
+    deps = [
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+# Fixed cost of an explicit-descriptor launch against the number and size of
+# the buffer ranges it maps.
+mojo_dragonfly_binary(
+    name = "bench_launch_mapping",
+    srcs = ["bench_launch_mapping.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    # Drives JIT buffers or QCCL through the legacy host API.
+    legacy_only = True,
+    deps = [
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+# DDR -> VTCM streaming rate by transfer size, depth and layout, the way
+# decode GEMVs stream their weights.
+mojo_dragonfly_binary(
+    name = "bench_dma_stream",
+    srcs = ["bench_dma_stream.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    deps = [
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/benchmarks/qaic/utimer",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
+# `gelu_gate_up_prod_kernel` per launch on every core, at Gemma4 31B's MLP
+# width — see the module docstring.
+mojo_dragonfly_binary(
+    name = "bench_gelu_gate_up_prod",
+    srcs = ["bench_gelu_gate_up_prod.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    deps = [
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)

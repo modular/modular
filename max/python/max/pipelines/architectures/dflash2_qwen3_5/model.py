@@ -37,9 +37,9 @@ from transformers import AutoConfig
 
 from .dflash2_qwen3_5 import DFlash2Qwen3_5
 from .model_config import (
-    DRAFT_SLIDING_WINDOW,
     DFlash2Qwen3_5Config,
     Llama3Config,
+    draft_cache_window,
     parse_dflash2_draft_hf_config,
 )
 
@@ -61,14 +61,13 @@ class DFlash2Qwen3_5ArchConfig(Llama3Config):
         *,
         allow_kv_head_replication: bool = False,
     ) -> KVCacheParams:
-        """Builds the draft's bounded KV leaf from its own geometry.
+        """Builds the draft's KV leaf from its own geometry.
 
         Two things differ from the target's leaf and neither can be
         inherited: the drafter's dtype (its K/V projections are bf16 whatever
-        the target's cache is) and its window. The window is what makes this
-        leaf a per-slot constant: the drafter's mask never reaches further
-        back than :data:`DRAFT_SLIDING_WINDOW`, so a page older than the
-        window is neither read nor written.
+        the target's cache is) and its window. The drafter's mask never
+        reaches further back than the window :func:`draft_cache_window`
+        returns, so a windowed leaf costs a per-slot constant.
         """
         del cache_dtype, allow_kv_head_replication
         return kv_cache_config.to_params(
@@ -82,7 +81,7 @@ class DFlash2Qwen3_5ArchConfig(Llama3Config):
             num_layers=cls.get_num_layers(huggingface_config),
             devices=devices,
             data_parallel_degree=pipeline_config.model.data_parallel_degree,
-            window_size=DRAFT_SLIDING_WINDOW,
+            window_size=draft_cache_window(huggingface_config),
         )
 
     @classmethod

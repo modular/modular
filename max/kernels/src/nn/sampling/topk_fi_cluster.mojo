@@ -32,10 +32,11 @@ from max.gpu.primitives.cluster import (
     cluster_sync,
 )
 from max.gpu.primitives.grid_controls import (
+    PDLLevel,
     launch_dependent_grids,
     pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
-    PDLLevel,
 )
 from max.gpu.host import DeviceContext, Dim, FuncAttribute
 from max.gpu.memory import external_memory
@@ -798,9 +799,11 @@ def topk_topp_masked_probs_cluster[
                 Int32(d),
                 Optional[MutPointer[Int32, MutAnyOrigin]](None),
                 Optional[MutPointer[UInt64, MutAnyOrigin]](None),
-                grid_dim=batch_size,
-                block_dim=block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=batch_size,
+                    block_dim=block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
         # `vec_size = gcd(8, d)`, so 8 is the widest case.
@@ -1446,7 +1449,7 @@ def topk_topp_sampling_from_prob_cluster[
     output: TileTensor[mut=True, out_idx_type, ...],
     top_k_val: Int,
     top_p_val: Float32 = 1.0,
-    deterministic: Bool = False,
+    deterministic: Bool = True,
     rng_seed: Optional[
         TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
@@ -1544,7 +1547,8 @@ def topk_topp_sampling_from_prob_cluster[
         output: Output sampled indices [batch_size].
         top_k_val: Default top-k value (number of top tokens to consider).
         top_p_val: Default top-p value (nucleus probability threshold).
-        deterministic: Whether to use deterministic sampling.
+        deterministic: If True (the default), returns the same token for a
+            row however many blocks share it, at extra sampling cost.
         rng_seed: Optional per-row seed tensor [batch_size], indexed by the
             request's logical row (see `indices`). If None, defaults to 0.
         rng_offset: Random offset for Random number generator.
@@ -1734,9 +1738,11 @@ def topk_topp_sampling_from_prob_cluster[
                 min_p_ptr,
                 Optional[MutPointer[Int32, MutAnyOrigin]](None),
                 Optional[MutPointer[UInt64, MutAnyOrigin]](None),
-                grid_dim=batch_size,
-                block_dim=block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=batch_size,
+                    block_dim=block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
         # `vec_size = gcd(8, d)`, so 8 is the widest case.

@@ -58,7 +58,7 @@ def f16_kernel(dst: Pointer[Float32, MutAnyOrigin]):
     var a = SIMD[.float16, 16](1.0)
     var b = SIMD[.float16, 16](1.0)
     mma(acc, a, b, acc)
-    dst[unsafe_offset=0] = acc[0]
+    dst.unsafe_offset(0)[] = acc[0]
 
 
 def bf16_kernel(dst: Pointer[Float32, MutAnyOrigin]):
@@ -66,7 +66,7 @@ def bf16_kernel(dst: Pointer[Float32, MutAnyOrigin]):
     var a = SIMD[.bfloat16, 16](1.0)
     var b = SIMD[.bfloat16, 16](1.0)
     mma(acc, a, b, acc)
-    dst[unsafe_offset=0] = acc[0]
+    dst.unsafe_offset(0)[] = acc[0]
 
 
 def int8_kernel(dst: Pointer[Int32, MutAnyOrigin]):
@@ -74,7 +74,7 @@ def int8_kernel(dst: Pointer[Int32, MutAnyOrigin]):
     var a = SIMD[.int8, 16](1)
     var b = SIMD[.int8, 16](1)
     mma(acc, a, b, acc)
-    dst[unsafe_offset=0] = acc[0]
+    dst.unsafe_offset(0)[] = acc[0]
 
 
 def uint4_kernel(dst: Pointer[Int32, MutAnyOrigin]):
@@ -82,7 +82,7 @@ def uint4_kernel(dst: Pointer[Int32, MutAnyOrigin]):
     var a = SIMD[._uint4, 16](1)
     var b = SIMD[._uint4, 16](1)
     mma(acc, a, b, acc)
-    dst[unsafe_offset=0] = acc[0]
+    dst.unsafe_offset(0)[] = acc[0]
 
 
 def fp8_kernel(dst: Pointer[Float32, MutAnyOrigin]):
@@ -90,7 +90,7 @@ def fp8_kernel(dst: Pointer[Float32, MutAnyOrigin]):
     var a = SIMD[.float8_e4m3fn, 16](1.0)
     var b = SIMD[.float8_e4m3fn, 16](1.0)
     mma(acc, a, b, acc)
-    dst[unsafe_offset=0] = acc[0]
+    dst.unsafe_offset(0)[] = acc[0]
 
 
 def main():

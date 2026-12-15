@@ -221,7 +221,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         comptime guard not use_legacy_backend() else:
             return self._impl[idx]
 
-        return self.unsafe_ptr()[unsafe_offset=idx]
+        return self.unsafe_ptr().unsafe_offset(idx)[]
 
     @inline(.always)
     def __setitem__(self, idx: Int, val: Scalar[Self.dtype]):
@@ -238,7 +238,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             self._impl[idx] = val
             return
 
-        self.unsafe_ptr()[unsafe_offset=idx] = val
+        self.unsafe_ptr().unsafe_offset(idx)[] = val
 
     def __len__(self) -> Int:
         """Returns the number of elements in this buffer.

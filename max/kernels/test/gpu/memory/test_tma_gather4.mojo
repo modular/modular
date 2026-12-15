@@ -18,7 +18,7 @@ Test groups:
    to verify the intrinsic works (4 rows, one dtype, minimal code).
 
 2. While-loop tests using actual KV cache types -- constructs real
-   `PagedKVCacheCollection` / `ContinuousBatchingKVCacheCollection` objects,
+   `PagedKVCacheCollection` objects,
    calls `kv_cache.create_gather4_tma_tile[tile_width](ctx)` to create the
    TMA descriptor, and uses `kv_cache.row_idx(batch, tok)` to compute
    physical row indices for gather4.
@@ -28,7 +28,6 @@ Test groups:
    - Paged FP8 (PagedKVCacheCollection, float8_e4m3fn)
    - Paged INT64-packed FP8 (PagedKVCacheCollection with dtype=int64,
      simulating the DeepSeek V3.2 576-byte row packing)
-   - Contiguous BF16 (ContinuousBatchingKVCacheCollection)
 
 Note: Production dispatch code accesses gather4 through the MHAOperand trait
 layer, i.e. ``k.create_gather4_tma_tile[tile_width](ctx)`` where ``k`` is a
@@ -63,7 +62,6 @@ from std.random import rand, randn, seed
 from std.utils.index import IndexList
 
 from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
     KVCacheStaticParams,
     PagedKVCacheCollection,
 )
@@ -279,78 +277,6 @@ def _paged_collection[
             ptr=lookup_table.unsafe_ptr().as_imm(),
             layout=_typed_row_major[C.CacheType.lookup_table_tt_layout](
                 lut_shape
-            ),
-        ),
-        max_seq_length,
-        max_cache_length,
-    )
-
-
-comptime _ContinuousCollection[
-    dtype: DType,
-    kv_params: KVCacheStaticParams,
-    blocks_origin: MutOrigin,
-    cache_origin: Origin,
-    lookup_origin: Origin,
-] = ContinuousBatchingKVCacheCollection[
-    dtype,
-    kv_params,
-    blocks_origin,
-    ImmOrigin(cache_origin),
-    ImmOrigin(lookup_origin),
-]
-
-
-def _continuous_collection[
-    blocks_layout: TensorLayout,
-    cache_layout: TensorLayout,
-    lookup_layout: TensorLayout,
-    //,
-    dtype: DType,
-    kv_params: KVCacheStaticParams,
-](
-    blocks: TileTensor[mut=True, dtype, blocks_layout, _],
-    cache_lengths: TileTensor[.uint32, cache_layout, _],
-    lookup_table: TileTensor[.uint32, lookup_layout, _],
-    max_seq_length: UInt32,
-    max_cache_length: UInt32,
-) -> _ContinuousCollection[
-    dtype,
-    kv_params,
-    type_of(blocks).origin,
-    type_of(cache_lengths).origin,
-    type_of(lookup_table).origin,
-]:
-    comptime C = _ContinuousCollection[
-        dtype,
-        kv_params,
-        type_of(blocks).origin,
-        type_of(cache_lengths).origin,
-        type_of(lookup_table).origin,
-    ]
-    var blocks_shape = IndexList[6](
-        Int(blocks.dim[0]()),
-        Int(blocks.dim[1]()),
-        Int(blocks.dim[2]()),
-        Int(blocks.dim[3]()),
-        Int(blocks.dim[4]()),
-        Int(blocks.dim[5]()),
-    )
-    return C(
-        C.blocks_tt_type(
-            ptr=blocks.unsafe_ptr(),
-            layout=_typed_row_major[C.blocks_tt_layout](blocks_shape),
-        ),
-        C.CacheType.cache_lengths_tt_type(
-            ptr=cache_lengths.unsafe_ptr().as_imm(),
-            layout=_typed_row_major[C.CacheType.cache_lengths_tt_layout](
-                IndexList[1](Int(cache_lengths.dim[0]()))
-            ),
-        ),
-        C.CacheType.lookup_table_tt_type(
-            ptr=lookup_table.unsafe_ptr().as_imm(),
-            layout=_typed_row_major[C.CacheType.lookup_table_tt_layout](
-                IndexList[1](Int(lookup_table.dim[0]()))
             ),
         ),
         max_seq_length,
@@ -615,135 +541,6 @@ def test_paged_kv_cache[
         use_mha_operand=False,
         swizzle_mode=swizzle_mode,
     ](ctx)
-
-
-def test_continuous_kv_cache[
-    dtype: DType,
-    num_heads: Int,
-    head_size: Int,
-    max_seq_len: Int,
-    num_blocks: Int,
-    num_layers: Int,
-    batch_size: Int,
-    tokens_per_seq: Int,
-    topk: Int,
-    swizzle_mode: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
-](ctx: DeviceContext) raises:
-    """Tests gather4 with a real ContinuousBatchingKVCacheCollection."""
-    comptime assert topk % 4 == 0, "topk must be divisible by 4"
-    comptime kv_params = KVCacheStaticParams(
-        num_heads=num_heads, head_size=head_size
-    )
-    comptime row_width = num_heads * head_size
-
-    # Build the 6D blocks tensor.
-    # Shape: [num_blocks, 2, num_layers, max_seq_len, num_heads, head_size]
-    comptime shape_6d = (
-        num_blocks,
-        2,
-        num_layers,
-        max_seq_len,
-        num_heads,
-        head_size,
-    )
-    var blocks = HostDeviceTileTensor[dtype](row_major(Coord(shape_6d)), ctx)
-    var blocks_host = blocks.host_tensor()
-
-    # Fill entire buffer with random data.
-    rand(blocks_host.as_span())
-
-    # Build cache_lengths.
-    var cache_lengths_managed = HostDeviceTileTensor[.uint32](
-        row_major(batch_size), ctx
-    )
-    var cache_lengths_host = cache_lengths_managed.host_tensor()
-    for i in range(batch_size):
-        cache_lengths_host[i] = UInt32(tokens_per_seq)
-
-    # Build lookup_table (1D: one block per batch entry).
-    var lookup_managed = HostDeviceTileTensor[.uint32](
-        row_major(batch_size), ctx
-    )
-    var lookup_host = lookup_managed.host_tensor()
-    for i in range(batch_size):
-        lookup_host[i] = UInt32(i)
-
-    # Construct the ContinuousBatchingKVCacheCollection.
-    blocks.to_device()
-    cache_lengths_managed.to_device()
-    lookup_managed.to_device()
-    var collection = _continuous_collection[dtype, kv_params](
-        blocks.device_tensor(),
-        cache_lengths_managed.device_tensor(),
-        lookup_managed.device_tensor(),
-        UInt32(max_seq_len),
-        UInt32(tokens_per_seq),
-    )
-    var kv_cache = collection.get_key_cache(0)
-    var kv_tile = kv_cache.create_gather4_tma_tile[
-        tile_width=row_width, swizzle_mode=swizzle_mode
-    ](ctx)
-
-    # Build gather indices on host.
-    # Physical row = block_id * stride + tok_idx
-    # where stride = 2 * num_layers * max_seq_len.
-    comptime cont_stride = 2 * num_layers * max_seq_len
-    var h_indices = ctx.enqueue_create_host_buffer[.int32](topk)
-    for i in range(topk):
-        var seq_idx = i % batch_size
-        var tok_idx = (i * 3 + 7) % tokens_per_seq
-        var block_id = Int(lookup_host[seq_idx])
-        var phys_row = block_id * cont_stride + tok_idx
-        h_indices[i] = Int32(phys_row)
-
-    var d_indices = ctx.enqueue_create_buffer[.int32](topk)
-    ctx.enqueue_copy(d_indices, h_indices)
-
-    # Launch kernel.
-    var output_elems = topk * row_width
-    var h_out = ctx.enqueue_create_host_buffer[dtype](output_elems)
-    var d_out = ctx.enqueue_create_buffer[dtype](output_elems)
-    ctx.enqueue_memset(d_out, 0)
-
-    var num_tiles = Int32(topk // 4)
-
-    comptime kernel = gather4_kernel[
-        dtype,
-        row_width,
-        type_of(kv_tile).tile_shape,
-        type_of(kv_tile).desc_shape,
-        swizzle_mode,
-        origin_of(d_out),
-        origin_of(d_indices),
-    ]
-    ctx.enqueue_function[kernel](
-        kv_tile,
-        d_out,
-        d_indices,
-        num_tiles,
-        grid_dim=1,
-        block_dim=128,
-    )
-
-    ctx.enqueue_copy(h_out, d_out)
-    ctx.synchronize()
-
-    _verify_gathered_rows[dtype, row_width](
-        h_out.unsafe_ptr(),
-        blocks_host.as_span(),
-        h_indices.unsafe_ptr(),
-        topk,
-    )
-    print(
-        t"  PASSED: all {topk} rows from ContinuousBatchingKVCache ("
-        t" {topk // 4} iterations) match"
-    )
-
-    _ = d_indices
-    _ = d_out
-    _ = blocks^
-    _ = cache_lengths_managed^
-    _ = lookup_managed^
 
 
 def test_device_buffer_overload[
@@ -1153,142 +950,6 @@ def test_wide_gather4_paged_kv[
     _ = blocks^
     _ = cache_lengths_managed^
     _ = lut_managed^
-
-
-def test_wide_gather4_continuous_kv[
-    dtype: DType,
-    num_heads: Int,
-    head_size: Int,
-    max_seq_len: Int,
-    num_blocks: Int,
-    num_layers: Int,
-    batch_size: Int,
-    tokens_per_seq: Int,
-    topk: Int,
-    swizzle_mode: TensorMapSwizzle,
-](ctx: DeviceContext) raises:
-    """Tests wide gather4 through ContinuousBatchingKVCache.create_gather4_tma_tile.
-    """
-    comptime assert topk % 4 == 0, "topk must be divisible by 4"
-    comptime kv_params = KVCacheStaticParams(
-        num_heads=num_heads,
-        head_size=head_size,
-    )
-    comptime tile_width = num_heads * head_size
-
-    print(
-        t"== test_wide_gather4_continuous_kv [ {dtype} , tile_width="
-        t" {tile_width} ]"
-    )
-
-    # Build the 6D blocks tensor.
-    # Shape: [num_blocks, 2, num_layers, max_seq_len, num_heads, head_size]
-    comptime shape_6d = (
-        num_blocks,
-        2,
-        num_layers,
-        max_seq_len,
-        num_heads,
-        head_size,
-    )
-    var blocks = HostDeviceTileTensor[dtype](row_major(Coord(shape_6d)), ctx)
-    var blocks_host = blocks.host_tensor()
-
-    rand(blocks_host.as_span())
-
-    # Build cache_lengths.
-    var cache_lengths_managed = HostDeviceTileTensor[.uint32](
-        row_major(batch_size), ctx
-    )
-    var cache_lengths_host = cache_lengths_managed.host_tensor()
-    for i in range(batch_size):
-        cache_lengths_host[i] = UInt32(tokens_per_seq)
-
-    # Build lookup_table (1D: one block per batch entry).
-    var lookup_managed = HostDeviceTileTensor[.uint32](
-        row_major(batch_size), ctx
-    )
-    var lookup_host = lookup_managed.host_tensor()
-    for i in range(batch_size):
-        lookup_host[i] = UInt32(i)
-
-    # Construct the ContinuousBatchingKVCacheCollection.
-    blocks.to_device()
-    cache_lengths_managed.to_device()
-    lookup_managed.to_device()
-    var collection = _continuous_collection[dtype, kv_params](
-        blocks.device_tensor(),
-        cache_lengths_managed.device_tensor(),
-        lookup_managed.device_tensor(),
-        UInt32(max_seq_len),
-        UInt32(tokens_per_seq),
-    )
-    var kv_cache = collection.get_key_cache(0)
-
-    # Use the unified gather4 API (wide rows handled automatically).
-    var kv_tile = kv_cache.create_gather4_tma_tile[
-        tile_width=tile_width, swizzle_mode=swizzle_mode
-    ](ctx)
-
-    # Build gather indices.
-    comptime cont_stride = 2 * num_layers * max_seq_len
-    var h_indices = ctx.enqueue_create_host_buffer[.int32](topk)
-    for i in range(topk):
-        var seq_idx = i % batch_size
-        var tok_idx = (i * 3 + 7) % tokens_per_seq
-        var block_id = Int(lookup_host[seq_idx])
-        var phys_row = block_id * cont_stride + tok_idx
-        h_indices[i] = Int32(phys_row)
-
-    var d_indices = ctx.enqueue_create_buffer[.int32](topk)
-    ctx.enqueue_copy(d_indices, h_indices)
-
-    # Launch kernel.
-    var output_elems = topk * tile_width
-    var h_out = ctx.enqueue_create_host_buffer[dtype](output_elems)
-    var d_out = ctx.enqueue_create_buffer[dtype](output_elems)
-    ctx.enqueue_memset(d_out, 0)
-
-    var num_tiles = Int32(topk // 4)
-
-    comptime kernel = gather4_kernel[
-        dtype,
-        tile_width,
-        type_of(kv_tile).tile_shape,
-        type_of(kv_tile).desc_shape,
-        swizzle_mode,
-        origin_of(d_out),
-        origin_of(d_indices),
-    ]
-    ctx.enqueue_function[kernel](
-        kv_tile,
-        d_out,
-        d_indices,
-        num_tiles,
-        grid_dim=1,
-        block_dim=128,
-    )
-
-    ctx.enqueue_copy(h_out, d_out)
-    ctx.synchronize()
-
-    _verify_gathered_rows[dtype, tile_width](
-        h_out.unsafe_ptr(),
-        blocks_host.as_span(),
-        h_indices.unsafe_ptr(),
-        topk,
-    )
-    print(
-        "  PASSED: all",
-        topk,
-        "wide rows from ContinuousBatchingKVCache match",
-    )
-
-    _ = d_indices
-    _ = d_out
-    _ = blocks^
-    _ = cache_lengths_managed^
-    _ = lookup_managed^
 
 
 def test_wide_gather4_mha_operand[
@@ -1985,23 +1646,6 @@ def main() raises:
             1,  # kv_dim
         ](ctx)
 
-        # Contiguous KV cache test.
-        print(
-            "\n--- Contiguous KV Cache"
-            " (ContinuousBatchingKVCacheCollection): bfloat16 ---"
-        )
-        test_continuous_kv_cache[
-            DType.bfloat16,
-            1,  # num_heads
-            256,  # head_size (row_width = 256)
-            512,  # max_seq_len
-            4,  # num_blocks (one per batch entry)
-            1,  # num_layers
-            4,  # batch_size
-            256,  # tokens_per_seq
-            64,  # topk
-        ](ctx)
-
         # Swizzled paged KV cache tests (FlashMLA-style swizzle modes).
         print(
             "\n--- Paged KV Cache (PagedKVCacheCollection): bfloat16,"
@@ -2145,25 +1789,7 @@ def main() raises:
             TensorMapSwizzle.SWIZZLE_64B,
         ](ctx)
 
-        # --- Test 3: Wide via ContinuousBatchingKVCache.
-        print(
-            "\n--- Wide gather4: ContinuousBatchingKVCache, bfloat16,"
-            " tile_width=512, SWIZZLE_128B ---"
-        )
-        test_wide_gather4_continuous_kv[
-            DType.bfloat16,
-            1,  # num_heads
-            512,  # head_size (tile_width = 1*512 = 512)
-            512,  # max_seq_len
-            4,  # num_blocks (one per batch entry)
-            1,  # num_layers
-            4,  # batch_size
-            256,  # tokens_per_seq
-            16,  # topk
-            TensorMapSwizzle.SWIZZLE_128B,
-        ](ctx)
-
-        # --- Test 4: Wide via MHAOperand.
+        # --- Test 3: Wide via MHAOperand.
         print(
             "\n--- Wide gather4: KVCacheMHAOperand, bfloat16,"
             " tile_width=512, SWIZZLE_128B ---"

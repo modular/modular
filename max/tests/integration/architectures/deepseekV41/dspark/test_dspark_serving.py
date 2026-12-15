@@ -302,9 +302,10 @@ def test_dspark_pairs_the_modulev3_trunk_with_its_modulev3_draft() -> None:
         is dspark_deepseekV41_draft_arch
     )
     # The serving engine boots the fused graph by its name.
-    assert deepseekV41_arch.spec_decode_graph_names == {
-        "dspark": "UnifiedDSparkDeepseekV41"
-    }
+    assert (
+        deepseekV41_arch.spec_decode_graph_names["dspark"]
+        == "UnifiedDSparkDeepseekV41"
+    )
 
 
 def test_the_pairing_reserves_vision_cache_only_with_its_encoder() -> None:

@@ -153,8 +153,9 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         host and device.
 
         The MAX plugin's `ArgPacker` packs the arguments and its `enqueue`
-        launches them. The default `enqueue` takes grid/block configs whose
-        dimensions are all in `[1, Int32.max]`; a plugin's own `enqueue`
+        launches them. Converting the config for the plugin raises for a grid
+        or block dimension outside `[1, Int32.max]` or a near-compute
+        scratchpad usage outside `[0, UInt32.max]`; a plugin's `enqueue`
         decides what else it takes, and a config it can't launch fails to
         compile. A grid/block config that can hold constant memory mappings
         is a compile-time error too, since they don't reach the launch, and
@@ -178,7 +179,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 caller's location by default.
 
         Raises:
-            If an argument can't be packed or the launch fails.
+            If a launch dimension or the scratchpad usage is out of range, an
+            argument can't be packed, or the launch fails.
         """
         comptime assert Ts.length == declared_arg_types.length, String(
             "the kernel takes ",

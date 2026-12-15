@@ -42,7 +42,7 @@ def add_one(
     var tid = global_idx.x
     if tid >= len:
         return
-    output[unsafe_offset=tid] = inp[unsafe_offset=tid] + 1.0
+    output.unsafe_offset(tid)[] = inp.unsafe_offset(tid)[] + 1.0
 
 
 def ensure_stream_count(ctx: DeviceContext, count: Int) raises:

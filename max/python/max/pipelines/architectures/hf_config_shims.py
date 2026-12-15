@@ -937,6 +937,28 @@ class _Glm5NextHFConfig(PretrainedConfig):
 AutoConfig.register("glm5_next", _Glm5NextHFConfig, exist_ok=True)
 
 
+class _Glm5NextTextHFConfig(PretrainedConfig):
+    """Shim for the drafter checkpoint's ``glm5_next_text`` model type.
+
+    The DFly2 drafter (AngelSlim/GLM-5.3-Flash-DFly2-B6) declares
+    this top-level model type, which no released transformers
+    recognises, so ``AutoConfig`` raises before MAX sees the
+    config. Every field is forwarded verbatim, the file's own
+    text-decoder shim form.
+    """
+
+    model_type = "glm5_next_text"
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        for key, value in kwargs.items():
+            if not hasattr(self, key):
+                setattr(self, key, value)
+
+
+AutoConfig.register("glm5_next_text", _Glm5NextTextHFConfig, exist_ok=True)
+
+
 class _Qwen4ExpTextHFConfig(PretrainedConfig):
     """Shim for the ``qwen4_exp_text`` decoder config.
 

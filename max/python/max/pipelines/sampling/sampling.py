@@ -192,6 +192,8 @@ class TopKSampler(Module):
             or past it are masked to -inf before sampling, so a padded
             ``lm_head`` can never produce an id the tokenizer cannot decode.
             ``None`` disables the mask.
+        deterministic: Whether the fused sampler takes its deterministic
+            path. See :func:`~max.nn._graph_ops.topk_fused_sampling`.
     """
 
     GRAPH_NAME = "top_k_sampler"
@@ -203,6 +205,7 @@ class TopKSampler(Module):
         return_logits: bool = False,
         needs_bitmask_input: bool | None = None,
         unpadded_vocab_size: int | None = None,
+        deterministic: bool = True,
     ) -> None:
         super().__init__()
         if needs_bitmask_input is None:
@@ -210,6 +213,7 @@ class TopKSampler(Module):
         self._sampling_config = sampling_config
         self._device = device
         self._unpadded_vocab_size = unpadded_vocab_size
+        self._deterministic = deterministic
         input_dict = _sampling_input_types(
             sampling_config,
             return_logits=return_logits,
@@ -338,6 +342,7 @@ class TopKSampler(Module):
             min_top_p=min_top_p,
             min_p=min_p,
             seed=seed,
+            deterministic=self._deterministic,
         )
 
         # Update frequency data for penalties that are actually enabled

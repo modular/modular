@@ -217,12 +217,12 @@ def _run_case[
         # shard to the other group, whose GPUs then write it directly. Built
         # here rather than inside the closure below, which only borrows
         # `sum_shard` and so cannot take mutable pointers into it.
-        var world_sum = Array[OutShardType, ngpus](uninitialized=True)
-        for d in range(ngpus):
-            world_sum[d] = OutShardType(
+        var world_sum = Array[OutShardType, ngpus](
+            fill_with=lambda d {ref sum_shard, imm}: OutShardType(
                 sum_shard[d].unsafe_ptr().as_unsafe_any_origin(),
                 row_major(Coord(Index(config.rank_units(d), num_cols))),
             )
+        )
 
         comptime if use_dispatch:
             # Production two-launch fallback (== the op's closure): standalone
@@ -282,12 +282,12 @@ def _run_case[
             rs_ref[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(Coord(Index(config.rank_units(i), num_cols))),
         )
-        var world_rs = Array[OutShardType, ngpus](uninitialized=True)
-        for d in range(ngpus):
-            world_rs[d] = OutShardType(
+        var world_rs = Array[OutShardType, ngpus](
+            fill_with=lambda d {ref rs_ref, imm}: OutShardType(
                 rs_ref[d].unsafe_ptr().as_unsafe_any_origin(),
                 row_major(Coord(Index(config.rank_units(d), num_cols))),
             )
+        )
         reducescatter[dtype=in_dtype, ngpus=ngpus, axis=0](
             in_bufs, world_rs, rank_sigs, list_of_ctx[i], my_rank=i
         )
@@ -667,14 +667,14 @@ def _run_prod_oracle_case[
         # shard to the other group, whose GPUs then write it directly. Built
         # here rather than inside the closure below, which only borrows
         # `sum_shard` and so cannot take mutable pointers into it.
-        var world_sum = Array[OutShardType, ngpus](uninitialized=True)
-        for d in range(ngpus):
-            world_sum[d] = OutShardType(
+        var world_sum = Array[OutShardType, ngpus](
+            fill_with=lambda d {ref sum_shard, imm}: OutShardType(
                 sum_shard[d].unsafe_ptr().as_unsafe_any_origin(),
                 row_major(
                     Coord(Index(config.rank_units(d % group_size), num_cols))
                 ),
             )
+        )
 
         comptime if use_dispatch:
             # Mirror the graph op's fallback (distributed.mojo): standalone
@@ -739,14 +739,14 @@ def _run_prod_oracle_case[
             rs_ref[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(Coord(Index(config.rank_units(local), num_cols))),
         )
-        var world_rs = Array[OutShardType, ngpus](uninitialized=True)
-        for d in range(ngpus):
-            world_rs[d] = OutShardType(
+        var world_rs = Array[OutShardType, ngpus](
+            fill_with=lambda d {ref rs_ref, imm}: OutShardType(
                 rs_ref[d].unsafe_ptr().as_unsafe_any_origin(),
                 row_major(
                     Coord(Index(config.rank_units(d % group_size), num_cols))
                 ),
             )
+        )
         reducescatter[
             dtype=in_dtype, ngpus=ngpus, group_size=group_size, axis=0
         ](world_bufs, world_rs, rank_sigs, list_of_ctx[i], my_rank=i)

@@ -108,6 +108,8 @@ initialized or uninitialized:
   returns a pointer to that memory.
 
   ```mojo
+  from std.memory import alloc, Layout
+
   var allocation = alloc(Layout[Int].single())
   var ptr = allocation.unsafe_ptr()
   ```
@@ -276,6 +278,8 @@ pointer calls lifecycle methods on the existing pointee (such as the
 deinitializer, move initializer or copy initializer).
 
 ```mojo
+from std.memory import alloc
+
 var allocation = alloc[String]({length = 1})
 var str_ptr = allocation.unsafe_ptr()
 # str_ptr[] = "Testing" # Undefined behavior!
@@ -377,6 +381,8 @@ For example, the following code allocates memory to store 6 `Float64`
 values, and initializes them all to zero.
 
 ```mojo
+from std.memory import Layout, alloc
+
 var allocation = alloc(Layout[Float64](length=6))
 var float_ptr = allocation.unsafe_ptr()
 for offset in range(6):
@@ -538,6 +544,8 @@ The `Allocation.into_thin()` method consumes the original allocation and
 returns a `ThinAllocation`:
 
 ```mojo
+from std.memory import Layout, ThinAllocation, alloc, dealloc
+
 struct Counter:
     comptime _layout = Layout[Int].single()
     var _alloc: ThinAllocation[Int]
@@ -606,6 +614,8 @@ ensure the memory is deallocated. You should consider this
 pattern a last resort if other patterns don't work:
 
 ```mojo
+from std.memory import alloc, ThinAllocation, dealloc
+
 def leaky_function() raises:
     var data_ptr = alloc[Float64]({length = 64}).unsafe_leak()
     # ...
@@ -667,6 +677,15 @@ This is unsafe, as the caller must ensure the address is valid before writing to
 it, and that the memory is initialized before reading from it. The caller must
 also ensure the pointer's origin and mutability are valid for the address;
 failure to do so may result in undefined behavior.
+
+:::note
+
+Mojo does not support null pointers.
+`Pointer(unsafe_from_address=0)` is never valid. Wrap the pointer in an
+`Optional` for nullability instead. See
+[Working with nullability](#working-with-nullability).
+
+:::
 
 ### Creating a Mojo pointer from a Python pointer
 

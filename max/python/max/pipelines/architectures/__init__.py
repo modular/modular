@@ -95,7 +95,6 @@ def register_all_models() -> None:
             ".deepseekV2_modulev3",
             "deepseekV2_modulev3_arch",
         ),
-        _LazyArch("DeepseekV3ForCausalLM", ".deepseekV3", "deepseekV3_arch"),
         _LazyArch(
             "DeepseekV32ForCausalLM", ".deepseekV3_2", "deepseekV3_2_arch"
         ),
@@ -149,6 +148,11 @@ def register_all_models() -> None:
             "dspine_modulev3_draft_arch",
         ),
         _LazyArch(
+            "DFlyGlm53DraftModel_ModuleV3",
+            ".glm5_next.dfly_arch",
+            "glm5_next_dfly_draft_arch",
+        ),
+        _LazyArch(
             "DFlashKimiK25DraftModel",
             ".dflash_kimi_k25",
             "dflash_kimi_k25_draft_arch",
@@ -179,6 +183,11 @@ def register_all_models() -> None:
             "dspark_deepseekV41_draft_arch",
         ),
         _LazyArch(
+            "DFlyDeepseekV41DraftModel_ModuleV3",
+            ".deepseekV41.dfly_arch",
+            "deepseekV41_dfly_draft_arch",
+        ),
+        _LazyArch(
             "DSparkMistralLarge4DraftModel_ModuleV3",
             ".dspark_mistral_large4_modulev3",
             "dspark_mistral_large4_modulev3_draft_arch",
@@ -205,6 +214,11 @@ def register_all_models() -> None:
             "Eagle3MHADeepseekV3DraftModel",
             ".eagle3_deepseekV3",
             "eagle3_mha_deepseekV3_draft_arch",
+        ),
+        _LazyArch(
+            "Eagle3DraftModel_ModuleV3",
+            ".eagle3_modulev3",
+            "eagle3_draft_arch",
         ),
         _LazyArch(
             "LlamaForCausalLMEagle3", ".eagle_llama3", "eagle3_llama_arch"
@@ -277,7 +291,6 @@ def register_all_models() -> None:
             ".glm5_1_modulev3",
             "glm5_1_modulev3_arch",
         ),
-        _LazyArch("GptOssForCausalLM", ".gpt_oss", "gpt_oss_arch"),
         _LazyArch(
             "GptOssForCausalLM_ModuleV3",
             ".gpt_oss_modulev3",
@@ -300,9 +313,6 @@ def register_all_models() -> None:
             "HYV4FlashForConditionalGeneration_ModuleV3",
             ".hy_v4_flash",
             "hy_v4_flash_arch",
-        ),
-        _LazyArch(
-            "Idefics3ForConditionalGeneration", ".idefics3", "idefics3_arch"
         ),
         _LazyArch(
             "Idefics3ForConditionalGeneration_ModuleV3",
@@ -489,7 +499,6 @@ def register_all_models() -> None:
         _LazyArch(
             "Phi3ForCausalLM_ModuleV3", ".phi3_modulev3", "phi3_modulev3_arch"
         ),
-        _LazyArch("LlavaForConditionalGeneration", ".pixtral", "pixtral_arch"),
         _LazyArch(
             "LlavaForConditionalGeneration_ModuleV3",
             ".pixtral_modulev3",
@@ -593,43 +602,15 @@ def register_all_models() -> None:
     except ModuleNotFoundError:
         pass
 
-    # Optional: import the MiniMax-M3 model if available.
+    # Optional: import the MiniMax-M3 models if available: the backbone and
+    # its MTP and DSpark drafts.
     try:
-        from minimax_m3 import minimax_m3_arch  # type: ignore[import-not-found]
-
-        PIPELINE_REGISTRY.register(minimax_m3_arch)
-    except ModuleNotFoundError:
-        pass
-
-    # Optional: import the unified MiniMax-M3 + MTP model if available.
-    try:
-        from minimax_m3_mtp import (  # type: ignore[import-not-found]
-            unified_mtp_minimax_m3_arch,
+        from minimax_m3.arch import (  # type: ignore[import-not-found]
+            ARCHITECTURES as minimax_m3_architectures,
         )
 
-        PIPELINE_REGISTRY.register(unified_mtp_minimax_m3_arch)
-    except ModuleNotFoundError:
-        pass
-
-    # Optional: import the Eagle3 + MiniMax-M3 unified model if available.
-    try:
-        from minimax_m3 import (
-            eagle3_mha_minimax_m3_arch,
-        )
-
-        PIPELINE_REGISTRY.register(eagle3_mha_minimax_m3_arch)
-    except ModuleNotFoundError:
-        pass
-
-    # Optional: import the DSpark + MiniMax-M3 unified model if available.
-    try:
-        from minimax_m3_dspark import (  # type: ignore[import-not-found]
-            dspark_minimax_m3_draft_arch,
-            unified_dspark_minimax_m3_arch,
-        )
-
-        PIPELINE_REGISTRY.register(unified_dspark_minimax_m3_arch)
-        PIPELINE_REGISTRY.register(dspark_minimax_m3_draft_arch)
+        for arch in minimax_m3_architectures:
+            PIPELINE_REGISTRY.register(arch)
     except ModuleNotFoundError:
         pass
 

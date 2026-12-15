@@ -70,6 +70,7 @@ from .config import (
     pin_verify_split,
     row_invariant_decode_blocker,
 )
+from .layers.add_norm_quant import fused_add_norm_quant_enabled
 from .layers.moe import MistralLarge4MoE
 from .layers.rope import LeRope, MistralLarge4RotaryEmbedding
 from .layers.ssmax import log_positions
@@ -305,6 +306,8 @@ class MistralLarge4TextModel(
         self.row_invariant_decode = blocker is None
         if pins_verify_split(self.row_invariant_decode, config.graph_mode):
             pin_verify_split(kv_params, config.rope_layers)
+        # One graph serves decode and prefill, so the switch moves both.
+        fused_add_norm_quant = fused_add_norm_quant_enabled()
         layers: list[MistralLarge4TransformerBlock] = []
         for layer_idx in range(config.num_hidden_layers):
             rope = config.rope_layers[layer_idx]
@@ -349,6 +352,7 @@ class MistralLarge4TextModel(
                     index_norm_eps=config.index_norm_eps,
                     ep_config=ep_config,
                     row_invariant_decode=self.row_invariant_decode,
+                    fused_add_norm_quant=fused_add_norm_quant,
                 )
             )
 

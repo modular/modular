@@ -1234,11 +1234,11 @@ struct MLAPrefillSparseQKVFP8[
             var is_k_valid_ptr: MutPointer[
                 UInt8, origin_of(smem.is_k_valid), address_space=.shared
             ] = smem.is_k_valid.unsafe_ptr()
-            var tmem_addr_ptr = smem.tmem_addr.unsafe_ptr()
-            var prologue_q_ptr = smem.prologue_q.unsafe_ptr()
+            var tmem_addr_ptr = smem.tmem_addr.ptr()
+            var prologue_q_ptr = smem.prologue_q.ptr()
             var qk_done_ptr: MutPointer[
                 SharedMemBarrier, origin_of(smem.qk_done), address_space=.shared
-            ] = smem.qk_done.unsafe_ptr()
+            ] = smem.qk_done.ptr()
             var sv_done_ptr: MutPointer[
                 SharedMemBarrier, origin_of(smem.sv_done), address_space=.shared
             ] = smem.sv_done.unsafe_ptr()
@@ -1249,7 +1249,7 @@ struct MLAPrefillSparseQKVFP8[
             ] = smem.kv_ready.unsafe_ptr()
             var p_free_ptr: MutPointer[
                 SharedMemBarrier, origin_of(smem.p_free), address_space=.shared
-            ] = smem.p_free.unsafe_ptr()
+            ] = smem.p_free.ptr()
             var so_ready_ptr: MutPointer[
                 SharedMemBarrier,
                 origin_of(smem.so_ready),

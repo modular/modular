@@ -30,23 +30,14 @@ from typing import Any, cast
 
 import numpy as np
 import pytest
-from max.driver import CPU, Buffer
+from dfly_test_helpers import FixedPicks, run_graph
 from max.dtype import DType
-from max.engine import InferenceSession
 from max.graph import DeviceRef, Graph, TensorType, TensorValue, ops
 from max.graph.weights import WeightData, WeightsFormat
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.norm import RMSNorm
 from max.nn.outputs import ReturnHiddenStates
-from max.nn.quant_config import (
-    InputScaleSpec,
-    QuantConfig,
-    QuantFormat,
-    ScaleGranularity,
-    ScaleOrigin,
-    WeightScaleSpec,
-)
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.lib.interfaces.arch_config import ArchConfig
@@ -59,10 +50,14 @@ from max.pipelines.speculative import SpeculativeConfig
 from max.pipelines.speculative.block_driver import Accepted
 from max.pipelines.speculative.dfly import (
     DFlyDraftPlan,
+    DFlySupport,
     MLPHiddenCorrection,
     MTPFusion,
     block_sparse_rows,
+    capturing_taps,
     narrow_draft_config,
+    refuse_unsupported_dfly_keys,
+    serial_block_head,
     serial_corrected_head,
 )
 from max.tensor import Tensor, default_device, default_dtype
@@ -73,40 +68,6 @@ from transformers import PretrainedConfig
 _HID = 4
 _MID = 8
 _CPU = DeviceRef.CPU()
-
-
-def _session() -> InferenceSession:
-    return InferenceSession(devices=[CPU()])
-
-
-def _run(graph: Graph, *inputs: np.ndarray) -> list[np.ndarray]:
-    """Compiles and runs ``graph`` once, returning each output as numpy."""
-    compiled = _session().load(graph)
-    outputs = compiled.execute(*(Buffer.from_numpy(value) for value in inputs))
-    results = []
-    for out in outputs:
-        assert isinstance(out, Buffer)
-        results.append(out.to_numpy())
-    return results
-
-
-def _block_fp8() -> QuantConfig:
-    return QuantConfig(
-        format=QuantFormat.BLOCKSCALED_FP8,
-        weight_scale=WeightScaleSpec(
-            dtype=DType.float32,
-            granularity=ScaleGranularity.BLOCK,
-            block_size=(128, 128),
-        ),
-        input_scale=InputScaleSpec(
-            dtype=DType.float32,
-            granularity=ScaleGranularity.BLOCK,
-            origin=ScaleOrigin.DYNAMIC,
-            block_size=(1, 128),
-        ),
-        mlp_quantized_layers=set(),
-        attn_quantized_layers=set(),
-    )
 
 
 def _kv_input_types(
@@ -168,7 +129,7 @@ def test_sparse_rows_pack_topk_then_block_then_tail() -> None:
                 page_size=2,
             )
             graph.output(rows)
-    (got,) = _run(
+    (got,) = run_graph(
         graph,
         topk,
         np.zeros((1, 1), np.uint16),
@@ -273,43 +234,70 @@ def test_correction_declares_its_weights_and_keeps_the_shape() -> None:
     assert out.dtype == DType.float32
 
 
-def test_narrow_sets_the_served_width_and_the_quant_coverage() -> None:
-    """The narrowing sets block_size to ``N + 1``, rounds the sparse width
-    up to a 128 multiple, and widens block-FP8 attention coverage to every
-    drafter layer. The trained block bounds the served width, so a width
-    past it is refused."""
+def test_narrow_sets_the_served_width() -> None:
+    """The narrowing sets block_size to ``N + 1`` and rounds the sparse
+    width up to a 128 multiple. The trained block bounds the served
+    width, so a width past it is refused."""
 
     def narrow(
-        quant: QuantConfig | None,
-        draft_tokens: int,
-        target_index_topk: int = 2048,
+        draft_tokens: int, target_index_topk: int = 2048
     ) -> DFlyDraftPlan:
         return narrow_draft_config(
-            num_hidden_layers=5,
             block_size=7,
             target_index_topk=target_index_topk,
-            quant_config=quant,
             num_draft_tokens=draft_tokens,
         )
 
-    for quant in (None, _block_fp8()):
-        narrowed = narrow(quant, 5)
-        assert narrowed.block_size == 6
-        # round_up(2048 + 5 + 1, 128) = 2176.
-        assert narrowed.index_topk == 2176
-        if quant is None:
-            assert narrowed.quant_config is None
-        else:
-            assert narrowed.quant_config is not None
-            assert narrowed.quant_config.attn_quantized_layers == set(range(5))
+    narrowed = narrow(5)
+    assert narrowed.block_size == 6
+    # round_up(2048 + 5 + 1, 128) = 2176.
+    assert narrowed.index_topk == 2176
     # The widest served width the trained block of 7 allows.
-    assert narrow(None, 6).block_size == 7
+    assert narrow(6).block_size == 7
     # A width already on a 128 multiple stays: 2042 + 5 + 1 = 2048.
-    assert narrow(None, 5, target_index_topk=2042).index_topk == 2048
+    assert narrow(5, target_index_topk=2042).index_topk == 2048
     with pytest.raises(ValueError, match="trained block"):
         # The served width of 8 (one bonus token plus 7) passes the
         # trained block of 7.
-        narrow(None, 7)
+        narrow(7)
+
+
+def test_refuse_unsupported_dfly_keys_fails_closed() -> None:
+    """A checkpoint key the declaration does not bake is refused, and a
+    checkpoint carrying none of the checked keys is refused too."""
+    support = DFlySupport(
+        mtp_fusion="slot0",
+        enable_hidden_correction=True,
+        enable_ihc=False,
+        mlp_type="dense",
+        attn_causal=True,
+        context_local_window=None,
+    )
+    refuse_unsupported_dfly_keys(
+        {
+            "mtp_fusion": "slot0",
+            "enable_hidden_correction": True,
+            "enable_ihc": False,
+            "mlp_type": "dense",
+            "attn_causal": True,
+            "context_local_window": None,
+        },
+        support,
+    )
+    with pytest.raises(ValueError, match="dfly_mlp_type"):
+        refuse_unsupported_dfly_keys({"mlp_type": "moe"}, support)
+    with pytest.raises(ValueError, match="carries none"):
+        refuse_unsupported_dfly_keys({"block_size": 7}, support)
+    # A model declares only the keys its checkpoint ships; a key it
+    # leaves out is refused when the checkpoint carries it.
+    partial = DFlySupport(mtp_fusion="slot0", attn_causal=True)
+    refuse_unsupported_dfly_keys(
+        {"mtp_fusion": "slot0", "attn_causal": True}, partial
+    )
+    with pytest.raises(ValueError, match="dfly_mlp_type"):
+        refuse_unsupported_dfly_keys(
+            {"mtp_fusion": "slot0", "mlp_type": "dense"}, partial
+        )
 
 
 def test_the_entry_factory_registers_the_dfly_shape() -> None:
@@ -384,31 +372,6 @@ def test_the_entry_factory_registers_the_dfly_shape() -> None:
     assert states.mode == ReturnHiddenStates.ALL_NORMALIZED
 
 
-class _RecordingSampler:
-    """Records each sample_next call and replays fixed picks."""
-
-    def __init__(self, picks: list[int]) -> None:
-        self._picks = picks
-        self.positions: list[int] = []
-
-    def sample_all(self, logits: TensorValue) -> TensorValue:
-        raise NotImplementedError("the serial head samples slot by slot")
-
-    def sample_next(
-        self,
-        logits: TensorValue,
-        position: int,
-        token_ids: TensorValue | None = None,
-    ) -> TensorValue:
-        del token_ids
-        self.positions.append(position)
-        return ops.constant(
-            np.array([self._picks[position]] * int(logits.shape[0]), np.int64),
-            DType.int64,
-            logits.device,
-        )
-
-
 def test_serial_head_corrects_each_slot_in_order() -> None:
     """The head walks the block's slots serially: slot ``k`` corrects with
     the embedding of the token picked at slot ``k - 1``. Slot 0 is the
@@ -451,7 +414,7 @@ def test_serial_head_corrects_each_slot_in_order() -> None:
             accepted = cast(
                 "Accepted", SimpleNamespace(next_tokens=next_tokens_in)
             )
-            sampler = _RecordingSampler(picks=[0, 1])
+            sampler = FixedPicks(picks=[0, 1])
             drafts = serial_corrected_head(
                 block_hs=Tensor.from_graph_value(block_hs_in),
                 accepted=accepted,
@@ -467,8 +430,8 @@ def test_serial_head_corrects_each_slot_in_order() -> None:
         batch * block, _HID
     )
     next_tokens_np = np.array([[1], [2]], dtype=np.int64)
-    got_drafts, got_embeds_0, got_embeds_1, got_hidden_0, got_hidden_1 = _run(
-        graph, block_hs_np, next_tokens_np
+    got_drafts, got_embeds_0, got_embeds_1, got_hidden_0, got_hidden_1 = (
+        run_graph(graph, block_hs_np, next_tokens_np)
     )
     # Slots 1 and 2 are drafted, as sampler positions 0 and 1, in order.
     assert sampler.positions == [0, 1]
@@ -487,3 +450,80 @@ def test_serial_head_corrects_each_slot_in_order() -> None:
     np.testing.assert_array_equal(
         got_drafts, np.array([[0, 1], [0, 1]], np.int64)
     )
+
+
+def test_serial_block_head_threads_the_prepared_state() -> None:
+    """The state-hooked head seeds the loop with ``prepare``'s state and
+    hands each slot the state, its hidden row and its slot index."""
+    batch, block, vocab = 2, 3, 3
+    seen: list[tuple[int, int]] = []
+
+    def prepare(states: Tensor, accepted: Accepted) -> TensorValue:
+        # Slot 0's row seeds the state; the committed tokens pair with it.
+        del states
+        return accepted.next_tokens
+
+    def correct(
+        state: object, hidden: Tensor, embeds: Tensor, slot: int
+    ) -> Tensor:
+        assert isinstance(state, TensorValue)
+        seen.append((slot, int(state.shape[0])))
+        return hidden
+
+    def embed(ids: TensorValue) -> Tensor:
+        table = ops.constant(
+            np.eye(vocab, _HID, dtype=np.float32), DType.float32, _CPU
+        )
+        flat = ops.gather(
+            table, ops.cast(ids, DType.int64).reshape((-1,)), axis=0
+        )
+        return Tensor.from_graph_value(flat).reshape([-1, _HID])
+
+    def logits(h: Tensor) -> TensorValue:
+        return TensorValue(h.cast(DType.float32))
+
+    with Graph(
+        "dfly_serial_block_head",
+        input_types=[
+            TensorType(DType.float32, ["rows", _HID], _CPU),
+            TensorType(DType.int64, [batch, 1], _CPU),
+        ],
+    ) as graph:
+        ctx = GraphRealizationContext(graph)
+        with realization_context(ctx), ctx:
+            block_hs_in, next_tokens_in = (v.tensor for v in graph.inputs)
+            accepted = cast(
+                "Accepted", SimpleNamespace(next_tokens=next_tokens_in)
+            )
+            picks = FixedPicks(picks=[0, 1])
+            drafts = serial_block_head(
+                block_hs=Tensor.from_graph_value(block_hs_in),
+                accepted=accepted,
+                prepare=prepare,
+                correct=correct,
+                embed=embed,
+                draw=lambda h, step: picks.sample_next(logits(h), step),
+                block_size=block,
+            )
+            # A draft per request per drafted slot.
+            assert [int(d) for d in drafts.shape] == [batch, block - 1]
+    # Slot k's correction sees the state prepare built (the committed
+    # tokens, batch 2) and slot k.
+    assert seen == [(1, 2), (2, 2)]
+
+
+def test_capturing_taps_plants_and_clears_the_sink() -> None:
+    """The shared manager plants one capture sink per layer and clears
+    every sink on exit, so a pass outside it captures nothing."""
+
+    class _Layer:
+        selection_capture: list[Tensor] | None = None
+
+    first, second = _Layer(), _Layer()
+    assert first.selection_capture is None
+    with capturing_taps([first, second]) as captured:
+        assert captured[first] is first.selection_capture
+        assert captured[second] is second.selection_capture
+        assert first.selection_capture == []
+    assert first.selection_capture is None
+    assert second.selection_capture is None

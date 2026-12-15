@@ -879,8 +879,6 @@ def test_real_fused_dspark_named_history_virtual_sm100(
             verify_widths=5,
             draft_proposal="sampled",
             use_greedy_acceptance=False,
-            draft_probs_layout="replica" if dp > 1 else "device0",
-            draft_head_parallelism="replica" if dp > 1 else "device0",
         )
         config = DeepseekV41Config(
             dtype=DType.bfloat16,

@@ -30,11 +30,7 @@ from std.math import ceildiv, divmod
 from std.sys.info import align_of, size_of
 from max.gpu import block_dim, block_idx, global_idx, thread_idx
 from max.gpu.host import DeviceBuffer, DeviceContext, GridBlockLaunchConfig
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import Coord, TensorEngine, TensorLayout, TileTensor, row_major
 from linalg.matmul.gpu import _matmul_gpu
 from linalg.matmul.gpu.apple import ConvIm2colParams, enqueue_apple_conv2d
@@ -632,9 +628,11 @@ def dispatch_im2col_matmul_conv2d[
                 Int32(C_dim),
                 Int32(F_dim),
                 Int32(K_pad),
-                grid_dim=transpose_grid,
-                block_dim=transpose_block,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=transpose_grid,
+                    block_dim=transpose_block,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
     # If multiple tiles are needed, equalize to avoid a tiny ragged tail
@@ -712,9 +710,11 @@ def dispatch_im2col_matmul_conv2d[
                     Int32(N),
                     Int32(filter_blocks),
                     (UInt64(1) << 32) // UInt64(_R * _S) + 1,
-                    grid_dim=m_count + filter_blocks,
-                    block_dim=rows_block,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=m_count + filter_blocks,
+                        block_dim=rows_block,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 launched = True
 
@@ -748,9 +748,11 @@ def dispatch_im2col_matmul_conv2d[
                 Int32(m_count),
                 Int32(K_pad),
                 Int32(1 if filter_in_place else 0),
-                grid_dim=m_count,
-                block_dim=im2col_block,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=m_count,
+                    block_dim=im2col_block,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
         var a_tt = TileTensor(im2col_buf, row_major(m_count, K_pad))

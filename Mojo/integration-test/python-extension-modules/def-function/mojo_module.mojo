@@ -259,7 +259,9 @@ def fastcall_concat(
         # `args` is non-null per the vectorcall protocol (PEP 590), even when
         # `nargs == 0`; read each argument straight out of the borrowed array.
         for i in range(Int(nargs)):
-            result = result + PythonObject(from_borrowed=args[unsafe_offset=i])
+            result = result + PythonObject(
+                from_borrowed=args.unsafe_offset(i)[]
+            )
         return result.steal_data()
     except e:
         return raise_python_exception(e)

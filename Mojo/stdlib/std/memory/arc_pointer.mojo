@@ -53,7 +53,7 @@ struct _ArcPointerInner[T: AnyType](
 
     @doc_hidden
     def __init__(out self):
-        """Create an instance with strong=1, weak=1 and an uninitialized
+        """Creates an instance with strong=1, weak=1 and an uninitialized
         payload, which the caller must initialize.
 
         The weak counter starts at 1 to represent the implicit weak
@@ -100,7 +100,7 @@ struct _ArcPointerInner[T: AnyType](
         return True
 
     def try_add_strong(mut self) -> Bool:
-        """Increment the strong refcount only if it is not already zero.
+        """Increments the strong refcount only if it is not already zero.
 
         Used by `WeakPointer.try_upgrade` to refuse resurrecting a destroyed payload.
         """
@@ -116,7 +116,7 @@ struct _ArcPointerInner[T: AnyType](
         return False
 
     def strong_count(self) -> UInt64:
-        """Return the current strong refcount."""
+        """Returns the current strong refcount."""
         return self.strong.load[ordering=.relaxed]()
 
     def add_weak(mut self):
@@ -132,7 +132,7 @@ struct _ArcPointerInner[T: AnyType](
         return True
 
     def weak_count_with_implicit(self) -> UInt64:
-        """Return the raw weak counter, including the implicit +1 held
+        """Returns the raw weak counter, including the implicit +1 held
         collectively by all strong references."""
         return self.weak.load[ordering=.relaxed]()
 
@@ -142,7 +142,7 @@ struct _ArcPointerInner[T: AnyType](
         self.payload.unsafe_ptr().unsafe_deinit_pointee_with(deinit_func)
 
     def payload_ref(ref self) -> ref[self.payload] Self.T:
-        """Return a reference to the (assumed-initialized) payload."""
+        """Returns a reference to the (assumed-initialized) payload."""
         return self.payload.unsafe_assume_init()
 
 
@@ -218,7 +218,7 @@ struct ArcPointer[T: AnyType](
         self._inner[].payload.unsafe_write(value^)
 
     def __init__(out self, *, var init_with: Some[def() -> Self.T]):
-        """Construct a new thread-safe, reference-counted smart pointer
+        """Constructs a new thread-safe, reference-counted smart pointer
         holding the value returned by `init_with`.
 
         The value is constructed directly into heap memory managed by the new
@@ -289,7 +289,7 @@ struct ArcPointer[T: AnyType](
         self._inner = unsafe_from_raw_pointer
 
     def __init__(out self, *, copy: Self):
-        """Copy an existing reference. Increment the refcount to the object.
+        """Copies an existing reference. Increments the refcount to the object.
 
         Args:
             copy: The existing reference.
@@ -314,7 +314,7 @@ struct ArcPointer[T: AnyType](
 
     @inline(.never)
     def __deinit__(deinit self) where conforms_to(Self.T, Deinitable):
-        """Delete the smart pointer.
+        """Deletes the smart pointer.
 
         Decrement the reference count for the stored value. If there are no more
         references, delete the object and free its memory.
@@ -438,7 +438,7 @@ struct ArcPointer[T: AnyType](
         return self._inner[].weak_count_with_implicit() - 1
 
     def unsafe_take_allocation(deinit self) -> Allocation[Self._inner_type]:
-        """Consume this `ArcPointer`, returning the owning handle to its allocation.
+        """Consumes this `ArcPointer`, returning the owning handle to its allocation.
 
         Returns:
             The `Allocation` that owns the reference-counted control block
@@ -486,7 +486,7 @@ struct ArcPointer[T: AnyType](
     def __hash__[
         H: Hasher
     ](self, mut hasher: H) where conforms_to(Self.T, Hashable):
-        """Hash the managed value.
+        """Hashes the managed value.
 
         Delegates to the underlying value's `__hash__` method, so two
         `ArcPointer` instances holding equal values produce the same hash.
@@ -516,7 +516,7 @@ struct ArcPointer[T: AnyType](
     def write_repr_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable):
-        """Write the string representation of the `ArcPointer`.
+        """Writes the string representation of the `ArcPointer`.
 
         Args:
             writer: The object to write to.
@@ -560,7 +560,7 @@ struct WeakPointer[T: AnyType](ImplicitlyCopyable, RegisterPassable):
         out self,
     ):
         """
-        Create a null WeakPointer, with _no_ inner.
+        Creates a null WeakPointer, with _no_ inner.
         This can be used for transient construction states for
         self-referential structures.
         """

@@ -199,11 +199,11 @@ def _launch_collective[
             row_major(LENGTH),
         )
     )
-    var out_flat = Array[OutFlat, ngpus * NUM_OUTS](uninitialized=True)
-    for j in range(ngpus * NUM_OUTS):
-        out_flat[j] = OutFlat(
-            outs[j].unsafe_ptr().as_unsafe_any_origin(), row_major(LENGTH)
+    var out_flat = Array[OutFlat, ngpus * NUM_OUTS](
+        fill_with=lambda i {ref}: OutFlat(
+            outs[i].unsafe_ptr().as_unsafe_any_origin(), row_major(LENGTH)
         )
+    )
 
     comptime if kind == KIND_ALLREDUCE:
         allreduce[ngpus=ngpus, pdl_level=pdl_level](
@@ -248,14 +248,14 @@ def _launch_collective[
                 row_major(ODD),
             )
         )
-        var odd_out = Array[OutOdd, ngpus * ngpus](uninitialized=True)
-        for j in range(ngpus * ngpus):
-            odd_out[j] = OutOdd(
-                outs[(j // ngpus) * NUM_OUTS + (j % ngpus)]
+        var odd_out = Array[OutOdd, ngpus * ngpus](
+            fill_with=lambda i {ref}: OutOdd(
+                outs[(i // ngpus) * NUM_OUTS + (i % ngpus)]
                 .unsafe_ptr()
                 .as_unsafe_any_origin(),
                 row_major(ODD),
             )
+        )
         allgather(odd_in, odd_out, rank_sigs, ctxs[rank], rank)
     elif kind == KIND_ALLGATHER_RMSNORM:
         # Every rank gathers the ROWS // ngpus-row shards at the head of the
@@ -319,12 +319,12 @@ def _launch_collective[
                 row_major(Coord(Index(ROWS, COLS))),
             )
         )
-        var shard_out = Array[Shard2D, ngpus](uninitialized=True)
-        for j in range(ngpus):
-            shard_out[j] = Shard2D(
-                outs[j * NUM_OUTS].unsafe_ptr().as_unsafe_any_origin(),
+        var shard_out = Array[Shard2D, ngpus](
+            fill_with=lambda i {ref}: Shard2D(
+                outs[i * NUM_OUTS].unsafe_ptr().as_unsafe_any_origin(),
                 row_major(Coord(Index(shard_rows, COLS))),
             )
+        )
         comptime if kind == KIND_REDUCESCATTER:
             reducescatter[
                 dtype=dtype, ngpus=ngpus, axis=0, pdl_level=pdl_level

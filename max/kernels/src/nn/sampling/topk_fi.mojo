@@ -27,10 +27,10 @@ from max.gpu.primitives import block
 from max.gpu.primitives import warp
 from max.gpu.primitives.grid_controls import (
     PDL,
-    launch_dependent_grids,
-    pdl_launch_attributes,
-    wait_on_dependent_grids,
     PDLLevel,
+    launch_dependent_grids,
+    pdl_launch_config,
+    wait_on_dependent_grids,
 )
 from max.gpu.host import DeviceContext
 from max.gpu.memory import external_memory
@@ -72,7 +72,7 @@ def device_sampling_from_prob[
     vec_size: Int,
     block_size: Int,
     dtype: DType,
-    deterministic: Bool = False,
+    deterministic: Bool = True,
 ](
     i: Int,
     d: Int,
@@ -90,7 +90,7 @@ def device_sampling_from_prob[
         block_size: Number of threads per block.
         dtype: Element type of the probability distribution.
         deterministic: If True, use deterministic sampling (defaults to
-            False).
+            True).
 
     Args:
         i: Chunk iteration index used to compute element offsets within
@@ -734,6 +734,427 @@ def _sampling_rejection_loop_coop[
     return Tuple[Int, Float32, Float32, Float32](sampled_id, low, accepted_e, q)
 
 
+@inline(.always)
+def _coop_sum_u64(x: SIMD, y: type_of(x)) -> type_of(x):
+    """Adds the lane pairs of `x` and `y` as `UInt64` values.
+
+    Fixed-point masses cross blocks inside the float publish slots bit for
+    bit, so the group total is an integer sum that no block order can change.
+    """
+    comptime width = type_of(x).length
+    return bitcast[type_of(x).dtype, width](
+        bitcast[DType.uint64, width // 2](x)
+        + bitcast[DType.uint64, width // 2](y)
+    )
+
+
+@inline(.always)
+def _fixed_mass32[
+    width: SIMDLength, //
+](e: SIMD[.float32, width]) -> SIMD[.uint32, width]:
+    """Returns each weight as a fixed-point mass: `e * 2^32`, truncated.
+
+    Sums of these masses are exact integers in any order, so the draw does not
+    depend on how a row is split across threads or blocks. NaN and negative
+    weights carry no mass.
+    """
+    # `max` and `min` return the non-NaN operand, so NaN and negative weights
+    # land on 0. The cap, the largest float below 2^32, keeps a weight of 1
+    # inside `UInt32`.
+    var scaled = min(
+        max(e * _MASS_SCALE, SIMD[.float32, width](0)),
+        SIMD[.float32, width](4294967040.0),
+    )
+    return scaled.cast[.uint32]()
+
+
+@inline(.always)
+def _fixed_mass[
+    width: SIMDLength, //
+](e: SIMD[.float32, width]) -> SIMD[.uint64, width]:
+    """Returns `_fixed_mass32` widened for summing."""
+    return _fixed_mass32(e).cast[.uint64]()
+
+
+@inline(.always)
+def _fixed_budget(p: Float32, z: UInt64) -> UInt64:
+    """Returns the top-p budget `p * z` in fixed-point mass.
+
+    A budget of `p >= 1` is unbounded, as in `_topp_budget`.
+    """
+    if p >= 1.0:
+        return UInt64.max
+    if p > 0.0:
+        return UInt64(Float64(p) * Float64(z))
+    return 0
+
+
+@inline(.always)
+def _draw_target(u: Float32, q: UInt64) -> UInt64:
+    """Scales the uniform `u` to the remaining mass `q`."""
+    return UInt64(Float64(u) * Float64(q))
+
+
+@inline(.always)
+def _block_reduce_masses[
+    block_size: Int
+](a: UInt64, b: UInt64, c: UInt64, d: UInt64) -> SIMD[.uint64, 4]:
+    """Sums four `UInt64` counters over the block in one fused reduction."""
+
+    @inline(.always)
+    def _reduce_fn[
+        dtype: DType, width: SIMDLength, reduction_idx: Int
+    ](v: SIMD[dtype, width]) -> Scalar[dtype]:
+        return warp.sum(v)
+
+    var r = block._block_reduce[block_size, broadcast=True](
+        StaticTuple[UInt64, 4](a, b, c, d),
+        initial_vals=StaticTuple[UInt64, 4](0, 0, 0, 0),
+        warp_reduce_fn=_reduce_fn,
+    )
+    return SIMD[.uint64, 4](r[0], r[1], r[2], r[3])
+
+
+@inline(.always)
+def _cdf_scan_chunk[
+    vec_size: Int,
+    block_size: Int,
+](
+    i: Int,
+    d: Int,
+    low: Float32,
+    u: UInt64,
+    prob_vec: SIMD[.float32, vec_size],
+    aggregate: UInt64,
+    sampled_id_sram: MutPointer[Int, _, address_space=.shared],
+) -> Tuple[UInt64, Int]:
+    """Scans one block-wide chunk of the weights above `low` for the draw `u`.
+
+    Works in fixed-point mass, so the running total and the index it crosses
+    `u` at are the same for every split of the row.
+
+    Returns:
+        The running total after this chunk and the thread-local last index
+        above `low`. The caller reduces the latter across the block.
+    """
+    var tx = thread_idx.x
+    var valid = prob_vec.gt(low)
+    var mass = valid.select(_fixed_mass32(prob_vec), 0).cast[.uint64]()
+
+    var chunk_mass = block.sum[block_size=block_size, broadcast=True](
+        mass.reduce_add()
+    )
+
+    if aggregate + chunk_mass > u:
+        var local_inclusive = mass
+        comptime for s in range(log2_floor(vec_size)):
+            local_inclusive += local_inclusive.shift_right[2**s]()
+        var prefix = block.prefix_sum[block_size=block_size, exclusive=True](
+            local_inclusive[vec_size - 1]
+        )
+        var inclusive = local_inclusive + prefix
+        comptime for j in range(vec_size):
+            var idx = (i * block_size + tx) * vec_size + j
+            if (inclusive[j] + aggregate > u) and valid[j]:
+                Atomic.min(sampled_id_sram.unsafe_bitcast[Int32](), Int32(idx))
+                break
+        barrier()
+
+    var max_valid_idx = -1
+    comptime for j in range(vec_size):
+        if valid[j]:
+            max_valid_idx = (i * block_size + tx) * vec_size + j
+    return Tuple[UInt64, Int](aggregate + chunk_mass, max_valid_idx)
+
+
+@inline(.always)
+def _inverse_cdf_draw_exact[
+    vec_size: Int,
+    block_size: Int,
+    LoadVecFn: def(Int) -> SIMD[.float32, vec_size],
+](
+    d: Int,
+    low: Float32,
+    u: UInt64,
+    load_vec: LoadVecFn,
+    sampled_id_sram: MutPointer[Int, _, address_space=.shared],
+    last_valid_id_sram: MutPointer[Int, _, address_space=.shared],
+) -> Int:
+    """Draws the first index whose CDF over the weights above `low` passes `u`.
+
+    The CDF is a sum of fixed-point masses, so `u` lands on the same index
+    however the row is split. The walk runs in index order, so a uniform maps
+    to the same quantile of any row it draws from. When `u` is past the summed
+    mass, the draw falls back to the last index above `low` that any walk has
+    seen since the caller reset `last_valid_id_sram`.
+
+    Returns:
+        The drawn index, or -1 when no weight is above `low`.
+    """
+    var tx = thread_idx.x
+    if tx == 0:
+        sampled_id_sram[0] = d
+    barrier()
+
+    var aggregate = UInt64(0)
+    var thread_max_valid = -1
+    for i in range(ceildiv(d, block_size * vec_size)):
+        var probs_vec = SIMD[.float32, vec_size](0)
+        if (i * block_size + tx) * vec_size < d:
+            probs_vec = load_vec((i * block_size + tx) * vec_size)
+        var result = _cdf_scan_chunk[vec_size, block_size](
+            i, d, low, u, probs_vec, aggregate, sampled_id_sram
+        )
+        aggregate = result[0]
+        thread_max_valid = max(thread_max_valid, result[1])
+        if aggregate > u:
+            break
+
+    var block_max_valid = block.max[block_size=block_size, broadcast=False](
+        Int32(thread_max_valid)
+    )
+    if tx == 0 and block_max_valid != -1:
+        last_valid_id_sram[0] = Int(block_max_valid)
+    barrier()
+
+    var sampled_id = sampled_id_sram[0]
+    if sampled_id == d:
+        sampled_id = last_valid_id_sram[0]
+    return sampled_id
+
+
+@inline(.always)
+def _inverse_cdf_draw_coop_exact[
+    vec_size: Int,
+    block_size: Int,
+    coop_size: Int,
+    LoadVecFn: def(Int) -> SIMD[.float32, vec_size],
+    LoadOneFn: def(Int) -> Float32,
+](
+    d: Int,
+    low: Float32,
+    u: UInt64,
+    mut coop: CoopRow[coop_size],
+    coop_ws: MutPointer[Int32, MutAnyOrigin],
+    coop_table: MutPointer[Float32, _, address_space=.shared],
+    vec_begin: Int,
+    vec_end: Int,
+    load_vec: LoadVecFn,
+    load_one: LoadOneFn,
+    sampled_id_sram: MutPointer[Int, _, address_space=.shared],
+) -> Tuple[Int, Float32]:
+    """Draws as `_inverse_cdf_draw_exact` does from a row split across blocks.
+
+    Each block scans a contiguous slice. Group-wide values keep every block
+    on the same branch and barrier sequence.
+
+    Returns:
+        The drawn index and its weight, or `(-1, 0)` when no weight in the
+        row is above `low`.
+    """
+    var tx = thread_idx.x
+
+    var thread_sum = UInt64(0)
+    # Float32 represents every vocabulary index exactly.
+    var thread_last_idx = Int32(-1)
+    for g in range(vec_begin + tx, vec_end, block_size):
+        var v = load_vec(g * vec_size)
+        var above = v.gt(low)
+        thread_sum += (
+            above.select(_fixed_mass32(v), 0).cast[.uint64]().reduce_add()
+        )
+        comptime for j in range(vec_size):
+            if above[j]:
+                thread_last_idx = Int32(g * vec_size + j)
+    var thread_last = Float32(thread_last_idx)
+    var slice_mass = block.sum[block_size=block_size, broadcast=True](
+        thread_sum
+    )
+    var slice_last = block.max[block_size=block_size, broadcast=True](
+        thread_last
+    )
+    var slice_last_val = Float32(0)
+    if slice_last >= 0:
+        slice_last_val = load_one(Int(slice_last))
+
+    var mass_lanes = bitcast[.float32, 2](SIMD[.uint64, 1](slice_mass))
+    coop.gather[4](
+        coop_ws,
+        coop_table,
+        SIMD[.float32, 4](
+            mass_lanes[0], mass_lanes[1], slice_last, slice_last_val
+        ),
+    )
+
+    # Rank order matches token order, so these are row-wide CDF prefixes.
+    var prefix = UInt64(0)
+    var owner = -1
+    var owner_base = UInt64(0)
+    var global_last = Float32(-1)
+    var global_last_val = Float32(0)
+    comptime for r in range(coop_size):
+        var r_sum = bitcast[.uint64, 1](
+            SIMD[.float32, 2](coop_table[r * 4], coop_table[r * 4 + 1])
+        )[0]
+        var r_last = coop_table[r * 4 + 2]
+        var next_prefix = prefix + r_sum
+        if owner < 0 and u < next_prefix:
+            owner = r
+            owner_base = prefix
+        prefix = next_prefix
+        if r_last > global_last:
+            global_last = r_last
+            global_last_val = coop_table[r * 4 + 3]
+
+    if tx == 0:
+        sampled_id_sram[0] = d
+    barrier()
+    var found = SIMD[.float32, 2](-1, 0)
+    if coop.rank == owner:
+        var aggregate = owner_base
+        var slice_vecs = vec_end - vec_begin
+        for i in range(ceildiv(slice_vecs, block_size)):
+            var probs_vec = SIMD[.float32, vec_size](0)
+            var g = i * block_size + tx
+            if g < slice_vecs:
+                probs_vec = load_vec((vec_begin + g) * vec_size)
+            var result = _cdf_scan_chunk[vec_size, block_size](
+                i, d, low, u, probs_vec, aggregate, sampled_id_sram
+            )
+            aggregate = result[0]
+            if aggregate > u:
+                break
+        barrier()
+        var sid = sampled_id_sram[0]
+        if sid < d:
+            var gid = sid + vec_begin * vec_size
+            found[0] = Float32(gid)
+            found[1] = load_one(gid)
+
+    var comb = coop.combine[2, _coop_max](coop_ws, coop_table, found)
+    if comb[0] >= 0:
+        return Tuple[Int, Float32](Int(comb[0]), comb[1])
+    if global_last >= 0:
+        # Rounding can put `u` beyond the summed mass.
+        return Tuple[Int, Float32](Int(global_last), global_last_val)
+    return Tuple[Int, Float32](-1, 0)
+
+
+@inline(.always)
+def _sampling_rejection_loop_coop_exact[
+    vec_size: Int,
+    block_size: Int,
+    coop_size: Int,
+    LoadVecFn: def(Int) -> SIMD[.float32, vec_size],
+    LoadOneFn: def(Int) -> Float32,
+](
+    d: Int,
+    k: Int,
+    budget: UInt64,
+    z: UInt64,
+    mut generator: Random,
+    mut coop: CoopRow[coop_size],
+    coop_ws: MutPointer[Int32, MutAnyOrigin],
+    coop_table: MutPointer[Float32, _, address_space=.shared],
+    vec_begin: Int,
+    vec_end: Int,
+    load_vec: LoadVecFn,
+    load_one: LoadOneFn,
+) -> Int:
+    """Draws one token from a row split across blocks.
+
+    Each block scans a contiguous slice. Group-wide values keep every block
+    on the same branch and barrier sequence. Masses are fixed-point integers,
+    so the accept tests and the draw agree with the single-block loop.
+    """
+    var tx = thread_idx.x
+    @__address_space(.shared)
+    var sampled_id_sram_storage = Array[Int, 1](uninitialized=True)
+    var sampled_id_sram = sampled_id_sram_storage.unsafe_ptr()
+
+    var sampled_id = 0
+    var low = Float32(0)
+    var high = Float32(1)
+    var q = z
+
+    while low < high:
+        var u = _draw_target(generator.step_uniform()[0], q)
+        var drawn = _inverse_cdf_draw_coop_exact[
+            vec_size, block_size, coop_size
+        ](
+            d,
+            low,
+            u,
+            coop,
+            coop_ws,
+            coop_table,
+            vec_begin,
+            vec_end,
+            load_vec,
+            load_one,
+            sampled_id_sram,
+        )
+        if drawn[0] < 0:
+            # Non-finite logits can leave the row without a valid token.
+            sampled_id = 0
+            break
+        sampled_id = drawn[0]
+        var pivot_0 = drawn[1]
+
+        var pivot_1 = (pivot_0 + high) / 2.0
+
+        var thread_count_0 = UInt64(0)
+        var thread_count_1 = UInt64(0)
+        var thread_mass_0 = UInt64(0)
+        var thread_mass_1 = UInt64(0)
+        for g in range(vec_begin + tx, vec_end, block_size):
+            var v = load_vec(g * vec_size)
+            var gt_pivot_0 = v.gt(pivot_0)
+            var gt_pivot_1 = v.gt(pivot_1)
+            var m = _fixed_mass32(v)
+            thread_count_0 += gt_pivot_0.cast[.uint64]().reduce_add()
+            thread_count_1 += gt_pivot_1.cast[.uint64]().reduce_add()
+            thread_mass_0 += (
+                gt_pivot_0.select(m, 0).cast[.uint64]().reduce_add()
+            )
+            thread_mass_1 += (
+                gt_pivot_1.select(m, 0).cast[.uint64]().reduce_add()
+            )
+        var stats = _block_reduce_masses[block_size](
+            thread_count_0, thread_count_1, thread_mass_0, thread_mass_1
+        )
+        var combined = bitcast[.uint64, 4](
+            coop.combine[8, _coop_sum_u64](
+                coop_ws,
+                coop_table,
+                bitcast[.float32, 8](stats),
+            )
+        )
+        var count_0 = combined[0]
+        var count_1 = combined[1]
+        var mass_0 = combined[2]
+        var mass_1 = combined[3]
+
+        # A zero top-p budget must still accept the argmax.
+        if count_0 < UInt64(k) and mass_0 <= budget:
+            break
+        if count_1 < UInt64(k) and mass_1 <= budget:
+            low = pivot_0
+            high = pivot_1
+            q = mass_0
+        else:
+            low = pivot_1
+            q = mass_1
+
+    return sampled_id
+
+
+def _budget_to_fixed(p_eff: Float32) -> UInt64:
+    """Converts a float top-p budget to fixed-point mass."""
+    var scaled = p_eff * _CUTOFF_FIXED_SCALE
+    return UInt64(scaled) if scaled < _CUTOFF_FIXED_LIMIT else UInt64.max
+
+
 def _topp_budget(p: Float32, z: Float32) -> Float32:
     """Makes the top-p budget unbounded when ``p >= 1``.
 
@@ -750,6 +1171,7 @@ comptime _CUTOFF_FINE_BINS = _CUTOFF_RADIX_BINS // _CUTOFF_COARSE_BINS
 comptime _CUTOFF_SLOT_LEN = _CUTOFF_COARSE_BINS + 1
 comptime _CUTOFF_SLOT_WORDS = 2 * _CUTOFF_SLOT_LEN
 comptime _CUTOFF_FIXED_SCALE = Float32(1 << 40)
+comptime _MASS_SCALE = Float32(1 << 32)
 comptime _CUTOFF_FIXED_LIMIT = Float32(1 << 62)
 comptime _CUTOFF_SCRATCH_WORDS = 2 * (
     _CUTOFF_RADIX_BINS + 1 + _CUTOFF_SLOT_LEN
@@ -885,7 +1307,7 @@ def _topk_topp_cutoff_search[
 ](
     d: Int,
     k: Int32,
-    p_eff: Float32,
+    p_fixed: UInt64,
     low_init: Float32,
     high_init: Float32,
     mass_above_low_init: Float32,
@@ -902,7 +1324,7 @@ def _topk_topp_cutoff_search[
 
     A token with value ``t`` (in the working distribution domain served by
     ``load_dist``) survives the joint constraint iff ``count(> t) < k`` and
-    ``mass(> t) <= p_eff`` — the same predicate
+    ``mass(> t) <= p_fixed`` — the same predicate
     ``TopKTopPSamplingFromProbKernel`` accepts samples with. That predicate is
     monotone in ``t``, so the surviving set is ``{v : v >= v_min}`` for the
     smallest surviving value ``v_min``, with all ties at the boundary kept.
@@ -951,10 +1373,6 @@ def _topk_topp_cutoff_search[
     var base = lo_bits + 1
     var span = hi_bits - lo_bits
 
-    var p_scaled = p_eff * _CUTOFF_FIXED_SCALE
-    var p_fixed = (
-        UInt64(p_scaled) if p_scaled < _CUTOFF_FIXED_LIMIT else UInt64.max
-    )
     var k_count = UInt64(max(k, Int32(0)))
     var above_m = UInt64(0)
     var above_c = UInt64(0)
@@ -1358,6 +1776,14 @@ def TopKTopPSamplingFromProbKernel[
         # actually serves. Only the emitted distribution normalizes by it;
         # the sampling budget stays `z`.
         var masked_z = Float32(1.0)
+        # Exact mode sums fixed-point masses (`_fixed_mass`), whose integer
+        # sums are the same for every split of a row across threads and
+        # blocks. Apple has no 64-bit block reductions and keeps the float
+        # path.
+        comptime exact = deterministic and not is_apple_gpu()
+        var z_fx = UInt64(_MASS_SCALE)
+        var masked_z_fx = z_fx
+        var row_has_nan = False
 
         comptime if from_logits:
             var temp_val = Float32(1.0)
@@ -1389,54 +1815,104 @@ def TopKTopPSamplingFromProbKernel[
             # Pass 2: block sum of exp((logit - row_max) / temp). The full
             # (unmasked) mass is used, matching the separate-softmax path
             # where probabilities are normalized before min-p masking.
-            var thread_sum = Float32(0.0)
-            var thread_masked_sum = Float32(0.0)
-            for i in range(vec_begin + Int(tx), vec_end, block_size):
-                var v = probs_row.load[width=vec_size](
-                    (Idx[0], i * vec_size)
-                ).cast[.float32]()
-                var e = exp((v - row_max) * inv_temp)
-                comptime if cache_dist:
-                    # Each thread rereads its own slice. Block reductions
-                    # order the only cross-thread scalar read.
-                    var dist_row = TileTensor(
-                        out_dist.unsafe_value().unsafe_offset(bx * _d),
-                        row_major(Idx[1], _d),
+            comptime if exact:
+                var thread_sum_fx = UInt64(0)
+                var thread_masked_sum_fx = UInt64(0)
+                var thread_nan = UInt64(0)
+                for i in range(vec_begin + Int(tx), vec_end, block_size):
+                    var v = probs_row.load[width=vec_size](
+                        (Idx[0], i * vec_size)
+                    ).cast[.float32]()
+                    var e = exp((v - row_max) * inv_temp)
+                    comptime if cache_dist:
+                        var dist_row = TileTensor(
+                            out_dist.unsafe_value().unsafe_offset(bx * _d),
+                            row_major(Idx[1], _d),
+                        )
+                        dist_row.store(
+                            (Idx[0], i * vec_size), e.cast[dist_dtype]()
+                        )
+                    thread_sum_fx += _fixed_mass(e).reduce_add()
+                    comptime if emit_dist:
+                        thread_nan += e.ne(e).cast[.uint64]().reduce_add()
+                        if min_p_thresh > 0:
+                            comptime for j in range(vec_size):
+                                if e[j] < min_p_thresh:
+                                    e[j] = 0
+                            thread_masked_sum_fx += _fixed_mass(e).reduce_add()
+                # `min_p_thresh` is block-uniform, so every thread takes the
+                # same branch and the collective stays legal. Without a mask
+                # the masked total is `z_fx`.
+                var stats = _block_reduce_masses[block_size](
+                    thread_sum_fx,
+                    thread_masked_sum_fx if min_p_thresh > 0 else thread_sum_fx,
+                    thread_nan,
+                    0,
+                )
+                comptime if coop_size > 1:
+                    stats = bitcast[.uint64, 4](
+                        coop.combine[8, _coop_sum_u64](
+                            coop_ws.unsafe_value(),
+                            coop_table,
+                            bitcast[.float32, 8](stats),
+                        )
                     )
-                    dist_row.store((Idx[0], i * vec_size), e.cast[dist_dtype]())
-                thread_sum += e.reduce_add()
+                z_fx = stats[0]
+                masked_z_fx = stats[1]
+                row_has_nan = stats[2] > 0
+                z = Float32(z_fx) / _MASS_SCALE
+                masked_z = Float32(masked_z_fx) / _MASS_SCALE
+            else:
+                var thread_sum = Float32(0.0)
+                var thread_masked_sum = Float32(0.0)
+                for i in range(vec_begin + Int(tx), vec_end, block_size):
+                    var v = probs_row.load[width=vec_size](
+                        (Idx[0], i * vec_size)
+                    ).cast[.float32]()
+                    var e = exp((v - row_max) * inv_temp)
+                    comptime if cache_dist:
+                        # Each thread rereads its own slice. Block reductions
+                        # order the only cross-thread scalar read.
+                        var dist_row = TileTensor(
+                            out_dist.unsafe_value().unsafe_offset(bx * _d),
+                            row_major(Idx[1], _d),
+                        )
+                        dist_row.store(
+                            (Idx[0], i * vec_size), e.cast[dist_dtype]()
+                        )
+                    thread_sum += e.reduce_add()
+                    comptime if emit_dist:
+                        if min_p_thresh > 0:
+                            comptime for j in range(vec_size):
+                                if e[j] < min_p_thresh:
+                                    e[j] = 0
+                            thread_masked_sum += e.reduce_add()
+                z = block.sum[block_size=block_size, broadcast=True](thread_sum)
                 comptime if emit_dist:
+                    # `min_p_thresh` is block-uniform (one row per block), so
+                    # every thread takes the same branch and the collective
+                    # stays legal. Without a mask the masked total is `z`.
                     if min_p_thresh > 0:
-                        comptime for j in range(vec_size):
-                            if e[j] < min_p_thresh:
-                                e[j] = 0
-                        thread_masked_sum += e.reduce_add()
-            z = block.sum[block_size=block_size, broadcast=True](thread_sum)
-            comptime if emit_dist:
-                # `min_p_thresh` is block-uniform (one row per block), so
-                # every thread takes the same branch and the collective
-                # stays legal. Without a mask the masked total is `z`.
-                if min_p_thresh > 0:
-                    masked_z = block.sum[block_size=block_size, broadcast=True](
-                        thread_masked_sum
-                    )
-                else:
-                    masked_z = z
-            comptime if coop_size > 1:
-                comptime if emit_dist:
-                    var totals = coop.combine[2, _coop_sum](
-                        coop_ws.unsafe_value(),
-                        coop_table,
-                        SIMD[.float32, 2](z, masked_z),
-                    )
-                    z = totals[0]
-                    masked_z = totals[1]
-                else:
-                    z = coop.combine[1, _coop_sum](
-                        coop_ws.unsafe_value(),
-                        coop_table,
-                        SIMD[.float32, 1](z),
-                    )[0]
+                        masked_z = block.sum[
+                            block_size=block_size, broadcast=True
+                        ](thread_masked_sum)
+                    else:
+                        masked_z = z
+                comptime if coop_size > 1:
+                    comptime if emit_dist:
+                        var totals = coop.combine[2, _coop_sum](
+                            coop_ws.unsafe_value(),
+                            coop_table,
+                            SIMD[.float32, 2](z, masked_z),
+                        )
+                        z = totals[0]
+                        masked_z = totals[1]
+                    else:
+                        z = coop.combine[1, _coop_sum](
+                            coop_ws.unsafe_value(),
+                            coop_table,
+                            SIMD[.float32, 1](z),
+                        )[0]
 
         @inline(.always)
         @__allow_legacy_any_origin_fields
@@ -1473,6 +1949,7 @@ def TopKTopPSamplingFromProbKernel[
 
         # Top-p budget in the working domain (z == 1.0 in from-prob mode).
         var p_eff = _topp_budget(p, z)
+        var p_fx = _fixed_budget(p, z_fx)
 
         # The final sampled index, produced by whichever search path runs.
         var sampled_id = 0
@@ -1574,9 +2051,19 @@ def TopKTopPSamplingFromProbKernel[
                 # NaN -- the one value callers cannot read as "no
                 # distribution". `z` is the whole row's, so every block of a
                 # cooperative row skips the search together.
-                var has_dist = isfinite(z)
+                var has_dist: Bool = isfinite(z)
+                comptime if exact:
+                    has_dist = z_fx > 0 and not row_has_nan
                 var cutoff = Float32(0)
                 var kept_mass = z
+                var kept_fx = z_fx
+                # The cutoff histogram counts in 2^-40 units, the exact draw
+                # in 2^-32.
+                var p_hist = _budget_to_fixed(p_eff)
+                comptime if exact:
+                    p_hist = (
+                        UInt64.max if p_fx > (UInt64.max >> 8) else p_fx << 8
+                    )
                 var cutoff_scratch = _cutoff_scratch()
 
                 @inline(.always)
@@ -1600,7 +2087,7 @@ def TopKTopPSamplingFromProbKernel[
                         ](
                             _d,
                             Int32(k),
-                            p_eff,
+                            p_hist,
                             0.0,
                             1.0,
                             masked_z,
@@ -1619,7 +2106,7 @@ def TopKTopPSamplingFromProbKernel[
                         ](
                             _d,
                             Int32(k),
-                            p_eff,
+                            p_hist,
                             0.0,
                             1.0,
                             masked_z,
@@ -1634,6 +2121,8 @@ def TopKTopPSamplingFromProbKernel[
                         )
                     cutoff = refined[0]
                     kept_mass = refined[1]
+                    comptime if exact:
+                        kept_fx = UInt64(kept_mass * _MASS_SCALE)
 
                 var live = has_dist and kept_mass > 0 and isfinite(kept_mass)
                 var dist_row = TileTensor(
@@ -1650,42 +2139,78 @@ def TopKTopPSamplingFromProbKernel[
                 var last_valid_id_sram = last_valid_id_sram_storage.unsafe_ptr()
                 sampled_id = 0
                 if live:
-                    var u = generator.step_uniform()[0] * kept_mass
-                    comptime if coop_size > 1:
-                        var drawn = _inverse_cdf_draw_coop[
-                            vec_size,
-                            block_size,
-                            dtype,
-                            deterministic,
-                            coop_size,
-                        ](
-                            _d,
-                            cutoff,
-                            u,
-                            coop,
-                            coop_ws.unsafe_value(),
-                            coop_table,
-                            vec_begin,
-                            vec_end,
-                            load_dist_vec,
-                            load_dist_one,
-                            sampled_id_sram,
+                    comptime if exact:
+                        var u_fx = _draw_target(
+                            generator.step_uniform()[0], kept_fx
                         )
-                        sampled_id = drawn[0]
+                        comptime if coop_size > 1:
+                            var drawn = _inverse_cdf_draw_coop_exact[
+                                vec_size, block_size, coop_size
+                            ](
+                                _d,
+                                cutoff,
+                                u_fx,
+                                coop,
+                                coop_ws.unsafe_value(),
+                                coop_table,
+                                vec_begin,
+                                vec_end,
+                                load_dist_vec,
+                                load_dist_one,
+                                sampled_id_sram,
+                            )
+                            sampled_id = drawn[0]
+                        else:
+                            if tx == 0:
+                                last_valid_id_sram[0] = -1
+                            barrier()
+                            sampled_id = _inverse_cdf_draw_exact[
+                                vec_size, block_size
+                            ](
+                                _d,
+                                cutoff,
+                                u_fx,
+                                load_dist_vec,
+                                sampled_id_sram,
+                                last_valid_id_sram,
+                            )
                     else:
-                        if tx == 0:
-                            last_valid_id_sram[0] = -1
-                        barrier()
-                        sampled_id = _inverse_cdf_draw[
-                            vec_size, block_size, dtype, deterministic
-                        ](
-                            _d,
-                            cutoff,
-                            u,
-                            load_dist_vec,
-                            sampled_id_sram,
-                            last_valid_id_sram,
-                        )
+                        var u = generator.step_uniform()[0] * kept_mass
+                        comptime if coop_size > 1:
+                            var drawn = _inverse_cdf_draw_coop[
+                                vec_size,
+                                block_size,
+                                dtype,
+                                deterministic,
+                                coop_size,
+                            ](
+                                _d,
+                                cutoff,
+                                u,
+                                coop,
+                                coop_ws.unsafe_value(),
+                                coop_table,
+                                vec_begin,
+                                vec_end,
+                                load_dist_vec,
+                                load_dist_one,
+                                sampled_id_sram,
+                            )
+                            sampled_id = drawn[0]
+                        else:
+                            if tx == 0:
+                                last_valid_id_sram[0] = -1
+                            barrier()
+                            sampled_id = _inverse_cdf_draw[
+                                vec_size, block_size, dtype, deterministic
+                            ](
+                                _d,
+                                cutoff,
+                                u,
+                                load_dist_vec,
+                                sampled_id_sram,
+                                last_valid_id_sram,
+                            )
                     sampled_id = max(sampled_id, 0)
                 for i in range(vec_begin + Int(tx), vec_end, block_size):
                     var e = load_dist[vec_size](i * vec_size)
@@ -1711,27 +2236,45 @@ def TopKTopPSamplingFromProbKernel[
                     def load_scalar(offset: Int) {imm} -> Float32:
                         return load_dist[1](offset)[0]
 
-                    var drawn = _sampling_rejection_loop_coop[
-                        vec_size,
-                        block_size,
-                        dtype,
-                        deterministic,
-                        coop_size,
-                    ](
-                        _d,
-                        k,
-                        p_eff,
-                        z,
-                        generator,
-                        coop,
-                        coop_ws.unsafe_value(),
-                        coop_table,
-                        vec_begin,
-                        vec_end,
-                        load_slice,
-                        load_scalar,
-                    )
-                    sampled_id = drawn[0]
+                    comptime if exact:
+                        sampled_id = _sampling_rejection_loop_coop_exact[
+                            vec_size, block_size, coop_size
+                        ](
+                            _d,
+                            k,
+                            p_fx,
+                            z_fx,
+                            generator,
+                            coop,
+                            coop_ws.unsafe_value(),
+                            coop_table,
+                            vec_begin,
+                            vec_end,
+                            load_slice,
+                            load_scalar,
+                        )
+                    else:
+                        var drawn = _sampling_rejection_loop_coop[
+                            vec_size,
+                            block_size,
+                            dtype,
+                            deterministic,
+                            coop_size,
+                        ](
+                            _d,
+                            k,
+                            p_eff,
+                            z,
+                            generator,
+                            coop,
+                            coop_ws.unsafe_value(),
+                            coop_table,
+                            vec_begin,
+                            vec_end,
+                            load_slice,
+                            load_scalar,
+                        )
+                        sampled_id = drawn[0]
                 else:
                     @__address_space(.shared)
                     var sampled_id_sram_storage = Array[Int, 1](
@@ -1762,105 +2305,201 @@ def TopKTopPSamplingFromProbKernel[
                         last_valid_id_sram[0] = -1
                     barrier()
 
-                    while low < high:
-                        var u = generator.step_uniform()[0] * q
-                        sampled_id = _inverse_cdf_draw[
-                            vec_size, block_size, dtype, deterministic
-                        ](
-                            _d,
-                            low,
-                            u,
-                            load_row,
-                            sampled_id_sram,
-                            last_valid_id_sram,
-                        )
+                    comptime if exact:
+                        var q_fx = z_fx
+                        while low < high:
+                            var u_fx = _draw_target(
+                                generator.step_uniform()[0], q_fx
+                            )
+                            sampled_id = _inverse_cdf_draw_exact[
+                                vec_size, block_size
+                            ](
+                                _d,
+                                low,
+                                u_fx,
+                                load_row,
+                                sampled_id_sram,
+                                last_valid_id_sram,
+                            )
 
-                        if sampled_id < 0:
-                            # Non-finite logits can leave the row without a valid token.
-                            sampled_id = 0
-                            break
+                            if sampled_id < 0:
+                                # Non-finite logits can leave the row without a
+                                # valid token.
+                                sampled_id = 0
+                                break
 
-                        var pivot_0 = Float32(load_dist[1](sampled_id))
-                        var pivot_1 = (pivot_0 + high) / 2.0
+                            var pivot_0 = Float32(load_dist[1](sampled_id))
+                            var pivot_1 = (pivot_0 + high) / 2.0
 
-                        var thread_vc_0_total = ValueCount[.float32](0.0, 0)
-                        var thread_vc_1_total = ValueCount[.float32](0.0, 0)
+                            var thread_vc_0_total = ValueCount[.uint64](0, 0)
+                            var thread_vc_1_total = ValueCount[.uint64](0, 0)
 
-                        for i in range(ceildiv(_d, block_size * vec_size)):
-                            probs_vec = 0
-                            if (i * block_size + tx) * vec_size < _d:
-                                probs_vec = load_dist[vec_size](
-                                    (i * block_size + tx) * vec_size
+                            for i in range(ceildiv(_d, block_size * vec_size)):
+                                probs_vec = 0
+                                if (i * block_size + tx) * vec_size < _d:
+                                    probs_vec = load_dist[vec_size](
+                                        (i * block_size + tx) * vec_size
+                                    )
+                                var gt_pivot_0 = probs_vec.gt(pivot_0)
+                                var gt_pivot_1 = probs_vec.gt(pivot_1)
+                                var probs_mass = _fixed_mass32(probs_vec)
+                                var mass_0 = gt_pivot_0.select(
+                                    probs_mass, 0
+                                ).cast[.uint64]()
+                                var count_0 = gt_pivot_0.select(
+                                    SIMD[.int32, vec_size](1), 0
                                 )
-                            var probs_gt_pivot_0_values = SIMD[
-                                .float32, vec_size
-                            ]()
-                            var probs_gt_pivot_0_counts = SIMD[
-                                .int32, vec_size
-                            ]()
-                            var probs_gt_pivot_1_values = SIMD[
-                                .float32, vec_size
-                            ]()
-                            var probs_gt_pivot_1_counts = SIMD[
-                                .int32, vec_size
-                            ]()
+                                var mass_1 = gt_pivot_1.select(
+                                    probs_mass, 0
+                                ).cast[.uint64]()
+                                var count_1 = gt_pivot_1.select(
+                                    SIMD[.int32, vec_size](1), 0
+                                )
+                                thread_vc_0_total += ValueCount[.uint64](
+                                    mass_0.reduce_add(), count_0.reduce_add()
+                                )
+                                thread_vc_1_total += ValueCount[.uint64](
+                                    mass_1.reduce_add(), count_1.reduce_add()
+                                )
 
-                            comptime for j in range(vec_size):
-                                var idx = (i * block_size + tx) * vec_size + j
-                                var is_valid = idx < _d
-
-                                var gt_pivot_0 = probs_vec[j] > pivot_0
-                                probs_gt_pivot_0_values[j] = probs_vec[
-                                    j
-                                ] if gt_pivot_0 else 0.0
-                                probs_gt_pivot_0_counts[j] = Int32(1) if (
-                                    gt_pivot_0 and is_valid
-                                ) else Int32(0)
-
-                                var gt_pivot_1 = probs_vec[j] > pivot_1
-                                probs_gt_pivot_1_values[j] = probs_vec[
-                                    j
-                                ] if gt_pivot_1 else 0.0
-                                probs_gt_pivot_1_counts[j] = Int32(1) if (
-                                    gt_pivot_1 and is_valid
-                                ) else Int32(0)
-
-                            thread_vc_0_total += ValueCount[.float32](
-                                probs_gt_pivot_0_values.reduce_add(),
-                                probs_gt_pivot_0_counts.reduce_add(),
-                            )
-                            thread_vc_1_total += ValueCount[.float32](
-                                probs_gt_pivot_1_values.reduce_add(),
-                                probs_gt_pivot_1_counts.reduce_add(),
+                            # Small top-k values usually accept the first
+                            # pivot, so defer the second reduction.
+                            var aggregate_gt_pivot_0 = (
+                                _block_reduce_value_count[
+                                    .uint64, broadcast=True
+                                ](thread_vc_0_total)
                             )
 
-                        # Small top-k values usually accept the first pivot, so
-                        # defer the second reduction.
-                        var aggregate_gt_pivot_0 = _block_reduce_value_count[
-                            .float32, broadcast=True
-                        ](thread_vc_0_total)
+                            if (
+                                aggregate_gt_pivot_0.count < Int32(k)
+                                and aggregate_gt_pivot_0.value <= p_fx
+                            ):
+                                # A zero top-p budget must still accept the
+                                # argmax.
+                                break
 
-                        if (
-                            aggregate_gt_pivot_0.count < Int32(k)
-                            and aggregate_gt_pivot_0.value <= p_eff
-                        ):
-                            # A zero top-p budget must still accept the argmax.
-                            break
+                            var aggregate_gt_pivot_1 = (
+                                _block_reduce_value_count[
+                                    .uint64, broadcast=True
+                                ](thread_vc_1_total)
+                            )
 
-                        var aggregate_gt_pivot_1 = _block_reduce_value_count[
-                            .float32, broadcast=True
-                        ](thread_vc_1_total)
+                            if (
+                                aggregate_gt_pivot_1.count < Int32(k)
+                                and aggregate_gt_pivot_1.value <= p_fx
+                            ):
+                                low = pivot_0
+                                high = pivot_1
+                                q_fx = aggregate_gt_pivot_0.value
+                            else:
+                                low = pivot_1
+                                q_fx = aggregate_gt_pivot_1.value
+                    else:
+                        while low < high:
+                            var u = generator.step_uniform()[0] * q
+                            sampled_id = _inverse_cdf_draw[
+                                vec_size, block_size, dtype, deterministic
+                            ](
+                                _d,
+                                low,
+                                u,
+                                load_row,
+                                sampled_id_sram,
+                                last_valid_id_sram,
+                            )
 
-                        if (
-                            aggregate_gt_pivot_1.count < Int32(k)
-                            and aggregate_gt_pivot_1.value <= p_eff
-                        ):
-                            low = pivot_0
-                            high = pivot_1
-                            q = aggregate_gt_pivot_0.value
-                        else:
-                            low = pivot_1
-                            q = aggregate_gt_pivot_1.value
+                            if sampled_id < 0:
+                                # Non-finite logits can leave the row without a valid token.
+                                sampled_id = 0
+                                break
+
+                            var pivot_0 = Float32(load_dist[1](sampled_id))
+                            var pivot_1 = (pivot_0 + high) / 2.0
+
+                            var thread_vc_0_total = ValueCount[.float32](0.0, 0)
+                            var thread_vc_1_total = ValueCount[.float32](0.0, 0)
+
+                            for i in range(ceildiv(_d, block_size * vec_size)):
+                                probs_vec = 0
+                                if (i * block_size + tx) * vec_size < _d:
+                                    probs_vec = load_dist[vec_size](
+                                        (i * block_size + tx) * vec_size
+                                    )
+                                var probs_gt_pivot_0_values = SIMD[
+                                    .float32, vec_size
+                                ]()
+                                var probs_gt_pivot_0_counts = SIMD[
+                                    .int32, vec_size
+                                ]()
+                                var probs_gt_pivot_1_values = SIMD[
+                                    .float32, vec_size
+                                ]()
+                                var probs_gt_pivot_1_counts = SIMD[
+                                    .int32, vec_size
+                                ]()
+
+                                comptime for j in range(vec_size):
+                                    var idx = (
+                                        i * block_size + tx
+                                    ) * vec_size + j
+                                    var is_valid = idx < _d
+
+                                    var gt_pivot_0 = probs_vec[j] > pivot_0
+                                    probs_gt_pivot_0_values[j] = probs_vec[
+                                        j
+                                    ] if gt_pivot_0 else 0.0
+                                    probs_gt_pivot_0_counts[j] = Int32(1) if (
+                                        gt_pivot_0 and is_valid
+                                    ) else Int32(0)
+
+                                    var gt_pivot_1 = probs_vec[j] > pivot_1
+                                    probs_gt_pivot_1_values[j] = probs_vec[
+                                        j
+                                    ] if gt_pivot_1 else 0.0
+                                    probs_gt_pivot_1_counts[j] = Int32(1) if (
+                                        gt_pivot_1 and is_valid
+                                    ) else Int32(0)
+
+                                thread_vc_0_total += ValueCount[.float32](
+                                    probs_gt_pivot_0_values.reduce_add(),
+                                    probs_gt_pivot_0_counts.reduce_add(),
+                                )
+                                thread_vc_1_total += ValueCount[.float32](
+                                    probs_gt_pivot_1_values.reduce_add(),
+                                    probs_gt_pivot_1_counts.reduce_add(),
+                                )
+
+                            # Small top-k values usually accept the first pivot, so
+                            # defer the second reduction.
+                            var aggregate_gt_pivot_0 = (
+                                _block_reduce_value_count[
+                                    .float32, broadcast=True
+                                ](thread_vc_0_total)
+                            )
+
+                            if (
+                                aggregate_gt_pivot_0.count < Int32(k)
+                                and aggregate_gt_pivot_0.value <= p_eff
+                            ):
+                                # A zero top-p budget must still accept the argmax.
+                                break
+
+                            var aggregate_gt_pivot_1 = (
+                                _block_reduce_value_count[
+                                    .float32, broadcast=True
+                                ](thread_vc_1_total)
+                            )
+
+                            if (
+                                aggregate_gt_pivot_1.count < Int32(k)
+                                and aggregate_gt_pivot_1.value <= p_eff
+                            ):
+                                low = pivot_0
+                                high = pivot_1
+                                q = aggregate_gt_pivot_0.value
+                            else:
+                                low = pivot_1
+                                q = aggregate_gt_pivot_1.value
 
                 barrier()
 
@@ -1958,7 +2597,7 @@ def topk_topp_sampling_from_prob[
     output: TileTensor[mut=True, out_idx_type, ...],
     top_k_val: Int,
     top_p_val: Float32 = 1.0,
-    deterministic: Bool = False,
+    deterministic: Bool = True,
     rng_seed: Optional[
         TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
@@ -2053,7 +2692,8 @@ def topk_topp_sampling_from_prob[
         output: Output sampled indices [batch_size].
         top_k_val: Default top-k value (number of top tokens to consider).
         top_p_val: Default top-p value (nucleus probability threshold).
-        deterministic: Whether to use deterministic sampling.
+        deterministic: If True (the default), returns the same token for a
+            row however many blocks share it, at extra sampling cost.
         rng_seed: Optional per-row seed tensor [batch_size], indexed by the
             request's logical row (see `indices`). If None, defaults to 0.
         rng_offset: Random offset for Random number generator.
@@ -2223,13 +2863,16 @@ def topk_topp_sampling_from_prob[
                 min_p_ptr,
                 coop_ptr,
                 hist_ptr,
-                grid_dim=batch_size * coop_size,
-                block_dim=block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=batch_size * coop_size,
+                    block_dim=block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
+        # `vec_size = gcd(8, d)`, so 8 is the widest case.
         def dispatch_vec_size[deterministic: Bool]() raises {imm}:
-            comptime for param_vec_size in [16, 8, 4, 2, 1]:
+            comptime for param_vec_size in [8, 4, 2, 1]:
                 if vec_size == param_vec_size:
                     comptime if coop_capable:
                         comptime for param_coop in [2, 4, 8, 16]:
@@ -2489,7 +3132,7 @@ def TopKTopPMaskedProbsKernel[
             ](
                 _d,
                 Int32(k),
-                p_eff,
+                _budget_to_fixed(p_eff),
                 0.0,
                 1.0,
                 z,
@@ -2508,7 +3151,7 @@ def TopKTopPMaskedProbsKernel[
             ](
                 _d,
                 Int32(k),
-                p_eff,
+                _budget_to_fixed(p_eff),
                 0.0,
                 1.0,
                 z,
@@ -2701,12 +3344,15 @@ def topk_topp_masked_probs[
                 Int32(d),
                 coop_ptr,
                 hist_ptr,
-                grid_dim=batch_size * coop_size,
-                block_dim=block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=batch_size * coop_size,
+                    block_dim=block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
-        comptime for param_vec_size in [16, 8, 4, 2, 1]:
+        # `vec_size = gcd(8, d)`, so 8 is the widest case.
+        comptime for param_vec_size in [8, 4, 2, 1]:
             if vec_size == param_vec_size:
                 comptime if coop_capable:
                     comptime for param_coop in [2, 4, 8, 16]:

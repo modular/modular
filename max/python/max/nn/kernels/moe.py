@@ -33,6 +33,9 @@ from max.nn._graph_ops import (
     moe_router_group_limited as _moe_router_group_limited,
 )
 from max.nn._graph_ops import (
+    moe_router_softmax_single_group as _moe_router_softmax_single_group,
+)
+from max.nn._graph_ops import (
     moe_sigmoid_gemv_group_limited_router_packed as _moe_sigmoid_gemv_glr_packed,
 )
 from max.nn._graph_ops import (
@@ -208,6 +211,7 @@ fused_silu_quantized = F.functional(_fused_silu_quantized)
 # Routing decisions must match the placement of the (replicated) router
 # scores so every device agrees on expert assignment under TP/EP.
 moe_router_group_limited = F.functional(_moe_router_group_limited)
+moe_router_softmax_single_group = F.functional(_moe_router_softmax_single_group)
 moe_single_group_router_packed = F.functional(_moe_single_group_router_packed)
 moe_create_indices_packed = F.functional(_moe_create_indices_packed)
 moe_topk_router = F.functional(_moe_topk_router)
@@ -317,6 +321,7 @@ __all__ = [
     "moe_create_indices_packed",
     "moe_finalize",
     "moe_router_group_limited",
+    "moe_router_softmax_single_group",
     "moe_sigmoid_gemv_group_limited_router_packed",
     "moe_sigmoid_gemv_router",
     "moe_single_group_router_packed",

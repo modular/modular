@@ -1,6 +1,6 @@
 load("//bazel:api.bzl", "modular_cc_library", "modular_nanobind_library", "modular_shared_library", "pkg_files")
 load("//bazel:config.bzl", "ASYNCRT_PROFILING_LOCAL_DEFINES", "CONFIG_SECTION_LOCAL_DEFINES")
-load("//bazel:tablegen.bzl", "gentbl_cc_library", "gentbl_mlir_dialect", "gentbl_modular_passes", "mlir_nanobind", "td_library")
+load("//bazel:tablegen.bzl", "gentbl_cc_library", "gentbl_filegroup", "gentbl_mlir_dialect", "gentbl_modular_passes", "mlir_nanobind", "td_library")
 
 # gazelle:default_visibility //visibility:public
 # gazelle:default_features layering_check,parse_headers
@@ -25,6 +25,48 @@ pkg_files(
     ],
     prefix = "Support/docs",
 )
+
+# TableGen files that //Mojo/docs/compiler/ir_reference reads for debuginfo
+# attribute and type assembly formats. Its build fails when an interface
+# defined here has no doc target.
+filegroup(
+    name = "DialectTdFiles",
+    srcs = glob(["include/Support/DebugInfoDialect/**/*.td"]),
+)
+
+# Dialect sources that //Mojo/docs/compiler/ir_reference searches for the
+# parse and print functions behind custom<...> assembly directives.
+filegroup(
+    name = "DialectAsmSources",
+    srcs = glob([
+        "include/Support/DebugInfoDialect/**/*.h",
+        "include/Support/MDialect/**/*.h",
+        "lib/DebugInfoDialect/**/*.cpp",
+    ]),
+)
+
+# Interface reference docs, read by //Mojo/docs/compiler/ir_reference.
+[
+    gentbl_filegroup(
+        name = name + ".doc",
+        includes = ["include"],
+        tbl_outs = [(
+            ["-gen-%s-interface-docs" % kind],
+            td_file.removesuffix(".td") + "." + kind + ".md",
+        )],
+        tblgen = "@llvm-project//mlir:mlir-tblgen",
+        td_file = td_file,
+        deps = [
+            ":Base",
+            ":DebugInfoTdFiles",
+            "@llvm-project//mlir:BuiltinDialectTdFiles",
+        ],
+    )
+    for name, kind, td_file in [
+        ("DebugInfoInterfaces", "op", "include/Support/DebugInfoDialect/IR/DebugInfoInterfaces.td"),
+        ("DebugInfoExprAttrInterfaces", "attr", "include/Support/DebugInfoDialect/IR/DebugInfoExprAttrInterfaces.td"),
+    ]
+]
 
 modular_cc_library(
     name = "SymbolExport",

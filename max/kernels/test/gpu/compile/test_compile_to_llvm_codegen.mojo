@@ -30,7 +30,7 @@ def test_array_offset():
     ):
         output[] = p[idx]
 
-    # CHECK: getelementptr inbounds float, ptr addrspace(3) %1, i{{[0-9]+}} %{{.*}}
+    # CHECK: getelementptr inbounds [4 x i8], ptr addrspace(3) %1, i{{[0-9]+}} %{{.*}}
     print(
         _compile_code[
             kernel[MutUntrackedOrigin, ImmUntrackedOrigin], emission_kind="llvm"
