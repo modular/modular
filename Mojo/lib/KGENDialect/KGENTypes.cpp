@@ -99,6 +99,7 @@ void KGENDialect::registerTypes() {
   registerMnemonicType<ParamListType>();
   registerMnemonicType<TargetType>();
   registerMnemonicType<BuildInfoType>();
+  registerMnemonicType<AnyFnPtrType>();
   registerMnemonicType<StructType>();
   registerMnemonicType<StructInstanceType>();
   registerMnemonicType<TypeValueType>();

@@ -172,6 +172,7 @@ TOK_KEYWORD(__functions_in_module)
 TOK_KEYWORD(__get_current_function_name)
 TOK_KEYWORD(__struct_field_ref)
 TOK_KEYWORD(__is_run_in_comptime_interpreter)
+TOK_KEYWORD(__bind_device_fn_from_host_types)
 TOK_KEYWORD(__match) // Deprecated spelling of match (TODO: remove in Mojo 1.2).
 TOK_KEYWORD(__enum)  // Deprecated spelling of `enum`.
 TOK_KEYWORD(__union) // Deprecated spelling of `union`.

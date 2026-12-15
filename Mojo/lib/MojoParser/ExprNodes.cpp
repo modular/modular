@@ -5296,6 +5296,12 @@ AnyValue MagicFunctionNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
     return emitConformsTo(dest, emitter);
   }
 
+  if (kind == kBindDeviceFnFromHostTypes) {
+    if (!checkArgCount(2))
+      return {};
+    return emitBindDeviceFnFromHostTypes(dest, emitter);
+  }
+
   // struct_field_ref takes two arguments: index and struct reference.
   if (kind == kStructFieldRef) {
     if (!checkArgCount(2))
@@ -5493,6 +5499,41 @@ AnyValue MagicFunctionNode::emitConformsTo(ExprDest &dest,
       emitter.shared.getEvaluationContext().getAndFold<TypeConformsToTraitAttr>(
           checkedAttr, traitToCheck.get());
   return emitter.emitBool({conformToI1, this}, dest);
+}
+
+AnyValue
+MagicFunctionNode::emitBindDeviceFnFromHostTypes(ExprDest &dest,
+                                                 IREmitter &emitter) const {
+  ASSERT_STREAM(subExprs.size() == 2,
+                << "__bind_device_fn_from_host_types requires two operands");
+
+  // The first operand is the device function, which any thin function
+  // converts to for free.
+  auto anyFnPtrType = AnyFnPtrType::get(emitter.getContext());
+  PValue funcValue = emitter.emitExprPValue(
+      subExprs[0], EC_BindDeviceFnFromHostTypes, anyFnPtrType);
+  if (!funcValue)
+    return {};
+
+  // The second operand is the host argument types: either a `param_list` of
+  // types or a `TypeList`, whose bound values are the `param_list`.
+  ExprNode *typesExpr = subExprs[1];
+  PValue hostArgTypes =
+      emitter.emitExprPValue(typesExpr, EC_BindDeviceFnFromHostTypes);
+  if (!hostArgTypes)
+    return {};
+  TypedAttr typeList = hostArgTypes.get();
+  if (!sugarIsa<ParamListType>(typeList.getType()))
+    typeList = ASTType(typeList.getType()).getParameterListInfo().valueList;
+  if (!typeList || !LIT::isVariadicOfMetaType(typeList.getType())) {
+    emitter.emitError(typesExpr->getLoc(),
+                      "expected a 'TypeList' or a param_list of types")
+        << typesExpr->getRange();
+    return {};
+  }
+
+  auto bound = BindDeviceFnFromHostTypesAttr::get(funcValue.get(), typeList);
+  return emitter.emitResult(PValue(bound), this, dest);
 }
 
 AnyValue

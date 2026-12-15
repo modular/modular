@@ -1304,6 +1304,11 @@ canZeroCostConvertImpl(ASTType sugaredFromType, ASTType sugaredToType,
       sugarIsa<NonStructTypeType>(toType))
     return TriBool::yes();
 
+  // Any thin function, parametric or not, upcasts to `!kgen.any_fn_ptr`.
+  if (sugarIsa<AnyFnPtrType>(toType) &&
+      FnOrFnLiteralTypeGeneratorType::tryGet(fromType))
+    return TriBool::yes();
+
   // Check for param type conversions.
   if (auto fromParamType = sugarDynCast<ParamType>(fromType))
     if (auto toParamType = sugarDynCast<ParamType>(toType))
@@ -1800,8 +1805,12 @@ PValue IREmitter::emitZeroCostConvert(PValue value, ASTType toType,
     return TypeParamAttr::get(ASTType(value), toType);
 
   if (auto actual = sugarDynCast<FnLiteralTypeGeneratorType>(value.getType()))
-    if (auto expected = sugarDynCast<FnTypeGeneratorType>(toType))
-      return ParamOperatorAttr::getRebind(actual.getFuncSymbolAttr(), expected);
+    if (sugarIsa<FnTypeGeneratorType, AnyFnPtrType>(toType))
+      return ParamOperatorAttr::getRebind(actual.getFuncSymbolAttr(), toType);
+
+  if (auto actual = sugarDynCast<FnTypeGeneratorType>(value.getType()))
+    if (sugarIsa<AnyFnPtrType>(toType))
+      return ParamOperatorAttr::getRebind(value, toType);
 
   // Shedding a generator body constraint requires BindParams discharge so the
   // value's own type drops the obligation. Instead of figuring out which subset

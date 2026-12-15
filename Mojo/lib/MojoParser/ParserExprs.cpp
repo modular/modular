@@ -463,6 +463,7 @@ bool ParserBase::isPrimaryExprStart(Token::Kind tokKind) {
   case Token::kw___get_current_function_name:
   case Token::kw___struct_field_ref:
   case Token::kw___is_run_in_comptime_interpreter:
+  case Token::kw___bind_device_fn_from_host_types:
 #ifndef MODULAR_PRODUCTION
   case Token::kw___mojo_crash:
 #endif // MODULAR_PRODUCTION
@@ -693,6 +694,7 @@ ParseResult ExprParser::parsePrimaryExpr(ExprNode *&result) {
   case Token::kw___functions_in_module:
   case Token::kw___get_current_function_name:
   case Token::kw___struct_field_ref:
+  case Token::kw___bind_device_fn_from_host_types:
     if (failed(parseMagicFunction(result)))
       return failure();
     break;
@@ -1589,6 +1591,9 @@ ParseResult ExprParser::parseMagicFunction(ExprNode *&result) {
     break;
   case Token::kw___struct_field_ref:
     nodeKind = ExprNode::kStructFieldRef;
+    break;
+  case Token::kw___bind_device_fn_from_host_types:
+    nodeKind = ExprNode::kBindDeviceFnFromHostTypes;
     break;
   }
 

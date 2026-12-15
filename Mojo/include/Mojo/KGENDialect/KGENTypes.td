@@ -1399,4 +1399,26 @@ class BoolSIMDOfSameSize<string operand, string value> : TypesMatchWith<
     "DTypeConstantAttr::get($_self.getContext(), KGEN::KGENDType::kBool)) "
     ": Type()">;
 
+//===----------------------------------------------------------------------===//
+// AnyFnPtrType
+//===----------------------------------------------------------------------===//
+
+def KGEN_AnyFnPtrType : KGENType<"AnyFnPtr", "any_fn_ptr"> {
+  let summary = "Experimental: the type of any thin function.";
+  let description = [{
+    A `!kgen.any_fn_ptr` is the type-erased type of a thin (non-capturing)
+    function. Any thin function, including a parametric one, converts to it
+    for free with a rebind, so its value keeps the original function.
+
+    Example:
+    ```mlir
+    kgen.generator @launch<f: !kgen.any_fn_ptr>() {
+      ...
+    }
+    ```
+  }];
+
+  let assemblyFormat = "";
+}
+
 #endif // KGEN_KGENDIALECT_KGENTYPES_TD
