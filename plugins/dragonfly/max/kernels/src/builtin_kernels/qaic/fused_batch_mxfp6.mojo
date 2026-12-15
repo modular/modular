@@ -33,6 +33,7 @@ from qaic_std.qshim import (
     QShimUdmaDescCommonAttrs,
     qshim_linear_udma_submit,
     qshim_udma_wait,
+    to_aic_jit_ptr,
 )
 from .elemwise import gate_up_act_type, gelu_tanh_gate_up
 from .matmul.matmul_hmx import get_matmul_params_generic
@@ -261,9 +262,9 @@ def batch_crouton_matmul[
                 var output_bytes = output_addr.unsafe_bitcast[UInt8]()
                 var handle = qshim_linear_udma_submit(
                     tid,
-                    vtcm.cc_out(slot),
+                    to_aic_jit_ptr(vtcm.cc_out(slot)),
                     UInt32(BATCH_CROUTON_ROWS * width * 2),
-                    output_bytes,
+                    to_aic_jit_ptr(output_bytes),
                     Pointer(to=attrs),
                     True,
                     Pointer(to=status),

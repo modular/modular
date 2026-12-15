@@ -23,6 +23,7 @@ from qaic_std.qshim import (
     qshim_2d_udma_submit,
     qshim_linear_udma_submit,
     qshim_udma_wait,
+    to_aic_jit_ptr,
 )
 from qaic_std.hmx import (
     QAicHMXDims,
@@ -934,9 +935,11 @@ def _dma_a_tile_generic[
         var status: UInt32 = 0
         return qshim_linear_udma_submit(
             thread_id,
-            A_dev.unsafe_offset(p * KC * BATCH_CROUTON_ROWS * 2),
+            to_aic_jit_ptr(
+                A_dev.unsafe_offset(p * KC * BATCH_CROUTON_ROWS * 2)
+            ),
             UInt32(KC * BATCH_CROUTON_ROWS * 2),
-            dst,
+            to_aic_jit_ptr(dst),
             Pointer(to=attrs),
             True,
             Pointer(to=status),
