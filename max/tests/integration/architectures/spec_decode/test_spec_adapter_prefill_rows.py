@@ -54,6 +54,12 @@ PREFILL_ROW_PAIRS = {
     ("MiMoV2ForCausalLM", "dflash"),
     ("LagunaForCausalLM_ModuleV3", "dflash"),
     ("HYV4VLForConditionalGeneration_ModuleV3", "dfly"),
+    ("LlamaForCausalLM", "eagle"),
+    ("DeepseekV4ForCausalLM", "dspark"),
+    ("KimiK25ForConditionalGeneration", "dflash"),
+    ("KimiK25ForConditionalGeneration", "eagle"),
+    ("InklingForConditionalGeneration", "mtp"),
+    ("Inkling2ForConditionalGeneration_ModuleV3", "dspark"),
 }
 
 # The pairings whose engine replays a cached prompt row's boundary token,

@@ -36,6 +36,10 @@ from max.pipelines.speculative import proposers, spec_adapters
         # Its KDA layers commit a prompt row on the SM100 prefill, and the
         # rollback seeds its indexer tail rings from the row's real tokens.
         ("Glm5NextForConditionalGeneration_ModuleV3", "mtp"),
+        # Their only recurrent state is short_conv_ring, sized for the draft
+        # rollback so a prompt row leaves all kernel_size - 1 taps intact.
+        ("InklingForConditionalGeneration", "mtp"),
+        ("Inkling2ForConditionalGeneration_ModuleV3", "dspark"),
     ],
 )
 def test_a_recurrent_target_commits_long_rows(
