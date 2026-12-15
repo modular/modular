@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from .qshim import (
+    AicJitPtr,
     QShim2DUdmaDescAttrs,
     QShimUdmaDescCommonAttrs,
     qshim_2d_udma_submit,
@@ -22,6 +23,65 @@ from .qshim import (
 from .target import HVX_VECTOR_SIZE
 
 comptime UINT16_MAX_U32: UInt32 = 65535
+
+
+enum DMAPointerSource(Equatable, TrivialRegisterPassable, Writable):
+    """Where a `DMAPointer`'s address came from."""
+
+    case pointer
+    """An NSP pointer, to DDR or VTCM, so always a 32-bit address."""
+
+    case jit_ptr
+    """An `AicJitPtr` kernel argument."""
+
+
+struct DMAPointer[source: DMAPointerSource = .jit_ptr](TrivialRegisterPassable):
+    """A UDMA source or destination address in the qshim `AicJitPtr` ABI.
+
+    Converts implicitly from a device pointer, so `DMAOps` callers can pass
+    either.
+
+    Parameters:
+        source: Where the address came from.
+    """
+
+    var addr: AicJitPtr
+    """The device address."""
+
+    @implicit
+    @inline(.always)
+    def __init__(out self: DMAPointer[.pointer], p: Pointer[UInt8, _]):
+        """Converts a device pointer.
+
+        Args:
+            p: The pointer to convert.
+        """
+        self.addr = to_aic_jit_ptr(p)
+
+    @inline(.always)
+    def __init__(out self: DMAPointer[.jit_ptr], *, jit_ptr: AicJitPtr):
+        """Wraps an `AicJitPtr` kernel argument.
+
+        Not implicit, since any `UInt64` would then pass as an address.
+
+        Args:
+            jit_ptr: The device address.
+        """
+        self.addr = jit_ptr
+
+    @inline(.always)
+    def offset(self, bytes: Int) -> Self:
+        """Returns the address `bytes` past this one.
+
+        Args:
+            bytes: The non-negative byte offset.
+
+        Returns:
+            The offset address.
+        """
+        var result = self
+        result.addr += AicJitPtr(bytes)
+        return result
 
 
 struct DMAOps:
@@ -65,9 +125,9 @@ struct DMAOps:
     @inline(.always)
     def submit_linear(
         thread_id: UInt32,
-        src: ImmPointer[UInt8, _],
+        src: DMAPointer[_],
         size: UInt32,
-        dst: MutPointer[UInt8, _],
+        dst: DMAPointer[_],
         requires_handle: Bool,
         order: UInt32,
     ) -> UInt32:
@@ -76,9 +136,9 @@ struct DMAOps:
 
         return qshim_linear_udma_submit(
             thread_id,
-            to_aic_jit_ptr(src),
+            src.addr,
             size,
-            to_aic_jit_ptr(dst),
+            dst.addr,
             Pointer(to=attrs),
             requires_handle,
             Pointer(to=status),
@@ -88,9 +148,9 @@ struct DMAOps:
     @inline(.always)
     def submit_linear_copy(
         thread_id: UInt32,
-        src: ImmPointer[UInt8, _],
+        src: DMAPointer[_],
         size_bytes: Int,
-        dst: MutPointer[UInt8, _],
+        dst: DMAPointer[_],
         order: UInt32,
     ) -> UInt32:
         """Submit a logical linear copy in descriptor-sized chunks."""
@@ -106,9 +166,9 @@ struct DMAOps:
             var is_last = bytes_done + chunk >= size_bytes
             handle = Self.submit_linear(
                 thread_id,
-                src.unsafe_offset(bytes_done),
+                src.offset(bytes_done),
                 UInt32(chunk),
-                dst.unsafe_offset(bytes_done),
+                dst.offset(bytes_done),
                 is_last,
                 Self._descriptor_order(order, is_last, has_multiple_submits),
             )
@@ -119,8 +179,8 @@ struct DMAOps:
     @staticmethod
     def submit_2d_unsafe(
         thread_id: UInt32,
-        src: ImmPointer[UInt8, _],
-        dst: MutPointer[UInt8, _],
+        src: DMAPointer[_],
+        dst: DMAPointer[_],
         height: UInt32,
         width_bytes: UInt32,
         dst_stride_bytes: UInt32,
@@ -140,8 +200,8 @@ struct DMAOps:
 
         var handle = qshim_2d_udma_submit(
             thread_id,
-            to_aic_jit_ptr(src),
-            to_aic_jit_ptr(dst),
+            src.addr,
+            dst.addr,
             Pointer(to=attrs),
             requires_handle,
             Pointer(to=status),
@@ -155,8 +215,8 @@ struct DMAOps:
     @staticmethod
     def submit_2d_tall(
         thread_id: UInt32,
-        src: ImmPointer[UInt8, _],
-        dst: MutPointer[UInt8, _],
+        src: DMAPointer[_],
+        dst: DMAPointer[_],
         height: UInt32,
         width_bytes: UInt32,
         dst_stride_bytes: UInt32,
@@ -182,8 +242,8 @@ struct DMAOps:
 
             handle = Self.submit_2d_unsafe(
                 thread_id,
-                src.unsafe_offset(Int(row * src_stride_bytes)),
-                dst.unsafe_offset(Int(row * dst_stride_bytes)),
+                src.offset(Int(row * src_stride_bytes)),
+                dst.offset(Int(row * dst_stride_bytes)),
                 rows_this_submit,
                 width_bytes,
                 dst_stride_bytes,
@@ -199,8 +259,8 @@ struct DMAOps:
     @staticmethod
     def submit_2d_linear_fallback(
         thread_id: UInt32,
-        src: ImmPointer[UInt8, _],
-        dst: MutPointer[UInt8, _],
+        src: DMAPointer[_],
+        dst: DMAPointer[_],
         height: UInt32,
         width_bytes: UInt32,
         dst_stride_bytes: UInt32,
@@ -236,13 +296,9 @@ struct DMAOps:
 
                 handle = Self.submit_linear(
                     thread_id,
-                    src.unsafe_offset(
-                        row * Int(src_stride_bytes)
-                    ).unsafe_offset(Int(bytes_done)),
+                    src.offset(row * Int(src_stride_bytes) + Int(bytes_done)),
                     chunk,
-                    dst.unsafe_offset(
-                        row * Int(dst_stride_bytes)
-                    ).unsafe_offset(Int(bytes_done)),
+                    dst.offset(row * Int(dst_stride_bytes) + Int(bytes_done)),
                     is_last and requires_handle,
                     submit_order,
                 )
@@ -254,8 +310,8 @@ struct DMAOps:
     @staticmethod
     def submit_2d_region(
         thread_id: UInt32,
-        src_ptr: ImmPointer[UInt8, _],
-        dst_ptr: MutPointer[UInt8, _],
+        src_ptr: DMAPointer[_],
+        dst_ptr: DMAPointer[_],
         height: UInt32,
         width: UInt32,
         dest_stride: UInt32,
@@ -319,8 +375,8 @@ struct DMAOps:
     @staticmethod
     def submit_2d(
         thread_id: UInt32,
-        src_ptr: ImmPointer[UInt8, _],
-        dst_ptr: MutPointer[UInt8, _],
+        src_ptr: DMAPointer[_],
+        dst_ptr: DMAPointer[_],
         height: UInt32,
         width: UInt32,
         dest_stride: UInt32,
