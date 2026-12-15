@@ -72,10 +72,6 @@ from layout._plugin import (
 )
 from layout.coord import ComptimeInt, DynamicCoord
 from layout.owned_tensor import OwnedTensor as _OwnedTile
-from layout.tile_io import (
-    GenericToLocalTileCopier,
-    LocalToGenericTileCopier,
-)
 from std.memory import AddressSpace, unsafe_memcpy
 
 from nn.concat import concat
@@ -3534,8 +3530,12 @@ def _tile_compute_kernel[
     # The part of the tile that one thread stages and computes. By default it
     # is (1, 1): one block computes one tile, with one thread for each element.
     comptime stage = Plugin.stage_shape[tile_shape]
-    comptime thread_layout = row_major(Idx[tile_rows], Idx[tile_cols])
-    comptime space = AddressSpace.local
+    comptime Load = Plugin.LoadCopier[tile_shape]
+    comptime Store = Plugin.StoreCopier[tile_shape]
+    comptime space = Load.dst_address_space
+    comptime assert (
+        space == Store.src_address_space
+    ), "the load copier must stage where the store copier reads"
     comptime num_operands = HostOps.length
     comptime num_slots = 1 + num_operands + scratch_dtypes.length
     comptime assert (
@@ -3587,34 +3587,38 @@ def _tile_compute_kernel[
             ]
             var operand = rebind[
                 _DeviceTile[
-                    HostOp._dtype, HostOp._LayoutType, AddressSpace.generic
+                    HostOp._dtype, HostOp._LayoutType, Load.src_address_space
                 ]
             ](args[operand_index + 1])
-            GenericToLocalTileCopier[thread_layout]().copy(
+            var load = Load()
+            load.copy(
                 rebind[_StageTile[Plugin, stage_dtype, space, stage]](
                     staged_at[operand_index]()
                 ),
                 operand.tile[tile_rows, tile_cols](idx),
             )
 
-        comptime DstOwner = _StageOwnedTile[Plugin, dtype, space, stage]
+        comptime DstOwner = _StageOwnedTile[
+            Plugin, dtype, Store.src_address_space, stage
+        ]
         ref dst_owner = Pointer(to=stage_owned_tiles[0]).unsafe_bitcast[
             DstOwner
         ]()[]
         var dst = TileTensor(dst_owner)
         compute(idx, dst, Tuple[*StagedTypes](init_with=staged_at))
-        var out = rebind[_DeviceTile[dtype, OutLayout, AddressSpace.generic]](
-            args[0]
-        )
+        var out = rebind[
+            _DeviceTile[dtype, OutLayout, Store.dst_address_space]
+        ](args[0])
+        var store = Store()
         # The stage that holds the result, in the output's dtype.
-        var result = rebind[_StageTile[Plugin, dtype, space, stage]](dst)
+        var result = rebind[
+            _StageTile[Plugin, dtype, Store.src_address_space, stage]
+        ](dst)
         comptime if result_slot != 0:
-            result = rebind[_StageTile[Plugin, dtype, space, stage]](
-                staged_at[result_slot - 1]()
-            )
-        LocalToGenericTileCopier[thread_layout]().copy(
-            out.tile[tile_rows, tile_cols](idx), result
-        )
+            result = rebind[
+                _StageTile[Plugin, dtype, Store.src_address_space, stage]
+            ](staged_at[result_slot - 1]())
+        store.copy(out.tile[tile_rows, tile_cols](idx), result)
 
     Plugin.iterate_tiles[OutLayout, tile_shape](compute_tile)
 
@@ -3694,8 +3698,8 @@ def foreach_fusion_tile[
                 dtype,
                 OutLayout,
                 Ops,
-                AddressSpace.generic,
-                AddressSpace.generic,
+                Plugin.StoreCopier[tile_shape].dst_address_space,
+                Plugin.LoadCopier[tile_shape].src_address_space,
             ],
         ]
     ](

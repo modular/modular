@@ -479,7 +479,7 @@ struct GenericToLocalTileCopier[
     *,
     num_threads: Int = thread_layout.size(),
     thread_scope: ThreadScope = ThreadScope.BLOCK,
-](ImplicitlyCopyable, Movable, TileCopier):
+](Defaultable, ImplicitlyCopyable, Movable, TileCopier):
     """A `TileCopier` that moves a tile from generic memory into registers.
 
     Parameters:
@@ -531,7 +531,7 @@ struct LocalToGenericTileCopier[
     *,
     num_threads: Int = thread_layout.size(),
     thread_scope: ThreadScope = ThreadScope.BLOCK,
-](ImplicitlyCopyable, Movable, TileCopier):
+](Defaultable, ImplicitlyCopyable, Movable, TileCopier):
     """A `TileCopier` that moves a tile from registers into generic memory.
 
     Parameters:
