@@ -32,9 +32,11 @@ modular_py_test(
     deps = ["//max/python/max/pipelines/architectures/ergo_modulev3"],
 )
 
-# TextTokenizer (pipelines/lib/tokenizer.py), its _flatten_message hook and
+# TextTokenizer (pipelines/lib/tokenizer.py), whose
+# _generate_prompt_and_token_ids and _flatten_message Ergo overrides, and
 # TextGenerationRequestMessage.flatten_content are shared by every text
-# tokenizer.
+# tokenizer, so this catches a change to them reaching the chat template or
+# the encoder around Ergo's control-token handling.
 modular_py_test(
     name = "test_tokenizer",
     srcs = ["test_tokenizer.py"],

@@ -7,6 +7,7 @@ modular_py_library(
     srcs = glob(["**/*.py"]),
     data = ["formatspec.json"],
     deps = [
+        requirement("jinja2"),
         requirement("numpy"),
         requirement("transformers"),
         requirement("typing-extensions"),
