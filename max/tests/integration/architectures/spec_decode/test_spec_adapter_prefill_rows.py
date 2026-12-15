@@ -35,7 +35,9 @@ from max.pipelines.speculative import proposers, spec_adapters
 PREFILL_ROW_PAIRS = {
     ("BeamForCausalLM_ModuleV3", "dflash2"),
     ("Gemma4ForConditionalGeneration", "mtp"),
+    ("Gemma4ForConditionalGeneration_ModuleV3", "mtp"),
     ("Gemma4UnifiedForConditionalGeneration", "mtp"),
+    ("Gemma4UnifiedForConditionalGeneration_ModuleV3", "mtp"),
     ("Qwen3_5ForCausalLM", "mtp"),
     ("Qwen3_5ForCausalLM", "dflash2"),
     ("Qwen3_5ForConditionalGeneration", "mtp"),
@@ -47,6 +49,7 @@ PREFILL_ROW_PAIRS = {
     ("DeepseekV41ForCausalLM", "dspark"),
     ("DeepseekV41ForCausalLM", "dfly"),
     ("GlmMoeDsaForCausalLM", "mtp"),
+    ("MistralLarge4ForConditionalGeneration_ModuleV3", "dspark"),
     ("NemotronHForCausalLM_ModuleV3", "dspark"),
     ("MiMoV2ForCausalLM", "dflash"),
     ("LagunaForCausalLM_ModuleV3", "dflash"),
@@ -149,6 +152,7 @@ def _registered_pairs() -> set[tuple[str, str]]:
             set(arch.checkpoint_drafts)
             | set(arch.draft_architectures)
             | set(arch.spec_decode_graph_names)
+            | set(spec_adapters.served_spec_methods(arch.name))
         ):
             if method in proposers.SEQUENTIAL_METHODS | proposers.BLOCK_METHODS:
                 pairs.add((arch.name, method))
