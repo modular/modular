@@ -174,6 +174,15 @@ TEST_F(DriverPluginTest, DeviceContext) {
   }
 }
 
+TEST_F(DriverPluginDeviceTest, DeviceGetReturnsOneHandlePerId) {
+  // The driver owns its device handles, so asking again must not make another.
+  for (size_t i = 0; i < devices.size(); i++) {
+    M_driver_device_t again = nullptr;
+    ASSERT_SUCCESS(device_get(driver, static_cast<int64_t>(i), &again));
+    EXPECT_EQ(again, devices[i]);
+  }
+}
+
 TEST_F(DriverPluginDeviceTest, PropertyArch) {
   for (M_driver_device_t device : devices) {
     char arch[M_DRIVER_DEVICE_PROPERTY_MAX_LEN] = {};

@@ -36,8 +36,6 @@ public:
   [[nodiscard]] static DriverResult<M_driver_device_t>
   create(M_driver_driver &drv, int64_t deviceId);
 
-  static M_driver_status_t destroy(M_driver_device_t device);
-
   explicit M_driver_device(M_driver_driver &driver, int deviceId)
       : driver(driver), deviceId(deviceId) {}
 

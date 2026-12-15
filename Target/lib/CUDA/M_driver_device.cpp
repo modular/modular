@@ -35,8 +35,7 @@ M_driver_status_t M_driver_device_get(M_driver_driver_t driver,
                                       M_driver_device_t *device) {
   if (M_driver_status_t status = checkArgs(driver, device))
     return status;
-  DriverResult<M_driver_device_t> result =
-      M_driver_device::create(*driver, device_id);
+  DriverResult<M_driver_device_t> result = driver->device(device_id);
   if (!result)
     return result.error();
   *device = *result;

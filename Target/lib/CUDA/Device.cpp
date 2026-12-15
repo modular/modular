@@ -40,11 +40,6 @@ DriverResult<M_driver_device_t> M_driver_device::create(M_driver_driver &driver,
   return new M_driver_device(driver, cudaDevice);
 }
 
-M_driver_status_t M_driver_device::destroy(M_driver_device_t device) {
-  delete device;
-  return M_DRIVER_STATUS_SUCCESS;
-}
-
 M_driver_status_t M_driver_device::canAccessPeer(const M_driver_device &peer,
                                                  bool *out_can_access) const {
   if (out_can_access == nullptr)

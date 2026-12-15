@@ -117,13 +117,16 @@ cc_test(
     # dereferences a null property name or value. With a null function,
     # `M_driver_queue_execute` returns EXECUTE_MODE_NOT_SUPPORTED and
     # `M_driver_function_property` returns UNKNOWN_PROPERTY_NAME, where both
-    # should return BAD_FUNCTION.
+    # should return BAD_FUNCTION. Remove the `DeviceGetReturnsOneHandlePerId`
+    # exclusion when `M_driver_device_get` stops making a new device on every
+    # call, which leaks it and breaks handle identity.
     args = ["--gtest_filter=-" + ":".join([
         "DriverPluginBundleTest.FunctionLoadMissingName",
         "Contract/DriverPluginArgumentTest.Rejects/property_null_name",
         "Contract/DriverPluginArgumentTest.Rejects/property_null_value",
         "Contract/DriverPluginArgumentTest.Rejects/queue_execute_null_function",
         "Contract/DriverPluginArgumentTest.Rejects/function_property_null_function",
+        "DriverPluginDeviceTest.DeviceGetReturnsOneHandlePerId",
     ])],
     copts = [
         "-Wno-global-constructors",
