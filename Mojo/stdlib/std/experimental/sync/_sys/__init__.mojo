@@ -10,8 +10,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Provides blocking TCP sockets."""
-
-from .listener import TCPListener
-from .socket import TCPSocket
-from .stream import TCPStream
+"""Platform-specific synchronization primitives for `std.experimental.sync`."""

@@ -13,8 +13,9 @@
 """Provides the traits that describe socket options, and the options that more
 than one kind of socket accepts.
 
-Each protocol's `option` module, such as `std.net.tcp.option`, re-exports the
-shared options that its sockets accept.
+Each protocol's `option` module, such as
+`std.experimental.net.blocking.tcp.option`, re-exports the shared options that
+its sockets accept.
 """
 
 from std.ffi import c_int

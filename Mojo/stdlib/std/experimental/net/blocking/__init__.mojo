@@ -10,26 +10,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-from std.sync import Mutex
-from std.testing import *
-from std.runtime._asyncrt import TaskGroup
+"""Provides sockets whose operations block the calling thread until they
+finish.
 
+Examples:
 
-def test_mutex_inc() raises:
-    comptime N = 1000
-    var protected = Mutex[Int](0)
-    var tg = TaskGroup()
-
-    __async def inc(mut m: Mutex[Int]):
-        var l = m.lock()
-        l[] += 1
-
-    for _ in range(N):
-        tg.create_task(inc(protected))
-    tg.wait()
-    var g = protected.lock()
-    assert_equal(g[], N)
-
+```mojo
+from std.net import SocketAddrV4
+from std.experimental.net.blocking import TCPListener, TCPStream
 
 def main() raises:
-    TestSuite.discover_tests[__functions_in_module()]().run()
+    var listener = TCPListener(bind=.v4(SocketAddrV4(.localhost, 0)))
+    var client = TCPStream(connect=listener.local_addr())
+    var server, _ = listener.accept()
+    client.write_all("ping".as_bytes())
+    var buffer = List[Byte](length=4, fill=0)
+    var n = server.read(buffer)
+```
+"""
+
+from .tcp import TCPListener, TCPSocket, TCPStream

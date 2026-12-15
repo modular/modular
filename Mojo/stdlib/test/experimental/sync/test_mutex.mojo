@@ -10,8 +10,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Provides what TCP sockets share whether or not they block, such as the
-options in `std.net.tcp.option`.
+from std.experimental.sync import Mutex
+from std.testing import *
+from std.runtime._asyncrt import TaskGroup
 
-The blocking TCP sockets are in `std.net.blocking`.
-"""
+
+def test_mutex_inc() raises:
+    comptime N = 1000
+    var protected = Mutex[Int](0)
+    var tg = TaskGroup()
+
+    __async def inc(mut m: Mutex[Int]):
+        var l = m.lock()
+        l[] += 1
+
+    for _ in range(N):
+        tg.create_task(inc(protected))
+    tg.wait()
+    var g = protected.lock()
+    assert_equal(g[], N)
+
+
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()]().run()

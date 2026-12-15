@@ -16,13 +16,13 @@ This includes the options from `std.net.option` that other kinds of socket
 accept too, such as `ReuseAddress`.
 """
 
-from .._sys.inet import IPPROTO_TCP as _IPPROTO_TCP
-from .._sys.unix import (
+from std.net._sys.inet import IPPROTO_TCP as _IPPROTO_TCP
+from std.net._sys.unix import (
     SOL_SOCKET as _SOL_SOCKET,
     SO_KEEPALIVE as _SO_KEEPALIVE,
     TCP_NODELAY as _TCP_NODELAY,
 )
-from ..option import FlagOption, ReuseAddress, ReusePort
+from std.net.option import FlagOption, ReuseAddress, ReusePort
 
 comptime NoDelay = FlagOption["NoDelay", _IPPROTO_TCP, _TCP_NODELAY]
 """Represents `TCP_NODELAY`: whether small writes are sent right away instead

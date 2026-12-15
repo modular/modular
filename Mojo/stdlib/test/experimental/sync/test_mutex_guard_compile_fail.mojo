@@ -13,7 +13,7 @@
 
 # RUN: not %mojo %s 2>&1 | FileCheck %s
 
-from std.sync import Mutex
+from std.experimental.sync import Mutex
 
 
 def test_mutex_ref_extension():

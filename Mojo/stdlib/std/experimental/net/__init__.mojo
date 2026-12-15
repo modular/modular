@@ -10,4 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Platform-specific synchronization primitives used by `std.sync`."""
+"""Provides networking APIs that are still under design.
+
+The blocking TCP sockets are in `std.experimental.net.blocking`. The IP and
+socket addresses that they use are in `std.net`.
+"""
