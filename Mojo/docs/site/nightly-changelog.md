@@ -51,6 +51,10 @@ This version is still a work in progress.
 
 ## Tooling changes
 
+- Mojo now defaults to using the in-tree metallib writer for building Apple GPU
+  (Metal) kernels. To enable the previous behavior (using `xcrun metal`), set
+  `MODULAR_METAL_INTREE_METALLIB=0`.
+
 ## Removed
 
 - The experimental `__guard` spelling is no longer supported. Use `guard`
