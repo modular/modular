@@ -2526,11 +2526,11 @@ def MOGG_IndexSliceSelectOp : MOGG_Op<"index.slice.select", [
 ]> {
   let summary = "Run a body at a slice's output index, where the slice selects an index.";
   let description = [{
-    Lowering of `map.index.slice.select`, in place inside an epilogue functor
-    body like a store-side `mogg.index.reshape`: the body runs only where the
-    slice selects `$index`, with its one block argument bound to the matching
-    index in the slice's output. `$inShape`/`$outShape` are the slice's static
-    shapes (`dyn` where unknown) and `$staticStart`/`$staticStep` its bounds.
+    Lowering of `map.index.slice.select`, in place inside a kernel body: the
+    body runs only where the slice selects `$index`, with its one block
+    argument bound to the matching index in the slice's output.
+    `$inShape`/`$outShape` are the slice's static shapes (`dyn` where unknown)
+    and `$staticStart`/`$staticStep` its bounds.
     `$dynamicShapes` is the runtime [in-shape, out-shape] pair when either
     shape has a dynamic dim, and empty otherwise.
 

@@ -89,6 +89,16 @@ LogicalResult IterOpaqueOp::verify() {
   return mlir::success();
 }
 
+LogicalResult IterEpilogueOp::verify() {
+  // An opaque kernel writes each output it declares through that output's
+  // epilogue, so an epilogue writes only that one output.
+  unsigned numStores = 0;
+  getBody().walk([&](StoreOp) { ++numStores; });
+  if (numStores != 1)
+    return emitOpError("must store exactly once, found ") << numStores;
+  return mlir::success();
+}
+
 LogicalResult IterElementwiseOp::verify() {
   Block &body = getBody().front();
   unsigned numInputs = getInputs().size();
@@ -559,8 +569,7 @@ LogicalResult SliceIndexOp::verify() {
 // map.index.slice.select
 //===----------------------------------------------------------------------===//
 
-// The shape `index` addresses, where that is known locally: at an epilogue's
-// own index, the tensor the kernel hands the epilogue; at a foreach's loop
+// The shape `index` addresses, where that is known locally: at a foreach's loop
 // index (the last argument, or the first once outlined), its loop shape; at a
 // select body's argument, that select's out-shape; at a concat select
 // region's argument, its input's shape; at a rowwise phase's index, the
@@ -588,14 +597,8 @@ static MOSH::ShapeAttr getIndexedShape(Value index) {
       return op.getShape();
     if (auto body = llvm::dyn_cast<IterRowwiseBodyOp>(rowwise))
       return body.getShape();
-    return {};
   }
-  auto epilogue = llvm::dyn_cast<IterEpilogueOp>(owner);
-  if (!epilogue || arg.getArgNumber() != 1)
-    return {};
-  auto handedTy =
-      llvm::dyn_cast<M::MO::TensorType>(epilogue.getResult().getType());
-  return handedTy ? handedTy.getShape() : MOSH::ShapeAttr();
+  return {};
 }
 
 LogicalResult
@@ -688,15 +691,15 @@ LogicalResult ConcatSelectOp::verify() {
 
   // The select runs at the loaded vector's first index, so the index must run
   // along the out-shape's innermost dim with the vector: a loop index, a
-  // rowwise phase's index or an enclosing select's argument, not an
-  // epilogue's, or one index ops compute from those that keeps its innermost
-  // dim innermost, as a reshape adding unit dims does.
+  // rowwise phase's index or an enclosing select's argument, or one index ops
+  // compute from those that keeps its innermost dim innermost, as a reshape
+  // adding unit dims does.
   Value root = getIndex();
   while (auto transform = root.getDefiningOp<IndexTransformOpInterface>())
     root = transform.getIndex();
   auto arg = dyn_cast<BlockArgument>(root);
   MOSH::ShapeAttr indexed;
-  if (arg && !isa<IterEpilogueOp>(arg.getOwner()->getParentOp()))
+  if (arg)
     indexed = getIndexedShape(arg);
   if (indexed && root != getIndex()) {
     int64_t rootRank = cast<IndexType>(root.getType()).getRank();

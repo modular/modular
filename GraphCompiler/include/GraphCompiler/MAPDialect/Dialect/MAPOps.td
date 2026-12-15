@@ -198,6 +198,9 @@ def MAP_IterEpilogueOp : MAP_Op<"iter.epilogue", [
     it. The leading block arguments are the value and the index; the rest
     shadow the captured operands. The `capturing {...}` clause is print/parse
     sugar over those operands.
+
+    The body stores exactly once: an opaque kernel writes only the outputs
+    it declares, one per epilogue.
   }];
 
   let arguments = (ins
@@ -208,6 +211,7 @@ def MAP_IterEpilogueOp : MAP_Op<"iter.epilogue", [
 
   let hasCustomAssemblyFormat = 1;
   let hasCanonicalizer = 1;
+  let hasVerifier = 1;
 
   let extraClassDeclaration = [{
   private:
@@ -1073,12 +1077,11 @@ def MAP_SliceSelectOp : MAP_Op<"index.slice.select", [
     Starts and steps must be static and steps positive. The innermost
     dimension must be unsliced: the body runs once per stored vector, which
     spans that dimension. For the same reason `index` must be one the vector
-    runs along: an epilogue's or a foreach's own index, or an enclosing
-    select's argument, never a transformed one. The spec's in-shape is the
-    shape that index addresses (the epilogue's, the foreach's loop shape, or
-    the enclosing select's out-shape), and a load or store at the body's
-    argument addresses a tensor of the out-shape. A slice of a slice is two
-    nested selects.
+    runs along: a foreach's own index, or an enclosing select's argument,
+    never a transformed one. The spec's in-shape is the shape that index
+    addresses (the foreach's loop shape, or the enclosing select's
+    out-shape), and a load or store at the body's argument addresses a
+    tensor of the out-shape. A slice of a slice is two nested selects.
 
     Example:
     ```mlir
@@ -1099,8 +1102,8 @@ def MAP_SliceSelectOp : MAP_Op<"index.slice.select", [
   let extraClassDeclaration = [{
     /// Checks the rules a select of `spec` at `index` must meet, all but its
     /// body's: the ones above on the steps, starts, innermost dim and index.
-    /// Reports the first broken rule through `emitError` when given; the
-    /// escaping-reader merge asks without one before building a select.
+    /// Reports the first broken rule through `emitError` when given; horizontal
+    /// fusion asks without one before building a select.
     static ::mlir::LogicalResult verifySpecAt(
         SliceSpecAttr spec, ::mlir::Value index,
         ::llvm::function_ref<::mlir::InFlightDiagnostic()> emitError = {});

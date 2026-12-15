@@ -246,16 +246,20 @@ mo.graph @prologue_reader_not_recomputed(%a: !mo.tensor<[3, 3], f32>, %b: !mo.te
 }
 
 // The first add is returned and also read by the relu, so the two merge,
-// then pair with the second add and move into the matmul's epilogue: one
-// kernel storing both sums and the relu.
-// EPI-LABEL:   mo.graph @escaping_pair_into_epilogue
-// EPI:         %[[MM:[0-9]+]]:3 = map.iter.opaque
+// then pair with the second add: one kernel storing both sums and the relu.
+// That kernel has three outputs, so it stays out of the matmul's epilogue.
+// EPI-LABEL:   mo.graph @escaping_pair_not_into_epilogue
+// EPI:         %[[MM:[0-9]+]] = map.iter.opaque
+// EPI:         map.iter.epilogue
+// EPI-NEXT:    map.store
+// EPI-NEXT:    }
+// EPI:         map.call.opaque @{{.*}}.Matmul
+// EPI:         %[[K:[0-9]+]]:3 = map.iter.elementwise<[8, 8]>
+// EPI-NEXT:    inputs (%[[MM]]: !mo.tensor<[8, 8], f32>
 // EPI:         %[[A:[0-9]+]] = map.call.elementwise @{{.*}}.Add
 // EPI:         map.call.elementwise @{{.*}}.ReLU(%[[A]])
-// EPI-COUNT-3: map.store
-// EPI-NOT:     map.iter.elementwise
-// EPI:         mo.output %[[MM]]#2, %[[MM]]#1, %[[MM]]#0
-mo.graph @escaping_pair_into_epilogue(%x: !mo.tensor<[8, 8], f32>, %y: !mo.tensor<[8, 8], f32>, %z: !mo.tensor<[8, 8], f32>, %w: !mo.tensor<[8, 8], f32>) -> (!mo.tensor<[8, 8], f32>, !mo.tensor<[8, 8], f32>, !mo.tensor<[8, 8], f32>) {
+// EPI:         mo.output %[[K]]#
+mo.graph @escaping_pair_not_into_epilogue(%x: !mo.tensor<[8, 8], f32>, %y: !mo.tensor<[8, 8], f32>, %z: !mo.tensor<[8, 8], f32>, %w: !mo.tensor<[8, 8], f32>) -> (!mo.tensor<[8, 8], f32>, !mo.tensor<[8, 8], f32>, !mo.tensor<[8, 8], f32>) {
   %mm = mo.matmul(%x, %y) : (!mo.tensor<[8, 8], f32>, !mo.tensor<[8, 8], f32>) -> !mo.tensor<[8, 8], f32>
   %a = mo.add(%mm, %z) : !mo.tensor<[8, 8], f32>
   %b = mo.add(%mm, %w) : !mo.tensor<[8, 8], f32>
