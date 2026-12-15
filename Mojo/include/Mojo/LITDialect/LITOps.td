@@ -927,10 +927,13 @@ def LIT_AccessScopeOp : LITOp<"access.scope", [NoRegionArguments,
     DeclareOpInterfaceMethods<ControlFlowNode>]> {
   let summary = "restrict the accesses allowed within a region";
   let description = [{
-    Executes the body once. Within the body, the listed origins are read-only:
-    an access that overlaps one of them must not mutate or consume it.
-    Nested scopes add restrictions. Leaving the region ends this scope's
-    restrictions, including on a nonlocal exit.
+    Executes the body once. Within the body, explicit accesses that overlap
+    the listed origins must not mutate or consume them. Nested scopes add
+    restrictions. Leaving the region ends this scope's restrictions,
+    including on a nonlocal exit.
+
+    Listing an origin is not a use. It neither delays nor restricts implicit
+    destruction.
 
     The region takes no block arguments. On normal completion,
     `lit.access.yield` forwards its operands to the results of the scope.

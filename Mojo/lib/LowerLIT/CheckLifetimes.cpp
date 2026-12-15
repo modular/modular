@@ -1281,6 +1281,17 @@ struct ValueSet {
   void checkFunctionAccess(TypedAttr origin, Operation &op, bool isMutable,
                            std::optional<size_t> argumentIndex = std::nullopt);
 
+  /// Diagnose a mutation that overlaps an active read-only origin.
+  void checkReadOnlyAccess(TypedAttr origin, Operation &op);
+
+  /// Stack of access scopes enclosing the operation being checked, outermost
+  /// first. UninitializedValueScan pushes a scope before scanning its body
+  /// and pops it on return, so nested bodies inherit outer restrictions but
+  /// the restrictions do not leak to sibling operations. The listed origins
+  /// are read-only for explicit accesses; listing an origin is not a use and
+  /// neither extends its lifetime nor restricts implicit destruction.
+  SmallVector<LIT::AccessScopeOp, 2> activeAccessScopes;
+
   /// Return the function argument whose storage contains this access.
   std::optional<size_t> getArgumentStorageIndex(Value value, bool isDeref);
 
@@ -1420,6 +1431,7 @@ private:
   /// Avoid redundant diagnostics when one operation exposes the same forbidden
   /// access through more than one effect.
   SmallPtrSet<Operation *, 8> accessContractDiagnosedOps;
+  SmallPtrSet<Operation *, 8> readOnlyAccessDiagnosedOps;
 
   /// Add a value to the set that we are tracking.  This includes:
   ///  * the MLIR representation for the value itself
@@ -1473,24 +1485,24 @@ ValueSet::ValueSet(PerThreadCache &perThreadCache, FnOp func,
 
   func.getBodyRegion().walk<mlir::WalkOrder::PreOrder>(
       [&](Operation *op) -> WalkResult {
-        // All the ops that define trackable values have a single result.
-        if (op->getNumResults() == 1) {
-          Value result = op->getResult(0);
-          if (auto trackable = OriginTrackable(result)) {
-            // Generate debug info for VarDecls if needed.
-            DebugInfo::DILocalVariableAttr debugVariable;
-            if (genDebugInfo) {
-              if (auto varDecl = dyn_cast<VarDeclOp>(op)) {
-                debugVariable =
-                    createDebugVariableForVarDecl(varDecl, funcSpAttr);
-              }
+        // Notice all the trackable values in the operation's results.
+        for (Value result : op->getResults()) {
+          auto trackable = OriginTrackable(result);
+          if (!trackable)
+            continue;
+          // Generate debug info for VarDecls if needed.
+          DebugInfo::DILocalVariableAttr debugVariable;
+          if (genDebugInfo) {
+            if (auto varDecl = dyn_cast<VarDeclOp>(op)) {
+              debugVariable =
+                  createDebugVariableForVarDecl(varDecl, funcSpAttr);
             }
-
-            addValue(result, trackable, debugVariable);
           }
+
+          addValue(result, trackable, debugVariable);
         }
 
-        // If there are any regions, check the block arguments for arguments.
+        // If there are any regions, check the block arguments.
         for (auto &region : op->getRegions()) {
           for (auto &block : region)
             for (auto arg : block.getArguments())
@@ -1600,6 +1612,60 @@ void ValueSet::checkFunctionAccess(TypedAttr origin, Operation &op,
                              << (isMutable ? "mutating" : "reading")
                              << " origin '" << getOriginStr(candidate) << "'";
       accessContractDiagnosedOps.insert(&op);
+      markErrorEmitted();
+      return;
+    }
+  }
+}
+
+/// Diagnose an explicit mutation or consume that may overlap a read-only
+/// origin. Report at most once per operation, pointing to the innermost scope
+/// that forbids the access.
+///
+/// For example, a store through `%a` is rejected in this LIT scope:
+///
+///   lit.access.scope readonly [mut a] {
+///     lit.ref.store %zero, %a : <index, mut a>
+///     lit.access.yield
+///   }
+///
+/// This is the restriction a match case guard needs on the subject's origin.
+/// For example, the guard must not call `reset` on the subject:
+///
+///   def reset(mut a: Int) -> Bool:
+///       a = 0
+///       return True
+///
+///   def example(mut a: Int):
+///       match a:
+///       case 1 if reset(a):
+///           pass
+void ValueSet::checkReadOnlyAccess(TypedAttr origin, Operation &op) {
+  if (activeAccessScopes.empty() || readOnlyAccessDiagnosedOps.contains(&op))
+    return;
+
+  auto isLocal = [&](TypedAttr root) {
+    auto binding = originToValueIndex.find(root);
+    return binding != originToValueIndex.end() &&
+           valueInfos[binding->second].value.getDefiningOp<VarDeclOp>();
+  };
+  auto rootsMayOverlap = [&](TypedAttr lhs, TypedAttr rhs) {
+    // Access scopes ignore unknown origins. Unlike external roots, local
+    // storage cannot alias a distinct named root.
+    return !isa<AnyOriginAttr>(lhs) && !isa<AnyOriginAttr>(rhs) &&
+           !isLocal(lhs) && !isLocal(rhs);
+  };
+
+  for (LIT::AccessScopeOp scope : llvm::reverse(activeAccessScopes)) {
+    for (TypedAttr readOnly : scope.getReadOnlyOrigins()) {
+      if (!originsOverlap(origin, readOnly, rootsMayOverlap))
+        continue;
+      auto diag = emitError(op.getLoc());
+      diag << "cannot mutate or consume origin '" << getOriginStr(origin)
+           << "' in a read-only access scope";
+      diag.attachNote(scope.getLoc())
+          << "origin '" << getOriginStr(readOnly) << "' is read-only here";
+      readOnlyAccessDiagnosedOps.insert(&op);
       markErrorEmitted();
       return;
     }
@@ -2691,6 +2757,7 @@ private:
   void checkIfLikeOp(Operation &op);
   void checkIfOp(HLCF::IfOp op);
   void checkMatchOp(HLCF::MatchOp op);
+  void checkAccessScopeOp(LIT::AccessScopeOp op);
   void checkLoopOp(Operation &loopOp);
   void checkTryOp(LIT::TryOp tryOp);
 
@@ -2892,6 +2959,8 @@ void UninitializedValueScan::checkDirectAccess(Value value, Operation &op,
   valueSet.checkFunctionAccess(
       refType.getOrigin(), op, isMutable,
       valueSet.getArgumentStorageIndex(value, /*isDeref=*/true));
+  if (isMutable)
+    valueSet.checkReadOnlyAccess(refType.getOrigin(), op);
 }
 
 /// Check a semantic use of a value, including its access permissions.
@@ -3057,6 +3126,7 @@ void UninitializedValueScan::checkConsume(Value value, Operation &op,
 /// a value only, but not its fields.  It marks the final aggregate as
 /// uninitialized.
 void UninitializedValueScan::checkMarkDestroyed(Value value, Operation &op) {
+  valueSet.checkReadOnlyAccess(cast<RefType>(value.getType()).getOrigin(), op);
   ValueRef access = valueSet.getDirectValueRef(value, /*isDeref=*/true);
   ValueInfo &valueInfo = valueSet.getValueInfo(access.valueId);
   if (!access) {
@@ -3149,6 +3219,8 @@ void UninitializedValueScan::checkOriginAccesses(TypedAttr origin,
     checkInteriorOriginUsage(operand, op);
 
   valueSet.checkFunctionAccess(origin, op, isMutable);
+  if (isMutable)
+    valueSet.checkReadOnlyAccess(origin, op);
 }
 
 /// This function is called when an operation uses a #lit.any.origin origin.
@@ -3261,6 +3333,15 @@ void UninitializedValueScan::scanFunction(FnOp func) {
 
   // Scan the body of the function.
   scanBlock(func.getBodyRegion().front());
+}
+
+/// Apply the scope's read-only restrictions only while scanning its body.
+/// For example, with `readonly [mut a]`, a store through `a` is rejected
+/// inside the scope but is not restricted by this scope after it exits.
+void UninitializedValueScan::checkAccessScopeOp(LIT::AccessScopeOp op) {
+  valueSet.activeAccessScopes.push_back(op);
+  scanBlock(op.getBody().front());
+  valueSet.activeAccessScopes.pop_back();
 }
 
 /// Scan a block top down, checking all the operations that may use a value or
@@ -3390,6 +3471,12 @@ void UninitializedValueScan::scanBlock(Block &block) {
       }
     }
 
+    // Scan the body with its read-only restrictions before applying result
+    // effects. If the body exits without yielding, the scope's results must
+    // not be live on that path.
+    if (overall == OverallOpValueEffect::accessScopeOp)
+      checkAccessScopeOp(cast<LIT::AccessScopeOp>(op));
+
     assert(opEffects.results.size() == op.getNumResults() &&
            "OperationEffects::analyze returned wrong # effects");
     for (auto [result, effect] :
@@ -3465,6 +3552,7 @@ void UninitializedValueScan::scanBlock(Block &block) {
     switch (overall) {
     case OverallOpValueEffect::unknownOp:
     case OverallOpValueEffect::allHandled:
+    case OverallOpValueEffect::accessScopeOp:
       // No special action.
       break;
     case OverallOpValueEffect::terminatorOp:
@@ -5016,6 +5104,8 @@ private:
   void checkIfLikeOp(Operation &op, SmallVector<ResultEffect> &resultEffects);
   void checkIfOp(HLCF::IfOp op, SmallVector<ResultEffect> &resultEffects);
   void checkMatchOp(HLCF::MatchOp op, SmallVector<ResultEffect> &resultEffects);
+  void checkAccessScopeOp(LIT::AccessScopeOp op,
+                          ArrayRef<ResultEffect> resultEffects);
   void checkLoopOp(Operation &loopOp);
   void checkTryOp(LIT::TryOp tryOp);
 
@@ -5198,6 +5288,9 @@ void DestructorInsertion::scanBlock(Block &block) {
     case OverallOpValueEffect::matchOp:
       checkMatchOp(cast<HLCF::MatchOp>(op), opEffects.results);
       break;
+    case OverallOpValueEffect::accessScopeOp:
+      checkAccessScopeOp(cast<LIT::AccessScopeOp>(op), opEffects.results);
+      continue;
     case OverallOpValueEffect::loopOp:
       checkLoopOp(op);
       break;
@@ -5430,6 +5523,27 @@ void DestructorInsertion::checkLocalControlFlowOp(Operation &op) {
   //  lower-semantic-cf should guarantee there is a matching set.
   assert(matchingSet && "No matching 'try'?");
   consumedValues = *matchingSet;
+}
+
+/// Handle yielded results before scanning the scope body backward. If a
+/// yielded owned value is unused, destroy it after the scope, where the
+/// result is available. A body that exits without yielding has no results
+/// to destroy.
+void DestructorInsertion::checkAccessScopeOp(
+    LIT::AccessScopeOp op, ArrayRef<ResultEffect> resultEffects) {
+  Block &body = op.getBody().front();
+  if (isa<LIT::AccessYieldOp>(body.back())) {
+    ImplicitLocOpBuilder builder(op.getLoc(), op->getBlock(),
+                                 std::next(Block::iterator(op)));
+    DestructorInserter dtorInserter(builder, valueSet, diagsToEmit);
+    for (auto [result, effect] : llvm::zip(op.getResults(), resultEffects))
+      if (effect == ResultEffect::regDefine)
+        checkDef(result, *op, /*isDeref=*/false, dtorInserter);
+    dtorInserter.emitDestructors();
+  }
+  // The read-only restriction applies to explicit accesses, not to implicit
+  // destruction. It does not keep otherwise dead values live inside the body.
+  scanBlock(body);
 }
 
 /// 'if' operations propagate the consume sets into each branch, and use the
