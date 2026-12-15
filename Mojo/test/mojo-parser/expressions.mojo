@@ -172,6 +172,22 @@ def direct_call_init():
   # expected-warning @+1 {{'DirectInit' value is unused; assign to '_' to discard the result}}
   value.__init__()
 
+@fieldwise_init
+struct Pinned(not Movable):
+    var n: Int
+
+
+def make_pinned() raises -> Pinned:
+    return Pinned(1)
+
+
+# CHECK-LABEL: lit.fn @"emplace_pinned
+def emplace_pinned(ptr: __mlir_type[`!kgen.pointer<`, Pinned, `>`]) raises:
+    # CHECK: %[[DEST:[^ ]+]] = lit.ref.from_pointer %ptr "(reference value)" start_uninit
+    # CHECK-NEXT: %{{.*}} = lit.call {{.*}}make_pinned{{.*}}(%__error__, %[[DEST]])
+    __get_address_as_uninit_lvalue(ptr) = make_pinned()
+
+
 struct DummyFunc(Movable where False):
     @implicit
     def __init__(out self, f: def(Int) thin raises):
