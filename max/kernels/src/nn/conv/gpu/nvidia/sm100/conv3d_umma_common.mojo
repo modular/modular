@@ -39,6 +39,7 @@ from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
     pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 
@@ -332,8 +333,10 @@ def pack_conv3d_filter[
             packed.unsafe_ptr(),
             Int32(reduction),
             Int32(outputs),
-            grid_dim=(ceildiv(outputs, _TILE), ceildiv(reduction, _TILE)),
-            block_dim=(_TILE, _TILE_ROWS),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(ceildiv(outputs, _TILE), ceildiv(reduction, _TILE)),
+                block_dim=(_TILE, _TILE_ROWS),
+                pdl_level=PDLLevel.ON,
+            ),
         )
     return packed^

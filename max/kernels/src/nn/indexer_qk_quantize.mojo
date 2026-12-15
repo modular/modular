@@ -69,11 +69,7 @@ from max.gpu import (
     warp_id,
 )
 from max.gpu.host import DeviceContext
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 import max.gpu.primitives.warp as warp
 from internal_utils.fp8_utils import fp8_quantize
 from kv_cache.types import KVCacheT
@@ -595,9 +591,11 @@ def _launch_indexer_q[
         Int32(num_rows),
         Int32(q.dynamic_stride(0)),
         Int32(freqs_cis.dynamic_stride(0)),
-        grid_dim=ceildiv(num_rows * num_heads, _WARPS_PER_BLOCK),
-        block_dim=_BLOCK_THREADS,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=ceildiv(num_rows * num_heads, _WARPS_PER_BLOCK),
+            block_dim=_BLOCK_THREADS,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -817,9 +815,11 @@ def indexer_q_rope_weights_quantize[
         Int32(q.dynamic_stride(0)),
         Int32(head_weights.dynamic_stride(0)),
         Int32(freqs_cis.dynamic_stride(0)),
-        grid_dim=ceildiv(num_rows * num_heads, _WARPS_PER_BLOCK),
-        block_dim=_BLOCK_THREADS,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=ceildiv(num_rows * num_heads, _WARPS_PER_BLOCK),
+            block_dim=_BLOCK_THREADS,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -1130,9 +1130,11 @@ def indexer_k_quantize_store[
         Int32(num_rows),
         Int32(k.dynamic_stride(0)),
         Int32(freqs_cis.dynamic_stride(0)),
-        grid_dim=ceildiv(num_rows, _WARPS_PER_BLOCK),
-        block_dim=_BLOCK_THREADS,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=ceildiv(num_rows, _WARPS_PER_BLOCK),
+            block_dim=_BLOCK_THREADS,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -1327,7 +1329,9 @@ def indexer_qk_ssmax_rope_quantize_store[
         Int32(k.dynamic_stride(0)),
         Int32(freqs_cis.dynamic_stride(0)),
         Int32(k_blocks),
-        grid_dim=k_blocks + ceildiv(num_rows * num_heads, _WARPS_PER_BLOCK),
-        block_dim=_BLOCK_THREADS,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=k_blocks + ceildiv(num_rows * num_heads, _WARPS_PER_BLOCK),
+            block_dim=_BLOCK_THREADS,
+            pdl_level=PDLLevel.ON,
+        ),
     )

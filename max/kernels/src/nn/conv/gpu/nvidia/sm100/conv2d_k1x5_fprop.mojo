@@ -99,6 +99,7 @@ from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
     pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.gpu.sync import (
@@ -1032,9 +1033,11 @@ def conv2d_k1x5_dispatch[
             ctx.enqueue_function[pack](
                 filter.as_imm(),
                 krsc,
-                grid_dim=problem.out_channels // _PACK_ROWS,
-                block_dim=256,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=problem.out_channels // _PACK_ROWS,
+                    block_dim=256,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             conv2d_k1x5_fprop[
                 input_type,

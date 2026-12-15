@@ -60,11 +60,7 @@ import max.gpu.primitives.block as block
 import max.gpu.primitives.warp as warp
 from max.gpu.primitives.warp import shuffle_idx
 from max.gpu.host import DeviceContext
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.sync import barrier
 from shmem.ep_comm import BLOCK_SCOPE
 
@@ -434,7 +430,9 @@ def cp_merge_topk[
         scores.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
         cp_rank.unsafe_origin_cast[ImmUntrackedOrigin](),
         out_selection.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        grid_dim=rows,
-        block_dim=_MERGE_THREADS,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=rows,
+            block_dim=_MERGE_THREADS,
+            pdl_level=PDLLevel.ON,
+        ),
     )

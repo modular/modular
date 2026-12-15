@@ -47,7 +47,7 @@ from max.gpu.primitives import warp
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.gpu.sync import barrier, syncwarp
@@ -299,8 +299,10 @@ def moe_indices_packed[
     comptime assert local_experts + 1 <= MAX_GROUPS, "too many groups"
     ctx.enqueue_function[_moe_indices_packed[top_k, local_experts, poison]](
         a,
-        grid_dim=1,
-        block_dim=THREADS,
-        shared_mem_bytes=smem_words(local_experts) * 4,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=1,
+            block_dim=THREADS,
+            shared_mem_bytes=smem_words(local_experts) * 4,
+            pdl_level=PDLLevel.ON,
+        ),
     )
