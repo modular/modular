@@ -636,5 +636,32 @@ def test_declared_slot_walks_device_passable_fields() raises:
     ]()
 
 
+# A `DeviceTypeEncoder` whose target has 32-bit pointers, so
+# `Pointer._to_device_type` takes its narrowing branch instead of emitting the
+# host-width pointer. All trait method defaults are inherited.
+@fieldwise_init
+struct _Narrow32Encoder(DeviceTypeEncoder):
+    comptime _raw_mlir_target = __mlir_attr[
+        `#kgen.target<triple = "", arch = "", features = "", `,
+        `data_layout = "p:32:32:32", simd_bit_width = 128, `,
+        `index_bit_width = 32> : !kgen.target`
+    ]
+
+
+def test_pointer_to_device_type_narrows_to_32bit() raises:
+    # A small host address that fits in 32 bits, so the debug_assert inside
+    # `Pointer._to_device_type` passes under `-D ASSERT=all`.
+    comptime P = Pointer[Int, MutAnyOrigin]
+    var ptr = P(unsafe_from_address=0x12345678)
+    var allocation = alloc[UInt32]({length = 1}).into_managed()
+    var buf = allocation.unsafe_ptr()
+    buf[] = 0xDEADBEEF
+    var encoder = _Narrow32Encoder()
+    # The encoder's target claims 4-byte pointers, so only the low 32 bits of
+    # the host address are written through to the device buffer.
+    ptr._to_device_type(encoder, buf.unsafe_bitcast[NoneType]())
+    assert_equal(buf[], UInt32(0x12345678))
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
