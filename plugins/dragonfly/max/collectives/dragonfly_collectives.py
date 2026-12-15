@@ -17,21 +17,49 @@ A qshmem group's communicator and regions come from collective calls that
 every rank must make at once. ``setup_collectives`` makes them for all of a
 model's devices from a one-off graph, so no collective inside a model graph
 has to build its group.
+
+A serving engine that runs no Python sets the group up with the
+``collective_init`` graph (:class:`CollectiveInitGraph`) instead. That graph
+also returns each device's DATA, SIGNAL and TCM regions, which the engine
+binds as a decoder's :class:`~max.nn.legacy.graph_groups.CollectiveRegions`
+inputs (:func:`collective_region_types`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from max.driver import Buffer, Device, is_virtual_device_mode
 from max.dtype import DType
 from max.engine import InferenceSession
-from max.graph import DeviceRef, Graph, TensorType, ops
+from max.graph import (
+    BufferType,
+    DeviceRef,
+    Graph,
+    TensorType,
+    TensorValue,
+    Type,
+    ops,
+)
+from max.graph import Module as GraphModule
+from max.nn.legacy.graph_groups import CollectiveRegions
 
-__all__ = ["EpRegions", "collectives_setup_graph", "setup_collectives"]
+__all__ = [
+    "REGION_WORDS",
+    "CollectiveInitGraph",
+    "EpRegions",
+    "collective_region_types",
+    "collectives_setup_graph",
+    "setup_collectives",
+]
+
+REGION_WORDS = 6
+"""Words in each device's ``collective_init`` output: the DATA, SIGNAL and TCM
+address and size in bytes, in that order."""
 
 
 @dataclass(frozen=True)
@@ -80,25 +108,142 @@ def collectives_setup_graph(
         }
     with Graph(
         "dragonfly_collectives_setup",
-        input_types=[
-            TensorType(DType.int32, [1], device=device) for device in devices
-        ],
+        input_types=_placement_types(devices),
         custom_extensions=list(custom_extensions),
     ) as graph:
-        ranks = ops.custom(
-            "distributed.dragonfly.collectives.setup",
-            device=devices[0],
-            values=[value.tensor for value in graph.inputs],
-            out_types=[
-                TensorType(DType.int32, [1], device=device)
-                for device in devices
-            ],
-            parameters=parameters,
+        ranks = _setup(
+            devices, [value.tensor for value in graph.inputs], parameters
         )
         # A multi-device op's outputs on devices past the first read back the
         # first device's buffer, so each rank reaches the host in the graph.
-        graph.output(*(rank.tensor.to(DeviceRef.CPU()) for rank in ranks))
+        graph.output(*(rank.to(DeviceRef.CPU()) for rank in ranks))
     return graph
+
+
+def _placement_types(devices: Sequence[DeviceRef]) -> list[TensorType]:
+    return [TensorType(DType.int32, [1], device=device) for device in devices]
+
+
+def _setup(
+    devices: Sequence[DeviceRef],
+    placement: Sequence[TensorValue],
+    parameters: dict[str, int] | None = None,
+) -> list[TensorValue]:
+    """Runs ``distributed.dragonfly.collectives.setup`` and returns each
+    device's rank, on that device."""
+    ranks = ops.custom(
+        "distributed.dragonfly.collectives.setup",
+        device=devices[0],
+        values=list(placement),
+        out_types=_placement_types(devices),
+        parameters=parameters or {},
+    )
+    return [rank.tensor for rank in ranks]
+
+
+@dataclass(frozen=True)
+class CollectiveInitGraph:
+    """Builds the ``collective_init`` graph, as a pipeline's graph spec
+    traces it.
+
+    The graph sets up the qshmem group of ``devices`` with
+    ``distributed.dragonfly.collectives.setup``, then looks up each device's
+    regions with ``distributed.dragonfly.qshmem.regions``. The lookup takes
+    the setup's per-device ranks as its placement inputs, so the data
+    dependency orders the two ops and keeps the setup alive.
+
+    A raw graph, because the serving engine runs it as is. It takes one
+    ``int32[1]`` per device, in rank order, of which only the placement is
+    read (an op with no inputs would be folded into model init). It returns
+    one ``int64[6]`` per device on the host, in rank order, laid out as
+    :data:`REGION_WORDS` describes. The setup keeps a group that exists, so
+    running the graph again is safe; the lookup raises unless the devices
+    form one contiguous qshmem group.
+
+    The graph's real effect is hidden: it creates the group as process-global
+    state in the kernel library, which the decoder's host collectives then
+    find by key. Its outputs describe that state but don't carry it, so the
+    engine must run this graph before any graph with a collective on these
+    devices.
+
+    TODO(DRIV-814): Own the group in the driver plugin, so its lifetime and
+    lookup are explicit.
+    TODO(GEX-4723): Supply the regions from compiler-managed collective state,
+    which replaces this graph.
+    """
+
+    devices: tuple[DeviceRef, ...]
+    """The group's devices, in rank order."""
+
+    def __post_init__(self) -> None:
+        if len(self.devices) < 2:
+            raise ValueError(
+                "CollectiveInitGraph: a qshmem group needs two devices, got"
+                f" {len(self.devices)}"
+            )
+
+    def input_types(self) -> list[TensorType]:
+        """Returns the placement input types, one per device."""
+        return _placement_types(self.devices)
+
+    def trace(
+        self,
+        *input_types: Type[Any],
+        name: str | None = None,
+        module: GraphModule | None = None,
+        custom_extensions: Iterable[Path] = (),
+        is_device_graph: bool = False,
+    ) -> Graph:
+        """Traces the graph over ``input_types``, as :meth:`input_types`
+        returns them. ``name`` defaults to ``"collective_init"``."""
+        return Graph(
+            "collective_init" if name is None else name,
+            self._forward,
+            input_types=input_types,
+            custom_extensions=list(custom_extensions),
+            module=module,
+            is_device_graph=is_device_graph,
+        )
+
+    def state_dict(self) -> dict[str, Buffer]:
+        """Returns no weights: the graph has none."""
+        return {}
+
+    def _forward(self, *placement: TensorValue) -> list[TensorValue]:
+        ranks = _setup(self.devices, placement)
+        regions = ops.custom(
+            "distributed.dragonfly.qshmem.regions",
+            device=self.devices[0],
+            values=ranks,
+            out_types=[
+                TensorType(DType.int64, [REGION_WORDS], device=device)
+                for device in self.devices
+            ],
+        )
+        return [r.tensor.to(DeviceRef.CPU()) for r in regions]
+
+
+def collective_region_types(
+    devices: Sequence[DeviceRef],
+) -> CollectiveRegions[BufferType]:
+    """Returns the decoder input types of each device's regions, one
+    ``uint8`` buffer per device and region.
+
+    Each region's size is one symbolic dim shared by every device, since the
+    serving engine binds the buffers at the sizes ``collective_init``
+    reports.
+    """
+    return CollectiveRegions(
+        {
+            name: tuple(
+                BufferType(
+                    DType.uint8, [f"collective_regions_{name}_bytes"], device
+                )
+                for device in devices
+            )
+            for name in ("data", "signal", "tcm")
+        }
+    )
 
 
 def setup_collectives(

@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The graph group base class, and the groups that ``max.nn`` builds.
+"""The graph group base class, and groups that ``max.nn`` and plugins share.
 
 :mod:`max.nn.legacy.graph_groups` re-exports these classes. A kind names
 exactly one class, so ``max.nn`` and ``max.nn.legacy`` share each class
@@ -27,10 +27,11 @@ from max import tree
 from max.graph import BufferType, TensorType
 from typing_extensions import Self, TypeVar
 
-__all__ = ["EPPayload", "GraphGroup"]
+__all__ = ["CollectiveRegions", "EPPayload", "GraphGroup"]
 
 _K = TypeVar("_K", bound=str)
 _V = TypeVar("_V")
+_RegionT = TypeVar("_RegionT", default=BufferType)
 
 
 class GraphGroup(OrderedDict[_K, _V]):
@@ -75,3 +76,17 @@ class EPPayload(GraphGroup[str, tuple[TensorType | BufferType, ...]]):
     """Expert-parallel communication state, built once at startup."""
 
     kind = "ep_payload"
+
+
+class CollectiveRegions(GraphGroup[str, tuple[_RegionT, ...]]):
+    """The memory regions of a collective group, one buffer per device each.
+
+    A per-device collective op reads them. ``data``, ``signal`` and ``tcm``
+    each hold one rank-1 ``uint8`` buffer per device, in device order, so the
+    group flattens region by region. The regions belong to the collective
+    group, not the graph: the serving engine gets each device's region
+    addresses and sizes from the ``collective_init`` graph once at startup and
+    passes the same buffers to every step.
+    """
+
+    kind = "collective_regions"

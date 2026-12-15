@@ -28,12 +28,13 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from max.graph import BufferType, TensorType, TensorValue
-from max.nn._graph_group import EPPayload, GraphGroup
+from max.nn._graph_group import CollectiveRegions, EPPayload, GraphGroup
 from typing_extensions import TypeVar
 
 __all__ = [
     "BatchContext",
     "BlockDiffusionGraphInputs",
+    "CollectiveRegions",
     "ConvStates",
     "DecoderGraphInputs",
     "DecoderGraphScratch",

@@ -55,6 +55,56 @@ dragonfly_py_test(
     ],
 )
 
+# The startup graph that sets up the qshmem group and returns each device's
+# regions. Setup lasts for the process, so the lookup without it runs in a
+# process of its own. The `-k` keyword must not appear in a target name,
+# since pytest matches it against the runfiles path too.
+dragonfly_py_test(
+    name = "test_collective_init_4dev",
+    srcs = ["test_collective_init.py"],
+    args = [
+        "-k",
+        "'not fresh_process'",
+    ],
+    env = {"QAIC_DEVICE_COUNT": "4"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//plugins/dragonfly/max/collectives",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_qshmem_regions_before_setup_4dev",
+    srcs = ["test_collective_init.py"],
+    args = [
+        "-k",
+        "fresh_process",
+    ],
+    env = {"QAIC_DEVICE_COUNT": "4"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//plugins/dragonfly/max/collectives",
+        requirement("numpy"),
+    ],
+)
+
 # Compiles its graphs on the host and replays them on the device.
 dragonfly_py_test(
     name = "test_graph_e2e_basic",
