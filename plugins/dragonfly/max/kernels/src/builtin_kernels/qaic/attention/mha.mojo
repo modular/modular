@@ -759,6 +759,7 @@ def flash_attention_dispatch[
                         S_kv,
                         current_t,
                         scale,
+                        Pointer[UInt64, MutUnsafeAnyOrigin].unsafe_dangling(),
                         grid_dim=Dim(num_cores),
                         block_dim=Dim(NPU_ALL_THREADS),
                     )
@@ -781,6 +782,7 @@ def flash_attention_dispatch[
                         S_kv,
                         current_t,
                         scale,
+                        Pointer[UInt64, MutUnsafeAnyOrigin].unsafe_dangling(),
                         grid_dim=Dim(num_cores),
                         block_dim=Dim(NPU_ALL_THREADS),
                     )
