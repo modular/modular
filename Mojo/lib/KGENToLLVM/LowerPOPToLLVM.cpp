@@ -1388,10 +1388,10 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPArrayCreate(ArrayCreateOp op) {
   if (!type)
     return op.emitError("failed to convert array type");
   Value array = LLVM::UndefOp::create(*builder, op.getLoc(), type);
-  Type elementType = cast<LLVM::LLVMArrayType>(type).getElementType();
+  Type elementType = op.getType().getElementType();
   for (auto [idx, value] : llvm::enumerate(adaptor.getOperands())) {
-    value = typeConverter->convertToMemoryValue(*builder, op.getLoc(), value,
-                                                elementType);
+    value = typeConverter->convertToAllocationValue(*builder, op.getLoc(),
+                                                    value, elementType);
     array =
         LLVM::InsertValueOp::create(*builder, op.getLoc(), array, value, idx);
   }
@@ -1406,13 +1406,13 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPArrayRepeat(ArrayRepeatOp op) {
   if (!type)
     return op.emitError("failed to convert array type");
   Value array = LLVM::UndefOp::create(*builder, op.getLoc(), type);
-  Type elementType = cast<LLVM::LLVMArrayType>(type).getElementType();
+  Type elementType = op.getType().getElementType();
   for (unsigned i = 0, size = *op.getType().getResolvedSize(); i < size;) {
     for (Value value : adaptor.getOperands()) {
       if (i == size)
         break;
-      value = typeConverter->convertToMemoryValue(*builder, op.getLoc(), value,
-                                                  elementType);
+      value = typeConverter->convertToAllocationValue(*builder, op.getLoc(),
+                                                      value, elementType);
       array =
           LLVM::InsertValueOp::create(*builder, op.getLoc(), array, value, i++);
     }
@@ -1427,19 +1427,16 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPArrayGet(ArrayGetOp op) {
   Value value =
       LLVM::ExtractValueOp::create(*builder, op.getLoc(), adaptor.getArray(),
                                    cast<IntegerAttr>(op.getIndex()).getInt());
-  Type valueType = typeConverter->convertType(op.getType());
-  builder->replaceOp(op, typeConverter->convertFromMemoryValue(
-                             *builder, op.getLoc(), value, valueType));
+  builder->replaceOp(op, typeConverter->convertFromAllocationValue(
+                             *builder, op.getLoc(), value, op.getType()));
   return success();
 }
 
 LogicalResult LowerPOPToLLVMPass::lowerPOPArrayReplace(ArrayReplaceOp op) {
   ArrayReplaceOpAdaptor adaptor(getLoweredOperands(op), op);
   builder->setInsertionPoint(op);
-  Type elementType =
-      cast<LLVM::LLVMArrayType>(adaptor.getArray().getType()).getElementType();
-  Value value = typeConverter->convertToMemoryValue(
-      *builder, op.getLoc(), adaptor.getValue(), elementType);
+  Value value = typeConverter->convertToAllocationValue(
+      *builder, op.getLoc(), adaptor.getValue(), op.getValue().getType());
   builder->replaceOpWithNewOp<LLVM::InsertValueOp>(
       op, adaptor.getArray(), value, cast<IntegerAttr>(op.getIndex()).getInt());
   return success();
@@ -1464,11 +1461,11 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPLoad(LoadOp op) {
   LoadOpAdaptor adaptor(getLoweredOperands(op), op);
   builder->setInsertionPoint(op);
   auto ptrType = cast<PointerType>(op.getPtr().getType());
-  Type elementType = typeConverter->convertType(ptrType.getElementType());
+  Type memoryType = typeConverter->convertMemoryType(ptrType.getElementType());
   unsigned alignment =
       getAlignment(typeConverter.get(), ptrType, adaptor.getAlignmentAttr());
-  builder->replaceOpWithNewOp<LLVM::LoadOp>(
-      op, elementType, adaptor.getPtr(), alignment,
+  auto load = LLVM::LoadOp::create(
+      *builder, op.getLoc(), memoryType, adaptor.getPtr(), alignment,
       cast<BoolAttr>(adaptor.getIsVolatile()).getValue(),
       cast<BoolAttr>(adaptor.getIsNonTemporal()).getValue(),
       cast<BoolAttr>(adaptor.getIsInvariant()).getValue(),
@@ -1476,6 +1473,9 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPLoad(LoadOp op) {
       getAtomicOrdering(adaptor.getOrdering()),
       adaptor.getSyncscope() ? cast<StringAttr>(*adaptor.getSyncscope())
                              : StringRef());
+  builder->replaceOp(
+      op, typeConverter->convertFromMemoryValue(*builder, op.getLoc(), load,
+                                                ptrType.getElementType()));
   return success();
 }
 
@@ -1485,8 +1485,10 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPStore(StoreOp op) {
   auto ptrType = cast<PointerType>(op.getPtr().getType());
   unsigned alignment =
       getAlignment(typeConverter.get(), ptrType, adaptor.getAlignmentAttr());
+  Value value = typeConverter->convertToMemoryValue(
+      *builder, op.getLoc(), adaptor.getArg(), ptrType.getElementType());
   builder->replaceOpWithNewOp<LLVM::StoreOp>(
-      op, adaptor.getArg(), adaptor.getPtr(), alignment,
+      op, value, adaptor.getPtr(), alignment,
       cast<BoolAttr>(adaptor.getIsVolatile()).getValue(),
       cast<BoolAttr>(adaptor.getIsNonTemporal()).getValue(),
       /*isInvariantGroup=*/false, getAtomicOrdering(adaptor.getOrdering()),
@@ -1679,18 +1681,27 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPAbs(AbsOp op) {
 LogicalResult LowerPOPToLLVMPass::lowerPOPInlineAsm(InlineAsmOp op) {
   InlineAsmOpAdaptor adaptor(getLoweredOperands(op), op);
   builder->setInsertionPoint(op);
-  SmallVector<Type, 1> types;
-  if (op.getNumResults()) {
-    types.push_back(typeConverter->packFunctionResults(op->getResultTypes()));
-    if (!types.back())
+  SmallVector<Type> resultTypes;
+  for (Type type : op->getResultTypes()) {
+    auto structType = dyn_cast<StructType>(type);
+    Type llvmType = structType
+                        ? typeConverter->convertFieldValuesType(structType)
+                        : typeConverter->convertType(type);
+    if (!llvmType)
       return failure();
+    resultTypes.push_back(llvmType);
   }
+  Type asmType;
+  if (resultTypes.size() == 1)
+    asmType = resultTypes.front();
+  else if (!resultTypes.empty())
+    asmType = LLVM::LLVMStructType::getLiteral(op->getContext(), resultTypes);
   FailureOr<SmallVector<Value>> operands = getCallLikeOperands(
       op, adaptor.getOperands(), op.getExpandPackOperandIdxAttr());
   if (failed(operands))
     return failure();
   auto asmOp = LLVM::InlineAsmOp::create(
-      *builder, op.getLoc(), types.empty() ? Type() : types.front(), *operands,
+      *builder, op.getLoc(), asmType, *operands,
       cast<StringAttr>(adaptor.getAssembly()),
       cast<StringAttr>(adaptor.getConstraints()),
       cast<BoolAttr>(adaptor.getHasSideEffects()).getValue(),
@@ -1698,14 +1709,23 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPInlineAsm(InlineAsmOp op) {
       LLVM::TailCallKind::None, /*convergent=*/false,
       LLVM::AsmDialectAttr::get(op->getContext(), LLVM::AsmDialect::AD_ATT),
       adaptor.getOperandAttrsAttr());
-  if (op.getNumResults() <= 1) {
+  if (op.getNumResults() == 0) {
     builder->replaceOp(op, asmOp);
     return success();
   }
   SmallVector<Value> results;
-  for (unsigned i = 0, e = op.getNumResults(); i != e; ++i)
-    results.push_back(LLVM::ExtractValueOp::create(*builder, op.getLoc(),
-                                                   asmOp.getResult(0), i));
+  for (auto [index, type] : llvm::enumerate(op->getResultTypes())) {
+    Value result = asmOp.getResult(0);
+    if (op.getNumResults() > 1) {
+      result = LLVM::ExtractValueOp::create(*builder, op.getLoc(), result,
+                                            static_cast<int64_t>(index));
+    }
+    if (auto structType = dyn_cast<StructType>(type)) {
+      result = typeConverter->convertFromFieldValues(*builder, op.getLoc(),
+                                                     result, structType);
+    }
+    results.push_back(result);
+  }
   builder->replaceOp(op, results);
   return success();
 }
@@ -1720,13 +1740,18 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPAtomicCmpXchg(AtomicCmpXchgOp op) {
              def && def->hasAttr("alignment")) {
     alignment = cast<IntegerAttr>(def->getAttr("alignment")).getInt();
   }
-  builder->replaceOpWithNewOp<LLVM::AtomicCmpXchgOp>(
-      op, adaptor.getPtr(), adaptor.getCmp(), adaptor.getVal(),
-      getAtomicOrdering(op.getSuccessOrdering()),
+  if (!typeConverter->convertType(op.getType()))
+    return op.emitError("failed to convert compare-exchange result type");
+  Value cmpxchg = LLVM::AtomicCmpXchgOp::create(
+      *builder, op.getLoc(), adaptor.getPtr(), adaptor.getCmp(),
+      adaptor.getVal(), getAtomicOrdering(op.getSuccessOrdering()),
       getAtomicOrdering(op.getFailureOrdering()),
       adaptor.getSyncscope() ? cast<StringAttr>(*adaptor.getSyncscope())
                              : StringRef(),
       alignment, adaptor.getWeak().has_value());
+  builder->replaceOp(
+      op, typeConverter->convertFromFieldValues(
+              *builder, op.getLoc(), cmpxchg, cast<StructType>(op.getType())));
   return success();
 }
 
@@ -1830,7 +1855,9 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPUnionWrap(UnionWrapOp op) {
       typeConverter->getTarget(), *builder, op, op.getType(), variantType);
   if (failed(ptr))
     return failure();
-  LLVM::StoreOp::create(*builder, op.getLoc(), adaptor.getValue(), *ptr);
+  Value member = typeConverter->convertToMemoryValue(
+      *builder, op.getLoc(), adaptor.getValue(), op.getValue().getType());
+  LLVM::StoreOp::create(*builder, op.getLoc(), member, *ptr);
   builder->replaceOpWithNewOp<LLVM::LoadOp>(op, variantType, *ptr);
   return success();
 }
@@ -1838,8 +1865,8 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPUnionWrap(UnionWrapOp op) {
 LogicalResult LowerPOPToLLVMPass::lowerPOPUnionUnwrap(UnionUnwrapOp op) {
   UnionUnwrapOpAdaptor adaptor(getLoweredOperands(op), op);
   builder->setInsertionPoint(op);
-  Type valueType = typeConverter->convertType(op.getType());
-  if (!valueType)
+  Type memoryType = typeConverter->convertMemoryType(op.getType());
+  if (!memoryType)
     return failure();
   auto contentType = cast<LLVM::LLVMStructType>(adaptor.getValue().getType());
   if (contentType.getBody().empty()) {
@@ -1852,7 +1879,9 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPUnionUnwrap(UnionUnwrapOp op) {
   if (failed(ptr))
     return failure();
   LLVM::StoreOp::create(*builder, op.getLoc(), adaptor.getValue(), *ptr);
-  builder->replaceOpWithNewOp<LLVM::LoadOp>(op, valueType, *ptr);
+  auto member = LLVM::LoadOp::create(*builder, op.getLoc(), memoryType, *ptr);
+  builder->replaceOp(op, typeConverter->convertFromMemoryValue(
+                             *builder, op.getLoc(), member, op.getType()));
   return success();
 }
 
@@ -1887,8 +1916,15 @@ LowerPOPToLLVMPass::lowerPOPCallLLVMIntrinsic(CallLLVMIntrinsicOp op) {
   CallLLVMIntrinsicOpAdaptor adaptor(getLoweredOperands(op), op);
   builder->setInsertionPoint(op);
   SmallVector<Type> types;
-  if (failed(typeConverter->convertTypes(op.getResultTypes(), types)))
-    return failure();
+  for (Type type : op.getResultTypes()) {
+    auto structType = dyn_cast<StructType>(type);
+    Type llvmType = structType
+                        ? typeConverter->convertFieldValuesType(structType)
+                        : typeConverter->convertType(type);
+    if (!llvmType)
+      return failure();
+    types.push_back(llvmType);
+  }
   StringRef intrinsicName = cast<StringAttr>(op.getIntrin());
   FailureOr<SmallVector<Value>> loweredOperands = getCallLikeOperands(
       op, adaptor.getOperands(), op.getExpandPackOperandIdxAttr());
@@ -1984,9 +2020,20 @@ LowerPOPToLLVMPass::lowerPOPCallLLVMIntrinsic(CallLLVMIntrinsicOp op) {
     return success();
   }
 
-  builder->replaceOpWithNewOp<LLVM::CallIntrinsicOp>(
-      op, types, cast<StringAttr>(op.getIntrin()), operands,
+  auto call = LLVM::CallIntrinsicOp::create(
+      *builder, op.getLoc(), types, cast<StringAttr>(op.getIntrin()), operands,
       convertFastmathFlags(op.getFastmathFlags(), *builder));
+  SmallVector<Value> results;
+  for (auto [callResult, type] :
+       llvm::zip_equal(call->getResults(), op.getResultTypes())) {
+    Value result = callResult;
+    if (auto structType = dyn_cast<StructType>(type)) {
+      result = typeConverter->convertFromFieldValues(*builder, op.getLoc(),
+                                                     result, structType);
+    }
+    results.push_back(result);
+  }
+  builder->replaceOp(op, results);
   return success();
 }
 
