@@ -1257,6 +1257,22 @@ def test_mergewith(cond: Bool, a: TypeA, b: TypeB, c: TypeC):
   # expected-note @+1 {{'TypeC' does not implicitly convert to 'Int'}}
   _ = a if cond else c
 
+struct LiteralA:
+    pass
+
+
+struct LiteralB:
+    pass
+
+
+# Regression test for https://github.com/modular/modular/issues/8037.
+def incompatible_collection_elements(a: LiteralA, b: LiteralB):
+    # expected-error @below {{value of type 'LiteralA' is not compatible with value of type 'LiteralB'}}
+    var list = [a, b]
+    # expected-error @below {{value of type 'LiteralA' is not compatible with value of type 'LiteralB'}}
+    var items = {a, b}
+
+
 def test_var_decl_error():
   var a = Y # expected-error {{use of unknown declaration 'Y'}}
   var b = a # no secondary error.
