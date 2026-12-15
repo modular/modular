@@ -893,6 +893,32 @@ def test_checkpoint_tokenizer_is_the_checkpoints_own(tmp_path: Path) -> None:
     unnamed = checkpoint_tokenizer(None, repo, served, config)
     assert unnamed is not None
     assert (unnamed.family, unnamed.flavor) == (None, None)
+    assert unnamed.reasoning_token_ids is None
+    reasoning = _fake(
+        delegate=served.delegate,
+        eos_token_ids={0},
+        reasoning_start_token_id=5,
+        reasoning_end_token_id=6,
+    )
+    result = checkpoint_tokenizer(None, repo, reasoning, config)
+    assert result is not None and result.reasoning_token_ids == (5, 6)
+    sentinel = _fake(
+        delegate=served.delegate,
+        eos_token_ids={0},
+        reasoning_start_token_id=-1,
+        reasoning_end_token_id=-1,
+    )
+    result = checkpoint_tokenizer(None, repo, sentinel, config)
+    assert result is not None and result.reasoning_token_ids is None
+    for start, end in ((5, -1), (-1, 6), (5, None), (None, 6)):
+        partial = _fake(
+            delegate=served.delegate,
+            eos_token_ids={0},
+            reasoning_start_token_id=start,
+            reasoning_end_token_id=end,
+        )
+        result = checkpoint_tokenizer(None, repo, partial, config)
+        assert result is not None and result.reasoning_token_ids is None
     assert unnamed.chat_templates == {"default": "{{ served }}"}
     untemplated = _fake(
         delegate=_fake(get_vocab=lambda: {"a": 0}, chat_template=None),
