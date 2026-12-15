@@ -62,7 +62,7 @@ from max.nn.legacy.transformer.distributed_transformer import (
 from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 from max.tree import Tree
 
-from ..deepseekV3.deepseekV3 import (
+from ..deepseekV3_common.deepseekV3 import (
     deepseek_logits_postprocess,
     deepseekV3_input_tree,
 )

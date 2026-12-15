@@ -35,7 +35,7 @@ from max.graph.weights import WeightData
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MLAKVCacheParams
 from max.nn.quant_config import QuantConfig, QuantFormat
-from max.pipelines.architectures.deepseekV3.model_config import (
+from max.pipelines.architectures.deepseekV3_common.model_config import (
     DeepseekV3Config,
 )
 from max.pipelines.architectures.mtp_deepseekV3.model import (
@@ -169,7 +169,7 @@ def test_bf16_nextn_draft_downgrades_to_bfloat16_without_raising() -> None:
     with (
         patch.object(DeepseekV3Config, "initialize", return_value=base_config),
         patch(
-            "max.pipelines.architectures.deepseekV3.model.parse_quant_config",
+            "max.pipelines.architectures.deepseekV3_common.model.parse_quant_config",
             return_value=None,
         ),
     ):
@@ -200,7 +200,7 @@ def test_nvfp4_nextn_draft_keeps_nvfp4_dispatch_unchanged() -> None:
     with (
         patch.object(DeepseekV3Config, "initialize", return_value=base_config),
         patch(
-            "max.pipelines.architectures.deepseekV3.model.parse_quant_config",
+            "max.pipelines.architectures.deepseekV3_common.model.parse_quant_config",
             return_value=nvfp4_quant_config,
         ),
     ):
@@ -233,7 +233,7 @@ def test_configuring_the_registered_head_starts_expert_parallelism() -> None:
             return_value=_make_base_config(dtype=DType.float4_e2m1fn),
         ),
         patch(
-            "max.pipelines.architectures.deepseekV3.model.parse_quant_config",
+            "max.pipelines.architectures.deepseekV3_common.model.parse_quant_config",
             return_value=None,
         ),
     ):

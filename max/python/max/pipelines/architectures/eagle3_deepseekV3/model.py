@@ -44,8 +44,8 @@ from max.pipelines.speculative import DraftAliases, validate_draft_state_dict
 from transformers import AutoConfig
 from typing_extensions import Self
 
-from ..deepseekV3.model import DeepseekV3Model
-from ..deepseekV3.model_config import DeepseekV3Config
+from ..deepseekV3_common.model import DeepseekV3Model
+from ..deepseekV3_common.model_config import DeepseekV3Config
 from ..eagle_common.eagle_mha_draft import Eagle3MHADraft, Eagle3MHADraftConfig
 from ..kimik2_5.model import KimiK2_5Model
 from .eagle3_draft import Eagle3DeepseekV3

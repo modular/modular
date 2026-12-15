@@ -13,7 +13,7 @@
 """Supported architecture entry for the ModuleV3 DeepSeek-V3."""
 
 from max.graph.weights import WeightsFormat
-from max.pipelines.architectures.deepseekV3.tool_parser import (
+from max.pipelines.architectures.deepseekV3_common.tool_parser import (
     resolve_deepseekv3_tool_parser,
 )
 from max.pipelines.context import TextContext

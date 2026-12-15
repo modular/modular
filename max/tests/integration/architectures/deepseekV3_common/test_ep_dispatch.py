@@ -20,7 +20,7 @@ from unittest.mock import MagicMock, NonCallableMock
 import pytest
 from max.driver import DeviceSpec
 from max.dtype import DType
-from max.pipelines.architectures.deepseekV3.ep_dispatch import (
+from max.pipelines.architectures.deepseekV3_common.ep_dispatch import (
     ep_fuse_ffn_combine_send_for_pipeline,
     ep_max_rank_send_tokens_for_pipeline,
     mtp_draft_ep_dispatch_dtype,

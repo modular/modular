@@ -66,8 +66,8 @@ from max.nn.legacy import graph_groups
 from max.nn.legacy.comm.ep import EPBatchManager
 from max.nn.legacy.graph_groups import BatchContext, RaggedBatch, StaticBuffers
 from max.nn.outputs import ReturnLogits
-from max.pipelines.architectures.deepseekV3.deepseekV3 import DeepseekV3
 from max.pipelines.architectures.deepseekV3_2.deepseekV3_2 import DeepseekV3_2
+from max.pipelines.architectures.deepseekV3_common.deepseekV3 import DeepseekV3
 from max.pipelines.architectures.deepseekV4_modulev3.model_config import (
     DeepseekV4Config as DeepseekV4ModuleV3Config,
 )

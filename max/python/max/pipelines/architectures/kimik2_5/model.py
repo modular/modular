@@ -74,8 +74,8 @@ from max.profiler import traced
 from transformers import AutoConfig
 from typing_extensions import override
 
-from ..deepseekV3.deepseekV3 import DeepseekV3
-from ..deepseekV3.model import DeepseekV3Inputs
+from ..deepseekV3_common.deepseekV3 import DeepseekV3
+from ..deepseekV3_common.model import DeepseekV3Inputs
 from .batch_processor import (
     KimiK2_5BatchProcessor,
     KimiK2_5BatchProcessorBase,

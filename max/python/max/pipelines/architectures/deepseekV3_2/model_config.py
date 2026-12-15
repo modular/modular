@@ -28,7 +28,9 @@ from max.nn.kv_cache.cache_params import (
     MultiKVCacheParams,
     spec_decode_cache_slack,
 )
-from max.pipelines.architectures.deepseekV3.model_config import DeepseekV3Config
+from max.pipelines.architectures.deepseekV3_common.model_config import (
+    DeepseekV3Config,
+)
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding

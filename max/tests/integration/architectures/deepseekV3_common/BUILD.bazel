@@ -7,31 +7,7 @@ package(default_visibility = [
 ])
 
 modular_py_test(
-    name = "deepseekV3",
-    size = "large",
-    srcs = ["test_modulev3_grouped_silu.py"],
-    exec_properties = {
-        "test.resources:gpu-memory": "1",
-    },
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:apple_gpu": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),  # FIXME: MOCO-2411
-    imports = ["."],
-    tags = [
-        "gpu",
-    ],
-    deps = [
-        "//max/python/max:tensor",
-        "//max/python/max/driver",
-        "//max/python/max/dtype",
-        "//max/python/max/nn",
-        requirement("torch"),
-    ],
-)
-
-modular_py_test(
-    name = "deepseekV3_cpu",
+    name = "deepseekV3_common",
     srcs = [
         "test_deepseekv3_config_validation.py",
         "test_ep_dispatch.py",
@@ -45,8 +21,8 @@ modular_py_test(
         "//max/python/max/graph",
         "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
-        "//max/python/max/pipelines/architectures/deepseekV3",
         "//max/python/max/pipelines/architectures/deepseekV3_2",
+        "//max/python/max/pipelines/architectures/deepseekV3_common",
         "//max/python/max/pipelines/architectures/deepseekV3_nextn",
         "//max/python/max/pipelines/lib",
         requirement("numpy"),
@@ -58,7 +34,7 @@ modular_py_test(
     name = "test_tool_parser",
     srcs = ["test_tool_parser.py"],
     deps = [
-        "//max/python/max/pipelines/architectures/deepseekV3",
+        "//max/python/max/pipelines/architectures/deepseekV3_common",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
         "//max/python/max/pipelines/weights",

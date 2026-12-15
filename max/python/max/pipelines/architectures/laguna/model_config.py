@@ -433,7 +433,7 @@ class LagunaConfig(Llama3Config):
         # FP8 KV cache: EXPERIMENTAL and not yet accuracy-validated. Opt in via
         # ``--kv-cache-format float8_e4m3fn``; the default bf16 KV cache is the
         # validated configuration. When the resolved cache dtype is FP8, MAX
-        # needs a quantization config to lay out the cache; mirror deepseekV3.
+        # needs a quantization config to lay out the cache; mirror deepseekV3_common.
         # MAX stores FP8 KV unscaled (a saturating cast at scale 1) and drops
         # the checkpoint's static ``self_attn.{k,v}_scale`` in the weight
         # adapter. ``scale_dtype=int8`` selects the *unscaled*
@@ -642,7 +642,7 @@ class LagunaConfig(Llama3Config):
             huggingface_config, "intermediate_size", 8192
         )
 
-        # NVFP4 convention (matches deepseekV3/gemma4): config.dtype IS the
+        # NVFP4 convention (matches deepseekV3_common/gemma4): config.dtype IS the
         # packed-fp4 quant dtype (uint8), so the MoE/dense quant Linears and the
         # grouped-quantize strategy use the right out_type. Non-quant layers
         # (embed/lm_head) are handled via quant_config.embedding_output_dtype;

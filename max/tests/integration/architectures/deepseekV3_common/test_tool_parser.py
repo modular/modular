@@ -18,7 +18,7 @@ import uuid
 from unittest.mock import patch
 
 import pytest
-from max.pipelines.architectures.deepseekV3.tool_parser import (
+from max.pipelines.architectures.deepseekV3_common.tool_parser import (
     DeepseekV3_1ToolParser,
     DeepseekV3ToolParser,
     resolve_deepseekv3_tool_parser,

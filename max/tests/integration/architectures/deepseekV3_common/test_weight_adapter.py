@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from unittest.mock import NonCallableMock
 
-from max.pipelines.architectures.deepseekV3.weight_adapters import (
+from max.pipelines.architectures.deepseekV3_common.weight_adapters import (
     convert_safetensor_state_dict,
 )
 from transformers.models.deepseek_v3.configuration_deepseek_v3 import (

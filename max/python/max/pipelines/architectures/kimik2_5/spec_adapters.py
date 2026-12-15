@@ -29,7 +29,7 @@ from max.pipelines.speculative.driver import SequentialBatch
 from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
 from max.pipelines.speculative.spec_target import DistributedVerify, Verified
 
-from ..deepseekV3.spec_adapters import ep_input_tree
+from ..deepseekV3_common.spec_adapters import ep_input_tree
 
 if TYPE_CHECKING:
     from max.pipelines.speculative.spec_adapters import VerifyFn

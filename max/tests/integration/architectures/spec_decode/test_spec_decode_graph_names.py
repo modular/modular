@@ -25,11 +25,6 @@ import pytest
 from max.pipelines.lib.arch_lookup import ARCH_LOOKUP
 
 MACH_GRAPH_NAMES = {
-    "DeepseekV3ForCausalLM": {
-        "eagle": "eagle3_deepseekV3_graph",
-        "Eagle3MHADeepseekV3DraftModel": "eagle3_mha_deepseekV3_graph",
-        "mtp": "deepseekV3_with_mtp_graph",
-    },
     "DeepseekV4ForCausalLM": {"dspark": "unified_dspark_deepseekV4"},
     "Gemma4ForConditionalGeneration": {"mtp": "gemma4_with_mtp_graph"},
     "GlmMoeDsaForCausalLM": {"mtp": "UnifiedMTPGlm5_2"},

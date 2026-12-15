@@ -13,7 +13,7 @@
 """The DP4+EP4 graph stages and compiles on virtual devices, no all-reduce.
 
 Exercises the data-parallel attention + expert-parallel MoE wiring end to
-end at the IR level (the deepseekV3 ModuleV3 ``DP_EP`` pattern): the batch
+end at the IR level (the deepseekV3_modulev3 ``DP_EP`` pattern): the batch
 splits per rank from ``data_parallel_splits``, the attention weights stay
 whole per rank, and the routed experts dispatch/combine through the EP
 buffers. Staging runs on virtual SM100 devices; the compile leg then runs

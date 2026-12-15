@@ -10,9 +10,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""DeepSeek-V3 mixture-of-experts architecture for text generation."""
+"""The DeepSeek-V3 shared building blocks.
 
-from .arch import deepseekV3_arch
+The graph-API DeepSeek-V3 model, its config, its batch processors and its
+tool-call parsers, shared by the architectures that still build graph-API
+DeepSeek-V3 targets: Kimi K2.5, the DeepSeek-V3 NextN head, the DeepSeek-V3.2
+and the MTP / Eagle3 spec-decode drafts.
+"""
+
 from .model import DeepseekV3Inputs, DeepseekV3Model
 from .model_config import DeepseekV3Config
 from .tool_parser import DeepseekV3_1ToolParser, DeepseekV3ToolParser
@@ -23,5 +28,4 @@ __all__ = [
     "DeepseekV3Model",
     "DeepseekV3ToolParser",
     "DeepseekV3_1ToolParser",
-    "deepseekV3_arch",
 ]

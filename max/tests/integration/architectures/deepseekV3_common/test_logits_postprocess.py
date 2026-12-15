@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 from max.graph import DeviceRef
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
-from max.pipelines.architectures.deepseekV3 import deepseekV3
+from max.pipelines.architectures.deepseekV3_common import deepseekV3
 
 
 @dataclass

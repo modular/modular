@@ -21,12 +21,14 @@ from unittest.mock import NonCallableMock
 import pytest
 from max.dtype import DType
 from max.graph import DeviceRef
-from max.pipelines.architectures.deepseekV3.deepseekV3 import (
-    _validate_parallelism_config,
-)
-from max.pipelines.architectures.deepseekV3.model_config import DeepseekV3Config
 from max.pipelines.architectures.deepseekV3_2.deepseekV3_2 import (
     _validate_parallelism_config as _validate_v3_2_parallelism_config,
+)
+from max.pipelines.architectures.deepseekV3_common.deepseekV3 import (
+    _validate_parallelism_config,
+)
+from max.pipelines.architectures.deepseekV3_common.model_config import (
+    DeepseekV3Config,
 )
 from max.pipelines.architectures.deepseekV3_nextn.model_config import (
     DeepseekV3NextNConfig,
