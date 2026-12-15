@@ -405,8 +405,8 @@ def parse_arch_file(arch_path: Path) -> list[dict[str, Any]]:
         class_trees += _parse_modules(
             _relative_import_modules(model_config, arch_path.parent)
         )
-    # An arch that reuses another architecture's config (mtp_qwen3_5 on
-    # qwen3_5) names it through a relative import, so the constant is in
+    # An arch that reuses another architecture's config (dspark_deepseekV41 on
+    # deepseekV41) names it through a relative import, so the constant is in
     # neither file above and the encodings column would render empty.
     class_trees += _parse_modules(
         _relative_import_modules(tree, arch_path.parent)

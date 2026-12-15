@@ -76,7 +76,6 @@ modular_py_test(
         "//max/tests/integration/architectures/kimik2_5_modulev3:py_srcs",
         "//max/tests/integration/architectures/mimo_v2_modulev3:py_srcs",
         "//max/tests/integration/architectures/mistral_large4:py_srcs",
-        "//max/tests/integration/architectures/mtp_deepseekV3:py_srcs",
         "//max/tests/integration/architectures/mtp_glm5_next:py_srcs",
         "//max/tests/integration/architectures/muse_spark:py_srcs",
     ],

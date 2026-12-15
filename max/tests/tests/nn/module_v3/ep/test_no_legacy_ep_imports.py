@@ -72,7 +72,6 @@ _FAMILY_TEST_DIRS = (
     "kimik2_5_modulev3",
     "mimo_v2_modulev3",
     "mistral_large4",
-    "mtp_deepseekV3",
     "mtp_glm5_next",
     "muse_spark",
 )

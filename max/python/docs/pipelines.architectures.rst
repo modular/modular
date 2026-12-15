@@ -30,13 +30,11 @@ family.
    pipelines.architectures.dflash_kimi_k25
    pipelines.architectures.dflash_llama3
    pipelines.architectures.diffusion_gemma
-   pipelines.architectures.dspark_deepseekV4
    pipelines.architectures.dspark_deepseekV41
    pipelines.architectures.dspark_draft
    pipelines.architectures.dspark_gemma4
    pipelines.architectures.dspark_muse_spark
    pipelines.architectures.dspark_qwen3
-   pipelines.architectures.eagle3_deepseekV3
    pipelines.architectures.eagle_llama3
    pipelines.architectures.flint
    pipelines.architectures.flux2
@@ -44,7 +42,6 @@ family.
    pipelines.architectures.gemma4_assistant
    pipelines.architectures.glm5_next
    pipelines.architectures.glm5_next.dfly_arch
-   pipelines.architectures.granite
    pipelines.architectures.hy_v3
    pipelines.architectures.ideogram4
    pipelines.architectures.inkling
@@ -66,23 +63,17 @@ family.
    pipelines.architectures.mistral
    pipelines.architectures.mistral3
    pipelines.architectures.mpnet
-   pipelines.architectures.mtp_deepseekV3
    pipelines.architectures.mtp_glm5_next
    pipelines.architectures.mtp_inkling
-   pipelines.architectures.mtp_qwen3_5
    pipelines.architectures.muse_glimmer
    pipelines.architectures.nemotron_h
-   pipelines.architectures.olmo
    pipelines.architectures.olmo2
    pipelines.architectures.olmo3
-   pipelines.architectures.phi3
-   pipelines.architectures.qwen2
    pipelines.architectures.qwen2_5vl
    pipelines.architectures.qwen3_5
    pipelines.architectures.qwen3_embedding
    pipelines.architectures.qwen3vl_moe
    pipelines.architectures.qwen_image
-   pipelines.architectures.qwen_image_edit
    pipelines.architectures.ricursiveforcausallm
    pipelines.architectures.step3p5
    pipelines.architectures.wan
@@ -104,20 +95,17 @@ Text generation
    ~max.pipelines.architectures.dflash_kimi_k25
    ~max.pipelines.architectures.dflash_llama3
    ~max.pipelines.architectures.diffusion_gemma
-   ~max.pipelines.architectures.dspark_deepseekV4
    ~max.pipelines.architectures.dspark_deepseekV41
    ~max.pipelines.architectures.dspark_draft
    ~max.pipelines.architectures.dspark_gemma4
    ~max.pipelines.architectures.dspark_muse_spark
    ~max.pipelines.architectures.dspark_qwen3
-   ~max.pipelines.architectures.eagle3_deepseekV3
    ~max.pipelines.architectures.eagle_llama3
    ~max.pipelines.architectures.flint
    ~max.pipelines.architectures.gemma4
    ~max.pipelines.architectures.gemma4_assistant
    ~max.pipelines.architectures.glm5_next
    ~max.pipelines.architectures.glm5_next.dfly_arch
-   ~max.pipelines.architectures.granite
    ~max.pipelines.architectures.hy_v3
    ~max.pipelines.architectures.inkling
    ~max.pipelines.architectures.inkling2
@@ -136,17 +124,12 @@ Text generation
    ~max.pipelines.architectures.minimax_m2
    ~max.pipelines.architectures.mistral
    ~max.pipelines.architectures.mistral3
-   ~max.pipelines.architectures.mtp_deepseekV3
    ~max.pipelines.architectures.mtp_glm5_next
    ~max.pipelines.architectures.mtp_inkling
-   ~max.pipelines.architectures.mtp_qwen3_5
    ~max.pipelines.architectures.muse_glimmer
    ~max.pipelines.architectures.nemotron_h
-   ~max.pipelines.architectures.olmo
    ~max.pipelines.architectures.olmo2
    ~max.pipelines.architectures.olmo3
-   ~max.pipelines.architectures.phi3
-   ~max.pipelines.architectures.qwen2
    ~max.pipelines.architectures.qwen2_5vl
    ~max.pipelines.architectures.qwen3_5
    ~max.pipelines.architectures.qwen3vl_moe
@@ -172,7 +155,6 @@ Image generation
    ~max.pipelines.architectures.flux2
    ~max.pipelines.architectures.ideogram4
    ~max.pipelines.architectures.qwen_image
-   ~max.pipelines.architectures.qwen_image_edit
    ~max.pipelines.architectures.wan
 
 Audio generation

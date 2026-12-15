@@ -144,8 +144,6 @@ class PipelineClassName(str, Enum):
     IDEOGRAM4 = "Ideogram4Pipeline"
     WAN = "WanPipeline"
     WAN_I2V = "WanImageToVideoPipeline"
-    QWEN_IMAGE_EDIT = "QwenImageEditPipeline"
-    QWEN_IMAGE_EDIT_PLUS = "QwenImageEditPlusPipeline"
 
     @classmethod
     def from_class_name(cls, class_name: str) -> PipelineClassName:

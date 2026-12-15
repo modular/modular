@@ -53,7 +53,6 @@ def test_a_pairing_takes_images_exactly_when_its_target_encodes_them() -> None:
     draft declares image input.
     """
     vision_pairings: list[tuple[str, Literal["mtp", "dspark"]]] = [
-        ("Qwen3_5ForConditionalGeneration", "mtp"),
         ("InklingForConditionalGeneration", "mtp"),
         ("DeepseekV41ForCausalLM", "dspark"),
         ("Glm5NextForConditionalGeneration", "mtp"),

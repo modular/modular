@@ -172,11 +172,6 @@ def register_all_models() -> None:
             "dfly_hy_v4_flash_draft_arch",
         ),
         _LazyArch(
-            "DSparkDeepseekV4DraftModel",
-            ".dspark_deepseekV4",
-            "dspark_deepseekV4_draft_arch",
-        ),
-        _LazyArch(
             "DSparkDeepseekV41DraftModel",
             ".dspark_deepseekV41",
             "dspark_deepseekV41_draft_arch",
@@ -200,16 +195,6 @@ def register_all_models() -> None:
             "DiffusionGemmaForBlockDiffusion",
             ".diffusion_gemma",
             "diffusion_gemma_arch",
-        ),
-        _LazyArch(
-            "Eagle3DeepseekV3DraftModel",
-            ".eagle3_deepseekV3",
-            "eagle3_deepseekV3_draft_arch",
-        ),
-        _LazyArch(
-            "Eagle3MHADeepseekV3DraftModel",
-            ".eagle3_deepseekV3",
-            "eagle3_mha_deepseekV3_draft_arch",
         ),
         _LazyArch(
             "Eagle3DraftModel_ModuleV3",
@@ -292,7 +277,6 @@ def register_all_models() -> None:
             ".gpt_oss_modulev3",
             "gpt_oss_modulev3_arch",
         ),
-        _LazyArch("GraniteForCausalLM", ".granite", "granite_arch"),
         _LazyArch(
             "GraniteForCausalLM_ModuleV3",
             ".granite_modulev3",
@@ -404,11 +388,6 @@ def register_all_models() -> None:
             "llama4_conditional_arch",
         ),
         _LazyArch("MambaForCausalLM", ".mamba", "mamba_arch"),
-        _LazyArch(
-            "MTPDeepseekV3DraftModel",
-            ".mtp_deepseekV3",
-            "mtp_deepseekV3_draft_arch",
-        ),
         _LazyArch("MTPHYV4DraftModel", ".mtp_hy_v4", "mtp_hy_v4_draft_arch"),
         _LazyArch(
             "MTPGlm5NextDraftModel_ModuleV3",
@@ -424,9 +403,6 @@ def register_all_models() -> None:
             "MTPInklingDraftModel",
             ".mtp_inkling",
             "mtp_inkling_draft_arch",
-        ),
-        _LazyArch(
-            "MTPQwen3_5DraftModel", ".mtp_qwen3_5", "mtp_qwen3_5_draft_arch"
         ),
         _LazyArch(
             "MTPQwen3_5DraftModel_ModuleV3",
@@ -480,7 +456,6 @@ def register_all_models() -> None:
             ".dspark_muse_spark",
             "muse_spark_dspark_draft_arch",
         ),
-        _LazyArch("OlmoForCausalLM", ".olmo", "olmo_arch"),
         _LazyArch("Olmo2ForCausalLM", ".olmo2", "olmo2_arch"),
         _LazyArch(
             "Olmo2ForCausalLM_ModuleV3",
@@ -491,7 +466,6 @@ def register_all_models() -> None:
         _LazyArch(
             "OlmoForCausalLM_ModuleV3", ".olmo_modulev3", "olmo_modulev3_arch"
         ),
-        _LazyArch("Phi3ForCausalLM", ".phi3", "phi3_arch"),
         _LazyArch(
             "Phi3ForCausalLM_ModuleV3", ".phi3_modulev3", "phi3_modulev3_arch"
         ),
@@ -500,7 +474,6 @@ def register_all_models() -> None:
             ".pixtral_modulev3",
             "pixtral_modulev3_arch",
         ),
-        _LazyArch("Qwen2ForCausalLM", ".qwen2", "qwen2_arch"),
         _LazyArch(
             "Qwen2ForCausalLM_ModuleV3",
             ".qwen2_modulev3",
@@ -537,14 +510,6 @@ def register_all_models() -> None:
             "qwen3vl_moe_arch",
         ),
         _LazyArch("QwenImagePipeline", ".qwen_image", "qwen_image_arch"),
-        _LazyArch(
-            "QwenImageEditPipeline", ".qwen_image_edit", "qwen_image_edit_arch"
-        ),
-        _LazyArch(
-            "QwenImageEditPlusPipeline",
-            ".qwen_image_edit",
-            "qwen_image_edit_plus_arch",
-        ),
         _LazyArch("Step3p5ForCausalLM", ".step3p5", "step3p5_arch"),
         _LazyArch("WanPipeline", ".wan", "wan_arch"),
         _LazyArch("WanImageToVideoPipeline", ".wan", "wan_i2v_arch"),

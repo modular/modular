@@ -15,6 +15,20 @@ This version is still a work in progress.
   `openai/gpt-oss-20b` and `openai/gpt-oss-120b` checkpoints is no longer
   served. Use the bfloat16 `unsloth/gpt-oss-20b-BF16` checkpoint instead.
 
+- Removed the legacy implementations of `granite`, `olmo`, `phi3`, `qwen2`
+  and the legacy Qwen3.5 MTP draft. The model families are unchanged:
+  `granite`, `olmo`, `phi3` and `qwen2` keep serving through their ModuleV3
+  implementations, and Qwen3.5 MTP spec decoding keeps serving through its
+  ModuleV3 target and draft. No user action is needed.
+
+- Removed the legacy implementations that have no replacement:
+  `qwen_image_edit`, and the DeepSeek-V3 MTP and EAGLE3, DeepSeek-V4 DSpark,
+  and Kimi K2.5/K2.6 EAGLE3 draft models. The supporting `Qwen/Qwen-Image-Edit*`
+  pipelines and the DeepSeek-V3 MTP and EAGLE3, DeepSeek-V4 DSpark, and Kimi
+  K2.5/K2.6 EAGLE3 recipes and draft pairings are removed with them; their
+  recipe configs no longer exist. Where a target has a DFlash draft, use it
+  instead.
+
 - DeepSeek-V3 and Kimi-K2.5 speculative decoding now needs
   `data_parallel_degree=1`. Under data parallelism, the speculative drivers
   verify each replica's drafts on the replica's first device, and these targets
