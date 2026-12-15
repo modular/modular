@@ -38,6 +38,7 @@ _NVIDIA_CODEGEN_TESTS = [
     "test_comptime_math_cross_compile.mojo",
     "test_convert.mojo",
     "test_fast_div_ptx.mojo",
+    "test_grid_dependence_control.mojo",
     "test_invariant_load.mojo",
     "test_is_sm90.mojo",
     "test_load_width_codegen.mojo",
@@ -78,7 +79,6 @@ _EXTRA_CONSTRAINTS = {
     "test_sleep.mojo": ["//:nvidia_gpu"],  # Tests NVIDIA-specific sleep loop fix
     "test_semaphore.mojo": ["//:nvidia_gpu"],
     "test_constant_memory.mojo": ["//:nvidia_gpu"],  # FIXME: KERN-1377
-    "test_grid_dependence_control.mojo": ["//:h100_gpu"],
     # Clusters and PDL need SM90+.
     "test_attribute_launch_config.mojo": select({
         "//:b200_gpu": [],
