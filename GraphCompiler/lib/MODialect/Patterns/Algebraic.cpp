@@ -1962,14 +1962,28 @@ struct MathematicalSimplificationDivBySmallTensorToMul
         return failure();
     }
 
-    auto bcast1ErrOr =
-        createBroadcastedScalarConstantOpOfType(origYType, 1, rewriter, loc);
-    if (bcast1ErrOr.isError())
-      return rewriter.notifyMatchFailure(divOp, bcast1ErrOr.getError());
-
-    auto div = rewriter.create<MO::DivOp>(loc, origYType, *bcast1ErrOr, origY);
+    // A scalar constant divisor gets a constant reciprocal, rounded in its
+    // dtype: no constant folding follows the last symbolic run.
+    Value reciprocal;
+    if (std::optional<APFloat> divisor =
+            MO::tryGetConstantAPFloat(cast<TensorValue>(origY))) {
+      APFloat one(divisor->getSemantics(), 1);
+      one.divide(*divisor, APFloat::rmNearestTiesToEven);
+      auto cstErrOr = createScalarConstantOpOfType(
+          origYType, one.convertToDouble(), rewriter, loc);
+      if (cstErrOr.isError())
+        return rewriter.notifyMatchFailure(divOp, cstErrOr.getError());
+      reciprocal = *cstErrOr;
+    } else {
+      auto bcast1ErrOr =
+          createBroadcastedScalarConstantOpOfType(origYType, 1, rewriter, loc);
+      if (bcast1ErrOr.isError())
+        return rewriter.notifyMatchFailure(divOp, bcast1ErrOr.getError());
+      reciprocal =
+          rewriter.create<MO::DivOp>(loc, origYType, *bcast1ErrOr, origY);
+    }
     auto bcastDiv =
-        rewriter.create<MO::Static::BroadcastToOp>(loc, tensorType, div);
+        rewriter.create<MO::Static::BroadcastToOp>(loc, tensorType, reciprocal);
     auto mul = rewriter.create<MO::MulOp>(loc, tensorType, x, bcastDiv);
 
     rewriter.replaceAllUsesWith(divOp, mul);

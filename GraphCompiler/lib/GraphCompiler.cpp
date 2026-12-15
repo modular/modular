@@ -312,6 +312,11 @@ void M::MO::buildMoPipeline(mlir::OpPassManager &pm,
 
   pm.addPass(MO::createElideRedundantMutableOps());
 
+  pm.addPass(MO::createDecomposeComposites());
+  pm.addPass(MO::createSymbolicOptimization(symbolicOptimizationOpts));
+  pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
+  pm.addNestedPass<GraphOp>(mlir::createCSEPass());
+
   pm.addPass(MO::createHoistParameterExpressions());
   pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
   pm.addPass(MO::createRemoveUnusedOps());
@@ -562,11 +567,9 @@ static void gcPipelineImpl(mlir::OpPassManager &pm,
   buildStage([&](auto &p) { buildMoPipeline(p, moOpts); }, "mo-pre-map");
 
   // Stable-tensor marking must see MO ops, so it runs as the last MO-level
-  // pass before the dialect is lowered away. Composites decompose just before
-  // it, once the patterns that fuse them have run.
+  // pass before the dialect is lowered away.
   buildStage(
       [&](auto &p) {
-        p.addPass(MO::createDecomposeComposites());
         p.addPass(MO::createMarkStableTensorsPass());
         p.addPass(MO::createMOToMAP());
       },
