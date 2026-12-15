@@ -67,7 +67,6 @@ it. `--legacy` serves every model on the legacy server.
 | HYV4FlashForConditionalGeneration_ModuleV3     | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach                                                                                 |
 | HYV4ForCausalLM_ModuleV3                       | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach                                                                                 |
 | HYV4VLForConditionalGeneration_ModuleV3        | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach                                                                                 |
-| Idefics3ForConditionalGeneration               | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Idefics3ForConditionalGeneration_ModuleV3      | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Ideogram4Pipeline                              | pixel_generation      | python | standard server handling | the Mach worker serves text generation, not pixel_generation                                      |
 | Inkling2DSparkDraftModel_ModuleV3              | text_generation       | python | standard server handling | Inkling2DSparkDraftModel_ModuleV3 registers no decoder graph by role, which max export needs      |

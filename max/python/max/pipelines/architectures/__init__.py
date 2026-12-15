@@ -317,9 +317,6 @@ def register_all_models() -> None:
             "hy_v4_flash_arch",
         ),
         _LazyArch(
-            "Idefics3ForConditionalGeneration", ".idefics3", "idefics3_arch"
-        ),
-        _LazyArch(
             "Idefics3ForConditionalGeneration_ModuleV3",
             ".idefics3_modulev3",
             "idefics3_modulev3_arch",

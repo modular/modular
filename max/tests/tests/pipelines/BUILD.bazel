@@ -348,7 +348,7 @@ modular_py_test(
     # pydeps sees every one of them as unused.
     ignore_extra_deps = [
         "//max/python/max/pipelines/architectures/gemma4",
-        "//max/python/max/pipelines/architectures/idefics3",
+        "//max/python/max/pipelines/architectures/idefics3_modulev3",
         "//max/python/max/pipelines/architectures/kimik2_5",
         "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
         "//max/python/max/pipelines/architectures/qwen2_5vl",
@@ -361,7 +361,7 @@ modular_py_test(
     }),  # FIXME: MOCO-2411
     deps = [
         "//max/python/max/pipelines/architectures/gemma4",
-        "//max/python/max/pipelines/architectures/idefics3",
+        "//max/python/max/pipelines/architectures/idefics3_modulev3",
         "//max/python/max/pipelines/architectures/kimik2_5",
         "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
         "//max/python/max/pipelines/architectures/qwen2_5vl",

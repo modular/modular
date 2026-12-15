@@ -48,7 +48,6 @@ family.
    pipelines.architectures.gpt_oss
    pipelines.architectures.granite
    pipelines.architectures.hy_v3
-   pipelines.architectures.idefics3
    pipelines.architectures.ideogram4
    pipelines.architectures.inkling
    pipelines.architectures.inkling2
@@ -124,7 +123,6 @@ Text generation
    ~max.pipelines.architectures.gpt_oss
    ~max.pipelines.architectures.granite
    ~max.pipelines.architectures.hy_v3
-   ~max.pipelines.architectures.idefics3
    ~max.pipelines.architectures.inkling
    ~max.pipelines.architectures.inkling2
    ~max.pipelines.architectures.internvl

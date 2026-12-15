@@ -578,7 +578,6 @@
                 "api/python/pipelines.architectures.gpt_oss",
                 "api/python/pipelines.architectures.granite",
                 "api/python/pipelines.architectures.hy_v3",
-                "api/python/pipelines.architectures.idefics3",
                 "api/python/pipelines.architectures.ideogram4",
                 "api/python/pipelines.architectures.inkling",
                 "api/python/pipelines.architectures.inkling2",
