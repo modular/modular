@@ -84,7 +84,9 @@ void KGENDialect::registerAttributes() {
   // constants are cheap to reprint; SugarAttr and type references print the
   // same as the form they wrap; ParamListAttr splats its elements into the
   // parent without delimiters, so a label would appear to mark only the first
-  // element.
+  // element. StructAttr and VariantAttr are constants, but unlike a scalar
+  // constant their fields can repeat a shared subvalue, so reprinting one can
+  // grow exponentially with nesting.
   registerNonTrivialParamAttrs<
       ParamOperatorAttr, ParamIdenticalAttr, BindParamsAttr,
       CastFromBuiltinAttr, CastToBuiltinAttr, TypeConformsToTraitAttr,
@@ -95,7 +97,7 @@ void KGENDialect::registerAttributes() {
       StructFieldTypesAttr, StructFieldNamesAttr, StructFieldIndexByNameAttr,
       StructFieldTypeByNameAttr, StructFieldOffsetByIndexAttr,
       StructFieldOffsetByNameAttr, GetNumAnnotationsAttr,
-      GetAnnotationValueAttr, GetAnnotationTypeAttr>();
+      GetAnnotationValueAttr, GetAnnotationTypeAttr, StructAttr, VariantAttr>();
 }
 
 //===----------------------------------------------------------------------===//
