@@ -33,7 +33,6 @@ from .ffn_vector import (
 from ..matmul.epilogue import matmul_no_epilogue
 from qaic_std.dma import DMAOps
 from ..matmul.matmul_universal_impl import (
-    _dma_2d_safe,
     _dma_a_tile_generic,
     _dma_b,
 )
@@ -81,12 +80,12 @@ def _ffn_issue_store_deferred(
 
     2D-fits-16-bit fast path (one `qshim_2d_udma_submit`, `require_handle=
     want_handle`) when height/width/both strides fit `QShim2DUdmaDescAttrs`'s
-    16-bit fields, mirroring `_dma_2d_safe`'s overflow check; else a per-row
+    16-bit fields, mirroring `DMAOps.submit_2d`'s overflow check; else a per-row
     1D fallback (`qshim_linear_udma_submit`), `require_handle=False` for
     every row except the last, which gets `want_handle` (so a caller that
     wants a waitable handle gets exactly one, on the last row).
 
-    Unlike `_dma_2d_safe`, this NEVER waits internally — not even on the 1D
+    Unlike `DMAOps.submit_2d`, this NEVER waits internally — not even on the 1D
     fallback's non-last rows. Deferred-wait store pipelining (Step B/C) needs
     a handle it can wait on its own schedule; a windowed wait ring here would
     defeat that, and the NSP driver accepts an unbounded number of
@@ -504,25 +503,27 @@ def _ffn_issue_bd_slice[
         var chunks = _clamp(chunks_per_row - chunk_lo, 0, window)
         var row_tile_lo = n3 * NC2 // 32
         var row_tiles = min(NC2 // 32, ceildiv(hidden, 32) - row_tile_lo)
-        return _dma_2d_safe(
+        return DMAOps.submit_2d(
             thread_id,
             Wd.unsafe_offset(row_tile_lo * tile_bytes + chunk_lo * CHUNK_BYTES),
             dst,
             UInt32(row_tiles),
             UInt32(chunks * CHUNK_BYTES),
-            UInt32(tile_bytes),
             UInt32(window * CHUNK_BYTES),
+            UInt32(tile_bytes),
+            0,
         )
     else:
         var row0 = n3 * NC2
-        return _dma_2d_safe(
+        return DMAOps.submit_2d(
             thread_id,
             Wd.unsafe_offset((row0 * moe_dim + col_start) * 2),
             dst,
             UInt32(min(NC2, hidden - row0)),
             UInt32(cols * 2),
-            UInt32(moe_dim * 2),
             UInt32(kpad * 2),
+            UInt32(moe_dim * 2),
+            0,
         )
 
 

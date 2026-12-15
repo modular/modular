@@ -70,64 +70,6 @@ comptime NUM_HVX: Int = num_hvx_threads()
 # v81 device can run the kernels.
 comptime NUM_CROUTON_HVX: Int = min(NUM_HVX, 4)
 comptime CONVERT_REPLICATION: Int = NUM_HVX // NUM_CROUTON_HVX
-# Every geometry field in `QShim2DUdmaDescAttrs` is 16 bits wide, so no height,
-# width, or stride above this is expressible in a single 2D descriptor.
-comptime UDMA_2D_FIELD_MAX: UInt32 = 65535
-
-
-@inline(.always)
-def _dma_2d_safe(
-    tid: UInt32,
-    src: ImmPointer[UInt8, _],
-    dst: MutPointer[UInt8, _],
-    height: UInt32,
-    width_bytes: UInt32,
-    src_stride_bytes: UInt32,
-    dst_stride_bytes: UInt32,
-) -> UInt32:
-    """2D strided DMA with an overflow fallback for oversized geometry.
-
-    QShim2DUdmaDescAttrs packs height, width, and both row strides into 16-bit
-    fields, so any of them above 65535 silently corrupts the descriptor and no
-    bytes are written. A stride is what overflows in practice (a raw N/K dim
-    > 32767 fp16, e.g. the GPT-2 LM head N=50257), but `width_bytes` can too:
-    the mxfp6 fixed-grid read's width is a whole K-window rather than one row,
-    so it can exceed the limit while both strides sit under it. When ANY packed
-    field exceeds the limit, fall back to `height` 1D DMAs, whose size argument
-    is a full UInt32. The rows are unordered and run concurrently; the last is
-    an ordering point, so it starts only after every earlier row completed and
-    its handle -- the one returned, for the caller's single wait -- covers
-    them all.
-    """
-    if (
-        height <= UDMA_2D_FIELD_MAX
-        and width_bytes <= UDMA_2D_FIELD_MAX
-        and src_stride_bytes <= UDMA_2D_FIELD_MAX
-        and dst_stride_bytes <= UDMA_2D_FIELD_MAX
-    ):
-        return DMAOps.submit_2d(
-            tid,
-            src,
-            dst,
-            height,
-            width_bytes,
-            dst_stride_bytes,
-            src_stride_bytes,
-            True,
-            0,
-        )
-    var h: UInt32 = 0
-    for r in range(Int(height)):
-        var last = r == Int(height) - 1
-        h = DMAOps.submit_linear(
-            tid,
-            src.unsafe_offset(Int(src_stride_bytes) * r),
-            width_bytes,
-            dst.unsafe_offset(Int(dst_stride_bytes) * r),
-            last,
-            UInt32(1) if last and height > 1 else UInt32(0),
-        )
-    return h
 
 
 @inline(.always)
@@ -287,14 +229,15 @@ def _dma_b[
                 chunks_real = 0
             var read_bytes = UInt32(chunks_real * CHUNK_BYTES)
             var src_off = row_tile_lo * tile_k_bytes + chunk_lo * CHUNK_BYTES
-            return _dma_2d_safe(
+            return DMAOps.submit_2d(
                 thread_id,
                 B_dev.unsafe_offset(src_off),
                 dst,
                 UInt32(num_row_tiles),
                 read_bytes,
-                UInt32(tile_k_bytes),
                 window_bytes,
+                UInt32(tile_k_bytes),
+                0,
             )
         # The per-tile mini-tensor scheme below is MXFP6's test fixture format
         # only; neither MXFP4 nor MXFP8 has a producer for it. Guarded on the
@@ -308,7 +251,7 @@ def _dma_b[
         )
         var tile_bytes = UInt32(get_compressed_tensor_size(1, nc, kc))
         var off = (pc * num_n_tiles + jc) * Int(tile_bytes)
-        return _dma_2d_safe(
+        return DMAOps.submit_2d(
             thread_id,
             B_dev.unsafe_offset(off),
             dst,
@@ -316,11 +259,12 @@ def _dma_b[
             tile_bytes,
             tile_bytes,
             tile_bytes,
+            0,
         )
     elif b_packed:
         var tile_bytes = UInt32(kc * nc * 2)
         var off = (pc * num_n_tiles + jc) * kc * nc * 2
-        return _dma_2d_safe(
+        return DMAOps.submit_2d(
             thread_id,
             B_dev.unsafe_offset(off),
             dst,
@@ -328,6 +272,7 @@ def _dma_b[
             tile_bytes,
             tile_bytes,
             tile_bytes,
+            0,
         )
     elif b_transposed:
         # B[N_real, K_real] row-major: tile starts at row jc*nc, col pc*kc.
@@ -348,14 +293,15 @@ def _dma_b[
         if kc_valid < 0:
             kc_valid = 0
         # src_stride is a raw K_real*2 that can overflow the 16-bit field.
-        return _dma_2d_safe(
+        return DMAOps.submit_2d(
             thread_id,
             B_dev.unsafe_offset((jc_elt * K_real + pc * kc) * 2),
             dst,
             UInt32(height),
             UInt32(kc_valid * 2),
-            UInt32(K_real * 2),
             UInt32(kc * 2),
+            UInt32(K_real * 2),
+            0,
         )
     else:
         # B[K_real, N_real] row-major: tile starts at row pc*kc, col jc*nc.
@@ -376,14 +322,15 @@ def _dma_b[
         var nc_real = min(nc, N_real - col_start)
         var nc_lane = ceildiv(nc_real, HMX_N) * HMX_N
         var kc_valid = max(min(kc, K_real - pc * kc), 0)
-        return _dma_2d_safe(
+        return DMAOps.submit_2d(
             thread_id,
             B_dev.unsafe_offset((pc * kc * N_real + col_start) * 2),
             dst,
             UInt32(kc_valid),
             UInt32(nc_real * 2),
-            UInt32(N_real * 2),
             UInt32(nc_lane * 2),
+            UInt32(N_real * 2),
+            0,
         )
 
 
@@ -962,7 +909,7 @@ def _dma_a_tile_generic(
 ) -> UInt32:
     """Async DMA A[row_base : +mc_rows, p*KC : +KC] → dst (row stride KC).
 
-    Dragonfly QAIC — `_dma_2d_safe` (src stride K_real*2 can exceed the 16-bit
+    Dragonfly QAIC — `DMAOps.submit_2d` (src stride K_real*2 can exceed the 16-bit
     field for large K). Caller (HMX/DMA thread) waits the returned handle.
 
     Real-K clamp: the last K-tile straddles the real/padded K boundary when
@@ -977,14 +924,15 @@ def _dma_a_tile_generic(
         kc_valid = KC
     if kc_valid < 0:
         kc_valid = 0
-    return _dma_2d_safe(
+    return DMAOps.submit_2d(
         thread_id,
         A_dev.unsafe_offset((row_base * K_real + p * KC) * 2),
         dst,
         UInt32(mc_rows),
         UInt32(kc_valid * 2),
-        UInt32(K_real * 2),
         UInt32(KC * 2),
+        UInt32(K_real * 2),
+        0,
     )
 
 

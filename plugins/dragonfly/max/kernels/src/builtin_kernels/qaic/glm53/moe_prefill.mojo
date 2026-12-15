@@ -108,7 +108,6 @@ from ..matmul.matmul_universal_impl import (
     NUM_CROUTON_HVX,
     _croutonize_a_tile_generic,
     _decompress_mxfp6_b_tile_generic,
-    _dma_2d_safe,
     _dma_a_tile_generic,
     _dma_b,
 )
@@ -1694,14 +1693,15 @@ def _ffn_tiles_pipelined[
                     )
                 var h_new: UInt32 = 0
                 if pend:
-                    h_new = _dma_2d_safe(
+                    h_new = DMAOps.submit_2d(
                         tid,
                         pend_src,
                         pend_dst,
                         UInt32(pend_m),
                         UInt32(pend_w * 2),
-                        UInt32(pend_w * 2),
                         UInt32(pend_ld * 2),
+                        UInt32(pend_w * 2),
+                        0,
                     )
                 var a_op = (
                     ad_cr if is_down else a_cr.unsafe_offset(st.pc * a_bytes)
@@ -1780,7 +1780,7 @@ def _ffn_tiles_pipelined[
                             var act_rows = act.unsafe_offset(
                                 total * moe_dim + w.r0 * inter
                             ) if w.shared else act.unsafe_offset(w.r0 * moe_dim)
-                            h_act = _dma_2d_safe(
+                            h_act = DMAOps.submit_2d(
                                 tid,
                                 act_full,
                                 act_rows.unsafe_bitcast[UInt8](),
@@ -1788,6 +1788,7 @@ def _ffn_tiles_pipelined[
                                 UInt32(mid * 2),
                                 UInt32(mid * 2),
                                 UInt32(mid * 2),
+                                0,
                             )
                             act_live = True
                         _croutonize_a(ad_cr, act_full, dg.MC, dg.KC)
@@ -1803,7 +1804,7 @@ def _ffn_tiles_pipelined[
                         var act_rows = act.unsafe_offset(
                             total * moe_dim + w.r0 * inter
                         ) if w.shared else act.unsafe_offset(w.r0 * moe_dim)
-                        h_act = _dma_2d_safe(
+                        h_act = DMAOps.submit_2d(
                             tid,
                             act_v,
                             act_rows.unsafe_bitcast[UInt8](),
@@ -1811,6 +1812,7 @@ def _ffn_tiles_pipelined[
                             UInt32(st.nc_curr * 2),
                             UInt32(st.nc_curr * 2),
                             UInt32(st.nc_curr * 2),
+                            0,
                         )
                         act_live = True
                     _croutonize_a(ad_cr, act_v, dg.MC, dg.KC)
@@ -1857,14 +1859,15 @@ def _ffn_tiles_pipelined[
         if act_live:
             _ = qshim_udma_wait(h_act)
         if pend:
-            var h_last = _dma_2d_safe(
+            var h_last = DMAOps.submit_2d(
                 tid,
                 pend_src,
                 pend_dst,
                 UInt32(pend_m),
                 UInt32(pend_w * 2),
-                UInt32(pend_w * 2),
                 UInt32(pend_ld * 2),
+                UInt32(pend_w * 2),
+                0,
             )
             if store_live:
                 _ = qshim_udma_wait(h_store)
