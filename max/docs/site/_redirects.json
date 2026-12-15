@@ -55,6 +55,11 @@
     "status": 302
   },
   {
+    "source": "/tutorials/benchmark-max-serve/",
+    "dest": "/serve/benchmark/",
+    "status": 302
+  },
+  {
     "source": "/tutorials/custom-kernels-pytorch/",
     "dest": "/develop/custom-kernels-pytorch/",
     "status": 301
