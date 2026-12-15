@@ -15,7 +15,6 @@ it. `--legacy` serves every model on the legacy server.
 | DFlash2BeamDraftModel                          | text_generation       | python | standard server handling | DFlash2BeamDraftModel registers no decoder graph by role, which max export needs                  |
 | DFlash2DraftModel                              | text_generation       | python | standard server handling | DFlash2DraftModel registers no decoder graph by role, which max export needs                      |
 | DFlash2DraftModel_ModuleV3                     | text_generation       | python | standard server handling | DFlash2DraftModel_ModuleV3 registers no decoder graph by role, which max export needs             |
-| DFlashDraftModel                               | text_generation       | python | standard server handling | DFlashDraftModel registers no decoder graph by role, which max export needs                       |
 | DFlashDraftModel_ModuleV3                      | text_generation       | python | standard server handling | DFlashDraftModel_ModuleV3 registers no decoder graph by role, which max export needs              |
 | DFlashKimiK25DraftModel                        | text_generation       | python | standard server handling | DFlashKimiK25DraftModel registers no decoder graph by role, which max export needs                |
 | DFlashLagunaForCausalLM                        | text_generation       | python | standard server handling | DFlashLagunaForCausalLM registers no decoder graph by role, which max export needs                |
@@ -26,7 +25,6 @@ it. `--legacy` serves every model on the legacy server.
 | DFlyHYV4VLDraftModel                           | text_generation       | python | standard server handling | DFlyHYV4VLDraftModel registers no decoder graph by role, which max export needs                   |
 | DSparkDeepseekV41DraftModel                    | text_generation       | python | standard server handling | DSparkDeepseekV41DraftModel registers no decoder graph by role, which max export needs            |
 | DSparkDeepseekV4DraftModel                     | text_generation       | python | standard server handling | DSparkDeepseekV4DraftModel registers no decoder graph by role, which max export needs             |
-| DSparkDraftModel                               | text_generation       | python | standard server handling | DSparkDraftModel registers no decoder graph by role, which max export needs                       |
 | DSparkDraftModel_ModuleV3                      | text_generation       | python | standard server handling | DSparkDraftModel_ModuleV3 registers no decoder graph by role, which max export needs              |
 | DSparkMistralLarge4DraftModel_ModuleV3         | text_generation       | python | standard server handling | DSparkMistralLarge4DraftModel_ModuleV3 registers no decoder graph by role, which max export needs |
 | DSpineDraftModel_ModuleV3                      | text_generation       | python | standard server handling | DSpineDraftModel_ModuleV3 registers no decoder graph by role, which max export needs              |

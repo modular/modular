@@ -32,9 +32,9 @@ MAX supports the following speculative decoding methods.
 
 | Method    | Draft source                                                                                | Supported targets and hardware                                                                                       |
 |-----------|---------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------|
-| `dflash`  | A trained DFlash block draft paired with the target                                         | Llama 3 (1 GPU), Gemma 4 (1 GPU), Kimi K2.5 (8× B200).                                                               |
+| `dflash`  | A trained DFlash block draft paired with the target                                         | Llama 3.1 8B ModuleV3 (1 GPU), Gemma 4 31B ModuleV3 (1 GPU), MiMo-V2.6-Flash (2× B200), Kimi K2.5 (8× B200).         |
 | `dflash2` | A trained DFlash2 block draft paired with the target                                        | Qwen3.8-27B (1× B200), Beam-1.0 (4× B200).                                                                           |
-| `dspark`  | A trained DSpark block draft paired with the target                                         | Gemma 4 (1 GPU), Nemotron 3.5 Lightning.                                                                             |
+| `dspark`  | A trained DSpark block draft paired with the target                                         | Gemma 4 12B (1 GPU), Gemma 4 31B ModuleV3 (1 GPU), Nemotron 3.5 Lightning.                                           |
 | `dspine`  | A trained DSpine block draft that shares the target's embedding and `lm_head`               | Qwen3.8-27B (1× B200).                                                                                               |
 | `eagle`   | A trained EAGLE or EAGLE3 draft that shares the target's embedding and `lm_head`            | Llama 3 (1 GPU), Kimi K2.5 and K2.6 (8× B200).                                                                       |
 | `mtp`     | A multi-token prediction head, either inside the target checkpoint or as an assistant draft | DeepSeek V3 and derivatives (8× B200), GLM-5.2 (8× B200), Gemma 4 (1 GPU), Inkling (8× B200), Qwen3.8-27B (1× B200). |
@@ -52,21 +52,23 @@ To call the endpoint, install the OpenAI Python client:
 <Tabs>
   <TabItem value="dflash" label="DFlash" default>
 
-Serve `Gemma 4 31B` with a pretrained DFlash checkpoint as the draft:
+Serve `Llama 3.1 8B` with a pretrained DFlash checkpoint as the draft:
 
 ```sh
 max serve \
-  --model google/gemma-4-31B-it \
+  --model meta-llama/Llama-3.1-8B-Instruct \
   --speculative-method dflash \
-  --draft-model-path z-lab/gemma-4-31B-it-DFlash \
-  --no-prefer-module-v3 \
+  --draft-model-path z-lab/LLaMA3.1-8B-Instruct-DFlash-UltraChat \
+  --prefer-module-v3 \
   --devices gpu
 ```
 
 :::note
 
-This DFlash draft for Gemma 4 currently requires the graph API implementation
-of the target. The `--no-prefer-module-v3` flag selects that implementation.
+The DFlash draft is a ModuleV3 module, so the target must serve on
+ModuleV3 too. The `--prefer-module-v3` flag selects that implementation;
+without it, `Llama 3` resolves to its graph API target, which has no DFlash
+draft.
 
 :::
 
@@ -263,10 +265,10 @@ declared architecture:
 | Target      | Draft                                          | Resolved architecture                             |
 |-------------|------------------------------------------------|---------------------------------------------------|
 | Llama 3     | EAGLE draft                                    | `LlamaForCausalLM+eagle`                          |
-| Llama 3     | DFlash draft                                   | `LlamaForCausalLM+dflash`                         |
+| Llama 3     | DFlash draft                                   | `LlamaForCausalLM_ModuleV3+dflash`                |
 | Gemma 4     | Assistant draft (`Gemma4AssistantForCausalLM`) | `Gemma4ForConditionalGeneration+mtp`              |
-| Gemma 4 31B | DFlash draft                                   | `Gemma4ForConditionalGeneration+dflash`           |
-| Gemma 4 31B | DSpark draft                                   | `Gemma4ForConditionalGeneration+dspark`           |
+| Gemma 4 31B | DFlash draft                                   | `Gemma4ForConditionalGeneration_ModuleV3+dflash`  |
+| Gemma 4 31B | DSpark draft                                   | `Gemma4ForConditionalGeneration_ModuleV3+dspark`  |
 | Gemma 4 12B | DSpark draft                                   | `Gemma4UnifiedForConditionalGeneration+dspark`    |
 | DeepSeek V3 | None (built-in MTP head)                       | `DeepseekV3ForCausalLM+mtp`                       |
 | GLM-5.2     | None (built-in MTP head)                       | `GlmMoeDsaForCausalLM+mtp`                        |

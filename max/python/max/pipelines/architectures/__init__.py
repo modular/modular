@@ -120,7 +120,6 @@ def register_all_models() -> None:
             ".deepseekV3_nextn",
             "deepseekV3_nextn_arch",
         ),
-        _LazyArch("DFlashDraftModel", ".dflash_llama3", "dflash_llama_arch"),
         _LazyArch(
             "DFlashDraftModel_ModuleV3",
             ".dflash_llama3",
@@ -191,9 +190,6 @@ def register_all_models() -> None:
             "DSparkMistralLarge4DraftModel_ModuleV3",
             ".dspark_mistral_large4_modulev3",
             "dspark_mistral_large4_modulev3_draft_arch",
-        ),
-        _LazyArch(
-            "DSparkDraftModel", ".dspark_draft", "dspark_speculators_draft_arch"
         ),
         _LazyArch(
             "DSparkDraftModel_ModuleV3",

@@ -40,6 +40,8 @@ TARGET = "LlamaForCausalLM"
 # An EAGLE checkpoint declares its target's own architecture; the target maps
 # it to the draft architecture.
 EAGLE_DRAFT = "LlamaForCausalLM"
+# A ModuleV3 target that pairs with the generic DFlash draft on ModuleV3.
+DFLASH_TARGET = "MiMoV2ForCausalLM"
 DFLASH_DRAFT = "DFlashDraftModel"
 
 
@@ -73,9 +75,9 @@ def test_a_target_and_its_draft_resolve_to_the_fused_architecture() -> None:
 
 def test_the_fused_architecture_is_named_for_its_method() -> None:
     eagle = spec_decode_architecture(TARGET, "eagle", EAGLE_DRAFT)
-    dflash = spec_decode_architecture(TARGET, "dflash", DFLASH_DRAFT)
+    dflash = spec_decode_architecture(DFLASH_TARGET, "dflash", DFLASH_DRAFT)
     assert eagle is not None and dflash is not None
-    assert dflash.name == f"{TARGET}+dflash"
+    assert dflash.name == f"{DFLASH_TARGET}+dflash"
     assert eagle.name != dflash.name
 
 
@@ -83,7 +85,7 @@ def test_only_a_block_method_serves_mixed_prefill_and_decode_batches() -> None:
     """The block driver commits per row, so a prefill row riding a decode
     batch commits its whole chunk; the sequential driver cannot."""
     eagle = spec_decode_architecture(TARGET, "eagle", EAGLE_DRAFT)
-    dflash = spec_decode_architecture(TARGET, "dflash", DFLASH_DRAFT)
+    dflash = spec_decode_architecture(DFLASH_TARGET, "dflash", DFLASH_DRAFT)
     assert eagle is not None and dflash is not None
     assert not eagle.supports_spec_decode_mixed_batches
     assert dflash.supports_spec_decode_mixed_batches
