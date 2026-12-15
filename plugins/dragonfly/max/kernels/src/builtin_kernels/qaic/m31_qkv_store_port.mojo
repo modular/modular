@@ -52,7 +52,8 @@ from .rope_split_store import (
     _rms_norm_head,
     mxint8_block,
 )
-from .utils import DMAOps, HVX_BESIDE_HMX
+from .utils import HVX_BESIDE_HMX
+from qaic_std.dma import DMAOps
 
 # The head geometry the store is compiled for; the query head count `nq`
 # is each entry's parameter.

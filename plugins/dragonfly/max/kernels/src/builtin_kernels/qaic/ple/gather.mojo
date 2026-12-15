@@ -57,7 +57,8 @@ from qaic_std.target import (
 from qaic_std.vtcm import VTCMAllocator
 
 from ..mxfp4 import MXFP4_GRID_EXPONENT
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from qaic_std.dma import DMAOps
 
 comptime PLE_MXFP4_BLOCK: Int = 32
 

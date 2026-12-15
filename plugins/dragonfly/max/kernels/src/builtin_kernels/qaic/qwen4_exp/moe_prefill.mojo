@@ -83,7 +83,8 @@ from ..matmul.matmul_universal_impl import (
 )
 from ..tile.hmx_crouton import hmx_matmul_crouton_to_rm_16b
 from ..topk import _topk_row
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, fmac_sf_hf
+from ..utils import DRAGONFLY_NUM_CORES, fmac_sf_hf
+from qaic_std.dma import DMAOps
 from ..softmax.reduce import reduce_add
 from .moe_layer import _softmax_top_k, _vtcm, _zero_f16
 from .hc_site import mx8_grid_bytes

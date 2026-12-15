@@ -31,7 +31,7 @@ from qaic_std.target import npu_thread_idx
 from qaic_std.target import dma_thread_id
 
 from builtin_kernels.qaic.sparse_gather import GatherSource, gather_rows
-from builtin_kernels.qaic.utils import DMAOps
+from qaic_std.dma import DMAOps
 
 comptime NUM_SRC_ROWS = 512
 comptime PAGE_SIZE = 16

@@ -67,7 +67,8 @@ from std.sys.intrinsics import llvm_intrinsic
 
 from ..softmax.exp import exp_approx
 from ..softmax.reduce import reduce_add, reduce_max, reduce_sum_f32x4
-from ..utils import DMAOps, fmac_sf_hf, read_cycle_counter, splat_word_hf
+from ..utils import fmac_sf_hf, read_cycle_counter, splat_word_hf
+from qaic_std.dma import DMAOps
 
 from ._mha_per_tile import (
     PagedTileMeta,

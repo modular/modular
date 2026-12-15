@@ -127,7 +127,8 @@ from qaic_std.qshim import qshim_get_base_vtcm_addr, qshim_get_vtcm_size
 from .vtcm_map import TABLES_SLOT, TABLES_SLOT_BYTES, resident_slot
 from ..softmax.reduce import reduce_add
 from ..topk import _topk_row
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, fmac_sf_hf, global_barrier
+from ..utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, global_barrier
+from qaic_std.dma import DMAOps
 from .vtcm_map import (
     assert_below_resident,
     RESIDENT_BASE,

@@ -84,7 +84,8 @@ from ..softmax.exp import pred
 from ..softmax.reduce import reduce_add
 from ..softmax.only_softmax import OnlineState
 from ..sparse_gather import GatherSource, gather_rows
-from ..utils import DMAOps, read_cycle_counter
+from ..utils import read_cycle_counter
+from qaic_std.dma import DMAOps
 
 from ._mha_per_tile import (
     BM,

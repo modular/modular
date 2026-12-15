@@ -97,12 +97,12 @@ from ..softmax.exp import (
     rcp_approx_fp32,
 )
 from ..utils import (
-    DMAOps,
     DRAGONFLY_NUM_CORES,
     DRAGONFLY_VTCM_BYTES,
     read_cycle_counter,
     require_packed_pages,
 )
+from qaic_std.dma import DMAOps
 from .online_softmax import _word0_sf
 from ._mha_per_tile import BM, _submit_kv_tile_sparse
 from ._mha_per_tile_split_barrier import (

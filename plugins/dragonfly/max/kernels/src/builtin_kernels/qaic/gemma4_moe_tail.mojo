@@ -67,7 +67,8 @@ from ._device import DRAGONFLY
 from .declarative import LaunchConfig, _num_cores, _rows_and_length
 from .rms_norm import DMA_THREAD, NUM_COMPUTE_THREADS, RMSNorm2Pass
 from .topk import _core_row_range
-from .utils import DMAOps, DRAGONFLY_NUM_CORES
+from .utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 
 
 @inline(.always)

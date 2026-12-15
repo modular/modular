@@ -77,12 +77,12 @@ from ..qshmem_allreduce import (
 )
 from ..softmax.reduce import reduce_add
 from ..utils import (
-    DMAOps,
     DRAGONFLY_NUM_CORES,
     DRAGONFLY_VTCM_BYTES,
     fmac_sf_hf,
     global_barrier,
 )
+from qaic_std.dma import DMAOps
 from .layer_stream import (
     ls_line,
     ls_publish,

@@ -108,12 +108,8 @@ from ..qshmem_allreduce import (
     _ar_require_pow2,
 )
 from ..matmul.device_adapter import matmul_hmx_batched_body
-from ..utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-    global_barrier,
-)
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, global_barrier
+from qaic_std.dma import DMAOps
 from .absorb import absorb_o_body, absorb_q_body, check_absorb_dims
 from .common import NUM_COMPUTE_THREADS, split_range
 from .dsa_prefill import (

@@ -28,7 +28,7 @@ from ..glm53.kda_decode_core import _gated_rms_norm
 from ..glm53.mhc import _widen_f16
 from ..state_space.decode_core import _gates
 from ..state_space.hvx import F32_LANES
-from ..utils import DMAOps
+from qaic_std.dma import DMAOps
 from .hc_site import _hc_silu_stage
 
 comptime F16Ptr = Pointer[Float16, MutUnsafeAnyOrigin]

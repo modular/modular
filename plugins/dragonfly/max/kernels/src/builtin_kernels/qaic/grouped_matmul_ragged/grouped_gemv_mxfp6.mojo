@@ -81,7 +81,7 @@ from ..gemv_mxfp6 import (
 )
 from ..matmul.matmul_smem_alloc import GENERIC_VTCM_SLACK, GENERIC_VTCM_TOTAL
 from qaic_std.sync import sync_hvx_threads
-from ..utils import DMAOps, UINT16_MAX_U32
+from qaic_std.dma import DMAOps, UINT16_MAX_U32
 from ..glm53.layer_trace import ST_QE_GUP_SCAN, glm53_stamp
 
 comptime _WIN_CHUNKS: Int = MXFP6_GEMV_WIN_CHUNKS

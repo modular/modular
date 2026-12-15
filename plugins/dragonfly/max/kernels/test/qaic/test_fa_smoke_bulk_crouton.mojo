@@ -52,7 +52,7 @@ from std.math import isnan
 from std.memory import AddressSpace
 from std.sys import exit, size_of
 
-from builtin_kernels.qaic.utils import DMAOps
+from qaic_std.dma import DMAOps
 
 
 comptime BM: Int = 32

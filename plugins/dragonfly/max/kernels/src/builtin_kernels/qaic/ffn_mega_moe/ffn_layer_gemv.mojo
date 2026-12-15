@@ -79,12 +79,8 @@ from ..gemma4_moe_route import (
     route_front_vtcm_bytes,
 )
 from ..topk import _topk_row
-from ..utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-    global_barrier,
-)
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, global_barrier
+from qaic_std.dma import DMAOps
 from .ffn_activation import ffn_act_type, ffn_gelu_tanh
 from .ffn_gemv_arm import (
     FFN_GEMV_ARM_MAX_ROWS,

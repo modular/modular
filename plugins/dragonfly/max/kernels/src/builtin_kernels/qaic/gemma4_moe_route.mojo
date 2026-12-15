@@ -71,7 +71,8 @@ from .rms_norm import NUM_COMPUTE_THREADS, RMSNorm2Pass
 from .softmax.only_softmax import Softmax3Pass, get_unroll_factor
 from .softmax.reduce import reduce, reduce_add, reduce_max
 from .topk import _core_row_range, _topk_row
-from .utils import DMAOps, DRAGONFLY_NUM_CORES, fmac_sf_hf, global_barrier
+from .utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, global_barrier
+from qaic_std.dma import DMAOps
 
 # Rows the in-kernel router GEMV serves. Bound to the fp16 batched-GEMV band
 # `mo.matmul` routes small M through: up to it the unfused graph's router is

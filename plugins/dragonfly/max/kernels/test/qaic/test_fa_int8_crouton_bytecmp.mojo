@@ -50,7 +50,7 @@ from max.gpu.host import DeviceContext
 from std.memory import AddressSpace
 from std.sys import exit, size_of
 
-from builtin_kernels.qaic.utils import DMAOps
+from qaic_std.dma import DMAOps
 from qaic_std.sync import _syncht
 from qaic_max.sync import sync_threads
 from builtin_kernels.qaic.attention._mha_per_tile_split_barrier import (

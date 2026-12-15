@@ -114,12 +114,8 @@ from ..matmul.matmul_universal_impl import (
 )
 from ..mxfp8 import MXFP8_NUM_BYTES_PER_CHUNK
 from ..softmax.exp import exp_approx_fp32_accurate, rcp_approx_fp32
-from ..utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-    global_barrier,
-)
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, global_barrier
+from qaic_std.dma import DMAOps
 from .common import NUM_COMPUTE_THREADS, split_range
 from .layer_common import Scratch, gemm_fp16_stage
 from .._device import DRAGONFLY

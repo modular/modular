@@ -118,7 +118,8 @@ from builtin_kernels.qaic.mxfp6 import (
     compress_fp16_d32_weights_tensor_to_mxfp6,
     get_compressed_tensor_size,
 )
-from builtin_kernels.qaic.utils import DMAOps, DRAGONFLY_NUM_CORES
+from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 from qaic_max.sync import sync_threads
 from qaic_std.target import npu_core_idx, npu_thread_idx
 from qaic_max.target import NPU_ALL_THREADS

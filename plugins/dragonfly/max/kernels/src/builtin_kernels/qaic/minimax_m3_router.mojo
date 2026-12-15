@@ -83,7 +83,8 @@ from .matmul.adapter import _GEMV_BATCH_M_MAX
 from .softmax.exp import exp_approx_fp32
 from .softmax.reduce import reduce_add
 from .topk import _core_row_range, _topk_row
-from .utils import DMAOps, fmac_sf_hf
+from .utils import fmac_sf_hf
+from qaic_std.dma import DMAOps
 
 comptime ROUTE_GEMV_MAX_ROWS: Int = _GEMV_BATCH_M_MAX
 """The rows the in-kernel router GEMV serves, bound to the fp16 batched-GEMV

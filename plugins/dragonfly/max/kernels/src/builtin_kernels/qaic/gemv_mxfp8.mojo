@@ -81,14 +81,8 @@ from .gemv_mxfp6 import (
 )
 from qaic_std.sync import sync_hvx_threads
 from .rms_norm import RMSNorm2Pass
-from .utils import (
-    DMAOps,
-    UINT16_MAX_U32,
-    _prefetch_code_box,
-    extract_word,
-    fmac_sf_hf,
-    splat_word_hf,
-)
+from .utils import _prefetch_code_box, extract_word, fmac_sf_hf, splat_word_hf
+from qaic_std.dma import DMAOps, UINT16_MAX_U32
 
 # Chunk stride of this grid (4224 bytes: 4096 E4M3 codes + 128 scale bytes),
 # the one constant the shared window plumbing cannot supply.

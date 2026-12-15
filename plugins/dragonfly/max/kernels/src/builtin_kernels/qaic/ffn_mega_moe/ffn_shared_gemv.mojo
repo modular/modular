@@ -69,7 +69,8 @@ from ..gemv_mxfp6 import (
 )
 from ..matmul import matmul
 from ..matmul.matmul_smem_alloc import GENERIC_VTCM_SLACK, GENERIC_VTCM_TOTAL
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, UINT16_MAX_U32, global_barrier
+from ..utils import DRAGONFLY_NUM_CORES, global_barrier
+from qaic_std.dma import DMAOps, UINT16_MAX_U32
 from .ffn_activation import ffn_act_type, ffn_gelu_tanh
 from .ffn_gemv_arm import FFN_GEMV_ARM_MAX_ROWS, _gemv_arm_act_row
 

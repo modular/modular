@@ -72,12 +72,8 @@ from ._device import DRAGONFLY
 from .softmax.exp import pred
 from .softmax.only_softmax import get_unroll_factor
 from .softmax.reduce import reduce_add, reduce_tuple
-from .utils import (
-    DMAOps,
-    DoubleBufferState,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-)
+from .utils import DoubleBufferState, DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from qaic_std.dma import DMAOps
 
 
 comptime DMA_THREAD: UInt32 = UInt32(dma_thread_id())

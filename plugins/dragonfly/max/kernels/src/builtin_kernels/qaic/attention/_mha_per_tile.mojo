@@ -63,7 +63,8 @@ from .online_softmax import (
 from ..softmax.exp import pred
 from ..softmax.only_softmax import OnlineState
 from qaic_max.sync import sync_threads
-from ..utils import DMAOps, read_cycle_counter, DRAGONFLY_NUM_CORES
+from ..utils import read_cycle_counter, DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 
 
 # HMX crouton geometry shared by both dense and ragged kernels.

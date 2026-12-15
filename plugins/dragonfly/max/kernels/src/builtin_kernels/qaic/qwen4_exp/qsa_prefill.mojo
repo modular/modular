@@ -70,7 +70,8 @@ from ..attention.qsa.block_score import (
     _qsa_hmx_score_row,
     _qsa_visible_blocks,
 )
-from ..utils import DMAOps, DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from ..utils import DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from qaic_std.dma import DMAOps
 
 comptime _WORKERS: Int = HVX_BESIDE_HMX
 """HVX threads that run beside the active HMX thread."""

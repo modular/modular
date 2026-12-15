@@ -80,12 +80,8 @@ from ..attention.msa_indexer_ops import (
     select_row,
 )
 from ..layer_norm import _layer_norm
-from ..utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-    HVX_BESIDE_HMX,
-)
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from qaic_std.dma import DMAOps
 from .common import DMA_THREAD, NUM_COMPUTE_THREADS, split_range
 from .dsa_decode_core import _close_pool, _copy, _dma, _vt, token_selection
 from .indexer import (

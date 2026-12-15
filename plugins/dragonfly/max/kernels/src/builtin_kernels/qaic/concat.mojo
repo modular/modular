@@ -45,7 +45,8 @@ from qaic_std.target import (
 )
 
 from ._device import DRAGONFLY
-from .utils import DMAOps, DRAGONFLY_NUM_CORES
+from .utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 
 # Kernel signatures are fixed-arity, so the variadic input set is marshalled as a
 # fixed pool of pointer args plus a runtime `n_active`. Each input must be its own

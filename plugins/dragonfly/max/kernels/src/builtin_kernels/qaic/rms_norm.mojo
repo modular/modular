@@ -31,11 +31,8 @@ from std.utils import StaticTuple
 from qaic_max.sync import sync_threads
 from ._device import DRAGONFLY
 from .topk import _core_row_range
-from .utils import (
-    DMAOps,
-    DoubleBufferState,
-    DRAGONFLY_NUM_CORES,
-)
+from .utils import DoubleBufferState, DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 from .softmax.exp import pred
 from .softmax.reduce import reduce_add, reduce_tuple
 from .softmax.only_softmax import get_unroll_factor

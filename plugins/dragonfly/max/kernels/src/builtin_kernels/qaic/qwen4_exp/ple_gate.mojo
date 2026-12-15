@@ -66,7 +66,8 @@ from ..ple.gather import (
 )
 from ..reduce import RowReduce
 from ..rms_norm import RMSNorm2Pass
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, global_barrier
+from ..utils import DRAGONFLY_NUM_CORES, global_barrier
+from qaic_std.dma import DMAOps
 from .hc_site import _gemv_mxfp6_rows, _gemv_rows, gemm_mxfp6_stage
 
 comptime _PLE_CORES: Int = DRAGONFLY_NUM_CORES

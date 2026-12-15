@@ -45,7 +45,8 @@ from layout import TensorLayout, TileTensor
 from .._device import DRAGONFLY
 from ..softmax.only_softmax import OnlineState
 from qaic_max.sync import sync_threads
-from ..utils import pointer_tile, DMAOps, DRAGONFLY_VTCM_BYTES, global_barrier
+from ..utils import pointer_tile, DRAGONFLY_VTCM_BYTES, global_barrier
+from qaic_std.dma import DMAOps
 
 from .online_softmax import FA_O_ACC_DTYPE, FA_STATE_DTYPE
 from ._mha_per_tile import (

@@ -17,7 +17,7 @@ from std.sys import size_of
 
 from layout import TileTensor
 
-from .utils import DMAOps
+from qaic_std.dma import DMAOps
 
 
 @fieldwise_init

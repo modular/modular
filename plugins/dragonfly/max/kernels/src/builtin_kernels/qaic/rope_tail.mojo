@@ -49,7 +49,8 @@ from qaic_std.vtcm import VTCMAllocator
 
 from ._device import DRAGONFLY
 from .glm53.common import DMA_THREAD, NUM_COMPUTE_THREADS, split_range
-from .utils import DMAOps, DRAGONFLY_NUM_CORES
+from .utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 
 comptime ROPE_TAIL_DIM: Int = 64
 """Trailing channels of a head that rotate, 32 interleaved pairs."""

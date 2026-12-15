@@ -96,7 +96,8 @@ from ..attention.mha_ragged_paged import (
     sparse_decode_cores_per_unit,
 )
 from ..rope_split_store import _rms_inv, rope_rows
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from qaic_std.dma import DMAOps
 from .common import (
     DMA_THREAD,
     NUM_COMPUTE_THREADS,

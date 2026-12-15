@@ -31,7 +31,7 @@ from .ffn_vector import (
     _ffn_crouton_to_rm_hvx,
 )
 from ..matmul.epilogue import matmul_no_epilogue
-from ..utils import DMAOps
+from qaic_std.dma import DMAOps
 from ..matmul.matmul_universal_impl import (
     _dma_2d_safe,
     _dma_a_tile_generic,

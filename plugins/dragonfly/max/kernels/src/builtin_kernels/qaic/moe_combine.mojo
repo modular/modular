@@ -54,7 +54,8 @@ from std.utils import StaticTuple
 
 from ._device import DRAGONFLY
 from .declarative import LaunchConfig, _num_cores
-from .utils import DMAOps, DoubleBufferState, DRAGONFLY_NUM_CORES
+from .utils import DoubleBufferState, DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 from qaic_max.sync import sync_threads
 from .softmax.only_softmax import get_unroll_factor
 

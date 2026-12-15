@@ -136,7 +136,8 @@ from ..attention.msa_indexer_ops import (
     select_row,
 )
 from ..pipeline import sync_threads_in_mask_all_nsps
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from qaic_std.dma import DMAOps
 from .common import NUM_COMPUTE_THREADS
 from .indexer import (
     F16Ptr,

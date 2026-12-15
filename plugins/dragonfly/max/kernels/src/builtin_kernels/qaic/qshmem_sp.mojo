@@ -104,7 +104,8 @@ from .qshmem_allreduce import (
     _qshmem_uint_get_retry,
     _qshmem_wait_until_retry,
 )
-from .utils import DMAOps, DRAGONFLY_NUM_CORES
+from .utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 
 comptime _SP_HDR_AG_SEQ: Int = 0
 """`sp_data` header word holding the allgather's device-maintained call

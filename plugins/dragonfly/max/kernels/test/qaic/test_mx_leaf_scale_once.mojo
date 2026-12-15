@@ -23,7 +23,8 @@ from builtin_kernels.qaic.gemv_mxfp8 import _gemv_accumulate_mxfp8
 from builtin_kernels.qaic.grouped_matmul_ragged.grouped_gemv_mxfp4 import (
     _gemv_accumulate_mxfp4,
 )
-from builtin_kernels.qaic.utils import DMAOps, read_cycle_counter
+from builtin_kernels.qaic.utils import read_cycle_counter
+from qaic_std.dma import DMAOps
 from qaic_std.qshim import qshim_get_base_vtcm_addr
 from qaic_std.sync import _syncht, sync_hvx_threads
 from qaic_std.target import npu_core_idx, npu_thread_idx

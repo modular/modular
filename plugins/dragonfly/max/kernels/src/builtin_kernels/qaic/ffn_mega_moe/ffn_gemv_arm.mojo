@@ -104,7 +104,8 @@ from ..grouped_matmul_ragged.grouped_gemv_mxfp6 import (
     grouped_gemv_mxfp6_vtcm_bytes,
 )
 from ..matmul.matmul_smem_alloc import GENERIC_VTCM_SLACK, GENERIC_VTCM_TOTAL
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, UINT16_MAX_U32, global_barrier
+from ..utils import DRAGONFLY_NUM_CORES, global_barrier
+from qaic_std.dma import DMAOps, UINT16_MAX_U32
 from ..glm53.layer_trace import ST_QE_SLOTMAP, glm53_stamp
 
 comptime _WIN_CHUNKS: Int = MXFP6_GEMV_WIN_CHUNKS

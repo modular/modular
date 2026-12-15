@@ -96,12 +96,12 @@ from ..gemv_mxfp6 import _CHUNK_K, _TILE_ROWS
 from ..grouped_matmul_ragged.grouped_gemv_mxfp6 import _MAX_TILES_PER_WORKER
 from ..matmul.matmul_smem_alloc import GENERIC_VTCM_SLACK
 from ..utils import (
-    DMAOps,
     DRAGONFLY_NUM_CORES,
     DRAGONFLY_VTCM_BYTES,
     _prefetch_code_box,
     global_barrier,
 )
+from qaic_std.dma import DMAOps
 from .common import NUM_COMPUTE_THREADS, split_range
 from .layer_trace import (
     ST_BAR_MOE_PHASE1,

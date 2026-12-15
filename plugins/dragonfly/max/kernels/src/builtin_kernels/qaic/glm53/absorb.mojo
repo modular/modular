@@ -51,7 +51,8 @@ from qaic_std.target import (
 from qaic_std.vtcm import VTCMAllocator
 
 from ..softmax.reduce import reduce_add
-from ..utils import DMAOps, extract_word, fmac_sf_hf, splat_word_hf
+from ..utils import extract_word, fmac_sf_hf, splat_word_hf
+from qaic_std.dma import DMAOps
 from .common import NUM_COMPUTE_THREADS
 
 comptime F16Ptr = Pointer[Float16, MutUnsafeAnyOrigin]

@@ -156,12 +156,8 @@ from qaic_std.target import (
 from qaic_std.sync import sync_hvx_threads
 from qaic_max.sync import sync_hvx_threads_across_nsps
 from ._device import DRAGONFLY
-from .utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-    read_cycle_counter,
-)
+from .utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, read_cycle_counter
+from qaic_std.dma import DMAOps
 from .qccl_comms import (
     _QCCL_MAX_RANKS,
     _collective_group_base,

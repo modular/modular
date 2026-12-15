@@ -40,7 +40,8 @@ from std.memory import bitcast
 from std.sys import size_of
 from std.sys.intrinsics import llvm_intrinsic
 
-from ..utils import DMAOps, read_cycle_counter
+from ..utils import read_cycle_counter
+from qaic_std.dma import DMAOps
 
 from ._mha_per_tile import (
     PagedTileMeta,

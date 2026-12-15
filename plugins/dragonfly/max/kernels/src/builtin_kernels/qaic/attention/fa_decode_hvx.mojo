@@ -64,7 +64,8 @@ from std.sys import size_of
 
 from ..softmax.reduce import reduce_add
 from qaic_max.sync import sync_threads
-from ..utils import DMAOps, fmac_sf_hf, read_cycle_counter
+from ..utils import fmac_sf_hf, read_cycle_counter
+from qaic_std.dma import DMAOps
 
 
 comptime BN_DEC: Int = 128

@@ -62,7 +62,8 @@ from qaic_max.target import NPU_ALL_THREADS
 from .ffn_io import FFN_DMA_TID
 from .ffn_vector import FFN_NUM_LANES
 
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES
+from ..utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 from .ffn_vector import _ffn_combine_rm, _ffn_combine_rm_sliced
 from .ffn_vtcm import FFN_OFFSET0_PAD, FFN_VTCM_BUDGET
 

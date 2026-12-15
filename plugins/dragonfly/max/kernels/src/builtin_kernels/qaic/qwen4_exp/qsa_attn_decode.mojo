@@ -40,7 +40,7 @@ from ..glm53.layer_trace import (
 )
 from ..softmax.exp import exp_approx, exp_approx_fp32, rcp_approx_fp32
 from ..softmax.reduce import reduce_max
-from ..utils import DMAOps
+from qaic_std.dma import DMAOps
 from .vtcm_map import RESIDENT_BASE
 
 comptime _F32P = Pointer[Float32, MutUnsafeAnyOrigin]

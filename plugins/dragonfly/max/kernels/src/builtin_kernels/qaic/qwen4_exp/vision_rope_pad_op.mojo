@@ -37,7 +37,8 @@ from qaic_std.vtcm import VTCMAllocator
 from .._device import DRAGONFLY
 from ..glm53.common import NUM_COMPUTE_THREADS
 from ..glm53.layer_common import F16Ptr
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES
+from ..utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 
 comptime _CORES: Int = DRAGONFLY_NUM_CORES
 comptime _VEC_W: Int = 64

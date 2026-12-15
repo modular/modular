@@ -109,7 +109,8 @@ from ..matmul.matmul_multi import (
     MultiSegs,
     matmul_hmx_multi_stage,
 )
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, global_barrier
+from ..utils import DRAGONFLY_NUM_CORES, global_barrier
+from qaic_std.dma import DMAOps
 from .ar_2stage import (
     qwen4_exp_allreduce_2stage,
     qwen4_exp_ar_balanced,

@@ -69,7 +69,8 @@ from qaic_std.vtcm import VTCMAllocator
 from std.utils.index import IndexList
 
 from ..topk import _core_row_range
-from ..utils import DMAOps, DoubleBufferState, DRAGONFLY_NUM_CORES
+from ..utils import DoubleBufferState, DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 from .hvx import (
     COMPUTE_THREADS,
     DMA_THREAD,

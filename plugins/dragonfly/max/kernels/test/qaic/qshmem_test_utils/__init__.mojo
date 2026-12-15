@@ -30,7 +30,7 @@ from qaic_max._qaic_target_info import default_qaic_accelerator
 from qaic_std.target import npu_thread_idx
 from qaic_std.vtcm import VTCMAllocator
 
-from builtin_kernels.qaic.utils import DMAOps
+from qaic_std.dma import DMAOps
 
 
 def qshmem_test_ptrs[

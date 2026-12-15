@@ -48,11 +48,8 @@ from builtin_kernels.qaic.qshmem_allreduce import (
     QSHMEM_ALLREDUCE_MAX_ELEMS,
     _ar_require_pow2,
 )
-from builtin_kernels.qaic.utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    global_barrier,
-)
+from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES, global_barrier
+from qaic_std.dma import DMAOps
 from builtin_kernels.qaic.glm53.common import DMA_THREAD
 from builtin_kernels.qaic.glm53.kda_chunk import kda_chunk_body
 from builtin_kernels.qaic.glm53.kda_conv import kda_conv1d_fused_body

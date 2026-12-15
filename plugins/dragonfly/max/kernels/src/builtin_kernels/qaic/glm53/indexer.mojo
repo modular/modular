@@ -126,12 +126,8 @@ from ..attention.msa_indexer_ops import (
     select_row,
 )
 from ..rope_split_store import VW, _quant_store_i8_mxblock, _rope_one_head
-from ..utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-    HVX_BESIDE_HMX,
-)
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from qaic_std.dma import DMAOps
 from ..softmax.exp import exp_approx_fp32
 from .mla import GLM53_MLA_PAGE
 

@@ -49,7 +49,8 @@ from qaic_std.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY
 from ..softmax.reduce import reduce_add
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from qaic_std.dma import DMAOps
 from .common import (
     DMA_THREAD,
     NUM_COMPUTE_THREADS,

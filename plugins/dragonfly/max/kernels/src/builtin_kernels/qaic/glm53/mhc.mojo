@@ -86,7 +86,8 @@ from qaic_std.vtcm import VTCMAllocator
 from .._device import DRAGONFLY
 from ..rms_norm import _rms_norm, rms_norm
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, fmac_sf_hf, splat_word_hf
+from ..utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, splat_word_hf
+from qaic_std.dma import DMAOps
 from .common import (
     DMA_THREAD,
     NUM_COMPUTE_THREADS,

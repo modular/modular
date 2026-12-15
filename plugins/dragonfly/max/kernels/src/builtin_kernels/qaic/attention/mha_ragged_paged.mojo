@@ -82,12 +82,8 @@ from qaic_std.sync import create_syncpoint
 from qaic_max.sync import sync_threads
 from ..softmax.only_softmax import OnlineState
 from ..sparse_gather import leading_valid_rows, two_cache_rows
-from ..utils import (
-    pointer_tile,
-    DMAOps,
-    read_cycle_counter,
-    require_packed_pages,
-)
+from ..utils import pointer_tile, read_cycle_counter, require_packed_pages
+from qaic_std.dma import DMAOps
 
 from .online_softmax import FA_O_ACC_DTYPE, FA_STATE_DTYPE, head_sink
 from ._mha_per_tile import (

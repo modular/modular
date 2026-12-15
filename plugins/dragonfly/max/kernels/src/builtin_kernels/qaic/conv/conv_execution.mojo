@@ -17,7 +17,7 @@ from qaic_max.sync import sync_threads
 from std.math import ceildiv
 
 from ..matmul.matmul_universal_impl import _croutonize_b_tile_generic
-from ..utils import DMAOps
+from qaic_std.dma import DMAOps
 from .conv_compute import (
     accumulate_product_tile,
     compute_product_tile,

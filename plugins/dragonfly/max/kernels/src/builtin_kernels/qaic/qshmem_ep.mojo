@@ -105,7 +105,7 @@ from .qshmem_allreduce import (
     _qshmem_uint_get_retry,
     _qshmem_wait_until_retry,
 )
-from .utils import DMAOps
+from qaic_std.dma import DMAOps
 
 comptime _EP_HDR_DISPATCH_SEQ: Int = 0
 """`ep_data` header word holding the dispatch's device-maintained call

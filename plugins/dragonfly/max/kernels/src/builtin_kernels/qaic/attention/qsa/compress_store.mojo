@@ -68,12 +68,8 @@ from ..._device import DRAGONFLY
 from ...glm53.common import split_range
 from ...rope_split_store import _rope_one_head
 from ...softmax.exp import exp_approx_fp32_accurate, rcp_approx_fp32
-from ...utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-    HVX_BESIDE_HMX,
-)
+from ...utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from qaic_std.dma import DMAOps
 
 comptime CS_DIM: Int = 512
 """Latent and record width."""

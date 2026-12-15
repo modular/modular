@@ -44,7 +44,8 @@ from extensibility import ElementwiseUnaryOp
 
 from qaic_max.sync import sync_threads
 from ._device import DRAGONFLY
-from .utils import DMAOps, DoubleBufferState
+from .utils import DoubleBufferState
+from qaic_std.dma import DMAOps
 from .softmax.exp import pred
 from .softmax.only_softmax import get_unroll_factor
 
