@@ -677,8 +677,8 @@ class SupportedArchitecture:
     """Whether this architecture's speculative graph is per-row correct on
     mixed prefill+decode verify batches.
 
-    When ``False``, ``--enable-spec-decode-mixed-batches`` falls back to
-    plain in-flight batching for this architecture.
+    When ``False``, the Python engine refuses speculative decoding with
+    ``--enable-in-flight-batching`` on this architecture.
     """
 
     cascade_pipeline_factory: Callable[[PipelineConfig], object] | None = None

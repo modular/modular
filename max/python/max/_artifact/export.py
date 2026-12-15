@@ -761,19 +761,14 @@ def pipeline_speculative_config(
             " --synthetic-acceptance-rate to match"
         )
     depth = speculative.draft_width
-    runtime = pipeline_config.runtime
     # A graph that verifies beside prefill rows records its mixed width: the
     # serving engine decides at boot whether to serve mixed steps, and a
     # recorded width of 0 would rule them out for it.
-    mixed_steps_verify = (
-        runtime.enable_spec_decode_mixed_batches
-        or facts.verify_takes_prefill_rows
-    )
     policy = SpecWidthPolicy.from_config(
         speculative,
         depth,
         max_batch_size,
-        mixed_steps_verify=mixed_steps_verify,
+        mixed_steps_verify=facts.verify_takes_prefill_rows,
     )
     block = speculative.is_block_draft()
     draft_query_len = facts.draft_query_len

@@ -1103,7 +1103,6 @@ def _pipeline_config(
     sampling: SamplingConfig,
     speculative: SpeculativeConfig | None = None,
     reasoning_parser: str | None = None,
-    mixed_batches: bool | None = False,
     ep_size: int = 2,
     **model_fields: Any,
 ) -> PipelineConfig:
@@ -1123,9 +1122,6 @@ def _pipeline_config(
         "ep_size": ep_size,
         "reasoning_parser": reasoning_parser,
     }
-    # ``None`` leaves the flag at its default, not set by name.
-    if mixed_batches is not None:
-        runtime["enable_spec_decode_mixed_batches"] = mixed_batches
     return PipelineConfig.model_construct(
         runtime=PipelineRuntimeConfig.model_construct(**runtime),
         models=ModelManifest({"main": model}),
@@ -1580,19 +1576,17 @@ def _ranges(small: int, large: int) -> list[VerifyWidthRange]:
 
 
 @pytest.mark.parametrize(
-    "fields, mixed_batches, takes_prefill_rows, widths, mixed",
+    "fields, takes_prefill_rows, widths, mixed",
     [
         # Every step verifies the whole draft; no prefill rides a verify.
-        ({}, False, False, (7,), None),
+        ({}, False, (7,), None),
         # A graph that verifies beside prefill rows records the full mixed
-        # width whatever the pipeline's flag: the serving engine decides.
-        ({}, None, True, (7,), 7),
-        ({}, False, True, (7,), 7),
+        # width: the serving engine decides whether to serve mixed steps.
+        ({}, True, (7,), 7),
         # The schedule narrows larger batches; a mixed step verifies up to
         # the depth.
         (
             {"num_speculative_tokens_per_batch_size": _ranges(7, 3)},
-            False,
             True,
             (3, 7),
             7,
@@ -1604,17 +1598,13 @@ def _ranges(small: int, large: int) -> list[VerifyWidthRange]:
                 "num_speculative_tokens_mixed_batch": 2,
             },
             True,
-            True,
             (2, 3, 7),
             2,
         ),
-        # A mixed step that follows the schedule verifies up to the depth.
-        ({}, True, True, (7,), 7),
         # A schedule that skips the drafter reaches width 0, which the
         # executor captures too.
         (
             {"num_speculative_tokens_per_batch_size": _ranges(5, 0)},
-            False,
             False,
             (0, 5),
             None,
@@ -1623,7 +1613,6 @@ def _ranges(small: int, large: int) -> list[VerifyWidthRange]:
         (
             {"num_speculative_tokens": "2,4,7"},
             False,
-            False,
             (2, 4, 7),
             None,
         ),
@@ -1631,7 +1620,6 @@ def _ranges(small: int, large: int) -> list[VerifyWidthRange]:
 )
 def test_engine_config_records_the_verify_widths_of_the_width_policy(
     fields: _SpecConfigFields,
-    mixed_batches: bool | None,
     takes_prefill_rows: bool,
     widths: tuple[int, ...],
     mixed: int | None,
@@ -1647,7 +1635,6 @@ def test_engine_config_records_the_verify_widths_of_the_width_policy(
     config = _pipeline_config(
         sampling=SamplingConfig.model_construct(),
         speculative=SpeculativeConfig.model_validate(speculative_fields),
-        mixed_batches=mixed_batches,
     )
     facts = SpecGraphFacts(
         verify_takes_prefill_rows=takes_prefill_rows,
@@ -1975,11 +1962,11 @@ def test_the_export_record_ignores_only_pipeline_flags() -> None:
 @pytest.mark.parametrize(
     "flags, mixed",
     [
-        # Unnamed: the graph's mixed verify width.
+        # The graph's mixed verify width.
         ([], 7),
-        # Off by name: still the graph's width, which the engine serves or
-        # not by its own flag.
-        (["--no-enable-spec-decode-mixed-batches"], 7),
+        # Still the graph's width, which the engine serves or not by its own
+        # flag.
+        (["--enable-in-flight-batching"], 7),
     ],
 )
 def test_a_cli_export_records_the_graphs_mixed_width(

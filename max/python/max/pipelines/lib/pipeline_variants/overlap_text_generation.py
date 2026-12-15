@@ -764,7 +764,7 @@ class SpecDecodeState:
             num_speculative_tokens,
             max_batch_size,
             mixed_steps_verify=(
-                pipeline_config.runtime.enable_spec_decode_mixed_batches
+                pipeline_config.runtime.enable_in_flight_batching
             ),
             skippable_draft=declares_skippable_draft(
                 pipeline_config.speculative

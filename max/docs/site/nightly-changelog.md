@@ -49,6 +49,12 @@ This version is still a work in progress.
   Under data parallelism, a block draft such as DSpark always drafts and
   verifies each replica's requests on that replica's first device.
 
+- Removed the `--enable-spec-decode-mixed-batches` flag. With speculative
+  decoding, `--enable-in-flight-batching` now keeps draft verification active
+  on batches that mix prefill and decode requests. A speculative model that
+  can't verify drafts on mixed batches now fails at startup with in-flight
+  batching on, instead of falling back to batches that skip verification.
+
 - Added the `--deterministic/--no-deterministic` model option, on by default.
   It runs the sparse attention indexer's top-k and the fused top-k/top-p token
   sampler on their deterministic kernels, so the same input and seed give the
