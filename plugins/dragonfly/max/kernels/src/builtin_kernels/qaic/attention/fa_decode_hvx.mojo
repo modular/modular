@@ -213,7 +213,7 @@ def fa_decode_hvx[
                     unsafe_from_address=V_rm_addr[pi]
                 )
                 var src_off = pi_start * kv_row_stride_elems
-                K_handles[pi] = DMAOps.submit_2d(
+                K_handles[pi] = DMAOps.submit_2d_unsafe(
                     thread_id,
                     k_head_ddr.unsafe_offset(src_off).unsafe_bitcast[UInt8](),
                     k_dst,
@@ -224,7 +224,7 @@ def fa_decode_hvx[
                     True,
                     0,
                 )
-                V_handles[pi] = DMAOps.submit_2d(
+                V_handles[pi] = DMAOps.submit_2d_unsafe(
                     thread_id,
                     v_head_ddr.unsafe_offset(src_off).unsafe_bitcast[UInt8](),
                     v_dst,
@@ -466,7 +466,7 @@ def fa_decode_hvx[
                             unsafe_from_address=V_rm_addr[stage]
                         )
                         var src_off = next_start * kv_row_stride_elems
-                        K_handles[stage] = DMAOps.submit_2d(
+                        K_handles[stage] = DMAOps.submit_2d_unsafe(
                             thread_id,
                             k_head_ddr.unsafe_offset(src_off).unsafe_bitcast[
                                 UInt8
@@ -479,7 +479,7 @@ def fa_decode_hvx[
                             True,
                             0,
                         )
-                        V_handles[stage] = DMAOps.submit_2d(
+                        V_handles[stage] = DMAOps.submit_2d_unsafe(
                             thread_id,
                             v_head_ddr.unsafe_offset(src_off).unsafe_bitcast[
                                 UInt8

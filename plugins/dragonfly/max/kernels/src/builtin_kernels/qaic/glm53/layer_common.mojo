@@ -502,7 +502,7 @@ def _prefill_ar_copy(src: F16Ptr, dst: F16Ptr, count: Int) -> UInt32:
             dst.unsafe_bitcast[UInt8](),
             0,
         )
-    return DMAOps.submit_2d(
+    return DMAOps.submit_2d_unsafe(
         UInt32(0),
         src.unsafe_bitcast[UInt8](),
         dst.unsafe_bitcast[UInt8](),

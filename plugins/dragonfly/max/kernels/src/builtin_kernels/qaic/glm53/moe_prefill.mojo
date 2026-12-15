@@ -2158,7 +2158,7 @@ def moe_combine_body[
         var w_v = vtcm.alloc(_vtcm(total * 2)).unsafe_bitcast[Float16]()
         var r_v = vtcm.alloc(_vtcm(total * 4)).unsafe_bitcast[UInt32]()
         if tid == 0:
-            var h_p = DMAOps.submit_2d(
+            var h_p = DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 partials.unsafe_offset(col0).unsafe_bitcast[UInt8](),
                 p_v.unsafe_bitcast[UInt8](),
@@ -2169,7 +2169,7 @@ def moe_combine_body[
                 True,
                 0,
             )
-            var h_s = DMAOps.submit_2d(
+            var h_s = DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 shared.unsafe_offset(col0).unsafe_bitcast[UInt8](),
                 s_v.unsafe_bitcast[UInt8](),
@@ -2229,7 +2229,7 @@ def moe_combine_body[
         sync_hvx_threads(UInt32(tid))
         if tid == 0:
             _ = DMAOps.wait(
-                DMAOps.submit_2d(
+                DMAOps.submit_2d_unsafe(
                     UInt32(0),
                     o_v.unsafe_bitcast[UInt8](),
                     output.unsafe_offset(col0).unsafe_bitcast[UInt8](),

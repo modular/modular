@@ -1502,7 +1502,7 @@ def _row_issue_in[
     var v_dst = k_dst + in_k
     var i_dst = v_dst + in_k
     var f_dst = i_dst + in_i
-    _ = DMAOps.submit_2d(
+    _ = DMAOps.submit_2d_unsafe(
         UInt32(tid),
         Pointer[UInt8, MutUnsafeAnyOrigin](
             unsafe_from_address=Int(qg) + r0 * 2 * n_q * HD * 2

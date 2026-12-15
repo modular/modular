@@ -1303,7 +1303,7 @@ def _submit_kv_scale_tile[
         scale_paged_meta.row_stride_elems,
         scale_paged_meta,
     )
-    Ksc_handles[slot] = DMAOps.submit_2d(
+    Ksc_handles[slot] = DMAOps.submit_2d_unsafe(
         thread_id,
         scale_k_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
         Pointer[UInt8, MutUnsafeAnyOrigin](unsafe_from_address=Ksc_addr[slot]),
@@ -1315,7 +1315,7 @@ def _submit_kv_scale_tile[
         0,
     )
     comptime if not kv_shared:
-        Vsc_handles[slot] = DMAOps.submit_2d(
+        Vsc_handles[slot] = DMAOps.submit_2d_unsafe(
             thread_id,
             scale_v_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
             Pointer[UInt8, MutUnsafeAnyOrigin](
@@ -1365,7 +1365,7 @@ def _submit_k_rope_tile[
         tile_start, rope_row_stride_elems, rope_paged_meta
     )
     var dst = K_rm_i8_addr[slot] if kv_is_int8 else K_rm_addr[slot]
-    Kr_handles[slot] = DMAOps.submit_2d(
+    Kr_handles[slot] = DMAOps.submit_2d_unsafe(
         thread_id,
         k_rope_ddr.unsafe_bitcast[UInt8]().unsafe_offset(r_off),
         Pointer[UInt8, MutUnsafeAnyOrigin](unsafe_from_address=dst + DK * E),
@@ -1381,7 +1381,7 @@ def _submit_k_rope_tile[
         var s_off = _kv_dma_src_offset_bytes[True, elem_bytes=2](
             tile_start, rope_sc_paged_meta.row_stride_elems, rope_sc_paged_meta
         )
-        Krsc_handles[slot] = DMAOps.submit_2d(
+        Krsc_handles[slot] = DMAOps.submit_2d_unsafe(
             thread_id,
             k_rope_sc_ddr.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
             Pointer[UInt8, MutUnsafeAnyOrigin](
@@ -1466,7 +1466,7 @@ def _submit_k_tile[
             dst.unsafe_bitcast[Scalar[dtype]](),
         )
     else:
-        return DMAOps.submit_2d(
+        return DMAOps.submit_2d_unsafe(
             thread_id,
             kv_ddr.unsafe_bitcast[UInt8]().unsafe_offset(src_off_bytes),
             dst,
@@ -1745,7 +1745,7 @@ def _load[
                 var hv_dst = Pointer[UInt8, MutUnsafeAnyOrigin](
                     unsafe_from_address=V_rm_i8_addr[hoist_next_stage]
                 )
-                K_handles[hoist_next_stage] = DMAOps.submit_2d(
+                K_handles[hoist_next_stage] = DMAOps.submit_2d_unsafe(
                     thread_id,
                     k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(h_off),
                     hk_dst,
@@ -1757,7 +1757,7 @@ def _load[
                     0,
                 )
                 comptime if not kv_shared:
-                    V_handles[hoist_next_stage] = DMAOps.submit_2d(
+                    V_handles[hoist_next_stage] = DMAOps.submit_2d_unsafe(
                         thread_id,
                         v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
                             hv_off
@@ -1800,7 +1800,7 @@ def _load[
                         paged_meta,
                     )
                 comptime if not kv_shared:
-                    V_handles[hoist_next_stage] = DMAOps.submit_2d(
+                    V_handles[hoist_next_stage] = DMAOps.submit_2d_unsafe(
                         thread_id,
                         v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
                             hv_off
@@ -2949,7 +2949,7 @@ def _store[
             var O_rm_q = Pointer[UInt8, MutUnsafeAnyOrigin](
                 unsafe_from_address=q_ctx[q].O_rm
             )
-            var ho = DMAOps.submit_2d(
+            var ho = DMAOps.submit_2d_unsafe(
                 thread_id,
                 O_rm_q,
                 (
@@ -3586,7 +3586,7 @@ def _fa_per_tile_body[
                 var Q_rm_q = Pointer[UInt8, MutUnsafeAnyOrigin](
                     unsafe_from_address=q_ctx[q].Q_rm
                 )
-                var hq = DMAOps.submit_2d(
+                var hq = DMAOps.submit_2d_unsafe(
                     thread_id,
                     (
                         q_ctx[q].q_head_ddr.unsafe_offset(
@@ -3721,7 +3721,7 @@ def _fa_per_tile_body[
                 var v_dst_b = Pointer[UInt8, MutUnsafeAnyOrigin](
                     unsafe_from_address=V_rm_i8_addr[pi]
                 )
-                K_handles[pi] = DMAOps.submit_2d(
+                K_handles[pi] = DMAOps.submit_2d_unsafe(
                     thread_id,
                     k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(pi_off),
                     k_dst_b,
@@ -3733,7 +3733,7 @@ def _fa_per_tile_body[
                     0,
                 )
                 comptime if not kv_shared:
-                    V_handles[pi] = DMAOps.submit_2d(
+                    V_handles[pi] = DMAOps.submit_2d_unsafe(
                         thread_id,
                         v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
                             pv_off
@@ -3776,7 +3776,7 @@ def _fa_per_tile_body[
                         paged_meta,
                     )
                 comptime if not kv_shared:
-                    V_handles[pi] = DMAOps.submit_2d(
+                    V_handles[pi] = DMAOps.submit_2d_unsafe(
                         thread_id,
                         v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
                             pv_off

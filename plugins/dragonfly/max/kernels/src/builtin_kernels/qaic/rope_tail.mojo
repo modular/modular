@@ -245,7 +245,7 @@ def rope_tail_body[
             dst = y.unsafe_offset(t0 * heads * head_dim)
         if tid == DMA_THREAD:
             _ = DMAOps.wait(
-                DMAOps.submit_2d(
+                DMAOps.submit_2d_unsafe(
                     tid,
                     src.unsafe_bitcast[UInt8](),
                     tails_v.unsafe_bitcast[UInt8](),
@@ -275,7 +275,7 @@ def rope_tail_body[
 
         if tid == DMA_THREAD:
             _ = DMAOps.wait(
-                DMAOps.submit_2d(
+                DMAOps.submit_2d_unsafe(
                     tid,
                     tails_v.unsafe_bitcast[UInt8](),
                     dst.unsafe_bitcast[UInt8](),

@@ -238,7 +238,7 @@ struct DMAOps:
         return last_handle
 
     @staticmethod
-    def submit_2d(
+    def submit_2d_unsafe(
         thread_id: UInt32,
         src: Pointer[UInt8, MutUnsafeAnyOrigin],
         dst: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -297,7 +297,7 @@ struct DMAOps:
             if last_iter:
                 order = 1
 
-            dma_handle = DMAOps.submit_2d(
+            dma_handle = DMAOps.submit_2d_unsafe(
                 thread_id,
                 src_row,
                 dst_row,
@@ -333,7 +333,7 @@ struct DMAOps:
             and src_stride <= UINT16_MAX_U32
             and height <= UINT16_MAX_U32
         ):
-            return DMAOps.submit_2d(
+            return DMAOps.submit_2d_unsafe(
                 thread_id,
                 src_ptr,
                 dst_ptr,

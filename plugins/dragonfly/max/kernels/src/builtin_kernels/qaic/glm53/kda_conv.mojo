@@ -349,7 +349,7 @@ def _submit_rows(
         and dst_stride <= _DESCRIPTOR_LIMIT
         and src_stride <= _DESCRIPTOR_LIMIT
     ):
-        _ = DMAOps.submit_2d(
+        _ = DMAOps.submit_2d_unsafe(
             tid,
             src,
             dst,

@@ -203,7 +203,7 @@ def absorb_q_body[
             base,
             0,
         )
-        var handle = DMAOps.submit_2d(
+        var handle = DMAOps.submit_2d_unsafe(
             UInt32(tid),
             head_rows.unsafe_bitcast[UInt8](),
             bufs[0],
@@ -222,7 +222,7 @@ def absorb_q_body[
         for c in range(chunks):
             var next: UInt32 = 0
             if c + 1 < chunks:
-                next = DMAOps.submit_2d(
+                next = DMAOps.submit_2d_unsafe(
                     UInt32(tid),
                     head_rows.unsafe_offset(
                         (c + 1) * _Q_CHUNK_ROWS * latent

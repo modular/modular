@@ -131,7 +131,7 @@ def q_bytecmp_kernel[
 
     # DMA the full BM-row random Q tile into VTCM (T4/DMA thread).
     if is_dma:
-        var hq = DMAOps.submit_2d(
+        var hq = DMAOps.submit_2d_unsafe(
             thread_id,
             q_ddr.unsafe_bitcast[UInt8](),
             Qrm,
@@ -188,7 +188,7 @@ def q_bytecmp_kernel[
 
     # ---- DMA both croutons out (BM rows of D*2 bytes).
     if is_dma:
-        var a = DMAOps.submit_2d(
+        var a = DMAOps.submit_2d_unsafe(
             thread_id,
             Qcr_ref,
             out_ref.unsafe_bitcast[UInt8](),
@@ -200,7 +200,7 @@ def q_bytecmp_kernel[
             0,
         )
         _ = qshim_udma_wait(a)
-        var b = DMAOps.submit_2d(
+        var b = DMAOps.submit_2d_unsafe(
             thread_id,
             Qcr_maw,
             out_maw.unsafe_bitcast[UInt8](),

@@ -1378,7 +1378,7 @@ def flash_attention_ragged_paged[
 
     # DMA q_offsets, cache_lengths, kv_lookup_table into VTCM once per NSP.
     if is_dma:
-        var hq = DMAOps.submit_2d(
+        var hq = DMAOps.submit_2d_unsafe(
             thread_id,
             q_offsets.unsafe_bitcast[UInt8](),
             qoffs_raw,
@@ -1393,7 +1393,7 @@ def flash_attention_ragged_paged[
         # offsets and the row lists, so the lists cost no extra round trip.
         comptime if selected_block_count == 0:
             _ = qshim_udma_wait(hq)
-        var hcl = DMAOps.submit_2d(
+        var hcl = DMAOps.submit_2d_unsafe(
             thread_id,
             cache_lengths.unsafe_bitcast[UInt8](),
             clens_raw,
@@ -1411,7 +1411,7 @@ def flash_attention_ragged_paged[
         # stride so indexing in VTCM is `b * max_pages_per_seq + page_idx`.
         var hlut = UInt32(0)
         comptime if not selected_tokens_physical:
-            hlut = DMAOps.submit_2d(
+            hlut = DMAOps.submit_2d_unsafe(
                 thread_id,
                 kv_lookup_table.unsafe_bitcast[UInt8](),
                 lut_raw,
@@ -1444,7 +1444,7 @@ def flash_attention_ragged_paged[
             comptime if not selected_tokens_physical:
                 _ = qshim_udma_wait(hlut)
         comptime if scales_lut:
-            var hslut = DMAOps.submit_2d(
+            var hslut = DMAOps.submit_2d_unsafe(
                 thread_id,
                 selected_blocks.unsafe_bitcast[UInt8](),
                 scale_lut_vtcm.unsafe_bitcast[UInt8](),

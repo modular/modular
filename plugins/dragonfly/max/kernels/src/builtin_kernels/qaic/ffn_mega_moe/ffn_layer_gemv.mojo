@@ -198,7 +198,7 @@ def _store_tile_rows(
             0, rows_v.cast[.float16]()
         )
     _ = DMAOps.wait(
-        DMAOps.submit_2d(
+        DMAOps.submit_2d_unsafe(
             UInt32(thread_id),
             acc_base,
             dst.unsafe_bitcast[UInt8](),
@@ -250,7 +250,7 @@ def _submit_stage_store(
 ) -> UInt32:
     """Starts the transfer of `cols` columns of `rows` staging rows to DDR rows
     `row_stride` elements apart from `dst`; the caller waits it."""
-    return DMAOps.submit_2d(
+    return DMAOps.submit_2d_unsafe(
         UInt32(thread_id),
         stage,
         dst.unsafe_bitcast[UInt8](),
@@ -1272,7 +1272,7 @@ def _layer_phase1[
                     True,
                     0,
                 )
-            var h_x = DMAOps.submit_2d(
+            var h_x = DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 X.unsafe_bitcast[UInt8](),
                 a_vtcm,
@@ -1314,7 +1314,7 @@ def _layer_phase1[
                     0,
                 )
             else:
-                h_a = DMAOps.submit_2d(
+                h_a = DMAOps.submit_2d_unsafe(
                     UInt32(thread_id),
                     A.unsafe_bitcast[UInt8](),
                     a_vtcm.unsafe_offset(num_tokens * a_row_bytes),
@@ -1379,7 +1379,7 @@ def _layer_phase1[
                     True,
                     0,
                 )
-            var h_x = DMAOps.submit_2d(
+            var h_x = DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 X.unsafe_bitcast[UInt8](),
                 a_vtcm,
@@ -1401,7 +1401,7 @@ def _layer_phase1[
                     0,
                 )
             else:
-                h_a = DMAOps.submit_2d(
+                h_a = DMAOps.submit_2d_unsafe(
                     UInt32(0),
                     A.unsafe_bitcast[UInt8](),
                     a_vtcm.unsafe_offset(num_tokens * a_row_bytes),
@@ -1813,7 +1813,7 @@ def _layer_phase2[
             True,
             0,
         )
-        var h_gs = DMAOps.submit_2d(
+        var h_gs = DMAOps.submit_2d_unsafe(
             UInt32(0),
             gu_s.unsafe_bitcast[UInt8](),
             gu_s_vtcm,
@@ -1824,7 +1824,7 @@ def _layer_phase2[
             True,
             0,
         )
-        var h_ge = DMAOps.submit_2d(
+        var h_ge = DMAOps.submit_2d_unsafe(
             UInt32(0),
             gu_e.unsafe_bitcast[UInt8](),
             gu_e_vtcm,
@@ -2612,7 +2612,7 @@ def _layer_phase2_experts[
                     0,
                 )
         elif thread_id == 1:
-            h_stage = DMAOps.submit_2d(
+            h_stage = DMAOps.submit_2d_unsafe(
                 UInt32(1),
                 gu_s.unsafe_bitcast[UInt8](),
                 gu_s_vtcm,
@@ -2624,7 +2624,7 @@ def _layer_phase2_experts[
                 0,
             )
         elif thread_id == 2:
-            h_stage = DMAOps.submit_2d(
+            h_stage = DMAOps.submit_2d_unsafe(
                 UInt32(2),
                 gu_e.unsafe_bitcast[UInt8](),
                 gu_e_vtcm,
@@ -2678,7 +2678,7 @@ def _layer_phase2_experts[
                 _ = DMAOps.wait(h_eid)
         elif thread_id == 1:
             _ = DMAOps.wait(
-                DMAOps.submit_2d(
+                DMAOps.submit_2d_unsafe(
                     UInt32(1),
                     gu_s.unsafe_bitcast[UInt8](),
                     gu_s_vtcm,
@@ -2692,7 +2692,7 @@ def _layer_phase2_experts[
             )
         elif thread_id == 2:
             _ = DMAOps.wait(
-                DMAOps.submit_2d(
+                DMAOps.submit_2d_unsafe(
                     UInt32(2),
                     gu_e.unsafe_bitcast[UInt8](),
                     gu_e_vtcm,

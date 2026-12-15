@@ -209,7 +209,7 @@ def _router_phase_gemv[
     var my_w = w_all.unsafe_offset(thread_id * w_bytes)
 
     if thread_id == 0:
-        var ha = DMAOps.submit_2d(
+        var ha = DMAOps.submit_2d_unsafe(
             0,
             router_in.unsafe_bitcast[UInt8](),
             a_vtcm,

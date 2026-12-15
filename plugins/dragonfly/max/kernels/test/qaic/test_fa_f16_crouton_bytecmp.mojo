@@ -135,7 +135,7 @@ def bytecmp_kernel[
 
     # DMA the fp16 K/V tile into the VTCM rm rings (T4/DMA thread).
     if is_dma:
-        var hk = DMAOps.submit_2d(
+        var hk = DMAOps.submit_2d_unsafe(
             thread_id,
             k_ddr.unsafe_bitcast[UInt8](),
             Krm,
@@ -147,7 +147,7 @@ def bytecmp_kernel[
             0,
         )
         _ = qshim_udma_wait(hk)
-        var hv = DMAOps.submit_2d(
+        var hv = DMAOps.submit_2d_unsafe(
             thread_id,
             v_ddr.unsafe_bitcast[UInt8](),
             Vrm,
@@ -202,7 +202,7 @@ def bytecmp_kernel[
     sync_threads(thread_id)
 
     if is_dma:
-        var a = DMAOps.submit_2d(
+        var a = DMAOps.submit_2d_unsafe(
             thread_id,
             Kcr_ref,
             out_k_ref.unsafe_bitcast[UInt8](),
@@ -214,7 +214,7 @@ def bytecmp_kernel[
             0,
         )
         _ = qshim_udma_wait(a)
-        var b = DMAOps.submit_2d(
+        var b = DMAOps.submit_2d_unsafe(
             thread_id,
             Kcr_own,
             out_k_own.unsafe_bitcast[UInt8](),
@@ -226,7 +226,7 @@ def bytecmp_kernel[
             0,
         )
         _ = qshim_udma_wait(b)
-        var c = DMAOps.submit_2d(
+        var c = DMAOps.submit_2d_unsafe(
             thread_id,
             Vcr_ref,
             out_v_ref.unsafe_bitcast[UInt8](),
@@ -238,7 +238,7 @@ def bytecmp_kernel[
             0,
         )
         _ = qshim_udma_wait(c)
-        var e = DMAOps.submit_2d(
+        var e = DMAOps.submit_2d_unsafe(
             thread_id,
             Vcr_own,
             out_v_own.unsafe_bitcast[UInt8](),

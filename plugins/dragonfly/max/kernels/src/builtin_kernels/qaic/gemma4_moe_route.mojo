@@ -421,7 +421,7 @@ def _route_phase_gemv[
     )
 
     if thread_id == 0:
-        var ha = DMAOps.submit_2d(
+        var ha = DMAOps.submit_2d_unsafe(
             0,
             router_in.unsafe_bitcast[UInt8](),
             a_vtcm,

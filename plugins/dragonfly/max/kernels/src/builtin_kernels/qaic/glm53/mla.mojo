@@ -601,7 +601,7 @@ def mla_rope_q_body[
         var n = min(tile, tokens[1] - t0)
         if tid == DMA_THREAD:
             _ = DMAOps.wait(
-                DMAOps.submit_2d(
+                DMAOps.submit_2d_unsafe(
                     tid,
                     q.unsafe_offset(
                         t0 * heads * qk + qk - rope_dim
@@ -639,7 +639,7 @@ def mla_rope_q_body[
 
         if tid == DMA_THREAD:
             _ = DMAOps.wait(
-                DMAOps.submit_2d(
+                DMAOps.submit_2d_unsafe(
                     tid,
                     out_v.unsafe_bitcast[UInt8](),
                     q_latent.unsafe_offset(

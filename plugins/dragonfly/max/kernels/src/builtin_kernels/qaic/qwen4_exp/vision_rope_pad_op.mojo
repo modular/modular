@@ -73,7 +73,7 @@ def _scatter_heads(
 ):
     """One row's `heads` contiguous `head_dim` runs of `src` to `dst`'s
     `pad_w`-strided heads, and zeros into each head's pad."""
-    var data = DMAOps.submit_2d(
+    var data = DMAOps.submit_2d_unsafe(
         tid,
         src.unsafe_bitcast[UInt8](),
         dst.unsafe_bitcast[UInt8](),
@@ -85,7 +85,7 @@ def _scatter_heads(
         0,
     )
     if pad_w > head_dim:
-        var pad = DMAOps.submit_2d(
+        var pad = DMAOps.submit_2d_unsafe(
             tid,
             zeros.unsafe_bitcast[UInt8](),
             dst.unsafe_offset(head_dim).unsafe_bitcast[UInt8](),

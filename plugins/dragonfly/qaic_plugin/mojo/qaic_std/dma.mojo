@@ -116,7 +116,7 @@ struct DMAOps:
         return handle
 
     @staticmethod
-    def submit_2d(
+    def submit_2d_unsafe(
         thread_id: UInt32,
         src: ImmPointer[UInt8, _],
         dst: MutPointer[UInt8, _],
@@ -179,7 +179,7 @@ struct DMAOps:
                 order, is_last, has_multiple_submits
             )
 
-            handle = Self.submit_2d(
+            handle = Self.submit_2d_unsafe(
                 thread_id,
                 src.unsafe_offset(Int(row * src_stride_bytes)),
                 dst.unsafe_offset(Int(row * dst_stride_bytes)),
@@ -267,7 +267,7 @@ struct DMAOps:
         if Self._fits_native_2d_descriptor(
             height, width, dest_stride, src_stride
         ):
-            return DMAOps.submit_2d(
+            return DMAOps.submit_2d_unsafe(
                 thread_id,
                 src_ptr,
                 dst_ptr,

@@ -266,7 +266,7 @@ def _dec_meta_dma[
     inlined body. DMA-only role -- caller gates the call with `if is_dma:` and
     the caller's post-DMA team barrier is unchanged.
     """
-    var hq = DMAOps.submit_2d(
+    var hq = DMAOps.submit_2d_unsafe(
         thread_id,
         q_offsets.unsafe_bitcast[UInt8](),
         qoffs_raw,
@@ -279,7 +279,7 @@ def _dec_meta_dma[
     )
     comptime if not sparse:
         _ = qshim_udma_wait(hq)
-    var hcl = DMAOps.submit_2d(
+    var hcl = DMAOps.submit_2d_unsafe(
         thread_id,
         cache_lengths.unsafe_bitcast[UInt8](),
         clens_raw,
@@ -292,7 +292,7 @@ def _dec_meta_dma[
     )
     comptime if not sparse:
         _ = qshim_udma_wait(hcl)
-    var hlut = DMAOps.submit_2d(
+    var hlut = DMAOps.submit_2d_unsafe(
         thread_id,
         kv_lookup_table.unsafe_bitcast[UInt8](),
         lut_raw,
@@ -422,7 +422,7 @@ def _dec_prologue_dma[
                 pi_rows,
             )
             continue
-        K_handles[pi] = DMAOps.submit_2d(
+        K_handles[pi] = DMAOps.submit_2d_unsafe(
             thread_id,
             k_layer_base.unsafe_offset(src_off),
             k_dst,
@@ -434,7 +434,7 @@ def _dec_prologue_dma[
             0,
         )
         comptime if not kv_shared:
-            V_handles[pi] = DMAOps.submit_2d(
+            V_handles[pi] = DMAOps.submit_2d_unsafe(
                 thread_id,
                 v_layer_base.unsafe_offset(src_off),
                 v_dst,
@@ -601,7 +601,7 @@ def _dec_prefetch_next[
                     next_rows,
                 )
                 return
-            K_handles[slot] = DMAOps.submit_2d(
+            K_handles[slot] = DMAOps.submit_2d_unsafe(
                 thread_id,
                 k_layer_base.unsafe_offset(src_off),
                 k_dst,
@@ -613,7 +613,7 @@ def _dec_prefetch_next[
                 0,
             )
             comptime if not kv_shared:
-                V_handles[slot] = DMAOps.submit_2d(
+                V_handles[slot] = DMAOps.submit_2d_unsafe(
                     thread_id,
                     v_layer_base.unsafe_offset(src_off),
                     v_dst,
@@ -1462,7 +1462,7 @@ def _dec_mc_submit_kv[
     var v_dst = Pointer[UInt8, MutUnsafeAnyOrigin](
         unsafe_from_address=slot_addr + BN * D * DT
     )
-    K_handles[slot] = DMAOps.submit_2d(
+    K_handles[slot] = DMAOps.submit_2d_unsafe(
         thread_id,
         k_layer_base.unsafe_offset(src_off),
         k_dst,
@@ -1473,7 +1473,7 @@ def _dec_mc_submit_kv[
         True,
         0,
     )
-    V_handles[slot] = DMAOps.submit_2d(
+    V_handles[slot] = DMAOps.submit_2d_unsafe(
         thread_id,
         v_layer_base.unsafe_offset(src_off),
         v_dst,

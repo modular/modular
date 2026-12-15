@@ -458,7 +458,7 @@ def _sparse_submit_row_lists[
     """
     comptime stride = _sparse_meta_stride[selected_block_count]()
     comptime assert stride * 4 <= 65535, "a record must fit one 2-D DMA stride"
-    return DMAOps.submit_2d(
+    return DMAOps.submit_2d_unsafe(
         thread_id,
         selected_blocks.unsafe_bitcast[UInt8]().unsafe_offset(
             first_list * (selected_block_count * 4)
@@ -662,7 +662,7 @@ def _fa_bulk_load_and_convert_kv[
             var src_off = _kv_dma_src_offset_bytes[paged, elem_bytes=DT_BYTES](
                 pi_start, kv_row_stride_elems, paged_meta
             )
-            K_handles[pi] = DMAOps.submit_2d(
+            K_handles[pi] = DMAOps.submit_2d_unsafe(
                 thread_id,
                 k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(src_off),
                 k_dst,
@@ -673,7 +673,7 @@ def _fa_bulk_load_and_convert_kv[
                 True,
                 0,
             )
-            V_handles[pi] = DMAOps.submit_2d(
+            V_handles[pi] = DMAOps.submit_2d_unsafe(
                 thread_id,
                 v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(src_off),
                 v_dst,
@@ -760,7 +760,7 @@ def _fa_bulk_load_and_convert_kv[
                     var src_off = _kv_dma_src_offset_bytes[
                         paged, elem_bytes=DT_BYTES
                     ](next_start, kv_row_stride_elems, paged_meta)
-                    K_handles[next_stage] = DMAOps.submit_2d(
+                    K_handles[next_stage] = DMAOps.submit_2d_unsafe(
                         thread_id,
                         k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
                             src_off
@@ -773,7 +773,7 @@ def _fa_bulk_load_and_convert_kv[
                         True,
                         0,
                     )
-                    V_handles[next_stage] = DMAOps.submit_2d(
+                    V_handles[next_stage] = DMAOps.submit_2d_unsafe(
                         thread_id,
                         v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
                             src_off
@@ -1085,7 +1085,7 @@ def _load[
                     kv_row_stride_elems,
                     paged_meta,
                 )
-                K_handles[next_stage] = DMAOps.submit_2d(
+                K_handles[next_stage] = DMAOps.submit_2d_unsafe(
                     thread_id,
                     k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(next_off),
                     k_dst_n,
@@ -1096,7 +1096,7 @@ def _load[
                     True,
                     0,
                 )
-                V_handles[next_stage] = DMAOps.submit_2d(
+                V_handles[next_stage] = DMAOps.submit_2d_unsafe(
                     thread_id,
                     v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(next_off),
                     v_dst_n,
@@ -1302,7 +1302,7 @@ def _epilogue[
                 var O_rm_q = Pointer[UInt8, MutUnsafeAnyOrigin](
                     unsafe_from_address=q_ctx[q].O_rm
                 )
-                var ho = DMAOps.submit_2d(
+                var ho = DMAOps.submit_2d_unsafe(
                     thread_id,
                     O_rm_q,
                     (
@@ -1444,7 +1444,7 @@ def _fa_per_tile_body[
                 var Q_rm_q = Pointer[UInt8, MutUnsafeAnyOrigin](
                     unsafe_from_address=q_ctx[q].Q_rm
                 )
-                var hq = DMAOps.submit_2d(
+                var hq = DMAOps.submit_2d_unsafe(
                     thread_id,
                     (
                         q_ctx[q].q_head_ddr.unsafe_offset(
@@ -1573,7 +1573,7 @@ def _fa_per_tile_body[
                 var pi_off = _kv_dma_src_offset_bytes[
                     paged, elem_bytes=DT_BYTES
                 ](pi_start, kv_row_stride_elems, paged_meta)
-                K_handles[pi] = DMAOps.submit_2d(
+                K_handles[pi] = DMAOps.submit_2d_unsafe(
                     thread_id,
                     k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(pi_off),
                     k_dst_b,
@@ -1584,7 +1584,7 @@ def _fa_per_tile_body[
                     True,
                     0,
                 )
-                V_handles[pi] = DMAOps.submit_2d(
+                V_handles[pi] = DMAOps.submit_2d_unsafe(
                     thread_id,
                     v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(pi_off),
                     v_dst_b,

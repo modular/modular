@@ -752,7 +752,7 @@ def _head_logits_stage[
     var out_v = vtcm.alloc[Float32](width)
 
     if tid == 0:
-        var h_w = DMAOps.submit_2d(
+        var h_w = DMAOps.submit_2d_unsafe(
             UInt32(0),
             weight.unsafe_offset(j0 * hidden).unsafe_bitcast[UInt8](),
             w16.unsafe_bitcast[UInt8](),

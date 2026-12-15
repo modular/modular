@@ -1243,7 +1243,7 @@ def _tr_load[
     var t0 = (item % blocks) * _TR_TILE
     var n = min(_TR_TILE, tokens - t0)
     comptime if to_heads_major:
-        return DMAOps.submit_2d(
+        return DMAOps.submit_2d_unsafe(
             tid,
             src.unsafe_offset((t0 * heads + h) * (dim + pad)).unsafe_bitcast[
                 UInt8
@@ -1292,7 +1292,7 @@ def _tr_store[
             0,
         )
     else:
-        return DMAOps.submit_2d(
+        return DMAOps.submit_2d_unsafe(
             tid,
             from_v,
             dst.unsafe_offset((t0 * heads + h) * (dim + pad)).unsafe_bitcast[

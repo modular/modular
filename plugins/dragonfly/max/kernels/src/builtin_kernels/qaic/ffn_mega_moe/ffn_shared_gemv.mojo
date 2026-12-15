@@ -169,7 +169,7 @@ def _shared_gemv_rows[
     var acc_thread_base = acc_base.unsafe_offset(thread_id * M * _ACC_BYTES)
 
     if thread_id == 0:
-        var ha = DMAOps.submit_2d(
+        var ha = DMAOps.submit_2d_unsafe(
             UInt32(0),
             A.unsafe_bitcast[UInt8](),
             a_vtcm,
@@ -301,7 +301,7 @@ def _shared_down_rows[
     var acc_thread_base = acc_base.unsafe_offset(thread_id * M * _ACC_BYTES)
 
     if thread_id == 0:
-        var h_gu = DMAOps.submit_2d(
+        var h_gu = DMAOps.submit_2d_unsafe(
             UInt32(0),
             gu_scratch.unsafe_bitcast[UInt8](),
             gu_vtcm,

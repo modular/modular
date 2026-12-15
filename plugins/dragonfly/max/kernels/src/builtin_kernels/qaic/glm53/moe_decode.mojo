@@ -395,7 +395,7 @@ def _router_phase[
         comptime if resident:
             resident_wait_landed()
         else:
-            h_w = DMAOps.submit_2d(
+            h_w = DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 router_w.unsafe_offset(e0 * hidden).unsafe_bitcast[UInt8](),
                 w16.unsafe_bitcast[UInt8](),
@@ -406,7 +406,7 @@ def _router_phase[
                 True,
                 0,
             )
-        var h_x = DMAOps.submit_2d(
+        var h_x = DMAOps.submit_2d_unsafe(
             UInt32(0),
             x.unsafe_bitcast[UInt8](),
             x16.unsafe_bitcast[UInt8](),
@@ -444,7 +444,7 @@ def _router_phase[
 
     if tid == 0:
         _ = DMAOps.wait(
-            DMAOps.submit_2d(
+            DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 logits.unsafe_bitcast[UInt8](),
                 scores.unsafe_offset(e0).unsafe_bitcast[UInt8](),
@@ -512,7 +512,7 @@ def _router_phase_pipelined[
 
     var h_x = INVALID_UDMA_HANDLE
     if tid == 0:
-        h_x = DMAOps.submit_2d(
+        h_x = DMAOps.submit_2d_unsafe(
             UInt32(0),
             x.unsafe_bitcast[UInt8](),
             x16.unsafe_bitcast[UInt8](),
@@ -563,7 +563,7 @@ def _router_phase_pipelined[
 
     if tid == 0:
         _ = DMAOps.wait(
-            DMAOps.submit_2d(
+            DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 logits.unsafe_bitcast[UInt8](),
                 scores.unsafe_offset(e0).unsafe_bitcast[UInt8](),
@@ -901,7 +901,7 @@ def _combine_phase[
     var w_v = vtcm.alloc(_vtcm(total * 2)).unsafe_bitcast[Float16]()
     var r_v = vtcm.alloc(_vtcm(total * 4)).unsafe_bitcast[UInt32]()
     if tid == 0:
-        var h_p = DMAOps.submit_2d(
+        var h_p = DMAOps.submit_2d_unsafe(
             UInt32(0),
             partials.unsafe_offset(col0).unsafe_bitcast[UInt8](),
             p_v.unsafe_bitcast[UInt8](),
@@ -912,7 +912,7 @@ def _combine_phase[
             True,
             0,
         )
-        var h_s = DMAOps.submit_2d(
+        var h_s = DMAOps.submit_2d_unsafe(
             UInt32(0),
             shared.unsafe_offset(col0).unsafe_bitcast[UInt8](),
             s_v.unsafe_bitcast[UInt8](),
@@ -962,7 +962,7 @@ def _combine_phase[
     sync_hvx_threads(UInt32(tid))
     if tid == 0:
         _ = DMAOps.wait(
-            DMAOps.submit_2d(
+            DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 o_v.unsafe_bitcast[UInt8](),
                 output.unsafe_offset(col0).unsafe_bitcast[UInt8](),

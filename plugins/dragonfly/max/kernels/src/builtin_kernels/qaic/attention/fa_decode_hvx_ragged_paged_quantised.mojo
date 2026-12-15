@@ -598,7 +598,7 @@ def _dec_scale_prime[
         var v_dst = Pointer[UInt8, MutUnsafeAnyOrigin](
             unsafe_from_address=MXS_V_addr[pi]
         )
-        MXS_K_handles[pi] = DMAOps.submit_2d(
+        MXS_K_handles[pi] = DMAOps.submit_2d_unsafe(
             thread_id,
             scale_k_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
             k_dst,
@@ -609,7 +609,7 @@ def _dec_scale_prime[
             True,
             0,
         )
-        MXS_V_handles[pi] = DMAOps.submit_2d(
+        MXS_V_handles[pi] = DMAOps.submit_2d_unsafe(
             thread_id,
             scale_v_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
             v_dst,
@@ -675,7 +675,7 @@ def _dec_scale_prefetch_next[
             var v_dst = Pointer[UInt8, MutUnsafeAnyOrigin](
                 unsafe_from_address=MXS_V_addr[slot]
             )
-            MXS_K_handles[slot] = DMAOps.submit_2d(
+            MXS_K_handles[slot] = DMAOps.submit_2d_unsafe(
                 thread_id,
                 scale_k_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
                 k_dst,
@@ -686,7 +686,7 @@ def _dec_scale_prefetch_next[
                 True,
                 0,
             )
-            MXS_V_handles[slot] = DMAOps.submit_2d(
+            MXS_V_handles[slot] = DMAOps.submit_2d_unsafe(
                 thread_id,
                 scale_v_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
                 v_dst,
@@ -1292,7 +1292,7 @@ def fa_decode_hvx_ragged_paged_fp8[
             max_pages_per_seq,
         )
         comptime if scales_lut:
-            var hslut = DMAOps.submit_2d(
+            var hslut = DMAOps.submit_2d_unsafe(
                 thread_id,
                 selected_blocks.unsafe_bitcast[UInt8](),
                 scale_lut_vtcm.unsafe_bitcast[UInt8](),

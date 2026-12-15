@@ -426,7 +426,7 @@ def _gemv_arm_down_combine[
             True,
             0,
         )
-        var h_gu = DMAOps.submit_2d(
+        var h_gu = DMAOps.submit_2d_unsafe(
             UInt32(0),
             gu_scratch.unsafe_bitcast[UInt8](),
             gu_vtcm,

@@ -139,7 +139,7 @@ def smoke_kernel[
     var dims = HMXMatmulDims(BM, BN, D)
 
     if is_dma:
-        var hq = DMAOps.submit_2d(
+        var hq = DMAOps.submit_2d_unsafe(
             thread_id,
             q.unsafe_bitcast[UInt8](),
             Q_rm,
@@ -151,7 +151,7 @@ def smoke_kernel[
             0,
         )
         _ = qshim_udma_wait(hq)
-        var hk0 = DMAOps.submit_2d(
+        var hk0 = DMAOps.submit_2d_unsafe(
             thread_id,
             k.unsafe_bitcast[UInt8](),
             K_rm0,
@@ -164,7 +164,7 @@ def smoke_kernel[
         )
         _ = qshim_udma_wait(hk0)
         var k1_src = k.unsafe_offset(BN * D).unsafe_bitcast[UInt8]()
-        var hk1 = DMAOps.submit_2d(
+        var hk1 = DMAOps.submit_2d_unsafe(
             thread_id,
             k1_src,
             K_rm1,
@@ -272,7 +272,7 @@ def smoke_kernel[
         hmx_sync_hvx_and_hmx_threads(thread_id)
 
     if is_dma:
-        var hs0 = DMAOps.submit_2d(
+        var hs0 = DMAOps.submit_2d_unsafe(
             thread_id,
             S_cr0,
             s_out.unsafe_bitcast[UInt8](),
@@ -285,7 +285,7 @@ def smoke_kernel[
         )
         _ = qshim_udma_wait(hs0)
         var s1_dst = s_out.unsafe_offset(BM * BN).unsafe_bitcast[UInt8]()
-        var hs1 = DMAOps.submit_2d(
+        var hs1 = DMAOps.submit_2d_unsafe(
             thread_id,
             S_cr1,
             s1_dst,
