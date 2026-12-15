@@ -164,12 +164,14 @@ The wiring spans the following files. Mirror the template's version of each.
   the base layer's `False`. Put per-target `DeviceContext` behavior in your
   MAX hooks, not in an overlay file. Don't depend on
   `//MLRT:Driver/DeviceContext`: it closes a cycle.
-- `MODULE.bazel`: a `register_toolchains` entry, and `hal_enabled_setting` as
+- `oss/modular/bazel/common.MODULE.bazel`: a `register_toolchains` entry.
+- `MODULE.bazel` and `oss/modular/oss.MODULE.bazel`: `hal_enabled_setting` as
   an arm, in any position, of both the `max_mojo` and `hal_device_context_max`
   selects.
 - `bazel/<name>.bazelrc`: a stanza that sets `--platforms=` and
   `--extra_execution_platforms=` to your platform, and clears
-  `--remote_executor=` so the build stays local. Import it from `.bazelrc`.
+  `--remote_executor=` so the build stays local. Import it from `.bazelrc`
+  and `oss/modular/.bazelrc`.
 - `.github/CODEOWNERS`: a line that assigns your directory to its owners.
   `bazel/lint/lint_owners.py` fails on unowned files.
 

@@ -2,22 +2,20 @@
 
 This file lists every edit made outside `plugins/opencl/` and why.
 
-- `MODULE.bazel`: registers `//plugins/opencl/bazel/toolchain:all`
-  after the example plugin's entry and ahead of `//bazel/internal:all`, so
-  the plugin's toolchains win on its platforms.
-- `MODULE.bazel`: adds the `//plugins/opencl:hal_enabled_setting` arm
-  to the `max_mojo` and `hal_device_context_max` selects, so a build on a
-  plugin platform gets the plugin's `max` overlay.
-- `MODULE.bazel`: adds the headers-only `opencl_headers` archive (Khronos
-  OpenCL-Headers v2025.07.22). The driver compiles against it and opens the
-  runtime at run time, so no OpenCL library is linked.
-- `.bazelrc`: adds the `opencl-b580` and `opencl-pocl` configs, which select
-  a plugin platform and keep the build local with `--remote_executor=`, and
-  `opencl-runtime`, which forwards `MODULAR_OPENCL_LIBRARY` to tests.
-- `.bazelrc`: adds the `opencl-intel-cpu` config, which selects
-  `//plugins/opencl:intel-cpu-platform` for the host CPU through the
-  Intel oneAPI OpenCL CPU runtime. It sets the same flags as the other two
-  device configs.
+- `oss/modular/bazel/common.MODULE.bazel`, which the monorepo and the
+  open-source tree both include: registers
+  `//plugins/opencl/bazel/toolchain:all` after the example plugin's entry
+  and ahead of the default Mojo toolchains, so the plugin's toolchains win
+  on its platforms. It also adds the headers-only `opencl_headers` archive
+  (Khronos OpenCL-Headers v2025.07.22). The driver compiles against it and
+  opens the runtime at run time, so no OpenCL library is linked.
+- `MODULE.bazel` and `oss/modular/oss.MODULE.bazel`: add the
+  `//plugins/opencl:hal_enabled_setting` arm to the `max_mojo` and
+  `hal_device_context_max` selects, so a build on a plugin platform gets the
+  plugin's `max` overlay.
+- `.bazelrc` and `oss/modular/.bazelrc`: import `bazel/opencl.bazelrc`,
+  which defines the `opencl-b580`, `opencl-pocl` and `opencl-intel-cpu`
+  device configs and `opencl-runtime`, so the configs work in both trees.
 - `.github/CODEOWNERS`: adds `/plugins/opencl @modularml/hwenablement`,
   because `//:lint` fails on any file no CODEOWNERS line covers.
 - `oss/modular/bazel/public-patches/llvm-llc-driver.patch`, registered in

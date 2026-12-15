@@ -71,8 +71,11 @@ the pattern.
 
 | Path                                        | Pattern              | Pages and sections that depend on it                                    |
 |---------------------------------------------|----------------------|-------------------------------------------------------------------------|
-| `MODULE.bazel`                              | `example`            | bring-up: Step 2 (`register_toolchains`, the `max_mojo` select arms)    |
+| `MODULE.bazel`                              | `example`            | bring-up: Step 2 (the `max_mojo` select arms)                           |
+| `oss/modular/oss.MODULE.bazel`              | `example`            | bring-up: Step 2 (the `max_mojo` select arms)                           |
+| `oss/modular/bazel/common.MODULE.bazel`     | `example`            | bring-up: Step 2 (`register_toolchains`)                                |
 | `.bazelrc`                                  | `example`            | bring-up: Step 2 (the import of `example.bazelrc`)                      |
+| `oss/modular/.bazelrc`                      | `example`            | bring-up: Step 2 (the import of `example.bazelrc`)                      |
 | `BUILD.bazel`                               | `hal_device_context` | bring-up: Step 2 (`hal_enabled_setting`)                                |
 | `BUILD.bazel`                               | `compiler-plugin`    | bring-up: Step 3 (`//:install` targets)                                 |
 | `oss/modular/bazel/internal/common.bazelrc` | `hal-device-context` | overview: What's stable                                                 |

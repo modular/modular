@@ -29,8 +29,8 @@ device tests.
    instead of for the binary that consumes them. Leave `precompile_copts`
    empty.
 5. Add one `.bazelrc` config per device, in a file under your plugin that the
-   root `.bazelrc` imports. Each config sets `--platforms=` and
-   `--extra_execution_platforms=` to its platform and clears
+   root `.bazelrc` and `oss/modular/.bazelrc` import. Each config sets
+   `--platforms=` and `--extra_execution_platforms=` to its platform and clears
    `--remote_executor=`, as step 2 describes.
 6. Forward the runtime environment through its own config. Bazel removes the
    environment from tests, so an `export` never reaches one. Add a config with
@@ -71,7 +71,8 @@ CPU runtime, and a vendor CPU runtime. Read these files:
 - `plugins/opencl/bazel/toolchain/BUILD.bazel`: one `mojo_toolchain` and
   three `mojo_copts_toolchain`s, each with an empty `precompile_copts`.
 - `plugins/opencl/bazel/opencl.bazelrc`: the device configs and
-  `test:opencl-runtime`, imported from the root `.bazelrc`.
+  `test:opencl-runtime`, imported from the root `.bazelrc` and
+  `oss/modular/.bazelrc`.
 - `plugins/opencl/max/test/BUILD.bazel`: `_DEVICE_TESTS`, the
   `device_tests` suite, and the per-device lists `_NOT_ON_INTEL_CPU_TESTS`
   and `_B580_ONLY_TESTS`, each with a TODO.

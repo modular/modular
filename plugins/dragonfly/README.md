@@ -94,8 +94,8 @@ its own license terms.
 
 This directory is a normal in-tree part of the monorepo, referenced by plain
 `//plugins/dragonfly/...` Bazel labels. Its `BUILD.bazel` defines the
-`has_dragonfly` constraint and the local `ai100-*` platforms, and the root
-`MODULE.bazel` registers its toolchains.
+`has_dragonfly` constraint and the local `ai100-*` platforms, and
+`bazel/common.MODULE.bazel` registers its toolchains.
 Dragonfly builds against the standard `//max:max_mojo` package and has no arm
 in the `mojo_aliases` `select()`s.
 

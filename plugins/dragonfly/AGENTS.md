@@ -27,9 +27,9 @@ what is true for Dragonfly.
 
 A QAIC backend for MAX. This directory is a normal in-tree part of the monorepo
 (not a submodule, and not a separate bzlmod module). Its `BUILD.bazel` defines
-the `has_dragonfly` constraint and the local `ai100-*` platforms, and the root
-`MODULE.bazel` registers `//plugins/dragonfly/bazel/toolchain:all`. Dragonfly
-builds against the standard
+the `has_dragonfly` constraint and the local `ai100-*` platforms, and
+`oss/modular/bazel/common.MODULE.bazel` registers
+`//plugins/dragonfly/bazel/toolchain:all`. Dragonfly builds against the standard
 `//max:max_mojo` package and has no arm in the `mojo_aliases` `select()`s.
 Five pieces:
 

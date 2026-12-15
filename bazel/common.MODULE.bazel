@@ -10,6 +10,7 @@ bazel_dep(name = "curl", version = "8.12.0")
 bazel_dep(name = "fmt", version = "11.2.0")
 bazel_dep(name = "freetype", version = "2.14.1")
 bazel_dep(name = "gazelle", version = "0.51.3")
+bazel_dep(name = "googletest", version = "1.17.0.bcr.2")
 bazel_dep(name = "glfw", version = "3.3.9.bcr.1")
 bazel_dep(name = "google_benchmark", version = "1.9.4")
 bazel_dep(name = "grpc", version = "1.76.0.bcr.1", repo_name = "com_github_grpc_grpc")
@@ -271,6 +272,47 @@ use_repo(compat, "cc_compatibility_proxy")
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+# ......................... Hardware plugins ..............................
+
+# Each plugin's toolchains resolve only on its own device platform. They come
+# ahead of the default Mojo toolchains, which would otherwise win.
+register_toolchains(
+    "//plugins/dragonfly/bazel/toolchain:all",
+    "//plugins/example/bazel/toolchain:all",
+    "//plugins/opencl/bazel/toolchain:all",
+)
+
+# Headers only, for //plugins/opencl's driver, which opens the OpenCL
+# runtime at run time. `includes` makes them arrive as `-isystem`.
+http_archive(
+    name = "opencl_headers",
+    build_file_content = """
+load("@rules_cc//cc:defs.bzl", "cc_library")
+cc_library(
+    name = "opencl_headers",
+    hdrs = glob(["CL/*.h"]),
+    defines = ["CL_TARGET_OPENCL_VERSION=300"],
+    includes = ["."],
+    visibility = ["//visibility:public"],
+)""",
+    sha256 = "98f0a3ea26b4aec051e533cb1750db2998ab8e82eda97269ed6efe66ec94a240",
+    strip_prefix = "OpenCL-Headers-2025.07.22",
+    url = "https://github.com/KhronosGroup/OpenCL-Headers/archive/refs/tags/v2025.07.22.tar.gz",
+)
+
+# Weights for the //plugins/dragonfly GPT-2 tests.
+http_archive(
+    name = "gpt2-weights-fp16",
+    build_file_content = """
+filegroup(
+    name = "gpt2-weights-fp16",
+    srcs = glob(["**/gpt2.bin"]),
+    visibility = ["//visibility:public"],
+)""",
+    sha256 = "7468a9a5546e1b06bcabbc6947cb6306ff383f835ff89dc751eed7f1c56a129e",
+    url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/gpt2-weights-fp16/1/7468a9a5546e1b06bcabbc6947cb6306ff383f835ff89dc751eed7f1c56a129e/gpt2-weights-fp16.tar.gz",
+)
 
 libkineto_repository = use_repo_rule("//bazel/public-patches:libkineto.bzl", "libkineto_repository")
 

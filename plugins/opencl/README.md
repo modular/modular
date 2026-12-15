@@ -407,7 +407,8 @@ max/test/                     Mojo tests: hooks, M1, M2, selection, codegen, ker
 utils/                        empty placeholder from the template
 ```
 
-Outside this directory the plugin touches `MODULE.bazel`, `.bazelrc` and
+Outside this directory the plugin touches the module files, the two
+`.bazelrc` files that import `bazel/opencl.bazelrc`, and
 `.github/CODEOWNERS`; [CHANGES.md](CHANGES.md) lists each edit. The LLVM
 configuration it relies on, in `oss/modular/bazel/public-patches/`, is already
 on main.

@@ -54,6 +54,8 @@ max/mojo/max/, max_hal/       Mojo overlay layers, and the `max` that `max_mojo`
 max/test/                     Mojo tests
 ```
 
-Outside this directory the template touches `MODULE.bazel` and imports
-`bazel/example.bazelrc` from `.bazelrc`, both additive and gated on the
+Outside this directory the template touches the module files
+(`MODULE.bazel`, `oss/modular/oss.MODULE.bazel` and
+`oss/modular/bazel/common.MODULE.bazel`) and imports `bazel/example.bazelrc`
+from `.bazelrc` and `oss/modular/.bazelrc`, all additive and gated on the
 platform. It also has a line in `.github/CODEOWNERS`.

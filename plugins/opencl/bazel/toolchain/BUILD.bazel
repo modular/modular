@@ -19,8 +19,9 @@ mojo_toolchain(
 # falls through to the monorepo's default `//bazel/internal:mojo_toolchain` for
 # every other build. No OS or CPU
 # constraint: the compiler and driver plugins are plain C++ and build wherever
-# the toolchain does. `MODULE.bazel` registers this ahead of the defaults, and
-# registration order, not constraint count, is what breaks the tie.
+# the toolchain does. `oss/modular/bazel/common.MODULE.bazel` registers this
+# ahead of the defaults, and registration order, not constraint count, is what
+# breaks the tie.
 toolchain(
     name = "opencl_toolchain",
     target_compatible_with = ["//plugins/opencl:opencl_accelerator"],

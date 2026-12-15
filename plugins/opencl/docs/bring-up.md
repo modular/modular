@@ -68,7 +68,8 @@ device platform the driver exposes every device. The
 [OpenCL driver plugin doc](driver-plugin.md#compile-time-device-filter) has the
 details.
 
-`bazel/opencl.bazelrc`, which the root `.bazelrc` imports, has four configs:
+`bazel/opencl.bazelrc`, which the root `.bazelrc` and `oss/modular/.bazelrc`
+import, has four configs:
 
 - `opencl-b580`, `opencl-pocl` and `opencl-intel-cpu` each set `--platforms`
   and `--extra_execution_platforms` to their platform, clear
@@ -84,9 +85,10 @@ details.
   [per-device Bazel configs](../../docs/bazel-device-configs.md#rules) gives
   the reasons.
 
-`MODULE.bazel` registers `//plugins/opencl/bazel/toolchain:all` after the
-example plugin's entry and ahead of `//bazel/internal:all`, so the plugin's
-toolchains win on its platforms. It also gains a headers-only `http_archive` for
+`oss/modular/bazel/common.MODULE.bazel` registers
+`//plugins/opencl/bazel/toolchain:all` after the example plugin's entry and
+ahead of the default Mojo toolchains, so the plugin's toolchains win on its
+platforms. It also gains a headers-only `http_archive` for
 the Khronos OpenCL headers, with `includes = ["."]` so they arrive as
 `-isystem`. The driver links no OpenCL library. [CHANGES.md](../CHANGES.md)
 lists every edit outside the plugin.
