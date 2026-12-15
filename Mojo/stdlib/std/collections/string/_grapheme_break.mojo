@@ -446,7 +446,7 @@ def _find_safe_grapheme_start(span: ImmSpan[Byte, _], end: Int) -> Int:
                 return safe
             # Printable ASCII can only be joined to what precedes it by GB9b
             # (Prepend), so anything else is a boundary.
-            if cur_ascii and prev_gbp != gbp_other:
+            if cur_ascii and prev_gbp != gbp_prepend:
                 return safe
         cur_gbp = prev_gbp
         cur_ascii = n == 1 and _is_safe_ascii_for_grapheme(span[candidate])
