@@ -59,7 +59,7 @@ from std.memory.alloc import dealloc, ThinAllocation
 from std.memory.pointer import unsafe_cast
 
 from std.sys.info import CompilationTarget, is_32bit, is_64bit, size_of
-from .cstring import CStringSpan
+from .cstring import CStringSpan, InteriorNulError, NulTerminationError
 from .unsafe_union import UnsafeUnion
 
 # ===-----------------------------------------------------------------------===#

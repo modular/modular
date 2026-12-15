@@ -19,15 +19,71 @@ from std.sys import size_of
 from std.utils._nicheable import UnsafeNicheable, NicheIndex
 
 
+@fieldwise_init
+struct InteriorNulError(Equatable, TrivialRegisterPassable, Writable):
+    """Signals that a byte sequence has a nul byte where a C string can't
+    have one: before its terminator.
+    """
+
+    var at: Int
+    """The byte index of the first nul byte."""
+
+    def write_to(self, mut writer: Some[Writer]):
+        """Writes a description of the error.
+
+        Args:
+            writer: The writer to write to.
+        """
+        writer.write("interior nul byte at byte index ", self.at)
+
+
+union NulTerminationError(Equatable, TrivialRegisterPassable, Writable):
+    """Signals that a byte sequence is not a nul-terminated C string.
+
+    A byte sequence is a C string when its last byte is its only nul byte.
+
+    Examples:
+
+    ```mojo
+    from std.ffi import CStringSpan, NulTerminationError
+
+    try:
+        _ = CStringSpan(String("mojo\\0mojo\\0"))
+    except e:
+        match e:
+            case .interior_nul(error):
+                print(error.at)  # 4
+            case .missing_nul():
+                print("no nul byte")
+        print(e)  # interior nul byte at byte index 4
+    ```
+    """
+
+    case interior_nul(InteriorNulError)
+    """The bytes have a nul byte before their last byte."""
+    case missing_nul()
+    """The bytes have no nul byte."""
+
+    def write_to(self, mut writer: Some[Writer]):
+        """Writes a description of the error.
+
+        Args:
+            writer: The writer to write to.
+        """
+        match self:
+            case .interior_nul(error):
+                error.write_to(writer)
+            case .missing_nul():
+                writer.write_string("missing nul terminator")
+
+
 @inline(.always)
-def _validate_bytes(slice: Span[Byte, _]) raises:
-    var length = Int(_unsafe_strlen(slice.unsafe_ptr(), Int(len(slice))))
-    if length == len(slice) - 1:
-        return
-    elif length == 0 or length == len(slice):
-        raise Error("CStringSpan is not nul-terminated")
-    else:
-        raise Error("CStringSpan has interior nul byte")
+def _validate_bytes(slice: Span[Byte, _]) raises NulTerminationError:
+    var nul_index = _unsafe_strlen(slice.unsafe_ptr(), len(slice))
+    if nul_index == len(slice):
+        raise .missing_nul()
+    if nul_index != len(slice) - 1:
+        raise .interior_nul(InteriorNulError(at=nul_index))
 
 
 @__transparent_wrapper
@@ -93,15 +149,17 @@ struct CStringSpan[origin: ImmOrigin](
         self._data = unsafe_from_ptr
 
     @inline(.always)
-    def __init__(out self, span: StringSpan[Self.origin]) raises:
+    def __init__(
+        out self, span: StringSpan[Self.origin]
+    ) raises NulTerminationError:
         """Constructs a `CStringSpan` from a `StringSpan`.
 
         Args:
             span: The `StringSpan` to construct the `CStringSpan` from.
 
         Raises:
-            An error if the span is not nul-terminated or has interior nul
-            bytes.
+            NulTerminationError: If the span has no nul byte, or has a nul byte
+                before its last byte.
 
         Example:
 
@@ -121,15 +179,17 @@ struct CStringSpan[origin: ImmOrigin](
         self._data = span.as_bytes().unsafe_ptr().unsafe_bitcast[c_char]()
 
     @inline(.always)
-    def __init__(out self, span: Span[Byte, Self.origin]) raises:
+    def __init__(
+        out self, span: Span[Byte, Self.origin]
+    ) raises NulTerminationError:
         """Constructs a `CStringSpan` from a `Span[Byte]`.
 
         Args:
             span: The `Span[Byte]` to construct the `CStringSpan` from.
 
         Raises:
-            An error if the span is not nul-terminated or has interior nul
-            bytes.
+            NulTerminationError: If the span has no nul byte, or has a nul byte
+                before its last byte.
         """
         _validate_bytes(span)
         # Safety: _validate_bytes ensures span is a non-null terminated cstring.

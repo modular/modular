@@ -35,6 +35,12 @@ This version is still a work in progress.
   to be non-empty. A function that is generic over the length needs a
   `where n > 0` clause before it can call `ptr()`.
 
+- `CStringSpan`'s initializers from a `StringSpan` or a `Span[Byte]` now
+  raise `NulTerminationError` instead of `Error`. Its `interior_nul` case
+  holds an `InteriorNulError`, whose `at` field is the byte index of the
+  first nul byte when that byte is not the last one. Its `missing_nul` case
+  means the span has no nul byte.
+
 ## GPU programming
 
 ## Tooling changes
