@@ -4994,8 +4994,8 @@ DestructorInserter::elideCopyInitMem(LIT::CallOp copyInitCall,
   if (VarDeclOp tmpDecl =
           copyInitCall.getOperand(1).getDefiningOp<VarDeclOp>()) {
     if (canEntirelyElideMemoryTemporary(copyInitCall, tmpDecl)) {
-      // The temporary's declaration still defines the origin used by the
-      // rebound reference, even though its storage is no longer needed.
+      // The old reference type used its own origin.  We need to declare coerce
+      // back to it with a rebind.
       auto refCasted =
           RebindOp::create(builder, tmpDecl.getType(), copyInitSrc);
 
@@ -6569,8 +6569,9 @@ LogicalResult CheckLifetimes::processFunction(FnOp func,
   // lifetime markers, and eliding temporaries.
   DestructorInsertion(valueSet).scanFunction();
 
-  // Diagnose unused variables without erasing their declarations: origins
-  // can still refer to them even when their SSA results are unused.
+  // Now that we've transformed the function, look for any vardecls that only
+  // have lifetime markers.  They can be removed, because all their uses got
+  // forwarded or rewritten.
   for (ValueInfo &info : valueSet.getValueInfos()) {
     if (!info.value) // Already removed value.
       continue;
@@ -6584,6 +6585,33 @@ LogicalResult CheckLifetimes::processFunction(FnOp func,
           << (varDecl.getKind() != VarDeclKind::Ref ? "variable '" : "ref '")
           << varDecl.getName().str() << "' was never used, remove it?";
     }
+
+    // Check to see if there are any uses other than lifetime markers.
+    bool hasInterestingUse = false;
+    for (Operation *user : varDecl->getUsers()) {
+      if (isa<VarLifetimeStartOp, VarLifetimeEndOp, RebindOp, RefImmutOp,
+              RefUpcastOp>(user) &&
+          user->use_empty())
+        continue;
+
+      hasInterestingUse = true;
+      break;
+    }
+    if (hasInterestingUse)
+      continue;
+
+    // Okay, nothing interesting happening here, we are going to remove it, but
+    // we need to still define the origin for the vardecl (it may be used by a
+    // lit.access.scope or other IR construct), so declare it with a param decl.
+    auto builder = OpBuilder(varDecl);
+    auto param = cast<ParamDeclRefAttr>(varDecl.getType().getOrigin());
+    auto varOrigin = AnyOriginAttr::get(param.getType());
+    ParamDeclareOp::create(builder, varDecl.getLoc(), ParamDeclAttr::get(param),
+                           varOrigin);
+    // Remove any lifetime markers and remove the vardecl as well.
+    while (!varDecl->use_empty())
+      varDecl->user_begin()->erase();
+    varDecl->erase();
   }
 
   return failure(hadErrors || valueSet.hadAnyErrors());
