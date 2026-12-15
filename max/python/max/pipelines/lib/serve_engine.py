@@ -15,13 +15,15 @@
 
 :func:`select_engine` runs once at startup, before the server starts. Every
 model serves on Mach on cascade unless the Mach worker can't serve its config
-(:func:`mach_worker_gap`) or the build has no Mach runtime. Such a model
+(:func:`mach_worker_gap`), the config enables structured output and the
+architecture names no FormatSpec document for its checkpoint, or the build
+has no Mach runtime. Such a model
 falls back to the Python engine on cascade, behind the standard server's
 request handling, unless only Mach serves it
 (:meth:`PipelineRegistry.mach_only_reason`); then it fails
 startup. A Mach pick exports the config's pipeline artifact, or reuses its
-cached one; a failed export fails startup. ``--legacy``, or a flag only the
-legacy server implements, keeps the legacy server.
+cached one; a failed export fails startup. Only ``--legacy`` picks the legacy
+server.
 """
 
 from __future__ import annotations
@@ -53,7 +55,7 @@ from max._artifact.value_types import (
 )
 from max.pipelines.modeling.types import InputModality, PipelineTask
 
-from .arch_lookup import SupportedArchitecture
+from .arch_lookup import SupportedArchitecture, checkpoint_format_spec
 from .config import PipelineConfig
 from .graph_specs import GraphRole
 from .interfaces.pipeline_model import PipelineModel
@@ -927,6 +929,16 @@ def select_engine(
         return python(support.reason)
 
     gap = _mach_unavailable_reason() or mach_worker_gap(config, arch)
+    if (
+        gap is None
+        and config.sampling.enable_structured_output
+        and checkpoint_format_spec(arch, config.model.huggingface_model_repo)
+        is None
+    ):
+        gap = (
+            f"{name} names no FormatSpec document for {args.model_path},"
+            " which the Mach worker needs for --enable-structured-output"
+        )
     if gap is not None:
         if needs_mach is None:
             return python(gap)

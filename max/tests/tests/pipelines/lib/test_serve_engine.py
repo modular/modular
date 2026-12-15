@@ -22,7 +22,7 @@ import json
 import logging
 import os
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -144,6 +144,7 @@ def _config(**dumped: Any) -> PipelineConfig:
         huggingface_weight_repo=SimpleNamespace(
             repo_id="org/model", revision="main"
         ),
+        huggingface_model_repo=SimpleNamespace(repo_id="org/model"),
         decode_context_parallel_degree=dumped.get("dcp", 1),
         prefill_context_parallel=None,
         kv_cache=SimpleNamespace(
@@ -159,6 +160,9 @@ def _config(**dumped: Any) -> PipelineConfig:
             },
             models=SimpleNamespace(get={"main": model}.get),
             model=model,
+            sampling=SimpleNamespace(
+                enable_structured_output=dumped.get("structured", False)
+            ),
         ),
     )
 
@@ -196,9 +200,11 @@ def _use_arch(
     mach_only: bool = False,
     task: PipelineTask = PipelineTask.TEXT_GENERATION,
     images: bool = False,
+    format_spec: Path | Callable[[object], Path | None] | None = None,
 ) -> None:
     arch = SimpleNamespace(
         name="SomeForCausalLM",
+        format_spec=format_spec,
         mach_only=mach_only,
         cascade_pipeline_factory=None,
         task=task,
@@ -576,6 +582,48 @@ def test_a_config_gap_falls_back_before_exporting(
     assert choice.engine == "python"
     assert choice.reason == "LoRA is not supported"
     assert not exporter.exports
+
+
+def test_structured_output_without_a_format_spec_falls_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_config_gap: None
+) -> None:
+    monkeypatch.setattr(
+        serve_engine,
+        "PipelineConfig",
+        SimpleNamespace(from_args=lambda args: _config(structured=True)),
+    )
+    _use_arch(monkeypatch)
+    exporter = _Exporter()
+    choice = _select(tmp_path, monkeypatch, exporter=exporter)
+    assert choice.engine == "python"
+    assert choice.server == "cascade"
+    assert choice.reason == (
+        "SomeForCausalLM names no FormatSpec document for org/model, which"
+        " the Mach worker needs for --enable-structured-output"
+    )
+    assert not exporter.exports
+    _use_arch(monkeypatch, format_spec=tmp_path / "formatspec.json")
+    assert _select(tmp_path, monkeypatch).engine == "mach"
+    _use_arch(monkeypatch, format_spec=lambda repo: None)
+    assert _select(tmp_path, monkeypatch).engine == "python"
+    _use_arch(monkeypatch, format_spec=lambda repo: tmp_path / "spec.json")
+    assert _select(tmp_path, monkeypatch).engine == "mach"
+
+
+def test_structured_output_without_a_format_spec_fails_a_mach_only_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_config_gap: None
+) -> None:
+    monkeypatch.setattr(
+        serve_engine,
+        "PipelineConfig",
+        SimpleNamespace(from_args=lambda args: _config(structured=True)),
+    )
+    _use_arch(monkeypatch, mach_only=True)
+    with pytest.raises(
+        ValueError,
+        match="runs only on Mach, and SomeForCausalLM names no FormatSpec",
+    ):
+        _select(tmp_path, monkeypatch)
 
 
 def test_a_mach_only_architecture_fails_on_a_miss(

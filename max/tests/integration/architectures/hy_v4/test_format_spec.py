@@ -16,12 +16,12 @@ import json
 from pathlib import Path
 
 import pytest
-from max._artifact.export import checkpoint_format_spec
 from max._artifact.format_spec import FormatSpec
 from max._artifact.model_artifact import ModelArtifact
 from max._artifact.serialization import deserialize, serialize
 from max.pipelines.architectures.hy_v4 import arch
 from max.pipelines.lib import SupportedArchitecture
+from max.pipelines.lib.arch_lookup import checkpoint_format_spec
 from max.pipelines.weights.hf_utils import HuggingFaceRepo
 
 
