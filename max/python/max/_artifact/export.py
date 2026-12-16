@@ -19,9 +19,13 @@ import json
 import logging
 import multiprocessing
 import os
+import signal
+import tempfile
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
+from multiprocessing.context import SpawnProcess
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -34,7 +38,7 @@ from max._kv_cache_ops import (
 )
 from max.driver import CPU, Device, load_devices
 from max.dtype import DType
-from max.engine import InferenceSession
+from max.engine import InferenceSession, MefStore
 from max.graph import SymbolicDim
 from max.nn.common_layers.context_parallel import (
     PCP_MAX_BATCH_CONTEXT,
@@ -112,6 +116,7 @@ from max.pipelines.speculative.spec_adapters import (
 from max.pipelines.speculative.spec_width_policy import SpecWidthPolicy
 from max.pipelines.weights.hf_utils import HuggingFaceRepo
 from max.tensor.compilation import CompiledCallable
+from max.tensor.compile_pool import _CompileTarget, _enter_worker
 from max.tensor.sharding import BufferLayout, TensorLayout
 
 from .batch_processor import BatchProcessorDims
@@ -2193,6 +2198,97 @@ def _assemble(
     )
 
 
+def _compile_stage(
+    config: PipelineConfig, cache: str, target: _CompileTarget
+) -> None:
+    """Builds one pipeline stage in a helper process, for its compiled graphs.
+
+    The build compiles through the MEF cache the exporting process reads, so
+    the rest of the build is discarded.
+    """
+    _enter_worker(target)
+    PIPELINE_REGISTRY._import_custom_architectures(
+        config.runtime.custom_architectures
+    )
+    InferenceSession.default_mef_store = MefStore.for_cache(cache)
+    _build(config)
+
+
+@contextmanager
+def _compiling_stages_alongside(
+    configs: Iterable[PipelineConfig],
+) -> Iterator[tuple[list[PipelineConfig], Path]]:
+    """Compiles pipeline stages in helper processes while this one builds them.
+
+    Each stage gets a helper process that builds it, started as soon as the
+    stage's config is known. Inside the block, every session compiles
+    through a MEF cache that this process shares with the helpers. The
+    process that claims a program first compiles it, and the others read it.
+    So the stages compile at the same time, and stages whose graphs compile
+    to the same program compile it once.
+
+    Only an export for a ``--target`` starts helpers and installs the cache.
+    The cache gives every session that compiles a program the same compiled
+    artifact, which only sessions that never initialize one can share, as in
+    virtual-device mode. On real devices, where each helper would also load
+    its stage's weights on the device, the stages build one after another as
+    they do without helpers.
+
+    A stage whose sessions keep their own MEF store (``--export-mefs`` or
+    ``--precompiled-mefs``) gets no helper either. Such a session never reads
+    the cache, so a helper would only repeat the build and race this
+    process's writes to the store's directory.
+
+    Args:
+        configs: Each stage's config, in stage order.
+
+    Yields:
+        The configs, and the cache's directory, which holds one MEF per
+        program.
+    """
+    target = _CompileTarget.of_this_process()
+    with tempfile.TemporaryDirectory(prefix="max-export-stages-") as cache:
+        spawn = multiprocessing.get_context("spawn")
+        helpers: list[SpawnProcess] = []
+        staged: list[PipelineConfig] = []
+        previous = InferenceSession.default_mef_store
+        if target is not None:
+            InferenceSession.default_mef_store = MefStore.for_cache(cache)
+        try:
+            for stage, config in enumerate(configs):
+                staged.append(config)
+                runtime = config.runtime
+                if target is None or (
+                    runtime.export_mefs is not None
+                    or runtime.precompiled_mefs is not None
+                ):
+                    continue
+                helper = spawn.Process(
+                    target=_compile_stage,
+                    args=(config, cache, target),
+                    name=f"max-export-stage-{stage}",
+                )
+                helper.start()
+                helpers.append(helper)
+            yield staged, Path(cache)
+        finally:
+            InferenceSession.default_mef_store = previous
+            # When the block ends, this process has read every program a
+            # helper compiled, so the rest of a helper's build is not needed.
+            for helper in helpers:
+                if helper.exitcode is None:
+                    helper.terminate()
+                helper.join()
+            for helper in helpers:
+                if helper.exitcode not in (0, -signal.SIGTERM):
+                    logger.warning(
+                        "%s exited with code %s; the export compiled its"
+                        " graphs itself",
+                        helper.name,
+                        helper.exitcode,
+                    )
+
+
 def export_pipeline_parallel(
     pipeline_config: PipelineConfig,
     target_config: PipelineConfig | None,
@@ -2209,8 +2305,9 @@ def export_pipeline_parallel(
 
     :func:`~max.pipelines.lib.pipeline_parallel.build.plan_stages` plans
     the stages and gives each stage's config, and each stage builds as
-    :func:`export_pipeline` builds a pipeline. The artifact holds every
-    stage (:func:`_assemble`).
+    :func:`export_pipeline` builds a pipeline, while helper processes compile
+    the stages at the same time (:func:`_compiling_stages_alongside`). The
+    artifact holds every stage (:func:`_assemble`).
 
     Args:
         pipeline_config: The pipeline's configuration, for the whole model.
@@ -2249,7 +2346,17 @@ def export_pipeline_parallel(
         plan = plan_stages(pipeline_config, target_config, partition)
     except (TypeError, ValueError) as e:
         raise ArtifactError(str(e)) from e
-    builds = [_build(config) for config in plan.configs()]
+    started = time.monotonic()
+    with _compiling_stages_alongside(plan.configs()) as (configs, cache):
+        builds = [_build(config) for config in configs]
+        programs = len(list(cache.glob("*.mef")))
+    logger.info(
+        "Built %d pipeline stages in %.1f s; the shared MEF cache holds %d"
+        " programs",
+        len(builds),
+        time.monotonic() - started,
+        programs,
+    )
     artifact = _assemble(
         builds,
         format_spec,

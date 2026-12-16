@@ -17,7 +17,13 @@ from __future__ import annotations
 import itertools
 import json
 import math
+import multiprocessing
+import os
+import signal
 import struct
+import subprocess
+import sys
+import time
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
@@ -49,6 +55,7 @@ from max._artifact.export import (
     SupportsCompiledModules,
     _check_batch_context_window,
     _check_hisparse_offload,
+    _compiling_stages_alongside,
     _prefill_context_parallel,
     _takes_mrope_positions,
     _verify_facts,
@@ -174,6 +181,7 @@ from max.pipelines.speculative.config import VerifyWidthRange
 from max.pipelines.speculative.spec_input_types import SpecDecodeInputTypeSpec
 from max.tensor import Tensor
 from max.tensor.compilation import CompiledCallable
+from max.tensor.compile_pool import _CompileTarget
 from max.tensor.sharding.types import as_layout
 from typing_extensions import TypedDict, Unpack
 
@@ -3632,3 +3640,153 @@ def test_a_missing_dependency_of_the_fast_tokenizer_propagates(
     monkeypatch.setattr(export_module.importlib, "import_module", import_module)
     with pytest.raises(ModuleNotFoundError):
         export_module._fast_tokenizer_function("compile_tables")
+
+
+def test_stages_build_in_this_process_without_a_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        _CompileTarget, "of_this_process", staticmethod(lambda: None)
+    )
+    previous = InferenceSession.default_mef_store
+    configs = [Mock(), Mock()]
+    with (
+        pytest.raises(RuntimeError, match="a stage failed"),
+        _compiling_stages_alongside(configs) as (staged, _),
+    ):
+        assert staged == configs
+        assert InferenceSession.default_mef_store is previous
+        assert not [
+            child
+            for child in multiprocessing.active_children()
+            if child.name.startswith("max-export-stage-")
+        ]
+        raise RuntimeError("a stage failed")
+    assert InferenceSession.default_mef_store is previous
+
+
+@pytest.mark.parametrize("store", ["export_mefs", "precompiled_mefs"])
+def test_a_stage_with_its_own_mef_store_starts_no_helper(
+    monkeypatch: pytest.MonkeyPatch, store: str
+) -> None:
+    target = _CompileTarget(api="cuda", arch="sm_100a", count=1, cpu_target="")
+    monkeypatch.setattr(
+        _CompileTarget, "of_this_process", staticmethod(lambda: target)
+    )
+    runtime = SimpleNamespace(export_mefs=None, precompiled_mefs=None)
+    setattr(runtime, store, "mefs")
+    previous = InferenceSession.default_mef_store
+    # A Mock doesn't pickle, so a helper that started would raise here.
+    with _compiling_stages_alongside([Mock(runtime=runtime)]) as (_, cache):
+        installed = InferenceSession.default_mef_store
+        assert installed is not None and installed.caching
+        assert installed.directories == (cache,)
+        assert not [
+            child
+            for child in multiprocessing.active_children()
+            if child.name.startswith("max-export-stage-")
+        ]
+    assert InferenceSession.default_mef_store is previous
+
+
+# An exporter for a --target, whose two stages' helpers import `architecture`
+# as their custom architecture. It prints the helpers' pids, then waits for
+# them to exit ("join"), or for them to start building and then ends the
+# block ("finish") or dies without unwinding ("die").
+_EXPORTING = """
+import logging
+import multiprocessing
+import os
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+from max import driver
+from max._artifact.export import _compiling_stages_alongside
+
+logging.basicConfig()
+architecture, ending = sys.argv[1:]
+driver.set_virtual_device_api("cuda")
+driver.set_virtual_device_target_arch("sm_100a")
+driver.set_virtual_device_count(1)
+runtime = SimpleNamespace(
+    custom_architectures=[architecture], export_mefs=None, precompiled_mefs=None
+)
+stage = SimpleNamespace(runtime=runtime)
+with _compiling_stages_alongside([stage, stage]):
+    helpers = multiprocessing.active_children()
+    print(*(helper.pid for helper in helpers), flush=True)
+    if ending == "join":
+        for helper in helpers:
+            helper.join()
+    else:
+        started = Path(architecture.partition(":")[0]) / "started"
+        while len(os.listdir(started)) < len(helpers):
+            assert all(helper.is_alive() for helper in helpers)
+            time.sleep(0.1)
+        if ending == "die":
+            os._exit(0)
+"""
+
+# A custom architecture whose import stands in for a long stage build.
+_BUILDING = """
+import os
+import time
+from pathlib import Path
+
+(Path(__file__).parent / "started" / str(os.getpid())).touch()
+time.sleep(600)
+"""
+
+
+def _exporter(architecture: str, ending: str) -> subprocess.Popen[str]:
+    return subprocess.Popen(
+        [sys.executable, "-c", _EXPORTING, architecture, ending],
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join(p for p in sys.path if p),
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def test_a_failed_stage_helper_leaves_the_export_to_compile(
+    tmp_path: Path,
+) -> None:
+    exporter = _exporter(f"{tmp_path}:no_such_stage_module", "join")
+    _, stderr = exporter.communicate(timeout=600)
+    assert exporter.returncode == 0, stderr
+    assert "max-export-stage-0 exited with code 1" in stderr
+    assert "max-export-stage-1 exited with code 1" in stderr
+
+
+@pytest.mark.parametrize("ending", ["finish", "die"])
+def test_stage_helpers_end_with_the_export(tmp_path: Path, ending: str) -> None:
+    (tmp_path / "started").mkdir()
+    (tmp_path / "slow_stage_build.py").write_text(_BUILDING)
+    exporter = _exporter(f"{tmp_path}:slow_stage_build", ending)
+    assert exporter.stdout is not None and exporter.stderr is not None
+    helpers = [int(pid) for pid in exporter.stdout.readline().split()]
+    assert len(helpers) == 2
+    assert exporter.wait(timeout=600) == 0
+
+    deadline = time.monotonic() + 60
+    while (running := [pid for pid in helpers if _running(pid)]) and (
+        time.monotonic() < deadline
+    ):
+        time.sleep(0.5)
+    for pid in running:
+        os.kill(pid, signal.SIGKILL)
+    assert not running, f"stage helpers {running} outlived the export"
+    assert "exited with code" not in exporter.stderr.read()
+
+
+def _running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
