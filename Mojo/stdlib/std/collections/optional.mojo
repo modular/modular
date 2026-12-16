@@ -252,8 +252,9 @@ struct Optional[T: AnyType](
         def make() -> Pinned:
             return Pinned(7)
 
-        var opt = Optional[Pinned](init_with=make)
-        print(opt.value().value)  # Output: 7
+        def main():
+            var opt = Optional[Pinned](init_with=make)
+            print(opt.value().value)  # Output: 7
         ```
         """
         self._value = Self._type(unsafe_uninitialized=())
@@ -749,7 +750,7 @@ struct Optional[T: AnyType](
             print(y)
 
         # In debug builds, this will deterministically abort:
-        y = instance.unsafe_value()
+        var y = instance.unsafe_value()
         print(y)
         ```
         """
@@ -823,7 +824,7 @@ struct Optional[T: AnyType](
             print(y)
 
         # In debug builds, this will deterministically abort:
-        y = instance.unsafe_take()      # ABORT: `Optional.take()` called on empty `Optional` (via `debug_assert`)
+        var y = instance.unsafe_take()      # ABORT: `Optional.take()` called on empty `Optional` (via `debug_assert`)
         print(y)                        # Does not reach this line
         ```
         """
@@ -861,8 +862,9 @@ struct Optional[T: AnyType](
             def explicit_deinit(deinit self):
                 pass
 
-        var opt = Optional(ExplicitDeinit(5))
-        opt^.deinit_with(ExplicitDeinit.explicit_deinit)
+        def main():
+            var opt = Optional(ExplicitDeinit(5))
+            opt^.deinit_with(ExplicitDeinit.explicit_deinit)
         ```
         """
         if self:
@@ -886,8 +888,13 @@ struct Optional[T: AnyType](
         Examples:
 
         ```mojo
-        var opt: Optional[ExplicitDeinit] = None
-        opt^.deinit_assert_empty()
+        @fieldwise_init
+        struct ExplicitDeinit(Movable, not Deinitable):
+            var data: Int
+
+        def main():
+            var opt: Optional[ExplicitDeinit] = None
+            opt^.deinit_assert_empty()
         ```
         """
         debug_assert[assert_mode="safe"](
@@ -949,6 +956,7 @@ struct Optional[T: AnyType](
         var data = "foo"
         var opt = Optional(Pointer(to=data))
         var opt_owned: Optional[String] = opt.copied()
+        print(opt_owned)  # Output: foo
         ```
 
         Notes:
@@ -1065,6 +1073,12 @@ struct Optional[T: AnyType](
         If the `Optional` is empty, the mapper is not called:
 
         ```mojo
+        def try_parse_int(s: String) -> Optional[Int]:
+            try:
+                return Int(s)
+            except:
+                return None
+
         def main():
             var opt = Optional[String](None)
             var parsed = opt.and_then(try_parse_int)
