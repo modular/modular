@@ -392,12 +392,12 @@ modular_cc_test(
     ],
 )
 
-modular_cc_binary(
-    name = "MetalPlugin.so",
-    srcs = glob([
-        "lib/Metal/*.cpp",
-        "lib/Metal/*.h",
-    ]),
+# The plugin's code, linked whole into MetalPlugin.so and into the tests that
+# check its internals.
+modular_cc_library(
+    name = "MetalPluginImpl",
+    srcs = glob(["lib/Metal/*.cpp"]),
+    hdrs = glob(["lib/Metal/*.h"]),
     # IOKit + CoreFoundation are used to read the AGXAccelerator
     # `gpu-core-count` for the MULTIPROCESSOR_COUNT device attribute.
     linkopts = select({
@@ -407,9 +407,7 @@ modular_cc_binary(
         ],
         "//conditions:default": [],
     }),
-    linkshared = True,
-    linkstatic = False,
-    visibility = ["//visibility:public"],
+    visibility = ["//visibility:private"],
     deps = [
         ":Support",
         "//SDK:HAL",
@@ -418,6 +416,15 @@ modular_cc_binary(
         "@metal-cpp//:metal-cpp",
         "@tl_expected",
     ],
+    alwayslink = True,
+)
+
+modular_cc_binary(
+    name = "MetalPlugin.so",
+    linkshared = True,
+    linkstatic = False,
+    visibility = ["//visibility:public"],
+    deps = [":MetalPluginImpl"],
 )
 
 modular_cc_test(
@@ -479,6 +486,18 @@ modular_cc_test(
         "@metal-cpp//:metal-cpp",
         "@tl_expected",
     ],
+)
+
+# Checks the plugin's buffer registry and residency set from inside, so it
+# links the plugin's code instead of loading the plugin.
+modular_cc_test(
+    name = "MetalPluginInternalTest",
+    size = "small",
+    srcs = ["test/MetalPluginInternalTest.cpp"],
+    gpu_constraints = ["//:apple_gpu"],
+    tags = ["gpu"],
+    visibility = ["//visibility:private"],
+    deps = [":MetalPluginImpl"],
 )
 
 modular_cc_binary(
