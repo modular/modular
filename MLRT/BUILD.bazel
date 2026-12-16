@@ -592,6 +592,7 @@ modular_cc_library(
     # Driver/DeviceContextImplCpp comment).
     copts = ["-UMODULAR_HAL_DEVICE_CONTEXT"],
     deps = [
+        ":Core/Tensor",
         ":Driver/AcceleratorArch",
         ":Driver/DeviceContextImplCpp",
         ":Driver/KernelLoadGate",

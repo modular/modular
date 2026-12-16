@@ -1459,6 +1459,30 @@ modular_cc_test(
 )
 
 modular_cc_test(
+    name = "DeviceGraphOutputTest",
+    size = "small",
+    srcs = ["DeviceGraphOutputTest.cpp"],
+    gpu_constraints = select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": ["//:has_gpu"],
+    }),
+    tags = ["gpu"],
+    target_compatible_with = select({
+        # Legacy-only target, skipped in the HAL lane; see HostMemoryInfoTest.
+        "//:hal_device_context_enabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":TestUtils",
+        "//AsyncRT:Runtime",
+        "//MLRT:Core/Tensor",
+        "//MLRT:Driver/AsyncRTMojoBindings",
+        "//MLRT:Driver/DeviceContextImplCpp",
+        "//Support:Base",
+    ],
+)
+
+modular_cc_test(
     name = "GraphCaptureMultiDeviceTest",
     size = "medium",
     srcs = ["GraphCaptureMultiDeviceTest.cpp"],

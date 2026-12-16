@@ -719,8 +719,7 @@ public:
   /// Set the launch trace recorded for the device graph.
   void setLaunchTrace(std::vector<KernelLaunchMetadata> baselineLaunchTrace);
 
-  /// Take ownership of the graph's output async values so their stable backing
-  /// memory lives as long as the graph that references it. Transferred in by
+  /// Take ownership of the graph's output async values. Transferred in by
   /// `DeviceGraphBuilder::instantiate()`.
   void setOutputs(SmallVector<AsyncRT::AnyAsyncValueRef> outputs) {
     outputs_ = std::move(outputs);
