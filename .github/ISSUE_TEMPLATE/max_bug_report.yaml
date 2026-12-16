@@ -11,45 +11,34 @@
 # limitations under the License.
 ##===----------------------------------------------------------------------===##
 
+# Filing without the web form (gh CLI, API, or an agent)? Copy the questions
+# from `value` below into the issue body and answer each one briefly.
+
 name: MAX bug report
-description: Create a bug report to help us improve MAX
-title: "[BUG]: "
+description: Report a bug in MAX models, serving, the Python APIs, or kernels
+title: "[BUG] "
 labels:
-  - "bug,max,needs: triage"
+  - bug
+  - max
+  - "needs: triage"
 body:
-  - type: markdown
-    attributes:
-      value: |
-        Thanks for taking the time to fill out a bug report!
-
-        Please provide a descriptive title above and fill in the following fields.
-
   - type: textarea
-    id: Description
+    id: description
     attributes:
-      label: Bug description
-      description: Describe the bug you encountered and what you expected to happen.
+      label: Description
+      description: >-
+        Answer each question briefly, adding detail only where it helps
+        someone reproduce the bug. If an AI tool helped, keep to what you've
+        checked yourself.
+      value: |
+        - What happened, and what did you expect to happen?
+
+        - What's the smallest code, command, or request that reproduces it? Link a [gist](https://gist.github.com/) if it's long.
+
+        - What was the full output or error?
+
+        - What does `max --version` print?
+
+        - What OS, CPU, GPU, and driver are you on?
     validations:
       required: true
-
-  - type: textarea
-    id: Steps
-    attributes:
-      label: Steps to reproduce
-      description: Provide the specific steps to reproduce the issue.
-      value: |
-        - Include relevant code snippet or link to code that did not work as expected.
-        - If applicable, add screenshots to help explain the problem.
-        - Include anything else that might help us debug the issue.
-    validations:
-      required: true
-
-  - type: textarea
-    id: Context
-    attributes:
-      label: System information
-      description: What version of MAX are you using?
-      value: |
-        - Provide the system information by running `pixi info`.
-        - Provide version information for MAX (includes Mojo) by pasting the output of `pixi list max`.
-      render: shell

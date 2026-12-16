@@ -73,16 +73,23 @@ __all__ = [
     "Llama3Config",
     "create_rope_embedding",
     "dflash2_draft_width",
+    "draft_cache_window",
     "parse_dflash2_draft_hf_config",
 ]
 
-DRAFT_SLIDING_WINDOW = 2048
-"""Positions the drafter can attend to, from the checkpoint's config.
 
-The draft KV leaf is bounded at this rather than at the target's context: the
-drafter's mask is windowed, so nothing older is ever read, and the leaf's cost
-becomes a per-slot constant instead of scaling with ``--max-length``.
-"""
+def draft_cache_window(huggingface_config: AutoConfig) -> int | None:
+    """Returns the window the draft's KV cache keeps.
+
+    That is the checkpoint's ``sliding_window`` when every layer's mask
+    applies it, as every layer does without ``layer_types``. A
+    ``full_attention`` layer reads the whole context, and so does a
+    checkpoint with no window: the cache then keeps it all (``None``).
+    """
+    layer_types = getattr(huggingface_config, "layer_types", None) or ()
+    if "full_attention" in layer_types:
+        return None
+    return getattr(huggingface_config, "sliding_window", None)
 
 
 def create_rope_embedding(

@@ -62,7 +62,7 @@ from max.nn.legacy.transformer.distributed_transformer import (
 from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 from max.tree import Tree
 
-from ..deepseekV3.deepseekV3 import (
+from ..deepseekV3_common.deepseekV3 import (
     deepseek_logits_postprocess,
     deepseekV3_input_tree,
 )
@@ -225,6 +225,7 @@ class DeepseekV3_2DecoderLayer(Module):
             "index_topk": config.index_topk,
             "skip_topk": skip_topk,
             "indexer_rope_interleave": config.indexer_rope_interleave,
+            "deterministic": config.deterministic,
         }
 
         self.tp_attention = num_devices > 1 and config.data_parallel_degree == 1

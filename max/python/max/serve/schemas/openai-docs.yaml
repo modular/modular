@@ -18,16 +18,8 @@ paths:
         [Open Responses](https://huggingface.co/blog/open-responses)
         specification.
 
-        This endpoint is off by default. To enable it, add `responses` to the
-        `MAX_SERVE_API_TYPES` environment variable before you start the
-        server:
-
-        ```
-        export MAX_SERVE_API_TYPES='["openai","responses"]'
-        ```
-
-        Keep `openai` in the list, or the server doesn't serve the OpenAI
-        routes, such as `/v1/models` and `/v1/chat/completions`.
+        This endpoint is enabled automatically for image, video, and audio
+        generation models.
 
         This endpoint doesn't support streaming. If you set `stream` to
         `true`, the server returns a `422` error.
@@ -651,7 +643,7 @@ paths:
         Downloads an image that
         [`POST /v1/responses`](/rest-api/create-response) generated. The
         `image_url` field of that response holds the full URL of this
-        endpoint. This endpoint requires the `responses` API type.
+        endpoint.
 
         The file format matches `provider_options.image.output_format` in
         the request. If the request sets
@@ -709,7 +701,7 @@ paths:
         Downloads a video that
         [`POST /v1/responses`](/rest-api/create-response) generated. The
         `video_url` field of that response holds the full URL of this
-        endpoint. This endpoint requires the `responses` API type.
+        endpoint.
 
         If the request sets `provider_options.video.response_format` to
         `b64_json`, the response contains the video and the server doesn't
@@ -758,7 +750,7 @@ paths:
         Downloads audio that
         [`POST /v1/responses`](/rest-api/create-response) generated. The
         `audio_url` field of that response holds the full URL of this
-        endpoint. This endpoint requires the `responses` API type.
+        endpoint.
 
         The server keeps generated files on local disk until it shuts
         down. When the stored files exceed the limit that

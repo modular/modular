@@ -32,6 +32,15 @@ set -eu
 EXE="$PWD/$1"; shift
 OUT="$PWD/$1"; shift
 XML="$PWD/$1"; shift
+# The toolchain's build environment comes as `--env=NAME=VALUE` arguments up
+# to `--`. @EXECROOT@ marks each path, which has to be absolute before the `cd`.
+while [ "$1" != "--" ]; do
+    entry="${1#--env=}"
+    value="${entry#*=}"
+    export "${entry%%=*}=${value//@EXECROOT@/$PWD}"
+    shift
+done
+shift
 SCRATCH="$OUT.scratch"
 mkdir -p "$OUT" "$SCRATCH/tmp" "$SCRATCH/derived"
 export MODULAR_RUNNING_TESTS=1
@@ -52,6 +61,9 @@ if ! "$EXE" "$@" > "$SCRATCH/record.log" 2>&1; then
 fi
 rm -rf "$SCRATCH"
 """
+
+def _execroot_piece(piece):
+    return "@EXECROOT@/" + piece.path if type(piece) == "File" else piece
 
 def _pytest_record_impl(ctx):
     targets = mojo_targets_from_toolchain(ctx)
@@ -81,6 +93,11 @@ def _pytest_record_impl(ctx):
         if key not in ctx.attr.strip_env
     }
 
+    # The record run compiles with the environment that this target's toolchain
+    # gives Mojo build actions. The producer's environment comes from the exec
+    # configuration, which resolves a different toolchain.
+    build_env = ctx.toolchains["@rules_mojo//:toolchain_type"].mojo_toolchain_info.preprocessed_build_env
+
     # Bazel shell-tokenizes a test's `args`, so the record run tokenizes the
     # same strings to see the argv the test sees: `"'a or b'"` is one `-k`
     # expression, not one with quotes in it.
@@ -98,12 +115,6 @@ def _pytest_record_impl(ctx):
         outs.append(out)
         xmls.append(xml)
 
-        args = ctx.actions.args()
-        args.add(binary.executable)
-        args.add(out.path)
-        args.add(xml.path)
-        args.add_all(pytest_args)
-
         # Through the environment rather than the command line, so
         # `pytest_runner.py` shards exactly as it does under `bazel test`.
         shard_env = {
@@ -111,27 +122,57 @@ def _pytest_record_impl(ctx):
             "TEST_SHARD_INDEX": str(index),
         } if ctx.attr.shards > 1 else {}
 
+        action_env = env | {
+            "PRECOMPILE_MEFS_MODE": "record",
+            "PRECOMPILE_MEFS_ACCELERATOR": targets.accelerator,
+            "PRECOMPILE_MEFS_CPU_TARGET": targets.cpu_target,
+            "TEST_TARGET": ctx.attr.test_label,
+            # A build action has no network, and the executors mount the
+            # shared HuggingFace cache read-only, so a test that resolves a
+            # model resolves it offline or not at all.
+            "HF_HUB_OFFLINE": "1",
+            "TRANSFORMERS_NO_ADVISORY_WARNINGS": "1",
+            # The worker may hold accelerators this record run must not
+            # find: the whole point is to compile as if it had none.
+            "CUDA_VISIBLE_DEVICES": "",
+            "HIP_VISIBLE_DEVICES": "",
+        } | shard_env | ctx.attr.env
+
+        # A variable the test or this rule sets wins over the toolchain's.
+        record_build_env = {
+            key: pieces
+            for key, pieces in build_env.items()
+            if key not in action_env
+        }
+
+        args = ctx.actions.args()
+        args.add(binary.executable)
+        args.add(out.path)
+        args.add(xml.path)
+        for key, pieces in sorted(record_build_env.items()):
+            args.add_joined(
+                pieces,
+                join_with = "",
+                map_each = _execroot_piece,
+                format_joined = "--env=" + key.replace("%", "%%") + "=%s",
+                omit_if_empty = False,
+            )
+        args.add("--")
+        args.add_all(pytest_args)
+
         ctx.actions.run_shell(
             command = _RECORD_SH,
             arguments = [args],
+            inputs = [
+                piece
+                for pieces in record_build_env.values()
+                for piece in pieces
+                if type(piece) == "File"
+            ],
             tools = [binary],
             use_default_shell_env = True,
             outputs = [out, xml],
-            env = env | {
-                "PRECOMPILE_MEFS_MODE": "record",
-                "PRECOMPILE_MEFS_ACCELERATOR": targets.accelerator,
-                "PRECOMPILE_MEFS_CPU_TARGET": targets.cpu_target,
-                "TEST_TARGET": ctx.attr.test_label,
-                # A build action has no network, and the executors mount the
-                # shared HuggingFace cache read-only, so a test that resolves a
-                # model resolves it offline or not at all.
-                "HF_HUB_OFFLINE": "1",
-                "TRANSFORMERS_NO_ADVISORY_WARNINGS": "1",
-                # The worker may hold accelerators this record run must not
-                # find: the whole point is to compile as if it had none.
-                "CUDA_VISIBLE_DEVICES": "",
-                "HIP_VISIBLE_DEVICES": "",
-            } | shard_env | ctx.attr.env,
+            env = action_env,
             mnemonic = "PrecompileMefs",
             progress_message = "Recording MEFs for %{label} shard " +
                                str(index + 1) + " of " + str(ctx.attr.shards),

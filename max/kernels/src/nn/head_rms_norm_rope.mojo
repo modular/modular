@@ -139,7 +139,7 @@ def _batch_of(offsets: In[DType.uint32], batch: Int, token: Int) -> Int:
         bisect_right(
             batch,
             token,
-            lambda i {offsets}: Int(offsets[unsafe_offset=i]),
+            lambda i {offsets}: Int(offsets.unsafe_offset(i)[]),
         )
         - 1,
         0,
@@ -173,9 +173,9 @@ def qk_lane[
     var head = row % heads
     var bi = _batch_of(a.offsets, Int(a.batch), token)
     var pos = (
-        Int(a.cache_lengths[unsafe_offset=bi])
+        Int(a.cache_lengths.unsafe_offset(bi)[])
         + token
-        - Int(a.offsets[unsafe_offset=bi])
+        - Int(a.offsets.unsafe_offset(bi)[])
     )
     var x = a.qkv.unsafe_offset(
         token * Int(a.qkv_stride) + head * HEAD_DIM + d
@@ -187,7 +187,9 @@ def qk_lane[
     # Every lane shuffles: a warp mixes K and V rows.
     var partner = n if poison == 3 else warp.shuffle_xor(n, LANES // 2)
     var at = pos + Int(poison == 2 and head >= n_q)
-    var page = Int(a.lut[unsafe_offset=bi * Int(a.lut_cols) + at // page_size])
+    var page = Int(
+        a.lut.unsafe_offset(bi * Int(a.lut_cols) + at // page_size)[]
+    )
     var kv = (
         (page * Int(a.page_rows) + at % page_size) * n_kv * HEAD_DIM
         + (head - n_q) % n_kv * HEAD_DIM

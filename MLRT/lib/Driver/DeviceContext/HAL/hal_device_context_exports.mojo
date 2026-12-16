@@ -123,7 +123,7 @@ def _alloc_cstr(msg: String) -> Pointer[c_char, MutUntrackedOrigin]:
     var n = msg.find("\0").or_else(msg.byte_length())
     var p = alloc(Layout[UInt8](length=n + 1)).unsafe_leak()
     unsafe_memcpy(dest=p, src=msg.unsafe_ptr(), count=n)
-    p[unsafe_offset=n] = 0
+    p.unsafe_offset(n)[] = 0
     return p.unsafe_bitcast[c_char]()
 
 

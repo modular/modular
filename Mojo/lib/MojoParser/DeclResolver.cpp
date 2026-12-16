@@ -2360,12 +2360,12 @@ StringAttr DeclResolver::getMangledName(StringAttr baseName, ASTDecl &container,
     switch (convention) {
     case ArgConvention::Unresolved:
       llvm_unreachable("unresolved convention in a resolved signature");
-    case ArgConvention::OwnedReg:
-      llvm_unreachable("not used by the parser");
     case ArgConvention::PackImmMem:
     case ArgConvention::PackMut:
     case ArgConvention::PackOwnedMem:
       llvm_unreachable("pack arguments are mangled above");
+    case ArgConvention::OwnedReg:
+    case ArgConvention::DeinitReg:
     case ArgConvention::OwnedMem:
     case ArgConvention::DeinitMem:
       mangledName += '$';

@@ -198,20 +198,23 @@ def bench_allgather[
     comptime InTileType = TileTensor[
         dtype, type_of(row_major(lengths[0])), ImmAnyOrigin
     ]
-    var tt_in = Array[InTileType, ngpus](uninitialized=True)
+    var tt_in = Array[InTileType, ngpus](
+        fill_with=lambda i: TileTensor(
+            cb_inputs[i].offset_ptr(0), row_major(lengths[i])
+        ).as_imm()
+    )
 
     comptime OutTileType = TileTensor[
         dtype, type_of(row_major(lengths[0])), MutAnyOrigin
     ]
-    var tt_out = Array[OutTileType, ngpus * ngpus](uninitialized=True)
+    var tt_out = Array[OutTileType, ngpus * ngpus](
+        fill_with=lambda i {ref}: OutTileType(
+            ptr=out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
+            layout=row_major(lengths[i % ngpus]),
+        )
+    )
 
     for gpu_idx in range(ngpus):
-        comptime for src_idx in range(ngpus):
-            var flat_idx = gpu_idx * ngpus + src_idx
-            tt_out[flat_idx] = TileTensor(
-                out_bufs_list[flat_idx],
-                row_major(lengths[src_idx]),
-            )
         list_of_ctx[gpu_idx].synchronize()
 
     @inline(.always)

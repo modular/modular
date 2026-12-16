@@ -23,7 +23,6 @@ cast to fp32. The final norm itself is verified in
 from __future__ import annotations
 
 import numpy as np
-import pytest
 from max.driver import Accelerator
 from max.dtype import DType
 from max.nn.outputs import ReturnLogits
@@ -47,7 +46,6 @@ def _reference_project(
     return h.astype(np.float64) @ lm_head_weight.astype(np.float64).T
 
 
-@pytest.mark.compile_on_gpu("the interpreter has no gather with uint32 indices")
 def test_last_token_matches_independent_reference() -> None:
     """``ReturnLogits.LAST_TOKEN`` (the default, and the common serving
     path): gathers each sequence's last row, projects, casts to fp32. The
@@ -97,7 +95,6 @@ def test_last_token_matches_independent_reference() -> None:
     assert rel_error < 1e-2, f"last-token logits diverge: rel_error={rel_error}"
 
 
-@pytest.mark.compile_on_gpu("the interpreter has no gather with uint32 indices")
 def test_all_matches_independent_reference() -> None:
     """``ReturnLogits.ALL``: every token projected, not just the last one
     per sequence."""

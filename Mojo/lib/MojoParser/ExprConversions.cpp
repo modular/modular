@@ -56,10 +56,10 @@ using namespace LIT;
 // differences and extracting the pointee types to compare.
 bool checkConventionsConvertible(ArgConvention expectedConv,
                                  ArgConvention actualConv) {
-  // DeinitMem is the same as OwnedMem, so we can convert between them.
-  if (expectedConv == ArgConvention::DeinitMem)
+  // The owned conventions differ in representation, not ownership.
+  if (isDeinitArgument(expectedConv) || expectedConv == ArgConvention::OwnedReg)
     expectedConv = ArgConvention::OwnedMem;
-  if (actualConv == ArgConvention::DeinitMem)
+  if (isDeinitArgument(actualConv) || actualConv == ArgConvention::OwnedReg)
     actualConv = ArgConvention::OwnedMem;
 
   // Check the argument convention, reconciling allowed differences and
@@ -105,6 +105,7 @@ bool checkConventionsConvertible(ArgConvention expectedConv,
       return false;
     break;
 
+  case ArgConvention::DeinitReg:
   case ArgConvention::DeinitMem:
   case ArgConvention::ByRefResult:
     llvm_unreachable("`byref_result` was already handled");
@@ -487,8 +488,10 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
     switch (convForActual) {
     case ArgConvention::Unresolved:
       llvm_unreachable("unresolved convention in a resolved signature");
+    case ArgConvention::DeinitReg:
     case ArgConvention::OwnedReg:
-      llvm_unreachable("not used by the mojo parser");
+      value = SRValue(argForActual);
+      break;
     case ArgConvention::ByRefResult:
     case ArgConvention::ByRefError:
       continue; // Ignore this, it will be assigned to later.
@@ -503,7 +506,7 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
       value = MRValue(argForActual);
       break;
     case ArgConvention::ImmReg:
-      value = SRValue(argForActual);
+      value = SBValue(argForActual);
       break;
     case ArgConvention::ImmMem:
     case ArgConvention::PackImmMem:
@@ -1301,6 +1304,11 @@ canZeroCostConvertImpl(ASTType sugaredFromType, ASTType sugaredToType,
       sugarIsa<NonStructTypeType>(toType))
     return TriBool::yes();
 
+  // Any thin function, parametric or not, upcasts to `!kgen.any_fn_ptr`.
+  if (sugarIsa<AnyFnPtrType>(toType) &&
+      FnOrFnLiteralTypeGeneratorType::tryGet(fromType))
+    return TriBool::yes();
+
   // Check for param type conversions.
   if (auto fromParamType = sugarDynCast<ParamType>(fromType))
     if (auto toParamType = sugarDynCast<ParamType>(toType))
@@ -1797,8 +1805,12 @@ PValue IREmitter::emitZeroCostConvert(PValue value, ASTType toType,
     return TypeParamAttr::get(ASTType(value), toType);
 
   if (auto actual = sugarDynCast<FnLiteralTypeGeneratorType>(value.getType()))
-    if (auto expected = sugarDynCast<FnTypeGeneratorType>(toType))
-      return ParamOperatorAttr::getRebind(actual.getFuncSymbolAttr(), expected);
+    if (sugarIsa<FnTypeGeneratorType, AnyFnPtrType>(toType))
+      return ParamOperatorAttr::getRebind(actual.getFuncSymbolAttr(), toType);
+
+  if (auto actual = sugarDynCast<FnTypeGeneratorType>(value.getType()))
+    if (sugarIsa<AnyFnPtrType>(toType))
+      return ParamOperatorAttr::getRebind(value, toType);
 
   // Shedding a generator body constraint requires BindParams discharge so the
   // value's own type drops the obligation. Instead of figuring out which subset

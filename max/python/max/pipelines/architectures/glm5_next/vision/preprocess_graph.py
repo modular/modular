@@ -30,12 +30,16 @@ from __future__ import annotations
 from collections import OrderedDict
 
 import numpy as np
+from max import functional as F
+from max.driver import CPU
 from max.dtype import DType
-from max.graph import DeviceRef, Dim, DimLike, TensorValue, ops
+from max.graph import Dim, DimLike
+from max.nn import Module
 from max.nn.legacy.graph_groups import VisionHostMax, VisionRows, VisionSegments
-from max.nn.legacy.layer import Module
+from max.tensor import Tensor
 
 from .image_processor import Glm5NextPatchifier
+from .preprocess import _broadcast_to, _resize_bicubic
 
 __all__ = ["Glm5NextVideoPreprocess"]
 
@@ -43,17 +47,17 @@ _CHANNELS = 3
 _LEVELS = 256
 
 
-def _zeros(shape: list[TensorValue], out_dims: list[DimLike]) -> TensorValue:
+def _zeros(shape: list[Tensor], out_dims: list[DimLike]) -> Tensor:
     """Returns uint8 zeros of a runtime ``shape``, typed as ``out_dims``."""
-    cpu = DeviceRef.CPU()
-    return ops.broadcast_to(
-        ops.constant(0, DType.uint8, cpu),
-        ops.concat([value.reshape([1]) for value in shape]),
+    zero = F.constant(0, DType.uint8, CPU())
+    return _broadcast_to(
+        zero,
+        F.concat([value.reshape([1]) for value in shape], axis=0),
         out_dims=out_dims,
     )
 
 
-class _Glm5NextPreprocess(Module):
+class _Glm5NextPreprocess(Module[..., OrderedDict[str, object]]):
     """Resizes, pads, normalizes and patchifies a temporal patch.
 
     Args:
@@ -62,7 +66,6 @@ class _Glm5NextPreprocess(Module):
     """
 
     def __init__(self, processor: Glm5NextPatchifier) -> None:
-        super().__init__()
         self.patch_size = processor.patch_size
         self.temporal_patch_size = processor.temporal_patch_size
         self.merge_size = processor.merge_size
@@ -81,8 +84,8 @@ class _Glm5NextPreprocess(Module):
         self.levels = levels.reshape(-1)
 
     def _resize_and_pad(
-        self, rgb: TensorValue, content: TensorValue, canvas: TensorValue
-    ) -> TensorValue:
+        self, rgb: Tensor, content: Tensor, canvas: Tensor
+    ) -> Tensor:
         """Resizes frames to ``content`` and zero-pads them up to ``canvas``.
 
         Args:
@@ -96,15 +99,15 @@ class _Glm5NextPreprocess(Module):
             ``-mean / std``.
         """
         frames = rgb.shape[0]
-        resized = ops.resize_bicubic(
+        resized = _resize_bicubic(
             rgb,
-            ops.concat([ops.shape_to_tensor([frames, _CHANNELS]), content]),
+            F.concat([F.shape_to_tensor([frames, _CHANNELS]), content], axis=0),
             antialias=True,
             out_dims=[frames, _CHANNELS, "content_height", "content_width"],
         )
-        depth = ops.shape_to_tensor([frames, _CHANNELS])
+        depth = F.shape_to_tensor([frames, _CHANNELS])
         rows, columns = content[0], content[1]
-        padded = ops.concat(
+        padded = F.concat(
             [
                 resized,
                 _zeros(
@@ -113,11 +116,13 @@ class _Glm5NextPreprocess(Module):
                 ),
             ],
             axis=3,
-        ).rebind(
+        )
+        padded = F.rebind(
+            padded,
             [frames, _CHANNELS, "content_height", "canvas_width"],
             message="the content must fit the canvas",
         )
-        padded = ops.concat(
+        padded = F.concat(
             [
                 padded,
                 _zeros(
@@ -126,7 +131,9 @@ class _Glm5NextPreprocess(Module):
                 ),
             ],
             axis=2,
-        ).rebind(
+        )
+        padded = F.rebind(
+            padded,
             [frames, _CHANNELS, "canvas_height", "canvas_width"],
             message="the content must fit the canvas",
         )
@@ -134,27 +141,25 @@ class _Glm5NextPreprocess(Module):
             Dim(side) // self.factor * self.factor
             for side in ("canvas_height", "canvas_width")
         )
-        return padded.rebind(
+        return F.rebind(
+            padded,
             [frames, _CHANNELS, canvas_height, canvas_width],
             message=f"the canvas sides must be multiples of {self.factor}",
         )
 
-    def _normalize(self, padded: TensorValue) -> TensorValue:
+    def _normalize(self, padded: Tensor) -> Tensor:
         """Returns ``padded``'s pixels normalized to float32."""
-        cpu = DeviceRef.CPU()
         # A level's value in its channel's run of the table.
-        offsets = ops.constant(
+        offsets = F.constant(
             np.arange(_CHANNELS, dtype=np.int32).reshape(1, _CHANNELS, 1, 1)
             * _LEVELS,
             DType.int32,
-            cpu,
+            CPU(),
         )
-        table = ops.constant(self.levels, DType.float32, cpu)
-        return ops.gather(table, padded.cast(DType.int32) + offsets, axis=0)
+        table = F.constant(self.levels, DType.float32, CPU())
+        return F.gather(table, padded.cast(DType.int32) + offsets, axis=0)
 
-    def _tower_inputs(
-        self, normalized: TensorValue
-    ) -> OrderedDict[str, object]:
+    def _tower_inputs(self, normalized: Tensor) -> OrderedDict[str, object]:
         """Returns the tower's input tree for one temporal patch.
 
         Args:
@@ -163,7 +168,6 @@ class _Glm5NextPreprocess(Module):
         patch = self.patch_size
         merge = self.merge_size
         temporal = self.temporal_patch_size
-        cpu = DeviceRef.CPU()
         _, _, canvas_height, canvas_width = normalized.shape
         blocks_h = canvas_height // (patch * merge)
         blocks_w = canvas_width // (patch * merge)
@@ -190,12 +194,12 @@ class _Glm5NextPreprocess(Module):
 
         merged: list[Dim | int] = [blocks_h, blocks_w, merge, merge]
 
-        def ids(side: Dim, shape: list[Dim | int]) -> TensorValue:
+        def ids(side: Dim, shape: list[Dim | int]) -> Tensor:
             # Each patch's row or column, laid out like the rows above.
-            positions = ops.range(0, side, 1, dtype=DType.int32, device=cpu)
-            return ops.broadcast_to(positions.reshape(shape), merged)
+            positions = F.range(0, side, 1, dtype=DType.int32, device=CPU())
+            return _broadcast_to(positions.reshape(shape), merged)
 
-        rot_pos_ids = ops.stack(
+        rot_pos_ids = F.stack(
             [
                 ids(grid_h, [blocks_h, 1, merge, 1]),
                 ids(grid_w, [1, blocks_w, 1, merge]),
@@ -204,15 +208,16 @@ class _Glm5NextPreprocess(Module):
         ).reshape([seq, 2])
         return OrderedDict(
             patches=VisionRows(
-                pixel_values=pixel_values, rot_pos_ids=rot_pos_ids
+                pixel_values=(pixel_values,),
+                rot_pos_ids=(rot_pos_ids,),
             ),
             segments=VisionSegments(
-                input_row_offsets=ops.shape_to_tensor([0, seq]).cast(
-                    DType.uint32
+                input_row_offsets=(
+                    F.shape_to_tensor([0, seq]).cast(DType.uint32),
                 )
             ),
             segment_bound=VisionHostMax(
-                max_seqlen=ops.shape_to_tensor([seq]).cast(DType.uint32)
+                max_seqlen=(F.shape_to_tensor([seq]).cast(DType.uint32),)
             ),
         )
 
@@ -231,8 +236,8 @@ class Glm5NextVideoPreprocess(_Glm5NextPreprocess):
         processor: The checkpoint's video processor.
     """
 
-    def __call__(
-        self, frames: TensorValue, sizes: TensorValue
+    def forward(
+        self, frames: Tensor, sizes: Tensor
     ) -> OrderedDict[str, object]:
         """Returns the tower's input tree for one temporal patch."""
         content, canvas = sizes[0], sizes[1]

@@ -28,11 +28,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _tiny_draft import tiny_draft
 from max import functional as F
-from max.driver import CPU
 from max.dtype import DType
-from max.graph import DeviceRef
-from max.nn.kv_cache import MHAKVCacheParams
 from max.pipelines.architectures.dspark_qwen3.dspark_qwen3 import (
     DSparkQwen3,
     DSparkQwen3DraftConfig,
@@ -42,7 +40,6 @@ from max.pipelines.architectures.dspark_qwen3.weight_adapters import (
     dspark_qwen3_weight_rules,
     expected_draft_weight_names,
 )
-from max.tensor import default_dtype
 
 _MANIFEST = json.loads(
     (Path(__file__).parent / "testdata" / "dspark_checkpoint.json").read_text()
@@ -79,21 +76,7 @@ CONFIG = DSparkQwen3DraftConfig(
 def _draft(config: DSparkQwen3DraftConfig) -> DSparkQwen3:
     """Builds the draft module on the host, lazily, as the draft
     registration builds it: BF16 by default, one device."""
-    kv_params = MHAKVCacheParams(
-        dtype=DType.bfloat16,
-        n_kv_heads=config.num_key_value_heads,
-        head_dim=config.head_dim,
-        num_layers=config.num_hidden_layers,
-        devices=[DeviceRef.CPU()],
-    )
-    with F.lazy(), default_dtype(DType.bfloat16):
-        return DSparkQwen3(
-            config,
-            kv_params,
-            num_devices=1,
-            max_seq_len=4096,
-            device=CPU(),
-        )
+    return tiny_draft(config)
 
 
 def _declared(module: DSparkQwen3) -> dict[str, tuple[DType, tuple[int, ...]]]:

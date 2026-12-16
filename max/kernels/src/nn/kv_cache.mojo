@@ -24,11 +24,7 @@ from max.gpu import (
     thread_idx,
 )
 from max.gpu.primitives.warp import shuffle_xor
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceBuffer, DeviceContext
 from max.gpu.host.info import is_cpu, is_gpu
@@ -742,9 +738,11 @@ def fused_qk_rms_norm_ragged_paged[
             input_row_offsets,
             Int32(q_num_heads),
             Int32(cols),
-            grid_dim=rows,
-            block_dim=block_dim_value,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=rows,
+                block_dim=block_dim_value,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -1269,10 +1267,12 @@ def fused_qk_rms_norm_rope_ragged_paged[
             input_row_offsets,
             Int32(q_num_heads),
             Int32(cols),
+            execution_config=pdl_launch_config(
+                grid_dim=rows,
+                block_dim=block_dim_value,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(q_input_fn,),
-            grid_dim=rows,
-            block_dim=block_dim_value,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 
@@ -1722,10 +1722,12 @@ def fused_dual_qk_rms_norm_rope_ragged_paged[
             Int32(q_main_num_heads),
             Int32(q_index_num_heads),
             Int32(cols),
+            execution_config=pdl_launch_config(
+                grid_dim=rows,
+                block_dim=block_dim_value,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(main_q_input_fn, index_q_input_fn),
-            grid_dim=rows,
-            block_dim=block_dim_value,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 
@@ -3008,6 +3010,11 @@ def fused_dual_qk_rms_norm_rope_nvfp4_ragged_paged[
                     Int32(q_index_num_heads),
                     Int32(q_pairs_per_task),
                     Int32(q_tasks),
+                    execution_config=pdl_launch_config(
+                        grid_dim=ceildiv(tasks, _NVFP4_QK_WARP_WARPS),
+                        block_dim=warp_size * _NVFP4_QK_WARP_WARPS,
+                        pdl_level=PDLLevel.ON,
+                    ),
                     host_args=(
                         q_main_input_fn,
                         k_main_input_fn,
@@ -3015,9 +3022,6 @@ def fused_dual_qk_rms_norm_rope_nvfp4_ragged_paged[
                         q_index_input_fn,
                         k_index_input_fn,
                     ),
-                    grid_dim=ceildiv(tasks, _NVFP4_QK_WARP_WARPS),
-                    block_dim=warp_size * _NVFP4_QK_WARP_WARPS,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
                 return
 
@@ -3084,6 +3088,11 @@ def fused_dual_qk_rms_norm_rope_nvfp4_ragged_paged[
             input_row_offsets,
             Int32(q_main_num_heads),
             Int32(q_index_num_heads),
+            execution_config=pdl_launch_config(
+                grid_dim=rows,
+                block_dim=warp_size * warps_per_block,
+                pdl_level=PDLLevel.ON,
+            ),
             host_args=(
                 q_main_input_fn,
                 k_main_input_fn,
@@ -3091,9 +3100,6 @@ def fused_dual_qk_rms_norm_rope_nvfp4_ragged_paged[
                 q_index_input_fn,
                 k_index_input_fn,
             ),
-            grid_dim=rows,
-            block_dim=warp_size * warps_per_block,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 

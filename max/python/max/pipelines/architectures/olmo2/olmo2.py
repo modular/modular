@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Build an Olmo2 model that uses continuous or paged kv-caching."""
+"""Build an Olmo2 model that uses paged kv-caching."""
 
 import functools
 from collections.abc import Callable

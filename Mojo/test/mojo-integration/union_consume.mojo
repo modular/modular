@@ -14,8 +14,7 @@
 # RUN: %mojo %s | FileCheck %s
 
 # Checks:
-# 1. Copy the payload elements of a consumed `enum` or `union`, at every
-#    payload size and below the payload, in a `match`, an `if case` and a
+# 1. Move payload elements of a consumed union in `match`, `if case`, and
 #    `while case`.
 # 2. Move a binding of the whole subject and of a direct element of a tuple
 #    subject.
@@ -23,8 +22,6 @@
 #    fails destroys its copy and leaves the subject whole.
 # 4. Keep `main`'s move for a hand-written `EnumLike` conformer: a payload
 #    that is only `Movable` still binds with `var`.
-# TODO(MOCO-5454): Move payload elements out once moving a part out of a
-# value is sound.
 
 
 struct Tracked(ImplicitlyCopyable, Movable):
@@ -69,10 +66,8 @@ def show(u: WholeU):
 def consume_var(var u: U):
     # CHECK-LABEL: == var
     print("== var")
-    # CHECK-NEXT: copy 1 1001
+    # CHECK-NEXT: bound 1
     # CHECK-NEXT: destroy 1
-    # CHECK-NEXT: bound 1001
-    # CHECK-NEXT: destroy 1001
     match u^:
         case .t(var x):
             print("bound", x.id)
@@ -84,13 +79,9 @@ def consume_var(var u: U):
 def consume_two_vars(var u: U):
     # CHECK-LABEL: == two vars
     print("== two vars")
-    # CHECK-NEXT: copy 2 1002
-    # CHECK-NEXT: copy 3 1003
-    # CHECK-NEXT: destroy 2
+    # CHECK-NEXT: bound 2 3
     # CHECK-NEXT: destroy 3
-    # CHECK-NEXT: bound 1002 1003
-    # CHECK-NEXT: destroy 1003
-    # CHECK-NEXT: destroy 1002
+    # CHECK-NEXT: destroy 2
     match u^:
         case .two(var a, var b):
             print("bound", a.id, b.id)
@@ -102,10 +93,8 @@ def consume_two_vars(var u: U):
 def consume_nested(var u: U):
     # CHECK-LABEL: == nested
     print("== nested")
-    # CHECK-NEXT: copy 8 1008
+    # CHECK-NEXT: bound 8
     # CHECK-NEXT: destroy 8
-    # CHECK-NEXT: bound 1008
-    # CHECK-NEXT: destroy 1008
     match u^:
         case .inner(.t(var x)):
             print("bound", x.id)
@@ -195,10 +184,8 @@ def consume_guarded(var u: U):
     print("== guarded")
     # CHECK-NEXT: copy 60 1060
     # CHECK-NEXT: destroy 1060
-    # CHECK-NEXT: copy 60 1060
+    # CHECK-NEXT: second 60
     # CHECK-NEXT: destroy 60
-    # CHECK-NEXT: second 1060
-    # CHECK-NEXT: destroy 1060
     match u^:
         case .t(var x) if x.id < 100:
             print("first", x.id)
@@ -212,10 +199,8 @@ def consume_guarded(var u: U):
 def consume_if_case():
     # CHECK-LABEL: == if case
     print("== if case")
-    # CHECK-NEXT: copy 30 1030
+    # CHECK-NEXT: if bound 30
     # CHECK-NEXT: destroy 30
-    # CHECK-NEXT: if bound 1030
-    # CHECK-NEXT: destroy 1030
     if case .t(var x) = U.t(Tracked(30)):
         print("if bound", x.id)
     # CHECK-NOT: {{copy|destroy}}
@@ -230,14 +215,10 @@ def next_t(i: Int) -> U:
 def consume_while_case():
     # CHECK-LABEL: == while case
     print("== while case")
-    # CHECK-NEXT: copy 40 1040
+    # CHECK-NEXT: while bound 40
     # CHECK-NEXT: destroy 40
-    # CHECK-NEXT: while bound 1040
-    # CHECK-NEXT: destroy 1040
-    # CHECK-NEXT: copy 41 1041
+    # CHECK-NEXT: while bound 41
     # CHECK-NEXT: destroy 41
-    # CHECK-NEXT: while bound 1041
-    # CHECK-NEXT: destroy 1041
     var i = 0
     while case .t(var x) = next_t(i):
         print("while bound", x.id)
@@ -252,6 +233,26 @@ struct MoveOnly(Movable):
 
     def __init__(out self, x: Int):
         self.x = x
+
+
+union Mixed(Movable):
+    case none()
+    case three(MoveOnly, MoveOnly, Tracked)
+
+
+def consume_moveonly_payload(var value: Mixed):
+    # CHECK-LABEL: == move-only union payload
+    print("== move-only union payload")
+    # CHECK-NEXT: destroy 93
+    # CHECK-NEXT: move-only 91 92
+    # CHECK-NOT: {{copy|destroy}}
+    match value^:
+        case .none():
+            print("unexpected empty payload")
+        case .three(var first, var second, _):
+            var a = first^
+            var b = second^
+            print("move-only", a.x, b.x)
 
 
 def make_moveonly() -> Optional[MoveOnly]:
@@ -283,4 +284,7 @@ def main():
     consume_guarded(U.t(Tracked(60)))
     consume_if_case()
     consume_while_case()
+    consume_moveonly_payload(
+        Mixed.three(MoveOnly(91), MoveOnly(92), Tracked(93))
+    )
     consume_optional_moveonly(make_moveonly())

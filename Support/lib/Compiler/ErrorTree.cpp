@@ -171,6 +171,9 @@ InFlightDiagnostic ErrorTree::emit(
     function_ref<InFlightDiagnostic(Location)> emitError, StringRef callSiteMsg,
     bool emitPrelude,
     std::optional<mlir::DiagnosticEngine::HandlerID> diagHandlerID) && {
+  // TODO(MOCO-5728): The trace prints a note for every frame. Cap its length
+  // through shared diagnostic options.
+
   // Try to compress recursive errors. To provide a root, start iterating from
   // the first child.
   for (ErrorTree &cause : causes) {

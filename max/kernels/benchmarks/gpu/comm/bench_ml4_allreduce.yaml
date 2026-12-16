@@ -1,0 +1,32 @@
+##===----------------------------------------------------------------------===##
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+##===----------------------------------------------------------------------===##
+
+# The bf16 all-reduce of a 6144-wide model at decode on 8 GPUs, at
+# `rows x 6144 x 2 B` for 4, 8 and 32 rows (1, 2 and 8 sequences with 3 draft
+# tokens). A decode step runs about 155 of them. Each call is timed inside a
+# device graph over a producer kernel, with the algorithm the table picks (0)
+# and Lamport one-shot (3).
+name: bench_ml4_allreduce
+file: $KERNEL_BENCHMARKS_ROOT/gpu/comm/bench_allreduce_graph.mojo
+
+params:
+- dtype: [DType.bfloat16]
+  num_gpus: [8]
+  $num_bytes: "[49152, 98304, 393216]"
+  ALLREDUCE_FORCE_ALGORITHM: [0]
+
+- dtype: [DType.bfloat16]
+  num_gpus: [8]
+  $num_bytes: "[49152, 98304, 393216]"
+  ALLREDUCE_FORCE_ALGORITHM: [3]
+  ALLREDUCE_LAMPORT_SHOTS: [1]

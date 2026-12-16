@@ -56,7 +56,7 @@ trait Copyable(Movable):
 
     @stable(since="1.0")
     def __init__(out self, *, copy: Self):
-        """Create a new instance of the value by copying an existing one.
+        """Creates a new instance of the value by copying an existing one.
 
         Args:
             copy: The value to copy.

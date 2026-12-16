@@ -53,7 +53,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __lt__(self, rhs: IntLiteral[_]) -> Bool:
-        """Compare this IntLiteral to the RHS using LT comparison.
+        """Compares this IntLiteral to the RHS using LT comparison.
 
         Args:
             rhs: The other IntLiteral to compare against.
@@ -71,7 +71,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __le__(self, rhs: IntLiteral[_]) -> Bool:
-        """Compare this IntLiteral to the RHS using LE comparison.
+        """Compares this IntLiteral to the RHS using LE comparison.
 
         Args:
             rhs: The other IntLiteral to compare against.
@@ -90,7 +90,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __eq__(self, rhs: IntLiteral[_]) -> Bool:
-        """Compare this IntLiteral to the RHS using EQ comparison.
+        """Compares this IntLiteral to the RHS using EQ comparison.
 
         Args:
             rhs: The other IntLiteral to compare against.
@@ -108,7 +108,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __ne__(self, rhs: IntLiteral[_]) -> Bool:
-        """Compare this IntLiteral to the RHS using NE comparison.
+        """Compares this IntLiteral to the RHS using NE comparison.
 
         Args:
             rhs: The other IntLiteral to compare against.
@@ -126,7 +126,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __gt__(self, rhs: IntLiteral[_]) -> Bool:
-        """Compare this IntLiteral to the RHS using GT comparison.
+        """Compares this IntLiteral to the RHS using GT comparison.
 
         Args:
             rhs: The other IntLiteral to compare against.
@@ -144,7 +144,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __ge__(self, rhs: IntLiteral[_]) -> Bool:
-        """Compare this IntLiteral to the RHS using GE comparison.
+        """Compares this IntLiteral to the RHS using GE comparison.
 
         Args:
             rhs: The other IntLiteral to compare against.
@@ -163,7 +163,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __pos__(self) -> Self:
-        """Return +self.
+        """Returns +self.
 
         Returns:
             The +self value.
@@ -172,7 +172,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __neg__(self) -> type_of(0 - self):
-        """Return -self.
+        """Returns -self.
 
         Returns:
             The -self value.
@@ -181,7 +181,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __invert__(self) -> type_of(self ^ -1):
-        """Return ~self.
+        """Returns ~self.
 
         Returns:
             The ~self value.
@@ -201,7 +201,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
             `>> : !pop.int_literal`,
         ]
     ]:
-        """Return `self + rhs`.
+        """Returns `self + rhs`.
 
         Args:
             rhs: The value to add.
@@ -213,7 +213,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __add__(self, rhs: FloatLiteral) -> type_of(FloatLiteral(self) + rhs):
-        """Return `self + rhs`.
+        """Returns `self + rhs`.
 
         Args:
             rhs: The value to add.
@@ -235,7 +235,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
             `>> : !pop.int_literal`,
         ]
     ]:
-        """Return `self - rhs`.
+        """Returns `self - rhs`.
 
         Args:
             rhs: The value to subtract.
@@ -247,7 +247,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __sub__(self, rhs: FloatLiteral) -> type_of(FloatLiteral(self) - rhs):
-        """Return `self - rhs`.
+        """Returns `self - rhs`.
 
         Args:
             rhs: The value to subtract.
@@ -269,7 +269,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
             `>> : !pop.int_literal`,
         ]
     ]:
-        """Return `self * rhs`.
+        """Returns `self * rhs`.
 
         Args:
             rhs: The value to multiply with.
@@ -281,7 +281,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __mul__(self, rhs: FloatLiteral) -> type_of(FloatLiteral(self) * rhs):
-        """Return `self * rhs`.
+        """Returns `self * rhs`.
 
         Args:
             rhs: The value to multiply with.
@@ -295,7 +295,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
     def __truediv__(
         self, rhs: FloatLiteral
     ) -> type_of(FloatLiteral(self) / rhs):
-        """Return `self / rhs`.
+        """Returns `self / rhs`.
 
         Args:
             rhs: The value to divide with.
@@ -317,7 +317,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
             `>> : !pop.int_literal`,
         ]
     ] where (type_of(exp)() >= 0):
-        """Return the value raised to the power of the given positive exponent.
+        """Returns the value raised to the power of the given positive exponent.
 
         Args:
             exp: The exponent value.
@@ -345,7 +345,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
             ]
         ]()
     ) where (type_of(exp)() < 0):
-        """Return the value raised to the power of the given negative exponent.
+        """Returns the value raised to the power of the given negative exponent.
 
         Args:
             exp: The exponent value.
@@ -370,7 +370,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
             `>> : !pop.int_literal`,
         ]
     ]:
-        """Return `self // rhs`.
+        """Returns `self // rhs`.
 
         Args:
             rhs: The value to divide with.
@@ -392,7 +392,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
             `>> : !pop.int_literal`,
         ]
     ]:
-        """Return the remainder of self divided by rhs.
+        """Returns the remainder of self divided by rhs.
 
         Args:
             rhs: The value to divide on.
@@ -414,7 +414,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
             `>> : !pop.int_literal`,
         ]
     ]:
-        """Return `self << rhs`.
+        """Returns `self << rhs`.
 
         Args:
             rhs: The value to shift with.
@@ -436,7 +436,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
             `>> : !pop.int_literal`,
         ]
     ]:
-        """Return `self >> rhs`.
+        """Returns `self >> rhs`.
 
         Args:
             rhs: The value to shift with.
@@ -458,7 +458,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
             `>> : !pop.int_literal`,
         ]
     ]:
-        """Return `self & rhs`.
+        """Returns `self & rhs`.
 
         Args:
             rhs: The RHS value.
@@ -480,7 +480,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
             `>> : !pop.int_literal`,
         ]
     ]:
-        """Return `self ^ rhs`.
+        """Returns `self ^ rhs`.
 
         Args:
             rhs: The RHS value.
@@ -502,7 +502,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
             `>> : !pop.int_literal`,
         ]
     ]:
-        """Return `self | rhs`.
+        """Returns `self | rhs`.
 
         Args:
             rhs: The RHS value.
@@ -518,7 +518,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __bool__(self) -> Bool:
-        """Convert this IntLiteral to Bool.
+        """Converts this IntLiteral to Bool.
 
         Returns:
             False Bool value if the value is equal to 0 and True otherwise.
@@ -527,7 +527,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __int__(self) -> Int:
-        """Convert from IntLiteral to Int.
+        """Converts from IntLiteral to Int.
 
         Returns:
             The value as an integer of platform-specific width.
@@ -536,7 +536,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __ceil__(self) -> Self:
-        """Return the ceiling of the IntLiteral value, which is itself.
+        """Returns the ceiling of the IntLiteral value, which is itself.
 
         Returns:
             The IntLiteral value itself.
@@ -545,7 +545,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __floor__(self) -> Self:
-        """Return the floor of the IntLiteral value, which is itself.
+        """Returns the floor of the IntLiteral value, which is itself.
 
         Returns:
             The IntLiteral value itself.
@@ -554,7 +554,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
 
     @always_inline("builtin")
     def __trunc__(self) -> Self:
-        """Return the truncated of the IntLiteral value, which is itself.
+        """Returns the truncated IntLiteral value, which is itself.
 
         Returns:
             The IntLiteral value itself.
@@ -583,7 +583,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
     def __ceildiv__(
         self, denominator: IntLiteral
     ) -> type_of(-(self // -denominator)):
-        """Return the rounded-up result of dividing self by denominator.
+        """Returns the rounded-up result of dividing self by denominator.
 
 
         Args:
@@ -601,7 +601,7 @@ struct IntLiteral[value: __mlir_type.`!pop.int_literal`](
     @doc_hidden
     @always_inline("builtin")
     def __mlir_index__(self) -> __mlir_type.index:
-        """Convert from IntLiteral to index.
+        """Converts from IntLiteral to index.
 
         Returns:
             The corresponding __mlir_type.index value, interpreting as signed.

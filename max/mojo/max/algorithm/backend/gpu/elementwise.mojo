@@ -284,16 +284,16 @@ struct _ClcKernel[
                         _ = mbarrier_arrive_expect_tx_relaxed(mbar, Int32(16))
 
                     # Publish extracted values for all threads.
-                    canceled[unsafe_offset=0] = is_canceled
-                    next_tile[unsafe_offset=0] = ctaid
+                    canceled.unsafe_offset(0)[] = is_canceled
+                    next_tile.unsafe_offset(0)[] = ctaid
 
                 # Single barrier — all threads see broadcast values.
                 barrier()
 
-                if canceled[unsafe_offset=0] == 0:
+                if canceled.unsafe_offset(0)[] == 0:
                     break
 
-                tile_id = Int(next_tile[unsafe_offset=0])
+                tile_id = Int(next_tile.unsafe_offset(0)[])
 
             # Tail: only the first block handles remainder elements.
             if block_idx.x == 0 and thread_idx.x < self.unpacked_tail_length:

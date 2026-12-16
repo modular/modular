@@ -15,6 +15,32 @@ mo.graph @split_zero_axis(
   mo.output %res#0, %res#1 : !mo.tensor<[2, 4], f32>, !mo.tensor<[3, 4], f32>
 }
 
+// The symbolic pass lowers axis-0 splits to slices. Host slices that partition
+// axis 0 become one split again, and then a mogg.split.
+
+// CHECK: mo.graph @split_zero_axis_from_slices(%[[INPUT:[^:]*]]:
+// CHECK-NOT: mo.slice
+// CHECK: %[[RES:.*]]:2 = mogg.split(%[[INPUT]])
+// CHECK: mo.output %[[RES]]#0, %[[RES]]#1
+
+mo.graph @split_zero_axis_from_slices(
+  %input: !mo.tensor<[5, 4], f32>
+) -> (!mo.tensor<[2, 4], f32>, !mo.tensor<[3, 4], f32>) {
+  %start0 = mo.constant <#M.dense_array<0, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %stop0 = mo.constant <#M.dense_array<2, 9223372036854775807> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %start1 = mo.constant <#M.dense_array<2, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %stop1 = mo.constant <#M.dense_array<5, 9223372036854775807> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %step = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %piece0 = mo.slice(%input, %start0, %stop0, %step) : (
+    !mo.tensor<[5, 4], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
+  ) -> !mo.tensor<[2, 4], f32>
+  %piece1 = mo.slice(%input, %start1, %stop1, %step) : (
+    !mo.tensor<[5, 4], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
+  ) -> !mo.tensor<[3, 4], f32>
+
+  mo.output %piece0, %piece1 : !mo.tensor<[2, 4], f32>, !mo.tensor<[3, 4], f32>
+}
+
 // CHECK-LABEL: mo.graph @concat
 // CHECK-NEXT: %[[IN1:.*]] = mo.static.reshape
 // CHECK-NEXT: %[[IN2:.*]] = mo.static.reshape

@@ -19,7 +19,6 @@ blocks, along with supporting state and summary types used by the persistent
 attention kernel.
 """
 
-from std.builtin._enum import EnumLike
 from std.collections import OptionalReg
 
 from std.atomic import Atomic
@@ -233,7 +232,7 @@ struct MHATileSummary[ValidLengthType: OptionalPointer](
     ](self, idx: UInt32) -> Tuple[UInt32, UInt32, UInt32]:
         """Map the thread block's index to coordinates of work tile."""
 
-        comptime if schedule == MHASchedule.PROMPT_ROTATE:
+        comptime if schedule == .PROMPT_ROTATE:
             return self._index_to_coords_prompt_rotate[num_heads](idx)
 
         return self._index_to_coords_default[num_heads](idx)
@@ -478,8 +477,7 @@ trait MHATileScheduler(Copyable, DevicePassable, TrivialRegisterPassable):
         ...
 
 
-@fieldwise_init
-struct MHASchedule(EnumLike, TrivialRegisterPassable):
+enum MHASchedule(Equatable, TrivialRegisterPassable):
     """Enumerates the scheduling strategy for mapping work tiles to thread blocks.
 
     `DEFAULT` orders tiles to maximize KV-cache locality; `PROMPT_ROTATE`
@@ -487,39 +485,21 @@ struct MHASchedule(EnumLike, TrivialRegisterPassable):
     spread L2 cache pressure.
     """
 
-    var _value: Int32
-
-    comptime DEFAULT = Self(0)
-    comptime PROMPT_ROTATE = Self(1)
-
-    comptime _enum_case_names = ParameterList.Of[
-        "DEFAULT".value,
-        "PROMPT_ROTATE".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
+    case DEFAULT
+    case PROMPT_ROTATE
 
     @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
+    def value(self) -> Int:
+        """Returns the integer code for this attention schedule.
 
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "MHASchedule has no payload"
-
-    @inline(.always)
-    def __eq__(self, other: Self) -> Bool:
-        return self._value == other._value
-
-    @inline(.always)
-    def __ne__(self, other: Self) -> Bool:
-        return self._value != other._value
+        Returns:
+            `0` for the default schedule or `1` for prompt rotation.
+        """
+        match self:
+            case .DEFAULT:
+                return 0
+            case .PROMPT_ROTATE:
+                return 1
 
 
 # ===----------------------------------------------------------------------=== #
@@ -766,7 +746,7 @@ struct TileScheduler[
         return String(
             t"TileScheduler[tile_shape = {Self.tile_shape}, num_heads = "
             t"{Self.num_heads}, num_ctas = {Self.num_ctas}, schedule = "
-            t"{Self.schedule._value}]"
+            t"{Self.schedule.value()}]"
         )
 
     @inline(.always)
@@ -1055,6 +1035,6 @@ struct QueuedTileScheduler[
             ", num_ctas = ",
             String(Self.num_ctas),
             ", schedule = ",
-            String(Self.schedule._value),
+            String(Self.schedule.value()),
             "]",
         )

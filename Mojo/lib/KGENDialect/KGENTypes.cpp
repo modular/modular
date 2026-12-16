@@ -54,6 +54,7 @@ const char *KGEN::getUserSyntax(ArgConvention convention) {
   case ArgConvention::OwnedMem:
   case ArgConvention::PackOwnedMem:
     return "var";
+  case ArgConvention::DeinitReg:
   case ArgConvention::DeinitMem:
     return "deinit";
   case ArgConvention::Mut:
@@ -98,6 +99,7 @@ void KGENDialect::registerTypes() {
   registerMnemonicType<ParamListType>();
   registerMnemonicType<TargetType>();
   registerMnemonicType<BuildInfoType>();
+  registerMnemonicType<AnyFnPtrType>();
   registerMnemonicType<StructType>();
   registerMnemonicType<StructInstanceType>();
   registerMnemonicType<TypeValueType>();
@@ -743,6 +745,13 @@ bool FuncType::isAnyVarArg(size_t index) {
 
 bool FuncType::isPosVarArg(size_t index) {
   return getArgListAttrs().isPosVarArg(index);
+}
+
+std::optional<size_t> FuncType::findPosVarArgIndex() {
+  for (size_t i = 0, e = getNumArguments(); i != e; ++i)
+    if (isPosVarArg(i))
+      return i;
+  return std::nullopt;
 }
 
 /// For a PosVarArg/PackVarArg, return the declared ArgConvention of the

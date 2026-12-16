@@ -37,7 +37,7 @@ from max.pipelines.modeling.config_enums import (
 from transformers import AutoConfig
 from typing_extensions import Self, override
 
-from ..deepseekV3.model_config import DeepseekV3Config
+from ..deepseekV3_common.model_config import DeepseekV3Config
 
 
 def _extract_eagle_aux_layer_ids(

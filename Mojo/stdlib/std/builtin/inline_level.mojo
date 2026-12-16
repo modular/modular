@@ -42,7 +42,7 @@ struct InlineLevel(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     @doc_hidden
     @always_inline("builtin")
     def __init__(out self, *, value: Int):
-        """Construct an `InlineLevel` from the compiler's own level.
+        """Constructs an `InlineLevel` from the compiler's own level.
 
         Args:
             value: The compiler's inline level.
@@ -51,7 +51,7 @@ struct InlineLevel(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
 
     @always_inline("builtin")
     def __eq__(self, rhs: Self) -> Bool:
-        """Compare two levels.
+        """Compares two levels.
 
         Args:
             rhs: The level to compare against.

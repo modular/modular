@@ -90,6 +90,8 @@ Here's the key pattern you can use in many reference structures:
 And here's an example of that pattern:
 
 ```mojo
+from std.memory import alloc
+
 @staticmethod
 def make_node(value: Self.T) -> Self.NodePointer:
     var node_ptr = alloc[Self]({length = 1}).unsafe_leak()
@@ -124,6 +126,8 @@ leaked pointer back up with the layout you allocated it with to get an
 `Allocation` that [`dealloc()`](/docs/std/memory/alloc/dealloc/) can consume:
 
 ```mojo
+from std.memory import ThinAllocation, dealloc
+
 @staticmethod
 def free_node(var node_ptr: Self.NodePointer):
     node_ptr.unsafe_deinit_pointee()
@@ -234,7 +238,7 @@ struct LinkedList[T: ImplicitlyCopyable & Writable & Deinitable]:
     var _head: Optional[Self._Node.NodePointer]
 
     def __deinit__(deinit self):
-        """Clean up the list by freeing all nodes.
+        """Cleans up the list by freeing all nodes.
 
         See Also:
             "Choose the form of the Destructor!"

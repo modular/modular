@@ -43,13 +43,13 @@ MojoExpressionVariable::MojoExpressionVariable(
 }
 
 MojoExpressionVariable::MojoExpressionVariable(ExecutionContextScope *exeScope,
-                                               ConstString name,
+                                               std::string name,
                                                const TypeFromUser &type,
                                                lldb::ByteOrder byteOrder,
                                                uint32_t addrByteSize) {
   m_frozen_sp =
       ValueObjectConstResult::Create(exeScope, byteOrder, addrByteSize);
-  SetName(name);
+  SetName(std::move(name));
   SetCompilerType(type);
 }
 
@@ -138,15 +138,15 @@ MojoPersistentExpressionState::CreatePersistentVariable(
 
 lldb::ExpressionVariableSP
 MojoPersistentExpressionState::CreatePersistentVariable(
-    ExecutionContextScope *exeScope, ConstString name,
+    ExecutionContextScope *exeScope, std::string name,
     const CompilerType &compilerType, lldb::ByteOrder byteOrder,
     uint32_t addrByteSize) {
   return AddNewlyConstructedVariable(new MojoExpressionVariable(
-      exeScope, name, compilerType, byteOrder, addrByteSize));
+      exeScope, std::move(name), compilerType, byteOrder, addrByteSize));
 }
 
-lldb::addr_t MojoPersistentExpressionState::LookupSymbol(ConstString name) {
-  auto si = symbolMap.find(name.GetStringRef());
+lldb::addr_t MojoPersistentExpressionState::LookupSymbol(StringRef name) {
+  auto si = symbolMap.find(name);
   if (si != symbolMap.end())
     return si->second;
   return PersistentExpressionState::LookupSymbol(name);
@@ -154,7 +154,7 @@ lldb::addr_t MojoPersistentExpressionState::LookupSymbol(ConstString name) {
 
 void MojoPersistentExpressionState::collectPersistentVariables(
     SmallVectorImpl<std::pair<StringRef, Type>> &variables) {
-  DenseSet<ConstString> persistentVariableNames;
+  DenseSet<StringRef> persistentVariableNames;
   for (int i : llvm::reverse(llvm::seq<int>(0, GetSize()))) {
     lldb::ExpressionVariableSP var = GetVariableAtIndex(i);
     assert(var && "expected valid variable in persistent state");
@@ -167,6 +167,6 @@ void MojoPersistentExpressionState::collectPersistentVariables(
         Type::getFromOpaquePointer(var->GetCompilerType().GetOpaqueQualType()));
 
     Type varType = ptrType.getElementType();
-    variables.emplace_back(var->GetName().GetStringRef(), varType);
+    variables.emplace_back(var->GetName(), varType);
   }
 }

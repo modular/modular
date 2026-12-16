@@ -56,9 +56,9 @@ def test_elementwise() raises:
 
         var x: Float32 = 1.0
         for i in range(numelems):
-            buffer1.unsafe_ptr()[unsafe_offset=i] = 2.0
-            buffer2.unsafe_ptr()[unsafe_offset=i] = x
-            out_buffer.unsafe_ptr()[unsafe_offset=i] = 0.0
+            buffer1.unsafe_ptr().unsafe_offset(i)[] = 2.0
+            buffer2.unsafe_ptr().unsafe_offset(i)[] = x
+            out_buffer.unsafe_ptr().unsafe_offset(i)[] = 0.0
             x += 1.0
 
         @inline(.always)
@@ -103,16 +103,16 @@ def test_elementwise_implicit_runtime() raises:
     var vector = Span(vector_stack)
 
     for i in range(len(vector)):
-        vector.unsafe_ptr()[unsafe_offset=i] = Int(i)
+        vector.unsafe_ptr().unsafe_offset(i)[] = Int(i)
 
     @inline(.always)
     def func[simd_width: Int, alignment: Int = 1](idx: Coord) {var vector}:
-        vector.unsafe_ptr()[unsafe_offset=idx[0].value()] = 42
+        vector.unsafe_ptr().unsafe_offset(idx[0].value())[] = 42
 
     elementwise[simd_width=1](func, Coord(20), ctx)
 
     for i in range(len(vector)):
-        assert_equal(vector.unsafe_ptr()[unsafe_offset=i], 42)
+        assert_equal(vector.unsafe_ptr().unsafe_offset(i)[], 42)
 
 
 def _assert_coord_equal(got: Coord, want: Coord) raises:

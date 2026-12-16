@@ -21,11 +21,11 @@ family.
    pipelines.architectures.bert
    pipelines.architectures.d1
    pipelines.architectures.deepseekV2
-   pipelines.architectures.deepseekV3
    pipelines.architectures.deepseekV3_2
    pipelines.architectures.deepseekV3_nextn
    pipelines.architectures.deepseekV4
    pipelines.architectures.deepseekV41
+   pipelines.architectures.deepseekV41.dfly_arch
    pipelines.architectures.dflash2_qwen3_5
    pipelines.architectures.dflash_kimi_k25
    pipelines.architectures.dflash_llama3
@@ -43,10 +43,9 @@ family.
    pipelines.architectures.gemma4
    pipelines.architectures.gemma4_assistant
    pipelines.architectures.glm5_next
-   pipelines.architectures.gpt_oss
+   pipelines.architectures.glm5_next.dfly_arch
    pipelines.architectures.granite
    pipelines.architectures.hy_v3
-   pipelines.architectures.idefics3
    pipelines.architectures.ideogram4
    pipelines.architectures.inkling
    pipelines.architectures.inkling2
@@ -77,7 +76,6 @@ family.
    pipelines.architectures.olmo2
    pipelines.architectures.olmo3
    pipelines.architectures.phi3
-   pipelines.architectures.pixtral
    pipelines.architectures.qwen2
    pipelines.architectures.qwen2_5vl
    pipelines.architectures.qwen3_5
@@ -97,11 +95,11 @@ Text generation
 
    ~max.pipelines.architectures.d1
    ~max.pipelines.architectures.deepseekV2
-   ~max.pipelines.architectures.deepseekV3
    ~max.pipelines.architectures.deepseekV3_2
    ~max.pipelines.architectures.deepseekV3_nextn
    ~max.pipelines.architectures.deepseekV4
    ~max.pipelines.architectures.deepseekV41
+   ~max.pipelines.architectures.deepseekV41.dfly_arch
    ~max.pipelines.architectures.dflash2_qwen3_5
    ~max.pipelines.architectures.dflash_kimi_k25
    ~max.pipelines.architectures.dflash_llama3
@@ -118,10 +116,9 @@ Text generation
    ~max.pipelines.architectures.gemma4
    ~max.pipelines.architectures.gemma4_assistant
    ~max.pipelines.architectures.glm5_next
-   ~max.pipelines.architectures.gpt_oss
+   ~max.pipelines.architectures.glm5_next.dfly_arch
    ~max.pipelines.architectures.granite
    ~max.pipelines.architectures.hy_v3
-   ~max.pipelines.architectures.idefics3
    ~max.pipelines.architectures.inkling
    ~max.pipelines.architectures.inkling2
    ~max.pipelines.architectures.internvl
@@ -149,7 +146,6 @@ Text generation
    ~max.pipelines.architectures.olmo2
    ~max.pipelines.architectures.olmo3
    ~max.pipelines.architectures.phi3
-   ~max.pipelines.architectures.pixtral
    ~max.pipelines.architectures.qwen2
    ~max.pipelines.architectures.qwen2_5vl
    ~max.pipelines.architectures.qwen3_5

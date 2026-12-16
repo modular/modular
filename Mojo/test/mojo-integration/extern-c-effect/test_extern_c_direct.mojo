@@ -25,7 +25,7 @@
 #
 # C reference: c_reference.c
 # RUN: mkdir -p %t.dir
-# RUN: mojo build -Xlinker $(dirname %s)/libc_effect_reference.lo %s -o %t.dir/test_extern_c_direct
+# RUN: mojo build -Xlinker %S/libc_effect_reference.lo %s -o %t.dir/test_extern_c_direct
 # RUN: %t.dir/test_extern_c_direct | FileCheck %s
 
 

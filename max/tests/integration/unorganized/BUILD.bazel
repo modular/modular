@@ -51,7 +51,7 @@ modular_py_test(
         "//max/python/max/driver",
         "//max/python/max/pipelines/architectures/mistral",
         "//max/python/max/pipelines/architectures/mistral3",
-        "//max/python/max/pipelines/architectures/pixtral",
+        "//max/python/max/pipelines/architectures/pixtral_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/tests/integration/test_common:mocks",
         requirement("transformers"),
@@ -63,6 +63,7 @@ modular_py_test(
     srcs = ["test_memory_plan.py"],
     deps = [
         "//max/python/max/driver",
+        "//max/python/max/dtype",
         "//max/python/max/nn/legacy",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/kv_cache",

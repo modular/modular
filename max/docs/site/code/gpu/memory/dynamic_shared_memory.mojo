@@ -46,10 +46,10 @@ def reverse_in_shared_memory(
     ]()
     var n = Int(count)
     for i in range(thread_idx.x, n, block_dim.x):
-        smem[unsafe_offset=i] = input[unsafe_offset=i]
+        smem.unsafe_offset(i)[] = input.unsafe_offset(i)[]
     barrier()
     for i in range(thread_idx.x, n, block_dim.x):
-        output[unsafe_offset=i] = smem[unsafe_offset=n - 1 - i]
+        output.unsafe_offset(i)[] = smem.unsafe_offset(n - 1 - i)[]
 
 
 def main() raises:

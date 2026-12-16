@@ -25,9 +25,6 @@ from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MultiKVCacheParams
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import NVFP4_BLOCK_SIZE, QuantConfig
-from max.pipelines.architectures.gpt_oss.hybrid_kv_params_util import (
-    hybrid_swa_full_kv_params,
-)
 from max.pipelines.architectures.muse_glimmer.model_config import (
     MuseGlimmerVisionConfig,
 )
@@ -35,6 +32,9 @@ from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.graph_specs import GraphRole
+from max.pipelines.lib.hybrid_kv_params_util import (
+    hybrid_swa_full_kv_params,
+)
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithBoundedMaxSeqLen,
     ArchConfigWithKVCache,
@@ -362,10 +362,6 @@ class MuseSparkConfig(
     """The layers whose outputs a drafter reads, as a speculative target."""
     ep: EPConfig | None = None
     """The NVFP4 experts' exchange, under expert parallelism."""
-
-    # Each MoE block dispatches only its own slice of the rows (P2P), so
-    # exporters must not pick the allreduce EP backend.
-    ep_dispatch_token_layout: ClassVar[str | None] = "tp_sharded"
 
     weight_prefixes: ClassVar[Mapping[str, str]] = {
         GraphRole.DECODER: "decoder.",

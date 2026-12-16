@@ -28,7 +28,7 @@ def read_host_closure[
     var i = global_idx.x
     if i >= Int(n):
         return
-    dst[unsafe_offset=i] = cb(i)
+    dst.unsafe_offset(i)[] = cb(i)
 
 
 def report(label: String, buf: DeviceBuffer[.float32]) raises:

@@ -71,9 +71,9 @@ struct Mxf353Scale[factor: Int]:
         var out_ptr = out_tile.unsafe_ptr()
         var x_ptr = x.to_tile_tensor[dtype]().as_imm().unsafe_ptr()
         for i in range(out_tile.num_elements()):
-            out_ptr[unsafe_offset=i] = x_ptr[unsafe_offset=i] * Scalar[dtype](
-                Self.factor
-            )
+            out_ptr.unsafe_offset(i)[] = x_ptr.unsafe_offset(i)[] * Scalar[
+                dtype
+            ](Self.factor)
 
 
 @extensibility.register("mxf353_q8_like")

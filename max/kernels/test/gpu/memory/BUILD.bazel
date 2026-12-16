@@ -11,6 +11,14 @@ _FILECHECK_TESTS = [
     "test_tma_ops.mojo",
 ]
 
+# Tests that compile kernels for an NVIDIA GPU on every GPU host. The host
+# compiler has no NVIDIA target, so their builds load the NVPTX compiler plugin.
+_NVIDIA_CODEGEN_TESTS = [
+    "test_prefetch.mojo",
+    "test_shared_mem_barrier.mojo",
+    "test_tma_ops.mojo",
+]
+
 _OTHER_TESTS = [
     "test_shared_mem_barrier.mojo",
     "test_async_cpy_wait_group.mojo",
@@ -39,6 +47,7 @@ mojo_filecheck_test(
     srcs = ["test_shared_mem_barrier.mojo"],
     copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
+    override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin",
     tags = ["gpu"],
     target_compatible_with = ["//:has_gpu"],
     deps = [
@@ -54,6 +63,7 @@ mojo_filecheck_test(
         name = src + ".test",
         srcs = [src],
         copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"],
         deps = [
@@ -204,6 +214,7 @@ _GLOB_GPU_MEMORY = {
         exec_properties = {
             "test.resources:gpu-memory": _GLOB_GPU_MEMORY.get(src, "1"),
         },
+        override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
         deps = [

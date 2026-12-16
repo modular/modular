@@ -19,6 +19,7 @@ from max.nn._graph_ops import ihc_pre as _ihc_pre
 from max.nn._graph_ops import ihc_pre_fused as _ihc_pre_fused
 from max.nn._graph_ops import ihc_pre_write_back as _ihc_pre_write_back
 from max.nn._graph_ops import mega_mhc as _mega_mhc
+from max.nn._graph_ops import mega_mhc_shifted as _mega_mhc_shifted
 from max.nn._graph_ops import mhc_post as _mhc_post
 from max.nn._graph_ops import mhc_pre as _mhc_pre
 from max.tensor.sharding import (
@@ -61,6 +62,12 @@ mega_mhc = F.functional(
 )
 
 
+# The shifted step's five results all follow the streams' placement.
+mega_mhc_shifted = F.functional(
+    _mega_mhc_shifted,
+    rule=match_operand_placement(_mega_mhc_shifted, "residual", output_count=5),
+)
+
 ihc_pre = F.functional(_ihc_pre)
 ihc_pre_fused = F.functional(_ihc_pre_fused)
 ihc_pre_write_back = F.functional(_ihc_pre_write_back)
@@ -72,6 +79,7 @@ __all__ = [
     "ihc_pre_fused",
     "ihc_pre_write_back",
     "mega_mhc",
+    "mega_mhc_shifted",
     "mhc_post",
     "mhc_pre",
 ]

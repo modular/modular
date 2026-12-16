@@ -64,8 +64,8 @@ class KVPoolLeaf:
             them. An artifact recorded before the field existed reads as
             ``False``.
         replayed_window: Whether the ``sliding_window`` leaf is a drafter's
-            window, which a prefix hit rebuilds exactly by replaying the
-            target below it. Absent from the record when ``False``.
+            window, which a prefix hit needs only from the prompt end on.
+            Absent from the record when ``False``.
         sparse_offload: Whether a decoding request may give up the leaf's
             older pages to a pinned host mirror (Hybrid HiSparse), as MAX's
             ``MLAKVCacheParams.sparse_offload`` sets it. At most one leaf of

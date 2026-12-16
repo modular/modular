@@ -36,11 +36,11 @@ mogg.func @stub_1 private dispatch(deferred) (%p0: !mogg.pointer, %p1: !mogg.poi
 
 // CHECK-LABEL: mgp.model @dg_trait_stable_pack
 // CHECK: mogg.call @stub_1_build_graph
-mgp.model @dg_trait_stable_pack device_graph devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @dg_trait_stable_pack device_graph devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
-  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
-} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
+  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
   mgp.device_graph.collective builder(%b) stable() <"gpu", 0> {
     %node = mgp.device_graph.dependencies builder(%b) dependencies() {
     ^bb0(%dep_builder: !mgp.device_graph.builder):

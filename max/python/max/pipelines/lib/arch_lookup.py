@@ -681,15 +681,6 @@ class SupportedArchitecture:
     plain in-flight batching for this architecture.
     """
 
-    per_row_sampling_acceptance: bool = False
-    """Whether the speculative graph accepts each row's sampled draws.
-
-    Acceptance keys every row's draws off that row's own seed and applies
-    its top-k/top-p at each verify position. The engine serves sampled rows
-    on a spec graph only when the sidecar claims this, so an architecture
-    missing here fails every sampled request (fail-closed).
-    """
-
     cascade_pipeline_factory: Callable[[PipelineConfig], object] | None = None
     """Optional cascade pipeline factory for a task other than text generation.
 
@@ -727,16 +718,6 @@ class SupportedArchitecture:
         if (draft_cls is None) != (self.draft is None):
             raise ValueError(
                 "DRAFT modules and draft registration must be declared together"
-            )
-        if (
-            self.draft is not None
-            and self.draft.export_requires_checkpoint_width
-            and self.checkpoint_draft_width is None
-        ):
-            raise ValueError(
-                f"{self.name} sets export_requires_checkpoint_width "
-                "without checkpoint_draft_width; set checkpoint_draft_width"
-                " or drop the flag"
             )
         if draft_cls is not None and not issubclass(
             draft_cls, (Module, GraphApiModule)

@@ -26,6 +26,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "TestUtils.h"
 
@@ -96,7 +97,7 @@ TEST_F(SelectStreamSiblingFreeListTest, SelectStreamSideStreamAllocates) {
 TEST_F(SelectStreamSiblingFreeListTest, BaseMissRecoversIdleViewFrees) {
   ASSIGN_NO_ERR(DeviceContextRef, base, baseContext());
   ensureSideStream(*base);
-  if (!base->device().memoryManager().isVmmEnabled())
+  if (!DeviceContextInternal::memoryManager(base->device()).isVmmEnabled())
     GTEST_SKIP() << "the sibling-recovery path runs only on a VMM allocation "
                     "miss; enable VMM in this test target's env";
 
@@ -109,7 +110,7 @@ TEST_F(SelectStreamSiblingFreeListTest, BaseMissRecoversIdleViewFrees) {
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
 
   ASSIGN_NO_ERR(DeviceContextRef, view, base->selectStream(1));
-  MemoryManagerFreeList &viewFreeList = view->freeList();
+  MemoryManagerFreeList &viewFreeList = DeviceContextInternal::freeList(*view);
   std::vector<void *> ptrs;
   for (int i = 0; i < kBlocks; ++i) {
     ASSIGN_NO_ERR(void *, ptr, viewFreeList.allocate(kBlockBytes, mode));
@@ -126,7 +127,7 @@ TEST_F(SelectStreamSiblingFreeListTest, BaseMissRecoversIdleViewFrees) {
     EXPECT_NO_ERR(viewFreeList.free(ptr));
   EXPECT_NO_ERR(view->synchronize());
 
-  MemoryManagerFreeList &baseFreeList = base->freeList();
+  MemoryManagerFreeList &baseFreeList = DeviceContextInternal::freeList(*base);
   // A view a caller still holds may have work in flight on its stream, so its
   // frees stay put and the miss fails.
   ErrorOr<void *> held = baseFreeList.allocate(kBaseBytes, mode);
@@ -157,7 +158,7 @@ TEST_F(SelectStreamSiblingFreeListTest,
        ConcurrentViewChurnUnderSiblingFlushPressure) {
   ASSIGN_NO_ERR(DeviceContextRef, base, baseContext());
   ensureSideStream(*base);
-  if (!base->device().memoryManager().isVmmEnabled())
+  if (!DeviceContextInternal::memoryManager(base->device()).isVmmEnabled())
     GTEST_SKIP() << "the sibling-recovery path runs only on a VMM allocation "
                     "miss; enable VMM in this test target's env";
 
@@ -175,7 +176,8 @@ TEST_F(SelectStreamSiblingFreeListTest,
 
   std::atomic<bool> stop{false};
   std::thread allocPressure([&]() {
-    MemoryManagerFreeList &baseFreeList = base->freeList();
+    MemoryManagerFreeList &baseFreeList =
+        DeviceContextInternal::freeList(*base);
     const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
     std::vector<void *> livePtrs;
     while (!stop.load(std::memory_order_relaxed)) {

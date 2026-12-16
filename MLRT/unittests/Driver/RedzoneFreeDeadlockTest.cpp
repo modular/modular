@@ -23,6 +23,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "TestUtils.h"
 
@@ -53,7 +54,7 @@ TEST_F(RedzoneFreeDeadlockTest, FreeValidatesRedzonesWithPendingFlushHandler) {
 
   // Device memory: host allocations read their redzones directly, never
   // reaching the synchronize this test is about.
-  MemoryManagerFreeList &freeList = ctx->freeList();
+  MemoryManagerFreeList &freeList = DeviceContextInternal::freeList(*ctx);
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
 
   // Allocating synchronizes to write the guard pattern, which drains pending

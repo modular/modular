@@ -129,7 +129,7 @@ struct Pipe:
             Error: If the pipe could not be created or configured.
         """
         var pipe_fds = Array[c_int, 2](fill=0)
-        if pipe(pipe_fds.unsafe_ptr()) < 0:
+        if pipe(pipe_fds.ptr()) < 0:
             raise Error("Failed to create pipe")
 
         if in_close_on_exec:
@@ -166,14 +166,14 @@ struct Pipe:
 
     @inline(.always)
     def set_input_only(mut self):
-        """Close the output descriptor/ channel for this side of the pipe."""
+        """Closes the output descriptor/ channel for this side of the pipe."""
         if case .some(fd_out) = self.fd_out:
             _ = close(fd_out._value)
             self.fd_out = None
 
     @inline(.always)
     def set_output_only(mut self):
-        """Close the input descriptor/ channel for this side of the pipe."""
+        """Closes the input descriptor/ channel for this side of the pipe."""
         if case .some(fd_in) = self.fd_in:
             _ = close(fd_in._value)
             self.fd_in = None
@@ -195,7 +195,7 @@ struct Pipe:
 
     @inline(.always)
     def read_bytes(mut self, buffer: MutSpan[Byte, _]) raises -> Int:
-        """Read a number of bytes from this pipe.
+        """Reads a number of bytes from this pipe.
 
         Args:
             buffer: Span[Byte] of length n where to store read bytes. n = number of bytes to read.
@@ -308,7 +308,7 @@ struct Process:
             raise Error(String(t"waitpid failed with errno {err}"))
 
     def hangup(mut self) -> Bool:
-        """Send the Hang up signal to the managed child process.
+        """Sends the Hang up signal to the managed child process.
 
         Returns:
           Upon successful completion, True is returned else False.
@@ -316,7 +316,7 @@ struct Process:
         return self._kill(SignalCodes.hup)
 
     def interrupt(mut self) -> Bool:
-        """Send the Interrupt signal to the managed child process.
+        """Sends the Interrupt signal to the managed child process.
 
         Returns:
           Upon successful completion, True is returned else False.
@@ -324,7 +324,7 @@ struct Process:
         return self._kill(SignalCodes.int)
 
     def kill(mut self) -> Bool:
-        """Send the Kill signal to the managed child process.
+        """Sends the Kill signal to the managed child process.
 
         Returns:
           Upon successful completion, True is returned else False.
@@ -332,7 +332,7 @@ struct Process:
         return self._kill(SignalCodes.kill)
 
     def poll(mut self) raises -> ProcessStatus:
-        """Check if the child process has terminated in a non-blocking way.
+        """Checks if the child process has terminated in a non-blocking way.
 
         This method updates the internal state of the `Process` object.
         If the process has terminated, the status is cached.
@@ -354,7 +354,7 @@ struct Process:
         return result
 
     def wait(mut self) raises -> ProcessStatus:
-        """Wait for the child process to terminate (blocking).
+        """Waits for the child process to terminate (blocking).
 
         This method updates the internal state of the `Process` object.
         If the process has terminated, the status is cached.
@@ -380,7 +380,7 @@ struct Process:
 
     @staticmethod
     def run(var path: String, argv: List[String]) raises -> Process:
-        """Spawn new process from file executable.
+        """Spawns new process from file executable.
 
         Args:
           path: The path to the file.

@@ -99,7 +99,8 @@ LEAF_RECORD_FIELDS = 11
 
 The eight-slot MLA base the engine's map pins (``MLA_KV_GROUP_WIDTH``), the
 draft dispatch metadata and its split-K count, and the mixed-step split record
-every paged leaf on this export declares last (``with_kv_mixed_step_split``).
+every paged leaf on this export declares last (the decoder plan's
+``paged_kv.mixed_step_split``).
 """
 
 CROSS_DEVICE = re.compile(

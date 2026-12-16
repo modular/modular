@@ -176,6 +176,18 @@ def test_bench_metric_write_repr_to() raises:
     assert_true("unit=" in s)
 
 
+def test_format_from_string() raises:
+    assert_true(Format("csv") == Format.csv)
+    assert_true(Format("tabular") == Format.tabular)
+    assert_true(Format("table") == Format.table)
+    with assert_raises(
+        contains=(
+            "Invalid format option: json valid formats: csv, tabular, table"
+        )
+    ):
+        _ = Format("json")
+
+
 def test_format_write_repr_to() raises:
     var s = String()
     Format.csv.write_repr_to(s)
@@ -266,6 +278,28 @@ def test_bencher_iter_unified_raising_propagates() raises:
     with assert_raises(contains="boom"):
         bencher.iter(fail_on_second)
 
+    assert_equal(count, 2)
+
+
+def test_bencher_iter_typed_raising_propagates() raises:
+    """Tests Bencher.iter propagating a typed error out of a closure."""
+    var bencher = Bencher(3)
+
+    var count = 0
+
+    @inline(.always)
+    def fail_on_second() raises Int {mut count}:
+        count += 1
+        if count == 2:
+            raise count
+
+    var caught = 0
+    try:
+        bencher.iter(fail_on_second)
+    except e:
+        caught = e
+
+    assert_equal(caught, 2)
     assert_equal(count, 2)
 
 

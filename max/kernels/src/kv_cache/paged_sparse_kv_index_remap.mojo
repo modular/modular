@@ -635,7 +635,7 @@ def _sparse_selection_rows_kernel[
     var batch = _find_batch_for_row(
         tid // Int(top_k), row_offsets, Int(num_batches)
     )
-    remap.store(tid, Int(batch), positions[unsafe_offset=tid])
+    remap.store(tid, Int(batch), positions.unsafe_offset(tid)[])
 
 
 def sparse_selection_rows[
@@ -674,7 +674,7 @@ def sparse_selection_rows[
             var batch = _find_batch_for_row(
                 i // top_k, row_offsets, num_batches
             )
-            remap.store(i, Int(batch), positions[unsafe_offset=i])
+            remap.store(i, Int(batch), positions.unsafe_offset(i)[])
     else:
         if num_slots == 0:
             return

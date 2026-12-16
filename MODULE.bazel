@@ -35,7 +35,17 @@ use_repo(crate, "crates")
 
 mojo_aliases = use_repo_rule("//bazel:mojo_aliases.bzl", "mojo_aliases")
 
-mojo_aliases(name = "mojo")
+mojo_aliases(
+    name = "mojo",
+    # A HAL build, and each hardware plugin's platform, selects its own `max`
+    # and `std`. The internal MODULE.bazel has the same overrides, plus arms
+    # for its private plugins.
+    overrides = {
+        "hal_device_context_max": 'select({"@@//plugins/example:hal_enabled_setting": "@@//plugins/example/max/mojo/max_hal:max", "@@//plugins/opencl:hal_enabled_setting": "@@//plugins/opencl/max/mojo/max_hal:max", "//conditions:default": "@@//max/mojo/max/_driver/max_license:max"})',
+        "max_mojo": 'select({"@@//plugins/example:hal_enabled_setting": "@@//plugins/example/max/mojo/max_hal:max", "@@//plugins/opencl:hal_enabled_setting": "@@//plugins/opencl/max/mojo/max_hal:max", "@@//:hal_device_context_enabled": "@@//max/mojo/max/_driver/max_license:max", "//conditions:default": "@@//max/mojo/max"})',
+        "std": 'select({"@@//:hal_device_context_enabled": "@@//max/mojo/max/_driver/max_license:std", "//conditions:default": "@@//Mojo/stdlib/std:std"})',
+    },
+)
 
 macos_sysroot_repository = use_repo_rule("//bazel/internal/cc-toolchain:macos_sysroot_repository.bzl", "macos_sysroot_repository")
 

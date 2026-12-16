@@ -7,6 +7,7 @@ package(default_visibility = ["//max:consumers"])
 exports_files([
     "test_attribute_launch_config.mojo",
     "test_launch_dims.mojo",
+    "test_pdl_launch_config.mojo",
     "test_pdl_launch_wait_check.mojo",
 ])
 
@@ -29,6 +30,19 @@ _FILECHECK_TESTS = [
     "test_sync.mojo",
     "test_tbc_launch_config.mojo",
     "test_tensor_core_fp8_mma_sync.mojo",
+]
+
+# Tests that compile kernels for an NVIDIA GPU on every GPU host. The host
+# compiler has no NVIDIA target, so their builds load the NVPTX compiler plugin.
+_NVIDIA_CODEGEN_TESTS = [
+    "test_comptime_math_cross_compile.mojo",
+    "test_convert.mojo",
+    "test_fast_div_ptx.mojo",
+    "test_invariant_load.mojo",
+    "test_is_sm90.mojo",
+    "test_load_width_codegen.mojo",
+    "test_mulhi_mulwide_ptx.mojo",
+    "test_sync.mojo",
 ]
 
 _EXTRA_COPTS = {
@@ -190,6 +204,7 @@ _GPU_MEMORY = {
         exec_properties = {
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, "0.8"),
         },
+        override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
         deps = [
@@ -234,6 +249,7 @@ mojo_test(
         data = _EXTRA_DATA.get(src, []),
         env = _EXTRA_ENV.get(src, {}),
         expect_crash = src == "test_debug_assert_gpu_error.mojo",
+        override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
         deps = [
@@ -252,6 +268,12 @@ lit_tests(
     name = "lit",
     size = "large",
     srcs = _LIT_TESTS,
+    # The NVIDIA tests here run on every GPU host. The toolchain provides the
+    # plugin only to NVIDIA builds.
+    data = ["//bazel/internal:mojo_compiler_nvptx_plugin"],
+    env = {
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //bazel/internal:mojo_compiler_nvptx_plugin)",
+    },
     gpu_constraints = ["//:has_gpu"],
     mojo_deps = [
         "//max:internal_utils",

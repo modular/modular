@@ -38,7 +38,7 @@ from std.testing import assert_equal
 # Benchmark Data
 # ===-----------------------------------------------------------------------===#
 def make_small_keys(filename: String = "UN_charter_EN.txt") -> List[String]:
-    """Make a `String` made of items in the `./data` directory.
+    """Makes a `String` made of items in the `./data` directory.
 
     Args:
         filename: The name of the file inside the `./data` directory.
@@ -58,7 +58,7 @@ def make_small_keys(filename: String = "UN_charter_EN.txt") -> List[String]:
 # Long Key Data
 # ===-----------------------------------------------------------------------===#
 def make_long_keys(filename: String = "UN_charter_EN.txt") -> List[String]:
-    """Make a `String` made of items in the `./data` directory.
+    """Makes a `String` made of items in the `./data` directory.
 
     Args:
         filename: The name of the file inside the `./data` directory.

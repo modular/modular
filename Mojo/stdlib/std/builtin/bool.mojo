@@ -53,7 +53,7 @@ trait Boolable:
     """
 
     def __bool__(self) -> Bool:
-        """Get the boolean representation of the value.
+        """Gets the boolean representation of the value.
 
         Returns:
             The boolean representation of the value.
@@ -135,14 +135,14 @@ struct Bool(
 
     @always_inline("builtin")
     def __init__(out self):
-        """Construct a default, `False` Bool."""
+        """Constructs a default, `False` Bool."""
         self = False
 
     @doc_hidden
     @always_inline("builtin")
     @implicit
     def __init__(out self, value: __mlir_type.i1):
-        """Construct a Bool value given a __mlir_type.i1 value.
+        """Constructs a Bool value given a __mlir_type.i1 value.
 
         Args:
             value: The initial __mlir_type.i1 value.
@@ -155,7 +155,7 @@ struct Bool(
     @always_inline("builtin")
     @implicit
     def __init__(out self, mlir_value: __mlir_type.`!kgen.scalar<bool>`):
-        """Construct a Bool value given a `!kgen.scalar<bool>` value.
+        """Constructs a Bool value given a `!kgen.scalar<bool>` value.
 
         Args:
             mlir_value: The initial value.
@@ -164,7 +164,7 @@ struct Bool(
 
     @inline(.nodebug)
     def __init__[T: Boolable, //](out self, value: T):
-        """Set the bool representation of the object.
+        """Sets the bool representation of the object.
 
         Parameters:
             T: The type of the object.
@@ -176,7 +176,7 @@ struct Bool(
 
     @always_inline("builtin")
     def __init__(out self, value: None):
-        """Set the bool representation of the `None` type to `False`.
+        """Sets the bool representation of the `None` type to `False`.
 
         Args:
             value: The object to get the bool representation of.
@@ -186,7 +186,7 @@ struct Bool(
     @inline(.nodebug)
     @implicit
     def __init__(out self, value: Scalar[.bool]):
-        """Convert a scalar SIMD value to a Bool.
+        """Converts a scalar SIMD value to a Bool.
 
         Args:
             value: The scalar value.
@@ -195,7 +195,7 @@ struct Bool(
 
     @always_inline("builtin")
     def __bool__(self) -> Bool:
-        """Convert to Bool.
+        """Converts to Bool.
 
         Returns:
             This value.
@@ -205,7 +205,7 @@ struct Bool(
     @doc_hidden
     @always_inline("builtin")
     def __mlir_bool__(self) -> __mlir_type.`!kgen.scalar<bool>`:
-        """Convert this Bool to __mlir_type.`!kgen.scalar<bool>`.
+        """Converts this Bool to __mlir_type.`!kgen.scalar<bool>`.
 
         This method is a special hook used by the compiler to test boolean
         objects in control flow conditions.  It should be implemented by Bool
@@ -220,7 +220,7 @@ struct Bool(
     @doc_hidden
     @always_inline("builtin")
     def __mlir_i1__(self) -> __mlir_type.i1:
-        """Convert this Bool to __mlir_type.i1.
+        """Converts this Bool to __mlir_type.i1.
 
         Returns:
             The underlying value for the Bool as an __mlir_type.i1.
@@ -260,7 +260,7 @@ struct Bool(
 
     @always_inline("builtin")
     def __int__(self) -> Int:
-        """Convert this Bool to an integer.
+        """Converts this Bool to an integer.
 
         Returns:
             1 if the Bool is True, 0 otherwise.
@@ -269,7 +269,7 @@ struct Bool(
 
     @always_inline("builtin")
     def _get_enum_discriminant(self) -> Int:
-        """Return 0 for `False` and 1 for `True`."""
+        """Returns 0 for `False` and 1 for `True`."""
         return self.__int__()
 
     @inline(.always)
@@ -285,7 +285,7 @@ struct Bool(
 
     @inline(.nodebug)
     def __float__(self) -> Float64:
-        """Convert this Bool to a float.
+        """Converts this Bool to a float.
 
         Returns:
             1.0 if True else 0.0 otherwise.
@@ -294,7 +294,7 @@ struct Bool(
 
     @always_inline("builtin")
     def __eq__(self, rhs: Bool) -> Bool:
-        """Compare this Bool to RHS.
+        """Compares this Bool to RHS.
 
         Performs an equality comparison between the Bool value and the argument.
         This method gets invoked when a user uses the `==` infix operator.
@@ -309,7 +309,7 @@ struct Bool(
 
     @always_inline("builtin")
     def __ne__(self, rhs: Bool) -> Bool:
-        """Compare this Bool to RHS.
+        """Compares this Bool to RHS.
 
         Performs a non-equality comparison between the Bool value and the
         argument. This method gets invoked when a user uses the `!=` infix
@@ -325,7 +325,7 @@ struct Bool(
 
     @always_inline("builtin")
     def __lt__(self, rhs: Self) -> Bool:
-        """Compare this Bool to RHS using less-than comparison.
+        """Compares this Bool to RHS using less-than comparison.
 
         Args:
             rhs: The rhs of the operation.
@@ -338,7 +338,7 @@ struct Bool(
 
     @always_inline("builtin")
     def __le__(self, rhs: Self) -> Bool:
-        """Compare this Bool to RHS using less-than-or-equal comparison.
+        """Compares this Bool to RHS using less-than-or-equal comparison.
 
         Args:
             rhs: The rhs of the operation.
@@ -351,7 +351,7 @@ struct Bool(
 
     @always_inline("builtin")
     def __gt__(self, rhs: Self) -> Bool:
-        """Compare this Bool to RHS using greater-than comparison.
+        """Compares this Bool to RHS using greater-than comparison.
 
         Args:
             rhs: The rhs of the operation.
@@ -364,7 +364,7 @@ struct Bool(
 
     @always_inline("builtin")
     def __ge__(self, rhs: Self) -> Bool:
-        """Compare this Bool to RHS using greater-than-or-equal comparison.
+        """Compares this Bool to RHS using greater-than-or-equal comparison.
 
         Args:
             rhs: The rhs of the operation.
@@ -512,7 +512,7 @@ struct Bool(
         hasher._update_with_simd(Scalar[.bool](self))
 
     def to_python_object(var self) -> PythonObject:
-        """Convert this value to a `PythonObject`.
+        """Converts this value to a `PythonObject`.
 
         Returns:
             A `PythonObject` representing the value.
@@ -522,7 +522,7 @@ struct Bool(
 
     @doc_hidden
     def __init__(out self, *, py: PythonObject) raises:
-        """Construct a `Bool` from a PythonObject.
+        """Constructs a `Bool` from a PythonObject.
 
         Args:
             py: The Python object to convert from.

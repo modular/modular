@@ -20,7 +20,7 @@ from std.builtin.variadics import ParameterList, TypeList, _MLIR
 from std.collections.optional import _OptionalIter
 from std.format._utils import FormatStruct, TypeNames
 from std.hash import Hasher
-from std.memory import forget_deinit
+from std.memory import unsafe_forget_deinit
 
 
 struct _OptionalArgument[T: AnyType, present: Bool](
@@ -353,7 +353,7 @@ struct _OptionalArgument[T: AnyType, present: Bool](
         """
         comptime if Self.present:
             return Optional[Self.T](self^._take_value())
-        forget_deinit(self^)
+        unsafe_forget_deinit(self^)
         return Optional[Self.T]()
 
     @inline(.always)
@@ -364,7 +364,7 @@ struct _OptionalArgument[T: AnyType, present: Bool](
         # SAFETY: `self` is consumed, and its storage is forgotten below, so
         # the moved-from element is not destroyed again.
         value = self._element_ptr().unsafe_take_pointee()
-        forget_deinit(self._storage^)
+        unsafe_forget_deinit(self._storage^)
 
     def deinit_with[F: def(var Self.T)](deinit self, deinit_func: F, /):
         """Destroys the contained value in place using a caller-provided
@@ -384,7 +384,7 @@ struct _OptionalArgument[T: AnyType, present: Bool](
             # SAFETY: `self` is consumed, and its storage is forgotten below,
             # so the element is not destroyed again.
             self._element_ptr().unsafe_deinit_pointee_with(deinit_func)
-        forget_deinit(self._storage^)
+        unsafe_forget_deinit(self._storage^)
 
     def deinit_assert_empty(
         deinit self,
@@ -396,7 +396,7 @@ struct _OptionalArgument[T: AnyType, present: Bool](
         Unlike `Optional.deinit_assert_empty()`, calling this on a non-empty
         `_OptionalArgument` is a compile-time error.
         """
-        forget_deinit(self^)
+        unsafe_forget_deinit(self^)
 
     def or_else(
         deinit self, var default: Self.T
@@ -411,7 +411,7 @@ struct _OptionalArgument[T: AnyType, present: Bool](
         """
         comptime if Self.present:
             return self^._take_value()
-        forget_deinit(self^)
+        unsafe_forget_deinit(self^)
         return default^
 
     def map[
@@ -439,7 +439,7 @@ struct _OptionalArgument[T: AnyType, present: Bool](
             return rebind_var[_OptionalArgument[To, Self.present]](
                 _OptionalArgument[To, True](mapper(self^._take_value()))
             )
-        forget_deinit(self^)
+        unsafe_forget_deinit(self^)
         return rebind_var[_OptionalArgument[To, Self.present]](
             _OptionalArgument[To, False]()
         )
@@ -474,7 +474,7 @@ struct _OptionalArgument[T: AnyType, present: Bool](
         ]
         comptime if Self.present:
             return rebind_var[ResultType](mapper(self^._take_value()))
-        forget_deinit(self^)
+        unsafe_forget_deinit(self^)
         return rebind_var[ResultType](_OptionalArgument[To, False]())
 
     # ===-------------------------------------------------------------------===#

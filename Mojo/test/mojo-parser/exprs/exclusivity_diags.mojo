@@ -76,6 +76,31 @@ def mutate_pack[*Ts: AnyType](mut *values: *Ts):
     pass
 
 
+struct RegisterResource(RegisterPassable):
+    var value: Int
+
+    def __deinit__(deinit self):
+        pass
+
+
+def take_then_borrow(var a: RegisterResource, b: RegisterResource):
+    pass
+
+
+def borrow_then_take(a: RegisterResource, var b: RegisterResource):
+    pass
+
+
+def test_owned_register_exclusivity(mut resource: RegisterResource):
+    # expected-error @below {{aliasing values passed}}
+    # expected-note @below {{value is passed through aliasing}}
+    take_then_borrow(resource^, resource)
+
+    # expected-error @below {{aliasing values passed}}
+    # expected-note @below {{value is passed through aliasing}}
+    borrow_then_take(resource, resource^)
+
+
 def test_argument_exclusivity(mut a: Int, mut b: Int, mut s: MyStruct):
     mutate_two(a, b)
 

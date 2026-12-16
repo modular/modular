@@ -167,8 +167,14 @@ modular_py_test(
     name = "mimo_local_routing_ir",
     size = "large",
     srcs = ["test_local_routing_ir.py"],
-    # The checks read the IR dump a compile writes, which a cache hit skips.
-    env = {"MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false"},
+    data = ["//bazel/internal:mojo_compiler_nvptx_plugin"],
+    env = {
+        # The checks read the IR dump a compile writes, which a cache hit skips.
+        "MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false",
+        # The test compiles for virtual NVIDIA GPUs on a CPU host. The toolchain
+        # provides the NVPTX compiler plugin only to NVIDIA builds.
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //bazel/internal:mojo_compiler_nvptx_plugin)",
+    },
     ignore_extra_deps = [
         "//max/python/max/_interpreter_ops",
     ],

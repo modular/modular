@@ -26,15 +26,18 @@ from collections import OrderedDict
 
 import numpy as np
 import numpy.typing as npt
+from max import functional as F
+from max.driver import CPU
 from max.dtype import DType
-from max.graph import DeviceRef, Dim, TensorValue, ops
+from max.graph import Dim
+from max.nn import Module
 from max.nn.legacy.graph_groups import (
     VisionHostMax,
     VisionRowIndex,
     VisionRows,
     VisionSegments,
 )
-from max.nn.legacy.layer import Module
+from max.tensor import Tensor
 
 from .image_processor import MuseGlimmerImageProcessor
 from .model_config import MuseGlimmerVisionConfig
@@ -44,20 +47,20 @@ from .model_config import MuseGlimmerVisionConfig
 _MAX_PRECISION = 22
 
 
-def _lanczos3(x: TensorValue) -> TensorValue:
+def _lanczos3(x: Tensor) -> Tensor:
     """Returns the three-lobe Lanczos filter at float64 ``x``."""
-    x = ops.abs(x)
+    x = F.abs(x)
     angle = x * math.pi
-    safe = ops.where(x == 0, 1.0, angle)
-    sinc = ops.where(x == 0, 1.0, ops.sin(safe) / safe)
+    safe = F.where(x == 0, 1.0, angle)
+    sinc = F.where(x == 0, 1.0, F.sin(safe) / safe)
     third = safe / 3.0
-    sinc3 = ops.where(x == 0, 1.0, ops.sin(third) / third)
-    return ops.where(x < 3.0, sinc * sinc3, 0.0)
+    sinc3 = F.where(x == 0, 1.0, F.sin(third) / third)
+    return F.where(x < 3.0, sinc * sinc3, 0.0)
 
 
 def _resize_axis(
-    pixels: TensorValue, size: TensorValue, axis: int, extent: str
-) -> TensorValue:
+    pixels: Tensor, size: Tensor, axis: int, extent: str
+) -> Tensor:
     """Resizes ``[height, width, 3]`` uint8 pixels along ``axis`` to ``size``.
 
     It is one pass of torch's antialiased uint8 Lanczos resize
@@ -65,59 +68,55 @@ def _resize_axis(
     :func:`~.image_processor.lanczos_resize` mirrors it: int16 fixed-point
     weights at an adaptive precision, rounded and clamped to uint8.
     """
-    cpu = DeviceRef.CPU()
+    cpu = CPU()
     f64, i64 = DType.float64, DType.int64
-    source = ops.shape_to_tensor([pixels.shape[axis]])[0]
+    source = F.shape_to_tensor([pixels.shape[axis]])[0]
     scale = source.cast(f64) / size.cast(f64)
     downscale = scale >= 1.0
-    support = ops.where(downscale, scale * 3.0, 3.0)
-    invscale = ops.where(downscale, 1.0 / scale, 1.0)
-    taps = ops.ceil(support).cast(i64) * 2 + 1
+    support = F.where(downscale, scale * 3.0, 3.0)
+    invscale = F.where(downscale, 1.0 / scale, 1.0)
+    taps = F.ceil(support).cast(i64) * 2 + 1
 
-    output = ops.range(0, size, out_dim=extent, dtype=i64, device=cpu)
-    tap = ops.range(
+    output = F.range(0, size, out_dim=extent, dtype=i64, device=cpu)
+    tap = F.range(
         0, taps, out_dim=f"{extent}_taps", dtype=i64, device=cpu
     ).reshape([1, -1])
     center = (scale * (output.cast(f64) + 0.5)).reshape([-1, 1])
-    first = ops.max((center - support + 0.5).cast(i64), 0)
-    count = ops.min((center + support + 0.5).cast(i64), source) - first
-    count = ops.min(ops.max(count, 0), taps)
+    first = F.max((center - support + 0.5).cast(i64), 0)
+    count = F.min((center + support + 0.5).cast(i64), source) - first
+    count = F.min(F.max(count, 0), taps)
 
     weights = _lanczos3(((tap + first).cast(f64) - center + 0.5) * invscale)
-    weights = ops.where(tap < count, weights, 0.0)
-    total = ops.sum(weights, axis=1)
-    weights = ops.where(
-        total != 0.0, weights / ops.where(total != 0.0, total, 1.0), 0.0
+    weights = F.where(tap < count, weights, 0.0)
+    total = weights.sum(axis=1)
+    weights = F.where(
+        total != 0.0, weights / F.where(total != 0.0, total, 1.0), 0.0
     )
     # The precision is the number of bit counts below _MAX_PRECISION at which
     # the largest weight, at one more bit, still rounds into int16.
-    largest = ops.max(weights.reshape([-1]), axis=0)
-    bits = ops.range(0, _MAX_PRECISION, dtype=i64, device=cpu)
-    powers = ops.constant(
-        np.exp2(np.arange(_MAX_PRECISION + 2)), f64, device=cpu
-    )
-    fits = ops.floor(0.5 + largest * ops.gather(powers, bits + 1, axis=0)) < (
+    largest = F.max(weights.reshape([-1]), axis=0)
+    bits = F.range(0, _MAX_PRECISION, dtype=i64, device=cpu)
+    powers = F.constant(np.exp2(np.arange(_MAX_PRECISION + 2)), f64, cpu)
+    fits = F.floor(0.5 + largest * F.gather(powers, bits + 1, axis=0)) < (
         1 << 15
     )
-    precision = ops.sum(fits.cast(i64), axis=0)
-    scaled = weights * ops.gather(powers, precision, axis=0)
-    fixed = ops.where(scaled < 0.0, scaled - 0.5, scaled + 0.5).cast(
-        DType.int32
-    )
+    precision = fits.cast(i64).sum(axis=0)
+    scaled = weights * F.gather(powers, precision, axis=0)
+    fixed = F.where(scaled < 0.0, scaled - 0.5, scaled + 0.5).cast(DType.int32)
 
-    indices = ops.min(tap + first, source - 1)
-    gathered = ops.gather(pixels, indices, axis=axis).cast(DType.int32)
+    indices = F.min(tap + first, source - 1)
+    gathered = F.gather(pixels, indices, axis=axis).cast(DType.int32)
     if axis == 1:
         weighted = gathered * fixed.reshape([1, output.shape[0], -1, 1])
     else:
         weighted = gathered * fixed.reshape([output.shape[0], -1, 1, 1])
-    summed = ops.squeeze(ops.sum(weighted, axis=axis + 1), axis + 1)
-    one = ops.gather(powers, precision, axis=0).cast(DType.int32)
-    rounded = ops.floor_div(summed + one // 2, one)
-    return ops.min(ops.max(rounded, 0), 255).cast(DType.uint8)
+    summed = weighted.sum(axis=axis + 1).squeeze(axis + 1)
+    one = F.gather(powers, precision, axis=0).cast(DType.int32)
+    rounded = F.floor_div(summed + one // 2, one)
+    return F.min(F.max(rounded, 0), 255).cast(DType.uint8)
 
 
-class MuseGlimmerImagePreprocess(Module):
+class MuseGlimmerImagePreprocess(Module[..., OrderedDict[str, object]]):
     """Turns one RGBA8 image into the Muse Glimmer tower's inputs.
 
     Takes
@@ -132,7 +131,6 @@ class MuseGlimmerImagePreprocess(Module):
         vision: MuseGlimmerVisionConfig,
         dtype: DType,
     ) -> None:
-        super().__init__()
         self.patch_size = processor.patch_size
         self.merge_size = processor.merge_size
         self.temporal_patch_size = processor.temporal_patch_size
@@ -152,10 +150,10 @@ class MuseGlimmerImagePreprocess(Module):
         self.dtype = dtype
 
     def pixels_stage(
-        self, image: TensorValue, size: TensorValue
-    ) -> tuple[TensorValue, Dim, Dim]:
+        self, image: Tensor, size: Tensor
+    ) -> tuple[Tensor, Dim, Dim]:
         """Returns the resized, normalized patches and their grid sides."""
-        cpu = DeviceRef.CPU()
+        cpu = CPU()
         patch, merge = self.patch_size, self.merge_size
         size = size.reshape([2])
 
@@ -168,14 +166,15 @@ class MuseGlimmerImagePreprocess(Module):
             Dim(side) // (patch * merge) * (patch * merge)
             for side in ("resized_height", "resized_width")
         )
-        pixels = pixels.rebind(
+        pixels = F.rebind(
+            pixels,
             [height, width, 3],
             message=f"the resized sides must be multiples of {patch * merge}",
         )
 
-        table = ops.constant(self.levels.reshape([-1]), DType.float32, cpu)
-        channel = ops.range(0, 3, dtype=DType.int32, device=cpu)
-        normalized = ops.gather(
+        table = F.constant(self.levels.reshape([-1]), DType.float32, cpu)
+        channel = F.range(0, 3, dtype=DType.int32, device=cpu)
+        normalized = F.gather(
             table, pixels.cast(DType.int32) * 3 + channel, axis=0
         )
         # Rows run over the patches in raster order, each flattened
@@ -186,10 +185,9 @@ class MuseGlimmerImagePreprocess(Module):
         patches = normalized.reshape([grid_h, patch, grid_w, patch, 3]).permute(
             [0, 2, 4, 1, 3]
         )
-        patches = ops.broadcast_to(
-            patches.reshape([grid_h, grid_w, 1, 3, patch, patch]),
-            [grid_h, grid_w, temporal, 3, patch, patch],
-        )
+        patches = patches.reshape(
+            [grid_h, grid_w, 1, 3, patch, patch]
+        ).broadcast_to([grid_h, grid_w, temporal, 3, patch, patch])
         pixel_values = patches.reshape(
             [seq, temporal * 3 * patch * patch]
         ).cast(self.dtype)
@@ -206,46 +204,44 @@ class MuseGlimmerImagePreprocess(Module):
 
     def _grid_vectors(
         self, height: Dim, width: Dim
-    ) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue]:
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         """Returns the grid's shape tensors and raster coordinate vectors."""
-        cpu = DeviceRef.CPU()
+        cpu = CPU()
         i64 = DType.int64
         _, _, grid_h, grid_w, _ = self._grid_dims(height, width)
-        h = ops.shape_to_tensor([grid_h])[0]
-        w = ops.shape_to_tensor([grid_w])[0]
-        rows = ops.range(0, grid_h, 1, dtype=i64, device=cpu)
-        cols = ops.range(0, grid_w, 1, dtype=i64, device=cpu)
+        h = F.shape_to_tensor([grid_h])[0]
+        w = F.shape_to_tensor([grid_w])[0]
+        rows = F.range(0, grid_h, 1, dtype=i64, device=cpu)
+        cols = F.range(0, grid_w, 1, dtype=i64, device=cpu)
         return h, w, rows, cols
 
     def taps_stage(
         self,
         height: Dim,
         width: Dim,
-        h: TensorValue,
-        w: TensorValue,
-        rows: TensorValue,
-        cols: TensorValue,
-    ) -> tuple[TensorValue, TensorValue]:
+        h: Tensor,
+        w: Tensor,
+        rows: Tensor,
+        cols: Tensor,
+    ) -> tuple[Tensor, Tensor]:
         """Returns the bilinear taps into the position table and weights."""
-        cpu = DeviceRef.CPU()
+        cpu = CPU()
         f64, i64 = DType.float64, DType.int64
         _, _, grid_h, grid_w, seq = self._grid_dims(height, width)
 
         # Bilinear taps into the position table, zero outside it.
         side = self.side
 
-        def axis_taps(
-            index: TensorValue, extent: TensorValue
-        ) -> tuple[TensorValue, TensorValue]:
+        def axis_taps(index: Tensor, extent: Tensor) -> tuple[Tensor, Tensor]:
             source = (index.cast(f64) + 0.5) * float(side) / extent.cast(
                 f64
             ) - 0.5
-            raw = ops.floor(source).cast(i64).reshape([-1, 1]) + ops.range(
+            raw = F.floor(source).cast(i64).reshape([-1, 1]) + F.range(
                 0, 2, dtype=i64, device=cpu
             ).reshape([1, 2])
-            weight = 1.0 - ops.abs(source.reshape([-1, 1]) - raw.cast(f64))
-            weight = ops.where((raw >= 0) & (raw <= side - 1), weight, 0.0)
-            return ops.min(ops.max(raw, 0), side - 1), weight
+            weight = 1.0 - F.abs(source.reshape([-1, 1]) - raw.cast(f64))
+            weight = F.where((raw >= 0) & (raw <= side - 1), weight, 0.0)
+            return F.min(F.max(raw, 0), side - 1), weight
 
         row_taps, row_weights = axis_taps(rows, h)
         col_taps, col_weights = axis_taps(cols, w)
@@ -271,13 +267,13 @@ class MuseGlimmerImagePreprocess(Module):
         self,
         height: Dim,
         width: Dim,
-        h: TensorValue,
-        w: TensorValue,
-        rows: TensorValue,
-        cols: TensorValue,
-    ) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue, TensorValue]:
+        h: Tensor,
+        w: Tensor,
+        rows: Tensor,
+        cols: Tensor,
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
         """Returns the window order, its inverse gathers and patch position."""
-        cpu = DeviceRef.CPU()
+        cpu = CPU()
         i64 = DType.int64
         merge = self.merge_size
         blocks_h, blocks_w, grid_h, grid_w, seq = self._grid_dims(height, width)
@@ -286,22 +282,22 @@ class MuseGlimmerImagePreprocess(Module):
         # clipped at its edge, each in raster order. For each window-major
         # position, find the raster patch there.
         win = self.window
-        order = ops.range(0, seq, 1, dtype=i64, device=cpu)
+        order = F.range(0, seq, 1, dtype=i64, device=cpu)
         band = order // (win * w)
-        band_h = ops.min(h - band * win, win)
+        band_h = F.min(h - band * win, win)
         in_band = order - band * win * w
         column = in_band // (band_h * win)
-        column_w = ops.min(w - column * win, win)
+        column_w = F.min(w - column * win, win)
         in_window = in_band - column * band_h * win
         row = band * win + in_window // column_w
         col = column * win + in_window % column_w
         window_index = row * w + col
 
         # Raster patch to window-major position.
-        r = ops.broadcast_to(rows.reshape([grid_h, 1]), [grid_h, grid_w])
-        c = ops.broadcast_to(cols.reshape([1, grid_w]), [grid_h, grid_w])
-        r_band_h = ops.min(h - r // win * win, win)
-        c_window_w = ops.min(w - c // win * win, win)
+        r = rows.reshape([grid_h, 1]).broadcast_to([grid_h, grid_w])
+        c = cols.reshape([1, grid_w]).broadcast_to([grid_h, grid_w])
+        r_band_h = F.min(h - r // win * win, win)
+        c_window_w = F.min(w - c // win * win, win)
         reverse_index = (
             r // win * win * w
             + r_band_h * (c // win) * win
@@ -310,61 +306,60 @@ class MuseGlimmerImagePreprocess(Module):
         ).reshape([seq])
 
         # Each merge x merge block as consecutive rows.
-        block_rows = ops.range(0, blocks_h, 1, dtype=i64, device=cpu)
-        block_cols = ops.range(0, blocks_w, 1, dtype=i64, device=cpu)
-        inner = ops.range(0, merge, 1, dtype=i64, device=cpu)
-        pixel_shuffle_index = ops.broadcast_to(
-            (
-                block_rows.reshape([blocks_h, 1, 1, 1]) * merge
-                + inner.reshape([1, 1, merge, 1])
-            )
-            * w
-            + block_cols.reshape([1, blocks_w, 1, 1]) * merge
-            + inner.reshape([1, 1, 1, merge]),
-            [blocks_h, blocks_w, merge, merge],
-        ).reshape([seq])
+        block_rows = F.range(0, blocks_h, 1, dtype=i64, device=cpu)
+        block_cols = F.range(0, blocks_w, 1, dtype=i64, device=cpu)
+        inner = F.range(0, merge, 1, dtype=i64, device=cpu)
+        block = (
+            block_rows.reshape([blocks_h, 1, 1, 1]) * merge
+            + inner.reshape([1, 1, merge, 1])
+        ) * w + block_cols.reshape([1, blocks_w, 1, 1]) * merge
+        pixel_shuffle_index = (
+            (block + inner.reshape([1, 1, 1, merge]))
+            .broadcast_to([blocks_h, blocks_w, merge, merge])
+            .reshape([seq])
+        )
         return window_index, reverse_index, pixel_shuffle_index, row, col
 
     def rotary_stage(
-        self, row: TensorValue, col: TensorValue, seq: Dim
-    ) -> tuple[TensorValue, TensorValue]:
+        self, row: Tensor, col: Tensor, seq: Dim
+    ) -> tuple[Tensor, Tensor]:
         """Returns the axial rotary cos and sin tables, window-major."""
-        cpu = DeviceRef.CPU()
+        cpu = CPU()
         f64 = DType.float64
 
         # Axial rotary angles at (col + 1, row + 1), in window-major order.
-        positions = ops.stack([col + 1, row + 1], axis=1).cast(f64)
-        inv_freq = ops.constant(self.inv_freq, f64, cpu)
+        positions = F.stack([col + 1, row + 1], axis=1).cast(f64)
+        inv_freq = F.constant(self.inv_freq, f64, cpu)
         angles = (
             positions.reshape([seq, 2, 1]) * inv_freq.reshape([1, 1, -1])
         ).reshape([seq, -1])
-        angles = ops.concat([angles, angles], axis=1)
-        rot_cos = ops.cos(angles).cast(DType.float32)
-        rot_sin = ops.sin(angles).cast(DType.float32)
+        angles = F.concat([angles, angles], axis=1)
+        rot_cos = F.cos(angles).cast(DType.float32)
+        rot_sin = F.sin(angles).cast(DType.float32)
         return rot_cos, rot_sin
 
     def segments_stage(
         self,
         height: Dim,
         width: Dim,
-        h: TensorValue,
-        w: TensorValue,
-    ) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue]:
+        h: Tensor,
+        w: Tensor,
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         """Returns the window lengths and both segment bounds."""
-        cpu = DeviceRef.CPU()
+        cpu = CPU()
         i64 = DType.int64
         _, _, _, _, seq = self._grid_dims(height, width)
 
         # Window lengths, row-major.
         win = self.window
-        bands = ops.range(
+        bands = F.range(
             0,
             (h + win - 1) // win,
             out_dim="window_bands",
             dtype=i64,
             device=cpu,
         )
-        columns = ops.range(
+        columns = F.range(
             0,
             (w + win - 1) // win,
             out_dim="window_columns",
@@ -372,23 +367,21 @@ class MuseGlimmerImagePreprocess(Module):
             device=cpu,
         )
         lengths = (
-            ops.min(h - bands * win, win).reshape([-1, 1])
-            * ops.min(w - columns * win, win).reshape([1, -1])
+            F.min(h - bands * win, win).reshape([-1, 1])
+            * F.min(w - columns * win, win).reshape([1, -1])
         ).reshape([-1])
-        cu_window_seqlens = ops.concat(
+        cu_window_seqlens = F.concat(
             [
-                ops.constant(0, i64, cpu).reshape([1]),
-                ops.cumsum(lengths, axis=0),
+                F.constant(0, i64, cpu).reshape([1]),
+                F.cumsum(lengths, axis=0),
             ]
         ).cast(DType.uint32)
-        max_window_seqlen = ops.min(h, win) * ops.min(w, win)
-        cu_seqlens = ops.shape_to_tensor([0, seq]).cast(DType.uint32)
-        max_seqlen = ops.shape_to_tensor([seq]).reshape([]).cast(DType.uint32)
+        max_window_seqlen = F.min(h, win) * F.min(w, win)
+        cu_seqlens = F.shape_to_tensor([0, seq]).cast(DType.uint32)
+        max_seqlen = F.shape_to_tensor([seq]).reshape([]).cast(DType.uint32)
         return cu_seqlens, cu_window_seqlens, max_seqlen, max_window_seqlen
 
-    def __call__(
-        self, image: TensorValue, size: TensorValue
-    ) -> OrderedDict[str, object]:
+    def forward(self, image: Tensor, size: Tensor) -> OrderedDict[str, object]:
         """Returns the tower's input tree for one image."""
         pixels, height, width = self.pixels_stage(image, size)
         h, w, rows, cols = self._grid_vectors(height, width)

@@ -50,7 +50,7 @@ def _get_random_name(size: Int = 8) -> String:
 
 
 def _candidate_tempdir_list() -> List[String]:
-    """Generate a list of candidate temporary directories which
+    """Generates a list of candidate temporary directories which
     _get_default_tempdir will try."""
 
     var dirlist = List[String]()
@@ -76,7 +76,7 @@ def _candidate_tempdir_list() -> List[String]:
 
 
 def _get_default_tempdir() raises -> String:
-    """Calculate the default directory to use for temporary files.
+    """Calculates the default directory to use for temporary files.
 
     We determine whether or not a candidate temp dir is usable by
     trying to create and write to a file in that directory.  If this
@@ -122,7 +122,7 @@ def _try_to_create_file(dir: StringSpan) -> Bool:
 
 
 def gettempdir() -> Optional[String]:
-    """Return the default directory to use for temporary files.
+    """Returns the default directory to use for temporary files.
 
     Returns:
         The name of the default temporary directory.
@@ -147,7 +147,7 @@ def gettempdir() -> Optional[String]:
 def mkdtemp(
     suffix: String = "", prefix: String = "tmp", dir: Optional[String] = None
 ) raises -> String:
-    """Create a temporary directory.
+    """Creates a temporary directory.
 
     Caller is responsible for deleting the directory when done with it.
 
@@ -272,11 +272,11 @@ struct TemporaryDirectory:
     ```
 
     The directory and all its contents are removed on exit, even if an error
-    occurs inside the context. Such an error is discarded as long as cleanup
-    succeeds. Set `ignore_cleanup_errors=True` to suppress cleanup failures;
-    errors raised inside the context are then discarded even when the directory
-    can't be fully removed. Use `try` inside the context when you need to
-    handle or report an error.
+    occurs inside the context. That error then propagates to the caller, and a
+    cleanup failure on the way out is dropped so that it can't hide the error.
+    When the context ends without an error, a cleanup failure is raised; set
+    `ignore_cleanup_errors=True` to suppress it, which can leave part of the
+    directory behind.
 
     The directory name is built as `prefix` followed by 8 random characters and
     `suffix`. The random characters come from `std.random`, so every run of the
@@ -297,7 +297,7 @@ struct TemporaryDirectory:
         dir: Optional[String] = None,
         ignore_cleanup_errors: Bool = False,
     ) raises:
-        """Create a temporary directory.
+        """Creates a temporary directory.
 
         Can be used as a context manager. When used as a context manager,
         the directory is removed when the context manager exits.
@@ -324,27 +324,33 @@ struct TemporaryDirectory:
         return self.name
 
     def __exit__(self) raises:
-        """Called when exiting the context with no error.
+        """Removes the directory when the context ends without an error.
 
         Raises:
-            If the operation fails.
+            If the directory can't be removed and `ignore_cleanup_errors` is
+            False.
         """
         _rmtree(self.name, ignore_errors=self._ignore_cleanup_errors)
 
-    def __exit__(self, err: Error) -> Bool:
-        """Called when exiting the context with an error.
+    def __exit__[ErrType: AnyType](self, err: ErrType) -> Bool:
+        """Removes what it can of the directory, then lets `err` propagate.
+
+        A cleanup failure is dropped so that it doesn't hide `err`.
+
+        Parameters:
+            ErrType: The type of the error raised inside the context.
 
         Args:
             err: The error raised inside the context.
 
         Returns:
-            True if the temporary directory was removed successfully.
+            False, so that `err` propagates.
         """
         try:
-            self.__exit__()
-            return True
+            _rmtree(self.name, ignore_errors=True)
         except:
-            return False
+            pass
+        return False
 
 
 struct NamedTemporaryFile(Movable, _FieldNicheable):
@@ -386,7 +392,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
         dir: Optional[String] = None,
         delete: Bool = True,
     ) raises:
-        """Create a named temporary file.
+        """Creates a named temporary file.
 
         This is a wrapper around a `FileHandle`,
         `os.remove()` is called in the `close()` method if `delete` is True.
@@ -516,8 +522,8 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
         return self._file_handle.read(size)
 
     def read_bytes(self, size: Int = -1) raises -> List[UInt8]:
-        """Read from file buffer until we have `size` characters or we hit EOF.
-        If `size` is negative or omitted, read until EOF.
+        """Reads from file buffer until we have `size` characters or we hit EOF.
+        If `size` is negative or omitted, reads until EOF.
 
         Args:
             size: Requested number of bytes to read.
@@ -595,7 +601,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
         return self._file_handle.seek(offset, whence)
 
     def write[*Ts: Writable](mut self, *args: *Ts):
-        """Write a sequence of Writable arguments to the provided Writer.
+        """Writes a sequence of Writable arguments to the provided Writer.
 
         Parameters:
             Ts: Types of the provided argument sequence.
@@ -629,7 +635,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
     @inline(.always)
     def write_bytes(mut self, bytes: Span[Byte, _]):
         """
-        Write a span of bytes to the file.
+        Writes a span of bytes to the file.
 
         Args:
             bytes: The byte span to write to this file.

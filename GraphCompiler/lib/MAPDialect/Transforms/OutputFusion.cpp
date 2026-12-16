@@ -17,11 +17,14 @@
 #include "GraphCompiler/MAPDialect/Dialect/MAPOps.h"
 #include "GraphCompiler/MAPDialect/Transforms/MAPTransforms.h"
 #include "GraphCompiler/MODialect/Analysis/ParametricTopologyAnalysis.h"
+#include "GraphCompiler/MODialect/MOOps.h"
 #include "GraphCompiler/MOGGDialect/MOGGAttrs.h"
+#include "GraphCompiler/MOGGDialect/MOGGOps.h"
 #include "GraphCompiler/MOGGDialect/Support/FusionUtils.h"
 #include "GraphCompiler/Support/DataflowUtils.h"
 
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
@@ -226,6 +229,30 @@ LoadOp firstLoadOf(BlockArgument fusionArg) {
   return nullptr;
 }
 
+// Whether `epilogueOp` feeds a kernel output declared as a tile fused output.
+bool feedsTileFusedOutput(IterEpilogueOp epilogueOp) {
+  Value result = epilogueOp.getResult();
+  if (!result.hasOneUse())
+    return false;
+  auto callOp = dyn_cast<CallOpaqueOp>(*result.getUsers().begin());
+  if (!callOp)
+    return false;
+  auto decl = SymbolTable::lookupNearestSymbolFrom<MOGG::KernelDeclOp>(
+      callOp, callOp.getCalleeAttr());
+  return decl && MOGG::kernelDeclaresTileOutput(decl);
+}
+
+// A tile epilogue works on whole tiles in the kernel's dtype and writes the
+// kernel's own output, so it cannot take a store-index reshape (GEX-4038), a
+// dtype change or a `mo.mutable.store`.
+bool tileEpilogueAccepts(IterElementwiseOp src, Value fusedResult,
+                         ReshapeIndexOp reshape) {
+  Type srcTy = src.getResult(0).getType();
+  return !reshape && !isa<MO::ChainType>(srcTy) &&
+         cast<MO::TensorType>(srcTy).getElementType() ==
+             cast<MO::TensorType>(fusedResult.getType()).getElementType();
+}
+
 // The first output-fusible edge on `dst` that `config` accepts. Read-only.
 std::optional<OutputFusionEdge>
 findFusibleEdge(IterOpaqueOp dst, const OutputFusionConfig &config) {
@@ -355,6 +382,9 @@ findFusibleEdge(IterOpaqueOp dst, const OutputFusionConfig &config) {
         }))
       continue;
 
+    if (feedsTileFusedOutput(epilogueOp) &&
+        !tileEpilogueAccepts(src, res, reshape))
+      continue;
     if (config.shouldFuse(epilogueStore, firstLoadOf(fusionArg)))
       return OutputFusionEdge{dst, resultIdx, epilogueOp, src, reshape};
   }

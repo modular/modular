@@ -17,8 +17,15 @@ splits, coordinating per-split workspace reductions and lock-based
 synchronization across CTAs that contribute to the same output tile.
 """
 
-from .tile_scheduler import TileScheduler as B200TileScheduler
-from .tile_scheduler import WorkInfo as B200WorkInfo
+from .tile_scheduler import (
+    CLCScheduler,
+    CLCWorkInfo,
+    SchedulerWorkIterator,
+    TileScheduler as B200TileScheduler,
+    WaitAndAdvanceContext,
+    WorkInfo as B200WorkInfo,
+    WorkIterator,
+)
 from linalg.matmul.gpu.tile_scheduler import RasterOrder
 from layout import (
     Coord,
@@ -51,7 +58,7 @@ from .tmem import TmemAddress, TmemTensor
 
 
 @fieldwise_init
-struct WorkInfo(TrivialRegisterPassable, Writable):
+struct WorkInfo(CLCWorkInfo, Writable):
     """Describes a unit of split-K work for a single output tile.
 
     Holds the output-tile coordinates (m, n), the starting K index and
@@ -104,241 +111,6 @@ struct WorkInfo(TrivialRegisterPassable, Writable):
         )
 
 
-struct WaitAndAdvanceContextSplitK[
-    work_origin: MutOrigin,
-](TrivialRegisterPassable):
-    """Context for waiting on CLC barrier and advancing work iterator (Split-K).
-
-    Encapsulates the CLC response barrier synchronization:
-    - Construction: Waits for CLC response, fetches next work
-    - __enter__: Returns current work_info for processing
-    - __exit__: Assigns fetched work as current
-
-    Parameters:
-        work_origin: Memory origin of the work info pointer (inferred).
-    """
-
-    var work_info_ptr: Pointer[WorkInfo, Self.work_origin]
-    var next_work: WorkInfo
-
-    @inline(.always)
-    def __init__(
-        out self,
-        work_info_ptr: Pointer[WorkInfo, Self.work_origin],
-        next_work: WorkInfo,
-    ):
-        self.work_info_ptr = work_info_ptr
-        self.next_work = next_work
-
-    @inline(.always)
-    def __enter__(self) -> WorkInfo:
-        return self.work_info_ptr[]
-
-    @inline(.always)
-    def __exit__(mut self):
-        self.work_info_ptr[] = self.next_work
-
-
-# =============================================================================
-# WorkIteratorSplitK - Per-warp iterator encapsulating scheduler + pipeline state
-# =============================================================================
-
-
-struct WorkIteratorSplitK[
-    num_stages: Int,
-    reduction_tile_shape: Tuple[Int, Int, Int],
-    cluster_shape: Coord[Int, Int, Int],
-    rasterize_order: RasterOrder,
-    block_swizzle_size: Int,
-    num_split_k: Int,
-](Copyable, Iterable, Iterator, RegisterPassable):
-    """Per-warp work iterator for split-K using __next__-style iteration.
-
-    Usage:
-        var work_iter = scheduler.work_iterator()
-        for current in work_iter:
-            scheduler.throttle_signal(ctx.is_first_cta_in_cluster)
-            do_work(current)
-
-    Parameters:
-        num_stages: Number of CLC pipeline stages for work distribution.
-        reduction_tile_shape: The `(BM, MMA_N, BK)` per-block reduction tile
-            shape used for the split-K workspace layout.
-        cluster_shape: Cluster tile counts as `(m, n, k)`.
-        rasterize_order: Order CLC rasterizes tiles across the cluster grid.
-        block_swizzle_size: Block swizzle factor for tile remapping, one of
-            0, 1, 2, 4, or 8.
-        num_split_k: Number of splits the K dimension is partitioned into.
-    """
-
-    comptime Element = WorkInfo
-
-    comptime SchedulerType = TileScheduler[
-        Self.num_stages,
-        Self.reduction_tile_shape,
-        Self.cluster_shape,
-        Self.rasterize_order,
-        Self.block_swizzle_size,
-        Self.num_split_k,
-    ]
-
-    var scheduler: Self.SchedulerType
-    var work_info: WorkInfo
-    var consumer_state: PipelineState[Self.num_stages]
-    var needs_fetch: Bool
-
-    comptime IteratorType[
-        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
-    ]: Iterator = Self
-
-    @inline(.always)
-    def __init__(out self, scheduler: Self.SchedulerType, work_info: WorkInfo):
-        """Create work iterator with initial work_info.
-
-        Args:
-            scheduler: The split-K tile scheduler owning the CLC state.
-            work_info: Initial work descriptor for the first output tile.
-        """
-        self.scheduler = scheduler
-        self.work_info = work_info
-        self.consumer_state = PipelineState[Self.num_stages]()
-        self.needs_fetch = False
-
-    @inline(.always)
-    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        return self.copy()
-
-    @inline(.always)
-    def __next__(mut self) raises StopIteration -> WorkInfo:
-        """Return current work item, deferring fetch to next call.
-
-        Raises:
-            StopIteration: When there is no more work to process.
-        """
-        if self.needs_fetch:
-            self.work_info = self.scheduler.fetch_next_work(
-                self.work_info, self.consumer_state
-            )
-            self.consumer_state.step()
-        if not self.work_info.is_valid():
-            raise StopIteration()
-        self.needs_fetch = True
-        return self.work_info
-
-
-# =============================================================================
-# SchedulerWorkIteratorSplitK - For Scheduler warp (split-K variant)
-# =============================================================================
-
-
-struct SchedulerWorkIteratorSplitK[
-    num_stages: Int,
-    reduction_tile_shape: Tuple[Int, Int, Int],
-    cluster_shape: Coord[Int, Int, Int],
-    rasterize_order: RasterOrder,
-    block_swizzle_size: Int,
-    num_split_k: Int,
-](Copyable, Iterable, Iterator, RegisterPassable):
-    """Work iterator for Scheduler warp (split-K) using __next__-style iteration.
-
-    Usage:
-        var sched_iter = scheduler.scheduler_iterator()
-        for _ in sched_iter:
-            sched_iter.signal_and_advance()
-        sched_iter.drain()
-
-    Parameters:
-        num_stages: Number of CLC pipeline stages for work distribution.
-        reduction_tile_shape: The `(BM, MMA_N, BK)` per-block reduction tile
-            shape used for the split-K workspace layout.
-        cluster_shape: Cluster tile counts as `(m, n, k)` (defaults to
-            `(1, 1, 1)`).
-        rasterize_order: Order CLC rasterizes tiles across the cluster
-            grid (defaults to `RasterOrder.AlongM`).
-        block_swizzle_size: Block swizzle factor for tile remapping, one
-            of 0, 1, 2, 4, or 8 (defaults to 8).
-        num_split_k: Number of splits the K dimension is partitioned into.
-    """
-
-    comptime Element = WorkInfo
-
-    comptime SchedulerType = TileScheduler[
-        Self.num_stages,
-        Self.reduction_tile_shape,
-        Self.cluster_shape,
-        Self.rasterize_order,
-        Self.block_swizzle_size,
-        Self.num_split_k,
-    ]
-    comptime ThrottlePipeline = Self.SchedulerType.ThrottlePipeline
-
-    var scheduler: Self.SchedulerType
-    var work_info: WorkInfo
-    var consumer_state: PipelineState[Self.num_stages]
-    var producer_state: PipelineState[Self.num_stages]
-    var throttle_pipeline: Self.ThrottlePipeline
-    var needs_fetch: Bool
-
-    comptime IteratorType[
-        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
-    ]: Iterator = Self
-
-    @inline(.always)
-    def __init__(out self, scheduler: Self.SchedulerType, work_info: WorkInfo):
-        """Create scheduler iterator. Throttle pipeline from scheduler.
-
-        Args:
-            scheduler: The split-K tile scheduler owning the CLC state.
-            work_info: Initial work descriptor for the first output tile.
-        """
-        self.scheduler = scheduler
-        self.work_info = work_info
-        self.consumer_state = PipelineState[Self.num_stages]()
-        self.producer_state = PipelineState[Self.num_stages](0, 1, 0)
-        self.throttle_pipeline = scheduler.throttle_pipeline
-        self.needs_fetch = False
-
-    @inline(.always)
-    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        return self.copy()
-
-    @inline(.always)
-    def __next__(mut self) raises StopIteration -> WorkInfo:
-        """Return current work item, deferring fetch to next call.
-
-        Raises:
-            StopIteration: When there is no more work to process.
-        """
-        if self.needs_fetch:
-            self.work_info = self.scheduler.fetch_next_work(
-                self.work_info, self.consumer_state
-            )
-            self.consumer_state.step()
-        if not self.work_info.is_valid():
-            raise StopIteration()
-        self.needs_fetch = True
-        return self.work_info
-
-    @inline(.always)
-    def signal_and_advance(mut self):
-        """Signal CLC throttle consumer and advance to next work request."""
-        self.throttle_pipeline.consumer_signal_and_step()
-        self.producer_state = self.scheduler.advance_to_next_work(
-            self.producer_state
-        )
-
-    @inline(.always)
-    def drain(mut self):
-        """Drain all pending CLC requests before kernel exit."""
-
-        comptime for i in range(Self.num_stages):
-            # Split-K wraps underlying scheduler, so access via scheduler.scheduler
-            self.scheduler.scheduler.empty_mbar[
-                self.producer_state.index()
-            ].wait(self.producer_state.phase())
-            self.producer_state.step()
-
-
 struct TileScheduler[
     num_stages: Int,
     reduction_tile_shape: Tuple[Int, Int, Int],
@@ -346,7 +118,7 @@ struct TileScheduler[
     rasterize_order: RasterOrder = RasterOrder.AlongM,
     block_swizzle_size: Int = 8,
     num_split_k: Int = 1,
-](TrivialRegisterPassable):
+](CLCScheduler):
     """Tile scheduler that partitions the K dimension into multiple splits.
 
     Wraps the B200 tile scheduler and remaps its work info into split-K
@@ -379,6 +151,8 @@ struct TileScheduler[
     comptime BK = Self.reduction_tile_shape[2]
     comptime ROW_SIZE = Self.MMA_N if Self.BM == 128 else Self.MMA_N // 2
     comptime ThrottlePipeline = Self.UnderlyingScheduler.ThrottlePipeline
+    comptime num_clc_stages = Self.num_stages
+    comptime WorkInfoType = WorkInfo
 
     # Typed barrier array aliases (delegate to underlying scheduler)
     comptime ClcResponseArray = Self.UnderlyingScheduler.ClcResponseArray
@@ -498,6 +272,14 @@ struct TileScheduler[
             self.scheduler.fetch_next_work(underlying_workinfo, consumer_state)
         )
 
+    @inline(.always)
+    def clc_throttle_pipeline(self) -> Self.ThrottlePipeline:
+        return self.throttle_pipeline
+
+    @inline(.always)
+    def clc_empty_mbar(self) -> SMemPtr[SharedMemBarrier]:
+        return self.scheduler.empty_mbar
+
     # =========================================================================
     # CLC Throttle (Producer Side)
     # =========================================================================
@@ -523,7 +305,7 @@ struct TileScheduler[
         self,
         ref[work_origin] work_info: WorkInfo,
         mut consumer_state: PipelineState[Self.num_stages],
-    ) -> WaitAndAdvanceContextSplitK[work_origin]:
+    ) -> WaitAndAdvanceContext[WorkInfo, work_origin]:
         """Wait for next work from CLC and advance (Split-K).
 
         Encapsulates the CLC barrier wait (called on scheduler directly).
@@ -545,39 +327,25 @@ struct TileScheduler[
         """
         var next = self.fetch_next_work(work_info, consumer_state)
         consumer_state.step()
-        return WaitAndAdvanceContextSplitK(Pointer(to=work_info), next)
+        return WaitAndAdvanceContext(Pointer(to=work_info), next)
 
     @inline(.always)
     def work_iterator(
         self,
-    ) -> WorkIteratorSplitK[
-        Self.num_stages,
-        Self.reduction_tile_shape,
-        Self.cluster_shape,
-        Self.rasterize_order,
-        Self.block_swizzle_size,
-        Self.num_split_k,
-    ]:
+    ) -> WorkIterator[Self]:
         """Create a per-warp work iterator that owns work_info internally.
         Throttle pipeline is obtained from the scheduler.
         """
-        return WorkIteratorSplitK(self, self.initial_work_info())
+        return WorkIterator(self, self.initial_work_info())
 
     @inline(.always)
     def scheduler_iterator(
         self,
-    ) -> SchedulerWorkIteratorSplitK[
-        Self.num_stages,
-        Self.reduction_tile_shape,
-        Self.cluster_shape,
-        Self.rasterize_order,
-        Self.block_swizzle_size,
-        Self.num_split_k,
-    ]:
+    ) -> SchedulerWorkIterator[Self]:
         """Create iterator for Scheduler warp (owns work_info and both states).
         Throttle pipeline is obtained from the scheduler.
         """
-        return SchedulerWorkIteratorSplitK(self, self.initial_work_info())
+        return SchedulerWorkIterator(self, self.initial_work_info())
 
     @inline(.always)
     def is_last_split(self, work_tile_info: WorkInfo) -> Bool:

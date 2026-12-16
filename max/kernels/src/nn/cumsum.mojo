@@ -35,11 +35,7 @@ from max.gpu import (
 )
 from max.gpu.host import DeviceContext
 from max.gpu.primitives import block
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.sync import barrier
 from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id
 
@@ -1009,9 +1005,11 @@ def _enqueue_scan[
                     in_rows.as_imm(),
                     carry,
                     Int32(chunk_len),
-                    grid_dim=num_rows * num_chunks,
-                    block_dim=_CUMSUM_LONG_THREADS,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=num_rows * num_chunks,
+                        block_dim=_CUMSUM_LONG_THREADS,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             if wide64:
@@ -1030,9 +1028,11 @@ def _enqueue_scan[
                     in_rows.as_imm(),
                     carry,
                     Int32(chunk_len),
-                    grid_dim=num_rows * num_chunks,
-                    block_dim=_CUMSUM_WIDE64_THREADS,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=num_rows * num_chunks,
+                        block_dim=_CUMSUM_WIDE64_THREADS,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             comptime kernel = _cumsum_row_scan_kernel[
@@ -1050,9 +1050,11 @@ def _enqueue_scan[
                 in_rows.as_imm(),
                 carry,
                 Int32(chunk_len),
-                grid_dim=num_rows * num_chunks,
-                block_dim=_CUMSUM_SCAN_THREADS,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=num_rows * num_chunks,
+                    block_dim=_CUMSUM_SCAN_THREADS,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             return
         comptime kernel = _cumsum_row_scan_narrow_kernel[
@@ -1070,9 +1072,11 @@ def _enqueue_scan[
             in_rows.as_imm(),
             carry,
             Int32(chunk_len),
-            grid_dim=num_rows * num_chunks,
-            block_dim=_CUMSUM_NARROW_THREADS,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=num_rows * num_chunks,
+                block_dim=_CUMSUM_NARROW_THREADS,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         return
 
@@ -1094,11 +1098,13 @@ def _enqueue_scan[
         in_lines.as_imm(),
         carry,
         Int32(chunk_len),
-        grid_dim=ceildiv(
-            num_rows * stride * num_chunks, _CUMSUM_SERIAL_BLOCK_SIZE
+        execution_config=pdl_launch_config(
+            grid_dim=ceildiv(
+                num_rows * stride * num_chunks, _CUMSUM_SERIAL_BLOCK_SIZE
+            ),
+            block_dim=_CUMSUM_SERIAL_BLOCK_SIZE,
+            pdl_level=PDLLevel.ON,
         ),
-        block_dim=_CUMSUM_SERIAL_BLOCK_SIZE,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 
@@ -1130,9 +1136,11 @@ def _enqueue_chunk_totals[
             totals,
             in_rows.as_imm(),
             Int32(chunk_len),
-            grid_dim=num_rows * num_chunks,
-            block_dim=_CUMSUM_BLOCK_SIZE,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=num_rows * num_chunks,
+                block_dim=_CUMSUM_BLOCK_SIZE,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         return
 
@@ -1144,11 +1152,13 @@ def _enqueue_chunk_totals[
         totals,
         in_lines.as_imm(),
         Int32(chunk_len),
-        grid_dim=ceildiv(
-            num_rows * stride * num_chunks, _CUMSUM_SERIAL_BLOCK_SIZE
+        execution_config=pdl_launch_config(
+            grid_dim=ceildiv(
+                num_rows * stride * num_chunks, _CUMSUM_SERIAL_BLOCK_SIZE
+            ),
+            block_dim=_CUMSUM_SERIAL_BLOCK_SIZE,
+            pdl_level=PDLLevel.ON,
         ),
-        block_dim=_CUMSUM_SERIAL_BLOCK_SIZE,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 
@@ -1315,9 +1325,11 @@ def _cumsum_gpu[
             ctx.enqueue_function[clear_kernel](
                 masks,
                 Int32(num_lines),
-                grid_dim=ceildiv(num_lines, _CUMSUM_CHAIN_CLEAR_THREADS),
-                block_dim=_CUMSUM_CHAIN_CLEAR_THREADS,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=ceildiv(num_lines, _CUMSUM_CHAIN_CLEAR_THREADS),
+                    block_dim=_CUMSUM_CHAIN_CLEAR_THREADS,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             var chunks_layout = row_major((num_lines, num_chunks))
             var totals = TileTensor(totals_buf, chunks_layout)
@@ -1341,9 +1353,11 @@ def _cumsum_gpu[
                     totals,
                     masks,
                     Int32(chunk_len),
-                    grid_dim=num_rows * num_chunks,
-                    block_dim=_CUMSUM_LONG_THREADS,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=num_rows * num_chunks,
+                        block_dim=_CUMSUM_LONG_THREADS,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             if wide64:
@@ -1363,9 +1377,11 @@ def _cumsum_gpu[
                     totals,
                     masks,
                     Int32(chunk_len),
-                    grid_dim=num_rows * num_chunks,
-                    block_dim=_CUMSUM_WIDE64_THREADS,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=num_rows * num_chunks,
+                        block_dim=_CUMSUM_WIDE64_THREADS,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             # Reachable by construction, not in fact: only 4-byte rows reach
@@ -1388,9 +1404,11 @@ def _cumsum_gpu[
                 totals,
                 masks,
                 Int32(chunk_len),
-                grid_dim=num_rows * num_chunks,
-                block_dim=_CUMSUM_SCAN_THREADS,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=num_rows * num_chunks,
+                    block_dim=_CUMSUM_SCAN_THREADS,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             return
 

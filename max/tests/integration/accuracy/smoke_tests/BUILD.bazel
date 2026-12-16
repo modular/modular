@@ -19,7 +19,10 @@ modular_py_library(
 modular_py_library(
     name = "eval_runner",
     testonly = True,
-    srcs = ["eval_runner.py"],
+    srcs = [
+        "eval_runner.py",
+        "lm_eval_with_finish_reasons.py",
+    ],
     data = glob([
         "tasks/**",
     ]),

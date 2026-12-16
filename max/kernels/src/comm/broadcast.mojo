@@ -20,11 +20,7 @@ from max.gpu import (
     global_idx,
     grid_dim,
 )
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 
 from std.sys import align_of, is_amd_gpu, simd_width_of, size_of
 from max.gpu.memory import Consistency, multimem_st
@@ -572,9 +568,11 @@ def broadcast[
             rank_sigs,
             Int32(my_rank),
             Int32(root),
-            grid_dim=grid_size,
-            block_dim=BLOCK_SIZE,
-            attributes=pdl_launch_attributes(pdl_level),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_size,
+                block_dim=BLOCK_SIZE,
+                pdl_level=pdl_level,
+            ),
         )
     else:
         if _should_use_2stage[ngpus](num_bytes):
@@ -603,9 +601,11 @@ def broadcast[
                 input_tensor.as_imm(),
                 rank_sigs,
                 Int32(my_rank),
-                grid_dim=grid_size,
-                block_dim=BLOCK_SIZE,
-                attributes=pdl_launch_attributes(pdl_level),
+                execution_config=pdl_launch_config(
+                    grid_dim=grid_size,
+                    block_dim=BLOCK_SIZE,
+                    pdl_level=pdl_level,
+                ),
             )
 
 
@@ -705,7 +705,9 @@ def broadcast_2stage[
         Int32(num_elements),
         Int32(my_rank),
         Int32(root),
-        grid_dim=grid_size,
-        block_dim=BLOCK_SIZE,
-        attributes=pdl_launch_attributes(pdl_level),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_size,
+            block_dim=BLOCK_SIZE,
+            pdl_level=pdl_level,
+        ),
     )

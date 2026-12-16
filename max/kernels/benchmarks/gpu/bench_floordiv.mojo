@@ -114,7 +114,7 @@ def permute_kernel[
         var ab, c = split[idx_dtype, C, benjoffe](abc)
         var a, b = split[idx_dtype, B, benjoffe](ab)
         var out = ((d * I(C) + c) * I(B) + b) * I(A) + a
-        dst[unsafe_offset=Int(out)] = src[unsafe_offset=Int(i)]
+        dst.unsafe_offset(Int(out))[] = src.unsafe_offset(Int(i))[]
         i += stride
 
 

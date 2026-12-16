@@ -15,10 +15,7 @@ from std.collections import Set
 from std.math import rsqrt
 from std.random import random_ui64, seed
 
-from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
-    KVCacheStaticParams,
-)
+from kv_cache.types import KVCacheStaticParams, PagedKVCacheCollection
 from layout import Coord, Idx, TileTensor, row_major
 from layout._fillers import random
 from std.memory import unsafe_memcpy
@@ -29,13 +26,14 @@ from std.testing import assert_almost_equal, assert_not_equal
 
 comptime kv_params_llama3 = KVCacheStaticParams(num_heads=8, head_size=128)
 comptime llama_num_q_heads = 32
+# One page per sequence holds its whole context.
+comptime page_size = 128
 
 
 def execute_ragged_flash_attention[
     num_q_heads: Int, dtype: DType, kv_params: KVCacheStaticParams
 ](
     valid_lengths_list: List[Int],
-    max_seq_len_cache: Int,
     cache_lengths_list: List[Int],
     num_layers: Int,
     layer_idx: Int,
@@ -45,12 +43,14 @@ def execute_ragged_flash_attention[
     # blocks_tt_layout is queried from this alias. The collection itself is
     # built at its constructor call below, with origins inferred from the
     # argument tensors.
-    comptime BlocksLayout = ContinuousBatchingKVCacheCollection[
+    comptime BlocksLayout = PagedKVCacheCollection[
         dtype,
         kv_params,
+        page_size,
         MutUntrackedOrigin,
         ImmUntrackedOrigin,
         ImmUntrackedOrigin,
+        MutUntrackedOrigin,
     ].blocks_tt_layout
 
     var batch_size = len(valid_lengths_list)
@@ -92,6 +92,7 @@ def execute_ragged_flash_attention[
         max_prompt_length = max(max_prompt_length, valid_lengths_list[i])
         total_length += valid_lengths_list[i]
     input_row_offsets[batch_size] = UInt32(total_length)
+    assert max_context_length <= page_size, "context must fit in one page"
 
     # CPU cache attention specializes its work count on the query head axis.
     var q_ragged_buf = List(
@@ -170,22 +171,21 @@ def execute_ragged_flash_attention[
         length=num_blocks
         * 2
         * num_layers
-        * max_seq_len_cache
+        * page_size
         * kv_params.num_heads
         * kv_params.head_size,
         fill=Scalar[dtype](0),
     )
     var native_blocks_shape = Coord[*BlocksLayout.shape_types]()
     native_blocks_shape[0] = Int64(num_blocks)
-    native_blocks_shape[1] = Int64(2)
     native_blocks_shape[2] = Int64(num_layers)
-    native_blocks_shape[3] = Int64(max_seq_len_cache)
     var native_blocks_strides = Coord[*BlocksLayout.stride_types]()
-    native_blocks_strides[2] = native_blocks_shape[3] * Int64(
-        native_blocks_strides[3].value()
+    native_blocks_strides[1] = native_blocks_shape[2] * Int64(
+        native_blocks_strides[2].value()
     )
-    native_blocks_strides[1] = native_blocks_shape[2] * native_blocks_strides[2]
-    native_blocks_strides[0] = native_blocks_shape[1] * native_blocks_strides[1]
+    native_blocks_strides[0] = (
+        Int64(native_blocks_shape[1].value()) * native_blocks_strides[1]
+    )
     var kv_block = TileTensor(
         Span(kv_block_buf), row_major(len(kv_block_buf))
     ).reshape(BlocksLayout(native_blocks_shape, native_blocks_strides))
@@ -193,7 +193,7 @@ def execute_ragged_flash_attention[
     var lookup_table_buf = List(length=batch_size, fill=UInt32(0))
     var lookup_table = TileTensor(
         Span(lookup_table_buf), row_major(len(lookup_table_buf))
-    ).reshape(Coord(Int64(batch_size)))
+    ).reshape(Coord(Int64(batch_size), Int64(1)))
 
     # hacky way to select random blocks.
     var block_idx_set = Set[Int]()
@@ -204,10 +204,12 @@ def execute_ragged_flash_attention[
             continue
 
         block_idx_set.add(randval)
-        lookup_table[idx] = UInt32(randval)
+        lookup_table[idx, 0] = UInt32(randval)
         idx += 1
 
-    var kv_collection = ContinuousBatchingKVCacheCollection[dtype, kv_params](
+    var kv_collection = PagedKVCacheCollection[
+        dtype, kv_params, page_size, scales_origin=MutUntrackedOrigin
+    ](
         kv_block,
         cache_lengths.as_imm(),
         lookup_table.as_imm(),
@@ -289,12 +291,12 @@ def execute_flash_attention_suite() raises:
         print("CE", bs, dtype)
         execute_ragged_flash_attention[
             llama_num_q_heads, dtype, kv_params_llama3
-        ](ce_seq_lens, 110, ce_cache_sizes, 2, 1)
+        ](ce_seq_lens, ce_cache_sizes, 2, 1)
 
         print("TG", bs, dtype)
         execute_ragged_flash_attention[
             llama_num_q_heads, dtype, kv_params_llama3
-        ](tg_seq_lens, 110, tg_cache_sizes, 2, 0)
+        ](tg_seq_lens, tg_cache_sizes, 2, 0)
 
     # Edge-case specific tests
     # Case 0: token gen in one batch, context encoding in another
@@ -302,7 +304,7 @@ def execute_flash_attention_suite() raises:
     var c0_cache_sizes: List[Int] = [0, 25]
 
     execute_ragged_flash_attention[llama_num_q_heads, dtype, kv_params_llama3](
-        c0_seq_lens, 110, c0_cache_sizes, 2, 0
+        c0_seq_lens, c0_cache_sizes, 2, 0
     )
 
 

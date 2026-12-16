@@ -122,7 +122,7 @@ def gemv_tma_kernel[
 
     if thread_idx.x == 0:
         comptime for i in range(NUM_PIPELINE_STAGES):
-            tma_mbar[unsafe_offset=i].init()
+            tma_mbar.unsafe_offset(i)[].init()
 
     barrier()
 
@@ -136,7 +136,7 @@ def gemv_tma_kernel[
         # Producer: Thread 0 loads data.
         if thread_idx.x == 0:
             var stage = producer_phase.index()
-            tma_mbar[unsafe_offset=stage].expect_bytes(
+            tma_mbar.unsafe_offset(stage)[].expect_bytes(
                 Int32(
                     BLOCK_SIZE_M * current_block_size * size_of[dtype]()
                     + current_block_size * size_of[dtype]()
@@ -148,7 +148,7 @@ def gemv_tma_kernel[
             ](
                 a_smem_base.unsafe_offset(Int(stage) * a_size),
                 descriptor_a_ptr,
-                Pointer(to=tma_mbar[unsafe_offset=stage]),
+                Pointer(to=tma_mbar.unsafe_offset(stage)[]),
                 (col_offset, block_row),
             )
             cp_async_bulk_tensor_shared_cluster_global[
@@ -156,7 +156,7 @@ def gemv_tma_kernel[
             ](
                 b_smem_base.unsafe_offset(Int(stage) * b_size),
                 descriptor_b_ptr,
-                Pointer(to=tma_mbar[unsafe_offset=stage]),
+                Pointer(to=tma_mbar.unsafe_offset(stage)[]),
                 (col_offset,),
             )
             producer_phase.step()
@@ -165,7 +165,7 @@ def gemv_tma_kernel[
         var stage = consumer_phase.index()
         var phase = consumer_phase.phase()
 
-        tma_mbar[unsafe_offset=stage].wait(phase)
+        tma_mbar.unsafe_offset(stage)[].wait(phase)
 
         # Process current buffer.
         # View this stage's slice of shared memory as the A and B tiles.

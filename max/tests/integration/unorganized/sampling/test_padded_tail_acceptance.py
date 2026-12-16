@@ -90,8 +90,9 @@ def sampled_verdict(session: InferenceSession) -> Model:
 def _masked_target_logits() -> npt.NDArray[np.float32]:
     """LLM-shaped over the trained ids, ``-inf`` over the padded tail.
 
-    The ``-inf`` tail is what :func:`minimax_m3.mask_padded_tail` writes, so
-    the row entering the sampler here has production's shape.
+    The ``-inf`` tail is what
+    :func:`max.nn.common_layers.lm_head.mask_padded_tail` writes, so the row
+    entering the sampler here has production's shape.
     """
     rng = np.random.default_rng(0)
     head = np.array([0.28, 0.20, 0.13, 0.10, 0.07])

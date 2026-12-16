@@ -52,7 +52,7 @@ def _copy_two_groups[
         wait_async_mark[1 - g]()
         comptime for j in range(WIDTH):
             var i = g * CHUNK + lane * WIDTH + j
-            dst[unsafe_offset=i] = smem[unsafe_offset=i]
+            dst.unsafe_offset(i)[] = smem.unsafe_offset(i)[]
 
 
 def _check[use_global: Bool](ctx: DeviceContext) raises:

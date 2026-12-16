@@ -41,7 +41,6 @@ from max.pipelines.lib import GraphRole
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _module_builder,
     _proposer,
-    spec_decode_architecture,
 )
 from max.pipelines.lib.registration_draft import (
     RegisteredDraftBuilder,
@@ -69,8 +68,6 @@ def test_the_nextn_head_is_a_registered_mtp_draft() -> None:
         _module_builder(mtp_deepseekV3_draft_arch, GraphRole.DRAFT),
         RegisteredDraftBuilder,
     )
-    # The target's checkpoint ships the head, so it pairs without a draft.
-    assert spec_decode_architecture(TARGET, "mtp", None) is not None
 
 
 class _Head:

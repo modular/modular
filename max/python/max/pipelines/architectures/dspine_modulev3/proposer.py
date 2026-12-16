@@ -20,15 +20,13 @@ from max import functional as F
 from max.dtype import DType
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.kv_cache import KVCacheInputsPerDevice
-from max.pipelines.architectures.dflash2_qwen3_5_modulev3.proposer import (
-    TargetHeadBlockProposer,
-)
 from max.pipelines.speculative._tensor_compat import as_tensors
 from max.pipelines.speculative.block_driver import (
     Accepted,
     BlockBatch,
     BlockProposer,
     DraftSampler,
+    TargetHeadBlockProposer,
 )
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.draft_scores import top_token_logit

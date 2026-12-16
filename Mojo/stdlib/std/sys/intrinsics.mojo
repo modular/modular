@@ -802,7 +802,7 @@ struct _RegisterPackType[*Ts: TrivialRegisterPassable](TrivialRegisterPassable):
 
     @inline(.nodebug)
     def __getitem_param__[i: Int](self) -> Self.Ts[i]:
-        """Get the element.
+        """Gets the element.
 
         Parameters:
             i: The element index.

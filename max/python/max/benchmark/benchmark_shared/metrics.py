@@ -1112,9 +1112,6 @@ class BenchmarkResult(BaseModel):
     steady_state_window_count: int | None = None
     steady_state_mode: str | None = None
     steady_state_warning: str | None = None
-    # Per-request TTFT outliers rejected in the steady-state window
-    # (bounded by the request count). See build_text_generation_result.
-    num_outliers_rejected: int | None = None
 
     # Client-side reads behind the ITL series, pooled over the iteration:
     # how many socket reads carried generated text, how many of those carried
@@ -1173,7 +1170,6 @@ class BenchmarkResult(BaseModel):
             self.steady_state_window_count,
             self.steady_state_mode,
             self.steady_state_warning,
-            self.num_outliers_rejected,
             self.stream_reads,
             self.stream_reads_bunched,
             self.events_per_read_max,
@@ -1418,7 +1414,6 @@ class BenchmarkResult(BaseModel):
             d["steady_state_window_count"] = self.steady_state_window_count
             d["steady_state_mode"] = self.steady_state_mode
             d["steady_state_warning"] = self.steady_state_warning
-            d["num_outliers_rejected"] = self.num_outliers_rejected
         for name, pm in [
             ("client_loop_lag_ms", self.client_loop_lag_ms),
             ("client_loop_busy", self.client_loop_busy),
@@ -1596,7 +1591,6 @@ def build_result_groups(result: BenchmarkResult) -> BenchmarkResultGroups:
         or result.steady_state_window_count is not None
         or result.steady_state_mode is not None
         or result.steady_state_warning is not None
-        or result.num_outliers_rejected is not None
         or result.stream_reads is not None
         or result.client_loop_lag_ms is not None
         or result.client_loop_lag_max_ms is not None
@@ -1610,7 +1604,6 @@ def build_result_groups(result: BenchmarkResult) -> BenchmarkResultGroups:
             steady_state_window_count=result.steady_state_window_count,
             steady_state_mode=result.steady_state_mode,
             steady_state_warning=result.steady_state_warning,
-            num_outliers_rejected=result.num_outliers_rejected,
             client_loop_lag_ms=result.client_loop_lag_ms,
             client_loop_lag_max_ms=result.client_loop_lag_max_ms,
             client_loop_busy=result.client_loop_busy,

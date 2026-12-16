@@ -393,7 +393,7 @@ def dump_kernel[
     from max.gpu.host import dump_kernel
 
     def kernel(x: Pointer[Int, MutUntrackedOrigin]):
-        x[unsafe_offset=0] = 1
+        x.unsafe_offset(0)[] = 1
 
     dump_kernel[kernel, asm=True]()
     ```

@@ -28,7 +28,7 @@ from _grapheme_conformance_data import GRAPHEME_CONFORMANCE_DATA
 def _string_from_data(
     data: Span[UInt32, _], offset: Int, num_cps: Int
 ) -> String:
-    """Build a String from codepoints in the test data array."""
+    """Builds a String from codepoints in the test data array."""
     var s = String()
     for i in range(num_cps):
         s += chr(Int(data[offset + i]))

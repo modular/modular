@@ -35,7 +35,7 @@ from linalg.utils import (
     no_epilogue_fn,
 )
 from max.gpu.host import DeviceContext
-from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
+from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_config
 
 from .conv2d_f96_fprop import conv2d_f96_fprop, conv2d_f96_supported
 from .dedicated_fprop import dedicated_problem_shape
@@ -151,9 +151,11 @@ def conv2d_f96_dispatch[
                 Int32(problem.in_channels),
                 Int32(problem.filter_h),
                 Int32(problem.filter_w),
-                grid_dim=grid,
-                block_dim=transpose_block,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=grid,
+                    block_dim=transpose_block,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
         else:
             comptime pack = _transpose_rscf_to_krsc[
@@ -169,9 +171,11 @@ def conv2d_f96_dispatch[
                 Int32(problem.filter_w),
                 Int32(problem.in_channels),
                 Int32(problem.out_channels),
-                grid_dim=grid,
-                block_dim=transpose_block,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=grid,
+                    block_dim=transpose_block,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
         var out_tt = output.reshape(
             row_major(

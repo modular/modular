@@ -69,6 +69,7 @@ MODULAR_API_EXPORT M_Safetensors *M_loadSafetensors(const char **paths,
   }
 
   auto safetensors = std::make_unique<M_Safetensors>();
+  safetensors->contexts.push_back(device->context);
 
   for (size_t i = 0; i < numPaths; ++i) {
     ErrorOr<SafeTensor> fileOr =
@@ -79,6 +80,26 @@ MODULAR_API_EXPORT M_Safetensors *M_loadSafetensors(const char **paths,
     }
 
     SafeTensor file = fileOr.takeValue();
+    if (i == 0) {
+      ErrorOr<std::pair<const void *, size_t>> mapping = file.getMapping();
+      if (!mapping.isError()) {
+        safetensors->mapping = mapping->first;
+        safetensors->mappingSize = mapping->second;
+      }
+    }
+    if (i == 0 && !file.getTensorInfo().empty()) {
+      ErrorOr<size_t> regionSize = file.getDataRegionSize();
+      if (regionSize.isError())
+        return nullptr;
+      // Every entry's memory is a view of this one region, so any entry
+      // locates its start.
+      const auto &first = *file.getTensorInfo().begin();
+      M_Safetensors::Entry entry{file.getTensorMemory(first.second),
+                                 first.second};
+      safetensors->dataRegion = static_cast<const char *>(entry.memory->ptr()) -
+                                first.second.offsets.first;
+      safetensors->dataRegionSize = regionSize.takeValue();
+    }
     for (const auto &[name, info] : file.getTensorInfo()) {
       auto [it, inserted] = safetensors->entries.try_emplace(
           name, M_Safetensors::Entry{file.getTensorMemory(info), info});
@@ -88,8 +109,14 @@ MODULAR_API_EXPORT M_Safetensors *M_loadSafetensors(const char **paths,
                              "' across the provided Safetensors files"));
         return nullptr;
       }
+      ErrorOr<std::string> dtypeName = SafeTensor::getDTypeName(info.dtype);
+      if (dtypeName.isError())
+        return nullptr;
+      safetensors->dtypeNames[name] = dtypeName.takeValue();
       safetensors->names.push_back(name);
     }
+    // Keep the mapping alive: an entry's memory is a view of it.
+    safetensors->files.push_back(std::move(file));
   }
 
   M::Detail::setOK(status);
@@ -117,6 +144,16 @@ M_getSafetensorData(const M_Safetensors *safetensors, const char *name,
   if (!entry)
     return nullptr;
   return entry->memory->ptr();
+}
+
+MODULAR_API_EXPORT size_t M_getSafetensorDataOffset(
+    const M_Safetensors *safetensors, const char *name, M_Status *status) {
+  if (!status)
+    return 0;
+  const M_Safetensors::Entry *entry = findEntry(safetensors, name, status);
+  if (!entry)
+    return 0;
+  return entry->info.offsets.first;
 }
 
 MODULAR_API_EXPORT size_t M_getSafetensorNumBytes(
@@ -166,6 +203,44 @@ MODULAR_API_EXPORT void M_getSafetensorShape(const M_Safetensors *safetensors,
   }
   for (auto [i, dim] : llvm::enumerate(entry->info.shape))
     shapeOut[i] = static_cast<int64_t>(dim);
+}
+
+MODULAR_API_EXPORT const void *
+M_getSafetensorMappingBase(const M_Safetensors *safetensors) {
+  return safetensors ? safetensors->mapping : nullptr;
+}
+
+MODULAR_API_EXPORT size_t
+M_getSafetensorMappingSize(const M_Safetensors *safetensors) {
+  return safetensors ? safetensors->mappingSize : 0;
+}
+
+MODULAR_API_EXPORT const void *
+M_getSafetensorDataRegion(const M_Safetensors *safetensors) {
+  return safetensors ? safetensors->dataRegion : nullptr;
+}
+
+MODULAR_API_EXPORT size_t
+M_getSafetensorDataRegionSize(const M_Safetensors *safetensors) {
+  return safetensors ? safetensors->dataRegionSize : 0;
+}
+
+MODULAR_API_EXPORT const char *
+M_getSafetensorDtypeName(const M_Safetensors *safetensors, const char *name,
+                         M_Status *status) {
+  if (!status)
+    return nullptr;
+  const M_Safetensors::Entry *entry = findEntry(safetensors, name, status);
+  if (!entry)
+    return nullptr;
+  auto dtypeName = safetensors->dtypeNames.find(name);
+  if (dtypeName == safetensors->dtypeNames.end()) {
+    M::Detail::setError(
+        status, M::Error(Twine("no dtype recorded for '") + name + "'"));
+    return nullptr;
+  }
+  M::Detail::setOK(status);
+  return dtypeName->second.c_str();
 }
 
 MODULAR_API_EXPORT M_WeightsRegistry *

@@ -65,7 +65,7 @@ struct _PyIter(ImplicitlyCopyable, Iterable, Iterator):
     # ===-------------------------------------------------------------------===#
 
     def __init__(out self, iter: PythonObject):
-        """Initialize an iterator.
+        """Initializes an iterator.
 
         Args:
             iter: A Python iterator instance.
@@ -121,11 +121,11 @@ struct PythonObject(
     # ===-------------------------------------------------------------------===#
 
     def __init__(out self):
-        """Initialize the object with a `None` value."""
+        """Initializes the object with a `None` value."""
         self = Self(None)
 
     def __init__(out self, *, from_owned: PyObjectPtr):
-        """Initialize this object from an owned reference-counted Python object
+        """Initializes this object from an owned reference-counted Python object
         pointer.
 
         For example, this function should be used to construct a `PythonObject`
@@ -141,7 +141,7 @@ struct PythonObject(
         self._obj_ptr = from_owned
 
     def __init__(out self, *, from_borrowed: PyObjectPtr):
-        """Initialize this object from a borrowed reference-counted Python
+        """Initializes this object from a borrowed reference-counted Python
         object pointer.
 
         For example, this function should be used to construct a `PythonObject`
@@ -166,7 +166,7 @@ struct PythonObject(
     def __init__[
         T: ConvertibleToPython, //
     ](out self, var source: T) raises T.ConversionToPythonErrorType:
-        """Initialize this object from a value of some type that can be
+        """Initializes this object from a value of some type that can be
         custom converted to a PythonObject.
 
         Parameters:
@@ -217,7 +217,7 @@ struct PythonObject(
     @doc_hidden
     @implicit
     def __init__(out self, none: NoneType._mlir_type):
-        """Initialize a none value object from a `None` literal.
+        """Initializes a none value object from a `None` literal.
 
         Args:
             none: None.
@@ -225,7 +225,7 @@ struct PythonObject(
         self = Self(none=NoneType())
 
     def __init__(out self, none: NoneType):
-        """Initialize a none value object from a `None` literal.
+        """Initializes a none value object from a `None` literal.
 
         Args:
             none: None.
@@ -235,7 +235,7 @@ struct PythonObject(
 
     @implicit
     def __init__(out self, slice: Slice):
-        """Initialize the object from a Mojo Slice.
+        """Initializes the object from a Mojo Slice.
 
         Args:
             slice: The dictionary value.
@@ -246,7 +246,7 @@ struct PythonObject(
     def __init__(
         out self, var *values: PythonObject, __list_literal__: NoneType
     ) raises:
-        """Construct an Python list of objects.
+        """Constructs an Python list of objects.
 
         Args:
             values: The values to initialize the list with.
@@ -264,7 +264,7 @@ struct PythonObject(
     def __init__(
         out self, var *values: PythonObject, __set_literal__: NoneType
     ) raises:
-        """Construct an Python set of objects.
+        """Constructs an Python set of objects.
 
         Args:
             values: The values to initialize the set with.
@@ -294,7 +294,7 @@ struct PythonObject(
         var values: List[PythonObject],
         __dict_literal__: NoneType,
     ) raises:
-        """Construct a Python dictionary from a list of keys and a list of values.
+        """Constructs a Python dictionary from a list of keys and a list of values.
 
         Args:
             keys: The keys of the dictionary.
@@ -313,7 +313,7 @@ struct PythonObject(
         return PythonObject(from_owned=dict_ptr)
 
     def __init__(out self, *, copy: Self):
-        """Copy the object.
+        """Copies the object.
 
         This increments the underlying refcount of the existing object.
 
@@ -323,7 +323,7 @@ struct PythonObject(
         self = Self(from_borrowed=copy._obj_ptr)
 
     def __deinit__(deinit self):
-        """Destroy the object.
+        """Destroys the object.
 
         Decrements the underlying refcount of the pointed-to object.
         Safe to call from any thread; the GIL is acquired if not
@@ -347,7 +347,7 @@ struct PythonObject(
     # ===-------------------------------------------------------------------===#
 
     def __iter__(self) raises -> _PyIter:
-        """Iterate over the object.
+        """Iterates over the object.
 
         Returns:
             An iterator object.
@@ -362,7 +362,7 @@ struct PythonObject(
         return _PyIter(PythonObject(from_owned=iter_ptr))
 
     def __getattr__(self, var name: String) raises -> PythonObject:
-        """Return the value of the object attribute with the given name.
+        """Returns the value of the object attribute with the given name.
 
         Args:
             name: The name of the object attribute to return.
@@ -380,7 +380,7 @@ struct PythonObject(
         return PythonObject(from_owned=attr_ptr)
 
     def __setattr__(self, var name: String, var value: PythonObject) raises:
-        """Set the given value for the object attribute with the given name.
+        """Sets the given value for the object attribute with the given name.
 
         Args:
             name: The name of the object attribute to set.
@@ -398,7 +398,7 @@ struct PythonObject(
             raise cpy.unsafe_get_error()
 
     def __bool__(self) -> Bool:
-        """Evaluate the boolean value of the object.
+        """Evaluates the boolean value of the object.
 
         Returns:
             Whether the object evaluates as true.
@@ -410,7 +410,7 @@ struct PythonObject(
             abort("object cannot be converted to bool")
 
     def __is__(self, other: PythonObject) -> Bool:
-        """Test if the PythonObject is the `other` PythonObject, the same as `x is y` in
+        """Tests if the PythonObject is the `other` PythonObject, the same as `x is y` in
         Python.
 
         Args:
@@ -423,7 +423,7 @@ struct PythonObject(
         return cpy.Py_Is(self._obj_ptr, other._obj_ptr) != 0
 
     def __getitem__(self, *args: PythonObject) raises -> PythonObject:
-        """Return the value for the given key or keys.
+        """Returns the value for the given key or keys.
 
         Args:
             args: The key or keys to access on this object.
@@ -452,7 +452,7 @@ struct PythonObject(
         return PythonObject(from_owned=res_ptr)
 
     def __getitem__(self, *args: Slice) raises -> PythonObject:
-        """Return the sliced value for the given Slice or Slices.
+        """Returns the sliced value for the given Slice or Slices.
 
         Args:
             args: The Slice or Slices to apply to this object.
@@ -480,7 +480,7 @@ struct PythonObject(
         return PythonObject(from_owned=res_ptr)
 
     def __setitem__(self, *args: PythonObject, var value: PythonObject) raises:
-        """Set the value with the given key or keys.
+        """Sets the value with the given key or keys.
 
         Args:
             args: The key or keys to set on this object.
@@ -653,7 +653,7 @@ struct PythonObject(
         self = _binary_op[CPython.PyNumber_InPlaceSubtract](self, rhs)
 
     def __floordiv__(self, rhs: PythonObject) raises -> PythonObject:
-        """Return the division of self and rhs rounded down to the nearest
+        """Returns the division of self and rhs rounded down to the nearest
         integer.
 
         Calls the underlying object's `__floordiv__` method, falling back to
@@ -746,7 +746,7 @@ struct PythonObject(
         self = _binary_op[CPython.PyNumber_InPlaceTrueDivide](self, rhs)
 
     def __mod__(self, rhs: PythonObject) raises -> PythonObject:
-        """Return the remainder of self divided by rhs.
+        """Returns the remainder of self divided by rhs.
 
         Calls the underlying object's `__mod__` method, falling back to
         `rhs.__rmod__` if it is not implemented.
@@ -1171,23 +1171,23 @@ struct PythonObject(
         """
         return _unary_op[CPython.PyNumber_Invert](self)
 
-    def __contains__(self, rhs: PythonObject) raises -> Bool:
+    def __contains__(self, value: PythonObject) raises -> Bool:
         """Contains dunder.
 
         Calls the underlying object's `__contains__` method, falling back to a
         search by iteration if it is not implemented.
 
         Args:
-            rhs: Right hand value.
+            value: The value to check for membership.
 
         Returns:
-            True if rhs is in self.
+            True if `value` is in the object.
 
         Raises:
             If the operation fails.
         """
         ref cpy = Python().cpython()
-        var result = cpy.PySequence_Contains(self._obj_ptr, rhs._obj_ptr)
+        var result = cpy.PySequence_Contains(self._obj_ptr, value._obj_ptr)
         if result == -1:
             raise cpy.unsafe_get_error()
         return result == 1
@@ -1197,7 +1197,7 @@ struct PythonObject(
     def __call__(
         self, *args: PythonObject, var **kwargs: PythonObject
     ) raises -> PythonObject:
-        """Call the underlying object as if it were a function.
+        """Calls the underlying object as if it were a function.
 
         Args:
             args: Positional arguments to the function.
@@ -1262,7 +1262,7 @@ struct PythonObject(
         return res
 
     def __int__(self) raises -> PythonObject:
-        """Convert the PythonObject to a Python `int` (i.e. arbitrary precision
+        """Converts the PythonObject to a Python `int` (i.e. arbitrary precision
         integer).
 
         Returns:
@@ -1274,7 +1274,7 @@ struct PythonObject(
         return Python.int(self)
 
     def __float__(self) raises -> PythonObject:
-        """Convert the PythonObject to a Python `float` object.
+        """Converts the PythonObject to a Python `float` object.
 
         Returns:
             A Python `float` object.
@@ -1286,7 +1286,7 @@ struct PythonObject(
 
     @inline(.never)
     def __str__(self) raises -> PythonObject:
-        """Convert the PythonObject to a Python `str`.
+        """Converts the PythonObject to a Python `str`.
 
         Returns:
             A Python `str` object.
@@ -1332,7 +1332,7 @@ struct PythonObject(
     # ===-------------------------------------------------------------------===#
 
     def steal_data(var self) -> PyObjectPtr:
-        """Take ownership of the underlying pointer from the Python object.
+        """Takes ownership of the underlying pointer from the Python object.
 
         Returns:
             The underlying data.
@@ -1344,7 +1344,7 @@ struct PythonObject(
     def unsafe_get_as_pointer[
         dtype: DType
     ](self) raises -> Pointer[Scalar[dtype], MutAnyOrigin]:
-        """Reinterpret a Python integer as a Mojo pointer.
+        """Reinterprets a Python integer as a Mojo pointer.
 
         Warning: converting from an integer to a pointer is unsafe! The
         compiler assumes the resulting pointer DOES NOT alias any Mojo-derived
@@ -1370,7 +1370,7 @@ struct PythonObject(
     ](self, *, func: Optional[StaticString] = None) raises -> Pointer[
         T, MutAnyOrigin
     ]:
-        """Get a pointer to the expected contained Mojo value of type `T`.
+        """Gets a pointer to the expected contained Mojo value of type `T`.
 
         This method validates that this object actually contains an instance of
         `T`, and will raise an error if it does not.
@@ -1421,7 +1421,7 @@ struct PythonObject(
     def _try_downcast_value[
         T: Deinitable
     ](var self) raises -> Optional[Pointer[T, MutAnyOrigin]]:
-        """Try to get a pointer to the expected contained Mojo value of type `T`.
+        """Tries to get a pointer to the expected contained Mojo value of type `T`.
 
         None will be returned if the type of this object does not match the
         bound Python type of `T`, or if the Mojo value has not been initialized.
@@ -1448,7 +1448,7 @@ struct PythonObject(
     def unchecked_downcast_value_ptr[
         mut: Bool, origin: Origin[mut=mut], //, T: Deinitable
     ](ref[origin] self) -> Pointer[T, origin]:
-        """Get a pointer to the expected Mojo value of type `T`.
+        """Gets a pointer to the expected Mojo value of type `T`.
 
         This function assumes that this Python object was allocated as an
         instance of `PyMojoObject[T]` and that the Mojo value has been
@@ -1483,7 +1483,7 @@ struct PythonObject(
 def _unsafe_alloc[
     T: AnyType
 ](type_obj_ptr: PyTypeObjectPtr) raises -> PyObjectPtr:
-    """Allocate an uninitialized Python object for storing a Mojo value.
+    """Allocates an uninitialized Python object for storing a Mojo value.
 
     Parameters:
         T: The Mojo type of the value that will be stored in the Python object.
@@ -1508,7 +1508,7 @@ def _unsafe_init[
     T: Movable & Deinitable,
     //,
 ](obj_ptr: PyObjectPtr, var mojo_value: T) raises:
-    """Initialize a Python object pointer with a Mojo value.
+    """Initializes a Python object pointer with a Mojo value.
 
     Parameters:
         T: The Mojo type of the value that the resulting Python object holds.
@@ -1564,7 +1564,7 @@ def _unsafe_alloc_init[
 def _unary_op[
     op: def(CPython, PyObjectPtr) thin -> PyObjectPtr
 ](obj: PythonObject) raises -> PythonObject:
-    """Apply a CPython unary protocol function, such as `PyNumber_Negative`.
+    """Applies a CPython unary protocol function, such as `PyNumber_Negative`.
 
     Parameters:
         op: The `CPython` wrapper for the protocol function to apply.
@@ -1589,7 +1589,7 @@ def _unary_op[
 def _binary_op[
     op: def(CPython, PyObjectPtr, PyObjectPtr) thin -> PyObjectPtr
 ](lhs: PythonObject, rhs: PythonObject) raises -> PythonObject:
-    """Apply a CPython binary protocol function, such as `PyNumber_Add`.
+    """Applies a CPython binary protocol function, such as `PyNumber_Add`.
 
     Parameters:
         op: The `CPython` wrapper for the protocol function to apply.
@@ -1615,7 +1615,7 @@ def _binary_op[
 def _power_op[
     op: def(CPython, PyObjectPtr, PyObjectPtr, PyObjectPtr) thin -> PyObjectPtr
 ](base: PythonObject, exp: PythonObject) raises -> PythonObject:
-    """Apply a CPython power protocol function with no modulus.
+    """Applies a CPython power protocol function with no modulus.
 
     Parameters:
         op: The `CPython` wrapper for the protocol function to apply.
@@ -1641,7 +1641,7 @@ def _power_op[
 def _rich_compare[
     opid: c_int
 ](lhs: PythonObject, rhs: PythonObject) raises -> PythonObject:
-    """Compare two objects with CPython's rich-comparison protocol.
+    """Compares two objects with CPython's rich-comparison protocol.
 
     Parameters:
         opid: The comparison to perform, such as `Py_LT`.
@@ -1664,7 +1664,7 @@ def _rich_compare[
 
 
 def _slice_to_py_object_ptr(slice: Slice) -> PyObjectPtr:
-    """Convert Mojo Slice to Python slice parameters.
+    """Converts Mojo Slice to Python slice parameters.
 
     Deliberately avoids using `span.indices()` here and instead passes
     the Slice parameters directly to Python. Python's C implementation

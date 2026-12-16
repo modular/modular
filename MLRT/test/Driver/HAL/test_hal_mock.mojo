@@ -633,15 +633,15 @@ def test_unified_copy_pinned() raises:
     var in_ptr = ctx[].memory_get_host_address[MutAnyOrigin](pinned_in)
     var out_ptr = ctx[].memory_get_host_address[MutAnyOrigin](pinned_out)
     for i in range(n):
-        in_ptr[unsafe_offset=i] = UInt8(i + 3)
-        out_ptr[unsafe_offset=i] = UInt8(0)
+        in_ptr.unsafe_offset(i)[] = UInt8(i + 3)
+        out_ptr.unsafe_offset(i)[] = UInt8(0)
 
     # pinned -> device -> pinned through the queue.
     queue.copy(dst=dev, src=pinned_in)
     queue.copy(dst=pinned_out, src=dev)
     queue.synchronize()
     for i in range(n):
-        assert_equal(out_ptr[unsafe_offset=i], UInt8(i + 3))
+        assert_equal(out_ptr.unsafe_offset(i)[], UInt8(i + 3))
 
     # pinned -> pinned is purely host-side and cannot be enqueued...
     with assert_raises(contains="cannot be enqueued"):
@@ -649,10 +649,10 @@ def test_unified_copy_pinned() raises:
 
     # ...but the synchronous free `copy` performs it as a memcpy.
     for i in range(n):
-        out_ptr[unsafe_offset=i] = UInt8(0)
+        out_ptr.unsafe_offset(i)[] = UInt8(0)
     copy(dst=pinned_out, src=pinned_in)
     for i in range(n):
-        assert_equal(out_ptr[unsafe_offset=i], UInt8(i + 3))
+        assert_equal(out_ptr.unsafe_offset(i)[], UInt8(i + 3))
 
     ctx[].free_host_pinned(pinned_in^)
     ctx[].free_host_pinned(pinned_out^)
@@ -674,13 +674,13 @@ def test_unified_copy_free_function_pinned_device() raises:
     var in_ptr = ctx[].memory_get_host_address[MutAnyOrigin](pinned_in)
     var out_ptr = ctx[].memory_get_host_address[MutAnyOrigin](pinned_out)
     for i in range(n):
-        in_ptr[unsafe_offset=i] = UInt8(200 - i)
-        out_ptr[unsafe_offset=i] = UInt8(0)
+        in_ptr.unsafe_offset(i)[] = UInt8(200 - i)
+        out_ptr.unsafe_offset(i)[] = UInt8(0)
 
     copy(dst=dev, src=pinned_in)
     copy(dst=pinned_out, src=dev)
     for i in range(n):
-        assert_equal(out_ptr[unsafe_offset=i], UInt8(200 - i))
+        assert_equal(out_ptr.unsafe_offset(i)[], UInt8(200 - i))
 
     ctx[].free_host_pinned(pinned_in^)
     ctx[].free_host_pinned(pinned_out^)
@@ -814,15 +814,15 @@ def test_unified_copy_pinned_cross_device() raises:
     var in_ptr = ctx0[].memory_get_host_address[MutAnyOrigin](pinned_in)
     var out_ptr = ctx0[].memory_get_host_address[MutAnyOrigin](pinned_out)
     for i in range(n):
-        in_ptr[unsafe_offset=i] = UInt8(100 + i)
-        out_ptr[unsafe_offset=i] = UInt8(0)
+        in_ptr.unsafe_offset(i)[] = UInt8(100 + i)
+        out_ptr.unsafe_offset(i)[] = UInt8(0)
 
     # pinned (device 0) -> device (device 1): H2D on device 1's context.
     copy(dst=dev, src=pinned_in)
     # device (device 1) -> pinned (device 0): D2H on device 1's context.
     copy(dst=pinned_out, src=dev)
     for i in range(n):
-        assert_equal(out_ptr[unsafe_offset=i], UInt8(100 + i))
+        assert_equal(out_ptr.unsafe_offset(i)[], UInt8(100 + i))
 
     ctx0[].free_host_pinned(pinned_in^)
     ctx0[].free_host_pinned(pinned_out^)
@@ -850,8 +850,8 @@ def test_unified_copy_pinned_cross_device_on_queue() raises:
     var in_ptr = ctx0[].memory_get_host_address[MutAnyOrigin](pinned_in)
     var out_ptr = ctx0[].memory_get_host_address[MutAnyOrigin](pinned_out)
     for i in range(n):
-        in_ptr[unsafe_offset=i] = UInt8(50 + i)
-        out_ptr[unsafe_offset=i] = UInt8(0)
+        in_ptr.unsafe_offset(i)[] = UInt8(50 + i)
+        out_ptr.unsafe_offset(i)[] = UInt8(0)
 
     # pinned(dev 0) -> dev(dev 1) -> pinned(dev 0), all on device 1's queue
     # (the device operand's device).
@@ -859,7 +859,7 @@ def test_unified_copy_pinned_cross_device_on_queue() raises:
     queue1.copy(dst=pinned_out, src=dev)
     queue1.synchronize()
     for i in range(n):
-        assert_equal(out_ptr[unsafe_offset=i], UInt8(50 + i))
+        assert_equal(out_ptr.unsafe_offset(i)[], UInt8(50 + i))
 
     ctx0[].free_host_pinned(pinned_in^)
     ctx0[].free_host_pinned(pinned_out^)

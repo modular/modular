@@ -24,7 +24,7 @@ from std.sys.info import bit_width_of
 
 @inline(.always)
 def is_negative[dtype: DType, //](value: SIMD[dtype, _]) -> type_of(value):
-    """Get a bitmask of whether the value is negative.
+    """Gets a bitmask of whether the value is negative.
 
     Parameters:
         dtype: The DType.
@@ -66,7 +66,7 @@ def splat[
 
 @inline(.always)
 def splat(value: Bool) -> Int:
-    """Get a bitmask of whether the value is `True`.
+    """Gets a bitmask of whether the value is `True`.
 
     Args:
         value: The value to check.

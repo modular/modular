@@ -27,6 +27,7 @@ from max import functional as F
 from max.dtype import DType
 from max.graph import TensorValue
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.common_layers.lm_head import mask_padded_tail
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.speculative._tensor_compat import as_graph_values
@@ -42,7 +43,6 @@ from max.pipelines.speculative.spec_adapters.target_adapter import (
     always_takes_prefill_rows,
 )
 from max.pipelines.speculative.spec_target import Verified
-from max.pipelines.speculative.unified_graph_ops import mask_padded_tail
 from max.tensor import Tensor
 
 from .dflash import DFlashLaguna
@@ -129,7 +129,7 @@ class LagunaBlockTarget:
             [-1]
         )
         logits = self.target.logits(F.gather(h, rows, axis=0))
-        logits = F.functional(mask_padded_tail)(
+        logits = mask_padded_tail(
             logits, int(logits.shape[-1]), self.sampleable_vocab_size
         )
         return Verified(
@@ -228,9 +228,7 @@ class DFlashLagunaProposer(TensorAdapter):
         logits = self.lm_head(drafted).cast(DType.float32)
         vocab = int(logits.shape[-1])
         # A padding id could never be accepted, so it would waste a slot.
-        logits = F.functional(mask_padded_tail)(
-            logits, vocab, self.sampleable_vocab_size
-        )
+        logits = mask_padded_tail(logits, vocab, self.sampleable_vocab_size)
         logits = F.rebind(
             logits.reshape([-1, drafts, vocab]),
             [batch.num_draft_seqs, drafts, vocab],

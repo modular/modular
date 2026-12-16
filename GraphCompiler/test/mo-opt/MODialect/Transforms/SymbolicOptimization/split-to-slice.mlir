@@ -100,20 +100,24 @@ mo.graph @split_to_slice_3D_axis1<N, H, K>(%input: !mo.tensor<[N, H, K], si32>) 
 
 // -----
 
-// Check we don't run when the axis is 0, handled by the MGP optimization.
-mo.graph @no_run_split_to_slice_3D_axis0<N, H, K>(%input: !mo.tensor<[N, H, K], si32>) -> (!mo.tensor<[N, H, 1], si32>, !mo.tensor<[N, H, 2], si32>, !mo.tensor<[N, H, 3], si32>) {
+mo.graph @split_to_slice_3D_axis0<H, K>(%input: !mo.tensor<[6, H, K], si32>) -> (!mo.tensor<[1, H, K], si32>, !mo.tensor<[2, H, K], si32>, !mo.tensor<[3, H, K], si32>) {
   %splitSizes = mo.constant <#M.dense_array<1, 2, 3> : tensor<3xsi64>> : !mo.tensor<[3], si64>
   %out1, %out2, %out3 = mo.split(%input, %splitSizes) [axis = 0] : (
-    !mo.tensor<[N, H, K], si32>, !mo.tensor<[3], si64>
-  ) -> (!mo.tensor<[N, H, 1], si32>, !mo.tensor<[N, H, 2], si32>, !mo.tensor<[N, H, 3], si32>)
+    !mo.tensor<[6, H, K], si32>, !mo.tensor<[3], si64>
+  ) -> (!mo.tensor<[1, H, K], si32>, !mo.tensor<[2, H, K], si32>, !mo.tensor<[3, H, K], si32>)
 
-  %o1 = mo.relu(%out1): !mo.tensor<[N, H, 1], si32>
-  %o2 = mo.relu(%out2): !mo.tensor<[N, H, 2], si32>
-  %o3 = mo.relu(%out3): !mo.tensor<[N, H, 3], si32>
-  mo.output %o1, %o2, %o3 : !mo.tensor<[N, H, 1], si32>, !mo.tensor<[N, H, 2], si32>, !mo.tensor<[N, H, 3], si32>
+  %o1 = mo.relu(%out1): !mo.tensor<[1, H, K], si32>
+  %o2 = mo.relu(%out2): !mo.tensor<[2, H, K], si32>
+  %o3 = mo.relu(%out3): !mo.tensor<[3, H, K], si32>
+  mo.output %o1, %o2, %o3 : !mo.tensor<[1, H, K], si32>, !mo.tensor<[2, H, K], si32>, !mo.tensor<[3, H, K], si32>
 }
-// CHECK-LABEL: mo.graph @no_run_split_to_slice_3D_axis0<N, H, K>
-// CHECK: mo.split
+// CHECK-LABEL: mo.graph @split_to_slice_3D_axis0<H, K>
+// CHECK-NOT: mo.split
+// CHECK-DAG: %[[START1:.*]] = mo.constant <#M.dense_array<1, 0, 0> : !M.array<3xsi64>> : !mo.tensor<[3], si64>
+// CHECK-DAG: %[[STOP1:.*]] = mo.constant <#M.dense_array<3, 9223372036854775807, 9223372036854775807> : !M.array<3xsi64>> : !mo.tensor<[3], si64>
+// CHECK: mo.slice
+// CHECK-NEXT: mo.slice(%{{.*}}, %[[START1]], %[[STOP1]], %{{.*}}) {{.*}} -> !mo.tensor<[2, H, K], si32>
+// CHECK-NEXT: mo.slice
 
 
 // Check if it is only used in the output we don't convert to slices.

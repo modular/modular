@@ -21,9 +21,8 @@
 # Invocation (drive the in-repo benchmark via CLI flags against a running
 # `max serve --model-path ideogram-ai/ideogram-4-fp8` with the responses API):
 #
-#   MAX_SERVE_API_TYPES='["responses"]' \
-#     ./bazelw run //max/python/max/_entrypoints:pipelines -- serve \
-#       --model-path ideogram-ai/ideogram-4-fp8
+#   ./bazelw run //max/python/max/_entrypoints:pipelines -- serve \
+#     --model-path ideogram-ai/ideogram-4-fp8
 #
 #   ./bazelw run //max/python/max/_entrypoints:pipelines -- benchmark \
 #     --model ideogram-ai/ideogram-4-fp8 --benchmark-task text-to-image \

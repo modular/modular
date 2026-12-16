@@ -43,7 +43,11 @@ from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.architectures.dflash2_qwen3_5 import DFlash2Qwen3_5
 from max.pipelines.architectures.dflash2_qwen3_5.model_config import (
     dflash2_draft_width,
+    draft_cache_window,
     parse_dflash2_draft_hf_config,
+)
+from max.pipelines.architectures.dflash2_qwen3_5_modulev3.model_config import (
+    draft_cache_window as draft_cache_window_v3,
 )
 from max.pipelines.lib.config.config import _construct_from_user_fields
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
@@ -283,6 +287,28 @@ def test_a_draft_without_context_features_is_refused() -> None:
             conv_group_size=8,
             selector_rank=4,
             selector_top_k=3,
+        )
+
+
+def test_the_draft_cache_keeps_the_window_every_layer_declares() -> None:
+    """The draft cache is a window only when every layer's mask applies the
+    checkpoint's ``sliding_window``; a full layer, or no window, keeps the
+    whole context. Both drafters read the rule the same way."""
+    sliding, full = "sliding_attention", "full_attention"
+    cases: list[tuple[dict[str, Any], int | None]] = [
+        ({"sliding_window": 2048, "layer_types": [sliding, sliding]}, 2048),
+        ({"sliding_window": 2048}, 2048),
+        ({"sliding_window": 2048, "layer_types": [sliding, full]}, None),
+        ({"layer_types": [full, full]}, None),
+        ({}, None),
+    ]
+    for fields, window in cases:
+        hf = SimpleNamespace(num_hidden_layers=2, **fields)
+        assert draft_cache_window(hf) == window, fields
+        assert draft_cache_window_v3(hf) == window, fields
+    with pytest.raises(ValueError, match="sliding_window"):
+        draft_cache_window_v3(
+            SimpleNamespace(num_hidden_layers=2, layer_types=[sliding, sliding])
         )
 
 

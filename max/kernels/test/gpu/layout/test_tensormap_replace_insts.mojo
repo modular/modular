@@ -131,15 +131,9 @@ def test_tma_replace_global_addr_in_gmem_descriptor[
     ](device_tensormaps)
 
     var tensormaps_host_storage = Array[UInt8, num_of_tensormaps * 128](
-        uninitialized=True
+        fill_with=lambda i: template_tma_tensormap.descriptor.data[i % 128]
     )
     var tensormaps_host_ptr = tensormaps_host_storage.unsafe_ptr()
-
-    for i in range(num_of_tensormaps):
-        for j in range(128):
-            tensormaps_host_ptr[
-                i * 128 + j
-            ] = template_tma_tensormap.descriptor.data[j]
     ctx.enqueue_copy(device_tensormaps, tensormaps_host_ptr)
 
     ctx.synchronize()
@@ -301,15 +295,9 @@ def test_tma_replace_global_addr_in_smem_descriptor[
     ](device_tensormaps)
 
     var tensormaps_host_storage = Array[UInt8, num_of_tensormaps * 128](
-        uninitialized=True
+        fill_with=lambda i: template_tma_tensormap.descriptor.data[i % 128]
     )
     var tensormaps_host_ptr = tensormaps_host_storage.unsafe_ptr()
-
-    for i in range(num_of_tensormaps):
-        for j in range(128):
-            tensormaps_host_ptr[
-                i * 128 + j
-            ] = template_tma_tensormap.descriptor.data[j]
     ctx.enqueue_copy(device_tensormaps, tensormaps_host_ptr)
 
     ctx.synchronize()
@@ -503,15 +491,9 @@ def test_tma_replace_global_dim_in_smem_descriptor[
         128 * num_of_subtensors
     )
     var tensormaps_host_storage = Array[UInt8, num_of_subtensors * 128](
-        uninitialized=True
+        fill_with=lambda i: template_tma_tensormap.descriptor.data[i % 128]
     )
     var tensormaps_host_ptr = tensormaps_host_storage.unsafe_ptr()
-
-    for i in range(num_of_subtensors):
-        for j in range(128):
-            tensormaps_host_ptr[
-                i * 128 + j
-            ] = template_tma_tensormap.descriptor.data[j]
     ctx.enqueue_copy(device_tensormaps, tensormaps_host_ptr)
 
     var tensormaps = TMATensorTileArray[

@@ -363,6 +363,8 @@ FailureOr<TypedAttr> TypeConformsToTraitAttr::evaluateWithContext(
                         [&](ParameterEvaluator &evaluator) {
                           result = simplify(resolved.decl, evaluator);
                         });
+  if (succeeded(result) && !*result)
+    return result;
   auto doesConforms = [](FailureOr<TypedAttr> result) {
     return succeeded(result) && KGEN::isTriviallyTrueProposition(*result);
   };
@@ -385,6 +387,8 @@ FailureOr<TypedAttr> TypeConformsToTraitAttr::evaluateWithContext(
                             });
       // We just need one extension that provides the conformance (this should
       // mirror how GetWitnessAttr is folded).
+      if (succeeded(extResult) && !*extResult)
+        return extResult;
       if (doesConforms(extResult))
         return extResult;
     }

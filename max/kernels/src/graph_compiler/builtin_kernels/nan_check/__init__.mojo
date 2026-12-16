@@ -71,9 +71,9 @@ def _nan_check_gpu_kernel[
         elif isinf(val):
             my_inf = Int32(1)
     if my_nan > 0:
-        _ = Atomic.fetch_add(nan_local.unsafe_ptr(), my_nan)
+        _ = Atomic.fetch_add(nan_local.ptr(), my_nan)
     if my_inf > 0:
-        _ = Atomic.fetch_add(inf_local.unsafe_ptr(), my_inf)
+        _ = Atomic.fetch_add(inf_local.ptr(), my_inf)
 
     barrier()
 

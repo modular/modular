@@ -25,8 +25,8 @@ from __future__ import annotations
 import numpy as np
 from max import functional as F
 from max.dtype import DType
+from max.nn.hyper_connection import mhc_final_collapse
 from max.pipelines.architectures.deepseekV41.layers.mhc import (
-    mhc_final_collapse,
     mhc_identity_writeback,
     mhc_post,
 )

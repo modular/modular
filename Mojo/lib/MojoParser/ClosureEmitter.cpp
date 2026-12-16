@@ -139,7 +139,8 @@ static LogicalResult emitForwardingCall(ImplicitLocOpBuilder &builder,
       continue;
 
     AnyValue argValue = [&]() -> AnyValue {
-      if (convention == ArgConvention::ImmReg)
+      if (convention == ArgConvention::ImmReg ||
+          isOwnedRegisterArgument(convention))
         return SRValue(bbArg);
       // Forward the moved argument.
       if (convention == ArgConvention::OwnedMem ||
@@ -2508,9 +2509,19 @@ ASTDecl *ClosureEmitter::addCaptureValue(DefASTDecl &closure, SMLoc location,
       }
     }
 
-    // Not a reference capture, then it must be a read effect.
-    if (mutability.isFalse())
+    if (mutability.isFalse()) {
+      // Capture a non-copyable register borrow through an immutable spill.
+      // Making it a closure field by value would require an owned copy.
+      if (value.getIfSBValue() &&
+          !value.getRValueType().isTrivial(location, shared)) {
+        SyntheticNode node(location);
+        MBValue spill = emitter.emitMBValue({value, &node}, EC_Capture);
+        if (!spill)
+          return {};
+        return MBValue(RefImmutOp::create(*emitter.builder, captureLoc, spill));
+      }
       return value;
+    }
 
     shared.emitError(location, "register passible value '")
         << name << "' can not be captured by "

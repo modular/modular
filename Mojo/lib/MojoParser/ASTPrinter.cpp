@@ -1626,14 +1626,11 @@ static void printFnGeneratorType(FnOrFnLiteralTypeGeneratorType type,
         os << "*, ";
     }
 
-    if (convention == ArgConvention::OwnedMem ||
-        convention == ArgConvention::Mut ||
-        convention == ArgConvention::ByRefResult ||
-        convention == ArgConvention::DeinitMem)
-      os << getUserSyntax(convention) << ' ';
-    else if (convention == ArgConvention::Ref ||
-             convention == ArgConvention::MutRef)
+    if (convention == ArgConvention::Ref || convention == ArgConvention::MutRef)
       printRef(cast<RefType>(type), os, ctx);
+    else if (convention != ArgConvention::ImmReg &&
+             convention != ArgConvention::ImmMem)
+      os << getUserSyntax(convention) << ' ';
 
     os << stars;
     if (!name.empty())

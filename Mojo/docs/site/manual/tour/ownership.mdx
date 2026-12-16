@@ -164,10 +164,10 @@ ownership.
 
 :::note Takeaways
 
-- A [`var`](/docs/reference/function-declarations/#var) argument owns its
-  value, and the caller decides where that value comes from: `new_jobs^`
-  transfers ownership of the original, and `new_jobs.copy()` provides a
-  copy while the caller retains ownership of the original.
+- A [`var`](/docs/reference/function-declarations/#argument-conventions)
+  argument owns its value, and the caller decides where that value comes from:
+  `new_jobs^` transfers ownership of the original, and `new_jobs.copy()`
+  provides a copy while the caller retains ownership of the original.
 - Values of `ImplicitlyCopyable` types copy into `var` arguments
   automatically when you don't transfer ownership.
 

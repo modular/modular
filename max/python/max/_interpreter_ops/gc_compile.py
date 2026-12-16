@@ -133,9 +133,10 @@ _SpecT = TypeVar("_SpecT")
 def float_dtypes(device: Device) -> list[DType]:
     """Returns the float dtypes swept on *device*.
 
-    CPU is f32/f64 (16-bit float kernels don't compile on CPU); GPU is
-    f16/f32/bf16 (no f64 — NVIDIA rejects it for some ops, Metal lacks it;
-    MSTDL-2711).
+    CPU is f32/f64. The graph compiler rejects f16 on some CPUs, such as
+    ARM. Only the cast family adds bf16 on CPU, where it compiles on x86 and
+    ARM. GPU is f16/f32/bf16 (no f64 — NVIDIA rejects it for some ops, Metal
+    lacks it; MSTDL-2711).
     """
     return CPU_FLOAT_DTYPES if device.label == "cpu" else GPU_FLOAT_DTYPES
 

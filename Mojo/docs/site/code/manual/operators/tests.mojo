@@ -15,6 +15,7 @@
 # Skip: hypothetical chain, String() constructor (undefined vars),
 #        walrus (requires input()), precedence (undefined vars),
 #        matrix multiplication (no built-in matrix type).
+from std.memory import ArcPointer
 from std.testing import assert_equal
 
 
@@ -132,11 +133,21 @@ def test_substring() raises:
 
 
 def test_identity() raises:
-    var opt: Optional[Int] = None
-    assert_equal(opt is None, True)  # True
+    var palette: List[UInt32] = [0x1D3557, 0x457B9D, 0xA8DADC]
+    var original = ArcPointer(palette.copy())
+    var shared = original
+    var duplicate = ArcPointer(palette^)
+    assert_equal(shared is original, True)  # True
+    assert_equal(duplicate is original, False)  # False
+    assert_equal(duplicate == original, True)  # True
 
-    opt = 42
-    assert_equal(opt is not None, True)  # True
+
+def test_optional_none() raises:
+    var timeout: Optional[Int] = None
+    assert_equal(timeout is None, True)  # No timeout
+
+    timeout = 30
+    assert_equal(timeout is not None, True)  # Timeout set
 
 
 def test_string_concat_repeat() raises:
@@ -221,6 +232,7 @@ def main() raises:
     test_membership()
     test_substring()
     test_identity()
+    test_optional_none()
     test_string_concat_repeat()
     test_string_comparison()
     test_conditional_expression()

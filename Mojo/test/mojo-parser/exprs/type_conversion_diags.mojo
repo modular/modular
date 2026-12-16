@@ -40,7 +40,7 @@ def test_type_instead_of_instance() -> Foo:
     take_instance_param[Foo]
     # expected-error @+1 {{invalid call to 'takes_instance_arg': value passed to 'a' cannot be converted from type value 'Foo' to an instance of 'Foo'; did you mean to instantiate 'Foo'?}}
     takes_instance_arg(Foo)
-    # expected-error @+1 {{cannot implicitly convert 'Foo' type as a value to an instance of 'Foo'; did you mean to instantiate 'Foo'?}}
+    # expected-error @+1 {{cannot implicitly convert 'Foo' type as a value to an instance of 'Foo' in return value; did you mean to instantiate 'Foo'?}}
     return Foo
 
 
@@ -79,13 +79,10 @@ struct ConvertibleFromInt(ImplicitlyCopyable):
 
 
 @fieldwise_init
-# expected-note @below {{candidate declared here}}
-# expected-note @below {{def __init__(out self, var a: ConvertibleFromInt, b: Int)    # note - generated function}}
-struct AmbiguousCtor(Movable where False):
+struct OverloadedCtor(Movable where False):
     var a: ConvertibleFromInt
     var b: Int
 
-    # expected-note @below {{candidate declared here}}
     def __init__(out self, b: Int, a: ConvertibleFromInt):
         pass
 
@@ -108,10 +105,12 @@ struct AmbiguousConversion(Movable where False):
         pass
 
 
-def ambiguous_ctor_call(x: Int):
-    # expected-error @below {{ambiguous call}}
-    AmbiguousCtor(x, x)
+def overloaded_ctor_call(x: Int):
+    # The handwritten initializer wins because it borrows x for b.
+    _ = OverloadedCtor(x, x)
 
+
+def ambiguous_conversion_call(x: Int):
     # expected-error @below {{ambiguous call to '__init__', each candidate requires 1 implicit conversion}}
     AmbiguousConversion(x)
 
@@ -129,7 +128,7 @@ struct MyBool(Movable where False):
 
 
 def test_bad_conversion(a: MySIMD[0]):
-    # expected-error @+1 {{cannot implicitly convert 'MySIMD[Int(0)]' value to 'MySIMD[Int(1)]'}}
+    # expected-error @+1 {{cannot implicitly convert 'MySIMD[Int(0)]' value to 'MySIMD[Int(1)]': no implicit constructor found}}
     var b: MySIMD[1] = a
 
 

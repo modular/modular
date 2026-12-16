@@ -136,7 +136,7 @@ def _publish_offsets(
         llvm_intrinsic["llvm.nvvm.nanosleep", NoneType](Int32(50_000))
     var i = thread_idx.x
     if i < Int(n):
-        dst[unsafe_offset=i] = src[unsafe_offset=i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def _probe(
@@ -148,14 +148,14 @@ def _probe(
     """Records the offsets it sees before and after its PDL wait."""
     var i = thread_idx.x
     if i < Int(n):
-        seen_before_wait[unsafe_offset=i] = offsets.unsafe_offset(
+        seen_before_wait.unsafe_offset(i)[] = offsets.unsafe_offset(
             i
         ).unsafe_load[volatile=True]()
     wait_on_dependent_grids()
     if i < Int(n):
-        seen_after_wait[unsafe_offset=i] = offsets.unsafe_offset(i).unsafe_load[
-            volatile=True
-        ]()
+        seen_after_wait.unsafe_offset(i)[] = offsets.unsafe_offset(
+            i
+        ).unsafe_load[volatile=True]()
 
 
 def _stale_window_opens(ctx: DeviceContext, delay_us: Int) raises:

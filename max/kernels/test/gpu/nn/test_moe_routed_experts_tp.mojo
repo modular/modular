@@ -62,7 +62,7 @@ def hash_fill_kernel(
         h *= 0x846CA68B
         h ^= h >> 16
         var u = Float32(h >> 8) * Float32(1.0 / 16777216.0)
-        ptr[unsafe_offset=i] = ((u - 0.5) * scale).cast[bf16]()
+        ptr.unsafe_offset(i)[] = ((u - 0.5) * scale).cast[bf16]()
         i += grid_dim.x * block_dim.x
 
 
@@ -89,7 +89,7 @@ def ref_kernel(
     """One block a slot, on the checkpoint layout (gate rows, then up)."""
     var s = block_idx.x
     var t = s // TOPK
-    var e = Int(ids[unsafe_offset=s])
+    var e = Int(ids.unsafe_offset(s)[])
     var h = stack_allocation[N1, Float32, address_space=AddressSpace.shared]()
     var a = stack_allocation[I, Float32, address_space=AddressSpace.shared]()
     var wid = thread_idx.x // WARP_SIZE
@@ -107,24 +107,25 @@ def ref_kernel(
             ).reduce_add()
         acc = warp.sum(acc)
         if lane_id() == 0:
-            h[unsafe_offset=j] = acc.cast[bf16]().cast[DType.float32]()
+            h.unsafe_offset(j)[] = acc.cast[bf16]().cast[DType.float32]()
     barrier()
     for c in range(thread_idx.x, I, block_dim.x):
-        var g = min(h[unsafe_offset=c], LIMIT)
-        var u = max(min(h[unsafe_offset=I + c], LIMIT), -LIMIT)
+        var g = min(h.unsafe_offset(c)[], LIMIT)
+        var u = max(min(h.unsafe_offset(I + c)[], LIMIT), -LIMIT)
         var sg = (g / (1.0 + exp(-g))).cast[bf16]().cast[DType.float32]()
-        a[unsafe_offset=c] = (sg * u).cast[bf16]().cast[DType.float32]()
+        a.unsafe_offset(c)[] = (sg * u).cast[bf16]().cast[DType.float32]()
     barrier()
     for j in range(wid, H, nw):
         var wr = w2.unsafe_offset((e * H + j) * I)
         var acc: Float32 = 0
         for k in range(lane_id(), I, WARP_SIZE):
             acc += (
-                a[unsafe_offset=k] * wr[unsafe_offset=k].cast[DType.float32]()
+                a.unsafe_offset(k)[]
+                * wr.unsafe_offset(k)[].cast[DType.float32]()
             )
         acc = warp.sum(acc)
         if lane_id() == 0:
-            y[unsafe_offset=s * H + j] = acc.cast[bf16]()
+            y.unsafe_offset(s * H + j)[] = acc.cast[bf16]()
 
 
 def route(tokens: Int, mode: Int) -> List[Int32]:

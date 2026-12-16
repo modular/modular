@@ -102,6 +102,7 @@ from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
     pdl_launch_attributes,
+    pdl_launch_config,
 )
 from max.gpu.sync import (
     barrier,
@@ -1149,9 +1150,11 @@ def conv2d_f192_dispatch[
             ctx.enqueue_function[pack](
                 filter.as_imm(),
                 krsc,
-                grid_dim=K.FOUT,
-                block_dim=K.TAPS * K.CIN // _PACK_V,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=K.FOUT,
+                    block_dim=K.TAPS * K.CIN // _PACK_V,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             conv2d_f192_fprop[
                 input_type,

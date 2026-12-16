@@ -35,7 +35,9 @@ from linalg.matmul.gpu.sm100_structured.grouped_block_scaled_1d1d.dispatch impor
     DECODE_DEFAULT_STAGES,
     DECODE_K_GROUP,
     DECODE_K_GROUP_STAGES,
+    DECODE_WIDE_BN_AVG_M,
     SMALL_PREFILL_AVG_M,
+    _decode_bn_for_tokens,
     _k_group,
     M_TILE_ROWS,
     _large_prefill_bn_for_tokens,
@@ -591,6 +593,11 @@ def test_large_prefill_mma_bn() raises:
     assert_equal(_large_prefill_mma_bn[7168, 2048, False](), 128)
     assert_equal(_large_prefill_mma_bn[7168, 256, False](), 128)
     assert_equal(_large_prefill_mma_bn[4096, 7168, True](), 128)
+    # A short K keeps the narrow tile: the wide tile's single accumulator
+    # stage cannot hide its epilogue behind a three-k-tile mainloop (Mistral
+    # Large 4 rank-local down). The long-K gate/up shape keeps the wide tile.
+    assert_equal(_large_prefill_mma_bn[6144, 768, False](), 128)
+    assert_equal(_large_prefill_mma_bn[1536, 6144, True](), 256)
 
 
 def test_wide_tile_fills() raises:
@@ -641,8 +648,32 @@ def test_large_prefill_tile() raises:
     assert_equal(_large_prefill_bn_for_tokens[2304, 3072, False](448, 0), 256)
 
 
+def test_decode_tile() raises:
+    """Pins the decode tile: the 16-wide tile starts above six rows an expert.
+
+    The top of the decode band has several tokens per expert, so an 8-wide tile
+    walks each weight tile more than once. The dispatch calls this helper with
+    the same `(total_m, num_active_experts)` the test passes, so the test pins
+    the tile the launch uses.
+    """
+    # At the threshold and below the tile stays 8 wide, down to one row an
+    # expert.
+    assert_equal(_decode_bn_for_tokens(8 * DECODE_WIDE_BN_AVG_M, 8), 8)
+    assert_equal(_decode_bn_for_tokens(8, 8), 8)
+    assert_equal(_decode_bn_for_tokens(1, 1), 8)
+    # One row more than the threshold, and the whole top of the band.
+    assert_equal(_decode_bn_for_tokens(8 * DECODE_WIDE_BN_AVG_M + 1, 8), 16)
+    assert_equal(_decode_bn_for_tokens(8 * DECODE_AVG_M, 8), 16)
+    # 128 active experts: four rows each stays narrow, seven goes wide.
+    assert_equal(_decode_bn_for_tokens(4 * 128, 128), 8)
+    assert_equal(_decode_bn_for_tokens(7 * 128, 128), 16)
+    # No active expert reads as an empty batch, not a division.
+    assert_equal(_decode_bn_for_tokens(0, 0), 8)
+
+
 def main() raises:
     test_tuned_stages()
+    test_decode_tile()
     test_wide_tile_fills()
     test_large_prefill_mma_bn()
     test_large_prefill_tile()

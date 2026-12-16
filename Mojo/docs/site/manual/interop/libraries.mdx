@@ -291,13 +291,13 @@ def main() raises:
     # Three fixed arguments, so num_fixed_args=3.
     var buf = Array[c_char, 64](fill=0)
     var written = external_call["snprintf", c_int, num_fixed_args=3](
-        buf.unsafe_ptr(),
+        buf.ptr(),
         c_size_t(len(buf)),
         "score: %d/%d".as_c_string_span(), # third fixed argument
         c_int(7),                          # first variadic argument
         c_int(10),                         # second variadic argument
     )
-    var text = CStringSpan(unsafe_from_ptr=buf.unsafe_ptr())
+    var text = CStringSpan(unsafe_from_ptr=buf.ptr())
     print(written, String(from_utf8=text.as_bytes()))
     # 11 score: 7/10
 ```

@@ -1,0 +1,16 @@
+load("//plugins/dragonfly/bazel:mojo_dragonfly_binary.bzl", "mojo_dragonfly_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+# Wall-clock per-call time of the GLM-5.3-Flash DSA attention decode kernels
+# (latent store, k-pooled indexer, sparse MLA) at the TP8 per-device shape,
+# plus the empty-kernel launch floor. It goes through the kernels' launch entry
+# points, so it measures whichever kernel version the tree holds. A manual
+# measurement: `bazel run` only, never a CI test.
+mojo_dragonfly_binary(
+    name = "bench_glm53_dsa",
+    srcs = ["bench_glm53_dsa.mojo"],
+    deps = [
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)

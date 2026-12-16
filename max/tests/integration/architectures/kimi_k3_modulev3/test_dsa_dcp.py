@@ -209,6 +209,7 @@ def _pipeline_configs(
         decode_context_parallel_interleave=1,
         dcp_q_replicate=None,
         prefill_context_parallel=None,
+        deterministic=True,
     )
     pipeline_config = SimpleNamespace(
         model=model_config,

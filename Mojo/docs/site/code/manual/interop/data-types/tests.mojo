@@ -236,9 +236,9 @@ def test_nested_fields() raises:
     var device = Device(name=Array[c_char, 16](fill=0), pair=DivT(0, 0))
     # char *strcpy(char *dst, const char *src);
     _ = external_call["strcpy", Pointer[c_char, MutUnsafeUntrackedOrigin]](
-        device.name.unsafe_ptr(), "sensor0".as_c_string_span()
+        device.name.ptr(), "sensor0".as_c_string_span()
     )
-    var name = CStringSpan(unsafe_from_ptr=device.name.unsafe_ptr())
+    var name = CStringSpan(unsafe_from_ptr=device.name.ptr())
     assert_equal(String(from_utf8=name.as_bytes()), "sensor0")
 
 
@@ -336,10 +336,10 @@ def test_copy_to_zero() raises:
     bytes[0] = c_char(ord("o"))
     bytes[1] = c_char(ord("k"))
     bytes[3] = c_char(ord("x"))  # after the zero, so never copied
-    var span = CStringSpan(unsafe_from_ptr=bytes.unsafe_ptr())
+    var span = CStringSpan(unsafe_from_ptr=bytes.ptr())
     assert_equal(len(span.as_bytes()), 2)
     assert_equal(String(from_utf8=span.as_bytes()), "ok")
-    assert_equal(String(unsafe_from_utf8_ptr=bytes.unsafe_ptr()), "ok")
+    assert_equal(String(unsafe_from_utf8_ptr=bytes.ptr()), "ok")
 
 
 def test_strlen() raises:
@@ -347,8 +347,8 @@ def test_strlen() raises:
     for i in range(5):
         buffer[i] = c_char(ord("a") + i)
     # The buffer holds 32 bytes, but the C string in it is 5 bytes long.
-    assert_equal(external_call["strlen", c_size_t](buffer.unsafe_ptr()), 5)
-    var span = CStringSpan(unsafe_from_ptr=buffer.unsafe_ptr())
+    assert_equal(external_call["strlen", c_size_t](buffer.ptr()), 5)
+    var span = CStringSpan(unsafe_from_ptr=buffer.ptr())
     assert_equal(String(from_utf8=span.as_bytes()).byte_length(), 5)
 
 

@@ -956,6 +956,8 @@ struct MagicFunctionNode final : public ExprNode {
   AnyValue emitStructFieldRef(ExprDest &dest, IREmitter &emitter) const;
   AnyValue emitIsRunInComptimeInterpreter(ExprDest &dest,
                                           IREmitter &emitter) const;
+  AnyValue emitBindDeviceFnFromHostTypes(ExprDest &dest,
+                                         IREmitter &emitter) const;
 
 private:
 };

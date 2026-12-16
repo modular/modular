@@ -569,7 +569,7 @@ Status MojoExpressionParser::prepareForExecution(
       impl->typeSystem->GetPersistentExpressionState());
 
   // Register the current persistent variables with the materializer.
-  DenseSet<ConstString> persistentVariableNames;
+  DenseSet<StringRef> persistentVariableNames;
   for (int i : llvm::reverse(llvm::seq<int>(0, persistentState->GetSize()))) {
     lldb::ExpressionVariableSP var = persistentState->GetVariableAtIndex(i);
     assert(var && "expected valid variable in persistent state");
@@ -593,8 +593,8 @@ Status MojoExpressionParser::prepareForExecution(
     CompilerType lldbType(impl->typeSystem->weak_from_this(),
                           const_cast<void *>(ptr.getAsOpaquePointer()));
     lldb::ExpressionVariableSP var = persistentState->CreatePersistentVariable(
-        exeCtx.GetBestExecutionContextScope(), ConstString(name), lldbType,
-        byteOrder, addressByteSize);
+        exeCtx.GetBestExecutionContextScope(), name.str(), lldbType, byteOrder,
+        addressByteSize);
     if (!var) {
       error = Status::FromErrorString("failed to create persistent variable");
       return error;

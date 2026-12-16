@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # RUN: mkdir -p %t.dir
-# RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_variadic_floats_basic
+# RUN: mojo build -Xlinker %S/libc_abi_reference.lo %s -o %t.dir/test_variadic_floats_basic
 # RUN: %t.dir/test_variadic_floats_basic | FileCheck %s
 
 # A Float32 arg is promoted to double, as in C.

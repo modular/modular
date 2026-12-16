@@ -34,6 +34,7 @@ from max.pipelines.architectures.glm5_next.checkpoint import (
     mtp_quantization_config,
 )
 from max.pipelines.architectures.glm5_next.weight_adapters import (
+    glm5_next_dfly_weight_rules,
     glm5_next_mtp_weight_rules,
     glm5_next_weight_rules,
     glm5_next_with_mtp_weight_rules,
@@ -277,4 +278,32 @@ def test_vision_tower_loads_under_the_vision_prefix() -> None:
         "vision_encoder.blocks.0.attn.qkv_proj.weight": [12, 4],
         "vision_encoder.blocks.0.attn.qkv_proj.bias": [12],
         "vision_encoder.downsample.weight": [4, 4, 2, 2],
+    }
+
+
+def test_the_dfly_rules_name_the_drafter_and_drop_the_target() -> None:
+    """A drafter layer takes the target's layer renames under ``layers.``,
+    the attentive term's nested name included; the target's embedding and
+    head are dropped."""
+    names = {
+        "model.layers.0.hc_attn_fn": (24, 16),
+        "model.layers.0.self_attn.kv_a_layernorm.weight": (2,),
+        "model.layers.0.mlp.down_proj.weight": (2, 2),
+        "model.hidden_correction.attention.q_in.weight": (2, 2),
+        "model.hidden_correction.gate_proj.weight": (2, 2),
+        "model.mtp_fusion.proj.weight": (2, 2),
+        "model.final_norm.weight": (2,),
+        "model.embed_tokens.weight": (2, 2),
+        "lm_head.weight": (2, 2),
+    }
+    assert set(
+        _adapt(names, glm5_next_dfly_weight_rules(PretrainedConfig()))
+    ) == {
+        "layers.0.hc_attn.hc_fn",
+        "layers.0.self_attn.kv_a_proj_layernorm",
+        "layers.0.mlp.down_proj.weight",
+        "hidden_correction.q_in.weight",
+        "hidden_correction.gate_proj.weight",
+        "mtp_fusion.proj.weight",
+        "final_norm.weight",
     }

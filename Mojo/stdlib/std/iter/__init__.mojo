@@ -46,7 +46,7 @@ for num, letter in zip(numbers, letters):
 
 # Map a function over an iterable
 var values = [1, 2, 3, 4]
-for squared in map[lambda (x: Int) -> Int: x * x](values):
+for squared in map(values, lambda (x: Int) -> Int: x * x):
     print(squared)
 ```
 """
@@ -689,7 +689,7 @@ struct _ZipIterator[origin: Origin, *Ts: Iterator](
                 if i < initialized:
                     Pointer(to=res[i]).unsafe_deinit_pointee()
 
-            std.memory.forget_deinit(res^)
+            std.memory.unsafe_forget_deinit(res^)
             raise
 
     def bounds(self) -> Tuple[Int, Optional[Int]]:
@@ -1201,7 +1201,7 @@ def chain[
     *iterables: *Ts,
     out res: _ChainedIterator[*_iterable_to_iterator[iterables.origin, *Ts]],
 ) where _all_yield_same_ref[iterables.origin, *Ts]:
-    """Chain multiple iterables that return the same type.
+    """Chains multiple iterables that return the same type.
 
     Parameters:
         Ts: The iterator types.
@@ -1227,7 +1227,7 @@ def chain[
     var *iterables: *Ts,
     out res: _ChainedIterator[*_iterable_owned_to_iterator[*Ts]],
 ) where _all_yield_same_owned[*Ts]:
-    """Chain multiple iterables that return the same type.
+    """Chains multiple iterables that return the same type.
 
     Parameters:
         Ts: The iterator types.

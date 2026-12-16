@@ -22,16 +22,15 @@ from max.dtype import DType
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.kv_cache import KVCacheInputsPerDevice
-from max.pipelines.lib.data_parallel import replica_mapping
+from max.pipelines.lib.data_parallel import (
+    replica_context_lengths,
+    replica_mapping,
+)
 from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
 from max.tensor import Tensor, default_dtype
 
 from .model_config import Glm5_1Config
-from .text_model import (
-    Glm5_1TextModel,
-    hisparse_inputs_from_values,
-    replica_context_lengths,
-)
+from .text_model import Glm5_1TextModel, hisparse_inputs_from_values
 
 
 class Glm5_1Decoder(

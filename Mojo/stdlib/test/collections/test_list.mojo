@@ -816,6 +816,19 @@ def test_list_iter_mutable() raises:
     assert_equal(9, sum)
 
 
+def test_list_borrowed_iterators() raises:
+    var values: List = [1, 2, 3]
+    for ref value in values:
+        value += 1
+
+    var forward = iter(values)
+    var backward = reversed(values)
+    assert_equal(forward.__next__(), 2)
+    assert_equal(backward.__next__(), 4)
+    assert_equal(values[1], 3)
+    assert_equal(forward.__next__(), 3)
+
+
 # We use `MutAnyOrigin` to bypass exclusivity checking
 # otherwise we cannot construct a list of Observables where
 # all point to the same copy/move/deinit counter.

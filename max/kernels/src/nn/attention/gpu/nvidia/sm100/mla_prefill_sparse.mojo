@@ -434,8 +434,8 @@ struct MLAPrefillSparse[
             ] = o_union.unsafe_ptr()
             var scores_ptr = smem.scores.unsafe_ptr()
             var p_ptr = smem.p.unsafe_ptr()
-            var prologue_q_ptr = smem.prologue_q.unsafe_ptr()
-            var prologue_q_cp_ptr = smem.prologue_q_cp.unsafe_ptr()
+            var prologue_q_ptr = smem.prologue_q.ptr()
+            var prologue_q_cp_ptr = smem.prologue_q_cp.ptr()
             var qk_ss_done_ptr: MutPointer[
                 SharedMemBarrier,
                 origin_of(smem.qk_ss_done),
@@ -499,7 +499,7 @@ struct MLAPrefillSparse[
             var is_k_valid_ptr: MutPointer[
                 UInt8, origin_of(smem.is_k_valid), address_space=.shared
             ] = smem.is_k_valid.unsafe_ptr()
-            var tmem_addr_ptr = smem.tmem_addr.unsafe_ptr()
+            var tmem_addr_ptr = smem.tmem_addr.ptr()
             var rowwise_max_ptr: MutPointer[
                 Float32, origin_of(smem.rowwise_max), address_space=.shared
             ] = smem.rowwise_max.unsafe_ptr()

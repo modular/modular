@@ -64,8 +64,12 @@ struct RegExample(ImplicitlyCopyable, RegisterPassable):
 
   def noop(self): pass
   # CHECK-LABEL: lit.fn @"__deinit__
+  # CHECK-SAME: (%self: !RegExample deinit_in_reg)
+  # CHECK-NEXT: [[SELF:%.*]] = lit.var.decl "self" arg
+  # CHECK-NEXT: lit.var.lifetime.start [[SELF]]
+  # CHECK-NEXT: lit.ref.store %self, [[SELF]]
   # CHECK-NEXT:  = kgen.param.constant{{.*}} <#kgen.none>
-  # CHECK-NEXT: lit.ownership.mark_destroyed %self
+  # CHECK-NEXT: lit.ownership.mark_destroyed [[SELF]]
   # CHECK-NEXT: hlcf.return
   def __deinit__(deinit self):
     pass
@@ -131,7 +135,8 @@ def destructors(var arg0: MemExample):
   # CHECK-NEXT: %reg = lit.var.decl "reg"
   # CHECK-NEXT: lifetime.start %reg
   # CHECK-NEXT: lit.ref.store [[TMP]], %reg
-  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}(%reg)
+  # CHECK-NEXT: [[ARG:%.*]] = lit.load.consume %reg
+  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[ARG]])
   # CHECK-NEXT: lifetime.end
 
   mem2.noop()
@@ -164,7 +169,8 @@ def destructors(var arg0: MemExample):
   # CHECK-NEXT: [[IMM:%.*]] = lit.ref.immut [[ANON]]
   # CHECK-NEXT: lit.call {{.*}}noop{{.*}}([[IMM]])
   RegExample().noop()
-  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[ANON]])
+  # CHECK-NEXT: [[ARG:%.*]] = lit.load.consume [[ANON]]
+  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[ARG]])
   # CHECK-NEXT: lit.var.lifetime.end [[ANON]]
 
   # CHECK-NEXT: [[TMP:%.*]] = lit.call {{.*}}@RegExample::@"__init__{{.*}}()
@@ -342,17 +348,22 @@ struct FieldSensitiveMemExample(ImplicitlyCopyable):
 
 # CHECK-LABEL: lit.fn @"regpassable_owned_args_mutable
 def regpassable_owned_args_mutable(var x: RegExample):
-  # CHECK-NEXT: lit.call {{.*}}mutate{{.*}}(%x)
+  # CHECK: [[X:%.*]] = lit.var.decl "x" arg
+  # CHECK: lit.call {{.*}}mutate{{.*}}([[X]])
   x.mutate()
 
-  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}(%x)
+  # CHECK-NEXT: [[ARG:%.*]] = lit.load.consume [[X]]
+  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[ARG]])
+  # CHECK-NEXT: lit.var.lifetime.end [[X]]
   # CHECK-NEXT: [[TMP:%.*]] = lit.call {{.*}}"__init__{{.*}}()
-  # CHECK-NEXT: lit.ref.store [[TMP]], %x
+  # CHECK-NEXT: lit.var.lifetime.start [[X]]
+  # CHECK-NEXT: lit.ref.store [[TMP]], [[X]]
   x = RegExample()
 
-  # CHECK-NEXT: lit.call {{.*}}mutate{{.*}}(%x)
+  # CHECK-NEXT: lit.call {{.*}}mutate{{.*}}([[X]])
   x.mutate()
-  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}(%x)
+  # CHECK-NEXT: [[ARG:%.*]] = lit.load.consume [[X]]
+  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[ARG]])
 
 # Result optimization cannot emit directly into a value that is passed as an
 # argument, because this forms a mutable reference to something immutable
@@ -537,9 +548,11 @@ struct BigRegExample(ImplicitlyCopyable, RegisterPassable):
 
   # CHECK-LABEL: lit.fn @"__deinit__
   # CHECK-NEXT: [[APTR:%.*]] = lit.ref.struct.ger %self[a]
-  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[APTR]])
+  # CHECK-NEXT: [[ARG:%.*]] = lit.load.consume [[APTR]]
+  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[ARG]])
   # CHECK-NEXT: [[BPTR:%.*]] = lit.ref.struct.ger %self[b]
-  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[BPTR]])
+  # CHECK-NEXT: [[ARG:%.*]] = lit.load.consume [[BPTR]]
+  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[ARG]])
   # CHECK-NEXT:  = kgen.param.constant{{.*}} <#kgen.none>
   # CHECK-NEXT: lit.ownership.mark_destroyed %self
   # CHECK-NEXT: hlcf.return
@@ -559,17 +572,14 @@ def bigreg_test():
 
   # CHECK-NEXT: [[FIELD:%.*]] = lit.ref.struct.ger %varThing[a]
   # CHECK-NEXT: lit.ownership.use [[FIELD]]
-  # CHECK-NEXT: lit.call {{.*}}consume{{.*}}([[FIELD]])
+  # CHECK-NEXT: [[ARG:%.*]] = lit.load.consume [[FIELD]]
+  # CHECK-NEXT: lit.call {{.*}}consume{{.*}}([[ARG]])
   consume(varThing.a^)
 
   # CHECK-NEXT: [[BREF:%.*]] = lit.ref.struct.ger %varThing[b]
   # CHECK-NEXT: [[BVAL:%.*]] = lit.ref.immut [[BREF]]
   # CHECK-NEXT: [[TMP:%.*]] = lit.call {{.*}}__init__{{.*}}copy"
-  # CHECK-NEXT: [[ANON:%.*]] = lit.var.decl "anonymous
-  # CHECK-NEXT: lifetime.start [[ANON]]
-  # CHECK-NEXT: lit.ref.store [[TMP]], [[ANON]]
-  # CHECK-NEXT: lit.call {{.*}}consume{{.*}}([[ANON]])
-  # CHECK-NEXT: lifetime.end [[ANON]]
+  # CHECK-NEXT: lit.call {{.*}}consume{{.*}}([[TMP]])
   consume(varThing.b)
 
   # CHECK-NEXT: [[AREF:%.*]] = lit.ref.struct.ger %varThing[a]
@@ -600,33 +610,39 @@ struct ExoticDelExample(RegisterPassable):
   var c: RegExample
 
  # CHECK-LABEL: lit.fn @"__deinit__
+  # CHECK-SAME: (%self: !ExoticDelExample deinit_in_reg)
+  # CHECK-NEXT: [[SELF:%.*]] = lit.var.decl "self" arg
+  # CHECK-NEXT: lit.var.lifetime.start [[SELF]]
+  # CHECK-NEXT: lit.ref.store %self, [[SELF]]
   def __deinit__(deinit self):
     # self.b gets destroyed ASAP since it isn't used.
-    # CHECK-NEXT: [[BPTR:%.*]] = lit.ref.struct.ger %self[b]
+    # CHECK-NEXT: [[BPTR:%.*]] = lit.ref.struct.ger [[SELF]][b]
     # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[BPTR]])
 
     # Test the condition
-    # CHECK-NEXT: [[CONDPTR:%.*]] = lit.ref.struct.ger %self[cond]
+    # CHECK-NEXT: [[CONDPTR:%.*]] = lit.ref.struct.ger [[SELF]][cond]
     # CHECK-NEXT: [[CONDVAL:%.*]] = lit.ref.load [[CONDPTR]]
     # CHECK-NEXT: hlcf.if [[CONDVAL]] {
     if self.cond:
       # This side we manually consume for c.
 
-      # CHECK-NEXT: [[CREF:%.*]] = lit.ref.struct.ger %self[c]
+      # CHECK-NEXT: [[CREF:%.*]] = lit.ref.struct.ger [[SELF]][c]
       # CHECK-NEXT: lit.ownership.use [[CREF]]
-      # CHECK-NEXT: lit.call {{.*}}consume{{.*}}([[CREF]])
+      # CHECK-NEXT: [[ARG:%.*]] = lit.load.consume [[CREF]]
+      # CHECK-NEXT: lit.call {{.*}}consume{{.*}}([[ARG]])
       # CHECK-NEXT: hlcf.yield
       consume(self.c^)
 
     # CHECK-NEXT: } else {
     # Destroy C automatically on the else side.
-    # CHECK-NEXT:  [[CPTR:%.*]] = lit.ref.struct.ger %self[c]
-    # CHECK-NEXT:  lit.call {{.*}}__deinit__{{.*}}([[CPTR]])
+    # CHECK-NEXT:  [[CPTR:%.*]] = lit.ref.struct.ger [[SELF]][c]
+    # CHECK-NEXT:  [[ARG:%.*]] = lit.load.consume [[CPTR]]
+    # CHECK-NEXT:  lit.call {{.*}}__deinit__{{.*}}([[ARG]])
     # CHECK-NEXT:  hlcf.yield
     # CHECK-NEXT:}
 
     # CHECK-NEXT: = kgen.param.constant: none = <#kgen.none>
-    # CHECK-NEXT:lit.ownership.mark_destroyed %self
+    # CHECK-NEXT:lit.ownership.mark_destroyed [[SELF]]
     # CHECK-NEXT:hlcf.return
 
 
@@ -717,6 +733,7 @@ struct RegExampleValue(ImplicitlyCopyable, RegisterPassable):
   # Make sure the synthesized dtor is taken register style.
   # CHECK: lit.fn @"__deinit__{{.*}}(%self: !lit.ref<!RegExampleValue
   # CHECK-NEXT: lit.ref.struct.ger %self[x]
+  # CHECK-NEXT: lit.load.consume
   # CHECK-NEXT: lit.call {{.*}}__deinit__
   # CHECK-NEXT: kgen.param.constant: none
   # CHECK: lit.ownership.mark_destroyed %self
@@ -1018,12 +1035,14 @@ def overwrite(y: MemExample, x: Bool) raises:
 # MOCO-721: Test that ownership is transferred and all the move optimizations are
 # done.
 def test_if_ownership(x: Bool, var a: RegExample, var b: RegExample) -> RegExample:
-    # CHECK-NEXT: lit.call {{.*}}__mlir_bool__
+    # CHECK: [[A:%.*]] = lit.var.decl "a" arg
+    # CHECK: [[B:%.*]] = lit.var.decl "b" arg
+    # CHECK: lit.call {{.*}}__mlir_bool__
     # CHECK-NEXT: [[RES:%.*]] = hlcf.if
-    # CHECK-NEXT:    [[TMP:%.*]] = lit.ref.upcast %a
+    # CHECK-NEXT:    [[TMP:%.*]] = lit.ref.upcast [[A]]
     # CHECK-NEXT:    hlcf.yield [[TMP]]
     # CHECK-NEXT:  } else {
-    # CHECK-NEXT:    [[TMP:%.*]] = lit.ref.upcast %b
+    # CHECK-NEXT:    [[TMP:%.*]] = lit.ref.upcast [[B]]
     # CHECK-NEXT:    hlcf.yield [[TMP]]{{.*}}
     # CHECK-NEXT:  }
 
@@ -1031,9 +1050,12 @@ def test_if_ownership(x: Bool, var a: RegExample, var b: RegExample) -> RegExamp
     # CHECK-NEXT:  [[IRES:%.*]] = lit.ref.immut [[RES]]
     # CHECK-NEXT:  [[RESULT:%.*]] = lit.call {{.*}}__init__{{.*}}copy"
 
-    # Last use of both x and b.
-    # CHECK-NEXT:    lit.call {{.*}}__deinit__{{.*}}(%b)
-    # CHECK-NEXT:    lit.call {{.*}}__deinit__{{.*}}(%a)
+    # CHECK-NEXT:    [[ARG:%.*]] = lit.load.consume [[B]]
+    # CHECK-NEXT:    lit.call {{.*}}__deinit__{{.*}}([[ARG]])
+    # CHECK-NEXT:    lit.var.lifetime.end [[B]]
+    # CHECK-NEXT:    [[ARG:%.*]] = lit.load.consume [[A]]
+    # CHECK-NEXT:    lit.call {{.*}}__deinit__{{.*}}([[ARG]])
+    # CHECK-NEXT:    lit.var.lifetime.end [[A]]
 
     # CHECK-NEXT:  hlcf.return [[RESULT]]
     return a if x else b
@@ -1326,7 +1348,9 @@ def testConds2(cond: __mlir_type.`!kgen.scalar<bool>`, a: MemExample, b: MemExam
 # CHECK-LABEL: lit.fn @"testConds3
 def testConds3(cond: __mlir_type.`!kgen.scalar<bool>`, var a: MemExample, var b: MemExample,
               var m: RegExample, var n: RegExample):
-  # CHECK-NEXT: %t1 = lit.var.decl
+  # CHECK: [[M:%.*]] = lit.var.decl "m" arg
+  # CHECK: [[N:%.*]] = lit.var.decl "n" arg
+  # CHECK: %t1 = lit.var.decl
   # CHECK-NEXT: hlcf.if %cond
   # CHECK-NEXT:    lit.call {{.*}}__deinit__{{.*}}(%b)
   # CHECK-NEXT:    lit.ownership.use %a
@@ -1343,14 +1367,20 @@ def testConds3(cond: __mlir_type.`!kgen.scalar<bool>`, var a: MemExample, var b:
   var t1 = a^ if cond else b^
 
   # CHECK-NEXT: [[IF:%.*]] = hlcf.if %cond
-  # CHECK-NEXT:    lit.call {{.*}}RegExample::@"__deinit__{{.*}}(%n)
-  # CHECK-NEXT:    lit.ownership.use %m
-  # CHECK-NEXT:    [[TMP:%.*]] = lit.load.consume %m
+  # CHECK-NEXT:    [[ARG:%.*]] = lit.load.consume [[N]]
+  # CHECK-NEXT:    lit.call {{.*}}RegExample::@"__deinit__{{.*}}([[ARG]])
+  # CHECK-NEXT:    lit.var.lifetime.end [[N]]
+  # CHECK-NEXT:    lit.ownership.use [[M]]
+  # CHECK-NEXT:    [[TMP:%.*]] = lit.load.consume [[M]]
+  # CHECK-NEXT:    lit.var.lifetime.end [[M]]
   # CHECK-NEXT:    hlcf.yield [[TMP]]
   # CHECK-NEXT: } else {
-  # CHECK-NEXT:    lit.call {{.*}}RegExample::@"__deinit__{{.*}}(%m)
-  # CHECK-NEXT:    lit.ownership.use %n
-  # CHECK-NEXT:    [[TMP:%.*]] = lit.load.consume %n
+  # CHECK-NEXT:    [[ARG:%.*]] = lit.load.consume [[M]]
+  # CHECK-NEXT:    lit.call {{.*}}RegExample::@"__deinit__{{.*}}([[ARG]])
+  # CHECK-NEXT:    lit.var.lifetime.end [[M]]
+  # CHECK-NEXT:    lit.ownership.use [[N]]
+  # CHECK-NEXT:    [[TMP:%.*]] = lit.load.consume [[N]]
+  # CHECK-NEXT:    lit.var.lifetime.end [[N]]
   # CHECK-NEXT:    hlcf.yield [[TMP]]{{.*}}
   # CHECK-NEXT: }
   # CHECK-NEXT: %t2 = lit.var.decl
@@ -1553,6 +1583,43 @@ def test_is_trivial(var a0: OccasionallyTrivial[0],
     # CHECK-NEXT: lit.call {{.*}}OccasionallyTrivial::@"__deinit__{{.*}}(%a1)
 
     # CHECK-NEXT: kgen.param.constant: none
+
+
+# CHECK-LABEL: lit.fn @"test_trivial_specialization
+def test_trivial_specialization[n: Int](
+    var value: OccasionallyTrivial[n],
+) where n == 0:
+    value.use()
+    # CHECK: lit.call {{.*}}OccasionallyTrivial::@"use{{.*}}(%value)
+    # CHECK-NOT: lit.call{{.*}}__deinit__
+    # CHECK: hlcf.return
+
+
+# CHECK-LABEL: lit.fn @"test_trivial_destroy_witness
+def test_trivial_destroy_witness[T: Deinitable](
+    var value: T,
+) where T.__unsafe_is_trivially_deinitable:
+    _ = value
+    # CHECK-NOT: lit.call{{.*}}__deinit__
+    # CHECK: hlcf.return
+
+
+# CHECK-LABEL: lit.fn @"test_unknown_destroy_witness
+def test_unknown_destroy_witness[T: Deinitable](var value: T):
+    _ = value
+    # CHECK: lit.call{{.*}}__deinit__
+    # CHECK: hlcf.return
+
+
+# CHECK-LABEL: lit.struct.decl @RegisterWrapper
+struct RegisterWrapper[T: TrivialRegisterPassable](TrivialRegisterPassable):
+    var payload: Self.T
+
+    # CHECK: lit.fn @"__deinit__
+    # CHECK-NEXT: [[PAYLOAD:%.*]] = lit.ref.struct.ger %self[payload]
+    # CHECK-NEXT: lit.call[{{.*}}@Deinitable, "__deinit__{{.*}}([[PAYLOAD]])
+    # CHECK-NOT: lit.call
+    # CHECK: hlcf.return
 
 
 # CHECK-LABEL: lit.struct.decl @TestConditionallyLinearType

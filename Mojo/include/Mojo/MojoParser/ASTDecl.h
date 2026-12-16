@@ -866,6 +866,13 @@ public:
   /// If this is a method of a struct, trait, or extension, return its parent.
   TypeScopeASTDecl *tryGetMethodParentDecl() const;
 
+  /// Source headers can rule out a special initializer before type checking.
+  bool mayBeSpecialInitializer() const { return !ordinaryInitializer; }
+  void markOrdinaryInitializer() { ordinaryInitializer = true; }
+
+  bool mayBeImplicitInitializer() const { return !explicitInitializer; }
+  void markExplicitInitializer() { explicitInitializer = true; }
+
   /// Create unlisted declarations for the parameters and arguments represented
   /// only by this function's IR signature.
   void createIRSignatureDecls(DeclResolver &resolver);
@@ -895,6 +902,15 @@ private:
 
   FnOp operation;
   bool allowLegacyAnyOriginCaptures = false;
+
+  /// Set by the declaration scan when an `__init__` argument list closes
+  /// without a top-level `copy` or `move` token. This rules out a special
+  /// initializer without resolving the signature; a clear bit is inconclusive.
+  bool ordinaryInitializer : 1 = false;
+
+  /// Set when the source initializer has no possible `@implicit` decorator.
+  /// Synthetic and imported declarations do not have this source hint.
+  bool explicitInitializer : 1 = false;
 };
 
 /// The AST representation of an anonymous function type.

@@ -80,10 +80,11 @@ def _verify(
     # Gemma 4's embedding and head use collectives unconditionally, so the
     # entry point is the distributed one: every argument arrives as a
     # per-device list.
-    # A step with images to encode verifies no drafts, mixed or not
-    # (`_should_verify_drafts` in overlap_text_generation.py), so the scatter
-    # indices hold in the merged sequence. A graph without image inputs
-    # merges none.
+    # The scatter indices address the merged window: on a fixed-width verify
+    # step Mach moves them past the drafts of the rows ahead, it keeps images off
+    # a per-row verify step, and the Python engine verifies no drafts on a step
+    # with images.
+    # A graph without image inputs merges none.
     images = batch.vision_embeddings or None
     image_indices = batch.vision_scatter_indices or None
     if isinstance(batch, SequentialBatch):

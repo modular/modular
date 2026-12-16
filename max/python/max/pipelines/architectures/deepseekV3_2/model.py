@@ -29,11 +29,11 @@ from max.pipelines.weights.quant import parse_quant_config
 from transformers import AutoConfig
 from typing_extensions import override
 
-from ..deepseekV3.ep_dispatch import (
+from ..deepseekV3_common.ep_dispatch import (
     ep_fuse_ffn_combine_send_for_pipeline,
     ep_max_rank_send_tokens_for_pipeline,
 )
-from ..deepseekV3.model import DeepseekV3Model
+from ..deepseekV3_common.model import DeepseekV3Model
 from .deepseekV3_2 import DeepseekV3_2
 from .model_config import DeepseekV3_2Config
 

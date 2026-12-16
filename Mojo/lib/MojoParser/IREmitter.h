@@ -651,10 +651,9 @@ public:
   /// there is no consuming dest, otherwise a BValue.
   CValue emitCopyOfValue(ASTExprAnd<CValue> value, ExprDest &dest);
 
-  /// Copy a reference outside the default address space to a new owned value
-  /// in the default address space, where argument conventions take values.
-  /// Emits an error and returns null if the type is not provably trivially
-  /// copyable.
+  /// Bring a reference into the default address space as an owned value.
+  /// An owned source requires a trivial move; other sources require an
+  /// implicit trivial copy.
   RValue emitCopyFromNonDefaultAddressSpace(ASTExprAnd<AnyValue> value,
                                             ExprContext context);
 

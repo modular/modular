@@ -58,7 +58,7 @@ from max._driver.max_license.hal.kernel_args import (
 )
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
-from max._driver.max_license.hal.status import STATUS_INVALID_ARG, HALError
+from max._driver.max_license.hal.status import HALError
 from max._driver.max_license.hal.execution_config.cpu_execution_config import (
     CPUExecutionConfiguration,
 )
@@ -192,9 +192,11 @@ trait MaxPluginHooks:
         `execution_config` describes.
 
         A plugin that launches typed kernels implements this for its own
-        launch ABI, and decides which grid and block dimensions are valid. The
-        default fails to compile, so a plugin that doesn't launch typed
-        kernels needs no implementation.
+        launch ABI. The default fails to compile, so a plugin that doesn't
+        launch typed kernels needs no implementation. `execution_config` comes
+        from `_normalize_config`, whose conversion has already rejected grid
+        and block dimensions outside `[1, Int32.max]`, so `enqueue` need not
+        check them again.
 
         The caller keeps the packed arguments alive until `enqueue` returns.
 
@@ -209,8 +211,7 @@ trait MaxPluginHooks:
             execution_config: How to launch it.
 
         Raises:
-            If a grid or block dimension is out of range, or the launch
-            fails.
+            If the launch fails.
         """
         comptime assert (
             False
@@ -764,23 +765,3 @@ struct DefaultTargets(TargetAcceleratorCollection):
         # The placeholder isn't a supported architecture, so the
         # unsupported-arch error doesn't list it.
         return ""
-
-
-def _check_dims_in_range(dim: Dim, name: StaticString) raises HALError:
-    # Drivers take launch dims as 32-bit values, so a larger one would be
-    # truncated.
-    _check_dim_in_range(dim.x(), name, "x")
-    _check_dim_in_range(dim.y(), name, "y")
-    _check_dim_in_range(dim.z(), name, "z")
-
-
-def _check_dim_in_range(
-    value: Int, name: StaticString, axis: StaticString
-) raises HALError:
-    if value <= 0 or value > Int(Int32.max):
-        raise HALError(
-            STATUS_INVALID_ARG,
-            message=String(
-                name, ".", axis, " must be in [1, Int32.max], but it is ", value
-            ),
-        )

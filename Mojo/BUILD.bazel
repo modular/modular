@@ -9,7 +9,7 @@ load(
     "KERNEL_PROFILING_LOCAL_DEFINES",
     "TOP_LEVEL_TAG",
 )
-load("//bazel:tablegen.bzl", "gentbl_cc_library", "gentbl_mlir_dialect", "gentbl_modular_passes", "mlir_nanobind", "td_library")
+load("//bazel:tablegen.bzl", "gentbl_cc_library", "gentbl_filegroup", "gentbl_mlir_dialect", "gentbl_modular_passes", "mlir_nanobind", "td_library")
 
 # gazelle:default_visibility //Mojo:consumers
 
@@ -57,6 +57,101 @@ pkg_files(
     ],
     prefix = "Mojo/docs/compiler",
 )
+
+# Dialect sources that //Mojo/docs/compiler/ir_reference searches for the
+# parse and print functions behind custom<...> assembly directives.
+filegroup(
+    name = "DialectAsmSources",
+    srcs = glob([
+        "include/Mojo/**/*.h",
+        "lib/CODialect/**/*.cpp",
+        "lib/DepGraphDialect/**/*.cpp",
+        "lib/HLCFDialect/**/*.cpp",
+        "lib/Interpreter/**/*.cpp",
+        "lib/KGENDialect/**/*.cpp",
+        "lib/LITDialect/**/*.cpp",
+        "lib/POPDialect/**/*.cpp",
+    ]),
+)
+
+# TableGen files that //Mojo/docs/compiler/ir_reference reads for attribute
+# and type assembly formats. Its build fails when an interface defined here
+# has no doc target below.
+filegroup(
+    name = "DialectTdFiles",
+    srcs = glob(["include/Mojo/**/*.td"]),
+)
+
+# Interface reference docs, read by //Mojo/docs/compiler/ir_reference.
+[
+    gentbl_filegroup(
+        name = name + ".doc",
+        includes = ["include"],
+        tbl_outs = [(
+            ["-gen-%s-interface-docs" % kind],
+            td_file.removesuffix(".td") + "." + kind + ".md",
+        )],
+        tblgen = "@llvm-project//mlir:mlir-tblgen",
+        td_file = td_file,
+        deps = deps,
+    )
+    for name, kind, td_file, deps in [
+        (
+            "HLCFInterfaces",
+            "op",
+            "include/Mojo/HLCFDialect/HLCFInterfaces.td",
+            [":HLCFInterfacesTdFiles"],
+        ),
+        (
+            "InterpreterDelegateInterfaces",
+            "op",
+            "include/Mojo/Interpreter/InterpreterInterface.td",
+            [":InterpreterTdFiles"],
+        ),
+        (
+            "InterpreterOpInterface",
+            "op",
+            "include/Mojo/Interpreter/InterpreterInterfaceGen.td",
+            [":InterpreterTdFiles"],
+        ),
+        (
+            "InterpreterTypeInterface",
+            "type",
+            "include/Mojo/Interpreter/InterpreterInterfaceGen.td",
+            [":InterpreterTdFiles"],
+        ),
+        (
+            "KGENAttrInterfaces",
+            "attr",
+            "include/Mojo/KGENDialect/KGENAttrInterfaces.td",
+            [":KGENDialectTdFiles"],
+        ),
+        (
+            "KGENInterfaces",
+            "op",
+            "include/Mojo/KGENDialect/KGENInterfaces.td",
+            [":KGENDialectTdFiles"],
+        ),
+        (
+            "KGENTypeInterfaces",
+            "type",
+            "include/Mojo/KGENDialect/KGENTypeInterfaces.td",
+            [":KGENDialectTdFiles"],
+        ),
+        (
+            "LITInterfaces",
+            "op",
+            "include/Mojo/LITDialect/LITInterfaces.td",
+            [":LITDialectTdFiles"],
+        ),
+        (
+            "POPInterfaces",
+            "op",
+            "include/Mojo/POPDialect/POPInterfaces.td",
+            [":POPDialectTdFiles"],
+        ),
+    ]
+]
 
 td_library(
     name = "CODialectTdFiles",
@@ -1289,19 +1384,14 @@ modular_shared_library(
     ],
 )
 
-# NVPTX is built outside the per-target globs so a compiler plugin can link it
-# too. :ObjectCompiler links :NVPTXLowering, :NVPTXBackend and
-# :NVPTXTraitsRegistration, so every binary with a codegen stack keeps NVPTX.
+# NVPTX is built outside the per-target globs because only
+# :mojo-compiler-nvptx-plugin links it.
 modular_cc_library(
     name = "NVPTXTraits",
     srcs = glob(
         ["lib/Target/max_license/NVPTX/*.cpp"],
-        exclude = [
-            # Owned by :mojo-compiler-nvptx-plugin.
-            "lib/Target/max_license/NVPTX/NVPTXPlugin.cpp",
-            # Owned by :NVPTXTraitsRegistration.
-            "lib/Target/max_license/NVPTX/RegisterNVPTXTraits.cpp",
-        ],
+        # Owned by :mojo-compiler-nvptx-plugin.
+        exclude = ["lib/Target/max_license/NVPTX/NVPTXPlugin.cpp"],
     ),
     hdrs = glob(["lib/Target/max_license/NVPTX/*.h"]),
     strip_include_prefix = "lib",
@@ -1310,20 +1400,6 @@ modular_cc_library(
         "@llvm-project//llvm:Support",
         "@llvm-project//llvm:TargetParser",
     ],
-)
-
-# Registers the NVPTX target that the compiler links. The NVPTX compiler plugin
-# links :NVPTXTraits but not this, because the plugin loader registers the
-# traits a plugin hands back.
-modular_cc_library(
-    name = "NVPTXTraitsRegistration",
-    srcs = ["lib/Target/max_license/NVPTX/RegisterNVPTXTraits.cpp"],
-    deps = [
-        ":NVPTXTraits",
-        ":TargetTraits",
-    ],
-    # Self-registered via static initializer, never referenced directly.
-    alwayslink = True,
 )
 
 modular_cc_library(
@@ -1578,8 +1654,8 @@ modular_cc_library(
     alwayslink = True,
 )
 
-# Split out to break the :ObjectCompiler -> :NVPTXBackend -> :ObjectCompiler
-# cycle.
+# Split out so :NVPTXBackend, which only the NVPTX plugin links, does not
+# depend on :ObjectCompiler.
 modular_cc_library(
     name = "ObjectCompiler.SetFunctionAttributes",
     srcs = ["lib/Compiler/ObjectCompiler/LLVM/Transforms/SetFunctionAttributes.cpp"],
@@ -1644,9 +1720,6 @@ modular_cc_library(
         ":Compiler",
         ":HostBackend",
         ":KGENToLLVM",
-        ":NVPTXBackend",
-        ":NVPTXLowering",
-        ":NVPTXTraitsRegistration",
         ":ObjectCompiler.BitcodeWriter",
         ":ObjectCompiler.SetFunctionAttributes",
         ":Pipeline",
@@ -1944,6 +2017,7 @@ modular_shared_library(
     hdrs = glob(["lib/MojoLLDB/**/*.h"]),
     dynamic_deps = [
         "@llvm-project//clang:clangBasic",
+        "@llvm-project//lldb:lldb24.0.0git",
         "@llvm-project//llvm:LLVM",
         "//AsyncRT:RuntimeGlobals",
         "//MLRT:Driver/Compilation",
@@ -1992,8 +2066,8 @@ modular_shared_library(
         "//Support:Context",
         "//Support:CrashReporting",
         "//Support:Globals.static",
-        "@llvm-project//lldb:liblldb.wrapper",
-        "@llvm-project//lldb:lldb24.0.0git",
+        "@llvm-project//lldb:API",
+        "@llvm-project//lldb:Interpreter",
         "@llvm-project//llvm:ExecutionEngine",
         "@llvm-project//llvm:MCJIT",
     ],
@@ -2043,7 +2117,9 @@ modular_shared_library(
     hdrs = glob(["include/Mojo/MojoJupyter/*.h"]),
     dynamic_deps = [
         ":MojoLLDB",
+        "@llvm-project//lldb:lldb24.0.0git",
         "@llvm-project//llvm:LLVM",
+        "//bazel/internal:LLVMSupport",
         "//bazel/internal:MLIR",
     ],
     deps = [
@@ -2052,8 +2128,8 @@ modular_shared_library(
         ":MojoLLDBPublicHeaders",
         ":MojoTooling",
         "//Support:Context",
-        "@llvm-project//lldb:liblldb.wrapper",
-        "@llvm-project//lldb:lldb24.0.0git",
+        "@llvm-project//lldb:API",
+        "@llvm-project//lldb:Interpreter",
     ],
 )
 

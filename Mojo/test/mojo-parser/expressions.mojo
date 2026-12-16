@@ -451,6 +451,7 @@ trait Boolable:
 
 struct Boolish(Boolable, ImplicitlyCopyable, RegisterPassable):
   def __init__(out self, *, copy: Self): pass
+  def __deinit__(deinit self): pass
   def __bool__(self) -> Bool: return True
 
 struct MemBoolish(ImplicitlyCopyable):
@@ -1075,7 +1076,7 @@ def function_types():
   # CHECK: lit.var.decl "float1"{{.*}}(!lit.ref<!MemoryType, imm {{.*}}> imm_mem, |, ?, "__result__": !lit.ref<!MemoryType, mut {{.*}}> byref_result) -> !kgen.none
   var float1: def(MemoryType) thin -> MemoryType
 
-  # CHECK: lit.var.decl "float2"{{.*}}(!lit.ref<!RegType, mut *[0,0]> owned_in_mem, |) -> !RegType
+  # CHECK: lit.var.decl "float2"{{.*}}(!RegType owned, |) -> !RegType
   var float2: def(var RegType) thin -> RegType
 
   # CHECK: lit.var.decl "float3"{{.*}}(!lit.ref<!MemoryType, mut *[0,0]> owned_in_mem, |) -> !kgen.none

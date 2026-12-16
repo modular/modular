@@ -1,0 +1,18 @@
+load("//bazel:api.bzl", "mojo_library")
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS")
+
+package(default_visibility = ["//visibility:public"])
+
+mojo_library(
+    name = "qaic_std",
+    srcs = glob(["**/*.mojo"]),
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    # Incompatibility propagates to every dependent, which keeps the dragonfly
+    # libraries out of non-dragonfly builds.
+    target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
+    validate_missing_docs = False,
+    deps = [
+        "//plugins/dragonfly/qaic_sdk",
+        "@mojo//:std",
+    ],
+)
