@@ -178,6 +178,7 @@ PINS = {
     "typing-extensions": "typing-extensions@4.16.0",
     "uvicorn": "uvicorn@0.51.0",
     "uvloop": "uvloop@0.23.0",
+    "valkey": "valkey@6.1.1",
     "vllm": "vllm@multiple",
     "weasyprint": "weasyprint@70.0",
     "wheel": "wheel@0.45.1",
@@ -1950,6 +1951,15 @@ def targets():
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-apple-darwin": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_x86_64-unknown-linux-gnu": [
             ":typing-extensions@4.16.0",
         ],
         "//conditions:default": [],
@@ -19931,6 +19941,41 @@ def targets():
         name = "uvloop@0.23.0",
         wheel = ":_wheel_uvloop@0.23.0",
         testonly = "uvloop" in _TESTONLY_DEPS,
+    )
+
+    _valkey_6_1_1_deps = [
+    ] + select({
+        ":_env_python_3.10_aarch64-apple-darwin": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.10_aarch64-unknown-linux-gnu": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.10_x86_64-unknown-linux-gnu": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.11_aarch64-apple-darwin": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.11_x86_64-unknown-linux-gnu": [
+            ":async-timeout@4.0.3",
+        ],
+        "//conditions:default": [],
+    })
+
+    native.alias(
+        name = "_wheel_valkey@6.1.1",
+        actual = "@pycross_lock_file_wheel_valkey_6.1.1_py3_none_any//file",
+    )
+
+    pycross_wheel_library(
+        name = "valkey@6.1.1",
+        deps = _valkey_6_1_1_deps,
+        wheel = ":_wheel_valkey@6.1.1",
+        testonly = "valkey" in _TESTONLY_DEPS,
     )
 
     _vllm_0_33_0_deps = [
@@ -40034,6 +40079,16 @@ def repositories():
         ],
         sha256 = "12634f15e6625f78b3f2922f91404c4d7173487eba11746764153f556e9852dc",
         downloaded_file_path = "uvloop-0.23.0-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+    )
+
+    maybe(
+        http_file,
+        name = "pycross_lock_file_wheel_valkey_6.1.1_py3_none_any",
+        urls = [
+            "https://files.pythonhosted.org/packages/d0/a2/252afa4da08c714460f49e943070f86a02931f99f886182765194002fe33/valkey-6.1.1-py3-none-any.whl",
+        ],
+        sha256 = "e2691541c6e1503b53c714ad9a35551ac9b7c0bbac93865f063dbc859a46de92",
+        downloaded_file_path = "valkey-6.1.1-py3-none-any.whl",
     )
 
     maybe(
