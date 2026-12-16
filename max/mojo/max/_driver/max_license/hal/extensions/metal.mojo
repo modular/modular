@@ -13,7 +13,7 @@
 from std.collections import OptionalReg
 from std.ffi import OwnedDLHandle
 
-from ..plugins import load_optional
+from ..plugins import OptionalGroup, load_optional
 from ..status import HALError
 from .completion_flag import (
     FlagCondition,
@@ -29,7 +29,6 @@ from .traits import (
     SupportsCompletionFlagResetV1,
     SupportsDevicePrintV1,
     SupportsHostPointerV1,
-    SupportsTraceCaptureV1,
     SupportsHostRegisterV1,
 )
 
@@ -40,7 +39,6 @@ struct MetalHALExtensions(
     SupportsDevicePrintV1,
     SupportsHostPointerV1,
     SupportsHostRegisterV1,
-    SupportsTraceCaptureV1,
 ):
     """`HALExtensions` implementation for Apple Metal backends."""
 
@@ -50,11 +48,10 @@ struct MetalHALExtensions(
     # An `MTLSharedEvent` wait only compares greater-or-equal.
     comptime FlagConditions = FlagConditionSet(FlagCondition.geq)
     comptime DevicePrintGroup = RawPluginDevicePrint
-    comptime TraceCaptureGroup = RawPluginTraceCapture
     var _flag: OptionalReg[RawPluginCompletionFlag]
     var _flag_reset: OptionalReg[RawPluginCompletionFlagReset]
     var _device_print: OptionalReg[RawPluginDevicePrint]
-    var _capture: OptionalReg[RawPluginTraceCapture]
+    var trace_capture: OptionalGroup[RawPluginTraceCapture]
     var _host_register: OptionalReg[RawPluginHostRegister]
 
     def __init__(
@@ -65,7 +62,7 @@ struct MetalHALExtensions(
             lib, so_path
         )
         self._device_print = load_optional[RawPluginDevicePrint](lib, so_path)
-        self._capture = load_optional[RawPluginTraceCapture](lib, so_path)
+        self.trace_capture = OptionalGroup[RawPluginTraceCapture](lib, so_path)
         self._host_register = load_optional[RawPluginHostRegister](lib, so_path)
 
     def completion_flag(self) -> OptionalReg[Self.FlagGroup]:
@@ -76,9 +73,6 @@ struct MetalHALExtensions(
 
     def device_print_group(self) -> OptionalReg[Self.DevicePrintGroup]:
         return self._device_print
-
-    def trace_capture_group(self) -> OptionalReg[Self.TraceCaptureGroup]:
-        return self._capture
 
     def host_register(self) -> OptionalReg[Self.HostRegisterGroup]:
         return self._host_register
