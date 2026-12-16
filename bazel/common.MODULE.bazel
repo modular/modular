@@ -46,17 +46,10 @@ bazel_dep(name = "buildifier_prebuilt", version = "10.3.0.2", dev_dependency = T
 
 archive_override(
     module_name = "rules_mojo",
-    integrity = "sha256-H163tN1rg1KpU3Fy9Nz2AttarEAzg0C/RzuboQ71tkA=",
-    patch_strip = 1,
-    patches = [
-        # A test that names its own driver plugins in `env` needs them, not
-        # the ones the toolchain names.
-        # TODO(SDLC-5474): Remove when rules_mojo carries this change.
-        "//bazel/public-patches:rules_mojo_test_env_overrides_toolchain.patch",
-    ],
-    strip_prefix = "rules_mojo-db4e1aeddee9abe87155caaaa0c62d593eb7b6ab",
+    integrity = "sha256-PgHPfxfE/zlhZcmQcod8nI0Xj6OcMGqLoPleZBzbhXM=",
+    strip_prefix = "rules_mojo-8bb21c5dd583c653d145e089dfec351168370596",
     urls = [
-        "https://github.com/modular/rules_mojo/archive/db4e1aeddee9abe87155caaaa0c62d593eb7b6ab.tar.gz",
+        "https://github.com/modular/rules_mojo/archive/8bb21c5dd583c653d145e089dfec351168370596.tar.gz",
     ],
 )
 
