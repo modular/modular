@@ -1745,7 +1745,7 @@ ParseResult StmtParser::parseRaiseStmt(size_t raiseIndent) {
 
 /// assert_stmt ::= "assert" expression ["," expression]
 ///
-/// Desugars into a call to debug_assert[assert_mode="safe"](cond, msg).
+/// Desugars into a call to debug_assert(cond, msg).
 ParseResult StmtParser::parseAssertStmt(size_t assertIndent) {
   SMLoc kwLoc = consumeToken(Token::kw_assert).getLoc();
 
