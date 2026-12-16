@@ -13,6 +13,8 @@
 
 #include "Mojo/ToolCommon/KGENPasses.h"
 
+#include "LayoutCache.h"
+
 #include "Mojo/HLCFDialect/Analysis/CFG.h"
 #include "Mojo/HLCFDialect/HLCFOps.h"
 #include "Mojo/KGENDialect/KGENOps.h"
@@ -64,10 +66,15 @@ struct Replacer {
   /// The new scalar stack allocations we have created.
   SmallVector<Value> &newAllocas;
 
+  /// The layout answers of this run of the pass.
+  LayoutCache &layout;
+
   Replacer(OpBuilder &builder, StackAllocationOp alloc, ContainerType container,
-           uint32_t maxNumElements, SmallVector<Value> &valueMemCache)
+           uint32_t maxNumElements, SmallVector<Value> &valueMemCache,
+           LayoutCache &layout)
       : builder(builder), alloc(alloc), containerTy(container),
-        maxNumElements(maxNumElements), newAllocas(valueMemCache) {}
+        maxNumElements(maxNumElements), newAllocas(valueMemCache),
+        layout(layout) {}
 
   ~Replacer() { newAllocas.clear(); }
 
@@ -218,7 +225,8 @@ private:
 ///
 /// A bitcast to one of a union's own members needs no comparison: the union
 /// is as wide, and as aligned, as its widest member.
-static bool canRebindBitcast(PointerBitcastOp cast, TargetInfoAttr target) {
+static bool canRebindBitcast(PointerBitcastOp cast, TargetInfoAttr target,
+                             LayoutCache &layout) {
   auto src = dyn_cast<PointerType>(cast.getInput().getType());
   auto dst = dyn_cast<PointerType>(cast.getType());
   if (!src || !dst || src.getAddressSpace() != dst.getAddressSpace())
@@ -237,16 +245,16 @@ static bool canRebindBitcast(PointerBitcastOp cast, TargetInfoAttr target) {
   // no module to hold one: `compileIfNecessary` optimizes a `func.clone()`.
   if (!target || target.getDataLayout().toString().empty())
     return false;
-  auto fromSize = DataLayoutInterface::getTypeStoreSize(target, from);
-  auto toSize = DataLayoutInterface::getTypeStoreSize(target, to);
-  auto fromAlign = DataLayoutInterface::getTypeABIAlign(target, from);
-  auto toAlign = DataLayoutInterface::getTypeABIAlign(target, to);
+  auto fromSize = layout.getTypeStoreSize(target, from);
+  auto toSize = layout.getTypeStoreSize(target, to);
+  auto fromAlign = layout.getTypeABIAlign(target, from);
+  auto toAlign = layout.getTypeABIAlign(target, to);
   return fromSize && toSize && *toSize <= *fromSize && fromAlign && toAlign &&
          *toAlign <= *fromAlign;
 }
 
 /// A rebound pointer must stay within the scalar allocation for its element.
-static bool areAllDerivedUsersSafeToPromote(Value ptr) {
+static bool areAllDerivedUsersSafeToPromote(Value ptr, LayoutCache &layout) {
   TargetInfoAttr target = lookupTargetInfo(ptr.getDefiningOp());
   SmallVector<Value> worklist{ptr};
   llvm::SmallPtrSet<Value, 8> seen{ptr};
@@ -292,7 +300,7 @@ static bool areAllDerivedUsersSafeToPromote(Value ptr) {
         if (!llvm::all_of(gep.getIndices(), isConstantIndex))
           return false;
       if (auto cast = dyn_cast<PointerBitcastOp>(user))
-        if (!canRebindBitcast(cast, target))
+        if (!canRebindBitcast(cast, target, layout))
           return false;
       if (isa<StructGEPOp, POP::ArrayGEPOp, PointerBitcastOp,
               POP::UnionBitcastOp>(user)) {
@@ -329,8 +337,9 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
   ReplaceStructs(OpBuilder &builder, StackAllocationOp alloc,
                  ContainerType container, uint32_t maxNumElements,
                  SROALeafReplacer &leafReplacer,
-                 SmallVector<Value> &valueMemCache)
-      : Replacer(builder, alloc, container, maxNumElements, valueMemCache),
+                 SmallVector<Value> &valueMemCache, LayoutCache &layout)
+      : Replacer(builder, alloc, container, maxNumElements, valueMemCache,
+                 layout),
         leafReplacer(leafReplacer) {}
 
   /// Returns the alignment of each field allocation, or `std::nullopt` if it
@@ -365,7 +374,7 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
     // Without the field offsets, every field keeps the full alignment.
     std::optional<SmallVector<int64_t>> offsets;
     if (TargetInfoAttr target = lookupTargetInfo(alloc))
-      offsets = containerTy.getElementOffsets(target);
+      offsets = layout.getAggregateElementOffsets(target, containerTy);
     for (size_t i = 0; i < numElements; ++i) {
       int64_t align =
           offsets ? llvm::MinAlign(structAlign, (*offsets)[i]) : structAlign;
@@ -395,7 +404,7 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
         if (!llvm::all_of(gep.getIndices(), isConstantIndex))
           return false;
 
-        if (!areAllDerivedUsersSafeToPromote(gep))
+        if (!areAllDerivedUsersSafeToPromote(gep, layout))
           return false;
       }
 
@@ -546,8 +555,9 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
   ReplaceArray(OpBuilder &builder, StackAllocationOp alloc,
                ContainerType container, uint32_t maxNumElements,
                SROALeafReplacer &leafReplacer,
-               SmallVector<Value> &valueMemCache)
-      : Replacer(builder, alloc, container, maxNumElements, valueMemCache),
+               SmallVector<Value> &valueMemCache, LayoutCache &layout)
+      : Replacer(builder, alloc, container, maxNumElements, valueMemCache,
+                 layout),
         leafReplacer(leafReplacer) {}
 
   bool canRun() {
@@ -590,7 +600,7 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
         if (*index >= *containerTy.getResolvedSize())
           return false;
 
-        if (!areAllDerivedUsersSafeToPromote(gep))
+        if (!areAllDerivedUsersSafeToPromote(gep, layout))
           return false;
       }
     }
@@ -715,8 +725,10 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
   using ContainerType = POP::StackAllocationOp;
 
   ReplaceStack(OpBuilder &builder, StackAllocationOp alloc,
-               uint32_t maxNumElements, SmallVector<Value> &valueMemCache)
-      : Replacer(builder, alloc, alloc, maxNumElements, valueMemCache) {}
+               uint32_t maxNumElements, SmallVector<Value> &valueMemCache,
+               LayoutCache &layout)
+      : Replacer(builder, alloc, alloc, maxNumElements, valueMemCache, layout) {
+  }
 
   /// True if `ptr` reaches the slot only through offset-zero bitcasts/GEPs and
   /// is used solely to load/store the slot's own element type -- a round-trip
@@ -823,7 +835,7 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
       // A GEP addresses one element of the slot, which decomposition gives an
       // allocation of its own, so the GEP's users must stay inside it.
       if (isa<POP::ArrayGEPOp, StructGEPOp>(user)) {
-        if (!areAllDerivedUsersSafeToPromote(user->getResult(0)))
+        if (!areAllDerivedUsersSafeToPromote(user->getResult(0), layout))
           return false;
       }
 
@@ -854,7 +866,7 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
                 load.getResult().getType() != elementTy)
               return false;
           } else if (isa<POP::ArrayGEPOp, StructGEPOp>(user)) {
-            if (!areAllDerivedUsersSafeToPromote(user->getResult(0)))
+            if (!areAllDerivedUsersSafeToPromote(user->getResult(0), layout))
               return false;
           } else {
             return false;
@@ -922,6 +934,10 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
 } // namespace
 
 void SROAPass::runOnOperation() {
+  // Every access and every iteration below asks for the layout of the same
+  // types, and a struct lays out its elements again on each query.
+  LayoutCache layout;
+
   OpBuilder builder{getOperation()->getContext()};
 
   SROALeafReplacer leafReplacer;
@@ -965,7 +981,8 @@ void SROAPass::runOnOperation() {
       // stack itself.
       if (numElems != 1) {
         // Replace stack of N with N stacks of 1.
-        ReplaceStack replacer{builder, alloc, maxNumElements, valueMemCache};
+        ReplaceStack replacer{builder, alloc, maxNumElements, valueMemCache,
+                              layout};
         changed |= replacer.run(toDelete);
       } else if (auto structTy =
                      dyn_cast<StructType>(ptrType.getElementType())) {
@@ -973,19 +990,22 @@ void SROAPass::runOnOperation() {
         if (!elementTypes)
           return;
         ReplaceStructs replacer{builder,        alloc,        structTy,
-                                maxNumElements, leafReplacer, valueMemCache};
+                                maxNumElements, leafReplacer, valueMemCache,
+                                layout};
         changed |= replacer.run(toDelete);
       } else if (auto arrayTy =
                      dyn_cast<POP::ArrayType>(ptrType.getElementType())) {
         ReplaceArray replacer{builder,        alloc,        arrayTy,
-                              maxNumElements, leafReplacer, valueMemCache};
+                              maxNumElements, leafReplacer, valueMemCache,
+                              layout};
         changed |= replacer.run(toDelete);
       } else if (llvm::any_of(alloc->getUsers(), [](Operation *user) {
                    return isa<PointerBitcastOp>(user);
                  })) {
         // Scalar slot punned through a pointer-bitcast round-trip: fold the pun
         // to the slot in place (no decomposition) so mem2reg can promote it.
-        ReplaceStack replacer{builder, alloc, maxNumElements, valueMemCache};
+        ReplaceStack replacer{builder, alloc, maxNumElements, valueMemCache,
+                              layout};
         changed |= replacer.foldRoundTrips(toDelete);
       }
     });
