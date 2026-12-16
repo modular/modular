@@ -28,7 +28,7 @@ from max._artifact.vision import (
     VisionMetadata,
 )
 from max.dtype import DType
-from max.nn.legacy.image_preprocess import image_preprocess_input_types
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.pipelines.lib import PipelineConfig
 from max.pipelines.lib.graph_specs import GraphSpec
 from transformers import AutoConfig

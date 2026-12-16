@@ -356,7 +356,6 @@ modular_py_test(
         "//max/python/max/engine",
         "//max/python/max/graph",
         "//max/python/max/nn",
-        "//max/python/max/nn/legacy",
         "//max/python/max/pipelines/architectures/deepseekV41",
         "//max/python/max/pipelines/lib",
         "//max/tests/integration/test_common:vision_preprocess_parity",

@@ -30,7 +30,7 @@ import pytest
 from max.driver import CPU, Buffer, float32_array_to_buffer
 from max.dtype import DType
 from max.engine import InferenceSession
-from max.nn.legacy.image_preprocess import image_preprocess_input_types
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.pipelines.architectures.kimi_k3_modulev3.vision_preprocessing import (
     KimiK3ImagePreprocess,
 )

@@ -37,7 +37,7 @@ from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef
-from max.nn.legacy.image_preprocess import image_preprocess_input_types
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.pipelines.architectures.qwen3vl_moe.data_processing import (
     QWEN3VL_MAX_PIXELS,
     get_bilinear_interpolation_weights_and_indices,

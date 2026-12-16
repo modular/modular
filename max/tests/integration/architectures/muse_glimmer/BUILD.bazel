@@ -51,7 +51,7 @@ modular_py_test(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
-        "//max/python/max/nn/legacy",
+        "//max/python/max/nn",
         "//max/python/max/pipelines/architectures/muse_glimmer",
         "//max/python/max/pipelines/lib",
         "//max/tests/integration/test_common:vision_preprocess_parity",
