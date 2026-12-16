@@ -2759,7 +2759,8 @@ struct LegacyDeviceFunction[
         var constant_memory: List[ConstantMemoryMapping] = [],
         location: Optional[SourceLocation] = None,
     ) raises:
-        """Encode `DevicePassable` args, then pass `host_args` by host layout.
+        """Encodes `DevicePassable` args, then passes `host_args` by host
+        layout.
 
         Use when the named kernel's trailing parameter is a capturing
         closure compiled as the host callable. Encoding that closure would
@@ -3488,14 +3489,15 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
 
     @doc_hidden
     def __init__(out self, ctx_ptr: _DeviceContextPtr[mut=True]):
-        """Create a Mojo DeviceContext from a pointer to an existing C++ object.
+        """Creates a Mojo DeviceContext from a pointer to an existing C++
+        object.
         """
         self._handle = ctx_ptr
         self._owning = False
 
     @doc_hidden
     def __init__(out self, handle: OpaquePointer[UntrackedOrigin[mut=True]]):
-        """Create a non-owning Mojo `DeviceContext` from a raw, type-erased
+        """Creates a non-owning Mojo `DeviceContext` from a raw, type-erased
         pointer to an existing C++ `DeviceContext`.
 
         Used at the Python/C ABI boundary (for example,
@@ -5533,7 +5535,8 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
 
     @staticmethod
     def enable_all_peer_access() raises:
-        """Enable peer-to-peer memory access between all available accelerators.
+        """Enables peer-to-peer memory access between all available
+        accelerators.
 
         This function detects all available accelerators in the system and enables
         peer-to-peer (P2P) memory access between every pair of devices.
@@ -5574,7 +5577,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
     @staticmethod
     @inline(.always)
     def all_peer_access_enabled() raises -> Bool:
-        """Check whether peer-to-peer memory access is enabled between all GPU pairs.
+        """Checks whether peer-to-peer memory access is enabled between all GPU pairs.
 
         This function queries whether P2P access has been successfully enabled
         between all pairs of GPUs in the system. It returns True only if every

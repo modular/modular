@@ -45,7 +45,7 @@ struct DataType(TrivialRegisterPassable):
     @staticmethod
     def from_dtype[dtype: DType]() -> Self:
         """
-        Convert a DType to a DataType enum value.
+        Converts a DType to a DataType enum value.
 
         Parameters:
             dtype: The data type to convert.
@@ -112,7 +112,7 @@ struct SwizzleMode(
 
     @inline(.nodebug)
     def __int__(self) -> Int:
-        """Convert SwizzleMode to integer representation.
+        """Converts SwizzleMode to integer representation.
 
         Returns:
             The integer value of the swizzle mode.
@@ -121,7 +121,7 @@ struct SwizzleMode(
 
     @inline(.always)
     def __eq__(self, other: Self) -> Bool:
-        """Check equality between two SwizzleMode instances.
+        """Checks equality between two SwizzleMode instances.
 
         Args:
             other: The SwizzleMode to compare against.
@@ -133,7 +133,7 @@ struct SwizzleMode(
 
     @inline(.always)
     def __ne__(self, other: Self) -> Bool:
-        """Check inequality between two SwizzleMode instances.
+        """Checks inequality between two SwizzleMode instances.
 
         Args:
             other: The SwizzleMode to compare against.
@@ -145,7 +145,7 @@ struct SwizzleMode(
 
     @inline(.always)
     def bytes(self) -> Int:
-        """Get the swizzle size in bytes.
+        """Gets the swizzle size in bytes.
 
         Returns:
             The swizzle pattern size in bytes. For example:
@@ -158,7 +158,8 @@ struct SwizzleMode(
 
     @inline(.always)
     def write_to(self, mut writer: Some[Writer]):
-        """Write a human-readable representation of the SwizzleMode to a writer.
+        """Writes a human-readable representation of the SwizzleMode to a
+        writer.
 
         Args:
             writer: The writer to output the string representation to.
@@ -240,7 +241,7 @@ struct TensorMap(DevicePassable, ImplicitlyCopyable):
 
     @inline(.always)
     def __init__(out self):
-        """Initialize an empty TensorMap descriptor.
+        """Initializes an empty TensorMap descriptor.
 
         Creates a zero-initialized 128-byte tensor map descriptor.
         The descriptor will need to be populated using create_tensormap()
@@ -264,7 +265,7 @@ def create_tensormap[
     shared_mem_shape: Coord[*box_types],
     swizzle_mode: SwizzleMode = SwizzleMode.NONE,
 ) raises -> TensorMap:
-    """Create a tensor map descriptor object representing tiled memory region.
+    """Creates a tensor map descriptor object representing tiled memory region.
 
     Creates a TensorMap descriptor that enables efficient tensor memory access
     patterns on GPU devices. The descriptor encapsulates information about tensor
@@ -372,7 +373,7 @@ def create_tensormap_im2col[
     pixels_per_column: Int,
     swizzle_mode: SwizzleMode = SwizzleMode.NONE,
 ) raises -> TensorMap:
-    """Create a TMA descriptor for im2col transformation.
+    """Creates a TMA descriptor for im2col transformation.
 
     Creates a TensorMap descriptor that performs im2col coordinate transformation
     in hardware during TMA loads. This is used for implicit GEMM convolution

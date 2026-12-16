@@ -2241,7 +2241,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
 
     @inline(.never)
     def add_output(self, var output: AnyAsyncValueRef):
-        """Add a value as an output for the resulting device graph.
+        """Adds a value as an output for the resulting device graph.
 
         The graph records the output so its backing memory outlives the graph
         that references it. Ownership of the async value is transferred to the

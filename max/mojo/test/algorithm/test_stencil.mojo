@@ -21,7 +21,7 @@ from std.utils.numerics import min_or_neg_inf
 
 
 def _linear_index[rank: Int](coords: Coord, shape: IndexList[rank]) -> Int:
-    """Convert multi-dimensional coordinates to linear index (row-major)."""
+    """Converts multi-dimensional coordinates to linear index (row-major)."""
     var linear_idx = 0
     var stride = 1
 

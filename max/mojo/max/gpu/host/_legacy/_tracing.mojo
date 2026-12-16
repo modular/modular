@@ -156,7 +156,7 @@ struct Color(Intable, TrivialRegisterPassable):
     comptime YELLOW = Self(0xFFFF00)
 
     def __init__(out self, colorname: StaticString):
-        """Initialize Color from a StaticString color name.
+        """Initializes Color from a StaticString color name.
 
         Args:
             colorname: The name of the color to use.
