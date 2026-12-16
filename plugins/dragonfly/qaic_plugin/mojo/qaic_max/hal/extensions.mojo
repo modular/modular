@@ -660,9 +660,9 @@ struct DragonflyDevice(HALSymbolGroup):
 struct DragonflyHALExtensions(HALExtensions):
     """`HALExtensions` implementation for dragonfly."""
 
-    # TODO(DRIV-4): a CPU device in a dragonfly build also gets this set, on
-    # `CPUPlugin.so`, where every group is absent. Require the groups once a
-    # `Device`'s spec follows its loaded plugin.
+    # A CPU device in a dragonfly build also gets this set, on `CPUPlugin.so`,
+    # where every group is absent. A deployment requires the groups of the
+    # dragonfly plugin by its name, with `MODULAR_DRIVER_REQUIRED_GROUPS`.
     var collectives: OptionalGroup[DragonflyCollectives]
     var device: OptionalGroup[DragonflyDevice]
     var launch: OptionalGroup[DragonflyLauncher]

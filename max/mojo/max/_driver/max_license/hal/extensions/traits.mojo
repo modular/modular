@@ -29,6 +29,17 @@ from ..status import STATUS_INVALID_ARG, STATUS_UNKNOWN_SYMBOL, HALError
 from .completion_flag import FlagConditionSet
 
 
+enum GroupState(Equatable, ImplicitlyCopyable):
+    """The state of an optional group for one loaded plugin."""
+
+    case unlisted
+    """The target's extension set does not list the group."""
+    case absent
+    """The set lists the group and the plugin does not export it."""
+    case loaded
+    """The plugin exports the group."""
+
+
 trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
     """Compile-time interface for a vendor's HAL extension set.
 
@@ -109,6 +120,54 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
                 comptime if downcast[T, OptionalGroupSlot].Group == G:
                     return i
         return -1
+
+    def group_state(self, name: StringSpan) -> GroupState:
+        """Returns the state of the optional group called `name`.
+
+        Use `has` and `try_get` where the group's type is known. This is the
+        run-time lookup by manifest name, for a deployment's list of required
+        groups.
+
+        Args:
+            name: The group's name in the symbol manifest.
+
+        Returns:
+            Whether this set lists the group, and whether the plugin exports
+            it.
+        """
+        for group in self._listed_groups():
+            if name == group[0]:
+                return GroupState.loaded if group[1] else GroupState.absent
+        return GroupState.unlisted
+
+    def describe_groups(self) -> String:
+        """Lists the groups of this set by manifest name, each marked absent
+        if the plugin does not export it.
+
+        Returns:
+            A line such as `peer_access, occupancy, tensor_map (absent)`, or
+            `none` for a set that lists no group.
+        """
+        var text = String()
+        for group in self._listed_groups():
+            text += ", " if text else ""
+            text += group[0]
+            if not group[1]:
+                text += " (absent)"
+        return text if text else "none"
+
+    def _listed_groups(self) -> List[Tuple[StaticString, Bool]]:
+        """Returns the manifest name of each group this set lists, in field
+        order, with whether the plugin exports it."""
+        var groups = List[Tuple[StaticString, Bool]]()
+        comptime r = reflect[Self]
+        comptime for i in range(r.field_count()):
+            comptime T = r.FieldAt[i].T
+            comptime if conforms_to(T, OptionalGroupSlot):
+                comptime G = downcast[T, OptionalGroupSlot].Group
+                ref slot = rebind[OptionalGroup[G]](r.field_ref[i](self))
+                groups.append((G.manifest_group, Bool(slot.get())))
+        return groups^
 
     def get[G: HALSymbolGroup](self) raises HALError -> G:
         """Returns the group `G`.

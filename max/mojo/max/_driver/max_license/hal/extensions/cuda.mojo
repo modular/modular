@@ -37,8 +37,6 @@ struct CUDAHALExtensions(
     comptime FlagConditions = FlagConditionSet(
         FlagCondition.geq, FlagCondition.eq
     )
-    # TODO(DRIV-4): require peer access once a `Device`'s spec follows its
-    # loaded plugin.
     var peer_access: OptionalGroup[RawPluginPeerAccess]
     var completion_flag: OptionalGroup[RawPluginCompletionFlag]
     var completion_flag_reset: OptionalGroup[RawPluginCompletionFlagReset]

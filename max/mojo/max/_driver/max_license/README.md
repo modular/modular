@@ -364,6 +364,14 @@ the group, `get` raises `STATUS_UNKNOWN_SYMBOL` with the group's name. If you
 have a fallback, call `try_get` instead, which returns `None` when the group is
 missing.
 
+If a deployment depends on a capability, you can make a plugin that lacks it
+fail when its first device opens, rather than at the first call that uses it.
+List the required groups by plugin name in `MODULAR_DRIVER_REQUIRED_GROUPS`,
+for example `CUDA:peer_access,occupancy`, and separate plugins with `;`. Each
+plugin name must also appear in `MODULAR_DRIVER_PLUGINS`. To see which groups
+each plugin exports, set `MODULAR_DRIVER_REPORT_GROUPS=1`, and the driver
+prints them to stderr when the plugin's first device opens.
+
 To add a capability, add its group to the manifest, write a struct for its
 entry points, and add a field for it to the extension set of each vendor that
 exports it.
