@@ -14,11 +14,15 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Sequence
+from itertools import pairwise
 from typing import Any
 
 from max import functional as F
 from max.driver import DeviceSpec, load_devices
 from max.dtype import DType
+from max.graph import Shape
 from max.graph.weights import WeightData
 from max.nn import Module
 from max.pipelines.lib.weight_loader import WeightLoader, precompute
@@ -29,6 +33,94 @@ from ..model_config import Flux2Config
 from ..nvfp4_weight_adapter import convert_nvfp4_state_dict
 from ..transformer import Flux2Transformer2DModel
 from ..weight_adapters import _split_stacked_qkv
+
+_SINGLE_BLOCK_FUSED = re.compile(
+    r"^(single_transformer_blocks\.\d+\.attn\.)to_qkv_mlp_proj\.(\w+)$"
+)
+_FEED_FORWARD_FUSED = re.compile(
+    r"^(transformer_blocks\.\d+\.ff(?:_context)?\.)linear_in\.(\w+)$"
+)
+
+# Block-scaled tensors are split like their weight. A per-tensor scale stays
+# valid for every part.
+_SPLIT_SUFFIXES = ("weight", "bias", "weight_scale")
+_SHARED_SUFFIXES = ("weight_scale_2", "input_scale")
+
+
+def _split_rows(
+    value: WeightData, sizes: Sequence[int], names: Sequence[str]
+) -> dict[str, WeightData]:
+    """Splits ``value`` by rows into parts in the ratio of ``sizes``.
+
+    A row slice of a contiguous buffer is a view, so no bytes move.
+    """
+    width = int(value.shape[0])
+    total = sum(sizes)
+    bounds = [0]
+    for size in sizes:
+        end = bounds[-1] + size
+        if (end * width) % total:
+            raise ValueError(
+                f"Cannot split {value.name} of shape {value.shape} by rows"
+                f" into parts of sizes {list(sizes)}."
+            )
+        bounds.append(end)
+    bounds = [b * width // total for b in bounds]
+
+    buf = value.to_buffer()
+    rest = [slice(None)] * (len(buf.shape) - 1)
+    pieces = [buf[[slice(lo, hi), *rest]] for lo, hi in pairwise(bounds)]
+    return {
+        name: WeightData(piece, name, value.dtype, Shape(piece.shape))
+        for name, piece in zip(names, pieces, strict=True)
+    }
+
+
+def _logical_columns(weight: WeightData) -> int:
+    # NVFP4 checkpoints pack two FP4 values into each uint8 element.
+    packing = 2 if weight.dtype == DType.uint8 else 1
+    return int(weight.shape[1]) * packing
+
+
+def _split_fused_projections(
+    state_dict: dict[str, WeightData],
+) -> dict[str, WeightData]:
+    """Splits the fused projections that the ModuleV3 layers hold apart.
+
+    Each single-stream block's ``attn.to_qkv_mlp_proj`` becomes ``to_q``,
+    ``to_k``, ``to_v``, ``to_mlp_gate`` and ``to_mlp_up``. Each dual-stream
+    feed-forward ``linear_in`` becomes ``linear_gate`` and ``linear_up``.
+    """
+    out: dict[str, WeightData] = {}
+    for key, value in state_dict.items():
+        if match := _SINGLE_BLOCK_FUSED.match(key):
+            prefix, suffix = match.groups()
+            # The fused input projection has 3 * inner + 2 * mlp rows and
+            # the output projection has inner + mlp logical columns.
+            qkv_rows = int(
+                state_dict[f"{prefix}to_qkv_mlp_proj.weight"].shape[0]
+            )
+            out_columns = _logical_columns(state_dict[f"{prefix}to_out.weight"])
+            inner = qkv_rows - 2 * out_columns
+            mlp = out_columns - inner
+            parts = ["to_q", "to_k", "to_v", "to_mlp_gate", "to_mlp_up"]
+            sizes = [inner, inner, inner, mlp, mlp]
+        elif match := _FEED_FORWARD_FUSED.match(key):
+            prefix, suffix = match.groups()
+            parts = ["linear_gate", "linear_up"]
+            sizes = [1, 1]
+        else:
+            out[key] = value
+            continue
+
+        names = [f"{prefix}{part}.{suffix}" for part in parts]
+        if suffix in _SHARED_SUFFIXES:
+            out.update(dict.fromkeys(names, value))
+        elif suffix in _SPLIT_SUFFIXES:
+            out.update(_split_rows(value, sizes, names))
+        else:
+            raise ValueError(f"Cannot split the fused checkpoint entry {key}.")
+    return out
 
 
 class Denoiser(Module[..., Tensor]):
@@ -153,7 +245,10 @@ class Denoiser(Module[..., Tensor]):
         and the stacked-QKV branch on ``.attn.qkv_proj.`` /
         ``.attn.add_qkv_proj.`` infixes.  Both detections are pure key
         inspection -- no ``quant_config`` argument is needed at this
-        layer.
+        layer.  Last, the fused single-stream input projections and
+        feed-forward input projections are split into the separate
+        Linears the ModuleV3 layers hold, so that tensor parallelism can
+        shard each one evenly.
 
         Output keys are re-prefixed under ``transformer.`` to match the
         Module hierarchy (``Denoiser.transformer`` ->
@@ -170,6 +265,7 @@ class Denoiser(Module[..., Tensor]):
                 for k in state_dict
             ):
                 state_dict = _split_stacked_qkv(state_dict)
+            state_dict = _split_fused_projections(state_dict)
             return {f"transformer.{k}": v for k, v in state_dict.items()}
 
         return precompute(loader, list(loader.keys()), transform)
