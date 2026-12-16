@@ -24,6 +24,7 @@
 #include "MLRT/GraphRT/GRTDialect/GRTOps.h"
 #include "Support/AssertStream.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/SetVector.h"
 
 using namespace M;
@@ -39,20 +40,45 @@ namespace M::MOGG {
 
 namespace {
 
+/// Returns how much `region` counts toward a fusion set's bound: none for host
+/// primitives, and for a kernel routine one, or one per call of the graph
+/// blobs it launches.
+static uint64_t getFusionWeight(MOGG::AsyncRoutineOp region,
+                                SymbolTableCollection &symbolTables) {
+  if (!region.getIsStructured())
+    return 0;
+  uint64_t blobCalls = 0;
+  // A routine calls a stub once however many calls its graph blob holds, so
+  // the calls are counted in the stub.
+  region.getBody().walk([&](FuncCallOpInterface call) {
+    symbolTables
+        .lookupNearestSymbolFrom<MOGG::FuncOp>(call, call.getCalleeSymbol())
+        .walk([&](MOGG::GraphBlobCallOp) { ++blobCalls; });
+  });
+  return std::max<uint64_t>(blobCalls, 1);
+}
+
 /// TODO(GEX-2986): Remove this function.
 static SmallVector<SmallVector<Operation *>>
-splitIfTooLarge(ArrayRef<Operation *> compiledRegionOpsToFuseTogether) {
+splitIfTooLarge(ArrayRef<Operation *> compiledRegionOpsToFuseTogether,
+                SymbolTableCollection &symbolTables) {
   SmallVector<SmallVector<Operation *>> fusionSets;
-  static constexpr uint64_t kMaxKernelsInFusionSet = 16;
-  uint64_t setSize = kMaxKernelsInFusionSet;
+  static constexpr uint64_t kMaxFusionWeight = 16;
+  uint64_t setWeight = 0;
   for (auto &&op : compiledRegionOpsToFuseTogether) {
-    if (setSize == kMaxKernelsInFusionSet) {
+    // A set ends before a region that would take it past the bound, unless
+    // the set holds only host primitives. A region over the bound closes
+    // its set.
+    uint64_t weight =
+        getFusionWeight(cast<MOGG::AsyncRoutineOp>(op), symbolTables);
+    if (fusionSets.empty() ||
+        (setWeight > 0 && setWeight + weight > kMaxFusionWeight)) {
       fusionSets.emplace_back();
-      setSize = 0;
+      setWeight = 0;
     }
 
     fusionSets.back().push_back(op);
-    setSize += cast<MOGG::AsyncRoutineOp>(op).getIsStructured();
+    setWeight += weight;
   }
 
   return fusionSets;
@@ -61,8 +87,10 @@ splitIfTooLarge(ArrayRef<Operation *> compiledRegionOpsToFuseTogether) {
 // Sequence fuses a topologically sorted set of MOGG::AsyncRoutineOp.
 template <bool allowDuplication>
 static void fuseCompiledRegionsAndReplaceUses(
-    ArrayRef<Operation *> compiledRegionOpsToFuseTogether) {
-  auto fusionSets = splitIfTooLarge(compiledRegionOpsToFuseTogether);
+    ArrayRef<Operation *> compiledRegionOpsToFuseTogether,
+    SymbolTableCollection &symbolTables) {
+  auto fusionSets =
+      splitIfTooLarge(compiledRegionOpsToFuseTogether, symbolTables);
   for (auto &&fusionSet : fusionSets)
     fuseAndReplaceCompiledRegions(allowDuplication, fusionSet);
 }
@@ -140,7 +168,9 @@ static inline bool isComputationallySignificant(Operation *op) {
 // down into a region until nothing else can be fused. allowDuplication controls
 // if we allow src ops to duplicate into many dst ops.
 template <bool allowDuplication>
-static void doSourceDestinationSequenceFusion(MGP::ModelOp model) {
+static void
+doSourceDestinationSequenceFusion(MGP::ModelOp model,
+                                  SymbolTableCollection &symbolTables) {
   auto canDuplicate = [](Operation *op) -> bool { return allowDuplication; };
   // After fusion, the ParametricTopologyAnalysis won't change because there are
   // no parameters in MGP.
@@ -161,7 +191,8 @@ static void doSourceDestinationSequenceFusion(MGP::ModelOp model) {
     parametricTopologyAnalysis.computeTopologicalSorting(opsToEraseOrdered);
 
     for (auto &subgraph : subgraphs)
-      fuseCompiledRegionsAndReplaceUses<allowDuplication>(subgraph);
+      fuseCompiledRegionsAndReplaceUses<allowDuplication>(subgraph,
+                                                          symbolTables);
 
     for (auto op : llvm::reverse(opsToEraseOrdered))
       op->erase();
@@ -172,7 +203,8 @@ static void doSourceDestinationSequenceFusion(MGP::ModelOp model) {
 // graph edges. It produces kernels with multiple outputs. It is configured to
 // maintain parallelism of computationally expensive operations.
 [[maybe_unused]] static void
-doTransitiveDependencySequenceFusion(MGP::ModelOp model) {
+doTransitiveDependencySequenceFusion(MGP::ModelOp model,
+                                     SymbolTableCollection &symbolTables) {
   // After fusion, the ParametricTopologyAnalysis won't change because there are
   // no parameters in MGP.
   MO::ParametricTopologyAnalysis parametricTopologyAnalysis(model);
@@ -191,7 +223,7 @@ doTransitiveDependencySequenceFusion(MGP::ModelOp model) {
                                                opsToErase.end());
     parametricTopologyAnalysis.computeTopologicalSorting(opsToEraseOrdered);
     for (auto &subgraph : subgraphs)
-      fuseCompiledRegionsAndReplaceUses<false>(subgraph);
+      fuseCompiledRegionsAndReplaceUses<false>(subgraph, symbolTables);
 
     for (auto op : llvm::reverse(opsToEraseOrdered))
       op->erase();
@@ -203,15 +235,16 @@ struct SequenceFusion : public MOGG::impl::SequenceFusionBase<SequenceFusion> {
 
   void runOnOperation() override {
     MGP::ModelOp model = getOperation();
+    SymbolTableCollection symbolTables;
 
     // Fuse in any op that can be duplicated.
-    doSourceDestinationSequenceFusion<true>(model);
+    doSourceDestinationSequenceFusion<true>(model, symbolTables);
 
     // Fuse in any op that can't be duplicated (must have one user).
-    doSourceDestinationSequenceFusion<false>(model);
+    doSourceDestinationSequenceFusion<false>(model, symbolTables);
 
     if (enableTransitiveFusion)
-      doTransitiveDependencySequenceFusion(model);
+      doTransitiveDependencySequenceFusion(model, symbolTables);
   }
 };
 
