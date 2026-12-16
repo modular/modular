@@ -9,9 +9,6 @@ package(default_visibility = [
 modular_py_test(
     name = "laguna_modulev3",
     size = "medium",
-    # The RoPE test builds both architectures' tables for every attention type
-    # and lands just over medium's 300s.
-    timeout = "long",
     srcs = glob(
         ["test_*.py"],
         exclude = [
@@ -20,9 +17,6 @@ modular_py_test(
         ],
     ),
     data = ["//max/tests/integration/architectures/laguna:checkpoint_configs"],
-    # Imported dynamically by max._interpreter, never statically; without it
-    # every eager op in the RoPE test falls back to a full graph compile.
-    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
     imports = ["."],
     # Importing max.pipelines.architectures.laguna pulls in the heavy
     # max.pipelines import chain, which times out during pytest collection on
@@ -33,7 +27,6 @@ modular_py_test(
     }),
     deps = [
         "//max/python/max:tensor",
-        "//max/python/max/_interpreter_ops",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",

@@ -20,6 +20,7 @@ partial rotary dim, widened with identity pairs.
 
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,8 @@ import torch
 from max.driver import CPU
 from max.engine import InferenceSession
 from max.graph import Graph
+from max.nn import Module
+from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.legacy.rotary_embedding import (
     RotaryEmbedding as GraphRotaryEmbedding,
 )
@@ -41,10 +44,19 @@ from max.pipelines.architectures.laguna_modulev3.laguna import build_rope
 from max.pipelines.architectures.laguna_modulev3.layers.rotary_embedding import (
     LagunaYarnPartialRotaryEmbedding,
 )
+from max.tensor import Tensor
 
 TESTDATA = Path(__file__).parents[1] / "laguna" / "testdata"
 HEAD_DIM = 128
 MAX_SEQ_LEN = 64
+
+
+class _V3Table(Module[[], Tensor]):
+    def __init__(self, rope: RotaryEmbedding) -> None:
+        self.rope = rope
+
+    def forward(self) -> Tensor:
+        return self.rope.freqs_cis
 
 
 def _config(layer_type: str) -> tuple[Any, dict[str, Any]]:
@@ -73,26 +85,34 @@ def _graph_table(rope: GraphRotaryEmbedding) -> np.ndarray:
     return torch.from_dlpack(buf).float().numpy()
 
 
+@functools.cache
+def _v3_table(layer_type: str) -> tuple[RotaryEmbedding, np.ndarray]:
+    config, params = _config(layer_type)
+    rope = build_rope(config, params, HEAD_DIM, CPU())
+    # Compile the table as one graph, matching production model compilation,
+    # instead of realizing each float64 op eagerly via fallback compiles.
+    table = _V3Table(rope).compile()().to_numpy()
+    return rope, table
+
+
 @pytest.mark.parametrize("layer_type", ["full_attention", "sliding_attention"])
 def test_table_matches_the_graph_architecture(layer_type: str) -> None:
     config, params = _config(layer_type)
     graph_rope = graph_laguna.Laguna._build_rope(config, params, HEAD_DIM)
-    v3_rope = build_rope(config, params, HEAD_DIM, CPU())
+    _, actual = _v3_table(layer_type)
 
     expected = _graph_table(graph_rope)
-    actual = v3_rope.freqs_cis.to_numpy()
     assert actual.shape == expected.shape
     np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
 
 
 def test_full_attention_table_is_partial_rotary_yarn() -> None:
-    config, params = _config("full_attention")
-    rope = build_rope(config, params, HEAD_DIM, CPU())
+    rope, table = _v3_table("full_attention")
     assert isinstance(rope, LagunaYarnPartialRotaryEmbedding)
     assert rope.rope_dim == HEAD_DIM // 2
 
     # The pass-through lanes hold identity pairs at every position.
-    table = rope.freqs_cis.to_numpy().reshape(MAX_SEQ_LEN, HEAD_DIM // 2, 2)
+    table = table.reshape(MAX_SEQ_LEN, HEAD_DIM // 2, 2)
     passed = table[:, rope.rope_dim // 2 :, :]
     np.testing.assert_array_equal(passed[..., 0], 1.0)
     np.testing.assert_array_equal(passed[..., 1], 0.0)
