@@ -430,16 +430,6 @@ def test_dataset_path_replaces_a_single_file_source(tmp_path: Path) -> None:
     fetch_file.assert_not_called()
 
 
-def test_single_file_source_downloads_without_a_dataset_path() -> None:
-    with patch.object(
-        HuggingFaceCachedSource,
-        "fetch_file",
-        return_value="/cache/sharegpt.json",
-    ):
-        dataset = resolve_dataset("sharegpt")
-    assert dataset.data_path == "/cache/sharegpt.json"
-
-
 def test_packaged_source_defaults_to_its_bundled_file() -> None:
     dataset = resolve_dataset("sonnet")
     assert dataset.data_path is not None

@@ -36,16 +36,14 @@ from max.benchmark.benchmark_serving import (
     flush_prefix_cache,
 )
 from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
-from max.benchmark.benchmark_shared.metrics import (
-    BenchmarkResult,
-    TextGenAggregates,
-)
+from max.benchmark.benchmark_shared.metrics import BenchmarkResult
 from max.benchmark.benchmark_shared.serving_result_output import (
     BenchmarkRunResultLabels,
     save_result_json,
 )
 from max.benchmark.benchmark_shared.workload import _apply_workload_to_config
 from pydantic import ValidationError
+from tests.benchmark.benchmark_fakes import make_text_aggregates
 
 pytestmark = pytest.mark.usefixtures("offline_dryrun_mocks")
 
@@ -722,18 +720,10 @@ def _real_text_result(
     return BenchmarkResult(
         task_type="text",
         max_concurrency=1,
-        text_data=TextGenAggregates(
+        text_data=make_text_aggregates(
             duration=duration,
             completed=completed,
-            failures=0,
             request_throughput=completed / duration,
-            total_input=10,
-            total_output=20,
-            nonempty_response_chunks=20,
-            max_input=10,
-            max_output=20,
-            max_total=30,
-            global_cached_token_rate=0.0,
         ),
     )
 

@@ -43,6 +43,7 @@ from max.benchmark.benchmark_shared.percentile_metrics import (
     json_safe,
 )
 from pydantic import ValidationError
+from tests.benchmark.benchmark_fakes import make_text_aggregates
 
 # ---------------------------------------------------------------------------
 # PercentileMetrics construction and formatting
@@ -860,19 +861,7 @@ def test_aggregate_tokens_per_minute_derived_and_serialized() -> None:
 
 def test_aggregate_tokens_per_minute_nan_for_nonpositive_duration() -> None:
     """Degenerate runs with non-positive duration yield NaN, not a crash."""
-    text_data = TextGenAggregates(
-        duration=0.0,
-        completed=0,
-        failures=0,
-        request_throughput=0.0,
-        total_input=0,
-        total_output=0,
-        nonempty_response_chunks=0,
-        max_input=0,
-        max_output=0,
-        max_total=0,
-        global_cached_token_rate=0.0,
-    )
+    text_data = make_text_aggregates(duration=0.0)
     assert np.isnan(text_data.aggregate_tokens_per_minute)
 
 

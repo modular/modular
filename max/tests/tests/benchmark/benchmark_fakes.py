@@ -355,3 +355,31 @@ def mock_chat_stream(
     post_ctx.__aexit__ = mocker.AsyncMock(return_value=None)
     client.post = mocker.Mock(return_value=post_ctx)
     return client
+
+
+def mock_chat_turns(mocker: MockerFixture) -> MagicMock:
+    """Returns a session whose every chat POST streams one short reply.
+
+    Unlike ``mock_chat_stream``, each call gets its own response, so a
+    multi-turn session can send several turns through the real driver. The
+    returned mock's ``post`` records each body sent.
+    """
+    mocker.patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"})
+    client = mocker.MagicMock()
+
+    def post(*, url: str, data: bytes, headers: Any) -> Any:
+        response = mocker.AsyncMock()
+        response.status = 200
+        response.content = StreamBody(
+            [
+                b'data: {"choices": [{"delta": {"content": "ok"}}]}\n\n',
+                b"data: [DONE]\n\n",
+            ]
+        )
+        post_ctx = mocker.AsyncMock()
+        post_ctx.__aenter__ = mocker.AsyncMock(return_value=response)
+        post_ctx.__aexit__ = mocker.AsyncMock(return_value=None)
+        return post_ctx
+
+    client.post = mocker.Mock(side_effect=post)
+    return client

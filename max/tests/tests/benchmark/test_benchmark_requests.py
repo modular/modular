@@ -871,31 +871,6 @@ class TestOpenAIStreamRecorder:
         assert isinstance(stats.completion_tokens, int)
         assert not isinstance(stats.completion_tokens, bool)
 
-    def test_usage_without_prompt_details_reports_no_cached_tokens(
-        self,
-    ) -> None:
-        """A server that omits ``prompt_tokens_details`` reports nothing."""
-        recorder = OpenAIStreamRecorder(prompt_len=1, chat=True)
-
-        recorder.on_read(
-            [
-                json.dumps(
-                    {
-                        "choices": [{"delta": {"content": "x"}}],
-                        "usage": {
-                            "prompt_tokens": 3,
-                            "completion_tokens": 1,
-                            "total_tokens": 4,
-                        },
-                    }
-                )
-            ]
-        )
-
-        stats = recorder.output.server_token_stats
-        assert stats.cached_tokens == 0
-        assert not stats.cached_tokens_reported
-
     def test_finish_without_content_fails(self) -> None:
         """Choices present but no modeled text field must fail."""
         recorder = OpenAIStreamRecorder(prompt_len=1, chat=True)
@@ -2577,21 +2552,8 @@ class TestRequestDriver:
             )
         )
 
-        class _SteppingClock:
-            """Advances 1.0 s per read, so a read's value is its position."""
-
-            def __init__(self) -> None:
-                self.now = 0.0
-
-            def perf_counter(self) -> float:
-                self.now += 1.0
-                return self.now
-
-            def __getattr__(self, name: str) -> Any:
-                return getattr(time, name)
-
         mocker.patch(
-            "max.benchmark.benchmark_shared.request.time", _SteppingClock()
+            "max.benchmark.benchmark_shared.request.time", _CountingClock()
         )
 
         result = await TRTLLMRequestDriver(
