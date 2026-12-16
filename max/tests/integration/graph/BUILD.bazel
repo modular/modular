@@ -936,10 +936,15 @@ modular_py_test(
     # Previously gated under `tags = ["gpu"]` with `//:apple_gpu` excluded, so
     # these 95 graph-compile cases did not run on macOS or ASAN; keep those
     # exclusions so splitting off the GPU target does not add 95 JIT compiles
-    # to the slower macOS and ASAN CI lanes.
+    # to the slower macOS and ASAN CI lanes. The GPU lanes were x86 hosts, so
+    # the cases never ran on Linux aarch64 either, and aarch64 CPUs reject the
+    # f16 graphs in them.
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
         "//:asan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + select({
+        "//:linux_aarch64": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
     deps = [
