@@ -195,6 +195,8 @@ modular_py_library(
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/pipelines/architectures/inkling2",
         requirement("numpy"),
     ],
@@ -204,37 +206,38 @@ modular_py_library(
 # shapes that reach every axis; test_mix_norm_gpu_sweep runs the rest.
 modular_py_test(
     name = "test_mix_norm_gpu",
-    size = "enormous",
+    size = "large",
     srcs = ["test_mix_norm_gpu.py"],
-    env = {"MAX_EAGER_EXECUTOR": "fallback-internal"},
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
+    gpu_constraints = ["//:b200_gpu"],
+    precompile_mefs = True,
     tags = ["gpu"],
-    target_compatible_with = ["//:b200_gpu"],
     deps = [
         ":mix_norm_check",
+        "//max/python/max:tensor",
         "//max/python/max/dtype",
     ],
 )
 
-# The full shape sweep of inkling2_mix_norm, postsubmit only: every shape
-# compiles the op on the GPU.
+# The full shape sweep of inkling2_mix_norm, postsubmit only.
 modular_py_test(
     name = "test_mix_norm_gpu_sweep",
-    size = "enormous",
+    size = "large",
     srcs = ["test_mix_norm_gpu_sweep.py"],
-    env = {"MAX_EAGER_EXECUTOR": "fallback-internal"},
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
+    gpu_constraints = ["//:b200_gpu"],
+    precompile_mefs = True,
     tags = [
         "gpu",
         "postsubmit",
     ],
-    target_compatible_with = ["//:b200_gpu"],
     deps = [
         ":mix_norm_check",
+        "//max/python/max:tensor",
         "//max/python/max/dtype",
     ],
 )
