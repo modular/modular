@@ -16,11 +16,8 @@ To run (requires QAIC hardware):
     mojo test_qaic_enqueue_function_overloads.mojo
 """
 
-from std.compile import compile_info
-from std.testing import TestSuite, assert_equal, assert_raises
+from std.testing import TestSuite, assert_equal
 from max.gpu.host import DeviceContext, DeviceBuffer, Dim
-from qaic_max._qaic_target_info import default_qaic_accelerator
-from max.gpu.host import DeviceExternalFunction
 
 from qaic_max import NPUExecutionConfiguration
 from qaic_max.host.qaic import (
@@ -29,8 +26,6 @@ from qaic_max.host.qaic import (
 )
 
 from qaic_std.target import (
-    AicJitEntryPointConfig,
-    AicJitPointerArray,
     npu_work_range,
 )
 

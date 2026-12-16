@@ -17,7 +17,6 @@ from qaic_max import DeviceContext  # extend DeviceContext
 from qaic_max.host._qaic_profiling import (
     qaic_start_profiling,
     qaic_stop_profiling,
-    qaic_is_profiling_active,
     QAIC_PROFILING_INFERENCE_TRACE_TYPE,
 )
 from qaic_max.host.qaic import (

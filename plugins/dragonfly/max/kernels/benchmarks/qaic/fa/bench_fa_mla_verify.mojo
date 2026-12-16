@@ -25,7 +25,7 @@
 # KV bytes per launch of each, the verify selector's pick, and the max
 # difference between the two outputs.
 
-from max.gpu.host import DeviceBuffer, Dim
+from max.gpu.host import Dim
 from std.math import ceildiv, sqrt as std_sqrt
 from std.time import perf_counter_ns
 

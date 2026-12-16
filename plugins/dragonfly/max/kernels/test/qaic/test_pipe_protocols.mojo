@@ -25,7 +25,7 @@ device) is only correct while each side is kept within one trip by other
 barriers; its counts are printed.
 """
 
-from std.atomic import Atomic, Ordering
+from std.atomic import Atomic
 from std.testing import TestSuite, assert_equal
 
 from max.gpu.host import DeviceContext

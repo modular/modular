@@ -14,7 +14,7 @@
 
 from ..utils import DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
 from std.collections import Array
-from std.math import ceildiv, iota
+from std.math import ceildiv
 
 from qaic_std.sync import sync_hvx_threads
 from qaic_std.target import (

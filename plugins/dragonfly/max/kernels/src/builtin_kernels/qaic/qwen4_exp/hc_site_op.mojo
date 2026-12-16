@@ -19,7 +19,6 @@ from std.math import ceildiv
 import extensibility
 from extensibility import (
     Input,
-    MutableInput,
     Output,
     Tensor,
     TileTensorable,

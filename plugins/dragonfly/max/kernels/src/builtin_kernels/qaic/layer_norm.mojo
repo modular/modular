@@ -25,9 +25,8 @@ from qaic_std.target import (
 from qaic_std.vtcm import VTCMAllocator
 
 from layout import TileTensor, TensorLayout
-from max.gpu.host import DeviceContext, DeviceBuffer
+from max.gpu.host import DeviceContext
 
-from ._device import DRAGONFLY
 from .utils import DoubleBufferState, DRAGONFLY_NUM_CORES
 from qaic_std.dma import DMAOps
 from qaic_max.sync import sync_threads
@@ -1044,7 +1043,6 @@ def layer_norm_gated_residual[
 # `mo.composite.reduce.layer_norm` registration
 # ===-----------------------------------------------------------------------===#
 
-import extensibility
 from max.gpu.host import DeviceContext
 from extensibility import Input, Output, Tensor, TileTensorable
 

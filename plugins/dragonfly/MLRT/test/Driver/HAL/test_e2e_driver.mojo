@@ -36,8 +36,8 @@ from max._driver.max_license.hal.plugins import (
     M_driver_queue_execute_config_gpu,
     M_driver_queue_execute_mode,
 )
-from max._driver.max_license.hal.status import HALError, STATUS_SUCCESS
-from std.memory import ArcPointer, ImmOpaquePointer, OpaquePointer, Pointer
+from max._driver.max_license.hal.status import STATUS_SUCCESS
+from std.memory import ArcPointer, ImmOpaquePointer, Pointer
 from std.sys import size_of
 from std.testing import assert_equal
 

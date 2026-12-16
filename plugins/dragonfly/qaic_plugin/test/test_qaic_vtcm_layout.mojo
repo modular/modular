@@ -19,10 +19,10 @@ To run (requires QAIC hardware):
 from std.testing import TestSuite, assert_equal
 from common import print_test_header
 
-from std.memory import AddressSpace, stack_allocation
+from std.memory import stack_allocation
 from std.sys import size_of
 
-from layout import TileTensor, row_major
+from layout import row_major
 from layout.tile_tensor import stack_allocation as tile_stack_allocation
 
 from max.gpu.host import DeviceContext
@@ -30,14 +30,11 @@ from max.gpu.host import DeviceContext
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_std.target import npu_barrier, npu_thread_idx, npu_work_range
-from qaic_max.target import compile_info_npu
 from qaic_std.qshim import (
     QShimUdmaDescCommonAttrs,
     qshim_create_thread_sync_point,
     qshim_linear_udma_submit,
     qshim_udma_wait,
-    qshim_get_vtcm_size,
-    qshim_get_base_vtcm_addr,
     to_aic_jit_ptr,
 )
 

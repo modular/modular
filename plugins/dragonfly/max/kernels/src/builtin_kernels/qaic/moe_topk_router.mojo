@@ -42,7 +42,7 @@ from std.sys import simd_width_of, size_of
 from std.utils.numerics import FPUtils, inf, min_or_neg_inf, nan
 
 import extensibility
-from extensibility import Input, Output, Tensor, TileTensorable
+from extensibility import Input, Output, TileTensorable
 from qaic_max._qaic_target_info import default_qaic_accelerator
 from qaic_std.target import (
     HVX_VECTOR_SIZE,

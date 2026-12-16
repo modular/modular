@@ -37,7 +37,6 @@ Correctness (`b_mxfp6` vs `b_packed`, both against a CPU fp32 reference) is
 checked before ANY timing, at every shape — a wrong kernel reports nothing.
 """
 from std.math import ceildiv, align_up
-from std.memory import AddressSpace
 from std.time import perf_counter_ns
 from max.gpu.host import Dim
 from std.sys import inlined_assembly

@@ -30,12 +30,11 @@ from qaic_std.target import (
 
 from layout import TileTensor, TensorLayout
 
-from max.gpu.host import DeviceContext, DeviceBuffer
+from max.gpu.host import DeviceContext
 
 from std.collections import Array
-from std.math import ceildiv, sqrt, tanh, iota
+from std.math import ceildiv, tanh
 from std.sys import size_of, simd_width_of, masked_load, masked_store, align_of
-from std.memory import bitcast
 
 import extensibility
 from extensibility import ElementwiseUnaryOp

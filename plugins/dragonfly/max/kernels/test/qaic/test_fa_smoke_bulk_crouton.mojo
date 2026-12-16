@@ -28,7 +28,6 @@ from qaic_max import NPUExecutionConfiguration
 from qaic_std.hmx import (
     HMX_ALIGNMENT,
     HMXMatmulDims,
-    hmx_crouton_dims_from_flat,
     hmx_flat_dims_yd,
     hmx_matmul_bias_init_16b,
     hmx_crouton_matmul_16b,
@@ -49,7 +48,6 @@ from qaic_std.target import (
 )
 from max.gpu.host import DeviceContext
 from std.math import isnan
-from std.memory import AddressSpace
 from std.sys import exit, size_of
 
 from qaic_std.dma import DMAOps

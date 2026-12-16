@@ -34,14 +34,11 @@ from std.sys.info import _accelerator_arch
 
 from qaic_std import qshim
 from .target import (
-    dma_thread_id,
     hmx_and_dma_mask,
-    hmx_thread_id,
     hvx_and_dma_mask,
     hvx_and_hmx_mask,
     hvx_mask,
     is_qaic,
-    npu_num_cores,
 )
 
 

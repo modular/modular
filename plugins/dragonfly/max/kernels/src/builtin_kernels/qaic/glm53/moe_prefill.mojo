@@ -91,7 +91,6 @@ from qaic_std.target import (
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_max.target import NPU_ALL_THREADS
 from qaic_std.vtcm import VTCMAllocator
 
 from ..ffn_mega_moe.ffn_activation import ffn_clamped_silu

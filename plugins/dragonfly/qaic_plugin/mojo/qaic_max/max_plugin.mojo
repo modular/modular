@@ -26,7 +26,6 @@ from qaic_std.target import (
     num_hvx_threads,
 )
 from std.builtin.device_passable import DevicePassable
-from std.builtin.rebind import downcast
 from std.collections.optional import OptionalReg
 from std.math import ceildiv
 from std.reflection import SourceLocation

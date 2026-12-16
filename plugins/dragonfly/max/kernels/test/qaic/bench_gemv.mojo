@@ -25,7 +25,7 @@ per-dispatch cost is amortized. GFLOPS = 2*N*K; B-read GB/s = 2*N*K bytes
   mojo --target-accelerator=qaic:aic100 -I plugins/dragonfly/max/kernels/src \
     plugins/dragonfly/max/kernels/test/qaic/bench_gemv.mojo
 """
-from max.gpu.host import DeviceBuffer, DeviceContext
+from max.gpu.host import DeviceContext
 from std.math import abs
 from std.time import perf_counter_ns
 

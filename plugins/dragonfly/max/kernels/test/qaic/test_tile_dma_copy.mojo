@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Launched correctness test for TileTensor DMA copies."""
 
-from std.memory import AddressSpace, alloc
+from std.memory import AddressSpace
 from std.testing import TestSuite, assert_equal
 
 from layout import Idx, TileTensor, stack_allocation

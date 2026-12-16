@@ -50,7 +50,6 @@ from qaic_max.host.qaic import (
     qaic_release_jit_function,
     qaic_copy_jit_buffer,
     QAicBuf,
-    QAicDevice,
     QAIC_BUFFER_TYPE_DEV_DDR,
     QAIC_DEV_BUF_IO_RW,
     QAIC_COPY_TO_DEVICE,

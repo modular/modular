@@ -25,7 +25,7 @@ Or via bazel on a QAIC machine:
 """
 
 from std.testing import TestSuite
-from common import print_separator, print_test_header
+from common import print_test_header
 
 from std.compile import compile_info
 from std.sys.info import _accelerator_arch

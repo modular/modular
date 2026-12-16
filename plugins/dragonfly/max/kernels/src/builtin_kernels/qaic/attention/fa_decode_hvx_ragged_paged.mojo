@@ -69,7 +69,6 @@ from std.bit import log2_floor
 from std.math import ceildiv, iota as std_iota
 from std.memory import bitcast
 from std.sys import masked_load, masked_store, size_of
-from std.sys.intrinsics import llvm_intrinsic
 
 from ..softmax.exp import exp_approx
 from ..softmax.reduce import reduce_add, reduce_max, reduce_sum_f32x4

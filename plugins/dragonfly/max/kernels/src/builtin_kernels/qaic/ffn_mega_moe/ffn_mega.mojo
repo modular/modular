@@ -97,7 +97,7 @@ from .ffn_combine import (
     ffn_combine_plan,
     ffn_combine_working_set,
 )
-from .ffn_scheduler import ARM_HMX, FFNScheduler, FFNWorkInfo
+from .ffn_scheduler import ARM_HMX, FFNScheduler
 from .ffn_trace import (
     FFNTrace,
     FFN_STAMP,

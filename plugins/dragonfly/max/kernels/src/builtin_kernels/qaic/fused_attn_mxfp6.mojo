@@ -70,7 +70,6 @@ from .tile.batch_crouton import (
 )
 
 from std.math import ceildiv
-from std.memory import alloc
 from std.sys import size_of
 
 from qaic_max import NPUExecutionConfiguration

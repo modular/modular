@@ -70,10 +70,8 @@ from qaic_std.target import (
 from qaic_max.target import compile_info_npu
 from qaic_sdk.host.qaic_api_jit import (
     QAIC_DEV_BUF_ADDR_MODE_HSV32,
-    QAIC_DEV_BUF_ADDR_MODE_HSV39,
     QAIC_DEV_BUF_AUTO_MAP,
     QAIC_DEV_BUF_DEFERRED_MAP,
-    QAIC_DEV_BUF_RESIDENT_CMD,
     QAIC_DEV_BUF_RESIDENT_CMD_BUF,
     QAIC_DEV_BUF_RESIDENT_KEEP,
     QAicJitScalarArg,
@@ -81,9 +79,6 @@ from qaic_sdk.host.qaic_api_jit import (
 from qaic_sdk.host.qaic_runtime_types import (
     QAIC_BUFFER_TYPE_DEV_DDR,
     QAIC_BUFFER_TYPE_DEV_TCM,
-    QAIC_BUFFER_TYPE_HOST,
-    QAIC_BUFFER_TYPE_MAPPED,
-    QAIC_COPY_BIDIRECTIONAL,
     QAIC_COPY_FROM_DEVICE,
     QAIC_COPY_TO_DEVICE,
     QAIC_DEV_ATTR_DDR_MAX_BW_KBPS,
@@ -95,10 +90,7 @@ from qaic_sdk.host.qaic_runtime_types import (
     QAIC_DEV_ATTR_THREAD_BITMAP,
     QAIC_DEV_ATTR_TOTAL_DDR_KB,
     QAIC_DEV_ATTR_UDMA_MAX_BW_KBPS,
-    QAIC_DEV_BUF_IO_NONE,
-    QAIC_DEV_BUF_IO_READ,
     QAIC_DEV_BUF_IO_RW,
-    QAIC_DEV_BUF_IO_WRITE,
     QAicCommandBuffer,
     QAicComputeUnitBitMap,
     QAicContext,
@@ -830,8 +822,6 @@ def qaic_load_jit_function(
 
     Example:
         ```mojo
-        from std.compile import compile_info
-        from qaic_max._qaic_target_info import default_qaic_accelerator
 
         # Compile kernel to ELF
         var elf = compile_info[my_kernel, emission_kind="object", target=default_qaic_accelerator()]()

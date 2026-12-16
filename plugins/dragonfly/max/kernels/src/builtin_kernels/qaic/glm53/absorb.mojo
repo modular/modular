@@ -39,7 +39,6 @@ Both accumulate in fp32 and round once to fp16, as the generic batched matmul
 does. No unit shares data with another, so a stage needs no barrier inside.
 """
 
-from std.math import ceildiv
 from std.utils import StaticTuple
 
 from qaic_std.target import (

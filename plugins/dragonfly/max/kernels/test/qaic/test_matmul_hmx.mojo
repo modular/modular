@@ -35,7 +35,6 @@
 from std.math import ceildiv, inf, isfinite, nan
 from max.gpu.host import DeviceContext, Dim
 from std.sys import is_defined
-from std.time import perf_counter_ns
 from layout import TileTensor, row_major
 from linalg.matmul import matmul as max_matmul
 
@@ -64,10 +63,6 @@ from builtin_kernels.qaic.matmul.epilogue import (
     matmul_no_epilogue,
 )
 from qaic_max.target import NPU_ALL_THREADS, NPU_NUM_CORES
-from pre_pack_crouton_test_utils import (
-    pre_pack_crouton_b_npu_kernel,
-    pre_pack_crouton_b_transposed_npu_kernel,
-)
 
 
 def run_max_matmul[

@@ -31,7 +31,6 @@ from qaic_std.target import (
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_max.target import NPU_ALL_THREADS
 from qaic_std.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY

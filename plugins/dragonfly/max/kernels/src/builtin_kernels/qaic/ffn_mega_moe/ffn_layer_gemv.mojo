@@ -72,7 +72,6 @@ from ..mxfp4 import MXFP4_NUM_BYTES_PER_CHUNK
 from ..mxfp8 import MXFP8_NUM_BYTES_PER_CHUNK
 from ..matmul.matmul_smem_alloc import GENERIC_VTCM_SLACK, GENERIC_VTCM_TOTAL
 from ..gemma4_moe_route import (
-    _counting_sort,
     _counting_sort_distinct,
     _route_softmax_row,
     _route_topk_sum,

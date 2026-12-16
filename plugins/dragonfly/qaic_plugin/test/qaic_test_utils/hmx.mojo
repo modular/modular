@@ -17,9 +17,8 @@ host-side helpers (CPU reference matmul, verification) used across all
 HMX matmul test variants.
 """
 
-from std.sys import exit
 
-from layout import Coord, Idx, TileTensor, row_major
+from layout import Coord, TileTensor, row_major
 from std.builtin.dtype import DType
 from linalg.matmul import matmul
 

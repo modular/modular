@@ -38,7 +38,7 @@ Variants (all bit-compared against the shipped kernel before any timing):
 """
 
 from std.math import align_up, exp2
-from std.memory import AddressSpace, bitcast
+from std.memory import bitcast
 from std.sys import inlined_assembly
 from std.utils import StaticTuple
 from std.utils.numerics import FPUtils

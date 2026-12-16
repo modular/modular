@@ -33,7 +33,6 @@ from std.collections import Array
 from max.gpu.host import DeviceContext
 from std.math import ceildiv
 from std.sys import size_of
-from std.utils.index import IndexList
 from extensibility import Input, Output, Tensor, TensorTuple, TileTensorable
 
 from qaic_max import NPUExecutionConfiguration

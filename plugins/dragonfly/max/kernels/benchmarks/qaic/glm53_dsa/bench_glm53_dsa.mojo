@@ -54,7 +54,6 @@ from max.gpu.host import DeviceBuffer, DeviceContext
 from qaic_max import NPUExecutionConfiguration
 
 from builtin_kernels.qaic.glm53.indexer import (
-    F32Ptr,
     GLM53_INDEX_DIM,
     GLM53_INDEX_HEADS,
     GLM53_INDEX_KPOOL,

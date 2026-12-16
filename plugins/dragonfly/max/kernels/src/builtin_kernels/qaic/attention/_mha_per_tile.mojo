@@ -38,9 +38,7 @@ from qaic_std.target import (
     hmx_thread_id,
     num_hvx_threads as target_num_hvx_threads,
 )
-from std.bit import count_trailing_zeros
 from std.math import ceildiv
-from std.memory import AddressSpace
 from std.sys import size_of
 from std.utils.numerics import min_or_neg_inf
 
@@ -60,7 +58,6 @@ from .online_softmax import (
     _o_acc_scale_rows,
     store_crouton_row_vec,
 )
-from ..softmax.exp import pred
 from ..softmax.only_softmax import OnlineState
 from qaic_max.sync import sync_threads
 from ..utils import read_cycle_counter, DRAGONFLY_NUM_CORES

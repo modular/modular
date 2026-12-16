@@ -16,7 +16,6 @@ This module provides target definitions for compiling Mojo code to run on
 Qualcomm AI accelerators.
 """
 
-from std.compile import compile_info, CompiledFunctionInfo
 from std.reflection import reflect, get_function_name, get_linkage_name
 from std.reflection.reflect import _field_types_of
 from std.collections import Array
@@ -28,14 +27,11 @@ from std.sys.info import (
     CompilationTarget,
     _accelerator_arch,
 )
-from std.utils.index import IndexList
 
 from std.builtin.variadics import _call_with_dynamic_pack_pointers
 
 from qaic_std import qshim
 from std.math import align_up, ceildiv, max
-
-from std._gpu.host.info import TargetAccelerator
 
 
 from qaic_sdk.device.jit_dev_exe_function import (

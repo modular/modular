@@ -47,7 +47,6 @@ from qaic_std.target import (
     num_hvx_threads,
 )
 from max.gpu.host import DeviceContext
-from std.memory import AddressSpace
 from std.sys import exit, size_of
 
 from qaic_std.dma import DMAOps

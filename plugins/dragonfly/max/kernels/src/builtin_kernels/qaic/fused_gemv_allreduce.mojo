@@ -32,7 +32,6 @@ behind `sync_hvx_threads` before the reduce writes back.
 """
 
 from std.math import ceildiv
-from std.memory import alloc
 from std.sys import size_of
 
 from qaic_max import NPUExecutionConfiguration

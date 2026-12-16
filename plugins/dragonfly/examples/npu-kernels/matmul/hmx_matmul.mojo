@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from .utils import MulticastOps, DMAOps, DoubleBufferState, compute_dst_mask
+from .utils import DMAOps, DoubleBufferState
 
 from qaic_std.target import (
     AicJitEntryPointConfig,
@@ -24,7 +24,6 @@ from qaic_std.qshim import (
     qshim_get_vtcm_size,
     qshim_query,
     QSHIM_QUERY_HMX_THREAD_ID,
-    QSHIM_QUERY_NUM_CORES,
 )
 
 from qaic_std.hmx import (

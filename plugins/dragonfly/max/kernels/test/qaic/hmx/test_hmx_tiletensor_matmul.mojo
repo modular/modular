@@ -15,7 +15,6 @@
 from std.math import divmod
 from std.testing import TestSuite
 
-from hmx import assert_close, cpu_matmul_f16
 from layout import MutTileTensor, TensorLayout, row_major
 from max.gpu.host import DeviceContext
 

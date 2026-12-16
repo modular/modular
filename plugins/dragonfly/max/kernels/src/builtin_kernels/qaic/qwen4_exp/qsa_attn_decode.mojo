@@ -13,8 +13,6 @@
 """Selected-token attention for the Qwen3.8 QSA layer at decode, on HVX."""
 
 from std.math import ceildiv, iota
-from std.memory import bitcast
-from std.sys import size_of
 
 from qaic_std.sync import _syncht, sync_hvx_and_dma_threads
 from qaic_std.target import is_hvx, npu_core_idx, npu_thread_idx

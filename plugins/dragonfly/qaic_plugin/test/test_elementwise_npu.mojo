@@ -28,7 +28,7 @@ from std.testing import TestSuite, assert_almost_equal
 from std.utils.index import IndexList
 from std.utils.coord import Coord as StdCoord, coord_to_index_list
 
-from layout import Coord, Idx, TileTensor, row_major
+from layout import Coord, TileTensor, row_major
 from std.builtin.dtype import DType
 
 from qaic_max import DeviceContext  # extend DeviceContext

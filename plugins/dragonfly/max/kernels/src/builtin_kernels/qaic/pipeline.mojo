@@ -34,7 +34,7 @@ Barriers live in `qaic_std.sync`. What stays here are the cross-NSP
 barriers over a caller-chosen core set, which that module does not cover.
 """
 
-from std.atomic import Atomic, Ordering
+from std.atomic import Atomic
 from std.bit import next_power_of_two
 from std.collections.string.string_span import _get_kgen_string
 from std.sys import size_of

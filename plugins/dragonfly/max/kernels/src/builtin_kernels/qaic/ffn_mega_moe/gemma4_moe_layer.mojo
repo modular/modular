@@ -68,14 +68,12 @@ from ..gemma4_moe_route import (
 )
 from ..gemma4_moe_tail import (
     gemma4_moe_tail,
-    gemma4_moe_tail_kernel,
     gemma4_moe_tail_one_row,
 )
 from ..qshmem_allreduce import (
     QSHMEM_ALLREDUCE_MAX_ELEMS,
     _AR2_DATA_BUF_BYTES,
     _AR_DATA_BUF_BYTES,
-    _QSHMEM_AR_MAX_RANKS,
     _AR_NUM_COMPUTE_THREADS,
     _AR_TCM_BUF_BYTES,
     _ar_desc,

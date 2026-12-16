@@ -52,7 +52,6 @@ from ..glm53.kda_chunk import (
     _OFF_BETA,
     _OFF_G,
     _OFF_KD,
-    _OFF_KEROW,
     _OFF_KI,
     _OFF_KN,
     _OFF_P,

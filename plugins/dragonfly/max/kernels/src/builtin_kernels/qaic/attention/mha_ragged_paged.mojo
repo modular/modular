@@ -79,7 +79,6 @@ from .._device import DRAGONFLY
 from ..rope_split_store import mxint8_block
 from ..pipeline import QaicPipelineSync, sync_threads_in_mask_all_nsps
 from qaic_std.sync import create_syncpoint
-from qaic_max.sync import sync_threads
 from ..softmax.only_softmax import OnlineState
 from ..sparse_gather import leading_valid_rows, two_cache_rows
 from ..utils import pointer_tile, read_cycle_counter, require_packed_pages
@@ -111,7 +110,6 @@ from ._mha_per_tile_split_barrier import (
     FA_NUM_HVX,
     FA_NUM_SFM_HVX,
     FA_NUM_HVX_TEAMS,
-    FA_NUM_HVX_TOTAL,
     FA_THREAD_MASK_SB,
     _fa_bar_sb,
     _fa_per_tile_body as _fa_per_tile_body_sb,

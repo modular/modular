@@ -23,7 +23,7 @@ from qaic_std.target import (
 )
 
 from layout import TileTensor, TensorLayout
-from max.gpu.host import DeviceContext, DeviceBuffer
+from max.gpu.host import DeviceContext
 from std.math import ceildiv, sqrt
 from std.sys import align_of, masked_load, masked_store, simd_width_of, size_of
 from std.utils import StaticTuple

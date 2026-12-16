@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Two prefill stage bodies of the qwen4_exp GDN layer (T6 stage 1)."""
 
-from std.math import align_up, ceildiv, sqrt
+from std.math import align_up, ceildiv
 
 from qaic_std.sync import sync_hvx_threads
 from qaic_std.target import (
@@ -23,7 +23,7 @@ from qaic_std.target import (
 )
 from qaic_std.vtcm import VTCMAllocator
 
-from ..glm53.common import NUM_COMPUTE_THREADS, split_range
+from ..glm53.common import NUM_COMPUTE_THREADS
 from ..glm53.kda_decode_core import _gated_rms_norm
 from ..glm53.mhc import _widen_f16
 from ..state_space.decode_core import _gates

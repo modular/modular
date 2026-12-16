@@ -55,10 +55,9 @@ Tensors are device buffers; `input_row_offsets` and `prefix_lens` are int32
 and `score` is float32 `[H, total_q, max_num_blocks]`, `out_idxs` int32
 `[H, total_q, topk]`, as the parent's."""
 
-from std.atomic import Atomic, Ordering
+from std.atomic import Atomic
 from std.collections.string.string_span import _get_kgen_string
 from std.math import ceildiv
-from std.memory import bitcast
 from std.sys import size_of
 from std.utils import StaticTuple
 

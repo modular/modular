@@ -65,7 +65,6 @@ from qaic_max.host.qaic import (
     QAicBuf,
     QAicBufferDescriptor,
     QAicDevice,
-    QAicJitFunction,
     QAIC_BUFFER_TYPE_DEV_DDR,
     QAIC_COPY_FROM_DEVICE,
     QAIC_COPY_TO_DEVICE,

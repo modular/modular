@@ -26,7 +26,7 @@ from extensibility import (
 from std.sys.defines import get_defined_bool
 from std.utils import StaticTuple
 
-from max.gpu.host import DeviceBuffer, DeviceContext
+from max.gpu.host import DeviceContext
 from qaic_std.sync import _syncht, participates
 from qaic_std.target import (
     HVX_VECTOR_SIZE,
@@ -50,7 +50,6 @@ from ..attention.qsa.compress_keys import qsa_compress_keys_pool_npu
 from .._device import DRAGONFLY
 from ..glm53.layer_common import (
     F16Ptr,
-    F32Ptr,
     I32Ptr,
     U8Ptr,
     U32Ptr,

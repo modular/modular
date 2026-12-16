@@ -74,7 +74,7 @@ Run with:
 
 from std.math import ceildiv, exp
 from std.memory import bitcast
-from std.testing import assert_equal, assert_true
+from std.testing import assert_true
 from max.gpu.host import DeviceBuffer, DeviceContext, Dim
 
 from qaic_max import NPUExecutionConfiguration

@@ -44,7 +44,6 @@
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_std.qshim import (
-    MCSP_0,
     qshim_get_base_vtcm_addr,
     qshim_multicast_xfer,
     qshim_sync_nsps,
@@ -57,7 +56,6 @@ from qaic_std.target import (
 from qaic_max.sync import sync_threads
 
 from max.gpu.host import DeviceContext
-from std.sys import exit
 
 
 comptime NUM_NSPS = 16

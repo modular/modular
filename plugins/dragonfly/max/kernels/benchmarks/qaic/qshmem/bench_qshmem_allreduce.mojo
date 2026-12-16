@@ -152,7 +152,6 @@ from qaic_max.host.qshmem import (
     qshmem_malloc,
 )
 from qaic_max.host.qccl import (
-    QAicSemaphore,
     QAicSemaphoreSignal,
     QAicSemaphoreSignalList,
     QAicSemaphoreWaitList,
@@ -171,8 +170,6 @@ from qaic_max.host.qccl import (
 )
 from qaic_max.host.qaic import (
     QAicBuf,
-    QAicDevice,
-    QAicStream,
     qaic_allocate_jit_buffer,
     qaic_copy_jit_buffer,
     qaic_create_jit_stream,

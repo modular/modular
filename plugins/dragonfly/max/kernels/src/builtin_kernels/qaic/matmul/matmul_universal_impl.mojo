@@ -11,9 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 from std.math import ceildiv, iota
-from std.memory import AddressSpace, bitcast
+from std.memory import bitcast
 from std.sys import masked_store
-from std.sys.info import size_of
 from std.sys.intrinsics import llvm_intrinsic
 from qaic_std.target import HVX_VECTOR_SIZE, num_hvx_threads
 from qaic_std.dma import DMAOps

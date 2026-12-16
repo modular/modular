@@ -28,15 +28,13 @@ against the staged matmul chain with a small numerical tolerance.
 """
 
 from std.math import ceildiv
-from std.memory import alloc
 from std.sys.defines import get_defined_bool
 
 from qaic_max import DeviceContext  # extend DeviceContext
 from qaic_max._qaic_target_info import default_qaic_accelerator
 
-from qaic_max.target import NPU_ALL_THREADS
 
-from max.gpu.host import DeviceBuffer, DeviceContextArray, Dim
+from max.gpu.host import DeviceBuffer, DeviceContextArray
 
 from builtin_kernels.qaic.fused_attn_mxfp6 import (
     _attn_mxfp6_decode_unfused,

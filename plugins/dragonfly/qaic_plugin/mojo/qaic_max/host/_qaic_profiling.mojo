@@ -15,7 +15,6 @@
 This module provides low-level access to QAIC JIT Profiling API.
 """
 
-from std.ffi import CStringSpan
 
 from max.gpu.host import DeviceContext
 from max.gpu.host import (
@@ -26,10 +25,7 @@ from max.gpu.host import (
 
 from qaic_std._qaic_dynload import _get_qaic_function
 from qaic_sdk.host.qaic_runtime_types import (
-    QAIC_PROFILING_INFERENCE_LATENCY_TYPE,
-    QAIC_PROFILING_INFERENCE_RAW_DEVICE_STATS_TYPE,
     QAIC_PROFILING_INFERENCE_TRACE_TYPE,
-    QAIC_PROFILING_TYPE_RESERVED,
 )
 from std.collections import OptionalReg
 from std.sys.info import CompilationTarget

@@ -24,7 +24,6 @@ from qaic_std.qshim import (
     qshim_get_vtcm_size,
     qshim_query,
     QSHIM_QUERY_HMX_THREAD_ID,
-    QSHIM_QUERY_NUM_CORES,
 )
 
 from qaic_std.hmx import (

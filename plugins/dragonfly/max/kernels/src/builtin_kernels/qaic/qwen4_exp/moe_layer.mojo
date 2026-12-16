@@ -56,7 +56,6 @@ phase 1 selects by `router_mxfp6`, `shared_mxfp6` and `shared_mx8`.
 import extensibility
 from extensibility import (
     Input,
-    MutableInput,
     Output,
     Tensor,
     TileTensorable,

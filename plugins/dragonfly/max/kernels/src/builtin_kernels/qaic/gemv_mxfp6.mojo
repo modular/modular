@@ -38,7 +38,7 @@ unhidden.
 from extensibility import Storable
 from layout.coord import Coord
 from std.math import align_up, ceildiv
-from std.memory import bitcast, stack_allocation
+from std.memory import stack_allocation
 from max.gpu.host import DeviceContext
 from std.utils import StaticTuple
 

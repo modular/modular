@@ -14,21 +14,13 @@
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_std.qshim import (
-    QShimThreadSyncStruct,
     qshim_sync_threads,
     qshim_create_thread_sync_point,
-    qshim_get_thread_id,
-    QShimUdmaDescCommonAttrs,
-    qshim_linear_udma_submit,
-    qshim_udma_wait,
 )
 from qaic_std.vtcm import VTCMAllocator
 
 from qaic_max._qaic_target_info import default_qaic_accelerator
 from qaic_std.target import (
-    AicJitEntryPointConfig,
-    AicJitPointerArray,
-    HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
     hvx_mask,
@@ -38,11 +30,9 @@ from qaic_std.target import (
 
 from layout import TileTensor, TensorLayout
 
-from max.gpu.host import DeviceContext, DeviceBuffer
+from max.gpu.host import DeviceContext
 
-from .._device import DRAGONFLY
 from .only_softmax import (
-    OnlineSoftmax,
     Softmax3Pass,
     get_unroll_factor,
     min_or_neg_inf,
@@ -52,10 +42,8 @@ from .only_softmax import (
 from qaic_max.sync import sync_threads
 from ..utils import DoubleBufferState, DRAGONFLY_NUM_CORES
 from qaic_std.dma import DMAOps
-from std.math import align_up
 from std.sys import size_of, simd_width_of
 
-import extensibility
 from extensibility import Input, Output, Tensor, TileTensorable
 
 comptime NUM_NSPS: UInt32 = UInt32(DRAGONFLY_NUM_CORES)

@@ -36,7 +36,6 @@ from common import print_separator, print_test_header
 from std.testing import TestSuite, assert_equal, assert_true
 
 from qaic_std.hmx import (
-    QAicHMXDims,
     hmx_flat_dims_yd,
     hmx_crouton_dims_from_flat,
     hmx_crouton_size_in_bytes,

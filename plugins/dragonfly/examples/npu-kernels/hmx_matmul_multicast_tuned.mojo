@@ -38,9 +38,8 @@ from qaic_max.host.qaic import (
 from qaic_max.target import compile_info_npu
 
 from std.compile import compile_info
-from std.math import ceildiv, align_up
+from std.math import ceildiv
 from std.pathlib import Path
-from std.ffi import external_call
 from std.sys import is_defined
 
 from internal_utils import arg_parse
@@ -48,7 +47,6 @@ from internal_utils import arg_parse
 from helpers import (
     print_separator,
     check_qaic_available,
-    print_qaic_not_available_message,
     cpu_matmul_f16,
 )
 

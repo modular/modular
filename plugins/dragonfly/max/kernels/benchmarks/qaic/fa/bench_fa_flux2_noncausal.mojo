@@ -37,7 +37,6 @@ length in place of the two defaults) select them.
 
 from std.builtin.sort import sort
 from std.math import exp as std_exp, sqrt as std_sqrt
-from std.memory.alloc import unsafe_alloc
 from std.sys.defines import get_defined_int
 from std.time import perf_counter_ns
 

@@ -11,7 +11,6 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-import extensibility
 from extensibility import Input, Output, Tensor, TileTensorable
 
 from qaic_max import NPUExecutionConfiguration
@@ -29,7 +28,6 @@ from std.math import iota, max, min
 from std.sys import align_of, masked_load, size_of, simd_width_of
 from std.utils.numerics import min_or_neg_inf
 
-from ._device import DRAGONFLY
 from .softmax.exp import pred
 from .softmax.reduce import reduce_max
 from qaic_max.sync import sync_threads

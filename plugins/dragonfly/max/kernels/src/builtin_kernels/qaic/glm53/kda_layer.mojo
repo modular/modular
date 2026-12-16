@@ -61,7 +61,6 @@ from qaic_std.target import (
 
 from .._device import DRAGONFLY
 from ..attention.mha_ragged_paged import _FA_PAGED_MAX_BATCH
-from ..gemv import gemv_kernel
 from ..gemv_mxfp6 import _TILE_ROWS
 from ..gemv_mxfp8 import gemv_mxfp8_kernel
 from ..qshmem_allreduce import (
@@ -69,7 +68,7 @@ from ..qshmem_allreduce import (
     _ar_require_pow2,
 )
 from ..utils import DRAGONFLY_NUM_CORES, global_barrier
-from .common import DMA_THREAD, NUM_COMPUTE_THREADS
+from .common import NUM_COMPUTE_THREADS
 from .kda_chunk import kda_chunk_body
 from .kda_conv import kda_conv1d_fused_body
 from .kda_decode_core import kda_decode_core_body
@@ -108,8 +107,6 @@ from .layer_trace import (
     ST_BAR_GATES,
     ST_BAR_MHC_A,
     ST_BAR_MHC_F,
-    ST_BAR_NORM_A,
-    ST_BAR_NORM_F,
     ST_DENSE_BAR_GATE,
     ST_DENSE_BAR_SWIGLU,
     ST_DENSE_BAR_UP,
@@ -122,8 +119,6 @@ from .layer_trace import (
     ST_GEMV_O,
     ST_MHC_MAP_A,
     ST_MHC_MAP_F,
-    ST_NORM_A,
-    ST_NORM_F,
     ST_WB_F,
     glm53_stamp,
     glm53_stamp_close,

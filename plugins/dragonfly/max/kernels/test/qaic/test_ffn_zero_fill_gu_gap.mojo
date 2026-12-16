@@ -24,7 +24,6 @@ shorter than one vector and empty gaps, so a store that misses a halfword of a
 gap, or writes one halfword outside it, fails.
 """
 
-from std.math import align_up
 from std.testing import TestSuite
 
 from max.gpu.host import Dim

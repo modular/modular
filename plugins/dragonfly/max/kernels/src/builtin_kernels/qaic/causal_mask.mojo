@@ -17,12 +17,10 @@ from qaic_std.qshim import (
 
 from qaic_max._qaic_target_info import default_qaic_accelerator
 from qaic_std.target import npu_core_idx, dma_thread_id, num_hvx_threads
-from qaic_max.target import NPU_ALL_THREADS
 
 from max.gpu.host import DeviceContext
 
 from .softmax.exp import pred
-from std.collections import Array
 from std.math import ceildiv
 from std.sys import (
     align_of,

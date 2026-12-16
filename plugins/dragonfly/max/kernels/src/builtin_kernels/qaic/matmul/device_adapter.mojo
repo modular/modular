@@ -46,7 +46,7 @@ from .matmul_smem_alloc import (
     generic_b_scratch_elems,
     generic_use_prepack,
 )
-from .epilogue import EpilogueStore, NoMatmulEpilogue, matmul_no_epilogue
+from .epilogue import EpilogueStore, matmul_no_epilogue
 from ..gemv import gemv_impl
 
 
