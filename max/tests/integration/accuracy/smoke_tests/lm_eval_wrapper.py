@@ -18,19 +18,35 @@ cap and to time when each response arrives. It then adds num_truncated,
 num_responses, eval_time_p90 and eval_time_p100 to each results*.json under
 --output_path. Both times run from the first request until 90% and 100% of
 responses have arrived, so they leave out lm-eval's setup and scoring.
+
+It also attaches each response's finish_reason, completion_tokens and
+reasoning_content to its line in samples*.jsonl. A reasoning parser moves the
+thinking out of the answer, so without it a response that spends the token cap
+on thinking shows only as an empty answer.
 """
 
 import argparse
 import json
 import math
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 from unittest.mock import patch
 
 from lm_eval.__main__ import cli_evaluate
+from lm_eval.loggers import EvaluationTracker
 from lm_eval.models.openai_completions import LocalChatCompletion
+
+
+class _Response(str):
+    """Answer text carrying per-response fields through lm-eval's pipeline."""
+
+    # lm-eval copies answers with type(response)(text), for example for the
+    # ChartQA gold answer, so the constructor stays str's and a copy gets
+    # the empty default.
+    details: Mapping[str, object] = MappingProxyType({})
 
 
 def time_to_fraction_done(
@@ -58,9 +74,9 @@ def main() -> None:
     num_responses = 0
     finish_times: list[float] = []
     requests_start: float | None = None
-    orig_parse = LocalChatCompletion.parse_generations
     orig_get_batched_requests = LocalChatCompletion.get_batched_requests
     orig_model_call = LocalChatCompletion.model_call
+    orig_save_samples = EvaluationTracker.save_results_samples
 
     # lm-eval sends concurrent requests from one get_batched_requests call,
     # and sends them one at a time through model_call when num_concurrent=1.
@@ -88,13 +104,38 @@ def main() -> None:
         nonlocal num_truncated, num_responses
         # lm-eval calls this as soon as the response body arrives.
         now = time.monotonic()
+        responses: list[str] = []
         for out in outputs if isinstance(outputs, list) else [outputs]:
-            for choice in out["choices"]:
+            usage = out.get("usage") or {}
+            for choice in sorted(out["choices"], key=lambda c: c["index"]):
                 num_responses += 1
                 finish_times.append(now)
                 if choice["finish_reason"] == "length":
                     num_truncated += 1
-        return orig_parse(outputs, **kwargs)
+                message = choice.get("message") or {}
+                # Mach, vLLM, and SGLang emit reasoning_content; MAX Serve
+                # emits reasoning by default (emit_reasoning_content=False).
+                reasoning = message.get("reasoning_content")
+                if reasoning is None:
+                    reasoning = message.get("reasoning")
+                response = _Response(message.get("content") or "")
+                response.details = {
+                    "finish_reason": choice["finish_reason"],
+                    "completion_tokens": usage.get("completion_tokens"),
+                    "reasoning_content": reasoning,
+                }
+                responses.append(response)
+        return responses
+
+    def save_results_samples(
+        self: EvaluationTracker, task_name: str, samples: Any
+    ) -> None:
+        for sample in samples:
+            for req_resps in sample.get("resps", ()):
+                if req_resps and isinstance(req_resps[0], _Response):
+                    sample.update(req_resps[0].details)
+                    break
+        orig_save_samples(self, task_name, samples)
 
     with (
         patch.object(
@@ -106,6 +147,9 @@ def main() -> None:
             LocalChatCompletion, "get_batched_requests", get_batched_requests
         ),
         patch.object(LocalChatCompletion, "model_call", model_call),
+        patch.object(
+            EvaluationTracker, "save_results_samples", save_results_samples
+        ),
     ):
         cli_evaluate()
 
