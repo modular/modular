@@ -73,6 +73,12 @@ This version is still a work in progress.
   (Metal) kernels. To enable the previous behavior (using `xcrun metal`), set
   `MODULAR_METAL_INTREE_METALLIB=0`.
 
+- Mojo now compiles for NVIDIA GPUs with a compiler plugin,
+  `libmojo-compiler-nvptx-plugin`, instead of code built into the compiler.
+  The plugin ships in the `mojo-compiler` package, which every `mojo` install
+  includes. The compiler loads it from the install's
+  `lib/mojo-compiler-plugins/` directory.
+
 ## Removed
 
 - The experimental `__guard` spelling is no longer supported. Use `guard`

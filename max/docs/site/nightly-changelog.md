@@ -104,6 +104,12 @@ This version is still a work in progress.
   methods. These methods now accept only SIMD operands. Use `execute()` with
   `foreach` for custom kernels that need element coordinates.
 
+- MAX now compiles kernels for NVIDIA GPUs with a Mojo compiler plugin,
+  `libmojo-compiler-nvptx-plugin`, instead of code built into the compiler.
+  The plugin ships in the `mojo-compiler` package, which every `max` install
+  includes. The compiler loads it from the install's
+  `lib/mojo-compiler-plugins/` directory.
+
 ## Tools
 
 ## Fixes
