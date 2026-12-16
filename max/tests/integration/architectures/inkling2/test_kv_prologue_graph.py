@@ -180,7 +180,7 @@ def _trace(
         swa_num_attention_heads=max(HEADS, kv_heads),
         swa_num_key_value_heads=kv_heads,
     )
-    with default_device(CPU()), default_dtype(DType.bfloat16):
+    with F.lazy(), default_device(CPU()), default_dtype(DType.bfloat16):
         block = _Block(
             layer_idx, text_config, _kv_params(kv_heads, head_dim, cache_dtype)
         )

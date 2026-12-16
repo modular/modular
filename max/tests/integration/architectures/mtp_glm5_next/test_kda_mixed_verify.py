@@ -177,7 +177,7 @@ def _run(
     def table(rows: tuple[int, ...]) -> Buffer:
         return put(np.array([[rows[b] for b in members]], dtype=np.uint32))
 
-    out = _compile(verify)(
+    out = _compile(verify=verify)(
         put(x),
         put(row_offsets(lengths)),
         put(np.array([ACCEPTED[b] for b in members], dtype=np.int64)),
