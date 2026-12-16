@@ -26,6 +26,7 @@ from max.pipelines.lib.interfaces.pipeline_model import (
 )
 from max.pipelines.lib.pipeline_parallel import stage_layers
 from max.pipelines.lib.utils import parse_state_dict_from_weights
+from max.pipelines.modeling.config_enums import supported_encoding_dtype
 from max.pipelines.speculative import DraftAliases, validate_draft_state_dict
 
 from .gemma4_assistant import Gemma4Assistant
@@ -90,6 +91,9 @@ class Gemma4AssistantDraftArchConfig(Gemma4AssistantConfig):
             draft_model.huggingface_config,
             backbone_hidden_size=target_text.hidden_size,
             devices=list(sliding.devices),
+            dtype=supported_encoding_dtype(
+                draft_model.quantization_encoding or cls.DEFAULT_ENCODING
+            ),
         )
         # A pipeline stage's caches hold only its own layers, so the
         # assistant finds the last sliding and full layers among those.

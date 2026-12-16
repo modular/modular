@@ -20,6 +20,7 @@ from max import functional as F
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
 from max.pipelines.lib import CheckpointRole, WeightEntry, WeightTransform
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
+from max.pipelines.modeling.config_enums import supported_encoding_dtype
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 
@@ -84,6 +85,9 @@ class Gemma4AssistantModuleV3DraftArchConfig(Gemma4AssistantConfig):
         config = Gemma4AssistantConfig.from_huggingface_config(
             draft_model.huggingface_config,
             backbone_hidden_size=target_text.hidden_size,
+            dtype=supported_encoding_dtype(
+                draft_model.quantization_encoding or cls.DEFAULT_ENCODING
+            ),
         )
         devices = [ref.to_device() for ref in sliding.devices]
         mesh = DeviceMesh(tuple(devices), (len(devices),), ("tp",))

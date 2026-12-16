@@ -174,7 +174,8 @@ class Gemma4AssistantAttention(Module[..., Tensor]):
             q_max_seq_len=q_max_seq_len,
             scale=self.scale,
             local_window_size=self.local_window_size if self.is_sliding else -1,
-            output_dtype=DType.bfloat16,
+            # The queries take the KV cache dtype, which may be fp8.
+            output_dtype=x.dtype,
         ).rebind_mapping(xq.mapping)
 
         # The width is spelled out because a skippable draft step sizes the
