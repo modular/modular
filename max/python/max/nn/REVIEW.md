@@ -58,8 +58,3 @@ agent_approval:
     file a bug there if they get it wrong.
   - NumPy, or anything else that makes eager and compiled runs differ. Use
     MAX tensors.
-- A new layer in `max.nn` that fewer than five architectures use, whose API
-  is still changing, or that is tied to one model family. Keep a copy in each
-  architecture until it clears that bar. A layer that joins `max.nn` also
-  needs a docstring example saying when to use it, unit tests, and a
-  benchmark where speed matters.
