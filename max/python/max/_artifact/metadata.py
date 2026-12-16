@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from .codec import ref_from_dict, ref_to_dict
 from .value_types import ArtifactError, HuggingFaceRef, JsonValue
 
-ARTIFACT_VERSION = 5
+ARTIFACT_VERSION = 6
 """The artifact format version written at export and required at load.
 
 An artifact of another version is re-exported, not read.
@@ -40,6 +40,10 @@ FORMAT_CHANGES: Mapping[int, str] = {
     5: (
         "engine_config's capture limits drop max_batch_size: graphs without"
         " step limits capture every batch size"
+    ),
+    6: (
+        "weight_loader can name a stage's graph's weights per stage, and"
+        " stages that compile to one program share its MEF"
     ),
 }
 """What each artifact format version changed, keyed by version.

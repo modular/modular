@@ -109,7 +109,7 @@ from max._artifact.weight_census import TensorRecord
 from max._entrypoints.pipelines import cli_export
 from max.driver import CPU, Device, DeviceSpec
 from max.dtype import DType
-from max.engine import InferenceSession, Model
+from max.engine import InferenceSession, MefStore, Model
 from max.graph import BufferType, DeviceRef, Graph, TensorType, TensorValue
 from max.nn import Module as ModuleV3
 from max.nn.kv_cache import (
@@ -172,6 +172,7 @@ from max.pipelines.lib.weight_transform import (
     CheckpointRole,
     WeightEntry,
     WeightNaming,
+    WeightRenaming,
     WeightTransform,
 )
 from max.pipelines.modeling.types import PipelineTask
@@ -322,6 +323,39 @@ def test_a_stage_graph_is_one_mef_per_stage(tmp_path: Path) -> None:
     assert [graph is None for graph in loaded.stage_graphs["decoder"]] == [
         False,
         True,
+    ]
+
+
+def test_stages_holding_one_program_share_its_mef(tmp_path: Path) -> None:
+    # A caching store hands every graph that compiles to one program the
+    # same compiled artifact, as it does across an export's stages.
+    specs = _specs({GraphRole.DECODER: None})
+    previous = InferenceSession.default_mef_store
+    InferenceSession.default_mef_store = MefStore.for_cache(tmp_path / "cache")
+    try:
+        shared = [_compile(specs)[GraphRole.DECODER] for _ in range(2)]
+    finally:
+        InferenceSession.default_mef_store = previous
+    own = _compile(_specs({GraphRole.DECODER: None}))[GraphRole.DECODER]
+    graphs = PipelineModules({}, {GraphRole.DECODER.value: (own, *shared)})
+
+    dest = serialize(ModelArtifact(model=graphs), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["model"]
+    assert [stage["mef"]["$file"] for stage in section["decoder"]] == [
+        "decoder/stage-0/model.mef",
+        "decoder/stage-1/model.mef",
+        "decoder/stage-1/model.mef",
+    ]
+    assert sorted(str(p.relative_to(dest)) for p in dest.rglob("*.mef")) == [
+        "decoder/stage-0/model.mef",
+        "decoder/stage-1/model.mef",
+    ]
+    loaded = deserialize(dest).model
+    assert loaded is not None
+    assert [graph is None for graph in loaded.stage_graphs["decoder"]] == [
+        False,
+        False,
+        False,
     ]
 
 
@@ -3536,6 +3570,36 @@ def _naming(*roles: CheckpointRole) -> WeightNaming:
     return WeightNaming(
         {"decoder": [WeightEntry(role, WeightTransform([])) for role in roles]}
     )
+
+
+def _layer_named(layer: int) -> WeightEntry:
+    return WeightEntry(
+        CheckpointRole.TARGET,
+        WeightTransform([WeightRenaming(rf"^layers\.{layer}\.", "layers.0.")]),
+    )
+
+
+def test_stages_that_name_a_role_their_own_way_name_it_per_stage() -> None:
+    sampler = WeightEntry(CheckpointRole.TARGET, WeightTransform([]))
+    builds: Any = [
+        SimpleNamespace(naming={"decoder": [_layer_named(0)]}),
+        SimpleNamespace(
+            naming={"decoder": [_layer_named(4)], "sampler": [sampler]}
+        ),
+    ]
+    assert export_module._weight_naming(builds) == WeightNaming(
+        {"sampler": [sampler]},
+        {"decoder": [[_layer_named(0)], [_layer_named(4)]]},
+    )
+
+
+def test_stages_that_name_a_role_one_way_name_it_once() -> None:
+    builds: Any = [SimpleNamespace(naming={"decoder": [_layer_named(0)]})] * 2
+    assert export_module._weight_naming(builds) == WeightNaming(
+        {"decoder": [_layer_named(0)]}
+    )
+    nothing: Any = [SimpleNamespace(naming={})]
+    assert export_module._weight_naming(nothing) is None
 
 
 def test_weight_census_records_the_targets_headers(tmp_path: Path) -> None:

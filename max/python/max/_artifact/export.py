@@ -1615,11 +1615,7 @@ def pipeline_weight_census(
     Raises:
         ArtifactError: If a checkpoint's headers cannot be read.
     """
-    named = {
-        entry.checkpoint
-        for entries in naming.graphs.values()
-        for entry in entries
-    }
+    named = naming.checkpoints()
     sources: dict[CheckpointRole, list[Path]] = {}
     if CheckpointRole.TARGET in named:
         sources[CheckpointRole.TARGET] = (
@@ -2107,7 +2103,8 @@ def _assemble(
     (:data:`~max.pipelines.lib.pipeline_parallel.build.POSITIONAL_ROLES`)
     are listed once, and the first stage's model, which runs the vision
     graphs, gives their media layout. The per-step dims, the weight entries
-    and the captured host inputs cover every build's graphs. The tokenizer,
+    (:func:`_weight_naming`) and the captured host inputs cover every
+    build's graphs. The tokenizer,
     format spec and sampling defaults come from the first build, and the
     engine config from the last, which speculates.
 
@@ -2146,11 +2143,10 @@ def _assemble(
     # A per-step input is sized for the largest step any graph that reads
     # it takes.
     dims: dict[str, int] = {}
-    naming: dict[str, Sequence[WeightEntry]] = {}
     for build in builds:
         for dim, size in (build.dims or {}).items():
             dims[dim] = max(dims.get(dim, size), size)
-        naming.update(build.naming)
+    naming = _weight_naming(builds)
     repo = first.config.model.huggingface_model_repo
     if format_spec is None:
         format_spec = checkpoint_format_spec(first.arch, repo)
@@ -2191,11 +2187,36 @@ def _assemble(
             first.arch, repo, first.tokenizer, first.config
         ),
         sampling_defaults=pipeline_sampling_defaults(first.config),
-        weight_loader=WeightNaming(naming) if naming else None,
-        weight_census=pipeline_weight_census(last.config, WeightNaming(naming))
-        if naming
+        weight_loader=naming,
+        weight_census=pipeline_weight_census(last.config, naming)
+        if naming is not None
         else None,
     )
+
+
+def _weight_naming(builds: Sequence[_Build]) -> WeightNaming | None:
+    """Returns the entries that name the builds' graphs, or ``None``.
+
+    A role that every build running it names the same way is named once. A
+    role whose builds name it differently, as pipeline stages that name their
+    layers from zero do, is named per stage.
+    """
+    stages: dict[str, list[tuple[WeightEntry, ...] | None]] = {}
+    for index, build in enumerate(builds):
+        for role, entries in build.naming.items():
+            held = stages.setdefault(role, [None] * len(builds))
+            held[index] = tuple(entries)
+    graphs: dict[str, tuple[WeightEntry, ...]] = {}
+    stage_graphs: dict[str, list[tuple[WeightEntry, ...] | None]] = {}
+    for role, held in stages.items():
+        named = [entries for entries in held if entries is not None]
+        if all(entries == named[0] for entries in named):
+            graphs[role] = named[0]
+        else:
+            stage_graphs[role] = held
+    if not graphs and not stage_graphs:
+        return None
+    return WeightNaming(graphs, stage_graphs)
 
 
 def _compile_stage(
