@@ -89,9 +89,11 @@ LogicalResult DeviceGraphAllocOp::emitMojo(MOGG::EmitMojoState &state) {
 
   DeviceRefAttr hostDevice = M::getHostDevice(getContext());
   MojoValue isHostParam(getOutBuffer().getType().getDevice() == hostDevice);
+  // Uncached: two allocations of one size are two buffers, not one value.
   MojoValue result = state.file->var(
       function[{isHostParam}]({state.getMojoValueFor(getRuntimeSize()),
-                               state.getMojoValueFor(getGraphBuilder())}));
+                               state.getMojoValueFor(getGraphBuilder())}),
+      /*cache=*/false);
   state.setMojoValueFor(getOutBuffer(), result);
   return success();
 }
