@@ -2165,7 +2165,7 @@ def route_token_single_group[
     Lane `r` of the first `n_experts_per_tok` returns the id of the token's
     `r`-th expert and its weight; the other lanes return a zero weight. The
     router kernel and its Moka component
-    (`Kernels/test/gpu/Moka/kernels/moe/router_softmax_plan.mojo`) both call
+    (`Kernels/moka/kernels/moka_moe/router_softmax_plan.mojo`) both call
     this.
     """
     # A lane loads `vec` adjacent experts a step, so the warp reads one

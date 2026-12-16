@@ -50,7 +50,7 @@ passes the same routed row count the layer passes, which is what keeps the two
 arms on the same config.
 
 This is a graph-level test on purpose. The kernel's numerics are gated in Mojo
-(`Kernels/test/gpu/Moka/test/test_megaffn_mimo_port.mojo` against the component,
+(`Kernels/moka/test/test_megaffn_mimo_port.mojo` against the component,
 `Kernels/test/gpu/linalg/test_mega_ffn_mimo_port.mojo` against the chain), and
 neither can see what this one can: that the op's operands reach the kernel in the
 order it reads them, that the counter workspace is threaded through the op's

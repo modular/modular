@@ -257,7 +257,7 @@ nvidia = [
   "nvidia-cudnn-frontend>=1.13.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
   "nvidia-cutlass-dsl==4.4.2",
   "cuda-pathfinder==1.3.2",
-  # The kernel SASS checks (max/kernels/test/gpu/basics, Kernels/test/gpu/Moka)
+  # The kernel SASS checks (max/kernels/test/gpu/basics, Kernels/moka)
   # reference this wheel by label; 13.4.92 matches the runtime's PTX compiler.
   "nvidia-cuda-nvdisasm==13.4.92; sys_platform == 'linux'",
 ]

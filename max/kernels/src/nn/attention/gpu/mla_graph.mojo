@@ -1724,7 +1724,7 @@ def mla_absorb_q_core[
     bit-identical to the one a separate multiply gives. The log is read after
     the programmatic wait because an earlier launch of the step wrote it.
 
-    The staged-query kernel and its Moka component (`Kernels/test/gpu/Moka/kernels/mla/absorb_q_plan.mojo`)
+    The staged-query kernel and its Moka component (`Kernels/moka/kernels/moka_mla/absorb_q_plan.mojo`)
     both call this.
     """
     comptime assert dtype == DType.bfloat16, "the absorb role takes bf16"

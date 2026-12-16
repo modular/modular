@@ -21,7 +21,7 @@ partner is 4 lanes over.
 Every step rounds where the unfused ops round, and the norm adds in their
 order (`head_norm`), so the outputs are theirs bit for bit. The schedule and
 the arithmetic are the Moka component's
-(`Kernels/test/gpu/Moka/kernels/norm/head_norm_rope_plan.mojo`), whose ops call
+(`Kernels/moka/kernels/moka_norm/head_norm_rope_plan.mojo`), whose ops call
 the lane functions below.
 """
 

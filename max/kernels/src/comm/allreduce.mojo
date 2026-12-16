@@ -1415,7 +1415,7 @@ def _allreduce_lamport_kernel[
        for the next call's clear.
 
     The 4-GPU Moka component of this kernel is
-    `Kernels/test/gpu/Moka/test/allreduce/lamport_allreduce_plan.mojo`.
+    `Kernels/moka/test/allreduce/lamport_allreduce_plan.mojo`.
 
     The generation counter (`flag`) and clear extent (`prev_num_packs`) are
     read from and advanced in this rank's device-resident `Signal.lamport_state`

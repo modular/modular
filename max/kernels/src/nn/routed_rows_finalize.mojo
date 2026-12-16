@@ -27,7 +27,7 @@ eight work warps, a thread per two 16-byte pieces, sum each row's squares,
 meet, and write the combined row. A row past the count may hold NaN, so it
 is dropped, not weighed by zero. The schedule and the arithmetic are the
 Moka component's
-(`Kernels/test/gpu/Moka/kernels/moe/routed_rows_finalize_plan.mojo`), whose
+(`Kernels/moka/kernels/moka_moe/routed_rows_finalize_plan.mojo`), whose
 ops call the helpers below.
 """
 

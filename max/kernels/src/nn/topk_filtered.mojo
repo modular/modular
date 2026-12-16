@@ -26,7 +26,7 @@ runs it at every step, through the
 `attention.mla.indexer.ragged.float8.paged.remap.filtered` op; the filtered
 launches run only for score windows whose rows fill the GPU, which in
 Hy4's serving config is a prefill chunk. Its Moka
-component is `Kernels/test/gpu/Moka/kernels/select/filtered_select_plan.mojo`,
+component is `Kernels/moka/kernels/moka_select/filtered_select_plan.mojo`,
 which runs `filtered_topk_block`, the same CTA body.
 """
 

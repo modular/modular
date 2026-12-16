@@ -45,7 +45,7 @@ through shared-memory barriers:
 Loads past a sequence's end read the next sequence's rows (or TMA's zero
 fill): they reach only rows never stored and keys the causal mask zeroes.
 
-This is the Moka component `Kernels/test/gpu/Moka/kernels/mamba2/
+This is the Moka component `Kernels/moka/kernels/moka_mamba2/
 compute_out_varlen_plan.mojo` (after Joe Todd's `compute_out_plan.mojo`),
 statement for statement, with no Moka in it.
 """
