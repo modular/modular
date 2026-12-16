@@ -2174,16 +2174,60 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   // At this point, we have register all the decls for arg/parameter, we can now
   // infer the result type (if there isn't one).
   auto resultType = provisionalSig.getUserResultType();
+  ASTType bodyErrorType;
   if (isa<UnresolvedType>(resultType)) {
+    bool inferRaises = provisionalSig.getFnEffects().isUnresolved();
+
     // Emit a type_of(body_expr) for the missing result type.
     IREmitter(draftDecl, EC_TypeOf)
         .emitExpressionWithoutEvaluatingIt(
             lambda.getBodyExpr(), EC_TypeOf,
-            [&](CValue result, IREmitter &emitter, Block &) {
-              resultType = result.getRValueType();
-              if (auto nm =
-                      ASTType(resultType).getNonmaterializableTarget(shared))
-                resultType = nm;
+            [&](CValue result, IREmitter &emitter, Block &bodyBlock) {
+              // Loading a DLValue calls its getter, which can raise.
+              DLValue dlValue = result.getIfDLValue();
+              if (inferRaises && dlValue) {
+                ExprDest loadDest(EC_TypeOf);
+                result = dlValue->emitLoad(loadDest, emitter);
+                if (!result)
+                  return;
+              }
+              SMLoc bodyLoc = lambda.getBodyExpr()->getLoc();
+
+              ASTType errorType;
+              RaiseContext &raises = *emitter.getRaiseContext();
+              if (inferRaises && raises.getNumErrorSlots() != 0) {
+                errorType = raises.findUnifiedErrorType(emitter);
+                if (!errorType) {
+                  auto diag = emitter.emitError(bodyLoc);
+                  diag << "error types raised in the lambda body must have a "
+                          "common type: ";
+                  llvm::interleaveComma(raises.getPendingErrorTypes(), diag);
+                  return;
+                }
+              }
+
+              ASTType bodyType = result.getRValueType();
+              if (auto nm = bodyType.getNonmaterializableTarget(shared))
+                bodyType = nm;
+
+              // The signature cannot name an origin that the body declares.
+              auto capturesBodyOrigin = [&](ASTType type, StringRef kind) {
+                VarDeclOp decl = emitter.findOriginDeclaredIn(type, bodyBlock);
+                if (!decl)
+                  return false;
+                auto diag = emitter.emitError(bodyLoc);
+                diag << "inferred " << kind << " type " << type
+                     << " must not capture the origin of a value created in "
+                        "the lambda body";
+                diag.attachNote(decl.getLoc()) << "value created here";
+                return true;
+              };
+              if (capturesBodyOrigin(bodyType, "return") ||
+                  (errorType && capturesBodyOrigin(errorType, "error")))
+                return;
+
+              resultType = bodyType;
+              bodyErrorType = errorType;
             });
 
     if (isa<UnresolvedType>(resultType))
@@ -2191,7 +2235,7 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   }
 
   if (!ctxSig) {
-    ctxSig = lambda.finalizeWithoutCtxSig(emitter, resultType);
+    ctxSig = lambda.finalizeWithoutCtxSig(emitter, resultType, bodyErrorType);
     // Finalizing renumbers the error and result slot origins, so the FnOp's
     // implicit origin decls must come from the final signature.
     originDecls = populateOriginRef(ctxSig);

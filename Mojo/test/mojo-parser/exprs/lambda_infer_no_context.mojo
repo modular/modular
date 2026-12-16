@@ -106,6 +106,141 @@ def elided_return_inferred() raises:
 
 # // -----
 
+# COM: A lambda with an elided return type and no written effects raises what
+# COM: its body raises.
+# CHECK-LABEL: lit.fn @"elided_effects_inferred()"
+# CHECK: kgen.create_func_ptr[!lit.generator<[2]("x": !Int, ?, "__error__": !lit.ref<!Failure, mut *[0,0]> byref_error, "__result__": !lit.ref<{{.*}}, mut *[0,1]> byref_result) throws -> !kgen.scalar<bool>>: @lambda_infer_no_context::@"`lambda_0(::SIMD[DType.int, 1])`0x"]()
+# CHECK-LABEL: lit.fn @"`lambda_0(::SIMD[DType.int, 1])`0x"
+# CHECK-SAME: %__error__: !lit.ref<!Failure, mut *"{{.*}}"> byref_error
+# CHECK-SAME: throws
+
+
+struct Failure:
+    def __init__(out self):
+        pass
+
+
+def fails() raises Failure -> Int:
+    raise Failure()
+
+
+def elided_effects_inferred():
+    var f = lambda (x: Int): x + fails()
+
+
+# // -----
+
+# COM: A lambda with no written effects raises what a getter that is paired
+# COM: with a setter raises.
+# CHECK-LABEL: lit.fn @"elided_effects_inferred_from_getter()"
+# CHECK-LABEL: lit.fn @"`lambda_0({{.*}}Slots)`0x"
+# CHECK-SAME: %__error__: !lit.ref<!Error, mut *"{{.*}}"> byref_error
+# CHECK-SAME: throws
+
+
+struct Slots:
+    def __getitem__(self, index: Int) raises -> Int:
+        raise Error()
+
+    def __setitem__(mut self, index: Int, value: Int):
+        pass
+
+
+def elided_effects_inferred_from_getter():
+    var f = lambda (mut slots: Slots): slots[0]
+
+
+# // -----
+
+# COM: Error types that convert to `Error` but not to each other unify into
+# COM: `Error`, as they do in a `try`.
+# CHECK-LABEL: lit.fn @"elided_effects_unified()"
+# CHECK-LABEL: lit.fn @"`lambda_0(::SIMD[DType.int, 1])`0x"
+# CHECK-SAME: %__error__: !lit.ref<!Error, mut *"{{.*}}"> byref_error
+# CHECK-SAME: throws
+# CHECK: lit.call @std::@builtin::@stubs::@Error::@"__init__{{.*}}<:!AnyType_ErrorConversionTrait !Missing>(%{{.*}}, %__error__)
+# CHECK: lit.call @std::@builtin::@stubs::@Error::@"__init__{{.*}}<:!AnyType_ErrorConversionTrait !Expired>(%{{.*}}, %__error__)
+
+
+struct Missing(ErrorConversionTrait):
+    def __init__(out self):
+        pass
+
+
+struct Expired(ErrorConversionTrait):
+    def __init__(out self):
+        pass
+
+
+def find() raises Missing -> Int:
+    raise Missing()
+
+
+def refresh() raises Expired -> Int:
+    raise Expired()
+
+
+def elided_effects_unified():
+    var f = lambda (x: Int): find() + refresh()
+
+
+# // -----
+
+# COM: The lambdas below stop signature inference with an error.
+
+
+struct Refused:
+    def __init__(out self):
+        pass
+
+
+struct Dropped:
+    def __init__(out self):
+        pass
+
+
+def connect() raises Refused -> Int:
+    raise Refused()
+
+
+def send() raises Dropped -> Int:
+    raise Dropped()
+
+
+def borrow(text: String) raises Pointer[String, origin_of(text)] -> Int:
+    return 1
+
+
+# COM: Error types with no common type do not unify.
+def elided_effects_not_unified():
+    # expected-error @below {{error types raised in the lambda body must have a common type: 'Refused', 'Dropped'}}
+    var f = lambda (x: Int): connect() + send()
+
+
+# COM: A written return type completes the signature, so the lambda does not
+# COM: raise and its body cannot call a function that raises.
+def written_return_does_not_infer_effects():
+    # expected-error @below {{cannot call function that may raise in a context that cannot raise}}
+    # expected-note @below {{try surrounding the call in a 'try' block}}
+    # expected-note @below {{or mark surrounding function as 'raises'}}
+    var f = lambda (x: Int) -> Int: x + connect()
+
+
+# COM: The signature cannot name the origin of a temporary in the body.
+def inferred_error_type_captures_body_origin():
+    # expected-error @below {{inferred error type 'Pointer[String, origin_of(__call_result_tmp__)]' must not capture the origin of a value created in the lambda body}}
+    # expected-note @below {{value created here}}
+    var f = lambda (x: Int): borrow(String())
+
+
+def inferred_return_type_captures_body_origin():
+    # expected-error @below {{inferred return type 'Pointer[String, origin_of(__call_result_tmp__)]' must not capture the origin of a value created in the lambda body}}
+    # expected-note @below {{value created here}}
+    var f = lambda (x: Int): Pointer(to=String())
+
+
+# // -----
+
 # COM: An `out` argument names the result slot, which the body initializes.
 # CHECK-LABEL: lit.fn @"out_argument()"
 # CHECK: kgen.create_func_ptr[!lit.generator<[1]("x": !Int, ?, "y": !lit.ref<!Pinned, mut *[0,0]> byref_result) -> !kgen.none>: @lambda_infer_no_context::@"`lambda_0(::SIMD[DType.int, 1])`0x"]()

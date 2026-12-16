@@ -15,6 +15,12 @@ This version is still a work in progress.
   and union payload values. List and dictionary patterns do not yet
   support moving elements out of the matched value.
 
+- A lambda with no contextual type now gets its error type from its body when
+  it leaves out both `->` and `raises`. For example,
+  `var parse = lambda (text: String): Int(text)` raises the error that
+  `Int(text)` raises. Before, such a lambda couldn't call a function that
+  raises.
+
 ## Language changes
 
 - Delete `RaisingCoroutine`. We are rebuilding the library components for Mojo

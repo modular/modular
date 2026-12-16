@@ -559,8 +559,9 @@ LambdaUValue::getCaptureAllByConvention() const {
   return storage->captureAllByConvention;
 }
 
-FnTypeGeneratorType LambdaUValue::finalizeWithoutCtxSig(IREmitter &emitter,
-                                                        Type resultType) const {
+FnTypeGeneratorType
+LambdaUValue::finalizeWithoutCtxSig(IREmitter &emitter, Type resultType,
+                                    ASTType bodyErrorType) const {
   if (!hasFullyTypedArgParamList())
     return nullptr;
 
@@ -621,15 +622,17 @@ FnTypeGeneratorType LambdaUValue::finalizeWithoutCtxSig(IREmitter &emitter,
     newPogs.push_back(pog);
   };
 
-  // Default to no effect.
-  FnEffects effects =
-      partialEffects.isUnresolved() ? FnEffects() : partialEffects;
+  // A lambda with no written effects raises `bodyErrorType` when there is one.
+  FnEffects effects = partialEffects;
+  ASTType thrownType = partialBody.getUserThrownType();
+  if (partialEffects.isUnresolved()) {
+    effects = FnEffects().setThrows(bool(bodyErrorType));
+    thrownType = bodyErrorType;
+  }
 
-  ASTType thrownType;
   if (effects.isThrows()) {
     // If the effect is set to be thrown, but the type is unspecified, default
     // the error type to `std.Error`.
-    thrownType = partialBody.getUserThrownType();
     if (isa<UnresolvedType>(thrownType))
       thrownType =
           shared.lookupBuiltinType("Error", emitter.getDeclScope(), getLoc());

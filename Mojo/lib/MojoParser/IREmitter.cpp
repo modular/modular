@@ -1543,6 +1543,9 @@ CValue IREmitter::emitStoreToLValue(ASTExprAnd<CValue> value, LValue destLV,
 /// erased once the callback returns: anything declared in it goes away with
 /// the expression.
 ///
+/// The expression is emitted in a `try`, so the raise context of the
+/// callback's emitter holds the errors that the expression raises.
+///
 /// On failure, an error is emitted and the callback is not invoked.
 ///
 /// This is used for evaluating expressions like `origin_of(x)` and
@@ -2274,6 +2277,16 @@ static ParamDeclRefAttr getRootOrigin(TypedAttr origin) {
   return root;
 }
 
+/// The declarations that `origins` are rooted at. A refinement dies with what
+/// it refines, so each origin answers at its root.
+static SmallPtrSet<Attribute, 4> getRootOrigins(ArrayRef<TypedAttr> origins) {
+  SmallPtrSet<Attribute, 4> roots;
+  for (TypedAttr origin : origins)
+    if (ParamDeclRefAttr root = getRootOrigin(origin))
+      roots.insert(root);
+  return roots;
+}
+
 /// Diagnoses an except type that captures an origin declared in a try body.
 void RaiseContext::verifyExceptTypeLifetimeValidity(
     IREmitter &emitter, MLValue exceptErrorSlot) const {
@@ -2321,6 +2334,40 @@ void RaiseContext::verifyExceptTypeLifetimeValidity(
   });
 }
 
+/// Finds the common type of the raised errors. When they have none, `Error`
+/// is that type if every error converts to it.
+ASTType RaiseContext::findUnifiedErrorType(IREmitter &emitter) const {
+  assert(!errorSlots.empty() && "expected a raised error");
+  ASTType mergedErrorType = errorSlots.front().getRValueType();
+  CValue mergedErrorValue(errorSlots.front());
+  for (MLValue errorSlot : llvm::drop_begin(errorSlots)) {
+    mergedErrorType =
+        emitter.getCommonType(mergedErrorValue, CValue(errorSlot));
+    if (!mergedErrorType)
+      break;
+
+    if (mergedErrorType.isEqualCanon(errorSlot.getRValueType()))
+      mergedErrorValue = CValue(errorSlot);
+    else if (!mergedErrorType.isEqualCanon(mergedErrorValue.getRValueType()))
+      mergedErrorValue = CValue(PValue(mergedErrorType));
+  }
+  if (mergedErrorType)
+    return mergedErrorType;
+
+  SharedState &shared = emitter.shared;
+  ASTType errorType =
+      shared.lookupBuiltinType("Error", emitter.getDeclScope(), {});
+  assert(errorType && "expected builtin Error type");
+  SyntheticNode source(shared.diags.convertLocToSMLoc(opForRaise->getLoc()));
+  for (MLValue errorSlot : errorSlots) {
+    if (!IREmitter::canImplicitlyConvertToType(
+            {CValue(errorSlot), &source}, errorType, emitter.getDeclScope(),
+            shared.noAssumptions))
+      return {};
+  }
+  return errorType;
+}
+
 /// When a 'try' block is emitted, we collect error slots for each raised type.
 /// This method then finds a common type and converts them all to that type.
 ///
@@ -2351,41 +2398,10 @@ MLValue RaiseContext::finalizeErrorSlots(IREmitter &emitter,
 
   // Otherwise we have one or more raises, and they may have different types.
   // A context with a required error type (for example, a with block whose exit
-  // handler prescribes a type) takes precedence over inferred merging. If we
-  // don't have one, then take a look at all the raised errors and try to find
-  // a common type.
+  // handler prescribes a type) takes precedence over inferred merging.
   if (!requiredErrorType) {
-    ASTType mergedErrorType = errorSlots.front().getRValueType();
-    CValue mergedErrorValue(errorSlots.front());
-    for (MLValue errorSlot : llvm::drop_begin(errorSlots)) {
-      mergedErrorType =
-          emitter.getCommonType(mergedErrorValue, CValue(errorSlot));
-      if (!mergedErrorType)
-        break;
-
-      if (mergedErrorType.isEqualCanon(errorSlot.getRValueType()))
-        mergedErrorValue = CValue(errorSlot);
-      else if (!mergedErrorType.isEqualCanon(mergedErrorValue.getRValueType()))
-        mergedErrorValue = CValue(PValue(mergedErrorType));
-    }
-    requiredErrorType = mergedErrorType;
-  }
-
-  // When the raised types do not merge directly, they must all be convertible
-  // to Error to use it as the unified exception type.
-  if (!requiredErrorType) {
-    requiredErrorType = emitter.getDeclScope().getShared().lookupBuiltinType(
-        "Error", emitter.getDeclScope(), {});
-    assert(requiredErrorType && "expected builtin Error type");
-    SyntheticNode source(
-        emitter.getDeclScope().getShared().diags.convertLocToSMLoc(
-            opForRaise->getLoc()));
-    for (MLValue errorSlot : errorSlots) {
-      if (IREmitter::canImplicitlyConvertToType(
-              {CValue(errorSlot), &source}, requiredErrorType,
-              emitter.getDeclScope(), emitter.shared.noAssumptions))
-        continue;
-
+    requiredErrorType = findUnifiedErrorType(emitter);
+    if (!requiredErrorType) {
       std::string errorTypes;
       llvm::raw_string_ostream os(errorTypes);
       llvm::interleaveComma(errorSlots, os, [&](MLValue errorSlot) {
@@ -2568,14 +2584,8 @@ LogicalResult IREmitter::checkRootOriginsOutliveBlock(TypedAttr origin,
                                                       Block &block,
                                                       const ExprNode *expr) {
   // A union is reported member by member, so each is its own question.
-  SmallVector<TypedAttr> origins =
-      shared.cachedOriginFinder.findOriginsIn({}, {origin});
-
-  // A refinement dies with what it refines, so each member answers at its root.
-  SmallPtrSet<Attribute, 4> roots;
-  for (TypedAttr member : origins)
-    if (ParamDeclRefAttr root = getRootOrigin(member))
-      roots.insert(root);
+  SmallPtrSet<Attribute, 4> roots =
+      getRootOrigins(shared.cachedOriginFinder.findOriginsIn({}, {origin}));
   if (roots.empty())
     return success();
 
@@ -2592,6 +2602,20 @@ LogicalResult IREmitter::checkRootOriginsOutliveBlock(TypedAttr origin,
                    << expr->getRange();
   });
   return result;
+}
+
+VarDeclOp IREmitter::findOriginDeclaredIn(ASTType type, Block &block) {
+  SmallPtrSet<Attribute, 4> roots =
+      getRootOrigins(shared.cachedOriginFinder.findOriginsIn({type}));
+  if (roots.empty())
+    return {};
+
+  VarDeclOp found;
+  block.walk([&](VarDeclOp varDecl) {
+    if (!found && roots.contains(varDecl.getType().getOrigin()))
+      found = varDecl;
+  });
+  return found;
 }
 
 //===----------------------------------------------------------------------===//
