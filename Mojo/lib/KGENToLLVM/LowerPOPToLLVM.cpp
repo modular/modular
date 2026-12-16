@@ -1737,16 +1737,9 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPInlineAsm(InlineAsmOp op) {
 LogicalResult LowerPOPToLLVMPass::lowerPOPAtomicCmpXchg(AtomicCmpXchgOp op) {
   AtomicCmpXchgOpAdaptor adaptor(getLoweredOperands(op), op);
   builder->setInsertionPoint(op);
-  unsigned alignment = 0;
-  if (auto attr = adaptor.getAlignment()) {
-    alignment = cast<IntegerAttr>(*attr).getInt();
-  } else if (Operation *def = adaptor.getPtr().getDefiningOp();
-             def && def->hasAttr("alignment")) {
-    alignment = cast<IntegerAttr>(def->getAttr("alignment")).getInt();
-  } else {
-    alignment = getAlignment(typeConverter.get(),
-                             cast<PointerType>(op.getPtr().getType()));
-  }
+  unsigned alignment = getAlignment(typeConverter.get(),
+                                    cast<PointerType>(op.getPtr().getType()),
+                                    adaptor.getAlignmentAttr());
   if (!typeConverter->convertType(op.getType()))
     return op.emitError("failed to convert compare-exchange result type");
   Value cmpxchg = LLVM::AtomicCmpXchgOp::create(

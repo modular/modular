@@ -893,15 +893,30 @@ kgen.func @atomic_cmpxchg(%ptr: !kgen.pointer<scalar<index>>,
   %4 = pop.atomic.cmpxchg %ptr, %cmp, %new acq_rel monotonic align 16 :
                     !kgen.pointer<scalar<index>>
 
+  // The alignment is that of the pointee, not that of the stack slot.
   %stack_ptr = pop.stack_allocation 1 x scalar<index> align 16 marked
-  // CHECK: llvm.cmpxchg {{.*}} monotonic monotonic <alignment = 16>
+  // CHECK: llvm.cmpxchg {{.*}} monotonic monotonic <alignment = 8>
   %5 = pop.atomic.cmpxchg %stack_ptr, %cmp, %new monotonic monotonic :
                     !kgen.pointer<scalar<index>>
 
-  // CHECK: llvm.cmpxchg weak {{.*}} monotonic monotonic <alignment = 16>
+  // CHECK: llvm.cmpxchg weak {{.*}} monotonic monotonic <alignment = 8>
   %6 = pop.atomic.cmpxchg weak %stack_ptr, %cmp, %new monotonic monotonic :
                     !kgen.pointer<scalar<index>>
 
+  hlcf.return
+}
+
+// The alignment is that of the pointee, not that of the memory that holds the
+// pointer.
+// CHECK-LABEL: kgen.func @atomic_cmpxchg_loaded_ptr
+kgen.func @atomic_cmpxchg_loaded_ptr(%pp: !kgen.pointer<pointer<scalar<si32>>>,
+                                     %cmp: !kgen.scalar<si32>,
+                                     %new: !kgen.scalar<si32>) {
+  // CHECK: llvm.load {{.*}} <alignment = 8> : !llvm.ptr -> !llvm.ptr
+  // CHECK: llvm.cmpxchg {{.*}} monotonic monotonic <alignment = 4>
+  %ptr = pop.load %pp : !kgen.pointer<pointer<scalar<si32>>>
+  %0 = pop.atomic.cmpxchg %ptr, %cmp, %new monotonic monotonic :
+                    !kgen.pointer<scalar<si32>>
   hlcf.return
 }
 
