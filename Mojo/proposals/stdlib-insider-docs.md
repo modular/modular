@@ -138,9 +138,9 @@ aliasing preconditions apply to those methods.
 
 ### `__unsafe_assume_referent_lifetime()` builtin
 
-This builtin provides a reference-based alternative to both raw-pointer
-builtins above and adds an initialization mode for throwing calls. It takes
-a mutable `!lit.ref`, such as `p._mlir_value` for a `MutPointer`, and returns
+This builtin replaces both deprecated raw-pointer builtins above and adds
+an initialization mode for throwing calls. It takes a mutable `!lit.ref`,
+such as `p._mlir_value` for a `MutPointer`, and returns
 an expression for the same address, pointee type, and address space under a
 fresh tracked origin. It does not allocate storage, copy a value, or change
 the address space.

@@ -24,6 +24,14 @@ This version is still a work in progress.
   now evaluated before the right-hand side. The reference's element type also
   provides context for inferred members, as in `box.get() = .gray(level)`.
 
+- Added `__unsafe_assume_referent_lifetime()` for low-level code that
+  initializes storage or takes ownership of an existing value through a
+  mutable reference. Its `initialize_on_success` mode supports in-place
+  construction by a raising call, even for non-`Movable` types. The older
+  `__get_address_as_uninit_lvalue()` and `__get_address_as_owned_value()`
+  builtins still work but now warn; use `initialize` and `take_ownership`,
+  respectively, for their existing lifetime contracts.
+
 ## Library stabilizations
 
 ## Library performance improvements

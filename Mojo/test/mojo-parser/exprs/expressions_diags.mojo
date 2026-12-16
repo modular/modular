@@ -1278,6 +1278,13 @@ def test_var_decl_error():
   var b = a # no secondary error.
   var c = b+1 # no tertiary error.
 
+def deprecated_address_lifetime_builtins(p: Pointer[Int, MutUntrackedOrigin]):
+    # expected-warning @below {{'__get_address_as_uninit_lvalue' is deprecated; use '__unsafe_assume_referent_lifetime' with 'initialize' mode and a mutable '!lit.ref' operand}}
+    __get_address_as_uninit_lvalue(p._get_kgen_pointer()) = 42
+    # expected-warning @below {{'__get_address_as_owned_value' is deprecated; use '__unsafe_assume_referent_lifetime' with 'take_ownership' mode and a mutable '!lit.ref' operand}}
+    _ = __get_address_as_owned_value(p._get_kgen_pointer())
+
+
 def invalid_referent_lifetime(
     p: Pointer[Int, MutUntrackedOrigin], imm_p: Pointer[Int, ImmUntrackedOrigin]
 ):

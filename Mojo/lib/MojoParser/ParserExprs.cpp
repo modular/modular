@@ -1625,6 +1625,17 @@ ParseResult ExprParser::parseMagicFunction(ExprNode *&result) {
       return failure();
   }
 
+  if (nodeKind == ExprNode::kGetAddressAsUninitLValue ||
+      nodeKind == ExprNode::kGetAddressAsOwned) {
+    StringRef mode = nodeKind == ExprNode::kGetAddressAsUninitLValue
+                         ? "initialize"
+                         : "take_ownership";
+    shared.emitWarning(baseLoc)
+        << "'" << spelling
+        << "' is deprecated; use '__unsafe_assume_referent_lifetime' with '"
+        << mode << "' mode and a mutable '!lit.ref' operand";
+  }
+
   result = create<MagicFunctionNode>(
       nodeKind, baseLoc, spelling, internElements<ExprNode *>(subExprs), rpLoc);
   return success();
