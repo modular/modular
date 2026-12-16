@@ -43,6 +43,7 @@
 /bazel/public-patches/llvm-shared.patch @modular/sdlc
 /bazel/public-patches/opentelemetry-cpp-loads.patch @modular/sdlc
 /bazel/public-patches/protobuf-dev-dep.patch @modular/sdlc
+/bazel/public-patches/rules_mojo_test_env_overrides_toolchain.patch @modular/sdlc
 /bazel/public-patches/rules_mypy_exec_types.patch @modular/sdlc
 /bazel/public-patches/rules_mypy_pyi_files.patch @modular/sdlc
 /bazel/public-patches/rules_mypy_transitives.patch @modular/sdlc
