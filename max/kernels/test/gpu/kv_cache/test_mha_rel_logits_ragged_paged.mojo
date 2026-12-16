@@ -409,6 +409,15 @@ def main() raises:
                 ctx,
                 num_partitions=8,
             )
+            # A short biased window on a small decode grid picks its own
+            # split: one partition per key tile of the window.
+            execute_rel_logits_flash_attention_test[
+                window=1024,
+                num_q_heads=12,
+                kv_params=KVCacheStaticParams(num_heads=2, head_size=128),
+                page_size=128,
+                extent=1024,
+            ]([1, 1], [2048, 3000], "decode+window1024+auto_splitk", ctx)
 
             execute_rel_logits_flash_attention_test[
                 window=0,

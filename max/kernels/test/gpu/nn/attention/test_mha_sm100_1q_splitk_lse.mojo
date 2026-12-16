@@ -80,11 +80,14 @@ from nn.attention.gpu.nvidia.sm100.attention_utils import (
 )
 from nn.attention.gpu.nvidia.sm100.dispatch import (
     _bucket_ws,
+    _ws_g_by_cache,
     _ws_g_p_ceiling,
     ws_p_ceiling,
 )
+from nn.attention.operand_masks import RelativeLogitsMask
 from nn.attention.mha_mask import (
     MHAMask,
+    NoView,
     NullMask,
     CausalMask,
     ChunkedMask,
@@ -529,6 +532,11 @@ def _auto_p[
     )
 
 
+def _by_cache(mask: Some[MHAMask], num_keys: UInt32) -> UInt32:
+    """Calls `_ws_g_by_cache` at depth 128, BN 256 and page size 128."""
+    return _ws_g_by_cache[128, 32, 256, 128](mask, num_keys)
+
+
 def main() raises:
     comptime MASK = get_defined_int["FA4_1Q_SPLITK_MASK", 0]()
     comptime DEPTH = get_defined_int["FA4_1Q_SPLITK_DEPTH", 64]()
@@ -583,6 +591,39 @@ def main() raises:
     # An unbounded mask keeps the 8 the ramp asks for at every one of them.
     for rg in [12, 24, 48, 96]:
         assert_equal(_auto_p[SM_COUNT, True](8, rg), 8)
+
+    # A row-biased sliding window halves `base_kpp` (floored at `BN`) over the
+    # widest replay span `window + alignment - 1`, so W=1024 stops at
+    # `ceildiv(1024 + 127, 256) == 5` (snapped to rung 6 on small grids).
+    comptime RL1024 = RelativeLogitsMask[1024]
+    var rl1024 = RL1024(NoView(), NoView(), NoView(), NoView())
+    assert_equal(_by_cache(rl1024, 0), UInt32(0))
+    assert_equal(_by_cache(rl1024, 256), UInt32(1))
+    assert_equal(_by_cache(rl1024, 512), UInt32(2))
+    assert_equal(_by_cache(rl1024, 513), UInt32(3))
+    assert_equal(_by_cache(rl1024, 1024), UInt32(4))
+    assert_equal(_by_cache(rl1024, 1151), UInt32(5))
+    assert_equal(_by_cache(rl1024, 16384), UInt32(5))
+    # End-to-end WS-G bucket + ceiling selection for W=1024 across raw_grid.
+    var by_rl1024 = Int(_by_cache(rl1024, 16384))
+    assert_equal(_auto_p[SM_COUNT, False](by_rl1024, 2), 6)
+    assert_equal(_auto_p[SM_COUNT, False](by_rl1024, 24), 6)
+    assert_equal(_auto_p[SM_COUNT, False](by_rl1024, 32), 4)
+    assert_equal(_auto_p[SM_COUNT, False](by_rl1024, 48), 3)
+    assert_equal(_auto_p[SM_COUNT, False](by_rl1024, 64), 2)
+    # `kpp = max(BN, base_kpp // 2)`: d64 floors at BN=256 (doesn't over-split
+    # below one tile), and a narrower BN=128 keeps kpp=256 instead of doubling.
+    assert_equal(_ws_g_by_cache[64, 32, 256, 128](rl1024, 16384), UInt32(5))
+    assert_equal(_ws_g_by_cache[128, 32, 128, 128](rl1024, 16384), UInt32(5))
+    # Unbounded biased masks and non-biased masks keep `// (512 * depth // 128)`.
+    comptime RL0 = RelativeLogitsMask[0]
+    var rl0 = RL0(NoView(), NoView(), NoView(), NoView())
+    assert_equal(_by_cache(rl0, 1024), UInt32(2))
+    assert_equal(_by_cache(rl0, 4096), UInt32(8))
+    assert_equal(_by_cache(SlidingWindowCausalMask[1024](), 16384), UInt32(2))
+    assert_equal(_by_cache(CausalMask(), 511), UInt32(0))
+    assert_equal(_by_cache(CausalMask(), 4096), UInt32(8))
+    assert_equal(_by_cache(CausalMask(), 16384), UInt32(32))
 
     with DeviceContext() as ctx:
         comptime match MASK:
