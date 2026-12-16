@@ -12,12 +12,10 @@
 # ===----------------------------------------------------------------------=== #
 """Defines a Variant type."""
 
-from std.builtin.rebind import downcast
 from std.format._utils import (
     FormatStruct,
     TypeNames,
 )
-from std.memory import MaybeUninit
 from std.hash.hasher import Hasher
 from std.reflection import call_location
 from std.traits import (
@@ -25,9 +23,7 @@ from std.traits import (
     is_trivially_deinitable,
     is_trivially_movable,
 )
-from ._nicheable import UnsafeNicheable, NicheIndex, UnsafeCustomNicheStorage
 from std.os import abort
-from std.sys import align_of, size_of
 
 # ===----------------------------------------------------------------------=== #
 # Variant Storages
@@ -45,16 +41,8 @@ def _get_type_index[T: AnyType, *Ts: AnyType]() -> Int:
 
 
 trait _VariantStorage(Copyable, Deinitable):
-    """Internal storage backend for `Variant`.
-
-    This trait abstracts over the two concrete storage strategies:
-
-    - `_DefaultVariantStorage`: general discriminated-union storage backed by
-      an MLIR `kgen.variant` allocation with an explicit integer discriminant.
-    - `_NichedOptionalStorage`: niche-optimized storage for two-type variants
-      where one type is `UnsafeNicheable` and the other is zero-sized; encodes
-      the active type in an invalid bit pattern rather than a separate tag byte.
-    """
+    """Internal storage backend for `Variant`, implemented by
+    `_DefaultVariantStorage`."""
 
     def __init__[U: Movable](out self, var value: U):
         """Initializes storage with a value of type `U`."""
@@ -72,9 +60,8 @@ trait _VariantStorage(Copyable, Deinitable):
         """Marks `U` as the active type without writing its value.
 
         Used together with `unsafe_uninitialized` and `unsafe_ptr` to populate
-        storage in place. The caller must emplace a valid `U` (or, for the
-        empty type of a niche-optimized variant, leave the encoded niche
-        untouched) immediately afterwards."""
+        storage in place. The caller must emplace a valid `U` immediately
+        afterwards."""
         ...
 
     def unwrap[U: Movable](deinit self) -> U:
@@ -99,186 +86,6 @@ trait _VariantStorage(Copyable, Deinitable):
         ...
 
 
-trait _NicheStorage(Defaultable, Deinitable):
-    """Internal abstraction over niche backing storage backends."""
-
-    def as_uninit[
-        T: AnyType
-    ](ref self) -> Pointer[MaybeUninit[T], origin_of(self)]:
-        ...
-
-
-struct _DefaultNicheStorage[T: AnyType](
-    Defaultable, not Movable, _NicheStorage
-):
-    """Default niche backing: stores the value in `MaybeUninit[T]`
-    (lowers to `kgen.untagged_union<T>`)."""
-
-    var _memory: MaybeUninit[Self.T]
-
-    @inline(.always)
-    def __init__(out self):
-        self._memory = {}
-
-    def __deinit__(deinit self):
-        self._memory^.unsafe_forget()
-
-    @inline(.always)
-    def as_uninit[
-        U: AnyType
-    ](ref self) -> Pointer[MaybeUninit[U], origin_of(self)]:
-        comptime assert Self.T == U
-        return (
-            Pointer(to=self._memory)
-            .unsafe_bitcast[MaybeUninit[U]]()
-            .unsafe_origin_cast[origin_of(self)]()
-        )
-
-
-struct _CustomNicheStorage[Storage: UnsafeCustomNicheStorage](
-    Defaultable, _NicheStorage
-):
-    """Niche backing that delegates to the user-provided `Storage` type,
-    allowing the nicheable type to control what MLIR type the storage lowers
-    to."""
-
-    var _memory: Self.Storage.NicheStorage
-
-    @inline(.always)
-    def __init__(out self):
-        __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
-
-    @inline(.always)
-    def as_uninit[
-        T: AnyType
-    ](ref self) -> Pointer[MaybeUninit[T], origin_of(self)]:
-        comptime assert (
-            size_of[Self.Storage.NicheStorage]() == size_of[MaybeUninit[T]]()
-        ), "Custom storage must be the same size as Self"
-        comptime assert (
-            align_of[Self.Storage.NicheStorage]() == align_of[MaybeUninit[T]]()
-        ), "Custom storage must have the the same alignment as Self"
-        return (
-            Pointer(to=self._memory)
-            .unsafe_bitcast[MaybeUninit[T]]()
-            .unsafe_origin_cast[origin_of(self)]()
-        )
-
-
-comptime _NicheStorageFor[T: AnyType] = _CustomNicheStorage[T] if conforms_to(
-    T, UnsafeCustomNicheStorage
-) else _DefaultNicheStorage[T]
-
-
-struct _NichedOptionalStorage[T: UnsafeNicheable, EmptyType: AnyType](
-    Copyable,
-    RegisterPassable where conforms_to(T, RegisterPassable),
-    _VariantStorage,
-):
-    """Optimized storage for two-type variants where one type is `UnsafeNicheable`
-    and the other is a zero-sized type with trivial copy, move and destruction
-    (e.g. `NoneType`).
-
-    Instead of storing a discriminant tag, the niche of `T` (an invalid bit
-    pattern) is repurposed to encode the "empty" state, eliminating the extra
-    byte of overhead that `_DefaultVariantStorage` would require."""
-
-    comptime __unsafe_is_trivially_deinitable = is_trivially_deinitable[Self.T]
-    comptime __unsafe_is_trivially_copyable = is_trivially_copyable[Self.T]
-    comptime __unsafe_is_trivially_movable = is_trivially_movable[Self.T]
-
-    var _memory: _NicheStorageFor[Self.T]
-
-    @staticmethod
-    def _check[U: AnyType]():
-        # Copying, moving and destroying this storage never call the empty
-        # type's lifecycle methods.
-        comptime assert _is_empty_type[
-            Self.EmptyType
-        ], "the empty type must be zero-sized and trivial"
-        comptime assert U == Self.T or U == Self.EmptyType, "unexpected type"
-
-    @inline(.always)
-    def __init__(out self):
-        comptime assert (
-            Self.T.niche_count() > 0
-        ), "UnsafeNicheable must specify at least 1 invalid bit pattern"
-        self._memory = {}
-        Self.T.write_niche[index=0](self._memory.as_uninit[Self.T]())
-
-    @inline(.always)
-    def __init__[U: Movable](out self, var value: U):
-        Self._check[U]()
-        comptime if U == Self.T:
-            self._memory = {}
-            self._memory.as_uninit[U]()[].unsafe_write(value^)
-        else:
-            # This is the empty "none" type, which `_check` requires to be
-            # trivial.
-            comptime assert conforms_to(U, Deinitable)
-            _ = value
-            self = Self()
-
-    @inline(.always)
-    def __init__(out self, *, unsafe_uninitialized: Tuple[]):
-        self._memory = {}
-
-    @inline(.always)
-    def unsafe_set_active[U: AnyType](mut self):
-        Self._check[U]()
-        comptime if U != Self.T:
-            # The empty ("none") type is encoded by the niche; the nicheable
-            # type becomes active simply by writing a valid value into it, so
-            # only the empty case needs to stamp the niche here.
-            Self.T.write_niche[index=0](self._memory.as_uninit[Self.T]())
-
-    @inline(.always)
-    def __init__(out self, *, deinit move: Self):
-        comptime assert conforms_to(Self.T, Movable)
-        if move.isa[Self.T]():
-            self = Self(move.unsafe_ptr[Self.T]().unsafe_take_pointee())
-        else:
-            self = Self()
-
-    @inline(.always)
-    def __init__(out self, *, copy: Self):
-        comptime assert conforms_to(Self.T, Copyable)
-        if copy.isa[Self.T]():
-            self = Self(copy.unsafe_ptr[Self.T]()[].copy())
-        else:
-            self = Self()
-
-    @inline(.always)
-    def __deinit__(deinit self):
-        comptime assert conforms_to(Self.T, Deinitable)
-        if self.isa[Self.T]():
-            self._memory.as_uninit[
-                Self.T
-            ]()[].unsafe_ptr().unsafe_deinit_pointee()
-
-    @inline(.always)
-    def isa[U: AnyType](self) -> Bool:
-        Self._check[U]()
-        var niche = Self.T.classify_niche(self._memory.as_uninit[Self.T]())
-        var is_some = niche == .not_a_niche
-        comptime if U == Self.T:
-            return is_some
-        else:
-            return not is_some
-
-    @inline(.always)
-    def unsafe_ptr[U: AnyType](ref self) -> Pointer[U, origin_of(self)]:
-        Self._check[U]()
-        # The niche backing only has a slot for `Self.T`, so address that slot
-        # and bitcast. When `U` is the zero-sized empty type, the slot's
-        # location is still a valid `U` address.
-        return (
-            self._memory.as_uninit[Self.T]()
-            .unsafe_bitcast[U]()
-            .unsafe_origin_cast[origin_of(self)]()
-        )
-
-
 struct _DefaultVariantStorage[*Ts: AnyType](
     Copyable,
     RegisterPassable where Ts.all_conforms_to[RegisterPassable](),
@@ -287,8 +94,7 @@ struct _DefaultVariantStorage[*Ts: AnyType](
     """General-purpose discriminated-union storage for `Variant`.
 
     Stores all possible types in a single MLIR `kgen.variant` allocation and
-    tracks the active type via an integer discriminant. Used whenever the
-    variant types do not qualify for the niche-optimized path."""
+    tracks the active type via an integer discriminant."""
 
     comptime __unsafe_is_trivially_deinitable = Self.Ts.all[
         is_trivially_deinitable
@@ -410,45 +216,6 @@ struct _DefaultVariantStorage[*Ts: AnyType](
             ](storage._get_kgen_pointer())
         }
 
-
-# TODO(MOCO-3653): size_of[T]() == 0 does not work correctly in some cases when
-# an `Optional` is used as a comptime parameter's field.
-comptime _is_empty_type[T: AnyType]: Bool = reflect[
-    T
-].field_count() == 0 and is_trivially_copyable[T] and is_trivially_movable[
-    T
-] and is_trivially_deinitable[
-    T
-]
-"""True if `T` is a zero-sized type with trivial copy, move and destruction
-(i.e. carries no state, like `NoneType`). Used to identify the "empty" type of a
-niche-optimized variant."""
-
-comptime _is_nicheable_pair[T: AnyType, U: AnyType]: Bool = conforms_to(
-    T, UnsafeNicheable
-) and _is_empty_type[U]
-"""True if `T` is `UnsafeNicheable` and `U` is an empty type. Called twice with
-swapped args by `_is_niche_eligible` to handle either ordering."""
-
-comptime _is_niche_eligible[*Ts: AnyType]: Bool = (Ts.length == 2) and (
-    _is_nicheable_pair[Ts[0], Ts[1]] or _is_nicheable_pair[Ts[1], Ts[0]]
-)
-"""True if `Ts` qualifies for niche-optimized storage: exactly two types
-where one is `UnsafeNicheable` and the other is an empty type."""
-
-comptime _NichedStorageFor[*Ts: AnyType] = _NichedOptionalStorage[
-    Ts[0], Ts[1]
-] if conforms_to(Ts[0], UnsafeNicheable) else _NichedOptionalStorage[
-    downcast[Ts[1], UnsafeNicheable], Ts[0]
-]
-"""Resolves to the concrete `_NichedOptionalStorage[T]` for the eligible type,
-regardless of which position the `UnsafeNicheable` type occupies in `Ts`."""
-
-comptime _VariantStorageFor[*Ts: AnyType] = _NichedStorageFor[
-    *Ts
-] if _is_niche_eligible[*Ts] else _DefaultVariantStorage[*Ts]
-"""Selects the storage strategy for `Variant[*Ts]`: niche-optimized storage
-when eligible, falling back to the general discriminant-tagged storage."""
 
 # ===----------------------------------------------------------------------=== #
 # Variant
@@ -577,7 +344,7 @@ struct Variant[*Ts: AnyType](
             implement `Copyable` enable copy semantics for the variant.
     """
 
-    comptime _Storage: _VariantStorage = _VariantStorageFor[*Self.Ts]
+    comptime _Storage: _VariantStorage = _DefaultVariantStorage[*Self.Ts]
 
     comptime __unsafe_is_trivially_deinitable = is_trivially_deinitable[
         Self._Storage
