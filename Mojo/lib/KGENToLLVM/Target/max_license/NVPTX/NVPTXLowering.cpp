@@ -419,7 +419,7 @@ private:
 
 class NVPTXLowering final : public TargetLowering {
 public:
-  const TargetTraits *traits() const override { return &NVPTXTraits::get(); }
+  const TargetTraits *traits() const override { return &getNVPTXTraits(); }
 
   mlir::Type lowerKernelArgToMemory(mlir::Type type) const override {
     return lowerAggregateArgToMemory(type);
