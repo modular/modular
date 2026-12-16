@@ -14,6 +14,7 @@
 
 import functools
 import importlib.util
+import itertools
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -1259,6 +1260,199 @@ def test_qaic_mha_no_cache_short_query_matches_builtin_alignment(
     expected = expected.transpose(0, 2, 1, 3).astype(np.float16)
     np.testing.assert_allclose(
         result.to_numpy(), expected, rtol=5e-2, atol=5e-2
+    )
+
+
+def _ragged_attention_reference(
+    q: np.ndarray, k: np.ndarray, v: np.ndarray, offsets: np.ndarray
+) -> np.ndarray:
+    """Unmasked attention within each sequence, in fp32, at a scale of 1."""
+    expected = np.empty(q.shape, dtype=np.float32)
+    for start, end in itertools.pairwise(offsets):
+        q_f32 = q[start:end].astype(np.float32).transpose(1, 0, 2)
+        k_f32 = k[start:end].astype(np.float32).transpose(1, 0, 2)
+        v_f32 = v[start:end].astype(np.float32).transpose(1, 0, 2)
+        scores = np.einsum("hqd,hkd->hqk", q_f32, k_f32)
+        scores -= scores.max(axis=-1, keepdims=True)
+        weights = np.exp(scores)
+        attn = weights / weights.sum(axis=-1, keepdims=True)
+        expected[start:end] = np.einsum("hqk,hkd->hqd", attn, v_f32).transpose(
+            1, 0, 2
+        )
+    return expected
+
+
+def _ragged_no_cache_declarative(
+    q: TensorValue, k: TensorValue, v: TensorValue, offsets: TensorValue
+) -> TensorValue:
+    """Calls `attention.mha.ragged.no_cache.declarative` at a scale of 1."""
+    return ops.custom(
+        "attention.mha.ragged.no_cache.declarative",
+        device=q.device,
+        values=[
+            q,
+            k,
+            v,
+            offsets,
+            ops.constant(1.0, dtype=DType.float32, device=DeviceRef.CPU()),
+        ],
+        out_types=[TensorType(dtype=q.dtype, shape=q.shape, device=q.device)],
+    )[0].tensor
+
+
+@pytest.mark.parametrize(
+    ("seq_lens", "num_heads", "head_dim", "rms_normalized", "declarative"),
+    [
+        # The Gemma 4 vision tower: 16 heads of 72, which the op pads to 96.
+        ([300, 64, 700], 16, 72, False, False),
+        ([2520], 16, 72, False, False),
+        # A head dimension that needs no padding.
+        ([130, 257], 4, 96, False, False),
+        # Q and K as the tower's RMS norms leave them.
+        ([300, 64, 700], 16, 72, True, False),
+        # The declarative op, which pads in its workspace.
+        ([300, 64, 700], 16, 72, False, True),
+        ([130, 257], 4, 96, False, True),
+    ],
+)
+def test_qaic_mha_ragged_no_cache_null_mask(
+    seq_lens: list[int],
+    num_heads: int,
+    head_dim: int,
+    rms_normalized: bool,
+    declarative: bool,
+) -> None:
+    """Attends within each sequence of a ragged batch, with no mask."""
+    dev = Accelerator(0)
+    total = sum(seq_lens)
+    offsets_np = np.concatenate([[0], np.cumsum(seq_lens)]).astype(np.uint32)
+    rng = np.random.default_rng(seed=29)
+    shape = (total, num_heads, head_dim)
+    q_np, k_np, v_np = (
+        rng.standard_normal(shape).astype(np.float16) for _ in range(3)
+    )
+    if rms_normalized:
+        # Each head vector has an RMS of 1, so the logits spread over about
+        # `sqrt(head_dim)` and the softmax is sharp.
+        q_np, k_np = (
+            (
+                x
+                / np.sqrt(
+                    np.mean(
+                        np.square(x, dtype=np.float32), axis=-1, keepdims=True
+                    )
+                )
+            ).astype(np.float16)
+            for x in (q_np, k_np)
+        )
+    else:
+        # Keep the logits near 1, where the softmax is broad.
+        q_np /= np.float16(np.sqrt(head_dim))
+
+    dev_ref = DeviceRef.from_device(dev)
+    tensor_type = TensorType(dtype=DType.float16, shape=shape, device=dev_ref)
+    input_types = [
+        tensor_type,
+        tensor_type,
+        tensor_type,
+        TensorType(DType.uint32, [len(seq_lens) + 1], device=dev_ref),
+    ]
+    if not declarative:
+        input_types.append(TensorType(DType.uint32, [], device=DeviceRef.CPU()))
+    with Graph(
+        "qaic_mha_ragged_no_cache_null_mask", input_types=input_types
+    ) as graph:
+        q, k, v, offsets = (x.tensor for x in graph.inputs[:4])
+        if declarative:
+            graph.output(_ragged_no_cache_declarative(q, k, v, offsets))
+        else:
+            graph.output(
+                kernels.flash_attention_ragged_gpu(
+                    q,
+                    k,
+                    v,
+                    input_row_offsets=offsets,
+                    max_seq_len=graph.inputs[4],
+                    mask_variant=MHAMaskVariant.NULL_MASK,
+                    scale=1.0,
+                )
+            )
+
+    model = InferenceSession(devices=[dev]).load(graph)
+    args = [
+        Buffer.from_numpy(q_np).to(dev),
+        Buffer.from_numpy(k_np).to(dev),
+        Buffer.from_numpy(v_np).to(dev),
+        Buffer.from_numpy(offsets_np).to(dev),
+    ]
+    if not declarative:
+        args.append(Buffer.from_numpy(np.array(max(seq_lens), dtype=np.uint32)))
+    # The second run gets device memory that the first run used.
+    results = [model.execute(*args)[0] for _ in range(2)]
+    if declarative:
+        # One launch for every image, with the padding inside it.
+        assert launches_for_one_execute(model.execute, args, [dev]) == 1
+
+    expected = _ragged_attention_reference(q_np, k_np, v_np, offsets_np)
+    for result in results:
+        assert isinstance(result, Buffer)
+        np.testing.assert_allclose(
+            result.to_numpy(),
+            expected.astype(np.float16),
+            rtol=5e-2,
+            atol=5e-2,
+        )
+
+
+def test_qaic_mha_ragged_no_cache_declarative_graph_blob(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Launches two chained declarative ragged attentions as one graph blob.
+
+    Each one pads in its workspace and waits at its own barriers.
+    """
+    seq_lens, num_heads, head_dim = [300, 64, 700], 16, 72
+    dev = Accelerator(0)
+    total = sum(seq_lens)
+    offsets_np = np.concatenate([[0], np.cumsum(seq_lens)]).astype(np.uint32)
+    rng = np.random.default_rng(seed=31)
+    shape = (total, num_heads, head_dim)
+    q_np, k_np, v_np = (
+        rng.standard_normal(shape).astype(np.float16) for _ in range(3)
+    )
+    q_np /= np.float16(np.sqrt(head_dim))
+
+    dev_ref = DeviceRef.from_device(dev)
+    tensor_type = TensorType(dtype=DType.float16, shape=shape, device=dev_ref)
+    with Graph(
+        "qaic_mha_ragged_no_cache_declarative_graph_blob",
+        input_types=[
+            tensor_type,
+            tensor_type,
+            tensor_type,
+            TensorType(DType.uint32, [len(seq_lens) + 1], device=dev_ref),
+        ],
+    ) as graph:
+        q, k, v, offsets = (x.tensor for x in graph.inputs)
+        first = _ragged_no_cache_declarative(q, k, v, offsets)
+        graph.output(_ragged_no_cache_declarative(first, k, v, offsets))
+
+    monkeypatch.setenv("MODULAR_MAX_DEBUG_GRAPH_BLOB_MAX_CALLS", "8")
+    model = InferenceSession(devices=[dev]).load(graph)
+    args = [
+        Buffer.from_numpy(x).to(dev) for x in (q_np, k_np, v_np, offsets_np)
+    ]
+    result = model.execute(*args)[0]
+    assert launches_for_one_execute(model.execute, args, [dev]) == 1
+
+    # The second attention reads the first one's fp16 result.
+    first_np = _ragged_attention_reference(q_np, k_np, v_np, offsets_np)
+    expected = _ragged_attention_reference(
+        first_np.astype(np.float16), k_np, v_np, offsets_np
+    )
+    assert isinstance(result, Buffer)
+    np.testing.assert_allclose(
+        result.to_numpy(), expected.astype(np.float16), rtol=5e-2, atol=5e-2
     )
 
 
