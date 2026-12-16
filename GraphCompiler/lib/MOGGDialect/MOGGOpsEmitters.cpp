@@ -594,28 +594,23 @@ LogicalResult IndexReshapeOp::emitMojo(EmitMojoState &state) {
 }
 
 LogicalResult IndexSliceSelectOp::emitMojo(EmitMojoState &state) {
-  // Store-side and per index, like `IndexReshapeOp` above, whose conventions
-  // this follows: statements go through the functor's own builder. The static
+  // Per index, in kernel scope. As for `IndexReshapeOp` above, the static
   // bounds ride as comptime `Coord` params so the primitive folds every
-  // unsliced dim; the in/out shapes ride as runtime `Coord` args -- the
-  // functor's shape-capture fields, or in a foreach the kernel-scope shapes
-  // its closure captures, or an all-static `Coord` built here. The body is
-  // emitted where the primitive's in-slice bit is set, with its argument
-  // bound to the output index.
+  // unsliced dim, and the in/out shapes ride as runtime `Coord` args -- the
+  // kernel-scope shapes the closure captures, or an all-static `Coord` built
+  // here. The body is emitted where the primitive's in-slice bit is set, with
+  // its argument bound to the output index.
   auto primDecl =
       state.registry.lookupPrimitive(IndexSliceSelectOp::getOperationName());
   ASSERT_STREAM(primDecl, "Primitive not found for "
                               << IndexSliceSelectOp::getOperationName());
   MojoValue primitive(primitiveMojoName(primDecl));
 
-  // Inside the epilogue functor, `output()` is the functor body being
-  // emitted.
   MojoBuilder &builder = *state.file;
 
   SmallVector<MojoValue> args = {state.getMojoValueFor(getIndex())};
-  // The shapes are already `Coord` values: functor shape-capture fields, or
-  // kernel-scope `!mogg.shape` Coords a foreach closure captures. A static
-  // shape (no captures) is built here.
+  // The shapes are already `Coord` values: kernel-scope `!mogg.shape` Coords
+  // the closure captures. A static shape (no captures) is built here.
   if (getDynamicShapes().empty()) {
     args.push_back(
         builder.var(state.getShapeAsCoordMojoValue(getInShape(), {})));
@@ -1314,8 +1309,8 @@ static FailureOr<unsigned> fusedRegionRank(Operation *op, Value shape) {
 /// The `Coord` type a fused-region op's `$shape` operand has, spelled from
 /// the feeding `shape.create`'s static/dynamic split: static dims as
 /// `layout.ComptimeInt[n]`, dynamic ones as `Int`. The functor's shape-
-/// capture fields carry it so the reshape/slice-select primitives the body
-/// calls see the split in the field's own type.
+/// capture fields carry it so the reshape primitive the body calls sees the
+/// split in the field's own type.
 static FailureOr<MojoValue> fusedRegionShapeCoordType(Operation *op,
                                                       Value shape) {
   auto shapeCreate = shape.getDefiningOp<ShapeCreateOp>();
@@ -2929,8 +2924,8 @@ LogicalResult TensorCreateEpilogueOp::emitMojo(EmitMojoState &state) {
 
   // A `_LegacyComputeOutput` slot (`Some[Output & Fused &
   // _LegacyComputeOutput]`) gets a compute lambda only when `MAPToMOGG` could
-  // build one, which it marks by yielding. Otherwise (a cast, reshape, or
-  // multi-store epilogue) the slot is downgraded to a store fusion.
+  // build one, which it marks by yielding. Otherwise (a cast or reshape) the
+  // slot is downgraded to a store fusion.
   bool isComputeOutputSlot =
       getContract() &&
       bitEnumContainsAny(getContract()->getAccess(),

@@ -343,6 +343,24 @@ kgen.func @union_unwrap_struct_with_trailing_bool(%arg0: !pop.union<struct<(i8, 
   hlcf.return %0 : !kgen.struct<(i8, i1)>
 }
 
+// A bool member has its memory type, `i8`.
+// CHECK-LABEL: @union_wrap_bool
+kgen.func @union_wrap_bool(%arg0: !kgen.scalar<bool>) -> !pop.union<scalar<bool>, scalar<si32>> {
+  // CHECK:      %[[B:.*]] = llvm.zext %arg0 : i1 to i8
+  // CHECK:      llvm.store %[[B]], %{{.*}} : i8, !llvm.ptr
+  %0 = pop.union.wrap %arg0 : !kgen.scalar<bool> as <scalar<bool>, scalar<si32>>
+  hlcf.return %0 : !pop.union<scalar<bool>, scalar<si32>>
+}
+
+// CHECK-LABEL: @union_unwrap_bool
+kgen.func @union_unwrap_bool(%arg0: !pop.union<scalar<bool>, scalar<si32>>) -> !kgen.scalar<bool> {
+  // CHECK:      %[[BYTE:.*]] = llvm.load %{{.*}} range<i8, 0, 2> : !llvm.ptr -> i8
+  // CHECK:      %[[B:.*]] = llvm.trunc %[[BYTE]] overflow<nuw> : i8 to i1
+  // CHECK:      llvm.return %[[B]] : i1
+  %0 = pop.union.unwrap %arg0 : <scalar<bool>, scalar<si32>> as !kgen.scalar<bool>
+  hlcf.return %0 : !kgen.scalar<bool>
+}
+
 // Same regression, compile-time-constant path. 170 = 0xAA = -86 as i8.
 // CHECK-LABEL: @union_constant_struct_with_trailing_bool
 kgen.func @union_constant_struct_with_trailing_bool() -> !pop.union<struct<(i8, i1)>> {

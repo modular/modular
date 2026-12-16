@@ -45,11 +45,11 @@ from qaic_max import NPUExecutionConfiguration
 
 from builtin_kernels.qaic.rms_norm import NUM_COMPUTE_THREADS
 from builtin_kernels.qaic.utils import (
-    DMAOps,
     DRAGONFLY_NUM_CORES,
     global_barrier,
     read_cycle_counter,
 )
+from qaic_std.dma import DMAOps
 from qaic_std.sync import sync_hvx_threads
 from qaic_std.target import npu_core_idx, npu_thread_idx
 from qaic_std.vtcm import VTCMAllocator

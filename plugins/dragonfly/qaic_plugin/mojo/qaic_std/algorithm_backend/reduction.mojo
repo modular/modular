@@ -49,7 +49,7 @@ def _reduce_generator_npu[
     output_0_fn: OutputFnType,
     reduce_function: ReduceFnType,
 ):
-    """Reduce on NPU using sequential SIMD accumulate (no warp shuffles).
+    """Reduces on NPU using sequential SIMD accumulate (no warp shuffles).
 
     NPU reduction strategy: Load data in HVX-width SIMD chunks, accumulate
     into SIMD registers, reduce the final SIMD vector to scalar, then handle

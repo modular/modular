@@ -89,20 +89,15 @@ from layout.layout import Layout
 from extensibility import (
     Fused,
     Input,
-    InputTensor,
     InputVariadicTensors,
     MutableInput,
     Output,
-    OutputTensor,
     OutputVariadicTensors,
     Storable,
     StoreAccess,
     Tensor,
     TensorTuple,
     TileTensorable,
-)
-from extensibility import (
-    _MutableInputTensor as MutableInputTensor,
 )
 from extensibility import (
     _MutableInputVariadicTensors as MutableInputVariadicTensors,

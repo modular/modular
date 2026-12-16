@@ -469,11 +469,11 @@ def DecomposeComposites
     : Pass<"mo-decompose-composites", "GraphOp"> {
   let summary = "Replace each composite no kernel implements with its parts.";
   let description = [{
-    Runs right before `mo-to-map`, after the patterns that fuse composites
-    with their neighbors. A composite that has no kernel registered for its
-    device becomes the ops it is made of, so the graph compiler fuses them and
-    generates its kernel. A composite a target implements, as plugins do for
-    rms_norm, keeps running that kernel.
+    Runs at the end of the MO pipeline, after the patterns that fuse
+    composites with their neighbors. A composite that has no kernel
+    registered for its device becomes the ops it is made of, so the graph
+    compiler fuses them and generates its kernel. A composite a target
+    implements, as plugins do for rms_norm, keeps running that kernel.
   }];
 
   let dependentDialects = [

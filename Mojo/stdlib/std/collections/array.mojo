@@ -761,9 +761,9 @@ struct Array[T: AnyType, length: Int](
             # `Pointer.unsafe_deinit_pointee_with` since `Pointer` is
             # bound on `T: AnyType` but `Array` has `T: Movable`.
             deinit_func(
-                __get_address_as_owned_value(
-                    self.unsafe_ptr().unsafe_offset(idx)._get_kgen_pointer()
-                )
+                __unsafe_assume_referent_lifetime[
+                    __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+                ](self.unsafe_ptr().unsafe_offset(idx)._mlir_value)
             )
 
     @inline(.always)

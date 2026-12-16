@@ -1686,3 +1686,40 @@ def comptime_match_literal_binding[x: Int]():
         case_callee[y]()
     case _:
         case_callee[1]()
+
+
+# Related to MOCO-5563
+# CHECK-LABEL: lit.fn @"match_redundant_case
+def match_redundant_case(a: Int) -> Int:
+    # CHECK:      hlcf.match {
+    # CHECK:        hlcf.if
+    # CHECK-NEXT:     hlcf.yield
+    # CHECK-NEXT:   } else {
+    # CHECK-NEXT:     hlcf.match.next
+    # CHECK-NEXT:   }
+    # CHECK:        hlcf.match.complete
+    # CHECK-NEXT: }
+    # CHECK-NEXT: case {
+    # CHECK-NEXT:   hlcf.match.next
+    # CHECK-NEXT: }
+    # CHECK-NEXT: case {
+    # CHECK:        hlcf.if
+    # CHECK-NEXT:     hlcf.yield
+    # CHECK-NEXT:   } else {
+    # CHECK-NEXT:     hlcf.match.next
+    # CHECK-NEXT:   }
+    # CHECK:        hlcf.match.complete
+    # CHECK-NEXT: } else {
+    # CHECK-NEXT:   hlcf.yield
+    # CHECK-NEXT: }
+    var t = 0
+    # expected-warning @+1 {{'match' is not exhaustive; add a '_' case}}
+    match a:
+    case -1:
+        t = 1
+    # expected-warning @+1 {{case is unreachable; '-1' is already covered by a previous case}}
+    case -1:
+        t = 2
+    case 3:
+        t = 3
+    return t

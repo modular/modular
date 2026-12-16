@@ -57,7 +57,8 @@ from builtin_kernels.qaic.matmul.epilogue import (
     EpilogueStore,
     matmul_no_epilogue,
 )
-from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES, DMAOps
+from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 from builtin_kernels.qaic.mxfp6 import (
     compress_fp16_d32_weights_tensor_to_mxfp6,
     decompress_tensor_mxfp6_to_fp16_multi_thread_kernel,

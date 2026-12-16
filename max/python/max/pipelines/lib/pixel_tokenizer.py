@@ -142,10 +142,6 @@ class PipelineClassName(str, Enum):
     FLUX2_KLEIN = "Flux2KleinPipeline"
     ZIMAGE = "ZImagePipeline"
     IDEOGRAM4 = "Ideogram4Pipeline"
-    WAN = "WanPipeline"
-    WAN_I2V = "WanImageToVideoPipeline"
-    QWEN_IMAGE_EDIT = "QwenImageEditPipeline"
-    QWEN_IMAGE_EDIT_PLUS = "QwenImageEditPlusPipeline"
 
     @classmethod
     def from_class_name(cls, class_name: str) -> PipelineClassName:
@@ -754,22 +750,6 @@ class PixelGenerationTokenizer(
 
         # Extract input image from request content (takes precedence over input_image parameter)
         input_image = self._retrieve_image(request) or input_image
-        # A Wan model compiles for text-to-video or for image-to-video, not
-        # both, so the other input set fails in the model worker.
-        # TI2V-5B runs as WanPipeline; its image conditioning isn't built.
-        if self._pipeline_class_name is PipelineClassName.WAN and (
-            input_image is not None
-        ):
-            raise InputError(
-                "This model is text-to-video and doesn't accept an input image."
-            )
-        if self._pipeline_class_name is PipelineClassName.WAN_I2V and (
-            input_image is None
-        ):
-            raise InputError(
-                "This model is image-to-video and requires an input_image."
-            )
-
         # Resolve generation options. Shared (modality-agnostic) fields are
         # read from whichever modality block the request carries; image-only
         # fields (e.g., secondary_prompt, num_images) come from the image
@@ -803,21 +783,10 @@ class PixelGenerationTokenizer(
                 "falling back to standard generation."
             )
 
-        if self._pipeline_class_name in (
-            PipelineClassName.WAN,
-            PipelineClassName.WAN_I2V,
-        ):
-            # Wan uses classical CFG: diffusers enables it whenever
-            # guidance_scale > 1.0, with an empty-string negative prompt as
-            # the standard "unconditional" conditioning.
-            do_true_cfg = guidance_scale > 1.0
-            if do_true_cfg and negative_prompt_resolved is None:
-                negative_prompt_resolved = ""
-        else:
-            do_true_cfg = (
-                pixel_options.true_cfg_scale > 1.0
-                and negative_prompt_resolved is not None
-            )
+        do_true_cfg = (
+            pixel_options.true_cfg_scale > 1.0
+            and negative_prompt_resolved is not None
+        )
 
         # 1. Tokenize prompts
         # Convert input_image to list format for _generate_tokens_ids

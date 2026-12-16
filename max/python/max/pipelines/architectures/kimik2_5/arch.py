@@ -47,21 +47,14 @@ kimik2_5_arch = SupportedArchitecture(
     config=KimiK2_5Config,
     tool_parser="kimik2_5",
     reasoning_parser="kimik2_5",
-    # Its language model is DeepseekV3's, whose Eagle3 drafts it takes too.
     # Its DFlash draft runs MHA over an MLA target, sharded like it.
     draft_architectures={
-        "eagle": {
-            "Eagle3DeepseekV2ForCausalLM": "Eagle3DeepseekV3DraftModel",
-            "LlamaForCausalLMEagle3": "Eagle3MHADeepseekV3DraftModel",
-        },
         "dflash": {
             "DFlashDraftModel": "DFlashKimiK25DraftModel",
             "LlamaForCausalLM": "DFlashKimiK25DraftModel",
         },
     },
     spec_decode_graph_names={
-        "Eagle3DeepseekV3DraftModel": "eagle3_kimik25_graph",
-        "Eagle3MHADeepseekV3DraftModel": "eagle3_mha_kimik25_graph",
         "dflash": "unified_dflash_kimi_k25_graph",
     },
 )

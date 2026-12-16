@@ -456,8 +456,7 @@ def MojoHAL_DeviceContext_enqueueCopyToDevice(
     # Host-to-device copy (cuMemcpyHtoD): `dst` is a device address, `src` a
     # raw host pointer. Wrap the device address as a non-owning buffer so the
     # plugin's typed copy entry handles pageable host memory correctly.
-    # Zero-sized copies are no-ops (legacy semantics); the pointers may be
-    # null, which the plugin rejects.
+    # Zero-sized copies are no-ops (legacy semantics).
     if byte_size == 0:
         return None
     try:
@@ -479,8 +478,7 @@ def MojoHAL_DeviceContext_enqueueCopyFromDevice(
     byte_size: UInt64,
 ) abi(.c) -> _CString[]:
     # Device-to-host copy: `dst` is a raw host pointer, `src` a  device
-    # address. Zero-sized copies are no-ops (legacy semantics); the
-    # pointers may be null, which the plugin rejects.
+    # address. Zero-sized copies are no-ops (legacy semantics).
     if byte_size == 0:
         return None
     try:
@@ -502,8 +500,7 @@ def MojoHAL_DeviceContext_enqueueSetMemory(
     value: UInt64,
     value_size: UInt64,
 ) abi(.c) -> _CString[]:
-    # Zero-sized memsets are no-ops (legacy semantics); `dst` may be null,
-    # which the plugin rejects.
+    # Zero-sized memsets are no-ops (legacy semantics).
     if byte_size == 0:
         return None
     try:

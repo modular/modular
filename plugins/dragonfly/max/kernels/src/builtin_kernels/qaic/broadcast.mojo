@@ -88,7 +88,7 @@ struct DistributedBroadcast:
         signal_buffers: TensorTuple[*Sigs],
         dev_ctxs_input: DeviceContextArray[_, _],
     ) raises:
-        """Broadcast `input` from the `root` rank to every rank's output.
+        """Broadcasts `input` from the `root` rank to every rank's output.
 
         Args:
             outputs: Per-device output tensors (each receives the root's data).

@@ -18,7 +18,7 @@ from typing import Any
 
 import numpy as np
 from max import functional as F
-from max.driver import CPU, Device
+from max.driver import CPU, Buffer, Device, float32_array_to_buffer
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn import Module
@@ -30,20 +30,21 @@ from max.pipelines.architectures.dspark_qwen3.dspark_qwen3 import (
 from max.tensor import default_device, default_dtype
 
 
-def load_random_weights(module: Module[..., Any], seed: int) -> None:
-    """Fills every parameter of ``module`` with small random values."""
+def random_weights(
+    module: Module[..., Any], seed: int, *, prefix: str = ""
+) -> dict[str, Buffer]:
+    """Builds small random host weights matching each parameter's dtype."""
     rng = np.random.default_rng(seed)
-    module.load_state_dict(
-        {
-            name: rng.standard_normal(
-                [int(d) for d in param.shape], dtype=np.float32
-            )
-            * 0.05
-            for name, param in module.parameters
-        },
-        strict=True,
-        auto_cast=True,
-    )
+    cpu = CPU()
+    return {
+        f"{prefix}{name}": float32_array_to_buffer(
+            rng.standard_normal([int(d) for d in param.shape], dtype=np.float32)
+            * 0.05,
+            dtype=param.dtype,
+            device=cpu,
+        )
+        for name, param in module.parameters
+    }
 
 
 def draft_config(

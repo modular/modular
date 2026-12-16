@@ -37,7 +37,7 @@ from builtin_kernels.qaic.mxfp8 import (
     MXFP8_MIN_FOLDED_SCALE_BYTE,
     MXFP8_NUM_BYTES_PER_CHUNK,
 )
-from builtin_kernels.qaic.utils import DMAOps
+from qaic_std.dma import DMAOps
 from qaic_std.qshim import qshim_get_base_vtcm_addr
 from qaic_std.sync import _syncht
 from qaic_std.target import npu_core_idx, npu_thread_idx

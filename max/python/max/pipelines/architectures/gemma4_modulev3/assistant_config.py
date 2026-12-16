@@ -58,7 +58,10 @@ class Gemma4AssistantConfig:
     """
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
-    SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"bfloat16"}
+    SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
+        "bfloat16",
+        "float16",
+    }
 
     backbone_hidden_size: int = 5376
     """Hidden dimension of the target (backbone) model."""
@@ -148,12 +151,14 @@ class Gemma4AssistantConfig:
         huggingface_config: AutoConfig,
         *,
         backbone_hidden_size: int,
+        dtype: DType,
     ) -> Self:
         """Builds the assistant's config from its checkpoint's.
 
         Args:
             huggingface_config: The assistant checkpoint's config.
             backbone_hidden_size: The target's hidden size.
+            dtype: The dtype of the assistant's weights and activations.
         """
         text_config = getattr(
             huggingface_config, "text_config", huggingface_config
@@ -173,6 +178,7 @@ class Gemma4AssistantConfig:
         num_hidden_layers = tc["num_hidden_layers"]
         hidden_activation = tc.get("hidden_activation", "gelu_pytorch_tanh")
         return cls(
+            dtype=dtype,
             backbone_hidden_size=backbone_hidden_size,
             hidden_size=tc["hidden_size"],
             num_hidden_layers=num_hidden_layers,

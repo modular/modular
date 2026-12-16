@@ -74,6 +74,7 @@ from qaic_std.qshim import (
     qshim_linear_udma_submit,
     qshim_udma_wait,
     QShimUdmaDescCommonAttrs,
+    to_aic_jit_ptr,
 )
 from qaic_std.hmx import (
     hmx_flat_dims_yd,
@@ -143,9 +144,9 @@ def crouton_roundtrip_kernel(
         var at = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h = qshim_linear_udma_submit(
             thread_id,
-            inp_ptr,
+            to_aic_jit_ptr(inp_ptr),
             UInt32(data_bytes),
-            inp_vtcm,
+            to_aic_jit_ptr(inp_vtcm),
             Pointer(to=at),
             True,
             Pointer(to=st),
@@ -181,9 +182,9 @@ def crouton_roundtrip_kernel(
         var at = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h = qshim_linear_udma_submit(
             thread_id,
-            out_vtcm,
+            to_aic_jit_ptr(out_vtcm),
             UInt32(data_bytes),
-            out_ptr,
+            to_aic_jit_ptr(out_ptr),
             Pointer(to=at),
             True,
             Pointer(to=st),
@@ -237,9 +238,9 @@ def crouton_via_ddr_kernel(
         var at = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h = qshim_linear_udma_submit(
             thread_id,
-            inp_ptr,
+            to_aic_jit_ptr(inp_ptr),
             UInt32(data_bytes),
-            inp_vtcm,
+            to_aic_jit_ptr(inp_vtcm),
             Pointer(to=at),
             True,
             Pointer(to=st),
@@ -264,9 +265,9 @@ def crouton_via_ddr_kernel(
         var at = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h_out = qshim_linear_udma_submit(
             thread_id,
-            crouton_vtcm,
+            to_aic_jit_ptr(crouton_vtcm),
             UInt32(crouton_bytes),
-            crouton_ddr_ptr,
+            to_aic_jit_ptr(crouton_ddr_ptr),
             Pointer(to=at),
             True,
             Pointer(to=st),
@@ -274,9 +275,9 @@ def crouton_via_ddr_kernel(
         _ = qshim_udma_wait(h_out)
         var h_in = qshim_linear_udma_submit(
             thread_id,
-            crouton_ddr_ptr,
+            to_aic_jit_ptr(crouton_ddr_ptr),
             UInt32(crouton_bytes),
-            crouton2_vtcm,
+            to_aic_jit_ptr(crouton2_vtcm),
             Pointer(to=at),
             True,
             Pointer(to=st),
@@ -301,9 +302,9 @@ def crouton_via_ddr_kernel(
         var at = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h = qshim_linear_udma_submit(
             thread_id,
-            out_vtcm,
+            to_aic_jit_ptr(out_vtcm),
             UInt32(data_bytes),
-            out_ptr,
+            to_aic_jit_ptr(out_ptr),
             Pointer(to=at),
             True,
             Pointer(to=st),
@@ -323,7 +324,7 @@ def count_mismatches(
     size: Int,
     max_to_print: Int = 5,
 ) -> Int:
-    """Count elements that differ at all (the round trip must be exact)."""
+    """Counts elements that differ at all (the round trip must be exact)."""
     var mismatches = 0
     for i in range(size):
         if actual[i] != expected[i]:

@@ -22,7 +22,10 @@ from max.nn.legacy.transformer.transformer import captures_by_device
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.speculative.block_driver import BlockBatch
 from max.pipelines.speculative.driver import SequentialBatch
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+    always_takes_prefill_rows,
+)
 from max.pipelines.speculative.spec_target import DistributedVerify, Verified
 
 if TYPE_CHECKING:
@@ -106,4 +109,5 @@ ADAPTER = TargetAdapter(
     primary_kv=PRIMARY_KV,
     verify=verify,
     ep_input_tree=ep_input_tree,
+    verify_takes_prefill_rows=always_takes_prefill_rows,
 )

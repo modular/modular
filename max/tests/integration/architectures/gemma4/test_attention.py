@@ -246,25 +246,29 @@ def _cosine_similarity(a: torch.Tensor, b: torch.Tensor) -> float:
 
 
 def assert_fp8_matches_bf16(
-    bf16_compiled: CompiledAttention,
+    text_config: Gemma4TextConfig,
+    attention_weights: dict[str, torch.Tensor],
     fp8_compiled: CompiledAttention,
     input_tensor: torch.Tensor,
     device: Device,
     layer_idx: int,
     head_dim_for_log: int,
 ) -> None:
-    """Shared helper: execute the bf16 reference and fp8 paths on the same
-    inputs from already-compiled attention graphs; assert cosine >= 0.99.
+    """Shared helper: execute the fp8 path against the bf16 PyTorch reference
+    on the same inputs; assert cosine >= 0.99.
 
-    The bf16 reference uses the dtype = MAX_DTYPE cache (= bf16). The fp8
-    path uses `cache_dtype=float8_e4m3fn` + per-block fp32 scales at
-    granularity=64 (production Gemma4 wiring).  Both paths use
-    `rope.interleaved=False` (the trained Gemma4 RoPE convention).
+    Comparing against PyTorch avoids compiling a second MAX bf16 graph in the
+    fp8 shards (``test_attention_local`` and ``test_attention_global`` already
+    verify the MAX bf16 path against PyTorch).
     """
-    bf16_out = execute_max_attention(bf16_compiled, input_tensor, device)
+    bf16_t = (
+        generate_torch_outputs(
+            text_config, input_tensor, attention_weights, layer_idx=layer_idx
+        )
+        .squeeze(0)
+        .to(torch.float32)
+    )
     fp8_out = execute_max_attention(fp8_compiled, input_tensor, device)
-
-    bf16_t = from_dlpack(bf16_out).to(torch.float32)
     fp8_t = from_dlpack(fp8_out).to(torch.float32)
     cos = _cosine_similarity(bf16_t, fp8_t)
     max_abs_diff = float((bf16_t - fp8_t).abs().max())
@@ -280,7 +284,7 @@ def assert_fp8_matches_bf16(
 
 
 # ---------------------------------------------------------------------------
-# BF16 compiled fixtures (shared by bf16 tests and as baselines for fp8)
+# BF16 compiled fixtures (used by bf16 tests)
 # ---------------------------------------------------------------------------
 
 
@@ -427,14 +431,15 @@ def test_attention_global(
 
 def test_attention_native_fp8_matches_bf16_local(
     text_config: Gemma4TextConfig,
-    compiled_local_bf16: CompiledAttention,
+    attention_weights_local: dict[str, torch.Tensor],
     compiled_local_native_fp8: CompiledAttention,
     input_tensor: torch.Tensor,
     device: Device,
 ) -> None:
     """Native pure-fp8 (no scales) sliding (head_dim=256) layer vs bf16."""
     assert_fp8_matches_bf16(
-        compiled_local_bf16,
+        text_config,
+        attention_weights_local,
         compiled_local_native_fp8,
         input_tensor,
         device,
@@ -445,14 +450,15 @@ def test_attention_native_fp8_matches_bf16_local(
 
 def test_attention_native_fp8_matches_bf16_global(
     text_config: Gemma4TextConfig,
-    compiled_global_bf16: CompiledAttention,
+    attention_weights_global: dict[str, torch.Tensor],
     compiled_global_native_fp8: CompiledAttention,
     input_tensor: torch.Tensor,
     device: Device,
 ) -> None:
     """Native pure-fp8 (no scales) global (head_dim=512) layer vs bf16."""
     assert_fp8_matches_bf16(
-        compiled_global_bf16,
+        text_config,
+        attention_weights_global,
         compiled_global_native_fp8,
         input_tensor,
         device,

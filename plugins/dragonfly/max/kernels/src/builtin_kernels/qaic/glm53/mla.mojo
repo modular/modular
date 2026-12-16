@@ -96,7 +96,8 @@ from ..attention.mha_ragged_paged import (
     sparse_decode_cores_per_unit,
 )
 from ..rope_split_store import _rms_inv, rope_rows
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from qaic_std.dma import DMAOps
 from .common import (
     DMA_THREAD,
     NUM_COMPUTE_THREADS,
@@ -600,7 +601,7 @@ def mla_rope_q_body[
         var n = min(tile, tokens[1] - t0)
         if tid == DMA_THREAD:
             _ = DMAOps.wait(
-                DMAOps.submit_2d(
+                DMAOps.submit_2d_unsafe(
                     tid,
                     q.unsafe_offset(
                         t0 * heads * qk + qk - rope_dim
@@ -638,7 +639,7 @@ def mla_rope_q_body[
 
         if tid == DMA_THREAD:
             _ = DMAOps.wait(
-                DMAOps.submit_2d(
+                DMAOps.submit_2d_unsafe(
                     tid,
                     out_v.unsafe_bitcast[UInt8](),
                     q_latent.unsafe_offset(

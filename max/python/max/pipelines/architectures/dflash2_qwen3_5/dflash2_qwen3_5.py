@@ -18,7 +18,7 @@ candidate-path selector that keeps ``selector_top_k`` tokens at every block
 position and traces one coherent path through them. Everything else — the
 ``fc``/``hidden_norm`` tap fusion, the KV materialization from target hidden
 states, the windowed non-causal block forward — is the v1 body and is shaped
-exactly like :class:`~..dflash_llama3.DFlashLlama3`.
+exactly like :class:`~..dflash_llama3.DFlashLlama3Draft`.
 
 The drafter ships no ``embed_tokens`` and no ``lm_head``: both are borrowed
 from the target, so both slots stay ``None`` until the unified spec-decode

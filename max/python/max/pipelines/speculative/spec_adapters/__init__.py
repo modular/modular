@@ -129,7 +129,6 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
     ),
     "Glm5NextForConditionalGeneration_ModuleV3": ".glm5_next.spec_adapters",
     "GlmMoeDsaForCausalLM": ".glm5_1_modulev3.spec_adapters",
-    "GraniteForCausalLM": ".llama3.spec_adapters",
     "GraniteForCausalLM_ModuleV3": ".llama3_modulev3.spec_adapters",
     "HYV4ForCausalLM": ".hy_v4.spec_adapters",
     "HYV4ForCausalLM_ModuleV3": ".hy_v4.spec_adapters",

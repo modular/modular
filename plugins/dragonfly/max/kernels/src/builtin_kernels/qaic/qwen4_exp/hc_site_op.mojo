@@ -35,7 +35,8 @@ from qaic_std.vtcm import VTCMAllocator
 from .._device import DRAGONFLY
 from ..glm53.layer_common import F16Ptr, U8Ptr
 from ..mxfp6 import MXFP6_BLOCK_SIZE, MXFP6_NUM_BYTES_PER_CHUNK
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES
+from ..utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 from .hc_site import (
     HC_DECODE_MAX_ROWS,
     DRAGONFLY_HC_READ_FUSED,

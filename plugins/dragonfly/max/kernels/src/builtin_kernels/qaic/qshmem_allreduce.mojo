@@ -156,12 +156,8 @@ from qaic_std.target import (
 from qaic_std.sync import sync_hvx_threads
 from qaic_max.sync import sync_hvx_threads_across_nsps
 from ._device import DRAGONFLY
-from .utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-    read_cycle_counter,
-)
+from .utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, read_cycle_counter
+from qaic_std.dma import DMAOps
 from .qccl_comms import (
     _QCCL_MAX_RANKS,
     _collective_group_base,
@@ -408,7 +404,10 @@ per-call sequence number, not a bare flag (see
 `qshmem_allreduce_1stage_kernel`).
 """
 
-comptime _AR_SIGNAL_LEVEL_WORDS: Int = 4096 // 4 // 2
+comptime _AR_SIGNAL_BUF_BYTES: UInt64 = 4096
+"""Size of one rank's SIGNAL region."""
+
+comptime _AR_SIGNAL_LEVEL_WORDS: Int = Int(_AR_SIGNAL_BUF_BYTES) // 4 // 2
 """SIGNAL words each communicator level owns.
 
 The vendor gives every SoC one SIGNAL slot, so every communicator on a SoC
@@ -713,7 +712,7 @@ def _ar_desc(
 
 @inline(.always)
 def _ar_require_ranks[name: StaticString](num_devices: Int) raises:
-    """Reject a rank count past `_QSHMEM_AR_MAX_RANKS`.
+    """Rejects a rank count past `_QSHMEM_AR_MAX_RANKS`.
 
     Past the cap, ranks index beyond the per-rank arrays and their SIGNAL
     ranges overlap the next range, which hangs rather than fails.
@@ -737,7 +736,7 @@ def _ar_require_ranks[name: StaticString](num_devices: Int) raises:
 
 @inline(.always)
 def _ar_require_pow2[name: StaticString](num_devices: Int) raises:
-    """Reject a rank count past the cap or not a power of two.
+    """Rejects a rank count past the cap or not a power of two.
 
     The allreduce and allgather paths take any rank count up to the cap
     (`_ar_require_ranks`). The expert- and sequence-parallel kernels and the
@@ -754,7 +753,7 @@ def _ar_require_pow2[name: StaticString](num_devices: Int) raises:
 def _ar_write_header_nbytes(
     ctx: DeviceContext, data_buf: QAicBuf, nbytes: UInt32
 ) raises:
-    """Write the payload byte count into header word 1 of a DATA buffer.
+    """Writes the payload byte count into header word 1 of a DATA buffer.
 
     Callers must have retired any kernel running against this header first --
     the write has no ordering against one. See the launchers' size-change
@@ -808,7 +807,7 @@ def _ar_sync_header_nbytes(
     rank: Int,
     drains: MutPointer[UInt32, MutAnyOrigin],
 ) raises:
-    """Bring header word 1 up to date for this call's payload size.
+    """Brings header word 1 up to date for this call's payload size.
 
     Steady state writes nothing: only a size CHANGE touches the header, and
     only under a drain, so the write cannot land beneath a still-running
@@ -2884,7 +2883,7 @@ def _get_or_create_set(
     ep_cfg: Optional[QshmemEpConfig] = None,
     signal_level: Int = 0,
 ) raises -> MutPointer[_QshmemAllReduceSet, MutUnsafeAnyOrigin]:
-    """Return the process-global allreduce set, creating it on rank 0.
+    """Returns the process-global allreduce set, creating it on rank 0.
 
     Only rank 0's `ep_cfg` is used, since it creates the set; every rank of
     one fan-out passes the same one.
@@ -2958,7 +2957,7 @@ def _ep_attach_regions(
         _ar_desc(
             set[].signal_bufs[index],
             UInt64(0),
-            UInt64(4096),
+            _AR_SIGNAL_BUF_BYTES,
             QAIC_DEV_BUF_RESIDENT_KEEP,
         ),
     ]
@@ -3000,7 +2999,7 @@ def _init_rank_state(
         QSHMEM_ALLOC_TCM,
     )
     var signal_buf = qshmem_malloc(
-        ctx, comm, rank, UInt64(4096), QSHMEM_ALLOC_SIGNAL
+        ctx, comm, rank, _AR_SIGNAL_BUF_BYTES, QSHMEM_ALLOC_SIGNAL
     )
     # Second DATA region for the 2-stage path (multiple DATA allocations per
     # communicator are supported; SIGNAL is one-per-comm and shared, with the
@@ -3100,7 +3099,10 @@ def _init_rank_state(
         )
 
     var zero_desc = _ar_desc(
-        signal_buf, UInt64(0), UInt64(4096), QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        signal_buf,
+        UInt64(0),
+        _AR_SIGNAL_BUF_BYTES,
+        QAIC_DEV_BUF_RESIDENT_CMD_BUF,
     )
     if set[].signal_level == 0:
         qaic_launch[_qshmem_allreduce_zero_signal_kernel[0]](
@@ -3244,7 +3246,7 @@ def _qshmem_set_for_rank(
     ep_cfg: Optional[QshmemEpConfig],
     stride: Int = 1,
 ) raises -> MutPointer[_QshmemAllReduceSet, MutUnsafeAnyOrigin]:
-    """Get this rank's cached state, building the set once per group (keyed
+    """Gets this rank's cached state, building the set once per group (keyed
     like `_qccl_comm_for_rank`). `ep_cfg` only matters to the call that
     builds it.
     """
@@ -3309,7 +3311,7 @@ def _qshmem_allreduce_state_for_rank(
     n_ranks: UInt32,
     stride: Int = 1,
 ) raises -> MutPointer[_QshmemAllReduceSet, MutUnsafeAnyOrigin]:
-    """Get this rank's cached allreduce state, building the set once per
+    """Gets this rank's cached allreduce state, building the set once per
     group (keyed like `_qccl_comm_for_rank`)."""
     return _qshmem_set_for_rank(ctx, rank, n_ranks, None, stride)
 
@@ -3531,7 +3533,7 @@ def qshmem_allreduce_1stage[
             _ar_desc(
                 set[].signal_bufs[index],
                 UInt64(0),
-                UInt64(4096),
+                _AR_SIGNAL_BUF_BYTES,
                 QAIC_DEV_BUF_RESIDENT_CMD_BUF,
             ),
         ]
@@ -3754,7 +3756,7 @@ def qshmem_allreduce_2stage[
             _ar_desc(
                 set[].signal_bufs[index],
                 UInt64(0),
-                UInt64(4096),
+                _AR_SIGNAL_BUF_BYTES,
                 QAIC_DEV_BUF_RESIDENT_CMD_BUF,
             ),
         ]
@@ -3987,7 +3989,7 @@ def qshmem_allgather[
         descs[2 + _AG_KERNEL_OUTS] = _ar_desc(
             set[].signal_bufs[index],
             UInt64(0),
-            UInt64(4096),
+            _AR_SIGNAL_BUF_BYTES,
             QAIC_DEV_BUF_RESIDENT_CMD_BUF,
         )
         # Deliberately NOT the retained variant. That path caches recorded
@@ -4234,7 +4236,7 @@ def _qshmem_allgather_concat_call[
         descs[3] = _ar_desc(
             set[].signal_bufs[index],
             UInt64(0),
-            UInt64(4096),
+            _AR_SIGNAL_BUF_BYTES,
             QAIC_DEV_BUF_RESIDENT_CMD_BUF,
         )
         var ints: List[Int] = [cols, in_stride, place, out_stride]

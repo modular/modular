@@ -101,7 +101,7 @@ def modular_py_binary(
         args = args,
         testonly = testonly,
         target_compatible_with = target_compatible_with,
-        **kwargs
+        **kwargs,
     )
 
     # This library exists only so mypy sees srcs that the manual binary hides
@@ -141,7 +141,7 @@ def modular_py_binary(
         args = [native.package_name() + "/" + (main or srcs[0])],
         srcs = srcs,
         toolchains = extra_toolchains + toolchains,
-        **kwargs
+        **kwargs,
     )
 
     if "no-pydeps" not in tags:

@@ -344,7 +344,7 @@ def run_full_sampler[
     min_p: Float32,
     seed: UInt64,
 ) raises:
-    """Dispatch the M1 general sampler with uniform per-row params."""
+    """Dispatches the M1 general sampler with uniform per-row params."""
     comptime num_cores = DRAGONFLY_NUM_CORES
     var K_host = List(length=batch, fill=Int64(k))
     var temp_host = List(length=batch, fill=temperature)

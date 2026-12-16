@@ -891,7 +891,7 @@ def mbarrier_init[
     shared_mem: Pointer[mut=True, type, _, address_space=.shared],
     num_threads: Int32,
 ):
-    """Initialize a shared memory barrier for synchronizing multiple threads.
+    """Initializes a shared memory barrier for synchronizing multiple threads.
 
     Sets up a memory barrier in shared memory that will be used to synchronize
     the specified number of threads. Only supported on NVIDIA GPUs.
@@ -920,7 +920,7 @@ def mbarrier_init[
 def mbarrier_arrive[
     type: AnyType
 ](shared_mem: Pointer[mut=True, type, _, address_space=.shared]) -> Int:
-    """Signal thread arrival at a shared memory barrier.
+    """Signals thread arrival at a shared memory barrier.
 
     Records that the calling thread has reached the barrier synchronization point.
     When the last expected thread arrives, the barrier completes its current
@@ -956,7 +956,7 @@ def mbarrier_test_wait[
     shared_mem: Pointer[mut=True, type, _, address_space=.shared],
     state: Int,
 ) -> Bool:
-    """Test whether the barrier phase identified by a token has completed.
+    """Tests whether the barrier phase identified by a token has completed.
 
     Non-blocking check: it returns immediately, so call it in a loop to wait.
     The token must come from `mbarrier_arrive()` on the same barrier, during
@@ -991,7 +991,7 @@ def mbarrier_test_wait[
 def mbarrier_arrive_expect_tx_shared[
     type: AnyType  # The type of the memory barrier
 ](addr: Pointer[mut=True, type, _, address_space=.shared], tx_count: Int32,):
-    """Configure a shared memory barrier to expect additional async transactions.
+    """Configures a shared memory barrier to expect additional async transactions.
 
     Updates the current phase of the memory barrier to track completion of
     additional asynchronous transactions. Only supported on NVIDIA GPUs.
@@ -1027,7 +1027,7 @@ def mbarrier_arrive_expect_tx_relaxed[
     addr: Pointer[mut=True, type, _, address_space=.shared],
     tx_count: Int32,
 ) -> UInt64:
-    """Configure a shared memory barrier to expect additional async transactions.
+    """Configures a shared memory barrier to expect additional async transactions.
 
     Updates the current phase of the memory barrier to track completion of
     additional asynchronous transactions. Only supported on NVIDIA GPUs.
@@ -1090,7 +1090,7 @@ def mbarrier_try_wait_parity_shared[
     phase: Int32,
     ticks: Int32,
 ):
-    """Block until the barrier completes the phase with the given parity.
+    """Blocks until the barrier completes the phase with the given parity.
 
     Repeats `mbarrier.try_wait.parity` until the phase completes, so the call
     does not return early when `ticks` elapses. Only supported on NVIDIA GPUs.
@@ -1120,7 +1120,7 @@ def mbarrier_try_wait_parity_shared[
 def umma_arrive_leader_cta[
     type: AnyType
 ](mbar_ptr: Pointer[mut=True, type, _, address_space=.shared]):
-    """Signal arrival at the barrier to the leader CTA of the pair.
+    """Signals arrival at the barrier to the leader CTA of the pair.
 
     This function signals arrival at the barrier to the leader CTA of the pair.
     It is used in the context of pair MMA operations.

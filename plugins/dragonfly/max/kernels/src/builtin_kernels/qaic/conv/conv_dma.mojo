@@ -24,7 +24,7 @@ from std.math import iota
 from std.sys import masked_load, masked_store
 from std.sys.intrinsics import llvm_intrinsic
 
-from ..utils import DMAOps
+from qaic_std.dma import DMAOps
 from .conv_indices import Conv2DIndexMapper
 from .conv_vtcm import Conv2DVtcm
 

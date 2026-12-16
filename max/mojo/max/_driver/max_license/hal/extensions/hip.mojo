@@ -13,7 +13,7 @@
 from std.collections import OptionalReg
 from std.ffi import OwnedDLHandle
 
-from ..plugins import load_optional
+from ..plugins import OptionalGroup, load_optional
 from ..status import HALError
 from .completion_flag import (
     FlagCondition,
@@ -30,7 +30,6 @@ from .traits import (
     SupportsCompletionFlagAddressV1,
     SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
-    SupportsOccupancyV1,
     SupportsHostRegisterV1,
     SupportsPeerAccessV1,
 )
@@ -42,12 +41,10 @@ struct HIPHALExtensions(
     SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
     SupportsHostRegisterV1,
-    SupportsOccupancyV1,
     SupportsPeerAccessV1,
 ):
     """`HALExtensions` implementation for AMD HIP backends."""
 
-    comptime OccupancyGroup = RawPluginOccupancy
     comptime PeerGroup = RawPluginPeerAccess
     comptime FlagGroup = RawPluginCompletionFlag
     comptime ResetGroup = RawPluginCompletionFlagReset
@@ -60,7 +57,7 @@ struct HIPHALExtensions(
     var _flag: OptionalReg[RawPluginCompletionFlag]
     var _flag_reset: OptionalReg[RawPluginCompletionFlagReset]
     var _flag_address: OptionalReg[RawPluginCompletionFlagAddress]
-    var _occupancy: OptionalReg[RawPluginOccupancy]
+    var occupancy: OptionalGroup[RawPluginOccupancy]
     var _host_register: OptionalReg[RawPluginHostRegister]
 
     def __init__(
@@ -76,7 +73,7 @@ struct HIPHALExtensions(
         self._flag_address = load_optional[RawPluginCompletionFlagAddress](
             lib, so_path
         )
-        self._occupancy = load_optional[RawPluginOccupancy](lib, so_path)
+        self.occupancy = OptionalGroup[RawPluginOccupancy](lib, so_path)
         self._host_register = load_optional[RawPluginHostRegister](lib, so_path)
 
     def peer_group(self) -> OptionalReg[Self.PeerGroup]:
@@ -90,9 +87,6 @@ struct HIPHALExtensions(
 
     def completion_flag_address(self) -> OptionalReg[Self.AddressGroup]:
         return self._flag_address
-
-    def occupancy(self) -> OptionalReg[Self.OccupancyGroup]:
-        return self._occupancy
 
     def host_register(self) -> OptionalReg[Self.HostRegisterGroup]:
         return self._host_register

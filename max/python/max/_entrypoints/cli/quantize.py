@@ -72,6 +72,7 @@ from max.pipelines.weights.fp4_quantization import (
     FP4Format,
     nvfp4_quantization_config,
 )
+from max.pipelines.weights.hf_utils import fetch_repo_file
 from max.tensor import Tensor, compilation
 from max.tensor.support import _session
 
@@ -328,6 +329,29 @@ def _source_files(model: Any) -> dict[str, str]:
     return weight_map if isinstance(weight_map, dict) else {}
 
 
+def _write_checkpoint_metadata(
+    model: Any, dest: Path, quantization_config: Mapping[str, object]
+) -> None:
+    """Writes ``config.json`` and the tokenizer files beside the shards.
+
+    The files come from the model repo, which is where the pipeline read its
+    config. The directory that holds the weight shards does not always hold
+    them: the weights can come from another repo or subfolder, and a Hub
+    cache snapshot holds only the files a process downloaded.
+    """
+    model_config = model.pipeline_config.model
+    config_path = fetch_repo_file(
+        model_config.huggingface_model_repo, "config.json"
+    )
+    src = (
+        config_path.parent
+        if config_path is not None
+        else Path(model_config.resolved_weight_paths()[0]).parent
+    )
+    write_quantization_config(src, dest, quantization_config)
+    copy_auxiliary_files(src, dest)
+
+
 def _release_cached_weight(model: Any, checkpoint_name: str) -> None:
     """Drops one safetensors view from the loader cache."""
     cache = getattr(getattr(model, "weights", None), "_st_weight_map", None)
@@ -512,12 +536,11 @@ def export_quantized_checkpoint(
         del ready
     writer.close()
 
-    write_quantization_config(
-        src,
+    _write_checkpoint_metadata(
+        model,
         dest,
         checkpoint_quantization_config(quantization_format, sorted(ignore)),
     )
-    copy_auxiliary_files(src, dest)
     logger.info("Exported %d quantized weights to %s", exported, dest)
 
 

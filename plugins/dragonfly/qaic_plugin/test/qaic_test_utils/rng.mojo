@@ -28,7 +28,7 @@ struct Xorshift32:
 
     @staticmethod
     def from_time() -> Xorshift32:
-        """Create a PRNG seeded from the current time.
+        """Creates a PRNG seeded from the current time.
 
         Returns:
             A Xorshift32 instance seeded with the current time.
@@ -40,7 +40,7 @@ struct Xorshift32:
         return Xorshift32(state=s)
 
     def seed(self) -> UInt32:
-        """Return the current seed (for printing/reproducibility).
+        """Returns the current seed (for printing/reproducibility).
 
         Returns:
             The current state of the PRNG, which serves as the seed.
@@ -48,7 +48,7 @@ struct Xorshift32:
         return self.state
 
     def next_u32(mut self) -> UInt32:
-        """Generate the next 32-bit pseudorandom value.
+        """Generates the next 32-bit pseudorandom value.
 
         Returns:
             The next pseudorandom UInt32 value.
@@ -59,7 +59,7 @@ struct Xorshift32:
         return self.state
 
     def next_float(mut self) -> Float64:
-        """Generate a pseudorandom Float64 in [0.0, 1.0).
+        """Generates a pseudorandom Float64 in [0.0, 1.0).
 
         Returns:
             A pseudorandom Float64 value in the range [0.0, 1.0).
@@ -72,7 +72,7 @@ struct Xorshift32:
         count: Int,
         scale: Float64 = 1.0,
     ):
-        """Fill a Float16 buffer with random values in [0, scale).
+        """Fills a Float16 buffer with random values in [0, scale).
 
         Args:
             ptr: Pointer to the Float16 buffer to fill.

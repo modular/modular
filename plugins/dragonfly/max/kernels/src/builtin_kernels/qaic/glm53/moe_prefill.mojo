@@ -108,18 +108,13 @@ from ..matmul.matmul_universal_impl import (
     NUM_CROUTON_HVX,
     _croutonize_a_tile_generic,
     _decompress_mxfp6_b_tile_generic,
-    _dma_2d_safe,
     _dma_a_tile_generic,
     _dma_b,
 )
 from ..mxfp8 import MXFP8_NUM_BYTES_PER_CHUNK
 from ..softmax.exp import exp_approx_fp32_accurate, rcp_approx_fp32
-from ..utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-    global_barrier,
-)
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, global_barrier
+from qaic_std.dma import DMAOps
 from .common import NUM_COMPUTE_THREADS, split_range
 from .layer_common import Scratch, gemm_fp16_stage
 from .._device import DRAGONFLY
@@ -1698,14 +1693,15 @@ def _ffn_tiles_pipelined[
                     )
                 var h_new: UInt32 = 0
                 if pend:
-                    h_new = _dma_2d_safe(
+                    h_new = DMAOps.submit_2d(
                         tid,
                         pend_src,
                         pend_dst,
                         UInt32(pend_m),
                         UInt32(pend_w * 2),
-                        UInt32(pend_w * 2),
                         UInt32(pend_ld * 2),
+                        UInt32(pend_w * 2),
+                        0,
                     )
                 var a_op = (
                     ad_cr if is_down else a_cr.unsafe_offset(st.pc * a_bytes)
@@ -1784,7 +1780,7 @@ def _ffn_tiles_pipelined[
                             var act_rows = act.unsafe_offset(
                                 total * moe_dim + w.r0 * inter
                             ) if w.shared else act.unsafe_offset(w.r0 * moe_dim)
-                            h_act = _dma_2d_safe(
+                            h_act = DMAOps.submit_2d(
                                 tid,
                                 act_full,
                                 act_rows.unsafe_bitcast[UInt8](),
@@ -1792,6 +1788,7 @@ def _ffn_tiles_pipelined[
                                 UInt32(mid * 2),
                                 UInt32(mid * 2),
                                 UInt32(mid * 2),
+                                0,
                             )
                             act_live = True
                         _croutonize_a(ad_cr, act_full, dg.MC, dg.KC)
@@ -1807,7 +1804,7 @@ def _ffn_tiles_pipelined[
                         var act_rows = act.unsafe_offset(
                             total * moe_dim + w.r0 * inter
                         ) if w.shared else act.unsafe_offset(w.r0 * moe_dim)
-                        h_act = _dma_2d_safe(
+                        h_act = DMAOps.submit_2d(
                             tid,
                             act_v,
                             act_rows.unsafe_bitcast[UInt8](),
@@ -1815,6 +1812,7 @@ def _ffn_tiles_pipelined[
                             UInt32(st.nc_curr * 2),
                             UInt32(st.nc_curr * 2),
                             UInt32(st.nc_curr * 2),
+                            0,
                         )
                         act_live = True
                     _croutonize_a(ad_cr, act_v, dg.MC, dg.KC)
@@ -1861,14 +1859,15 @@ def _ffn_tiles_pipelined[
         if act_live:
             _ = qshim_udma_wait(h_act)
         if pend:
-            var h_last = _dma_2d_safe(
+            var h_last = DMAOps.submit_2d(
                 tid,
                 pend_src,
                 pend_dst,
                 UInt32(pend_m),
                 UInt32(pend_w * 2),
-                UInt32(pend_w * 2),
                 UInt32(pend_ld * 2),
+                UInt32(pend_w * 2),
+                0,
             )
             if store_live:
                 _ = qshim_udma_wait(h_store)
@@ -2159,7 +2158,7 @@ def moe_combine_body[
         var w_v = vtcm.alloc(_vtcm(total * 2)).unsafe_bitcast[Float16]()
         var r_v = vtcm.alloc(_vtcm(total * 4)).unsafe_bitcast[UInt32]()
         if tid == 0:
-            var h_p = DMAOps.submit_2d(
+            var h_p = DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 partials.unsafe_offset(col0).unsafe_bitcast[UInt8](),
                 p_v.unsafe_bitcast[UInt8](),
@@ -2170,7 +2169,7 @@ def moe_combine_body[
                 True,
                 0,
             )
-            var h_s = DMAOps.submit_2d(
+            var h_s = DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 shared.unsafe_offset(col0).unsafe_bitcast[UInt8](),
                 s_v.unsafe_bitcast[UInt8](),
@@ -2230,7 +2229,7 @@ def moe_combine_body[
         sync_hvx_threads(UInt32(tid))
         if tid == 0:
             _ = DMAOps.wait(
-                DMAOps.submit_2d(
+                DMAOps.submit_2d_unsafe(
                     UInt32(0),
                     o_v.unsafe_bitcast[UInt8](),
                     output.unsafe_offset(col0).unsafe_bitcast[UInt8](),

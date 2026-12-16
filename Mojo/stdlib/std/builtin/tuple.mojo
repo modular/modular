@@ -177,9 +177,9 @@ struct Tuple[*Ts: AnyType](
             # TODO: We should be able to write this as such once the compile
             # supports these closure conversions:
             # Pointer(to=self[i]).unsafe_write(init_with=Self.Ts[i].__init__)
-            __get_address_as_uninit_lvalue(
-                Pointer(to=self[i])._get_kgen_pointer()
-            ) = init_with[i]()
+            __unsafe_assume_referent_lifetime[
+                __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+            ](__get_mvalue_as_litref(self[i])) = init_with[i]()
 
     def __deinit__(
         deinit self,
@@ -767,7 +767,8 @@ struct Tuple[*Ts: AnyType](
         # destructor is trivial, so moving every element out and letting `self`
         # die leaks nothing.
         comptime for i in range(Self.__len__()):
-            var ptr = Pointer(to=self[i])
             elt_handler[i](
-                __get_address_as_owned_value(ptr._get_kgen_pointer())
+                __unsafe_assume_referent_lifetime[
+                    __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+                ](__get_mvalue_as_litref(self[i]))
             )

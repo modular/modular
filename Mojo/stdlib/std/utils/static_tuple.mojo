@@ -288,9 +288,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
         return Self(mlir_value=array)
 
     @inline(.always)
-    def __eq__(
-        self, other: Self
-    ) -> Bool where conforms_to(Self.T, Equatable & TrivialRegisterPassable):
+    def __eq__(self, other: Self) -> Bool where conforms_to(Self.T, Equatable):
         """Returns `True` if all elements are equal.
 
         Args:
@@ -309,9 +307,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
         return True
 
     @inline(.always)
-    def __ne__(
-        self, other: Self
-    ) -> Bool where conforms_to(Self.T, Equatable & TrivialRegisterPassable):
+    def __ne__(self, other: Self) -> Bool where conforms_to(Self.T, Equatable):
         """Returns `True` if any element differs.
 
         Args:
@@ -323,9 +319,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
         return not (self == other)
 
     @inline(.always)
-    def __lt__(
-        self, other: Self
-    ) -> Bool where conforms_to(Self.T, Comparable & TrivialRegisterPassable):
+    def __lt__(self, other: Self) -> Bool where conforms_to(Self.T, Comparable):
         """Returns `True` if `self` is lexicographically less than `other`.
 
         Args:
@@ -346,9 +340,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
         return False
 
     @inline(.always)
-    def __le__(
-        self, other: Self
-    ) -> Bool where conforms_to(Self.T, Comparable & TrivialRegisterPassable):
+    def __le__(self, other: Self) -> Bool where conforms_to(Self.T, Comparable):
         """Returns `True` if `self` is lexicographically less than or equal to
         `other`.
 
@@ -361,9 +353,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
         return not (other < self)
 
     @inline(.always)
-    def __gt__(
-        self, other: Self
-    ) -> Bool where conforms_to(Self.T, Comparable & TrivialRegisterPassable):
+    def __gt__(self, other: Self) -> Bool where conforms_to(Self.T, Comparable):
         """Returns `True` if `self` is lexicographically greater than `other`.
 
         Args:
@@ -375,9 +365,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
         return other < self
 
     @inline(.always)
-    def __ge__(
-        self, other: Self
-    ) -> Bool where conforms_to(Self.T, Comparable & TrivialRegisterPassable):
+    def __ge__(self, other: Self) -> Bool where conforms_to(Self.T, Comparable):
         """Returns `True` if `self` is lexicographically greater than or equal
         to `other`.
 

@@ -1293,6 +1293,22 @@ LogicalResult BindDeviceFnFromHostTypesAttr::verify(
 }
 
 //===----------------------------------------------------------------------===//
+// FnArgTypesAttr
+//===----------------------------------------------------------------------===//
+
+bool FnArgTypesAttr::isConstant() const { return false; }
+
+LogicalResult
+FnArgTypesAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                       TypedAttr func, ParamListType type) {
+  if (!isa<AnyFnPtrType>(func.getType()))
+    return emitError() << "function operand must be of `!kgen.any_fn_ptr` type";
+  if (!isVariadicOfMetaType(type))
+    return emitError() << "result must be a `param_list` of types";
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // ODS-Generated Definitions
 //===----------------------------------------------------------------------===//
 

@@ -63,7 +63,8 @@ def run_rope_shape(
     q_len: Int,
     cache_len: Int,
 ) raises:
-    """Allocate one shape, time `OUTER` RoPE calls, print bandwidth columns."""
+    """Allocates one shape, times `OUTER` RoPE calls, prints bandwidth
+    columns."""
     var total_seq_len = batch_size * q_len
     var q_dim = num_q_heads * head_size
     var kv_dim = num_kv_heads * head_size

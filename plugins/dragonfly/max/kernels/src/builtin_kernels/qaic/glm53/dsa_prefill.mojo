@@ -80,12 +80,8 @@ from ..attention.msa_indexer_ops import (
     select_row,
 )
 from ..layer_norm import _layer_norm
-from ..utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-    HVX_BESIDE_HMX,
-)
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from qaic_std.dma import DMAOps
 from .common import DMA_THREAD, NUM_COMPUTE_THREADS, split_range
 from .dsa_decode_core import _close_pool, _copy, _dma, _vt, token_selection
 from .indexer import (
@@ -1247,7 +1243,7 @@ def _tr_load[
     var t0 = (item % blocks) * _TR_TILE
     var n = min(_TR_TILE, tokens - t0)
     comptime if to_heads_major:
-        return DMAOps.submit_2d(
+        return DMAOps.submit_2d_unsafe(
             tid,
             src.unsafe_offset((t0 * heads + h) * (dim + pad)).unsafe_bitcast[
                 UInt8
@@ -1296,7 +1292,7 @@ def _tr_store[
             0,
         )
     else:
-        return DMAOps.submit_2d(
+        return DMAOps.submit_2d_unsafe(
             tid,
             from_v,
             dst.unsafe_offset((t0 * heads + h) * (dim + pad)).unsafe_bitcast[

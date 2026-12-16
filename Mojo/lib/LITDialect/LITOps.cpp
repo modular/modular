@@ -2098,6 +2098,38 @@ LogicalResult RefFromPointerOp::verify() {
   return success();
 }
 
+void RefAssumeReferentLifetimeOp::build(OpBuilder &builder,
+                                        OperationState &result, Value source,
+                                        StringAttr originName, StringAttr name,
+                                        ReferentLifetimeMode mode) {
+  auto sourceType = cast<RefType>(source.getType());
+  auto decl = ParamDeclAttr::get(originName, builder.getType<OriginType>(true));
+  auto refType =
+      RefType::get(sourceType.getElementType(), ParamDeclRefAttr::get(decl),
+                   sourceType.getAddressSpace());
+  build(builder, result, refType, source, name, mode, decl);
+}
+
+void RefAssumeReferentLifetimeOp::walkDefinitions(
+    function_ref<void(ParamDeclAttr, const ParamDefValue &)> walkDef) {
+  walkDef(getParamDecl(), ParamDefValue());
+}
+
+LogicalResult RefAssumeReferentLifetimeOp::verify() {
+  auto sourceType = getSource().getType();
+  auto resultType = getRef().getType();
+  if (!sourceType.isMutableKnown(true))
+    return emitOpError("expected a mutable source reference");
+  if (!resultType.isMutableKnown(true) ||
+      resultType.getOrigin() != ParamDeclRefAttr::get(getParamDecl()) ||
+      sourceType.getOrigin() == resultType.getOrigin())
+    return emitOpError("expected a mutable reference to a fresh origin");
+  if (!isEqualCanon(sourceType.getElementType(), resultType.getElementType()) ||
+      !isEqualCanon(sourceType.getAddressSpace(), resultType.getAddressSpace()))
+    return emitOpError("must preserve the pointee type and address space");
+  return success();
+}
+
 //===----------------------------------------------------------------------===//
 // RefFromKgenPtrOp
 //===----------------------------------------------------------------------===//

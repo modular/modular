@@ -2412,8 +2412,12 @@ struct Pointer[
           Calling this on a pointer to uninitialized memory is undefined
           behavior.
         """
-        var this = self.unsafe_address_space_cast[.generic]()
-        _ = __get_address_as_owned_value(this._get_kgen_pointer())
+        var this = self.unsafe_mut_cast[True]().unsafe_address_space_cast[
+            .generic
+        ]()
+        _ = __unsafe_assume_referent_lifetime[
+            __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+        ](this._mlir_value)
 
     @inline(.always)
     def unsafe_deinit_pointee_with(
@@ -2439,8 +2443,14 @@ struct Pointer[
           `Self.T`. Calling this on a pointer to uninitialized memory
           is undefined behavior.
         """
-        var this = self.unsafe_address_space_cast[.generic]()
-        deinit_func(__get_address_as_owned_value(this._get_kgen_pointer()))
+        var this = self.unsafe_mut_cast[True]().unsafe_address_space_cast[
+            .generic
+        ]()
+        deinit_func(
+            __unsafe_assume_referent_lifetime[
+                __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+            ](this._mlir_value)
+        )
 
     @inline(.always)
     def unsafe_take_pointee(
@@ -2470,8 +2480,12 @@ struct Pointer[
           pointer are invalid until a new valid value is written using an
           `unsafe_write()` method.
         """
-        return __get_address_as_owned_value(
-            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
+        return __unsafe_assume_referent_lifetime[
+            __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+        ](
+            self.unsafe_mut_cast[True]()
+            .unsafe_address_space_cast[.generic]()
+            ._mlir_value
         )
 
     @inline(.always)
@@ -2525,8 +2539,12 @@ struct Pointer[
             # uninitialized memory is a plain store for a trivial `Self.T`.
             self.unsafe_mut_cast[True]()[] = init_with()
         else:
-            __get_address_as_uninit_lvalue(
-                self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
+            __unsafe_assume_referent_lifetime[
+                __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+            ](
+                self.unsafe_mut_cast[True]()
+                .unsafe_address_space_cast[.generic]()
+                ._mlir_value
             ) = init_with()
 
     @inline(.always)
@@ -2573,9 +2591,15 @@ struct Pointer[
             # uninitialized memory is a plain store for a trivial `Self.T`.
             self.unsafe_mut_cast[True]()[] = value
         else:
-            __get_address_as_uninit_lvalue(
-                self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
-            ) = (value^)
+            __unsafe_assume_referent_lifetime[
+                __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+            ](
+                self.unsafe_mut_cast[True]()
+                .unsafe_address_space_cast[.generic]()
+                ._mlir_value
+            ) = (
+                value^
+            )
 
     @inline(.always)
     def unsafe_write(
@@ -2630,9 +2654,15 @@ struct Pointer[
             # uninitialized memory is a plain store for a trivial `Self.T`.
             self.unsafe_mut_cast[True]()[] = value
         else:
-            __get_address_as_uninit_lvalue(
-                self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
-            ) = (value^)
+            __unsafe_assume_referent_lifetime[
+                __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+            ](
+                self.unsafe_mut_cast[True]()
+                .unsafe_address_space_cast[.generic]()
+                ._mlir_value
+            ) = (
+                value^
+            )
 
     @inline(.always)
     def unsafe_write(
@@ -2674,8 +2704,12 @@ struct Pointer[
             # uninitialized memory is a plain store for a trivial `Self.T`.
             self.unsafe_mut_cast[True]()[] = copy
         else:
-            __get_address_as_uninit_lvalue(
-                self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
+            __unsafe_assume_referent_lifetime[
+                __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+            ](
+                self.unsafe_mut_cast[True]()
+                .unsafe_address_space_cast[.generic]()
+                ._mlir_value
             ) = copy.copy()
 
     @inline(.always)
@@ -2740,6 +2774,14 @@ struct Pointer[
         Args:
             src: Source pointer that the value will be moved from.
         """
-        __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
-        ) = __get_address_as_owned_value(src._get_kgen_pointer())
+        __unsafe_assume_referent_lifetime[
+            __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+        ](
+            self.unsafe_mut_cast[True]()
+            .unsafe_address_space_cast[.generic]()
+            ._mlir_value
+        ) = __unsafe_assume_referent_lifetime[
+            __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+        ](
+            src.unsafe_mut_cast[True]()._mlir_value
+        )

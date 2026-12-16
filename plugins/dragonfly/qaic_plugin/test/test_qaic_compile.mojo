@@ -69,7 +69,7 @@ def vector_scale_kernel(
     scale_ptr: Pointer[Float32, MutUnsafeAnyOrigin],
     size_ptr: Pointer[UInt32, MutUnsafeAnyOrigin],
 ):
-    """Scale a vector by a constant.
+    """Scales a vector by a constant.
 
     Args:
         input: Input vector (float32).

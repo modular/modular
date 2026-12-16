@@ -40,7 +40,8 @@ from ..rope_split_store import (
     mxint8_block,
 )
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
-from ..utils import DMAOps, DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from ..utils import DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from qaic_std.dma import DMAOps
 from .qsa_select import QSA_SELECT_VTCM_END
 
 comptime _BASE = 4096

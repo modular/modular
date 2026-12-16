@@ -69,9 +69,9 @@ def test_pairs_with_the_modulev3_target(
     # graph an artifact serves speculative decoding from.
     assert arch.pipeline_model is not None
     assert issubclass(arch.pipeline_model, _SpecDecodeModuleV3PipelineModel)
-    # The block driver commits per row, so mixed batches stay off until the
-    # target's own verify proves them.
-    assert arch.supports_spec_decode_mixed_batches is False
+    # The block driver commits per row, and K3's KDA verify commits prompt
+    # rows at their last real token while folding decode rows from the ring.
+    assert arch.supports_spec_decode_mixed_batches is True
 
 
 def test_keeps_prefix_caching_on(

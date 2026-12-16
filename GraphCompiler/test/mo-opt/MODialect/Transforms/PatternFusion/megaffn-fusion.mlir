@@ -41,7 +41,7 @@ mogg.kernel.decl @moka_mega_ffn_nvfp4 registration = "moka.mega_ffn_nvfp4" platf
 // DISABLED-NOT: mo.buffer.create
 // MOKA-LABEL: mo.graph @mega_ffn_fuses(
 // MOKA: mo.buffer.create
-// MOKA-SAME: [267840], ui32
+// MOKA-SAME: [535680], ui32
 // MOKA: mo.chain.create
 // MOKA: mo.custom [symbol = "moka.mega_ffn_nvfp4"
 // MOKA-SAME: parameters = {activation = "silu", prefill_dynamic_claim = false, recipe = "megaffn_nvfp4_decode", {{.*}}}
@@ -103,7 +103,7 @@ mo.graph @mega_ffn_fuses(
 // CHECK-NOT: mo.composite.grouped_matmul_block_scaled
 // MOKA-LABEL: mo.graph @mega_ffn_fuses_clamp(
 // MOKA: mo.buffer.create
-// MOKA-SAME: [267840], ui32
+// MOKA-SAME: [535680], ui32
 // MOKA: mo.chain.create
 // MOKA: mo.custom [symbol = "moka.mega_ffn_nvfp4"
 // MOKA-SAME: parameters = {activation = "swigluoai", prefill_dynamic_claim = false, recipe = "megaffn_nvfp4_decode", swiglu_alpha = #M.dense_array<1.500000e+00> : tensor<f32>, swiglu_limit = #M.dense_array<5.000000e+00> : tensor<f32>}
@@ -463,7 +463,7 @@ mo.graph @neg_down_row_scales(
 // CHECK-NOT: mo.composite.grouped_matmul_block_scaled
 // MOKA-LABEL: mo.graph @mega_ffn_fuses_128_experts(
 // MOKA: mo.buffer.create
-// MOKA-SAME: [270368], ui32
+// MOKA-SAME: [540736], ui32
 // MOKA: mo.chain.create
 // MOKA: mo.custom [symbol = "moka.mega_ffn_nvfp4"
 // MOKA-SAME: parameters = {activation = "silu", prefill_dynamic_claim = false, recipe = "megaffn_nvfp4_decode", {{.*}}}
@@ -527,7 +527,7 @@ mo.graph @mega_ffn_fuses_128_experts(
 // CHECK-NOT: mo.composite.grouped_matmul_block_scaled
 // MOKA-LABEL: mo.graph @mega_ffn_fuses_dynamic_m_bounded(
 // MOKA: mo.buffer.create
-// MOKA-SAME: [270368], ui32
+// MOKA-SAME: [540736], ui32
 // MOKA: mo.chain.create
 // MOKA: mo.custom [symbol = "moka.mega_ffn_nvfp4"
 // MOKA-SAME: parameters = {activation = "silu", prefill_dynamic_claim = true, recipe = "megaffn_nvfp4_decode", {{.*}}}

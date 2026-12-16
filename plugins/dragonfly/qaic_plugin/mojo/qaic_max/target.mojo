@@ -18,7 +18,7 @@ from qaic_std.target import (
     npu_num_cores,
 )
 from std._gpu.host.info import TargetAccelerator
-from std.compile import CompiledFunctionInfo, compile_info
+from std.compile import CompiledFunctionInfo, EmissionKind, compile_info
 from std.sys.info import _accelerator_arch
 
 from ._qaic_target_info import (
@@ -74,17 +74,17 @@ def compile_info_npu[
     kernel: _NpuWrappedKernelType,
     /,
     *,
-    emission_kind: StaticString = "object",
+    emission_kind: EmissionKind = .object,
     compile_options: StaticString = default_qaic_accelerator().default_compile_options(),
     link_options: StaticString = "",
 ]() -> CompiledFunctionInfo[
     _NpuWrappedKernelType, kernel, default_qaic_accelerator()
 ]:
-    """Compile a raw QAIC kernel (no wrapping needed).
+    """Compiles a raw QAIC kernel (no wrapping needed).
 
     Parameters:
         kernel: A kernel with the raw QAIC signature.
-        emission_kind: Output format ("object", "asm", "llvm", "llvm-opt").
+        emission_kind: The output format. Defaults to object code.
         compile_options: Additional compiler flags and options as a string.
         link_options: Additional linker flags and options as a string.
 
@@ -107,7 +107,7 @@ def compile_info_npu[
     user_def: def(*args: *declared_arg_types) thin -> None,
     /,
     *,
-    emission_kind: StaticString = "object",
+    emission_kind: EmissionKind = .object,
     compile_options: StaticString = default_qaic_accelerator().default_compile_options(),
     link_options: StaticString = "",
 ]() -> CompiledFunctionInfo[
@@ -115,7 +115,7 @@ def compile_info_npu[
     make_npu_wrapper[user_def],
     default_qaic_accelerator(),
 ]:
-    """Compile a variadic NPU kernel, auto-wrapping with make_npu_wrapper.
+    """Compiles a variadic NPU kernel, auto-wrapping with make_npu_wrapper.
 
     Accepts kernels with any combination of Pointer, TileTensor,
     and scalar argument types. The compiler infers declared_arg_types
@@ -124,7 +124,7 @@ def compile_info_npu[
     Parameters:
         declared_arg_types: The argument types of the user kernel (inferred).
         user_def: The user's kernel function with typed parameters.
-        emission_kind: Output format ("object", "asm", "llvm", "llvm-opt").
+        emission_kind: The output format. Defaults to object code.
         compile_options: Additional compiler flags and options as a string.
         link_options: Additional linker flags and options as a comma separated string.
 

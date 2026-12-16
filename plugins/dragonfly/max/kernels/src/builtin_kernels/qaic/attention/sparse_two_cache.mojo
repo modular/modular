@@ -64,7 +64,8 @@ from ..rope_tail import (
     rope_tail_rows,
     row_position,
 )
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES
+from ..utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 from .mha_ragged_paged import (
     _FA_PAGED_MAX_BATCH,
     fa_ragged_paged_thread_mask,

@@ -26,7 +26,10 @@ from max.nn.legacy.transformer.transformer import (
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.speculative.block_driver import BlockBatch
 from max.pipelines.speculative.driver import SequentialBatch
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+    always_takes_prefill_rows,
+)
 from max.pipelines.speculative.spec_target import Verified
 
 if TYPE_CHECKING:
@@ -69,4 +72,7 @@ def _verify(
     return Verified(logits=outputs.logits["logits"], hidden=captures[0])
 
 
-ADAPTER = TargetAdapter(verify=verify)
+ADAPTER = TargetAdapter(
+    verify=verify,
+    verify_takes_prefill_rows=always_takes_prefill_rows,
+)

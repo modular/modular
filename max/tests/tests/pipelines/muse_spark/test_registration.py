@@ -215,7 +215,6 @@ def test_partial_proposals_export_the_trained_query_width() -> None:
     config.model.data_parallel_degree = 1
     config.artifact_export = True
     config.runtime = PipelineRuntimeConfig.model_construct(
-        enable_spec_decode_mixed_batches=False,
         ep_size=1,
         max_batch_input_tokens=2048,
     )

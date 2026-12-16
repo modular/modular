@@ -76,7 +76,7 @@ def _hmx_strips(mc: Int, wants_fold: Bool) -> Int:
 
 
 def _fill_tail(mut shape: FFNTileShape, hidden: Int):
-    """Fit `nc2`, `arb` and the ring depths into whatever the chosen
+    """Fits `nc2`, `arb` and the ring depths into whatever the chosen
     `(kc1, mc, nc1)` left over. Each only ever shrinks the slack."""
     var k_pad = _round_up(hidden, 32)
 

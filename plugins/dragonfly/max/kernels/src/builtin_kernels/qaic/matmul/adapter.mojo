@@ -72,7 +72,8 @@ from ..gemv_mxfp8 import (
     gemv_mxfp8_vtcm_bytes,
 )
 from ..rms_norm import rms_norm
-from ..utils import DRAGONFLY_VTCM_BYTES, UINT16_MAX_U32
+from ..utils import DRAGONFLY_VTCM_BYTES
+from qaic_std.dma import UINT16_MAX_U32
 
 
 @inline(.always)

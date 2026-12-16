@@ -30,7 +30,10 @@ from max.pipelines.speculative.driver import (
     SequentialBatch,
     tensor_compat_verify,
 )
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+    always_takes_prefill_rows,
+)
 from max.pipelines.speculative.spec_target import Verified
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping
@@ -44,6 +47,8 @@ if TYPE_CHECKING:
 _SLIDING_KV = "sliding_attention"
 
 _FULL_KV = "full_attention"
+
+_METHODS = frozenset({"mtp"})
 
 
 def verify(
@@ -127,7 +132,7 @@ def _takes_vision_inputs(target_config: Any) -> bool:
 def _check(speculative: SpeculativeConfig, structured_output: bool) -> None:
     """Refuses every method but MTP."""
     del structured_output
-    if not speculative.is_mtp():
+    if speculative.speculative_method not in _METHODS:
         raise ValueError(
             "A ModuleV3 Gemma 4 target speculates only with its MTP"
             f" assistant, got --speculative-method"
@@ -165,6 +170,11 @@ ADAPTER = TargetAdapter(
     verify=verify,
     check=_check,
     takes_vision_inputs=_takes_vision_inputs,
-    per_row_verify_methods=frozenset({"mtp"}),
+    # Prompt chunks run as ragged rows through the target verify forward
+    # alongside decode rows' draft tokens; Gemma4TextModel._verify_outputs
+    # gathers each row's verify prefix and reads last_logits separately.
+    verify_takes_prefill_rows=always_takes_prefill_rows,
+    per_row_verify_methods=_METHODS,
     per_row_verify_layout_error=_per_row_layout_error,
+    served_spec_methods=_METHODS,
 )

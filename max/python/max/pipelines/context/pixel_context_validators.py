@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Context validators for pixel-generation pipelines (FLUX2, WAN)."""
+"""Context validators for pixel-generation pipelines (FLUX2)."""
 
 from __future__ import annotations
 
@@ -22,12 +22,6 @@ from .exceptions import InputError
 # mirrors `_max_pixel_size` already used by the FLUX2 input-image scale-down
 # path in `pixel_tokenizer.py`.
 _FLUX2_MAX_PIXEL_AREA: int = 1024 * 1024
-
-# The resolutions the ticket explicitly baselines in
-# `max/examples/diffusion/wan_comparison.py` go up to 2048x2048. Above the
-# 720p ceiling that Wan-AI model cards advertise, but matches what the team
-# validates against in practice.
-_WAN_MAX_PIXEL_AREA: int = 2048 * 2048
 
 
 def _check_pixel_area(
@@ -53,13 +47,4 @@ def validate_flux2_max_pixel_area(
     """Rejects FLUX2 requests whose ``width * height`` exceeds the per-arch cap."""
     _check_pixel_area(
         context, arch_name="FLUX2", max_pixel_area=_FLUX2_MAX_PIXEL_AREA
-    )
-
-
-def validate_wan_max_pixel_area(
-    context: TextContext | TextAndVisionContext | PixelContext,
-) -> None:
-    """Rejects WAN requests whose ``width * height`` exceeds the per-arch cap."""
-    _check_pixel_area(
-        context, arch_name="WAN", max_pixel_area=_WAN_MAX_PIXEL_AREA
     )

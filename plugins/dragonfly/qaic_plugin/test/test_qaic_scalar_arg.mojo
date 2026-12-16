@@ -46,7 +46,7 @@ def scale_kernel(
     output: Pointer[Float32, MutUnsafeAnyOrigin],
     scale: Float32,
 ):
-    """Multiply each element by a scalar: output[i] = input[i] * scale."""
+    """Multiplies each element by a scalar: output[i] = input[i] * scale."""
     var (start, end) = npu_work_range(N)
     for i in range(start, end):
         output.unsafe_offset(i)[] = input.unsafe_offset(i)[] * scale

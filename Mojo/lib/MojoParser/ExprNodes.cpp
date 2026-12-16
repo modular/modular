@@ -5309,17 +5309,61 @@ AnyValue MagicFunctionNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
     return emitConformsTo(dest, emitter);
   }
 
-  if (kind == kBindDeviceFnFromHostTypes) {
-    if (!checkArgCount(2))
-      return {};
-    return emitBindDeviceFnFromHostTypes(dest, emitter);
-  }
-
   // struct_field_ref takes two arguments: index and struct reference.
   if (kind == kStructFieldRef) {
     if (!checkArgCount(2))
       return {};
     return emitStructFieldRef(dest, emitter);
+  }
+
+  // __unsafe_assume_referent_lifetime[mode](ref) tracks the same storage under
+  // a fresh origin. The caller guarantees its initial state.
+  if (kind == kAssumeReferentLifetime) {
+    if (subExprs.size() != 2) {
+      emitter.emitError(
+          getLoc(),
+          "expected one reference argument after referent lifetime mode");
+      return {};
+    }
+    if (!emitter.builder)
+      return emitter.emitErrorForDynamicValueInParameter(this);
+
+    const ExprNode *modeExpr = subExprs.front();
+    PValue modeValue = emitter.emitExprPValue(modeExpr, EC_MLIRMagic);
+    if (!modeValue)
+      return {};
+    // __mlir_attr wraps untyped attributes so they can be compile-time values.
+    ReferentLifetimeModeAttr mode;
+    if (auto wrappedMode = sugarDynCast<DeferredAttr>(modeValue.get()))
+      mode = sugarDynCast<ReferentLifetimeModeAttr>(wrappedMode.getAttr());
+    if (!mode) {
+      emitter.emitError(modeExpr->getLoc(),
+                        "expected a '#lit.referent_lifetime_mode' attribute");
+      return {};
+    }
+    // Get the operand as a !lit.ref dynamic value.
+    Value source = emitter.emitExprSRValue(subExprs.back(), dest.getContext());
+    if (!source || sugarIsa<TypeCheckErrorType>(source.getType()))
+      return {};
+    auto refType = sugarDynCast<RefType>(source.getType());
+    if (!refType || !refType.isMutableKnown(true)) {
+      emitter.emitError(subExprs.back()->getLoc())
+          << "operand must be a mutable '!lit.ref', not " << refType;
+      return {};
+    }
+    // Strip sugar if needed.
+    source = emitter.emitRebindOpIfNeeded(source, refType,
+                                          subExprs.back()->getLoc());
+    auto ref = RefAssumeReferentLifetimeOp::create(
+        *emitter.builder, getLocation(emitter), source,
+        emitter.getDeclScope().mangleParamName("referent"),
+        StringAttr::get(emitter.getContext(), "(reference value)"),
+        mode.getValue());
+    // Taking ownership exposes a live value that can be moved or destroyed.
+    // Both initialization modes instead expose an empty assignment destination.
+    if (mode.getValue() == ReferentLifetimeMode::TakeOwnership)
+      return emitter.emitResult(MRValue(ref), this, dest);
+    return emitter.emitResult(MLValue(ref), this, dest);
   }
 
   // All other magic function types take exactly one argument.
@@ -5512,41 +5556,6 @@ AnyValue MagicFunctionNode::emitConformsTo(ExprDest &dest,
       emitter.shared.getEvaluationContext().getAndFold<TypeConformsToTraitAttr>(
           checkedAttr, traitToCheck.get());
   return emitter.emitBool({conformToI1, this}, dest);
-}
-
-AnyValue
-MagicFunctionNode::emitBindDeviceFnFromHostTypes(ExprDest &dest,
-                                                 IREmitter &emitter) const {
-  ASSERT_STREAM(subExprs.size() == 2,
-                << "__bind_device_fn_from_host_types requires two operands");
-
-  // The first operand is the device function, which any thin function
-  // converts to for free.
-  auto anyFnPtrType = AnyFnPtrType::get(emitter.getContext());
-  PValue funcValue = emitter.emitExprPValue(
-      subExprs[0], EC_BindDeviceFnFromHostTypes, anyFnPtrType);
-  if (!funcValue)
-    return {};
-
-  // The second operand is the host argument types: either a `param_list` of
-  // types or a `TypeList`, whose bound values are the `param_list`.
-  ExprNode *typesExpr = subExprs[1];
-  PValue hostArgTypes =
-      emitter.emitExprPValue(typesExpr, EC_BindDeviceFnFromHostTypes);
-  if (!hostArgTypes)
-    return {};
-  TypedAttr typeList = hostArgTypes.get();
-  if (!sugarIsa<ParamListType>(typeList.getType()))
-    typeList = ASTType(typeList.getType()).getParameterListInfo().valueList;
-  if (!typeList || !LIT::isVariadicOfMetaType(typeList.getType())) {
-    emitter.emitError(typesExpr->getLoc(),
-                      "expected a 'TypeList' or a param_list of types")
-        << typesExpr->getRange();
-    return {};
-  }
-
-  auto bound = BindDeviceFnFromHostTypesAttr::get(funcValue.get(), typeList);
-  return emitter.emitResult(PValue(bound), this, dest);
 }
 
 AnyValue

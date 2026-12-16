@@ -826,8 +826,7 @@ struct ArithmeticFoldingAddWithZero
     Value x;
     if (!m_BinaryCommutativeOp<MO::AddOp>(
              m_Any(&x),
-             m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-                 0))
+             m_ZeroThroughCastsAndBroadcasts<MO::Static::BroadcastToOp>())
              .match(addOp)) {
       return failure();
     }
@@ -848,8 +847,7 @@ struct ArithmeticFoldingSubWithZero
     Value x;
     if (!m_Op<MO::SubOp>(
              m_Any(&x),
-             m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-                 0))
+             m_ZeroThroughCastsAndBroadcasts<MO::Static::BroadcastToOp>())
              .match(subOp)) {
       return failure();
     }
@@ -886,8 +884,7 @@ struct ArithmeticFoldingMulWithOne
     Value x;
     if (!m_BinaryCommutativeOp<MO::MulOp>(
              m_Any(&x),
-             m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-                 1))
+             m_OneThroughCastsAndBroadcasts<MO::Static::BroadcastToOp>())
              .match(mulOp)) {
       return failure();
     }
@@ -944,8 +941,7 @@ struct ArithmeticFoldingDivByOne
     Value x;
     if (!m_Op<MO::DivOp>(
              m_Any(&x),
-             m_SplatOrBroadcastedConstantOfAnyType<MO::Static::BroadcastToOp>(
-                 1))
+             m_OneThroughCastsAndBroadcasts<MO::Static::BroadcastToOp>())
              .match(divOp)) {
       return failure();
     }

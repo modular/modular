@@ -195,8 +195,8 @@ struct _MoggInputLoadFusionTensor[
 // `OutputStoreFusion.__call__` runs the fused consumer epilogue and writes.
 // `Storable` is gated by
 // `_access_enabled` as for fused load. The same wrapper fills a
-// `_LegacyComputeOutput` slot whose epilogue can't be a compute lambda (a cast,
-// reshape, or multi-store epilogue); `_compute_output_slot` adds that
+// `_LegacyComputeOutput` slot whose epilogue can't be a compute lambda (a cast
+// or reshape); `_compute_output_slot` adds that
 // conformance there and only there, so a plain fused store never claims to be
 // a compute-output slot.
 static constexpr llvm::StringLiteral kOutputStoreFusionDefinitions = R"mojo(

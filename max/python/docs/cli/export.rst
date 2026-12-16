@@ -2,7 +2,7 @@
 
 Compiles a model's pipeline and writes the compiled graphs to a pipeline
 artifact directory. ``max export`` takes the same model and pipeline options as
-``max serve`` and builds the pipeline the same way.
+`max serve </cli/serve>`_ and builds the pipeline the same way.
 
 For example, export the pipeline for a Qwen3.8 model:
 
@@ -18,6 +18,10 @@ example writes ``qwen38.m``. The directory holds a subdirectory of compiled
 graphs for each pipeline role, such as ``decoder`` and ``sampler``, along with
 files such as ``artifact.json`` and ``metadata.json`` and the tokenizer. The
 model weights stay in the checkpoint.
+
+To start a server from the artifact, pass its path to ``max serve --model``.
+For details, see `Serve a pipeline artifact
+</cli/serve#serve-a-pipeline-artifact>`_.
 
 .. raw:: markdown
 

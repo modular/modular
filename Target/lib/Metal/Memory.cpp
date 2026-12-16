@@ -16,6 +16,9 @@
 #include "HAL/M_driver_host_register.h"
 #include "HAL/M_driver_memory.h"
 #include "Queue.h"
+#include "Target/lib/Support/Validate.h"
+
+using M::Target::checkArgs;
 
 M_driver_status_t M_driver_memory::getProperty(llvm::StringRef name,
                                                void *value) {
@@ -42,10 +45,8 @@ M_driver_status_t M_driver_memory::getProperty(llvm::StringRef name,
 M_driver_status_t M_driver_memory_alloc_pinned(M_driver_context_t context,
                                                uint64_t size,
                                                M_driver_memory_t *memory) {
-  if (!context)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (!memory)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(context, memory))
+    return status;
   if (size == 0) {
     *memory = nullptr;
     return M_DRIVER_STATUS_SUCCESS;
@@ -60,10 +61,8 @@ M_driver_status_t M_driver_memory_alloc_pinned(M_driver_context_t context,
 M_driver_status_t M_driver_memory_alloc_sync(M_driver_context_t context,
                                              uint64_t size,
                                              M_driver_memory_t *memory) {
-  if (!context)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (!memory)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(context, memory))
+    return status;
   if (size == 0) {
     *memory = nullptr;
     return M_DRIVER_STATUS_SUCCESS;
@@ -77,8 +76,8 @@ M_driver_status_t M_driver_memory_alloc_sync(M_driver_context_t context,
 
 M_driver_status_t M_driver_memory_free_pinned(M_driver_context_t context,
                                               M_driver_memory_t memory) {
-  if (!context)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (M_driver_status_t status = checkArgs(context))
+    return status;
   if (!memory)
     return M_DRIVER_STATUS_SUCCESS;
   return context->free(memory);
@@ -86,8 +85,8 @@ M_driver_status_t M_driver_memory_free_pinned(M_driver_context_t context,
 
 M_driver_status_t M_driver_memory_free_sync(M_driver_context_t context,
                                             M_driver_memory_t memory) {
-  if (!context)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (M_driver_status_t status = checkArgs(context))
+    return status;
   if (!memory)
     return M_DRIVER_STATUS_SUCCESS;
   return context->free(memory);
@@ -96,10 +95,8 @@ M_driver_status_t M_driver_memory_free_sync(M_driver_context_t context,
 M_driver_status_t M_driver_memory_wrap(M_driver_context_t context,
                                        uint64_t address, uint64_t size,
                                        bool owning, M_driver_memory_t *memory) {
-  if (!context)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (!memory)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(context, memory))
+    return status;
   if (!address)
     return M_DRIVER_STATUS_INVALID_ARG;
   auto result = context->memoryWrap(address, size, owning);
@@ -112,12 +109,8 @@ M_driver_status_t M_driver_memory_wrap(M_driver_context_t context,
 M_driver_status_t M_driver_memory_unwrap(M_driver_context_t context,
                                          M_driver_memory_t memory,
                                          uint64_t *address) {
-  if (!context)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (!memory)
-    return M_DRIVER_STATUS_BAD_MEMORY;
-  if (!address)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(context, memory, address))
+    return status;
   *address = memory->mBuffer->gpuAddress() + memory->offset;
   return context->memoryUnwrap(memory);
 }
@@ -149,15 +142,15 @@ M_driver_status_t M_driver_memory_host_unregister(M_driver_context_t context,
 M_driver_status_t M_driver_memory_alloc_async(M_driver_queue_t queue,
                                               uint64_t size,
                                               M_driver_memory_t *memory) {
-  if (!queue)
-    return M_DRIVER_STATUS_BAD_QUEUE;
+  if (M_driver_status_t status = checkArgs(queue, memory))
+    return status;
   return M_driver_memory_alloc_sync(queue->context, size, memory);
 }
 
 M_driver_status_t M_driver_memory_free_async(M_driver_queue_t queue,
                                              M_driver_memory_t memory) {
-  if (!queue)
-    return M_DRIVER_STATUS_BAD_QUEUE;
+  if (M_driver_status_t status = checkArgs(queue))
+    return status;
   if (!memory)
     return M_DRIVER_STATUS_SUCCESS;
   return queue->freeAsync(memory);
@@ -166,5 +159,7 @@ M_driver_status_t M_driver_memory_free_async(M_driver_queue_t queue,
 M_driver_status_t M_driver_memory_property(M_driver_memory_t memory,
                                            const char *property_name,
                                            void *value) {
+  if (M_driver_status_t status = checkArgs(memory, property_name, value))
+    return status;
   return memory->getProperty(property_name, value);
 }

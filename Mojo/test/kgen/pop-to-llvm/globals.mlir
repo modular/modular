@@ -108,6 +108,23 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
 
 // -----
 
+// A bool global holds its memory type, `i8`.
+module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
+  kgen.func @global_alloc_bool() -> !kgen.pointer<scalar<bool>> {
+    %0 = pop.global_alloc "bool_init" 1 x !kgen.scalar<bool> = <true>
+    hlcf.return %0 : !kgen.pointer<scalar<bool>>
+  }
+
+  // CHECK: llvm.mlir.global internal @bool_init() {{.*}} : !llvm.array<1 x i8> {
+  // CHECK-NEXT: %0 = llvm.mlir.constant(true) : i1
+  // CHECK-NEXT: %1 = llvm.zext %0 : i1 to i8
+  // CHECK-NEXT: %2 = llvm.mlir.undef : !llvm.array<1 x i8>
+  // CHECK-NEXT: %3 = llvm.insertvalue %1, %2[0] : !llvm.array<1 x i8>
+  // CHECK-NEXT: llvm.return %3 : !llvm.array<1 x i8>
+}
+
+// -----
+
 module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
   // CHECK-LABEL: @aligned_globals
   kgen.func @aligned_globals() {

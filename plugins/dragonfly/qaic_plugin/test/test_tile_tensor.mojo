@@ -64,7 +64,7 @@ comptime WIDTH: Int = 16
 def tt_fill[
     Engine: TensorEngine
 ](output: _TT[Engine], value: Pointer[Float32, MutUnsafeAnyOrigin],):
-    """Fill every element of output with value[]."""
+    """Fills every element of output with value[]."""
     var v = value[]
     for i in range(WIDTH):
         output[0, i] = v
@@ -78,7 +78,7 @@ def tt_fill[
 def tt_scale_inplace[
     Engine: TensorEngine
 ](buf: _TT[Engine], scale: Pointer[Float32, MutUnsafeAnyOrigin],):
-    """Multiply every element of buf by scale[] in-place."""
+    """Multiplies every element of buf by scale[] in-place."""
     var s = scale[]
     for i in range(WIDTH):
         buf[0, i] = buf[0, i] * s
@@ -92,7 +92,7 @@ def tt_scale_inplace[
 def tt_vector_add[
     Engine: TensorEngine
 ](a: _TT[Engine], b: _TT[Engine], result: _TT[Engine],):
-    """Compute result[i] = a[i] + b[i] for all i."""
+    """Computes result[i] = a[i] + b[i] for all i."""
     for i in range(WIDTH):
         result[0, i] = a[0, i] + b[0, i]
 

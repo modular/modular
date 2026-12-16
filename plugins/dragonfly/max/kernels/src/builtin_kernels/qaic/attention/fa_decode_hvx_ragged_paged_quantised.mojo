@@ -35,12 +35,14 @@ from qaic_std.target import (
     npu_thread_idx,
 )
 from std.bit import log2_floor
-from std.math import ceildiv, iota as std_iota
+from std.math import ceildiv, iota as std_iota, min
 from std.memory import bitcast
 from std.sys import size_of
 from std.sys.intrinsics import llvm_intrinsic
 
-from ..utils import DMAOps, read_cycle_counter
+from ..utils import read_cycle_counter
+from qaic_std.dma import DMAOps
+from ..tile.batch_crouton import BATCH_CROUTON_ROWS
 
 from ._mha_per_tile import (
     PagedTileMeta,
@@ -78,6 +80,7 @@ from .fa_decode_hvx_ragged_paged import (
     _dec_partial_weights,
     _dec_prefetch_next,
     _dec_prologue_dma,
+    _dec_crouton_q,
     _dec_softmax,
     _dec_store_reduced,
 )
@@ -351,7 +354,7 @@ def _vdelta(vu: SIMD[.int32, 32], ctl: SIMD[.int32, 32]) -> SIMD[.int32, 32]:
 
 @inline(.always)
 def _splat_hword[src: Int](v: SIMD[.float16, 64]) -> SIMD[.float16, 64]:
-    """Broadcast fp16 lane `src` across all 64 lanes, all on the permute/shift
+    """Broadcasts fp16 lane `src` across all 64 lanes, all on the permute/shift
     unit (no scalar load, no GPR round-trip).  Vendor `splatNBytes(2, ., src)`
     (`QAicHexagonHVX.h:388`): `vror` hword `src` to lane 0, then a fixed `vdelta`
     that replicates the first hword.  `src` comptime => the `vror` amount and the
@@ -597,7 +600,7 @@ def _dec_scale_prime[
         var v_dst = Pointer[UInt8, MutUnsafeAnyOrigin](
             unsafe_from_address=MXS_V_addr[pi]
         )
-        MXS_K_handles[pi] = DMAOps.submit_2d(
+        MXS_K_handles[pi] = DMAOps.submit_2d_unsafe(
             thread_id,
             scale_k_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
             k_dst,
@@ -608,7 +611,7 @@ def _dec_scale_prime[
             True,
             0,
         )
-        MXS_V_handles[pi] = DMAOps.submit_2d(
+        MXS_V_handles[pi] = DMAOps.submit_2d_unsafe(
             thread_id,
             scale_v_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
             v_dst,
@@ -674,7 +677,7 @@ def _dec_scale_prefetch_next[
             var v_dst = Pointer[UInt8, MutUnsafeAnyOrigin](
                 unsafe_from_address=MXS_V_addr[slot]
             )
-            MXS_K_handles[slot] = DMAOps.submit_2d(
+            MXS_K_handles[slot] = DMAOps.submit_2d_unsafe(
                 thread_id,
                 scale_k_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
                 k_dst,
@@ -685,7 +688,7 @@ def _dec_scale_prefetch_next[
                 True,
                 0,
             )
-            MXS_V_handles[slot] = DMAOps.submit_2d(
+            MXS_V_handles[slot] = DMAOps.submit_2d_unsafe(
                 thread_id,
                 scale_v_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
                 v_dst,
@@ -820,6 +823,7 @@ def fa_decode_hvx_ragged_paged_fp8[
     # probability fold blow up?".  Mutually exclusive with mxint8 / perhead.
     kv_is_pertoken_int8: Bool = False,
     instrumented: Bool = False,
+    crouton_io: Bool = False,
     lazy_rescale_threshold: Float32 = 5.5,
     # Bound the walked tile range by the sliding window instead of starting at
     # tile 0. Only has an effect where `local_window > 0`; GLOBAL folds to the
@@ -1291,7 +1295,7 @@ def fa_decode_hvx_ragged_paged_fp8[
             max_pages_per_seq,
         )
         comptime if scales_lut:
-            var hslut = DMAOps.submit_2d(
+            var hslut = DMAOps.submit_2d_unsafe(
                 thread_id,
                 selected_blocks.unsafe_bitcast[UInt8](),
                 scale_lut_vtcm.unsafe_bitcast[UInt8](),
@@ -1387,7 +1391,7 @@ def fa_decode_hvx_ragged_paged_fp8[
     # Dense decode keeps its own text: none of this is evaluated for it.
     # Dense decode keeps `b` the loop variable and these locals unread: none of
     # the row machinery below is evaluated for it.
-    comptime row_walk = engage_unit or selected_block_count > 0
+    comptime row_walk = engage_unit or selected_block_count > 0 or crouton_io
     var unit_rows = 0
     var unit_slot = 0
     comptime if row_walk:
@@ -1396,7 +1400,7 @@ def fa_decode_hvx_ragged_paged_fp8[
         unit_slot = core_id >> SLICE_ROUNDS
     for b in range(
         _decode_item_count[
-            engage_unit, selected_block_count > 0, UNIT_SLOTS, Hkv
+            engage_unit, selected_block_count > 0 or crouton_io, UNIT_SLOTS, Hkv
         ](batch_size, unit_rows)
     ):
         var unit_live = True
@@ -1421,13 +1425,13 @@ def fa_decode_hvx_ragged_paged_fp8[
         )
         comptime if row_walk:
             q_seq_start += unit_t
-        comptime if not engage_unit and selected_block_count == 0:
+        comptime if not row_walk:
             if q_len_b != 1:
                 continue
         var cache_len_b = Int(c_lens[_item_request[row_walk](b, row_request)])
         # See top-of-fn comment on _is_cache_length_accurate.
         var kv_len_b = cache_len_b
-        comptime if engage_unit or selected_block_count > 0:
+        comptime if row_walk:
             comptime if _is_cache_length_accurate:
                 kv_len_b += unit_t - (q_len_b - 1)
             else:
@@ -1602,8 +1606,14 @@ def fa_decode_hvx_ragged_paged_fp8[
             var V_handles = Array[UInt32, P_STAGES](fill=UInt32(0))
             var MXS_K_handles = Array[UInt32, P_STAGES](fill=UInt32(0))
             var MXS_V_handles = Array[UInt32, P_STAGES](fill=UInt32(0))
+            comptime if crouton_io:
+                if is_hvx and tidx < NHVX:
+                    _dec_crouton_q[D=D, NHVX=NHVX](
+                        q, Q_v_base, q_seq_start, group_first, group_count, tidx
+                    )
             if is_dma:
                 _dec_prologue_dma[
+                    crouton_io=crouton_io,
                     PRIME=P_STAGES - 1,
                     D=D,
                     DT=DT,
@@ -1776,9 +1786,9 @@ def fa_decode_hvx_ragged_paged_fp8[
                 if is_hvx and tidx < NHVX:
                     var conv_keys_per_thread = ceildiv(kv_rows, NHVX)
                     var conv_key_begin = tidx * conv_keys_per_thread
-                    var conv_key_end = conv_key_begin + conv_keys_per_thread
-                    if conv_key_end > kv_rows:
-                        conv_key_end = kv_rows
+                    var conv_key_end = min(
+                        conv_key_begin + conv_keys_per_thread, kv_rows
+                    )
                     if conv_key_end > conv_key_begin:
                         var nb = (conv_key_end - conv_key_begin) * D
                         comptime if kv_is_mxint8 or kv_is_pertoken_int8:
@@ -2016,7 +2026,7 @@ def fa_decode_hvx_ragged_paged_fp8[
 
             # ---- Final reduce + write output for each head in group. ----
             var out_row_ddr = output.unsafe_offset(
-                q_seq_start * o_row_stride_elems
+                (0 if crouton_io else q_seq_start * o_row_stride_elems)
             )
             comptime if engage_slice:
                 if not slice_active:
@@ -2026,6 +2036,7 @@ def fa_decode_hvx_ragged_paged_fp8[
                     if is_hvx and tidx < NHVX:
                         for gi in range(group_count):
                             _dec_store_reduced[
+                                crouton_io=crouton_io,
                                 D=D,
                                 D_VEC=D_VEC,
                                 NHVX=NHVX,
@@ -2039,11 +2050,14 @@ def fa_decode_hvx_ragged_paged_fp8[
                                 pl_p,
                                 pv_p,
                                 out_row_ddr.unsafe_offset(
-                                    (group_first + gi) * D
+                                    (group_first + gi)
+                                    * D
+                                    * (BATCH_CROUTON_ROWS if crouton_io else 1)
                                 ),
                                 gi,
                                 tidx,
                                 out_scale_h,
+                                crouton_row=q_seq_start,
                             )
                 else:
                     # ---- N-way reduce over the cores, once per batch. ----
@@ -2210,6 +2224,7 @@ def fa_decode_hvx_ragged_paged_fp8[
                         for hh in range(group_count):
                             var own = xch_f32.unsafe_offset(hh * XCH_SLOT_F32)
                             _dec_store_reduced[
+                                crouton_io=crouton_io,
                                 D=D,
                                 D_VEC=D_VEC,
                                 NHVX=NHVX,
@@ -2223,18 +2238,24 @@ def fa_decode_hvx_ragged_paged_fp8[
                                 own.unsafe_offset(D).unsafe_offset(1),
                                 own,
                                 out_row_ddr.unsafe_offset(
-                                    (group_first + hh) * D
+                                    (group_first + hh)
+                                    * D
+                                    * (BATCH_CROUTON_ROWS if crouton_io else 1)
                                 ),
                                 0,
                                 tidx,
                                 out_scale_h,
+                                crouton_row=q_seq_start,
                             )
             else:
                 for gi in range(group_count):
                     var h = group_first + gi
-                    var out_head_ddr = out_row_ddr.unsafe_offset(h * D)
+                    var out_head_ddr = out_row_ddr.unsafe_offset(
+                        h * D * (BATCH_CROUTON_ROWS if crouton_io else 1)
+                    )
                     if is_hvx and tidx < NHVX:
                         _dec_epilogue[
+                            crouton_io=crouton_io,
                             D=D,
                             D_VEC=D_VEC,
                             NHVX=NHVX,
@@ -2248,6 +2269,7 @@ def fa_decode_hvx_ragged_paged_fp8[
                             gi,
                             tidx,
                             out_scale_h,
+                            crouton_row=q_seq_start,
                         )
             sync_threads[Int(THREAD_MASK)](thread_id)
 

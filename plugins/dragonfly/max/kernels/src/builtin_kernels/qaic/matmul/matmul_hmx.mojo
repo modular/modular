@@ -38,7 +38,7 @@ def get_matmul_params_generic[
     in_type: DType,
     mxfp6_fixed_grid: Bool = False,
 ](M_pad: Int, N_pad: Int, K_pad: Int) -> MatmulParams:
-    """Pick (MC, KC, NC) for the generic (MATMUL_GENERIC_KIND) k-loop.
+    """Picks (MC, KC, NC) for the generic (MATMUL_GENERIC_KIND) k-loop.
 
     The generic-batch
     kernel stages A as raw + crouton (no ring — A is croutonized once per k-slice

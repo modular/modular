@@ -367,7 +367,7 @@ def store[
 
 
 def hmx_flat_dims_yd(m: Int, k: Int) -> QAicHMXDims:
-    """Create flat (row-major) HMX dims for a [M, K] matrix.
+    """Creates flat (row-major) HMX dims for a [M, K] matrix.
 
     For HMXShapeKind::YD: N=1, X=1, Y=M, D=K.
     """
@@ -381,7 +381,7 @@ def hmx_flat_dims_yd(m: Int, k: Int) -> QAicHMXDims:
 
 
 def hmx_crouton_dims_from_flat(flat: QAicHMXDims) -> QAicHMXDims:
-    """Convert flat dims to crouton (tiled) dims.
+    """Converts flat dims to crouton (tiled) dims.
 
     Aligns Y and D up to multiples of 32, then divides by tile size.
     """
@@ -397,7 +397,7 @@ def hmx_crouton_dims_from_flat(flat: QAicHMXDims) -> QAicHMXDims:
 
 
 def hmx_crouton_size_in_bytes(crouton: QAicHMXDims) -> Int:
-    """Compute total size in bytes for a crouton-layout tensor."""
+    """Computes total size in bytes for a crouton-layout tensor."""
     var total_elements = (
         Int(crouton.n_dim)
         * Int(crouton.x_dim)
@@ -463,7 +463,7 @@ struct HMXMatmulDims(TrivialRegisterPassable):
 
 
 def _align_to(value: Int, alignment: Int) -> Int:
-    """Align value up to the nearest multiple of alignment (power of 2)."""
+    """Aligns value up to the nearest multiple of alignment (power of 2)."""
     return (value + alignment - 1) & ~(alignment - 1)
 
 
@@ -642,7 +642,7 @@ comptime _bf16_unsupported = "BF16 HMX requires a V81 target"
 
 @inline(.never)
 def hmx_matmul_bias_init_16b(is_bf16: Bool = False) -> UInt32:
-    """Initialize HMX bias registers for 16-bit crouton matmul.
+    """Initializes HMX bias registers for 16-bit crouton matmul.
 
     Must be called once at kernel start by the HMX thread only. `is_bf16`
     selects the operand interpretation; BF16 requires a V81 target.
@@ -756,11 +756,11 @@ def hmx_crouton_matmul_16b(
 
 @inline(.never)
 def hmx_sync_hvx_and_hmx_threads(thread_id: UInt32):
-    """Synchronize HVX and HMX threads (barrier)."""
+    """Synchronizes HVX and HMX threads (barrier)."""
     sync_hvx_and_hmx_threads(thread_id)
 
 
 @inline(.never)
 def hmx_sync_hvx_and_dma_threads(thread_id: UInt32):
-    """Synchronize HVX and DMA threads (barrier)."""
+    """Synchronizes HVX and DMA threads (barrier)."""
     sync_hvx_and_dma_threads(thread_id)

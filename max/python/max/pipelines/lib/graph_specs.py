@@ -123,6 +123,12 @@ class GraphRole(str, Enum):
     EP_INIT = "ep_init"
     """The one-time expert-parallel setup graph run at engine startup."""
 
+    COLLECTIVE_INIT = "collective_init"
+    """Sets up a collective group once at engine startup and returns each
+    device's region addresses and sizes, which the engine binds as the
+    decoder's :class:`~max.nn.legacy.graph_groups.CollectiveRegions`
+    inputs."""
+
     SPEC_DECODER = "spec_decoder"
     """One speculative-decoding step, the target and draft models fused:
     tokens, the previous drafts and KV cache to the accepted tokens and the
@@ -259,6 +265,7 @@ def compile_and_init_graphs(
     specs: Mapping[str, GraphSpec],
     *,
     tile_based_fusion: bool = False,
+    k_major_matmul_weights: bool = True,
 ) -> dict[str, CompiledCallable[..., Any]]:
     """Compiles and initializes each role's graph.
 
@@ -285,6 +292,9 @@ def compile_and_init_graphs(
         tile_based_fusion: Whether to compile under the tile-based
             programming model, for backends whose elementwise kernels lower
             only under it. Defaults to ``False``.
+        k_major_matmul_weights: Whether fusion may store constant matmul
+            weights on accelerators as ``[N, K]``. Set ``False`` for backends
+            whose matmul kernels read ``[K, N]`` faster. Defaults to ``True``.
 
     Returns:
         Each role's compiled, initialized graph.
@@ -340,6 +350,7 @@ def compile_and_init_graphs(
             traced_graph,
             custom_extensions=extensions,
             tile_based_fusion=tile_based_fusion,
+            k_major_matmul_weights=k_major_matmul_weights,
         )
 
         weights: dict[str, DLPackArray] = {}

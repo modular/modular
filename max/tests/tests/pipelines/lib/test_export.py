@@ -17,7 +17,13 @@ from __future__ import annotations
 import itertools
 import json
 import math
+import multiprocessing
+import os
+import signal
 import struct
+import subprocess
+import sys
+import time
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
@@ -49,13 +55,13 @@ from max._artifact.export import (
     SupportsCompiledModules,
     _check_batch_context_window,
     _check_hisparse_offload,
+    _compiling_stages_alongside,
     _prefill_context_parallel,
     _takes_mrope_positions,
     _verify_facts,
     _warn_unhonored_context_parallel,
     batch_processor_dims,
     captured_host_inputs,
-    checkpoint_format_spec,
     checkpoint_tokenizer,
     engine_step_limits,
     model_artifact,
@@ -103,7 +109,7 @@ from max._artifact.weight_census import TensorRecord
 from max._entrypoints.pipelines import cli_export
 from max.driver import CPU, Device, DeviceSpec
 from max.dtype import DType
-from max.engine import InferenceSession, Model
+from max.engine import InferenceSession, MefStore, Model
 from max.graph import BufferType, DeviceRef, Graph, TensorType, TensorValue
 from max.nn import Module as ModuleV3
 from max.nn.kv_cache import (
@@ -140,6 +146,7 @@ from max.pipelines.lib import (
     SupportedArchitecture,
     compile_and_init_graphs,
 )
+from max.pipelines.lib.arch_lookup import checkpoint_format_spec
 from max.pipelines.lib.graph_specs import compile_roles_separately
 from max.pipelines.lib.interfaces import BatchProcessorRuntime
 from max.pipelines.lib.model_manifest import ModelManifest
@@ -165,6 +172,7 @@ from max.pipelines.lib.weight_transform import (
     CheckpointRole,
     WeightEntry,
     WeightNaming,
+    WeightRenaming,
     WeightTransform,
 )
 from max.pipelines.modeling.types import PipelineTask
@@ -174,6 +182,7 @@ from max.pipelines.speculative.config import VerifyWidthRange
 from max.pipelines.speculative.spec_input_types import SpecDecodeInputTypeSpec
 from max.tensor import Tensor
 from max.tensor.compilation import CompiledCallable
+from max.tensor.compile_pool import _CompileTarget
 from max.tensor.sharding.types import as_layout
 from typing_extensions import TypedDict, Unpack
 
@@ -314,6 +323,39 @@ def test_a_stage_graph_is_one_mef_per_stage(tmp_path: Path) -> None:
     assert [graph is None for graph in loaded.stage_graphs["decoder"]] == [
         False,
         True,
+    ]
+
+
+def test_stages_holding_one_program_share_its_mef(tmp_path: Path) -> None:
+    # A caching store hands every graph that compiles to one program the
+    # same compiled artifact, as it does across an export's stages.
+    specs = _specs({GraphRole.DECODER: None})
+    previous = InferenceSession.default_mef_store
+    InferenceSession.default_mef_store = MefStore.for_cache(tmp_path / "cache")
+    try:
+        shared = [_compile(specs)[GraphRole.DECODER] for _ in range(2)]
+    finally:
+        InferenceSession.default_mef_store = previous
+    own = _compile(_specs({GraphRole.DECODER: None}))[GraphRole.DECODER]
+    graphs = PipelineModules({}, {GraphRole.DECODER.value: (own, *shared)})
+
+    dest = serialize(ModelArtifact(model=graphs), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["model"]
+    assert [stage["mef"]["$file"] for stage in section["decoder"]] == [
+        "decoder/stage-0/model.mef",
+        "decoder/stage-1/model.mef",
+        "decoder/stage-1/model.mef",
+    ]
+    assert sorted(str(p.relative_to(dest)) for p in dest.rglob("*.mef")) == [
+        "decoder/stage-0/model.mef",
+        "decoder/stage-1/model.mef",
+    ]
+    loaded = deserialize(dest).model
+    assert loaded is not None
+    assert [graph is None for graph in loaded.stage_graphs["decoder"]] == [
+        False,
+        False,
+        False,
     ]
 
 
@@ -1103,7 +1145,6 @@ def _pipeline_config(
     sampling: SamplingConfig,
     speculative: SpeculativeConfig | None = None,
     reasoning_parser: str | None = None,
-    mixed_batches: bool | None = False,
     ep_size: int = 2,
     **model_fields: Any,
 ) -> PipelineConfig:
@@ -1123,9 +1164,6 @@ def _pipeline_config(
         "ep_size": ep_size,
         "reasoning_parser": reasoning_parser,
     }
-    # ``None`` leaves the flag at its default, not set by name.
-    if mixed_batches is not None:
-        runtime["enable_spec_decode_mixed_batches"] = mixed_batches
     return PipelineConfig.model_construct(
         runtime=PipelineRuntimeConfig.model_construct(**runtime),
         models=ModelManifest({"main": model}),
@@ -1580,19 +1618,17 @@ def _ranges(small: int, large: int) -> list[VerifyWidthRange]:
 
 
 @pytest.mark.parametrize(
-    "fields, mixed_batches, takes_prefill_rows, widths, mixed",
+    "fields, takes_prefill_rows, widths, mixed",
     [
         # Every step verifies the whole draft; no prefill rides a verify.
-        ({}, False, False, (7,), None),
+        ({}, False, (7,), None),
         # A graph that verifies beside prefill rows records the full mixed
-        # width whatever the pipeline's flag: the serving engine decides.
-        ({}, None, True, (7,), 7),
-        ({}, False, True, (7,), 7),
+        # width: the serving engine decides whether to serve mixed steps.
+        ({}, True, (7,), 7),
         # The schedule narrows larger batches; a mixed step verifies up to
         # the depth.
         (
             {"num_speculative_tokens_per_batch_size": _ranges(7, 3)},
-            False,
             True,
             (3, 7),
             7,
@@ -1604,17 +1640,13 @@ def _ranges(small: int, large: int) -> list[VerifyWidthRange]:
                 "num_speculative_tokens_mixed_batch": 2,
             },
             True,
-            True,
             (2, 3, 7),
             2,
         ),
-        # A mixed step that follows the schedule verifies up to the depth.
-        ({}, True, True, (7,), 7),
         # A schedule that skips the drafter reaches width 0, which the
         # executor captures too.
         (
             {"num_speculative_tokens_per_batch_size": _ranges(5, 0)},
-            False,
             False,
             (0, 5),
             None,
@@ -1623,7 +1655,6 @@ def _ranges(small: int, large: int) -> list[VerifyWidthRange]:
         (
             {"num_speculative_tokens": "2,4,7"},
             False,
-            False,
             (2, 4, 7),
             None,
         ),
@@ -1631,7 +1662,6 @@ def _ranges(small: int, large: int) -> list[VerifyWidthRange]:
 )
 def test_engine_config_records_the_verify_widths_of_the_width_policy(
     fields: _SpecConfigFields,
-    mixed_batches: bool | None,
     takes_prefill_rows: bool,
     widths: tuple[int, ...],
     mixed: int | None,
@@ -1647,7 +1677,6 @@ def test_engine_config_records_the_verify_widths_of_the_width_policy(
     config = _pipeline_config(
         sampling=SamplingConfig.model_construct(),
         speculative=SpeculativeConfig.model_validate(speculative_fields),
-        mixed_batches=mixed_batches,
     )
     facts = SpecGraphFacts(
         verify_takes_prefill_rows=takes_prefill_rows,
@@ -1975,11 +2004,11 @@ def test_the_export_record_ignores_only_pipeline_flags() -> None:
 @pytest.mark.parametrize(
     "flags, mixed",
     [
-        # Unnamed: the graph's mixed verify width.
+        # The graph's mixed verify width.
         ([], 7),
-        # Off by name: still the graph's width, which the engine serves or
-        # not by its own flag.
-        (["--no-enable-spec-decode-mixed-batches"], 7),
+        # Still the graph's width, which the engine serves or not by its own
+        # flag.
+        (["--enable-in-flight-batching"], 7),
     ],
 )
 def test_a_cli_export_records_the_graphs_mixed_width(
@@ -3417,16 +3446,21 @@ def test_a_traced_spec_graph_records_what_an_export_reads(
         dim_names={"rows": "batch_size"},
     )
     trace = spec_adapters.SpecGraphTrace(
-        context=nullcontext, trace=Mock(return_value=traced)
+        context=nullcontext,
+        trace=Mock(return_value=traced),
+        tile_based_fusion=True,
+        k_major_matmul_weights=False,
     )
     engine_model = Mock()
     staged: dict[str, Graph] = {}
+    options: list[dict[str, object]] = []
 
     def stage(
         session: object, specs: Mapping[str, GraphSpec], **kwargs: object
     ) -> dict[str, object]:
         # Stages each graph as a compile would, without compiling it.
         staged.update({role: spec.trace() for role, spec in specs.items()})
+        options.append(kwargs)
         return {GraphRole.SPEC_DECODER: _fake(engine_model=engine_model)}
 
     monkeypatch.setattr(spec_decode_module, "compile_and_init_graphs", stage)
@@ -3444,6 +3478,9 @@ def test_a_traced_spec_graph_records_what_an_export_reads(
 
     modules = _fake(weights={}, target=_fake(), draft=_fake())
     assert model._load_traced(Mock(), modules, module, trace) is engine_model
+    assert options == [
+        {"tile_based_fusion": True, "k_major_matmul_weights": False}
+    ]
     assert [value.type for value in staged[GraphRole.SPEC_DECODER].inputs] == [
         rows
     ]
@@ -3533,6 +3570,36 @@ def _naming(*roles: CheckpointRole) -> WeightNaming:
     return WeightNaming(
         {"decoder": [WeightEntry(role, WeightTransform([])) for role in roles]}
     )
+
+
+def _layer_named(layer: int) -> WeightEntry:
+    return WeightEntry(
+        CheckpointRole.TARGET,
+        WeightTransform([WeightRenaming(rf"^layers\.{layer}\.", "layers.0.")]),
+    )
+
+
+def test_stages_that_name_a_role_their_own_way_name_it_per_stage() -> None:
+    sampler = WeightEntry(CheckpointRole.TARGET, WeightTransform([]))
+    builds: Any = [
+        SimpleNamespace(naming={"decoder": [_layer_named(0)]}),
+        SimpleNamespace(
+            naming={"decoder": [_layer_named(4)], "sampler": [sampler]}
+        ),
+    ]
+    assert export_module._weight_naming(builds) == WeightNaming(
+        {"sampler": [sampler]},
+        {"decoder": [[_layer_named(0)], [_layer_named(4)]]},
+    )
+
+
+def test_stages_that_name_a_role_one_way_name_it_once() -> None:
+    builds: Any = [SimpleNamespace(naming={"decoder": [_layer_named(0)]})] * 2
+    assert export_module._weight_naming(builds) == WeightNaming(
+        {"decoder": [_layer_named(0)]}
+    )
+    nothing: Any = [SimpleNamespace(naming={})]
+    assert export_module._weight_naming(nothing) is None
 
 
 def test_weight_census_records_the_targets_headers(tmp_path: Path) -> None:
@@ -3637,3 +3704,153 @@ def test_a_missing_dependency_of_the_fast_tokenizer_propagates(
     monkeypatch.setattr(export_module.importlib, "import_module", import_module)
     with pytest.raises(ModuleNotFoundError):
         export_module._fast_tokenizer_function("compile_tables")
+
+
+def test_stages_build_in_this_process_without_a_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        _CompileTarget, "of_this_process", staticmethod(lambda: None)
+    )
+    previous = InferenceSession.default_mef_store
+    configs = [Mock(), Mock()]
+    with (
+        pytest.raises(RuntimeError, match="a stage failed"),
+        _compiling_stages_alongside(configs) as (staged, _),
+    ):
+        assert staged == configs
+        assert InferenceSession.default_mef_store is previous
+        assert not [
+            child
+            for child in multiprocessing.active_children()
+            if child.name.startswith("max-export-stage-")
+        ]
+        raise RuntimeError("a stage failed")
+    assert InferenceSession.default_mef_store is previous
+
+
+@pytest.mark.parametrize("store", ["export_mefs", "precompiled_mefs"])
+def test_a_stage_with_its_own_mef_store_starts_no_helper(
+    monkeypatch: pytest.MonkeyPatch, store: str
+) -> None:
+    target = _CompileTarget(api="cuda", arch="sm_100a", count=1, cpu_target="")
+    monkeypatch.setattr(
+        _CompileTarget, "of_this_process", staticmethod(lambda: target)
+    )
+    runtime = SimpleNamespace(export_mefs=None, precompiled_mefs=None)
+    setattr(runtime, store, "mefs")
+    previous = InferenceSession.default_mef_store
+    # A Mock doesn't pickle, so a helper that started would raise here.
+    with _compiling_stages_alongside([Mock(runtime=runtime)]) as (_, cache):
+        installed = InferenceSession.default_mef_store
+        assert installed is not None and installed.caching
+        assert installed.directories == (cache,)
+        assert not [
+            child
+            for child in multiprocessing.active_children()
+            if child.name.startswith("max-export-stage-")
+        ]
+    assert InferenceSession.default_mef_store is previous
+
+
+# An exporter for a --target, whose two stages' helpers import `architecture`
+# as their custom architecture. It prints the helpers' pids, then waits for
+# them to exit ("join"), or for them to start building and then ends the
+# block ("finish") or dies without unwinding ("die").
+_EXPORTING = """
+import logging
+import multiprocessing
+import os
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+from max import driver
+from max._artifact.export import _compiling_stages_alongside
+
+logging.basicConfig()
+architecture, ending = sys.argv[1:]
+driver.set_virtual_device_api("cuda")
+driver.set_virtual_device_target_arch("sm_100a")
+driver.set_virtual_device_count(1)
+runtime = SimpleNamespace(
+    custom_architectures=[architecture], export_mefs=None, precompiled_mefs=None
+)
+stage = SimpleNamespace(runtime=runtime)
+with _compiling_stages_alongside([stage, stage]):
+    helpers = multiprocessing.active_children()
+    print(*(helper.pid for helper in helpers), flush=True)
+    if ending == "join":
+        for helper in helpers:
+            helper.join()
+    else:
+        started = Path(architecture.partition(":")[0]) / "started"
+        while len(os.listdir(started)) < len(helpers):
+            assert all(helper.is_alive() for helper in helpers)
+            time.sleep(0.1)
+        if ending == "die":
+            os._exit(0)
+"""
+
+# A custom architecture whose import stands in for a long stage build.
+_BUILDING = """
+import os
+import time
+from pathlib import Path
+
+(Path(__file__).parent / "started" / str(os.getpid())).touch()
+time.sleep(600)
+"""
+
+
+def _exporter(architecture: str, ending: str) -> subprocess.Popen[str]:
+    return subprocess.Popen(
+        [sys.executable, "-c", _EXPORTING, architecture, ending],
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join(p for p in sys.path if p),
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def test_a_failed_stage_helper_leaves_the_export_to_compile(
+    tmp_path: Path,
+) -> None:
+    exporter = _exporter(f"{tmp_path}:no_such_stage_module", "join")
+    _, stderr = exporter.communicate(timeout=600)
+    assert exporter.returncode == 0, stderr
+    assert "max-export-stage-0 exited with code 1" in stderr
+    assert "max-export-stage-1 exited with code 1" in stderr
+
+
+@pytest.mark.parametrize("ending", ["finish", "die"])
+def test_stage_helpers_end_with_the_export(tmp_path: Path, ending: str) -> None:
+    (tmp_path / "started").mkdir()
+    (tmp_path / "slow_stage_build.py").write_text(_BUILDING)
+    exporter = _exporter(f"{tmp_path}:slow_stage_build", ending)
+    assert exporter.stdout is not None and exporter.stderr is not None
+    helpers = [int(pid) for pid in exporter.stdout.readline().split()]
+    assert len(helpers) == 2
+    assert exporter.wait(timeout=600) == 0
+
+    deadline = time.monotonic() + 60
+    while (running := [pid for pid in helpers if _running(pid)]) and (
+        time.monotonic() < deadline
+    ):
+        time.sleep(0.5)
+    for pid in running:
+        os.kill(pid, signal.SIGKILL)
+    assert not running, f"stage helpers {running} outlived the export"
+    assert "exited with code" not in exporter.stderr.read()
+
+
+def _running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True

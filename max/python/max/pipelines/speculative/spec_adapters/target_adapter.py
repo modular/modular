@@ -272,6 +272,9 @@ class SpecGraphTrace:
     module to compile in its place."""
     tile_based_fusion: bool = False
     """Whether the graph compiles under the tile-based programming model."""
+    k_major_matmul_weights: bool = True
+    """Whether fusion may store the graph's constant matmul weights as
+    ``[N, K]``."""
 
 
 def _default_graph_trace(

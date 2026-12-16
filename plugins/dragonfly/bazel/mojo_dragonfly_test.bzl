@@ -62,7 +62,7 @@ def mojo_dragonfly_test(
             "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
             "@mojo//:std",
         ] + deps,
-        **kwargs
+        **kwargs,
     )
 
 def mojo_dragonfly_compile_test(
@@ -79,10 +79,8 @@ def mojo_dragonfly_compile_test(
     `--config=local-ai100`, aic200 under `--config=local-ai200`.
     `legacy_only` skips the binary under the HAL `DeviceContext`.
     """
-    env = {
-        "MODULAR_COMPILER_PLUGINS": "./$(rootpath //plugins/dragonfly/Mojo:mojo-compiler-plugin)",
-    }
-    env.update(kwargs.pop("env", {}))
+
+    kwargs.pop("env", None)
 
     mojo_binary(
         name = name,
@@ -102,7 +100,7 @@ def mojo_dragonfly_compile_test(
             "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
             "@mojo//:std",
         ] + deps,
-        **kwargs
+        **kwargs,
     )
 
 # `qaic_arch` string build setting (`--//:qaic_arch=aic200`). The dragonfly copts

@@ -25,6 +25,7 @@ from max.nn.legacy import graph_groups
 from max.nn.legacy.graph_groups import (
     BatchContext,
     BlockDiffusionGraphInputs,
+    CollectiveRegions,
     ConvStates,
     DecoderGraphInputs,
     DecoderGraphScratch,
@@ -76,6 +77,7 @@ def _examples() -> list[GraphGroup[Any, Any]]:
         DecoderGraphScratch(buffers=(buf, buf)),
         StaticBuffers(table_weight=buf, table_scale=buf),
         EPPayload(atomic_counters=(t,), send_buf_ptrs=(buf,)),
+        CollectiveRegions(data=(buf, buf), signal=(buf, buf), tcm=(buf, buf)),
         logits,
         HiddenStates(last=(a, b)),
         StageBoundary(values=(a, b)),

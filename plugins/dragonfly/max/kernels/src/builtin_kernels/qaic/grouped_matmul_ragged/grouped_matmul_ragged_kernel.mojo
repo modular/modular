@@ -103,7 +103,7 @@ def compute_worktile_output[
     epilogue: FuncType,
     row_offset: Int,
 ):
-    """Compute C[M, N] = A[M, K] @ B[N, K]^T for one scheduler work tile.
+    """Computes C[M, N] = A[M, K] @ B[N, K]^T for one scheduler work tile.
 
     B layout is selected by b_form:
     - "packed"     : K-tile-major crouton [num_k][num_n][KC×NC] — zero packing overhead.
@@ -286,7 +286,7 @@ def grouped_matmul_ragged_dispatch[
     N: Int,
     epilogue: FuncType,
 ) raises:
-    """Build and enqueue the persistent grouped matmul kernel closure.
+    """Builds and enqueues the persistent grouped matmul kernel closure.
 
     b_form selects the B layout:
     - "packed"     : B is K-tile-major crouton; per-expert stride = K * ceildiv(N, _NC) * _NC.

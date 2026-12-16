@@ -53,7 +53,7 @@ the tests unchanged. The order below mirrors the reference's by construction;
 the byte comparison pins the rounding points, not the association.
 
 The key chain is also specified by the Moka component in
-`Kernels/test/gpu/Moka/kernels/indexer/indexer_k_tail_plan.mojo`, whose plan and
+`Kernels/moka/kernels/moka_indexer/indexer_k_tail_plan.mojo`, whose plan and
 sync certificate pin the launch the shipped graph op stages.
 """
 

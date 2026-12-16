@@ -50,7 +50,8 @@ from .only_softmax import (
     reduce_max,
 )
 from qaic_max.sync import sync_threads
-from ..utils import DMAOps, DoubleBufferState, DRAGONFLY_NUM_CORES
+from ..utils import DoubleBufferState, DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 from std.math import align_up
 from std.sys import size_of, simd_width_of
 

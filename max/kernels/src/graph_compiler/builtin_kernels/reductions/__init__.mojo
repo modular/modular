@@ -48,23 +48,15 @@ from state_space.rms_norm_fused_residual import (
 from extensibility import (
     Fused,
     Input,
-    InputTensor,
     LoadAccess,
     Loadable,
     Output,
-    OutputTensor,
     Storable,
     StoreAccess,
     Tensor,
     TileTensorable,
     UnsafeFusedView,
     unsafe_fused_view,
-)
-from extensibility import (
-    _FusedInputTensor as FusedInputTensor,
-)
-from extensibility import (
-    _FusedOutputTensor as FusedOutputTensor,
 )
 from std.logger import Logger
 from std.sys import align_of

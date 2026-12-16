@@ -87,6 +87,7 @@ modular_py_test(
     srcs = ["test_verify_per_row.py"],
     # The head's eager graph imports the MO interpreter's ops lazily.
     ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    shard_count = 4,
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
         "//conditions:default": [],

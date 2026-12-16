@@ -493,6 +493,7 @@ def make_string() raises Int -> String:
 
 # CHECK-LABEL: lit.fn @"raising_result_temporary
 # CHECK: [[VALUE:%.*]] = lit.var.decl "value" var : !lit.ref<!String
+# CHECK-NOT: %__call_result_tmp__ = lit.var.decl
 # CHECK: lit.call {{.*}}make_string{{.*}}(%__call_error_tmp__, [[VALUE]])
 # CHECK-NOT: @"__init__(move
 # CHECK: lit.call {{.*}}String::@"__len__
@@ -503,6 +504,7 @@ def raising_result_temporary() raises Float32:
 
 # CHECK-LABEL: lit.fn @"unused_raising_result
 # CHECK: [[VALUE:%.*]] = lit.var.decl "_value"
+# CHECK-NOT: %__call_result_tmp__ = lit.var.decl
 # CHECK: lit.call {{.*}}make_string{{.*}}(%__call_error_tmp__, [[VALUE]])
 # CHECK-NOT: @"__init__(move
 def unused_raising_result() raises Float32:
@@ -510,6 +512,7 @@ def unused_raising_result() raises Float32:
 
 
 # CHECK-LABEL: lit.fn @"return_raising_call_result
+# CHECK-NOT: %__call_result_tmp__ = lit.var.decl
 # CHECK: lit.call {{.*}}make_string{{.*}}(%__error__, %__result__)
 # CHECK-NOT: @"__init__(move
 def return_raising_call_result() raises Int -> String:
@@ -542,6 +545,7 @@ struct GenericIterator[T: Copyable & Deinitable](Iterator, Movable):
 
 # CHECK-LABEL: lit.fn @"unused_generic_for_result
 # CHECK: [[ELEMENT:%.*]] = lit.var.decl "_element"
+# CHECK-NOT: %__call_result_tmp___0 = lit.var.decl
 # CHECK: lit.call {{.*}}@"__next__{{.*}}({{.*}}, {{.*}}, [[ELEMENT]])
 def unused_generic_for_result[T: Copyable & Deinitable](var value: T) raises:
     for _element in GenericIterator[T](value^):
@@ -555,3 +559,61 @@ def live_destination_keeps_raising_result_temporary() raises Float32:
     var value = String("old value")
     value = make_string()
     _ = value.__len__()
+
+
+@fieldwise_init
+struct Pinned(not Movable):
+    var n: Int
+
+
+def make_pinned() raises -> Pinned:
+    return Pinned(1)
+
+
+# CHECK-LABEL: lit.fn @"initialize_pointee_on_success
+def initialize_pointee_on_success(p: Pointer[Pinned, MutUntrackedOrigin]) raises:
+    # CHECK: %[[SLOT:[^ ]+]] = lit.ref.assume_referent_lifetime {{.*}} <initialize_on_success>
+    # CHECK-NEXT: %{{.*}} = lit.call {{.*}}make_pinned{{.*}}(%__error__, %[[SLOT]])
+    # CHECK: lit.ownership.mark_consumed %[[SLOT]]
+    # CHECK: lit.error_return
+    __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<initialize_on_success>`
+    ](p._mlir_value) = make_pinned()
+
+
+# CHECK-LABEL: lit.fn @"initialize_string_on_success
+def initialize_string_on_success(
+    p: Pointer[String, MutUntrackedOrigin],
+) raises Int:
+    # CHECK: lit.ref.assume_referent_lifetime {{.*}} <initialize_on_success>
+    # CHECK: lit.call {{.*}}make_string
+    # CHECK-NOT: __deinit__
+    # CHECK: lit.error_return
+    # CHECK-NOT: __deinit__
+    # CHECK: hlcf.return
+    comptime mode = __mlir_attr.`#lit.referent_lifetime_mode<initialize_on_success>`
+    __unsafe_assume_referent_lifetime[mode](p._mlir_value) = make_string()
+
+
+# CHECK-LABEL: lit.fn @"initialize_or_roll_back
+def initialize_or_roll_back(
+    p: Pointer[String, MutUntrackedOrigin], skip: Bool
+) raises:
+    if skip:
+        # CHECK: lit.call {{.*}}somethingThatRaises
+        # CHECK-NOT: __deinit__
+        # CHECK: lit.error_return
+        somethingThatRaises()
+        return
+
+    # CHECK: %[[SLOT:[^ ]+]] = lit.ref.assume_referent_lifetime {{.*}} <initialize_on_success>
+    __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<initialize_on_success>`
+    ](p._mlir_value) = String("initialized")
+
+    # CHECK: lit.call {{.*}}somethingThatRaises
+    # CHECK: lit.call {{.*}}__deinit__{{.*}}(%[[SLOT]])
+    # CHECK: lit.error_return
+    # CHECK-NOT: __deinit__
+    # CHECK: hlcf.return
+    somethingThatRaises()

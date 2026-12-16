@@ -109,11 +109,9 @@ from nn.gemv_partial_norm import gemv_and_partial_norm
 from extensibility import (
     Fused,
     Input,
-    InputTensor,
     Loadable,
     LoadAccess,
     Output,
-    OutputTensor,
     Storable,
     StoreAccess,
     Tensor,
@@ -122,12 +120,8 @@ from extensibility import (
     UnsafeFusedView,
 )
 from extensibility import (
-    _FusedComputeOutputTensor,
     _LegacyComputable,
     _LegacyComputeOutput,
-)
-from extensibility import (
-    _FusedInputTensor as FusedInputTensor,
 )
 from std.logger import Logger
 

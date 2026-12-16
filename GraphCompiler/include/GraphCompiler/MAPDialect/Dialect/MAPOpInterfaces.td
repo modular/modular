@@ -398,12 +398,13 @@ def MAP_IndexTransformOpInterface : OpInterface<"IndexTransformOpInterface"> {
 def MAP_DynamicShapeIndexOpInterface
     : OpInterface<"DynamicShapeIndexOpInterface"> {
   let description = [{
-    Common interface for the index ops in a functor body (a
-    `map.iter.prologue` or `map.iter.epilogue`) that read shapes at runtime
-    when their spec is dynamic -- today `map.index.reshape` and
-    `map.index.slice.select`. The functor's lowering builds those shapes in
-    kernel scope and threads them in as shape captures, without knowing the
-    concrete op kind.
+    Common interface for the index ops that read shapes at runtime when their
+    spec is dynamic: `map.index.reshape`, `map.index.slice.select` and
+    `map.index.concat.select`. A kernel body reads those shapes from kernel
+    scope. In a functor body (a `map.iter.prologue` or `map.iter.epilogue`),
+    where only a reshape can occur, the functor's lowering builds the shapes
+    in kernel scope and threads them in as shape captures, without knowing
+    the concrete op kind.
   }];
   let cppNamespace = "::M::MAP";
 

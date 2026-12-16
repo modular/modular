@@ -118,7 +118,8 @@ from builtin_kernels.qaic.mxfp6 import (
     compress_fp16_d32_weights_tensor_to_mxfp6,
     get_compressed_tensor_size,
 )
-from builtin_kernels.qaic.utils import DMAOps, DRAGONFLY_NUM_CORES
+from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 from qaic_max.sync import sync_threads
 from qaic_std.target import npu_core_idx, npu_thread_idx
 from qaic_max.target import NPU_ALL_THREADS
@@ -755,7 +756,7 @@ def _build_mxfp6_fixed_grid[
     num_units: Int,
     num_cores: Int,
 ) raises -> DeviceBuffer[.float16]:
-    """Pack `num_units` independent `[N, K]` raw fp16 weights into the real
+    """Packs `num_units` independent `[N, K]` raw fp16 weights into the real
     Gemma4-checkpoint MXFP6 fixed grid `_dma_b`'s `b_mxfp6_fixed_grid`
     branch decodes: `ceildiv(N, 32)` row-tiles, each the WHOLE `K` span
     chunked every 128 elements. Adapted verbatim from
@@ -1584,7 +1585,7 @@ def _gemma4_table(
     mut m_per_slot: List[Int],
     mut expert_id_list: List[Int],
 ):
-    """Fill the 128-slot routing table of the Gemma4 tests: every slot
+    """Fills the 128-slot routing table of the Gemma4 tests: every slot
     inactive except the listed positions."""
     for _ in range(128):
         m_per_slot.append(0)

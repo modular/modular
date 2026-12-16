@@ -312,8 +312,41 @@ sh_binary(
     name = "exacto_taubench_local",
     testonly = True,
     srcs = ["run_exacto_taubench_local.sh"],
-    data = [":exacto_report"],
+    data = [
+        "harness_venv.sh",
+        "tau2_requirements.lock",
+        ":exacto_report",
+    ],
     tags = ["manual"],
+)
+
+# One-command tau3-bench banking_knowledge run (Sierra tau2-bench v1.0.1).
+#   ./bazelw run //max/tests/integration/accuracy/model_evals:tau3_banking_local -- \
+#     --num-tasks 2 --max-concurrency 2
+sh_binary(
+    name = "tau3_banking_local",
+    testonly = True,
+    srcs = ["run_tau3_banking_local.sh"],
+    data = [":tau3_banking_report"],
+    tags = ["manual"],
+)
+
+# Stdlib-only: the runner executes it with the harness venv's interpreter.
+modular_py_binary(
+    name = "tau3_banking_report",
+    testonly = True,
+    srcs = ["tau3_banking_report.py"],
+    imports = ["."],
+    main = "tau3_banking_report.py",
+)
+
+modular_py_test(
+    name = "test_tau3_banking_report",
+    size = "small",
+    srcs = ["test_tau3_banking_report.py"],
+    deps = [
+        ":tau3_banking_report",
+    ],
 )
 
 # TerminalBench agentic-cost gate: Harbor + opencode against any
@@ -585,7 +618,7 @@ modular_py_test(
 )
 
 # Writes a MiniMax Provider Verifier run as uploader results. Stdlib only:
-# mcloudEvalMaxModel.yaml runs it with a bare python3.
+# ci/accuracy_eval/run_provider_verifier.sh runs it with a bare python3.
 modular_py_binary(
     name = "provider_verifier_score",
     testonly = True,

@@ -341,7 +341,6 @@ def test_the_fused_graph_names_the_drafter_checkpoint(
         main_architecture_name="MuseSparkForConditionalGeneration_ModuleV3"
     )
     pipeline_config.runtime = PipelineRuntimeConfig.model_construct(
-        enable_spec_decode_mixed_batches=False,
         ep_size=1,
         max_batch_input_tokens=2048,
     )

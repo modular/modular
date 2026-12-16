@@ -26,13 +26,18 @@ from max._driver.max_license.hal.extensions.completion_flag import (
 from max._driver.max_license.hal.extensions.peer_access import (
     RawPluginPeerAccess,
 )
+from max._driver.max_license.hal.extensions.occupancy import RawPluginOccupancy
+from max._driver.max_license.hal.extensions.traits import HALExtensions
 from max._driver.max_license.hal.plugins import (
     HOST_DRIVER_VERSION,
+    OptionalGroup,
     load_optional,
 )
 from max._driver.max_license.hal.status import (
     STATUS_INCOMPATIBLE,
     STATUS_INCOMPATIBLE_VERSION,
+    STATUS_UNKNOWN_SYMBOL,
+    HALError,
 )
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
@@ -153,6 +158,45 @@ def test_complete_optional_group_loads() raises:
     var group = load_optional[RawPluginPeerAccess](lib, _mock_path())
     assert_true(Bool(group))
     _ = lib^
+
+
+struct _MockExtensions(HALExtensions):
+    """Lists one group the mock plugin exports and one it does not."""
+
+    var peer: OptionalGroup[RawPluginPeerAccess]
+    var flag: OptionalGroup[RawPluginCompletionFlag]
+
+    def __init__(
+        out self, lib: OwnedDLHandle, so_path: StringSpan
+    ) raises HALError:
+        self.peer = OptionalGroup[RawPluginPeerAccess](lib, so_path)
+        self.flag = OptionalGroup[RawPluginCompletionFlag](lib, so_path)
+
+
+def test_extension_set_reports_the_groups_it_lists() raises:
+    comptime assert _MockExtensions.has[RawPluginPeerAccess]()
+    comptime assert _MockExtensions.has[RawPluginCompletionFlag]()
+    comptime assert not _MockExtensions.has[RawPluginOccupancy]()
+
+
+def test_extension_set_gets_a_group_the_plugin_exports() raises:
+    var lib = OwnedDLHandle(_mock_path())
+    var ext = _MockExtensions(lib, _mock_path())
+    assert_true(Bool(ext.try_get[RawPluginPeerAccess]()))
+    _ = ext.get[RawPluginPeerAccess]()
+
+
+def test_extension_set_raises_for_a_group_the_plugin_lacks() raises:
+    var lib = OwnedDLHandle(_mock_path())
+    var ext = _MockExtensions(lib, _mock_path())
+    assert_false(Bool(ext.try_get[RawPluginCompletionFlag]()))
+    try:
+        _ = ext.get[RawPluginCompletionFlag]()
+    except e:
+        assert_equal(e.status, STATUS_UNKNOWN_SYMBOL)
+        assert_true("'completion_flag'" in e.message, e.message)
+        return
+    raise Error("getting a group the plugin lacks succeeded")
 
 
 def test_part_of_an_optional_group_is_refused() raises:

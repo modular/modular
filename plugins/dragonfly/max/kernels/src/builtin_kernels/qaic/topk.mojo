@@ -33,7 +33,8 @@ from ._device import DRAGONFLY
 from .softmax.exp import pred
 from .softmax.reduce import reduce_max
 from qaic_max.sync import sync_threads
-from .utils import DMAOps, DRAGONFLY_NUM_CORES
+from .utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 
 comptime DMA_THREAD: UInt32 = UInt32(dma_thread_id())
 comptime NUM_COMPUTE_THREADS: Int = num_hvx_threads()

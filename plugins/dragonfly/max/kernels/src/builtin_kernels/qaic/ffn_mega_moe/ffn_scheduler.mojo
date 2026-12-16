@@ -171,7 +171,7 @@ struct FFNScheduler[
 
     @inline(.always)
     def fetch_next_work(mut self, core_idx: Int, num_cores: Int) -> FFNWorkInfo:
-        """Return the next unit for `core_idx`; check `is_done()` first, then
+        """Returns the next unit for `core_idx`; check `is_done()` first, then
         `is_valid()`."""
         debug_assert(
             num_cores <= Self.MAX_GROUPS,

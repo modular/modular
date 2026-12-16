@@ -44,10 +44,9 @@ def _mef_initializer(
     """Resolve ``spec``'s precompiled MEF, or ``None`` to compile in-process.
 
     Falls back to compiling when no artifacts were wired in, and when the
-    params differ from the spec's -- an env-var-overridden config (see
-    ``test_harness_text_encoder``) is a different graph than the one the build
-    action compiled. A missing artifact for a spec that *does* match is an
-    error rather than a silent recompile.
+    params differ from the spec's -- an env-var-overridden config is a
+    different graph than the one the build action compiled. A missing artifact
+    for a spec that *does* match is an error rather than a silent recompile.
     """
     if MEF_ENV_VAR not in os.environ:
         return None

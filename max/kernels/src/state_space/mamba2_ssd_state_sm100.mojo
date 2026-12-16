@@ -30,7 +30,7 @@ issues S^T[n, p] += B^T (w x) with both operands MN-major (M 128 = N, N 64
 = P a head, K 16 tokens an instruction); the epilogue reads S^T by TMEM
 lane n and stores each p's 32 lanes as one 128-byte run.
 
-This is the Moka component `Kernels/test/gpu/Moka/kernels/mamba2/
+This is the Moka component `Kernels/moka/kernels/moka_mamba2/
 ssd_state_varlen_plan.mojo`, statement for statement, with no Moka in it.
 """
 

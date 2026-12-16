@@ -41,7 +41,7 @@ def rust_test_per_process(name, args = [], env = {}, exec_properties = None, siz
         name = binary,
         tags = ["manual"],
         target_compatible_with = (target_compatible_with or []) + NO_SANITIZER_COMPATIBLE_WITH,
-        **kwargs
+        **kwargs,
     )
 
     rust_test_binary_clippy(

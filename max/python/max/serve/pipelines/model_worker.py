@@ -70,6 +70,7 @@ from max.serve.process_control import (
 )
 from max.serve.scheduler import load_scheduler
 from max.serve.scheduler.base import SchedulerProgress
+from max.serve.scheduler.config import check_spec_decode_mixed_batches
 from max.serve.telemetry import _log_context, _tracing
 from max.serve.telemetry._tracing import (
     configure_kernel_tracing,
@@ -830,6 +831,10 @@ async def start_model_worker(
     Yields:
         Iterator[AsyncIterator[Worker]]: _description_
     """
+    # The scheduler checks this again, but only after the worker has loaded
+    # and compiled the model. A config error must not cost that time.
+    check_spec_decode_mixed_batches(pipeline_config)
+
     worker_name = "MODEL_" + str(uuid.uuid4())
     logger.info("Starting worker: %s", worker_name)
 

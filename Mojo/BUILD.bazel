@@ -1769,7 +1769,7 @@ modular_shared_library(
     # copies. Mach-O binds them to the plugin's own copies already.
     linkopts = select({
         "@platforms//os:linux": [
-            "-Wl,--version-script,$(location :mojo-compiler-nvptx-plugin.map)",
+            "-Wl,--version-script,$(execpath :mojo-compiler-nvptx-plugin.map)",
         ],
         "//conditions:default": [],
     }),
@@ -2103,10 +2103,10 @@ genrule(
     ],
     outs = ["MojoJupyter/MatplotlibInitialization.h"],
     cmd = """
-$(location :gen_matplotlib_initialization_tool) \
-    $(location :lib/MojoJupyter/MatplotlibInitialization.h.in) \
-    $(location :lib/MojoJupyter/enable_matplotlib.py) \
-    $(location :lib/MojoJupyter/matplotlib_backend.py) > $(OUTS)
+$(execpath :gen_matplotlib_initialization_tool) \
+    $(execpath :lib/MojoJupyter/MatplotlibInitialization.h.in) \
+    $(execpath :lib/MojoJupyter/enable_matplotlib.py) \
+    $(execpath :lib/MojoJupyter/matplotlib_backend.py) > $(OUTS)
 """,
     tools = [":gen_matplotlib_initialization_tool"],
 )

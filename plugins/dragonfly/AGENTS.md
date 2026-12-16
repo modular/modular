@@ -23,6 +23,9 @@ loading, hardware tests, troubleshooting), read the main plugin docs in
 `plugins/docs/`, starting at `plugins/docs/AGENTS.md`. This directory keeps only
 what is true for Dragonfly.
 
+Kernel work under `max/kernels/` follows the extra rules in
+`max/kernels/AGENTS.md`.
+
 ## What this plugin is
 
 A QAIC backend for MAX. This directory is a normal in-tree part of the monorepo

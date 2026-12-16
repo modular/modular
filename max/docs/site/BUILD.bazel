@@ -76,9 +76,9 @@ genrule(
     cmd = """
   set -eu
   mkdir -p docsite
-  tar -xf $(location :docsite) -C docsite
+  tar -xf $(execpath :docsite) -C docsite
   chmod -R +w docsite
-  $(location //max/docs/site/scripts:post-process-docs) docsite
+  $(execpath //max/docs/site/scripts:post-process-docs) docsite
   ( cd docsite && tar -cf ../$@ . )
   """,
     tags = ["manual"],
@@ -89,7 +89,7 @@ genrule(
 genrule(
     name = "docsite_releases_nightly_gen",
     outs = ["nightly.md"],
-    cmd = "$(location //max/docs/site/scripts:write-nightly-release) $@",
+    cmd = "$(execpath //max/docs/site/scripts:write-nightly-release) $@",
     tags = ["manual"],
     tools = ["//max/docs/site/scripts:write-nightly-release"],
 )

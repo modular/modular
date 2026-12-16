@@ -72,7 +72,8 @@ from ..glm53.kda_chunk import (
 from ..glm53.layer_trace import _read_utimer
 from ..glm53.mhc import _widen_f16
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, read_cycle_counter
+from ..utils import DRAGONFLY_NUM_CORES, read_cycle_counter
+from qaic_std.dma import DMAOps
 from ..attention.msa_indexer_ops import hmx_mm
 from .recurrence import RECURRENCE_EPS
 

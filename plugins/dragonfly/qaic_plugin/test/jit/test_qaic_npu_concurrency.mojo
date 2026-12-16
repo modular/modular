@@ -88,6 +88,7 @@ from qaic_std.qshim import (
     qshim_linear_udma_submit,
     qshim_udma_wait,
     QShimUdmaDescCommonAttrs,
+    to_aic_jit_ptr,
 )
 from qaic_std.hmx import (
     HMXMatmulDims,
@@ -131,7 +132,7 @@ def _alloc_ddr(
 def _u32_buf(
     ctx: DeviceContext, dev: QAicDevice, value: UInt32
 ) raises -> QAicBuf:
-    """Allocate a 1-element UInt32 device buffer holding `value`."""
+    """Allocates a 1-element UInt32 device buffer holding `value`."""
     var buf = _alloc_ddr(ctx, dev, 4)
     var host: List[UInt32] = [value]
     qaic_copy_jit_buffer(
@@ -323,9 +324,9 @@ def overlap_kernel(
             var at = QShimUdmaDescCommonAttrs(order_and_reserved=0)
             var h = qshim_linear_udma_submit(
                 thread_id,
-                scratch_ddr,
+                to_aic_jit_ptr(scratch_ddr),
                 UInt32(OVL_BLOCK_BYTES),
-                dma_dst_vtcm,
+                to_aic_jit_ptr(dma_dst_vtcm),
                 Pointer(to=at),
                 True,
                 Pointer(to=st),
@@ -485,9 +486,9 @@ def scaling_kernel(
         var at = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h = qshim_linear_udma_submit(
             thread_id,
-            my_inp,
+            to_aic_jit_ptr(my_inp),
             UInt32(data_bytes),
-            inp_vtcm,
+            to_aic_jit_ptr(inp_vtcm),
             Pointer(to=at),
             True,
             Pointer(to=st),
@@ -520,9 +521,9 @@ def scaling_kernel(
         var at = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h = qshim_linear_udma_submit(
             thread_id,
-            out_vtcm,
+            to_aic_jit_ptr(out_vtcm),
             UInt32(data_bytes),
-            my_out,
+            to_aic_jit_ptr(my_out),
             Pointer(to=at),
             True,
             Pointer(to=st),
@@ -705,9 +706,9 @@ def dma_any_thread_kernel(
     var at1 = QShimUdmaDescCommonAttrs(order_and_reserved=0)
     var h1 = qshim_linear_udma_submit(
         thread_id,
-        my_inp,
+        to_aic_jit_ptr(my_inp),
         UInt32(block_bytes),
-        my_vtcm,
+        to_aic_jit_ptr(my_vtcm),
         Pointer(to=at1),
         True,
         Pointer(to=st1),
@@ -718,9 +719,9 @@ def dma_any_thread_kernel(
     var at2 = QShimUdmaDescCommonAttrs(order_and_reserved=0)
     var h2 = qshim_linear_udma_submit(
         thread_id,
-        my_vtcm,
+        to_aic_jit_ptr(my_vtcm),
         UInt32(block_bytes),
-        my_out,
+        to_aic_jit_ptr(my_out),
         Pointer(to=at2),
         True,
         Pointer(to=st2),
@@ -905,9 +906,9 @@ def hmx_dma_overlap_kernel(
         var at1 = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h1 = qshim_linear_udma_submit(
             thread_id,
-            a_ptr,
+            to_aic_jit_ptr(a_ptr),
             UInt32(lhs_bytes),
-            lhs_vtcm,
+            to_aic_jit_ptr(lhs_vtcm),
             Pointer(to=at1),
             True,
             Pointer(to=st1),
@@ -917,9 +918,9 @@ def hmx_dma_overlap_kernel(
         var at2 = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h2 = qshim_linear_udma_submit(
             thread_id,
-            b_ptr,
+            to_aic_jit_ptr(b_ptr),
             UInt32(rhs_bytes),
-            rhs_vtcm,
+            to_aic_jit_ptr(rhs_vtcm),
             Pointer(to=at2),
             True,
             Pointer(to=st2),
@@ -963,9 +964,9 @@ def hmx_dma_overlap_kernel(
             var at = QShimUdmaDescCommonAttrs(order_and_reserved=0)
             var h = qshim_linear_udma_submit(
                 thread_id,
-                scratch_ddr,
+                to_aic_jit_ptr(scratch_ddr),
                 UInt32(block_bytes),
-                dma_dst_vtcm,
+                to_aic_jit_ptr(dma_dst_vtcm),
                 Pointer(to=at),
                 True,
                 Pointer(to=st),

@@ -502,7 +502,7 @@ to a null pointer. `Optional[Pointer]` has the same memory layout
 as a raw pointer, so you can pass it across FFI boundaries as `NULL`.
 
 To check whether an optional pointer is null and unwrap it, use
-[`if case`](/docs/manual/control-flow/#matching-optional-values):
+[`if case`](/docs/reference/compound-statements/#if-case):
 
 ```mojo
 if case .some(p) = ptr:

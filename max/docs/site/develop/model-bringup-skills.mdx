@@ -120,9 +120,10 @@ point it at a reference you can run, such as the same Hugging Face model:
 The MAX implementation of "stabilityai/stablelm-2-1_6b" serves but generates incorrect tokens. Use /debug-model to find where it diverges from the reference.
 ```
 
-The agent builds a per-layer tensor-dump comparator that records the reference
-and MAX activations at every layer. It then reads the comparison to localize
-the divergence:
+The agent first steps through the model eagerly with a debugger, which shows
+real values op by op. When that doesn't localize the divergence, the agent
+builds a per-layer tensor-dump comparator that records the reference and MAX
+activations at every layer, and reads the comparison:
 
 - If a specific layer diverges, the agent hunts that part of the module,
   verifies a candidate fix against the dumps numerically, and only then
@@ -150,7 +151,9 @@ Migrate the MAX architecture in models/my_model/ to ModuleV3 with /migrate-max-v
 The agent leaves the original implementation in place and writes the ModuleV3
 version next to it, then confirms that both produce the same greedy tokens on
 the same inputs. For a registered architecture, the ModuleV3 variant's name
-ends in `_ModuleV3`, and `max serve --prefer-module-v3` selects it.
+ends in `_ModuleV3`, and serving prefers it by default, falling back to the
+graph API version. Pass `--no-prefer-module-v3` to keep the graph API version
+serving.
 
 [migrate-skill]: https://github.com/modular/skills/blob/main/migrate-max-v2-to-v3/SKILL.md
 
@@ -190,15 +193,22 @@ After you approve the plan, the agent runs
 
 - `model_config.py`: the config class, plus the Hugging Face fields the copied
   architecture doesn't read.
-- `model.py`: the pipeline model, building your root module and placing it on
-  the device or device mesh.
-- `weight_adapters.py`: an adapter that delegates to the copied renames.
 - `{model_name}.py`: your root module.
-- `arch.py`: a registration that carries the copied batch processor.
+- `weight_adapters.py`: an adapter that delegates to the copied renames.
+- `arch.py`: the `SupportedArchitecture` registration, carrying the copied
+  architecture's serving settings. When the copied architecture registers
+  modules by role (`modules={GraphRole.DECODER: ...}`), your port registers
+  your decoder under `GraphRole.DECODER` and keeps any extra roles (such as
+  `GraphRole.VISION` for a multimodal model) wired to the copied classes
+  until you replace them.
+- `model.py` (when needed): the pipeline model that builds your root module
+  and places it on the device or device mesh. Generated only when the copied
+  architecture defines a `pipeline_model` instead of registering modules by
+  role.
 
 `--full-copy` copies every file and renames its classes, which a port needs
-when its module tree differs from every architecture MAX ships, as with Gemma 3
-and Llama 4.
+when its module tree differs from every architecture MAX ships, as with Gemma 4
+and Nemotron-H.
 
 The scaffold's default mode writes subclasses, so the package starts out
 importing the architecture you chose. The skill's first implementation step

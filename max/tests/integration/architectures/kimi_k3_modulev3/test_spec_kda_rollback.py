@@ -113,15 +113,18 @@ def _sparse(
     return weight
 
 
-def _ring_row_shape(num_devices: int) -> tuple[int, ...]:
+def _ring_row_shape(
+    num_devices: int, num_heads: int = _HEADS
+) -> tuple[int, ...]:
     """The ring row the cache declares at ``num_devices``, stride included."""
+    conv_dim = 3 * num_heads * _HEAD_DIM
     (ring,) = (
         region
         for region in kda_state_regions(
             num_kda_layers=_NUM_LAYERS,
-            conv_dim=_CONV_DIM,
+            conv_dim=conv_dim,
             conv_kernel_size=_CONV_KERNEL,
-            num_heads=_HEADS,
+            num_heads=num_heads,
             head_dim=_HEAD_DIM,
             conv_dtype=DType.float32,
             recurrent_dtype=DType.float32,
@@ -134,15 +137,17 @@ def _ring_row_shape(num_devices: int) -> tuple[int, ...]:
 
 
 def _build_layers(
-    mesh: DeviceMesh, dtype: DType = DType.float32
+    mesh: DeviceMesh, dtype: DType = DType.float32, num_heads: int = _HEADS
 ) -> list[KimiK3KDAAttention]:
     """Two KDA layers with distinct dyadic weights in ``dtype``, sharded over
     the mesh; ``a_log``, ``dt_bias`` and the conv weights stay float32, as
     the checkpoint stores them."""
+    inner = num_heads * _HEAD_DIM
+    conv_dim = 3 * inner
     rng = np.random.default_rng(20261103)
-    qkv = [_sparse(rng, _INNER, _HIDDEN, 0.5) for _ in range(3)]
+    qkv = [_sparse(rng, inner, _HIDDEN, 0.5) for _ in range(3)]
     conv_weight = (
-        rng.integers(-4, 5, size=(_CONV_DIM, _CONV_KERNEL)) / 8
+        rng.integers(-4, 5, size=(conv_dim, _CONV_KERNEL)) / 8
     ).astype(np.float32)
     layers = []
     for _ in range(_NUM_LAYERS):
@@ -152,7 +157,7 @@ def _build_layers(
         # decode they must equal is pinned the same way.
         layer = KimiK3KDAAttention(
             hidden_size=_HIDDEN,
-            num_heads=_HEADS,
+            num_heads=num_heads,
             head_dim=_HEAD_DIM,
             conv_kernel_size=_CONV_KERNEL,
             gate_lower_bound=-5.0,
@@ -162,18 +167,18 @@ def _build_layers(
             "q_proj": qkv[0],
             "k_proj": qkv[1],
             "v_proj": qkv[2],
-            "g_proj": _sparse(rng, _INNER, _HIDDEN, 0.5),
-            "b_proj": _sparse(rng, _HEADS, _HIDDEN, 0.5),
+            "g_proj": _sparse(rng, inner, _HIDDEN, 0.5),
+            "b_proj": _sparse(rng, num_heads, _HIDDEN, 0.5),
             "f_a_proj": _sparse(rng, _HEAD_DIM, _HIDDEN, 0.25),
-            "f_b_proj": _sparse(rng, _INNER, _HEAD_DIM, 0.25),
-            "o_proj": _sparse(rng, _HIDDEN, _INNER, 0.5),
+            "f_b_proj": _sparse(rng, inner, _HEAD_DIM, 0.25),
+            "o_proj": _sparse(rng, _HIDDEN, inner, 0.5),
         }
         for name, weight in projections.items():
             getattr(layer, name).weight = Tensor(
                 weight, dtype=DType.float32
             ).cast(dtype)
         layer.q_conv1d, layer.k_conv1d, layer.v_conv1d = (
-            Tensor(conv.reshape(_INNER, 1, _CONV_KERNEL), dtype=DType.float32)
+            Tensor(conv.reshape(inner, 1, _CONV_KERNEL), dtype=DType.float32)
             for conv in np.split(conv_weight, 3)
         )
         layer.o_norm.weight = Tensor(
@@ -181,11 +186,11 @@ def _build_layers(
         ).cast(dtype)
         # One coefficient per head.
         layer.a_log = Tensor(
-            (rng.integers(-4, 5, size=_HEADS) / 8).astype(np.float32),
+            (rng.integers(-4, 5, size=num_heads) / 8).astype(np.float32),
             dtype=DType.float32,
         )
         layer.dt_bias = Tensor(
-            (rng.integers(-8, 9, size=_INNER) / 16).astype(np.float32),
+            (rng.integers(-8, 9, size=inner) / 16).astype(np.float32),
             dtype=DType.float32,
         )
         if mesh.num_devices > 1:
@@ -234,6 +239,7 @@ class _ArmPools:
         rec_init: np.ndarray,
         mesh: DeviceMesh,
         ring: bool,
+        num_heads: int = _HEADS,
     ) -> None:
         num_devices = mesh.num_devices
         live, ring_rows = _row_tables()
@@ -256,8 +262,8 @@ class _ArmPools:
                 np.full(
                     (
                         _RING_ROWS_ALLOC,
-                        _HEADS,
-                        *_ring_row_shape(num_devices)[1:],
+                        num_heads,
+                        *_ring_row_shape(num_devices, num_heads)[1:],
                     ),
                     _POISON,
                     dtype=np.float32,
@@ -292,14 +298,15 @@ class _ArmPools:
         ]
 
 
-def _pool_inits() -> tuple[np.ndarray, np.ndarray]:
+def _pool_inits(num_heads: int = _HEADS) -> tuple[np.ndarray, np.ndarray]:
     """The pre-verify pools both arms start from, identically."""
+    conv_dim = 3 * num_heads * _HEAD_DIM
     rng = np.random.default_rng(20261102)
-    conv = rng.standard_normal(
-        (_POOL_ROWS, _CONV_DIM, _CONV_KERNEL - 1)
-    ).astype(np.float32)
+    conv = rng.standard_normal((_POOL_ROWS, conv_dim, _CONV_KERNEL - 1)).astype(
+        np.float32
+    )
     rec = (
-        rng.standard_normal((_POOL_ROWS, _HEADS, _HEAD_DIM, _HEAD_DIM)) * 0.1
+        rng.standard_normal((_POOL_ROWS, num_heads, _HEAD_DIM, _HEAD_DIM)) * 0.1
     ).astype(np.float32)
     return conv, rec
 
@@ -562,6 +569,201 @@ def test_mixed_rollback_leaves_the_prompt_row_and_folds_the_decode_rows() -> (
             pool("decode_only", name)[decode_rows],
             err_msg=f"{name} pool, decode rows",
         )
+
+
+@pytest.mark.compile_on_gpu(
+    "the verify, fold and conv replay mutate their pools in place"
+)
+@pytest.mark.skipif(
+    not accelerator_architecture_name().startswith("gfx950"),
+    reason="a mixed verify's prompt rows run on the gfx950 chunk pipeline",
+)
+@pytest.mark.parametrize(
+    ("num_heads", "prompt_real"),
+    [
+        pytest.param(2, 5, id="packed_short_prompt"),
+        pytest.param(4, 70, id="gate_up_multichunk_prompt"),
+    ],
+)
+def test_mixed_verify_matches_separate_prefill_and_decode(
+    num_heads: int,
+    prompt_real: int,
+) -> None:
+    """Mixed verify + rollback matches separate plain prefill and decode-only
+    verify + rollback on both state pools and layer outputs.
+
+    Exercises both ``kda_verify_ring_conv_packed`` (``num_heads=2``) and
+    ``kda_verify_ring_conv_packed_gate_up`` (``num_heads=4``), across both
+    sub-chunk and multi-chunk prompts.
+    """
+    drafts = _WINDOW - 1
+    lengths = [prompt_real + drafts] + [_WINDOW] * (_BATCH - 1)
+    accepted = [0, 3, 7, 1]
+    offsets_np = np.concatenate([[0], np.cumsum(lengths)]).astype(np.uint32)
+    rng = np.random.default_rng(20261214)
+    x = rng.integers(-1, 2, size=(int(offsets_np[-1]), _HIDDEN)).astype(
+        np.float32
+    )
+    live, ring_rows = _row_tables()
+    device = Accelerator()
+    mesh = DeviceMesh(devices=(device,), mesh_shape=(1,), axis_names=("tp",))
+
+    with default_device(mesh):
+        layers = _build_layers(mesh, DType.bfloat16, num_heads=num_heads)
+        conv_init, rec_init = _pool_inits(num_heads=num_heads)
+        mixed_pools = _ArmPools(
+            conv_init, rec_init, mesh, ring=True, num_heads=num_heads
+        )
+        prefill_pools = _ArmPools(
+            conv_init, rec_init, mesh, ring=False, num_heads=num_heads
+        )
+        decode_pools = _ArmPools(
+            conv_init, rec_init, mesh, ring=True, num_heads=num_heads
+        )
+
+        # Arm 1: mixed verify + rollback (prompt row 0 + decode rows 1..3).
+        mixed_offsets = Tensor(offsets_np, dtype=DType.uint32).to(device)
+        mixed_x = Tensor(x, dtype=DType.float32).cast(DType.bfloat16)
+        mixed_live_rows = _row_table_tensors(live)
+        with ensure_context():
+            spec_state = KimiK3RecurrentState(layers)
+            state = mixed_pools.state()
+            h_mixed = mixed_x
+            with spec_state.capturing(Dim(drafts), state):
+                for position, layer in enumerate(layers):
+                    h_mixed = layer(
+                        h_mixed,
+                        mixed_pools.conv,
+                        mixed_live_rows[position],
+                        mixed_pools.recurrent,
+                        mixed_live_rows[position],
+                        mixed_offsets,
+                    )
+            spec_state.roll_forward(
+                state,
+                merged_offsets=mixed_offsets,
+                merged_offsets_per_dev=[mixed_offsets],
+                num_accepted=Tensor(
+                    np.array(accepted, dtype=np.int64), dtype=DType.int64
+                ).to(device),
+                signal_buffers=[],
+                device=DeviceRef.GPU(0),
+            )
+        mixed_out = h_mixed.cast(DType.float32).to_numpy()
+
+        # Arm 2: plain prefill reference over row 0's real tokens only.
+        prefill_x = Tensor(x[:prompt_real], dtype=DType.float32).cast(
+            DType.bfloat16
+        )
+        prefill_offsets = Tensor(
+            np.array([0, prompt_real], dtype=np.uint32), dtype=DType.uint32
+        ).to(device)
+        prefill_live_rows = _row_table_tensors(live[:, :1])
+        with ensure_context():
+            h_prefill = prefill_x
+            for position, layer in enumerate(layers):
+                h_prefill = layer(
+                    h_prefill,
+                    prefill_pools.conv,
+                    prefill_live_rows[position],
+                    prefill_pools.recurrent,
+                    prefill_live_rows[position],
+                    prefill_offsets,
+                )
+        prefill_out = h_prefill.cast(DType.float32).to_numpy()
+
+        # Arm 3: decode-only verify + rollback over rows 1..3.
+        decode_members = list(range(1, _BATCH))
+        decode_pools.rows = [
+            Tensor(live[:, decode_members], dtype=DType.uint32).to(device)
+        ]
+        decode_pools.ring_rows = [
+            Tensor(ring_rows[:, decode_members], dtype=DType.uint32).to(device)
+        ]
+        decode_start = int(offsets_np[1])
+        decode_x = Tensor(x[decode_start:], dtype=DType.float32).cast(
+            DType.bfloat16
+        )
+        decode_offsets = Tensor(
+            np.arange(len(decode_members) + 1, dtype=np.uint32)
+            * np.uint32(_WINDOW),
+            dtype=DType.uint32,
+        ).to(device)
+        decode_live_rows = _row_table_tensors(live[:, decode_members])
+        with ensure_context():
+            dec_state = KimiK3RecurrentState(layers)
+            state = decode_pools.state()
+            h_decode = decode_x
+            with dec_state.capturing(Dim(drafts), state):
+                for position, layer in enumerate(layers):
+                    h_decode = layer(
+                        h_decode,
+                        decode_pools.conv,
+                        decode_live_rows[position],
+                        decode_pools.recurrent,
+                        decode_live_rows[position],
+                        decode_offsets,
+                    )
+            dec_state.roll_forward(
+                state,
+                merged_offsets=decode_offsets,
+                merged_offsets_per_dev=[decode_offsets],
+                num_accepted=Tensor(
+                    np.array(
+                        [accepted[b] for b in decode_members], dtype=np.int64
+                    ),
+                    dtype=DType.int64,
+                ).to(device),
+                signal_buffers=[],
+                device=DeviceRef.GPU(0),
+            )
+        decode_out = h_decode.cast(DType.float32).to_numpy()
+
+    prompt_rows = live[:, 0]
+    decode_rows = live[:, 1:].ravel()
+
+    # Prompt row: conv pool is bit-identical to plain prefill; recurrent pool
+    # and real-token outputs match within bf16/chunk-rounding tolerance.
+    np.testing.assert_array_equal(
+        mixed_pools.conv.local_shards[0].to_numpy()[prompt_rows],
+        prefill_pools.conv.local_shards[0].to_numpy()[prompt_rows],
+        err_msg="conv pool, prompt row vs plain prefill",
+    )
+    np.testing.assert_allclose(
+        mixed_pools.recurrent.local_shards[0].to_numpy()[prompt_rows],
+        prefill_pools.recurrent.local_shards[0].to_numpy()[prompt_rows],
+        rtol=2e-2,
+        atol=2e-2,
+        err_msg="recurrent pool, prompt row vs plain prefill",
+    )
+    np.testing.assert_allclose(
+        mixed_out[:prompt_real],
+        prefill_out,
+        rtol=2e-2,
+        atol=2e-2,
+        err_msg="real-token output, prompt row vs plain prefill",
+    )
+
+    # Decode rows: conv and recurrent pools are bit-identical to decode-only
+    # verify + rollback (which runs the 1-launch fused kernel), and outputs
+    # match.
+    np.testing.assert_array_equal(
+        mixed_pools.conv.local_shards[0].to_numpy()[decode_rows],
+        decode_pools.conv.local_shards[0].to_numpy()[decode_rows],
+        err_msg="conv pool, decode rows vs decode-only verify",
+    )
+    np.testing.assert_array_equal(
+        mixed_pools.recurrent.local_shards[0].to_numpy()[decode_rows],
+        decode_pools.recurrent.local_shards[0].to_numpy()[decode_rows],
+        err_msg="recurrent pool, decode rows vs decode-only verify",
+    )
+    np.testing.assert_allclose(
+        mixed_out[decode_start:],
+        decode_out,
+        rtol=1e-2,
+        atol=1e-2,
+        err_msg="output, decode rows vs decode-only verify",
+    )
 
 
 @pytest.mark.compile_on_gpu(

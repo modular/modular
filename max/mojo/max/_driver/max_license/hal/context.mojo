@@ -419,7 +419,7 @@ struct Context[target: CompilationTarget](
     ](self) -> CompiledFunctionInfo[fn_type, func, Self.target,]:
         return compile_info[
             func,
-            emission_kind="object",
+            emission_kind=.object,
             target=Self.target,
             compile_options=compile_options,
             link_options=link_options,
@@ -585,7 +585,7 @@ struct Context[target: CompilationTarget](
     def memory_get_address(
         self, mem: Buffer[Self.target]
     ) raises HALError -> UInt64:
-        """Get the GPU address of a device memory allocation."""
+        """Gets the GPU address of a device memory allocation."""
         return (
             self._core[]
             ._raw[]
@@ -595,7 +595,7 @@ struct Context[target: CompilationTarget](
     def memory_get_host_address[
         mut: Bool, //, origin: Origin[mut=mut]
     ](self, mem: Buffer[Self.target]) raises HALError -> Pointer[UInt8, origin]:
-        """Get a host-dereferenceable pointer to a host-accessible allocation.
+        """Gets a host-dereferenceable pointer to a host-accessible allocation.
 
         Host-accessible memory is any allocation on a host (CPU) device and
         pinned GPU allocations (`alloc_host_pinned`); on unified-memory GPUs

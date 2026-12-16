@@ -15500,7 +15500,7 @@ def megaffn_mimo_w4a8(
 
     The op is the TileTensor port ``mega_ffn.mega_ffn_mimo`` (registered by
     ``Kernels/lib/graph_compiler/mega_ffn_mimo.mojo``) of the Moka component
-    ``Kernels/test/gpu/Moka/kernels/ffn/megaffn_plan.mojo``'s W4A8 build, which
+    ``Kernels/moka/kernels/moka_ffn/megaffn_plan.mojo``'s W4A8 build, which
     stays the kernel's specification and its reference. It replaces the chain a
     MiMo MoE layer runs today once its routed rows are quantized -- the fused
     gate-up grouped matmul, the intermediate's requantize, then the down grouped

@@ -1017,7 +1017,7 @@ def targets():
         target_environment = _target,
         deps = _aiohttp_3_13_3_deps + _aiohttp_3_13_3_build_deps,
         testonly = "aiohttp" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -1926,7 +1926,7 @@ def targets():
         target_environment = _target,
         deps = _async_asgi_testclient_1_4_11_deps + _async_asgi_testclient_1_4_11_build_deps,
         testonly = "async-asgi-testclient" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -2052,7 +2052,7 @@ def targets():
         target_environment = _target,
         deps = _backports_zstd_1_6_0_build_deps,
         testonly = "backports-zstd" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -2331,7 +2331,7 @@ def targets():
         target_environment = _target,
         deps = _brotli_1_2_1_build_deps,
         testonly = "brotli" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -2553,7 +2553,7 @@ def targets():
         target_environment = _target,
         deps = _cffi_2_0_0_deps + _cffi_2_0_0_build_deps,
         testonly = "cffi" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -2675,7 +2675,7 @@ def targets():
         target_environment = _target,
         deps = _clickhouse_connect_0_14_1_deps + _clickhouse_connect_0_14_1_build_deps,
         testonly = "clickhouse-connect" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -2940,7 +2940,7 @@ def targets():
         target_environment = _target,
         deps = _contourpy_1_3_0_deps + _contourpy_1_3_0_build_deps,
         testonly = "contourpy" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -2996,7 +2996,7 @@ def targets():
         target_environment = _target,
         deps = _crick_0_0_8_build_deps,
         testonly = "crick" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -4128,7 +4128,7 @@ def targets():
         target_environment = _target,
         deps = _device_smi_0_4_1_build_deps,
         testonly = "device-smi" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -4640,7 +4640,7 @@ def targets():
         target_environment = _target,
         deps = _fastsafetensors_0_3_3_deps + _fastsafetensors_0_3_3_build_deps,
         testonly = "fastsafetensors" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -4745,7 +4745,7 @@ def targets():
         target_environment = _target,
         deps = _fire_0_7_0_deps + _fire_0_7_0_build_deps,
         testonly = "fire" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -5661,7 +5661,7 @@ def targets():
         target_environment = _target,
         deps = _flask_basicauth_0_2_0_deps + _flask_basicauth_0_2_0_build_deps,
         testonly = "flask-basicauth" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -5874,7 +5874,7 @@ def targets():
         target_environment = _target,
         deps = _gevent_24_10_1_deps + _gevent_24_10_1_build_deps,
         testonly = "gevent" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -5937,7 +5937,7 @@ def targets():
         target_environment = _target,
         deps = _geventhttpclient_2_3_4_deps + _geventhttpclient_2_3_4_build_deps,
         testonly = "geventhttpclient" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -6139,7 +6139,7 @@ def targets():
         target_environment = _target,
         deps = _google_crc32c_1_7_1_build_deps,
         testonly = "google-crc32c" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -6237,7 +6237,7 @@ def targets():
         target_environment = _target,
         deps = _greenlet_3_2_4_build_deps,
         testonly = "greenlet" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -6296,7 +6296,7 @@ def targets():
         target_environment = _target,
         deps = _grpcio_1_80_0_deps + _grpcio_1_80_0_build_deps,
         testonly = "grpcio" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -6649,7 +6649,7 @@ def targets():
         target_environment = _target,
         deps = _httptools_0_8_0_build_deps,
         testonly = "httptools" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -6913,7 +6913,7 @@ def targets():
         target_environment = _target,
         deps = _humming_kernels_0_1_19_deps + _humming_kernels_0_1_19_build_deps,
         testonly = "humming-kernels" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -7067,7 +7067,7 @@ def targets():
         target_environment = _target,
         deps = _instanttensor_0_2_2_deps + _instanttensor_0_2_2_build_deps,
         testonly = "instanttensor" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -7469,7 +7469,7 @@ def targets():
         target_environment = _target,
         deps = _kiwisolver_1_4_9_build_deps,
         testonly = "kiwisolver" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -7528,7 +7528,7 @@ def targets():
         target_environment = _target,
         deps = _langdetect_1_0_9_deps + _langdetect_1_0_9_build_deps,
         testonly = "langdetect" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -7665,7 +7665,7 @@ def targets():
         target_environment = _target,
         deps = _libcst_1_8_6_deps + _libcst_1_8_6_build_deps,
         testonly = "libcst" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8000,7 +8000,7 @@ def targets():
         target_environment = _target,
         deps = _logbar_0_0_3_build_deps,
         testonly = "logbar" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8041,7 +8041,7 @@ def targets():
         target_environment = _target,
         deps = _lxml_6_0_2_build_deps,
         testonly = "lxml" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8096,7 +8096,7 @@ def targets():
         target_environment = _target,
         deps = _lz4_4_4_5_build_deps,
         testonly = "lz4" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8240,7 +8240,7 @@ def targets():
         target_environment = _target,
         deps = _markupsafe_3_0_3_build_deps,
         testonly = "markupsafe" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8323,7 +8323,7 @@ def targets():
         target_environment = _target,
         deps = _matplotlib_3_10_7_deps + _matplotlib_3_10_7_build_deps,
         testonly = "matplotlib" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8626,7 +8626,7 @@ def targets():
         target_environment = _target,
         deps = _ml_dtypes_0_5_4_deps + _ml_dtypes_0_5_4_build_deps,
         testonly = "ml-dtypes" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8934,7 +8934,7 @@ def targets():
         target_environment = _target,
         deps = _msgpack_1_1_2_build_deps,
         testonly = "msgpack" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -8989,7 +8989,7 @@ def targets():
         target_environment = _target,
         deps = _msgspec_0_20_0_build_deps,
         testonly = "msgspec" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -9702,7 +9702,7 @@ def targets():
         target_environment = _target,
         deps = _numpy_2_2_6_build_deps,
         testonly = "numpy" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -9757,7 +9757,7 @@ def targets():
         target_environment = _target,
         deps = _numpy_2_3_5_build_deps,
         testonly = "numpy" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -9812,7 +9812,7 @@ def targets():
         target_environment = _target,
         deps = _numpy_2_5_4_build_deps,
         testonly = "numpy" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -11396,7 +11396,7 @@ def targets():
         target_environment = _target,
         deps = _nvtx_0_2_15_build_deps,
         testonly = "nvtx" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -11961,7 +11961,7 @@ def targets():
         target_environment = _target,
         deps = _orjson_3_11_8_build_deps,
         testonly = "orjson" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -12342,7 +12342,7 @@ def targets():
         target_environment = _target,
         deps = _outlines_core_0_2_14_build_deps,
         testonly = "outlines-core" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -12504,7 +12504,7 @@ def targets():
         target_environment = _target,
         deps = _pandas_2_3_3_deps + _pandas_2_3_3_build_deps,
         testonly = "pandas" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -12584,7 +12584,7 @@ def targets():
         target_environment = _target,
         deps = _pandas_3_1_0_deps + _pandas_3_1_0_build_deps,
         testonly = "pandas" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -13231,7 +13231,7 @@ def targets():
         target_environment = _target,
         deps = _pyarrow_25_0_0_build_deps,
         testonly = "pyarrow" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -13286,7 +13286,7 @@ def targets():
         target_environment = _target,
         deps = _pyarrow_26_0_0_build_deps,
         testonly = "pyarrow" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -13564,7 +13564,7 @@ def targets():
         target_environment = _target,
         deps = _pygame_ce_2_5_6_build_deps,
         testonly = "pygame-ce" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -13906,7 +13906,7 @@ def targets():
         target_environment = _target,
         deps = _pytrec_eval_terrier_0_5_7_build_deps,
         testonly = "pytrec-eval-terrier" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -13972,7 +13972,7 @@ def targets():
         target_environment = _target,
         deps = _pyyaml_6_0_3_build_deps,
         testonly = "pyyaml" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14027,7 +14027,7 @@ def targets():
         target_environment = _target,
         deps = _pyyaml_ft_8_0_0_build_deps,
         testonly = "pyyaml-ft" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14082,7 +14082,7 @@ def targets():
         target_environment = _target,
         deps = _pyzmq_26_4_0_build_deps,
         testonly = "pyzmq" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14389,7 +14389,7 @@ def targets():
         target_environment = _target,
         deps = _regex_2025_11_3_build_deps,
         testonly = "regex" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14758,7 +14758,7 @@ def targets():
         target_environment = _target,
         deps = _rouge_score_0_1_2_deps + _rouge_score_0_1_2_build_deps,
         testonly = "rouge-score" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14789,7 +14789,7 @@ def targets():
         target_environment = _target,
         deps = _roundrobin_0_0_4_build_deps,
         testonly = "roundrobin" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14819,7 +14819,7 @@ def targets():
         target_environment = _target,
         deps = _rpds_py_0_30_0_build_deps,
         testonly = "rpds-py" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14874,7 +14874,7 @@ def targets():
         target_environment = _target,
         deps = _rpds_py_2026_9_1_build_deps,
         testonly = "rpds-py" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -14998,7 +14998,7 @@ def targets():
         target_environment = _target,
         deps = _ruamel_yaml_clib_0_2_15_build_deps,
         testonly = "ruamel-yaml-clib" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -15185,7 +15185,7 @@ def targets():
         target_environment = _target,
         deps = _scikit_learn_1_7_2_deps + _scikit_learn_1_7_2_build_deps,
         testonly = "scikit-learn" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -15245,7 +15245,7 @@ def targets():
         target_environment = _target,
         deps = _scipy_1_14_1_deps + _scipy_1_14_1_build_deps,
         testonly = "scipy" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -15305,7 +15305,7 @@ def targets():
         target_environment = _target,
         deps = _scipy_1_16_3_deps + _scipy_1_16_3_build_deps,
         testonly = "scipy" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -15365,7 +15365,7 @@ def targets():
         target_environment = _target,
         deps = _scipy_1_18_1_deps + _scipy_1_18_1_build_deps,
         testonly = "scipy" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -15490,7 +15490,7 @@ def targets():
         target_environment = _target,
         deps = _sentencepiece_0_2_1_build_deps,
         testonly = "sentencepiece" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -15562,7 +15562,7 @@ def targets():
         target_environment = _target,
         deps = _setproctitle_1_3_7_build_deps,
         testonly = "setproctitle" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -16961,7 +16961,7 @@ def targets():
         target_environment = _target,
         deps = _sqlitedict_2_1_0_build_deps,
         testonly = "sqlitedict" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -17673,7 +17673,7 @@ def targets():
         target_environment = _target,
         deps = _tokenicer_0_0_4_deps + _tokenicer_0_0_4_build_deps,
         testonly = "tokenicer" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -18612,7 +18612,7 @@ def targets():
         target_environment = _target,
         deps = _torch_c_dlpack_ext_0_1_5_deps + _torch_c_dlpack_ext_0_1_5_build_deps,
         testonly = "torch-c-dlpack-ext" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -18668,7 +18668,7 @@ def targets():
         target_environment = _target,
         deps = _torch_memory_saver_0_0_9_post1_build_deps,
         testonly = "torch-memory-saver" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -20741,7 +20741,7 @@ def targets():
         target_environment = _target,
         deps = _vllm_0_33_0_deps + _vllm_0_33_0_build_deps,
         testonly = "vllm" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -20925,7 +20925,7 @@ def targets():
         target_environment = _target,
         deps = _word2number_1_1_build_deps,
         testonly = "word2number" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -21163,7 +21163,7 @@ def targets():
         target_environment = _target,
         deps = _xxhash_3_6_0_build_deps,
         testonly = "xxhash" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -21324,7 +21324,7 @@ def targets():
         target_environment = _target,
         deps = _zope_interface_8_1_1_build_deps,
         testonly = "zope-interface" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(
@@ -21415,7 +21415,7 @@ def targets():
         target_environment = _target,
         deps = _zstandard_0_25_0_build_deps,
         testonly = "zstandard" in _TESTONLY_DEPS,
-        **extra_build_args
+        **extra_build_args,
     )
 
     native.alias(

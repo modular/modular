@@ -304,7 +304,7 @@ def env_for_available_tools(
     added to data.
 
     Args:
-        location_specifier: The variant of $(location) that we try to emulate with the produced path
+        location_specifier: The location make variable (execpath or rootpath) that we try to emulate with the produced path
         os: Either 'unknown' for macros, or 'linux', or 'macos'
 
     Returns:

@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 """Tests the per-head attention norm ops against the unfused ops, bit for
-bit: the prologue's Q output and KV cache, and the epilogue's gated norm."""
+bit: the prologue's Q output and KV cache."""
 
 from __future__ import annotations
 
@@ -168,55 +168,6 @@ def test_prologue_matches_unfused(prompt_lens: list[int]) -> None:
     (q_fused, kv_fused), (q_ref, kv_ref) = results
     np.testing.assert_array_equal(q_fused, q_ref)
     np.testing.assert_array_equal(kv_fused, kv_ref)
-
-
-def _epilogue_graph(fused: bool) -> Graph:
-    gpu = DeviceRef.GPU()
-    width = N_Q * HEAD_DIM
-    with Graph(
-        "epilogue",
-        input_types=[
-            TensorType(DType.bfloat16, ["tokens", width], device=gpu),
-            TensorType(
-                DType.bfloat16, ["tokens", QKV_WIDTH + width], device=gpu
-            ),
-        ],
-    ) as graph:
-        x, qkvg = (v.tensor for v in graph.inputs)
-        if fused:
-            out = ops.custom(
-                "norm.head_rms_norm_sigmoid_gate",
-                device=gpu,
-                values=[
-                    x,
-                    qkvg,
-                    ops.constant(EPS, DType.float32, device=DeviceRef.CPU()),
-                ],
-                out_types=[x.type],
-                parameters={"n_heads": N_Q},
-            )[0].tensor
-        else:
-            out = _head_norm(x, N_Q) * ops.sigmoid(qkvg[:, QKV_WIDTH:])
-        graph.output(out)
-    return graph
-
-
-@sm100_only
-@pytest.mark.parametrize("tokens", [8, 300])
-def test_epilogue_matches_unfused(tokens: int) -> None:
-    device = Accelerator()
-    session = InferenceSession(devices=[device])
-    models = [session.load(_epilogue_graph(fused)) for fused in (True, False)]
-    x = _bf16(RNG.standard_normal((tokens, N_Q * HEAD_DIM)) * 2.0, device)
-    qkvg = _bf16(
-        RNG.standard_normal((tokens, QKV_WIDTH + N_Q * HEAD_DIM)), device
-    )
-    outs = []
-    for model in models:
-        (out,) = model.execute(x, qkvg)
-        assert isinstance(out, Buffer)
-        outs.append(_bits(out))
-    np.testing.assert_array_equal(outs[0], outs[1])
 
 
 G_HEAD_DIM = 128

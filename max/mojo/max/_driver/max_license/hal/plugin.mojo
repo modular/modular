@@ -247,7 +247,7 @@ struct RawDriver(Movable):
 
     @staticmethod
     def load(entry: DriverPluginEntry) raises HALError -> Self:
-        """Load a plugin and create its driver.
+        """Loads a plugin and creates its driver.
 
         A bare path's name is its path. A failure keeps the status the plugin
         or the loader reported.
@@ -568,7 +568,7 @@ struct RawDriver(Movable):
     def get_memory_property[
         name: StringLiteral, T: TrivialRegisterPassable
     ](self, mem: MemoryHandle) raises HALError -> T:
-        """Query a named property of a device memory allocation."""
+        """Queries a named property of a device memory allocation."""
         var value = MaybeUninit[T]()
         var status = self._raw.base.memory_property.get()(
             mem,
@@ -588,7 +588,7 @@ struct RawDriver(Movable):
     def get_queue_property[
         name: StringLiteral, T: TrivialRegisterPassable
     ](self, queue: QueueHandle) raises HALError -> T:
-        """Query a named property of a queue."""
+        """Queries a named property of a queue."""
         var value = MaybeUninit[T]()
         var status = self._raw.base.queue_property.get()(
             queue,
@@ -632,7 +632,7 @@ struct RawDriver(Movable):
     def get_device_property[
         name: StringLiteral, T: TrivialRegisterPassable
     ](self, device: DeviceHandle) raises HALError -> T:
-        """Query a named property of a device."""
+        """Queries a named property of a device."""
         var value = MaybeUninit[T]()
         var status = self._raw.base.device_property.get()(
             device,
@@ -1162,7 +1162,7 @@ struct RawDriver(Movable):
             )
 
     def api_name(self) raises HALError -> String:
-        """Retrieve the plugin-reported API name (e.g. "CUDA", "Metal")."""
+        """Retrieves the plugin-reported API name (e.g. "CUDA", "Metal")."""
         var value = MaybeUninit[OpaquePointer[ImmUntrackedOrigin]]()
         var status = self._raw.base.property.get()(
             self._driver_handle,
@@ -1190,5 +1190,6 @@ struct RawDriver(Movable):
     # ===-------------------------------------------------------------------===#
 
     def get_status_message(self, status: Int64) raises HALError -> HALError:
-        """Retrieve the human-readable message associated with a status code."""
+        """Retrieves the human-readable message associated with a status
+        code."""
         return self._raw.status_message(self._driver_handle, status)

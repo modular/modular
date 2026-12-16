@@ -1106,7 +1106,7 @@ def _reduce_generator_gpu[
     reduce_function: ReduceFnType,
     ctx: DeviceContext,
 ) raises:
-    """Reduce the given tensor using the given reduction function on GPU. The
+    """Reduces the given tensor using the given reduction function on GPU. The
     num_reductions parameter enables callers to execute fused reductions. The
     reduce_0_fn and output_0_fn should be implemented in a way which routes
     between the fused reduction methods using their reduction_idx parameter.

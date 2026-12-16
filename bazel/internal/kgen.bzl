@@ -81,7 +81,7 @@ def _kgen_kernel_impl(ctx):
     ctx.actions.run(
         outputs = [header],
         arguments = [header_args] + args,
-        **shared_args
+        **shared_args,
     )
 
     archive_args = ctx.actions.args()
@@ -91,7 +91,7 @@ def _kgen_kernel_impl(ctx):
     ctx.actions.run(
         outputs = [archive],
         arguments = [archive_args] + args,
-        **shared_args
+        **shared_args,
     )
 
     return [

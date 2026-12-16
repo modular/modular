@@ -11,20 +11,25 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # test_trait_declarations.mojo
-# Tests for trait-declarations.mdx code examples.
+# Tests for trait-declarations.mdx code examples and claims.
+#
+# Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-15 (DOCS-3197: 1.3 accuracy pass)
+#
 # Skip: nested trait error, parameterized trait error, var field
 #        error, where clause error, pass vs ... error, comptime
 #        without initializer errors, missing method errors, missing
 #        required member errors, type mismatch errors, default
-#        method conflict errors, non-conforming argument errors.
-# Print-only tests: test_required_methods, test_provided_methods,
-#        test_able_to_say_hello, test_parameter_level_bounds, and
-#        test_fieldwise_bounds use print() rather than assertions
+#        method conflict errors (including a child trait's second default
+#        body), a child trait redeclaring a parent method with a different
+#        signature, non-conforming argument errors.
+# Print-only tests: test_required_methods and test_provided_methods
+#        use print() rather than assertions
 #        because asserting on string representations is fragile
 #        (reflection-based output format can change). These tests
 #        still verify compilation, trait constraint satisfaction, and
 #        dispatch — successful execution without raising is the signal.
-from std.testing import assert_equal
+from std.testing import assert_equal, assert_raises
 
 
 # --- Required methods ---
@@ -95,24 +100,6 @@ struct Undescribed(Describable):
 def test_describable() raises:
     var u = Undescribed()
     assert_equal(u.describe(), "no description")
-
-
-# --- Empty struct with default methods ---
-
-
-trait AbleToSayHello:
-    def say_hello(self):
-        print("Hello!")
-
-
-@fieldwise_init
-struct SampleStruct_3(AbleToSayHello):
-    pass
-
-
-def test_able_to_say_hello():
-    var sample = SampleStruct_3()
-    sample.say_hello()  # Hello!
 
 
 # --- Associated types ---
@@ -219,6 +206,28 @@ struct Pascals(Measurable):
 
 def test_required_values() raises:
     validate(Pascals(value=101325.0))
+    with assert_raises(contains="Pa cannot be negative"):
+        validate(Pascals(value=-10.0))
+
+
+# --- Comptime member with a default value ---
+
+
+trait Flagged:
+    comptime flag: Bool = True
+
+
+struct KeepsDefault(Flagged):
+    pass
+
+
+struct ReplacesDefault(Flagged):
+    comptime flag: Bool = False
+
+
+def test_comptime_default_value() raises:
+    assert_equal(KeepsDefault.flag, True)
+    assert_equal(ReplacesDefault.flag, False)
 
 
 # --- Trait refinement ---
@@ -258,61 +267,60 @@ def test_trait_refinement() raises:
     assert_equal(Box_2("hello").to_pretty_string(), "Box with value: hello")
 
 
-# --- Parameter-level trait constraints ---
+# --- Parent methods in child traits ---
 
 
-def print_twice[T: Writable & Copyable](value: T):
-    print(value, value)
+trait Announcer:
+    def announce(self) -> String:
+        ...
 
 
-def test_parameter_level_bounds():
-    print_twice(42)  # 42 42
-    print_twice("hi")  # hi hi
+trait LoudAnnouncer(Announcer):
+    def announce(self) -> String:
+        return "child default"  # a child default satisfies the parent
 
 
-# --- Struct-level trait constraints ---
+struct Speaker(LoudAnnouncer):
+    def __init__(out self):
+        pass
 
 
-@fieldwise_init
-struct Pair_1[T: Writable & Copyable & Deinitable](Writable):
-    var first: Self.T
-    var second: Self.T
-
-    def write_to[W: Writer](self, mut writer: W):
-        writer.write(t"({self.first}, {self.second})")
+trait ParentGreeter:
+    def greet(self) -> String:
+        return "parent default"
 
 
-def test_struct_level_bounds() raises:
-    var p = Pair_1(1, 2)
-    assert_equal(String(p), "(1, 2)")
+trait QuietGreeter(ParentGreeter):
+    def greet(self) -> String:
+        ...  # doesn't remove the parent's default
 
 
-# --- Fieldwise trait constraints ---
+struct QuietHost(QuietGreeter):
+    def __init__(out self):
+        pass
 
 
-@fieldwise_init
-struct Pair_2[T: Copyable & Deinitable](
-    Writable where conforms_to(T, Writable)
-):
-    var first: Self.T
-    var second: Self.T
+def announce_through_parent[T: Announcer](item: T) -> String:
+    return item.announce()
 
 
-def test_fieldwise_bounds() raises:
-    var pair = Pair_2(1, 2)
-    print(pair)  # Pair_2[Int](first=1, second=2)
+def greet_through_child[T: QuietGreeter](item: T) -> String:
+    return item.greet()
+
+
+def test_parent_methods_in_child_traits() raises:
+    assert_equal(announce_through_parent(Speaker()), "child default")
+    assert_equal(greet_through_child(QuietHost()), "parent default")
 
 
 def main() raises:
     test_required_methods()
     test_provided_methods()
     test_describable()
-    test_able_to_say_hello()
     test_associated_types()
     test_associated_type()
     test_comptime_constants()
     test_required_values()
     test_trait_refinement()
-    test_parameter_level_bounds()
-    test_struct_level_bounds()
-    test_fieldwise_bounds()
+    test_comptime_default_value()
+    test_parent_methods_in_child_traits()

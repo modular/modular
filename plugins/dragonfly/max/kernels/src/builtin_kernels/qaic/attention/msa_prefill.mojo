@@ -97,12 +97,12 @@ from ..softmax.exp import (
     rcp_approx_fp32,
 )
 from ..utils import (
-    DMAOps,
     DRAGONFLY_NUM_CORES,
     DRAGONFLY_VTCM_BYTES,
     read_cycle_counter,
     require_packed_pages,
 )
+from qaic_std.dma import DMAOps
 from .online_softmax import _word0_sf
 from ._mha_per_tile import BM, _submit_kv_tile_sparse
 from ._mha_per_tile_split_barrier import (
@@ -1334,7 +1334,7 @@ def _msa_attention[
         # Must precede the metadata DMAs.
         _ = hmx_matmul_bias_init_16b()
         var qoff_bytes = UInt32((batch_size + 1) * 4)
-        var hq = DMAOps.submit_2d(
+        var hq = DMAOps.submit_2d_unsafe(
             thread_id,
             q_offsets.unsafe_bitcast[UInt8](),
             qoffs_raw,
@@ -1351,7 +1351,7 @@ def _msa_attention[
                 c_lens[b] = 0
         else:
             var clen_bytes = UInt32(batch_size * 4)
-            var hc = DMAOps.submit_2d(
+            var hc = DMAOps.submit_2d_unsafe(
                 thread_id,
                 cache_lengths.unsafe_bitcast[UInt8](),
                 clens_raw,
@@ -1503,7 +1503,7 @@ def _msa_attention[
                         lut_pf_b = -1
                     else:
                         var lut_bytes = UInt32(num_blocks * 4)
-                        var hl = DMAOps.submit_2d(
+                        var hl = DMAOps.submit_2d_unsafe(
                             thread_id,
                             (
                                 kv_lookup_table.unsafe_offset(
@@ -1533,7 +1533,7 @@ def _msa_attention[
                         )
                         if nblocks > 0:
                             var nbytes = UInt32(nblocks * 4)
-                            lut_pf_h = DMAOps.submit_2d(
+                            lut_pf_h = DMAOps.submit_2d_unsafe(
                                 thread_id,
                                 (
                                     kv_lookup_table.unsafe_offset(
@@ -2246,7 +2246,7 @@ def _msa_submit_rows[
     comptime ROW = W * size_of[Scalar[dtype]]()
     comptime if one_row:
         comptime assert HKV == 1, "only one kv head's rows are contiguous"
-        return DMAOps.submit_2d(
+        return DMAOps.submit_2d_unsafe(
             thread_id,
             src.unsafe_bitcast[UInt8](),
             dst,
@@ -2258,7 +2258,7 @@ def _msa_submit_rows[
             0,
         )
     else:
-        return DMAOps.submit_2d(
+        return DMAOps.submit_2d_unsafe(
             thread_id,
             src.unsafe_bitcast[UInt8](),
             dst,
@@ -2527,7 +2527,7 @@ def _msa_submit_q_slice[
     """Submits chunk rows `row0 ..` (whole tokens, `GP` rows each) of Q into
     the stage, writing each token's `G` live rows; returns the handle. DMA
     thread."""
-    return DMAOps.submit_2d(
+    return DMAOps.submit_2d_unsafe(
         thread_id,
         (q_src.unsafe_offset((row0 // GP) * H * D)).unsafe_bitcast[UInt8](),
         dst,
@@ -2668,7 +2668,7 @@ def _msa_submit_gate_group[
     """Requests the gate rows of tokens `tok_abs ..` from the q|gate projection,
     landing packed `[token, head, D]`. Returns the handle. DMA thread."""
     comptime assert G == H and GT * G * D * 2 <= MSA_GATE_HALF_BYTES
-    return DMAOps.submit_2d(
+    return DMAOps.submit_2d_unsafe(
         thread_id,
         (proj.unsafe_offset(tok_abs * H * 2 * D + D)).unsafe_bitcast[UInt8](),
         dst,

@@ -51,19 +51,25 @@ device routing hard to follow.
 
     ## Serve a pipeline artifact
 
-`max export </cli/export>`_ writes a pipeline artifact: a directory whose name
-ends in ``.m``, with one subdirectory of compiled graphs for each pipeline
-role, such as ``decoder`` and ``sampler``. Pass that directory to ``--model``,
-and the server loads the compiled graphs instead of compiling the model again:
+`max export </cli/export>`_ writes a pipeline artifact, or a directory with a
+name ending in ``.m``. It contains one subdirectory of compiled graphs
+for each pipeline role, such as ``decoder`` and ``sampler``.
+
+To serve the artifact, pass its directory to ``--model``. The server loads the
+compiled graphs instead of compiling the model again:
 
 .. code-block:: bash
 
     max serve --model qwen38.m
 
-The artifact fixes the settings it was exported with, such as the devices and
-the maximum batch size. It doesn't contain the weights: the server loads them
-from the checkpoint at the commit the export read. Keep the ``.m`` suffix if
-you rename the directory, because ``max serve`` uses it to recognize an
+The artifact preserves the export configuration, including the target devices
+and maximum batch size. However, it does not include model weights. When
+serving the artifact, the server loads the weights from the checkpoint used
+during export. To use different model weights, export the model again.
+
+To change an option that the artifact defines, such as ``--max-length``,
+export the pipeline again. If you pass one of these options to
+``max serve``, the command fails and reports which options conflict with the
 artifact.
 
 .. raw:: markdown

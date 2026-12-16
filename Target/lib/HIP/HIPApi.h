@@ -39,7 +39,6 @@
   HIP_FN(hipInit)                                                              \
   HIP_FN(hipGetDeviceCount)                                                    \
   HIP_FN(hipDeviceGet)                                                         \
-  HIP_FN(hipDeviceReset)                                                       \
   HIP_FN(hipSetDevice)                                                         \
   HIP_FN(hipGetDevice)                                                         \
   HIP_FN(hipDeviceGetAttribute)                                                \
@@ -124,7 +123,7 @@ struct HIPApi {
   if (!api.name) {                                                             \
     fprintf(stderr, "HIPPlugin: dlsym(%s) failed: %s\n", #name, dlerror());    \
     api.unload();                                                              \
-    return tl::unexpected(M_DRIVER_STATUS_UNKNOWN_ERROR);                      \
+    return tl::unexpected(M_DRIVER_STATUS_NO_DEVICES);                         \
   }
 
     HIP_FORALL_FUNCTIONS(LOAD_SYM)

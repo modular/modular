@@ -49,7 +49,7 @@ from builtin_kernels.qaic.glm53.mla import (
     _normalize_latent_rows,
     _normalize_rows,
 )
-from builtin_kernels.qaic.utils import DMAOps
+from qaic_std.dma import DMAOps
 
 comptime _DIM = 512
 comptime _ROWS = 128

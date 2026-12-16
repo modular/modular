@@ -309,9 +309,9 @@ struct TilingSoftmax2d[dtype: DType]:
 
             self.src_dma_handle[self.curr] = qshim_linear_udma_submit(
                 self.thread_id,
-                self.input_ddr_ptr.unsafe_bitcast[UInt8](),
+                to_aic_jit_ptr(self.input_ddr_ptr.unsafe_bitcast[UInt8]()),
                 UInt32(first_bytes),
-                self.in_buf[self.curr],
+                to_aic_jit_ptr(self.in_buf[self.curr]),
                 Pointer(to=attrs),
                 True,
                 Pointer(to=status),
@@ -332,9 +332,9 @@ struct TilingSoftmax2d[dtype: DType]:
 
             self.src_dma_handle[self.next] = qshim_linear_udma_submit(
                 self.thread_id,
-                src_next,
+                to_aic_jit_ptr(src_next),
                 UInt32(prefetch_bytes),
-                self.in_buf[self.next],
+                to_aic_jit_ptr(self.in_buf[self.next]),
                 Pointer(to=attrs),
                 True,
                 Pointer(to=status),
@@ -365,9 +365,9 @@ struct TilingSoftmax2d[dtype: DType]:
 
             self.dst_dma_handle[self.curr] = qshim_linear_udma_submit(
                 self.thread_id,
-                self.out_buf[self.curr],
+                to_aic_jit_ptr(self.out_buf[self.curr]),
                 UInt32(self.num_elements_bytes),
-                dst_curr,
+                to_aic_jit_ptr(dst_curr),
                 Pointer(to=attrs),
                 True,
                 Pointer(to=status),
@@ -405,9 +405,9 @@ struct TilingSoftmax2d[dtype: DType]:
 
             self.dst_dma_handle[self.curr] = qshim_linear_udma_submit(
                 self.thread_id,
-                self.out_buf[self.curr],
+                to_aic_jit_ptr(self.out_buf[self.curr]),
                 UInt32(self.last_tile_bytes),
-                dst_last,
+                to_aic_jit_ptr(dst_last),
                 Pointer(to=attrs),
                 True,
                 Pointer(to=status),

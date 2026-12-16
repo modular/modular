@@ -67,7 +67,8 @@ from qaic_std.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES
+from ..utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 from .common import (
     DMA_THREAD,
     NUM_COMPUTE_THREADS,
@@ -348,7 +349,7 @@ def _submit_rows(
         and dst_stride <= _DESCRIPTOR_LIMIT
         and src_stride <= _DESCRIPTOR_LIMIT
     ):
-        _ = DMAOps.submit_2d(
+        _ = DMAOps.submit_2d_unsafe(
             tid,
             src,
             dst,

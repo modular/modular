@@ -13,7 +13,7 @@
 from std.collections import OptionalReg
 from std.ffi import OwnedDLHandle
 
-from ..plugins import load_optional
+from ..plugins import OptionalGroup, load_optional
 from ..status import HALError
 from .completion_flag import (
     FlagCondition,
@@ -31,7 +31,6 @@ from .traits import (
     SupportsCompletionFlagAddressV1,
     SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
-    SupportsOccupancyV1,
     SupportsHostRegisterV1,
     SupportsPeerAccessV1,
     SupportsTensorMapV1,
@@ -44,13 +43,11 @@ struct CUDAHALExtensions(
     SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
     SupportsHostRegisterV1,
-    SupportsOccupancyV1,
     SupportsPeerAccessV1,
     SupportsTensorMapV1,
 ):
     """`HALExtensions` implementation for NVIDIA CUDA backends."""
 
-    comptime OccupancyGroup = RawPluginOccupancy
     comptime PeerGroup = RawPluginPeerAccess
     comptime TensorMapGroup = RawPluginTensorMap
     comptime FlagGroup = RawPluginCompletionFlag
@@ -64,7 +61,7 @@ struct CUDAHALExtensions(
     var _flag: OptionalReg[RawPluginCompletionFlag]
     var _flag_reset: OptionalReg[RawPluginCompletionFlagReset]
     var _flag_address: OptionalReg[RawPluginCompletionFlagAddress]
-    var _occupancy: OptionalReg[RawPluginOccupancy]
+    var occupancy: OptionalGroup[RawPluginOccupancy]
     var _tensor_map: OptionalReg[RawPluginTensorMap]
     var _host_register: OptionalReg[RawPluginHostRegister]
 
@@ -81,7 +78,7 @@ struct CUDAHALExtensions(
         self._flag_address = load_optional[RawPluginCompletionFlagAddress](
             lib, so_path
         )
-        self._occupancy = load_optional[RawPluginOccupancy](lib, so_path)
+        self.occupancy = OptionalGroup[RawPluginOccupancy](lib, so_path)
         self._tensor_map = load_optional[RawPluginTensorMap](lib, so_path)
         self._host_register = load_optional[RawPluginHostRegister](lib, so_path)
 
@@ -96,9 +93,6 @@ struct CUDAHALExtensions(
 
     def completion_flag_address(self) -> OptionalReg[Self.AddressGroup]:
         return self._flag_address
-
-    def occupancy(self) -> OptionalReg[Self.OccupancyGroup]:
-        return self._occupancy
 
     def tensor_map(self) -> OptionalReg[Self.TensorMapGroup]:
         return self._tensor_map

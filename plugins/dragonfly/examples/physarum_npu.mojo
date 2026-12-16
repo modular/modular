@@ -118,7 +118,7 @@ def process_trail_map_kernel(
     processed_trail_map: Pointer[Float32, MutUnsafeAnyOrigin],
     delta_time_ptr: Pointer[Float32, MutUnsafeAnyOrigin],
 ):
-    """Process trail map: 3x3 blur + evaporation.
+    """Processes trail map: 3x3 blur + evaporation.
 
     NPU equivalent of the GPU process_trail_map kernel. Uses the same
     blur and evaporation logic, just with NPU-style work distribution.

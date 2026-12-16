@@ -391,7 +391,7 @@ def _quant_store_i8[
     n: Int,
     inv_scale: Float32,
 ):
-    """Quantize `n` fp16 elems `src[src_off:]` -> int8 `dst[dst_off:]`.
+    """Quantizes `n` fp16 elems `src[src_off:]` -> int8 `dst[dst_off:]`.
 
     Symmetric fixed-scale: `round(x * inv_scale)` clamped to [-127, 127].
     Vectorized width `W` with a scalar tail (head_dim not a multiple of `W`).
@@ -1053,7 +1053,7 @@ def _apply_rms[
     hs: Int,
     scratch: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
 ):
-    """Write `(x * inv * gamma)` for one head into `scratch[:hs]` (fp32 math).
+    """Writes `(x * inv * gamma)` for one head into `scratch[:hs]` (fp32 math).
 
     The scale half of `_rms_norm_head`. `has_gamma=False` is the bare `v_norm`
     (gamma == 1)."""

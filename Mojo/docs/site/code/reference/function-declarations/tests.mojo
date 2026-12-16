@@ -13,8 +13,8 @@
 # tests.mojo
 # Tests for the function-declarations.mdx claims.
 #
-# Compiler verified: 2026-12-14, Mojo 1.3.0.dev2026121017 (07012fe3)
-# Last updated: 2026-12-14 (1.3 rewrite of the page)
+# Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-15 (DOCS-3159: Passing functions)
 #
 # Page claims, and where each is verified
 #
@@ -49,18 +49,24 @@
 #  20. `thin` types are concrete; non-`thin` function types bound `Some[...]`
 #      arguments and type parameters, and accept closures.
 #      -> test_function_types
-#  21. A function with no `where` clause satisfies a constrained thin type.
+#  21. Four forms pass a function: `Some[...]`, a bound type parameter, a
+#      `thin` argument, and a `thin` compile-time parameter. A function
+#      stored in a `thin` variable passes to a `thin` argument.
+#      -> test_passing_functions
+#  22. A compile-time parameter declared with a non-`thin` function type is a
+#      type parameter and accepts a type. -> test_bound_parameter_takes_type
+#  23. A function with no `where` clause satisfies a constrained thin type.
 #      -> test_constrained_function_type
-#  22. A `where` clause binds to the innermost function type unless the result
+#  24. A `where` clause binds to the innermost function type unless the result
 #      is parenthesized. -> test_where_binds_innermost
-#  23. A struct with `__call__` supports call syntax, with any `self`
+#  25. A struct with `__call__` supports call syntax, with any `self`
 #      convention. -> test_callable_structs
-#  24. `Copyable` synthesizes a copy initializer; `Type(copy=value)` and
+#  26. `Copyable` synthesizes a copy initializer; `Type(copy=value)` and
 #      `.copy()` copy, and `Type(value)` converts. -> test_copy_forms
-#  25. Lifecycle methods with the required signatures compile and run.
+#  27. Lifecycle methods with the required signatures compile and run.
 #      -> test_lifecycle_signatures
-#  26. A `@staticmethod` is called through the type. -> test_static_method
-#  27. A nested `def` without captures uses `comptime` values.
+#  28. A `@staticmethod` is called through the type. -> test_static_method
+#  29. A nested `def` without captures uses `comptime` values.
 #      -> test_nested_function_comptime
 #
 # Not tested (each is a compile error, so there's no runtime behavior to
@@ -87,6 +93,11 @@
 #   - a non-`thin` function type on a variable, field, or result; `Some[...]`
 #     as a return type
 #   - a capturing closure passed as a `thin` type
+#   - calling a compile-time parameter declared with a non-`thin` function
+#     type; passing a function to one
+#   - a capturing closure passed as a compile-time parameter
+#   - a `thin` variable passed to a `Some[...]` argument or a bound type
+#     parameter
 #   - a convention mismatch in a function-type conversion
 #   - a callable struct passed as a function type
 #   - `__init__` without `out self`; `raises` on a copy initializer, move
@@ -396,6 +407,60 @@ def test_function_types() raises:
     assert_equal(apply_twice(square, 2), 16)
 
 
+# --- Passing functions ---
+
+
+def apply_any(step: Some[def(Int) -> Int], cents: Int) -> Int:
+    return step(cents)
+
+
+def apply_generic[F: def(Int) -> Int, //](step: F, cents: Int) -> Int:
+    return step(cents)
+
+
+def apply_pointer(step: def(Int) thin -> Int, cents: Int) -> Int:
+    return step(cents)
+
+
+def apply_fixed[step: def(Int) thin -> Int](cents: Int) -> Int:
+    return step(cents)
+
+
+def add_shipping(cents: Int) -> Int:
+    return cents + 499
+
+
+def test_passing_functions() raises:
+    var coupon = 1000
+
+    def apply_coupon(cents: Int) {var coupon} -> Int:
+        return cents - coupon
+
+    def add_handling(cents: Int) -> Int:
+        return cents + 150
+
+    assert_equal(apply_any(apply_coupon, 5000), 4000)
+    assert_equal(apply_any(add_shipping, 5000), 5499)
+    assert_equal(apply_any(lambda cents: cents * 2, 5000), 10000)
+    assert_equal(apply_generic(apply_coupon, 5000), 4000)
+    assert_equal(apply_generic(add_shipping, 5000), 5499)
+    assert_equal(apply_pointer(add_shipping, 5000), 5499)
+    assert_equal(apply_pointer(add_handling, 5000), 5150)
+    var shipping: def(Int) thin -> Int = add_shipping
+    assert_equal(apply_pointer(shipping, 5000), 5499)
+    assert_equal(apply_fixed[add_shipping](5000), 5499)
+    assert_equal(apply_fixed[add_handling](5000), 5150)
+    assert_equal(apply_fixed[lambda cents: cents + 250](5000), 5250)
+
+
+def bound_parameter[step: def(Int) -> Int]() -> Bool:
+    return True
+
+
+def test_bound_parameter_takes_type() raises:
+    assert_equal(bound_parameter[type_of(add_shipping)](), True)
+
+
 # --- Constrained function types ---
 
 comptime Kernel = def[width: Int](Int) thin -> Int where width > 0
@@ -554,6 +619,8 @@ def main() raises:
     test_abi_mojo_default()
     test_where_clause()
     test_function_types()
+    test_passing_functions()
+    test_bound_parameter_takes_type()
     test_constrained_function_type()
     test_where_binds_innermost()
     test_callable_structs()

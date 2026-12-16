@@ -24,6 +24,7 @@ from qaic_std.qshim import (
     QShim2DUdmaDescAttrs,
     qshim_2d_udma_submit,
     qshim_udma_wait,
+    to_aic_jit_ptr,
 )
 
 # ===----------------------------------------------------------------------=== #
@@ -179,14 +180,14 @@ struct DMAOps:
         require_handle: Bool,
         order: UInt32,
     ) -> UInt32:
-        """Submit a linear (1D) DMA transfer."""
+        """Submits a linear (1D) DMA transfer."""
         var attrs = QShimUdmaDescCommonAttrs(order_and_reserved=order)
         var status: UInt32 = 0
         return qshim_linear_udma_submit(
             thread_id,
-            src,
+            to_aic_jit_ptr(src),
             size,
-            dst,
+            to_aic_jit_ptr(dst),
             Pointer(to=attrs),
             require_handle,
             Pointer(to=status),
@@ -205,7 +206,7 @@ struct DMAOps:
         require_handle: Bool,
         order: UInt32,
     ) -> UInt32:
-        """Emulate a 2D DMA transfer using a sequence of linear submits.
+        """Emulates a 2D DMA transfer using a sequence of linear submits.
 
         Used as a fallback when height, width, or strides exceed 16 bits.
         """
@@ -238,7 +239,7 @@ struct DMAOps:
         return last_handle
 
     @staticmethod
-    def submit_2d(
+    def submit_2d_unsafe(
         thread_id: UInt32,
         src: Pointer[UInt8, MutUnsafeAnyOrigin],
         dst: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -260,8 +261,8 @@ struct DMAOps:
         var status: UInt32 = 0
         return qshim_2d_udma_submit(
             thread_id,
-            src,
-            dst,
+            to_aic_jit_ptr(src),
+            to_aic_jit_ptr(dst),
             Pointer(to=dma_attrs),
             requires_handle,
             Pointer(to=status),
@@ -280,7 +281,7 @@ struct DMAOps:
         require_handle: Bool,
         order: UInt32 = 1,
     ) -> UInt32:
-        """Submit a 2D DMA transfer, splitting into multiple submits if height > 16 bits.
+        """Submits a 2D DMA transfer, splitting into multiple submits if height > 16 bits.
         """
         var i: UInt32 = 0
         var dma_handle: UInt32 = 0
@@ -297,7 +298,7 @@ struct DMAOps:
             if last_iter:
                 order = 1
 
-            dma_handle = DMAOps.submit_2d(
+            dma_handle = DMAOps.submit_2d_unsafe(
                 thread_id,
                 src_row,
                 dst_row,
@@ -323,7 +324,7 @@ struct DMAOps:
         src_stride: UInt32,
         udma_desc_attrs_order: UInt32,
     ) -> UInt32:
-        """Submit a 2D DMA transfer, falling back to linear submits if needed.
+        """Submits a 2D DMA transfer, falling back to linear submits if needed.
 
         Uses a single native 2D descriptor when height, width, and strides all
         fit in 16 bits. Falls back to a sequence of linear submits otherwise.
@@ -333,7 +334,7 @@ struct DMAOps:
             and src_stride <= UINT16_MAX_U32
             and height <= UINT16_MAX_U32
         ):
-            return DMAOps.submit_2d(
+            return DMAOps.submit_2d_unsafe(
                 thread_id,
                 src_ptr,
                 dst_ptr,

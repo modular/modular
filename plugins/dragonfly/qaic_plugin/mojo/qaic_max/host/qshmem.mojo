@@ -163,7 +163,7 @@ def qshmem_enabled(ctx: DeviceContext) raises -> Bool:
 
 
 def qshmem_get_unique_id(ctx: DeviceContext) raises -> QAicQshmemUniqueId:
-    """Generate a fresh qshmem group ID for communicator initialization.
+    """Generates a fresh qshmem group ID for communicator initialization.
 
     One PE calls this once per group and sends the ID to the other PEs
     before any of them calls `qshmem_comm_init_rank`. Each PE of a group
@@ -274,7 +274,7 @@ def _legacy_comm_init_rank(
 
 @inline(.always)
 def qshmem_finalize(ctx: DeviceContext, comm: QAicQshmemComm) raises:
-    """Finalize one PE's qshmem communicator.
+    """Finalizes one PE's qshmem communicator.
 
     First release every buffer allocated from `comm` with `qshmem_free`, and
     destroy each command buffer that points into qshmem memory. A peer that

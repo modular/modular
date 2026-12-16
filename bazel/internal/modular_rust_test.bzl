@@ -95,7 +95,7 @@ def modular_rust_test(
         rustc_flags = rustc_flags + _MACOS_CROSS_LINK_FLAGS,
         tags = ["manual"],
         target_compatible_with = target_compatible_with + _NO_SANITIZER,
-        **kwargs
+        **kwargs,
     )
     rust_test_binary_clippy(
         name = name,

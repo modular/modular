@@ -442,7 +442,11 @@ static APInt
 floatLiteralConvertGetBitstring(const IPRational &input,
                                 const llvm::fltSemantics &fltSemantics) {
   unsigned totalLength = APFloat::getSizeInBits(fltSemantics);
-  unsigned bias = 1 - APFloat::semanticsMinExponent(fltSemantics);
+  // Field 0 holds zero and the subnormals, so the smallest normal exponent
+  // encodes as 1. Float8E8M0FNU has neither, and uses field 0 for it.
+  bool hasZero = APFloat::semanticsHasZero(fltSemantics);
+  int minNormalExponent = APFloat::semanticsMinExponent(fltSemantics);
+  unsigned bias = (hasZero ? 1 : 0) - minNormalExponent;
   unsigned exponentLength =
       llvm::Log2_64(APFloat::semanticsMaxExponent(fltSemantics) -
                     APFloat::semanticsMinExponent(fltSemantics) + 3);
@@ -452,10 +456,15 @@ floatLiteralConvertGetBitstring(const IPRational &input,
   // part after the decimal, IE the bit pattern that is actually present in the
   // float value.  That's not technically correct, but it was helpful for me to
   // distinguish the two.
-  unsigned mantissaLength = totalLength - exponentLength - 1;
-  IPInt maxExponentZeroBias = (IPInt(1) << exponentLength) - 1;
-  IPInt maxExponent = maxExponentZeroBias - bias;
-  IPInt minExponent = IPInt(-1) * IPInt(bias - 1);
+  // Not derived from the total length: that assumes a sign bit, which
+  // Float8E8M0FNU lacks, and the subtraction wraps around.
+  unsigned mantissaLength = APFloat::semanticsPrecision(fltSemantics) - 1;
+  // The largest finite exponent. The field width instead gives the reserved
+  // all-ones field, so a literal that rounds into it would encode as a NaN.
+  IPInt maxExponent = IPInt(llvm::APInt(
+      64, APFloat::semanticsMaxExponent(fltSemantics), /*isSigned=*/true));
+  IPInt minExponent = IPInt(llvm::APInt(64, minNormalExponent,
+                                        /*isSigned=*/true));
 
   // The maxSignificandIPIntLength is longer than the float mantissa bit width
   // to allow for:
@@ -476,9 +485,16 @@ floatLiteralConvertGetBitstring(const IPRational &input,
   if (input.getNumerator() == 0)
     return APInt(totalLength, 0);
 
-  bool negativeSign = input.getNumerator() < 0;
+  // Float8E8M0FNU has no sign bit: take the magnitude, as a cast does.
+  bool negativeSign =
+      input.getNumerator() < 0 && APFloat::semanticsHasSignedRepr(fltSemantics);
   APInt signBits = APInt(totalLength, negativeSign ? 1 : 0);
   signBits = signBits << (totalLength - 1);
+  // The fnuz formats have no negative zero, and the sign bit alone is their
+  // NaN, so a value that rounds away to zero gives +0.0 there.
+  APInt zeroBits = APFloat(fltSemantics, signBits).isNaN()
+                       ? APInt(totalLength, 0)
+                       : signBits;
 
   IPInt initialNumerator = input.getNumerator().abs();
   const IPInt &denominator = input.getDenominator();
@@ -577,18 +593,21 @@ floatLiteralConvertGetBitstring(const IPRational &input,
     performRounding(significand, exponent, maxSignificandIPIntRoundedLength);
 
   if (exponent > maxExponent) {
-    // Return +/- infinity.
-    APInt exponentOnes = APInt::getAllOnes(exponentLength);
-    APInt exponentBits = APInt(totalLength, 0);
-    exponentBits.insertBits(exponentOnes, mantissaLength);
-    // Mantissa for infinity is zero.
-    return signBits | exponentBits;
+    // A format with no infinity saturates, as a cast to it does.
+    APFloat overflow = APFloat::semanticsHasInf(fltSemantics)
+                           ? APFloat::getInf(fltSemantics)
+                           : APFloat::getLargest(fltSemantics);
+    return signBits | overflow.bitcastToAPInt();
   }
 
   // Handle subnormal numbers, including zero values.  (I'm not sure whether
   // zero counts technically as a subnormal number, but it fits the subnormal
   // encoding.)
   if (exponent < minExponent) {
+    // No zero means no subnormals, and nothing below to round down to.
+    if (!hasZero)
+      return signBits;
+
     // Below the minExponent we can still convert to subnormal numbers.
     // The subnormal range is tagged with minExponent - 1, but the exponent
     // value is effectively the same as minExponent. However, instead of an
@@ -599,7 +618,7 @@ floatLiteralConvertGetBitstring(const IPRational &input,
       // We could let this fall through and be handled by the shifting and bit
       // mangling, but at this point we know that every bit is zero except
       // (maybe) the sign.
-      return signBits;
+      return zeroBits;
     }
     IPInt shiftBits = minExponent - exponent;
     IPInt shiftTag = IPInt(1) << (IPInt(significand.getAPInt().getBitWidth()) -
@@ -624,11 +643,13 @@ floatLiteralConvertGetBitstring(const IPRational &input,
   significand = significand >> extraSignificandBits;
   assert(significand.getAPInt().getBitWidth() == mantissaLength + 2 &&
          "proper mantissa bit length");
-  APInt mantissaLowBits = significand.getAPInt().extractBits(
-      /*numBits=*/mantissaLength,
-      /*bitPosition=*/0);
   APInt mantissaBits = APInt(totalLength, 0);
-  mantissaBits.insertBits(mantissaLowBits, /*bitPosition=*/0);
+  if (mantissaLength > 0) {
+    APInt mantissaLowBits = significand.getAPInt().extractBits(
+        /*numBits=*/mantissaLength,
+        /*bitPosition=*/0);
+    mantissaBits.insertBits(mantissaLowBits, /*bitPosition=*/0);
+  }
 
   // Floating point numbers encode the exponent as `bias + exponent`, so that
   // the result is always a natural number, where `bias + exponent = 0`
@@ -637,10 +658,25 @@ floatLiteralConvertGetBitstring(const IPRational &input,
   exponent = exponent + bias;
   // Place the bits into an APInt at the appropriate place.
   APInt exponentBits = APInt(totalLength, 0);
-  exponentBits.insertBits(exponent.getAPInt(), mantissaLength);
+  // IPInt keeps a leading zero bit, which an exponent field that reaches the
+  // top of the type has no room for.
+  exponentBits.insertBits(exponent.getAPInt().zextOrTrunc(exponentLength),
+                          mantissaLength);
+
+  // An all-zero exponent field and mantissa mean zero only where the format
+  // has a zero. In Float8E8M0FNU that pattern is 2**-127.
+  if (hasZero && exponentBits.isZero() && mantissaBits.isZero())
+    return zeroBits;
 
   // Combine pieces to get final bit string: <sign><exponent><mantissa>.
-  return signBits | exponentBits | mantissaBits;
+  APInt bits = signBits | exponentBits | mantissaBits;
+
+  // Float8E4M3FN reserves one mantissa pattern of its top exponent for NaN and
+  // keeps the rest finite, so rounding up within that exponent reaches the NaN
+  // and the bound above does not see it. Saturate, as a cast to it does.
+  if (APFloat(fltSemantics, bits).isNaN())
+    return signBits | APFloat::getLargest(fltSemantics).bitcastToAPInt();
+  return bits;
 }
 
 static ErrorOr<TypedAttr> foldFloatLiteralConvert(TypedAttr input,

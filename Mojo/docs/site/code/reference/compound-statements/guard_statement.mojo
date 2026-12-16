@@ -27,9 +27,11 @@ def roll() -> Optional[Int64]:
 
 
 def main():
-    seed()
-    var score: Int64 = 0
-    var rolls = 8  # turns
+    # `mojo format` splits this line, which would make the sample differ
+    # from the page.
+    # fmt: off
+    seed(); var score: Int64 = 0; var rolls = 8 # turns
+    # fmt: on
 
     for idx in range(rolls):
         guard case .some(value) = roll() else:

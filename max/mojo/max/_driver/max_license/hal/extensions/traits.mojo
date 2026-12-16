@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.builtin.rebind import downcast
 from std.sys.info import CompilationTarget
 from std.collections import OptionalReg
 from std.ffi import OwnedDLHandle
@@ -24,6 +25,9 @@ from ..plugins import (
     FlagHandle,
     FunctionHandle,
     HALPluginConstructable,
+    HALSymbolGroup,
+    OptionalGroup,
+    OptionalGroupSlot,
 )
 from ..status import STATUS_INVALID_ARG, STATUS_UNKNOWN_SYMBOL, HALError
 from .completion_flag import (
@@ -32,7 +36,6 @@ from .completion_flag import (
     CompletionFlagV1,
     FlagConditionSet,
 )
-from .occupancy import OccupancyV1
 from .tensor_map import TensorMapV1
 from .host_register import HostRegisterV1
 
@@ -45,10 +48,24 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
     via the `comptime extensions` member on `MaxPluginHooks`, and each
     `Device` holds one behind its `extensions()` accessor.
 
-    A capability is a `Supports<Name>V<N>` trait; the vendor set holds its
-    symbols as a `RawPluginComponent` field resolved in `__init__`. Callers
-    branch on a literal `conforms_to`, which refines `Ext` so the call
-    type-checks:
+    A set lists an optional group of the symbol manifest with an
+    `OptionalGroup[G]` field. Callers branch on `has` and read the group with
+    `get`:
+
+    ```mojo
+    comptime Ext = type_of(context.extensions())
+    comptime if Ext.has[RawPluginOccupancy]():
+        var blocks = context.extensions().get[
+            RawPluginOccupancy
+        ]().max_active_blocks(
+            context.raw_driver()[], context.handle(), function, 256, 0
+        )
+    ```
+
+    The other capabilities are still `Supports<Name>V<N>` traits; the vendor
+    set holds their symbols as a `RawPluginComponent` field resolved in
+    `__init__`. Callers branch on a literal `conforms_to`, which refines
+    `Ext` so the call type-checks:
 
     ```mojo
     comptime Ext = type_of(device.extensions())
@@ -60,6 +77,72 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
     """
 
     pass
+
+    @staticmethod
+    def has[G: HALSymbolGroup]() -> Bool:
+        """Reports whether this set lists the optional group `G`.
+
+        A set lists a group with an `OptionalGroup[G]` field. The answer is
+        the same for every plugin of the target, so use it in a `comptime if`
+        to compile out code for a group the target never has.
+
+        Parameters:
+            G: The group to look for.
+
+        Returns:
+            True if the set has an `OptionalGroup[G]` field.
+        """
+        return Self._field_of[G]() >= 0
+
+    def try_get[G: HALSymbolGroup](self) -> OptionalReg[G]:
+        """Returns the group `G`, or None when the plugin does not export it.
+
+        Parameters:
+            G: A group this set lists. A group it does not list is a compile
+                error.
+
+        Returns:
+            The loaded group, or None.
+        """
+        comptime i = Self._field_of[G]()
+        comptime assert (
+            i >= 0
+        ), "this target's extension set does not list the group"
+        ref slot = rebind[OptionalGroup[G]](reflect[Self].field_ref[i](self))
+        return slot.get()
+
+    @staticmethod
+    def _field_of[G: HALSymbolGroup]() -> Int:
+        """Returns the index of the set's `OptionalGroup[G]` field, or -1."""
+        comptime r = reflect[Self]
+        comptime for i in range(r.field_count()):
+            comptime T = r.FieldAt[i].T
+            comptime if conforms_to(T, OptionalGroupSlot):
+                comptime if downcast[T, OptionalGroupSlot].Group == G:
+                    return i
+        return -1
+
+    def get[G: HALSymbolGroup](self) raises HALError -> G:
+        """Returns the group `G`.
+
+        Parameters:
+            G: A group this set lists. A group it does not list is a compile
+                error.
+
+        Returns:
+            The loaded group.
+
+        Raises:
+            `STATUS_UNKNOWN_SYMBOL` if the plugin does not export the group.
+        """
+        if case .some(group) = self.try_get[G]():
+            return group
+        raise HALError(
+            STATUS_UNKNOWN_SYMBOL,
+            message=String(
+                t"plugin does not export the '{G.manifest_group}' group"
+            ),
+        )
 
 
 trait SupportsGraphCaptureV1(Deinitable, Movable):
@@ -603,44 +686,6 @@ def _tensor_map_group[
     raise HALError(
         STATUS_UNKNOWN_SYMBOL, message="plugin does not export tensor maps"
     )
-
-
-trait SupportsOccupancyV1(Deinitable, Movable):
-    """Capability: per-multiprocessor occupancy queries (CUDA, HIP).
-
-    Vendors set `OccupancyGroup` and implement only `occupancy()`. It is None
-    for plugins without the query, such as `CPUPlugin.so` in a CUDA build.
-    """
-
-    comptime OccupancyGroup: OccupancyV1
-
-    def occupancy(self) -> OptionalReg[Self.OccupancyGroup]:
-        """Returns the loaded occupancy symbol, or None when the plugin has
-        none."""
-        ...
-
-    def occupancy_max_active_blocks[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-        function: FunctionHandle,
-        block_size: Int32,
-        dynamic_shared_memory_bytes: UInt64,
-    ) raises HALError -> Int32:
-        if case .some(group) = self.occupancy():
-            return group.max_active_blocks(
-                driver,
-                rebind[ContextHandle](context),
-                function,
-                block_size,
-                dynamic_shared_memory_bytes,
-            )
-        raise HALError(
-            STATUS_UNKNOWN_SYMBOL,
-            message="plugin does not export occupancy queries",
-        )
 
 
 struct DefaultHALExtensions(HALExtensions):

@@ -16,12 +16,14 @@ from std.sys import masked_store
 from std.sys.info import size_of
 from std.sys.intrinsics import llvm_intrinsic
 from qaic_std.target import HVX_VECTOR_SIZE, num_hvx_threads
+from qaic_std.dma import DMAOps
 from qaic_std.qshim import (
     QShim2DUdmaDescAttrs,
     QShimUdmaDescCommonAttrs,
     qshim_2d_udma_submit,
     qshim_linear_udma_submit,
     qshim_udma_wait,
+    to_aic_jit_ptr,
 )
 from qaic_std.hmx import (
     QAicHMXDims,
@@ -37,6 +39,7 @@ from ..tile.hmx_crouton import (
     hmx_rm_matmul_lhs_to_crouton_16b,
     hmx_rm_matmul_rhs_to_crouton_16b,
 )
+from ..tile.batch_crouton import BATCH_CROUTON_ROWS
 from .matmul_smem_alloc import (
     MatmulGenericVtcm,
     _A_CHUNK_ROWS,
@@ -75,98 +78,6 @@ comptime NUM_HVX: Int = num_hvx_threads()
 # v81 device can run the kernels.
 comptime NUM_CROUTON_HVX: Int = min(NUM_HVX, 4)
 comptime CONVERT_REPLICATION: Int = NUM_HVX // NUM_CROUTON_HVX
-# Every geometry field in `QShim2DUdmaDescAttrs` is 16 bits wide, so no height,
-# width, or stride above this is expressible in a single 2D descriptor.
-comptime UDMA_2D_FIELD_MAX: UInt32 = 65535
-
-
-@inline(.always)
-def _dma_2d(
-    tid: UInt32,
-    src: ImmPointer[UInt8, _],
-    dst: MutPointer[UInt8, _],
-    height: UInt32,
-    width_bytes: UInt32,
-    src_stride_bytes: UInt32,
-    dst_stride_bytes: UInt32,
-) -> UInt32:
-    """Submit a 2D strided DMA command and return the handle."""
-    var height_width = (width_bytes << 16) | height
-    var dest_stride_src_stride = (src_stride_bytes << 16) | dst_stride_bytes
-    var attrs = QShim2DUdmaDescAttrs[](
-        desc_type_reserved=0,
-        height_width=height_width,
-        dest_stride_src_stride=dest_stride_src_stride,
-        reserved=0,
-        common_attrs={},
-    )
-    var status: UInt32 = 0
-    return qshim_2d_udma_submit(
-        tid,
-        src,
-        dst,
-        Pointer(to=attrs),
-        True,
-        Pointer(to=status),
-    )
-
-
-@inline(.always)
-def _dma_2d_safe(
-    tid: UInt32,
-    src: ImmPointer[UInt8, _],
-    dst: MutPointer[UInt8, _],
-    height: UInt32,
-    width_bytes: UInt32,
-    src_stride_bytes: UInt32,
-    dst_stride_bytes: UInt32,
-) -> UInt32:
-    """2D strided DMA with an overflow fallback for oversized geometry.
-
-    QShim2DUdmaDescAttrs packs height, width, and both row strides into 16-bit
-    fields, so any of them above 65535 silently corrupts the descriptor and no
-    bytes are written. A stride is what overflows in practice (a raw N/K dim
-    > 32767 fp16, e.g. the GPT-2 LM head N=50257), but `width_bytes` can too:
-    the mxfp6 fixed-grid read's width is a whole K-window rather than one row,
-    so it can exceed the limit while both strides sit under it. When ANY packed
-    field exceeds the limit, fall back to `height` 1D DMAs, whose size argument
-    is a full UInt32. The rows are unordered and run concurrently; the last is
-    an ordering point, so it starts only after every earlier row completed and
-    its handle -- the one returned, for the caller's single wait -- covers
-    them all.
-    """
-    if (
-        height <= UDMA_2D_FIELD_MAX
-        and width_bytes <= UDMA_2D_FIELD_MAX
-        and src_stride_bytes <= UDMA_2D_FIELD_MAX
-        and dst_stride_bytes <= UDMA_2D_FIELD_MAX
-    ):
-        return _dma_2d(
-            tid,
-            src,
-            dst,
-            height,
-            width_bytes,
-            src_stride_bytes,
-            dst_stride_bytes,
-        )
-    var h: UInt32 = 0
-    for r in range(Int(height)):
-        var status: UInt32 = 0
-        var last = r == Int(height) - 1
-        var attrs = QShimUdmaDescCommonAttrs(
-            order_and_reserved=UInt32(1) if last and height > 1 else UInt32(0)
-        )
-        h = qshim_linear_udma_submit(
-            tid,
-            src.unsafe_offset(Int(src_stride_bytes) * r),
-            width_bytes,
-            dst.unsafe_offset(Int(dst_stride_bytes) * r),
-            Pointer(to=attrs),
-            last,
-            Pointer(to=status),
-        )
-    return h
 
 
 @inline(.always)
@@ -326,14 +237,15 @@ def _dma_b[
                 chunks_real = 0
             var read_bytes = UInt32(chunks_real * CHUNK_BYTES)
             var src_off = row_tile_lo * tile_k_bytes + chunk_lo * CHUNK_BYTES
-            return _dma_2d_safe(
+            return DMAOps.submit_2d(
                 thread_id,
                 B_dev.unsafe_offset(src_off),
                 dst,
                 UInt32(num_row_tiles),
                 read_bytes,
-                UInt32(tile_k_bytes),
                 window_bytes,
+                UInt32(tile_k_bytes),
+                0,
             )
         # The per-tile mini-tensor scheme below is MXFP6's test fixture format
         # only; neither MXFP4 nor MXFP8 has a producer for it. Guarded on the
@@ -347,7 +259,7 @@ def _dma_b[
         )
         var tile_bytes = UInt32(get_compressed_tensor_size(1, nc, kc))
         var off = (pc * num_n_tiles + jc) * Int(tile_bytes)
-        return _dma_2d_safe(
+        return DMAOps.submit_2d(
             thread_id,
             B_dev.unsafe_offset(off),
             dst,
@@ -355,11 +267,12 @@ def _dma_b[
             tile_bytes,
             tile_bytes,
             tile_bytes,
+            0,
         )
     elif b_packed:
         var tile_bytes = UInt32(kc * nc * 2)
         var off = (pc * num_n_tiles + jc) * kc * nc * 2
-        return _dma_2d_safe(
+        return DMAOps.submit_2d(
             thread_id,
             B_dev.unsafe_offset(off),
             dst,
@@ -367,6 +280,7 @@ def _dma_b[
             tile_bytes,
             tile_bytes,
             tile_bytes,
+            0,
         )
     elif b_transposed:
         # B[N_real, K_real] row-major: tile starts at row jc*nc, col pc*kc.
@@ -387,14 +301,15 @@ def _dma_b[
         if kc_valid < 0:
             kc_valid = 0
         # src_stride is a raw K_real*2 that can overflow the 16-bit field.
-        return _dma_2d_safe(
+        return DMAOps.submit_2d(
             thread_id,
             B_dev.unsafe_offset((jc_elt * K_real + pc * kc) * 2),
             dst,
             UInt32(height),
             UInt32(kc_valid * 2),
-            UInt32(K_real * 2),
             UInt32(kc * 2),
+            UInt32(K_real * 2),
+            0,
         )
     else:
         # B[K_real, N_real] row-major: tile starts at row pc*kc, col jc*nc.
@@ -415,14 +330,15 @@ def _dma_b[
         var nc_real = min(nc, N_real - col_start)
         var nc_lane = ceildiv(nc_real, HMX_N) * HMX_N
         var kc_valid = max(min(kc, K_real - pc * kc), 0)
-        return _dma_2d_safe(
+        return DMAOps.submit_2d(
             thread_id,
             B_dev.unsafe_offset((pc * kc * N_real + col_start) * 2),
             dst,
             UInt32(kc_valid),
             UInt32(nc_real * 2),
-            UInt32(N_real * 2),
             UInt32(nc_lane * 2),
+            UInt32(N_real * 2),
+            0,
         )
 
 
@@ -441,7 +357,7 @@ def _prepack_raw_in[
     N_real: Int,
     lane: Pointer[UInt8, MutUnsafeAnyOrigin],
 ) -> UInt32:
-    """Submit (no wait) the raw-B DMA for prepack tile `tile_id` into `lane`.
+    """Submits (no wait) the raw-B DMA for prepack tile `tile_id` into `lane`.
 
     Dragonfly QAIC — the raw-in half of `_prepack_b_into_scratch`'s per-tile work,
     factored out so the pipeline can prefetch tile t+1's raw-in into the pong
@@ -600,18 +516,15 @@ def _prepack_b_into_scratch[
 
         # Linear DMA crouton (kc × nc_curr_padded) → b_scratch slot.
         if is_hmx:
-            var attrs = QShimUdmaDescCommonAttrs(order_and_reserved=0)
-            var status: UInt32 = 0
-            var h = qshim_linear_udma_submit(
+            var h = DMAOps.submit_linear(
                 thread_id,
                 Bc_crouton_stage,
                 UInt32(kc * nc_curr_padded * 2),
                 dst_addr,
-                Pointer(to=attrs),
                 True,
-                Pointer(to=status),
+                0,
             )
-            _ = qshim_udma_wait(h)
+            _ = DMAOps.wait(h)
         sync_threads(thread_id)
 
         h_in = h_next
@@ -762,7 +675,7 @@ def _croutonize_a_tile_generic(
     kc: Int,
     n_chunks: Int,
 ):
-    """Croutonize one full MC×KC A tile, _A_CHUNK_ROWS rows per HVX call.
+    """Croutonizes one full MC×KC A tile, _A_CHUNK_ROWS rows per HVX call.
 
     Dragonfly QAIC — HVX-only, NO inter-chunk barrier: the converting HVX
     threads march through all chunks (disjoint reads of `Ac_raw`, disjoint
@@ -803,7 +716,7 @@ def _croutonize_b_tile_generic[
     kc_valid: Int,
     nc_curr: Int,
 ):
-    """Croutonize one KC×NC_curr B tile in a single HVX call.
+    """Croutonizes one KC×NC_curr B tile in a single HVX call.
 
     Dragonfly QAIC — HVX-only. Picks the cm (b_transposed, B is [N, K]) or rm
     (B is [K, N]) shuffle. The caller barriers afterward. Tail N-tiles read
@@ -902,7 +815,7 @@ def _decompress_mxfp6_b_tile_generic[
     kc: Int,
     nc: Int,
 ):
-    """Expand one MXFP6-compressed KC×NC crouton tile to fp16 in Bc_crouton.
+    """Expands one MXFP6-compressed KC×NC crouton tile to fp16 in Bc_crouton.
 
     Dragonfly — HVX-only (mirrors `_croutonize_b_tile_generic`'s call shape:
     the caller barriers afterward). `Bc_compressed` holds the tile `_dma_b`'s
@@ -992,9 +905,11 @@ def _decompress_mxfp6_b_tile_generic[
 
 
 @inline(.always)
-def _dma_a_tile_generic(
+def _dma_a_tile_generic[
+    a_crouton: Bool = False
+](
     thread_id: UInt32,
-    A_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
+    A_dev: ImmPointer[UInt8, _],
     dst: Pointer[UInt8, MutUnsafeAnyOrigin],
     row_base: Int,
     p: Int,
@@ -1004,7 +919,7 @@ def _dma_a_tile_generic(
 ) -> UInt32:
     """Async DMA A[row_base : +mc_rows, p*KC : +KC] → dst (row stride KC).
 
-    Dragonfly QAIC — `_dma_2d_safe` (src stride K_real*2 can exceed the 16-bit
+    Dragonfly QAIC — `DMAOps.submit_2d` (src stride K_real*2 can exceed the 16-bit
     field for large K). Caller (HMX/DMA thread) waits the returned handle.
 
     Real-K clamp: the last K-tile straddles the real/padded K boundary when
@@ -1014,19 +929,35 @@ def _dma_a_tile_generic(
     pad lanes for the caller's zero-fill to see. Clamp the width to the
     valid remainder; the caller zero-fills dst's [kc_valid, KC) tail.
     """
+    comptime if a_crouton:
+        debug_assert(row_base == 0, "packed A supports one full Crouton tile")
+        var attrs = QShimUdmaDescCommonAttrs(order_and_reserved=0)
+        var status: UInt32 = 0
+        return qshim_linear_udma_submit(
+            thread_id,
+            to_aic_jit_ptr(
+                A_dev.unsafe_offset(p * KC * BATCH_CROUTON_ROWS * 2)
+            ),
+            UInt32(KC * BATCH_CROUTON_ROWS * 2),
+            to_aic_jit_ptr(dst),
+            Pointer(to=attrs),
+            True,
+            Pointer(to=status),
+        )
     var kc_valid = K_real - p * KC
     if kc_valid > KC:
         kc_valid = KC
     if kc_valid < 0:
         kc_valid = 0
-    return _dma_2d_safe(
+    return DMAOps.submit_2d(
         thread_id,
         A_dev.unsafe_offset((row_base * K_real + p * KC) * 2),
         dst,
         UInt32(mc_rows),
         UInt32(kc_valid * 2),
-        UInt32(K_real * 2),
         UInt32(KC * 2),
+        UInt32(K_real * 2),
+        0,
     )
 
 
@@ -1038,7 +969,7 @@ def _raw_lane(
     p3: Pointer[UInt8, MutUnsafeAnyOrigin],
     lane: Int,
 ) -> Pointer[UInt8, MutUnsafeAnyOrigin]:
-    """Select one of the depth-4 raw ring lanes (lane in [0, 4)).
+    """Selects one of the depth-4 raw ring lanes (lane in [0, 4)).
 
     Dragonfly QAIC — the generic k-loop stages each k-tile in its own raw VTCM slot
     within a batch (lane = local_k % 4), so a prefetch DMA never lands on a slot
@@ -1068,8 +999,8 @@ def _dma_b_ring_tile[
 ](
     is_hmx: Bool,
     thread_id: UInt32,
-    B_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
-    b_scratch: Pointer[UInt8, MutUnsafeAnyOrigin],
+    B_dev: ImmPointer[UInt8, _],
+    b_scratch: ImmPointer[UInt8, _],
     vtcm: MatmulGenericVtcm,
     seq: Int,
     count: Int,
@@ -1161,10 +1092,11 @@ def run_matmul_generic_batch[
     b_mxfp6_fixed_grid: Bool = False,
     b_mxfp4: Bool = False,
     b_mxfp8: Bool = False,
+    a_crouton: Bool = False,
 ](
     vtcm: MatmulGenericVtcm,
-    A_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
-    B_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
+    A_dev: ImmPointer[UInt8, _],
+    B_dev: ImmPointer[UInt8, _],
     m_idx: Int,
     n_start: Int,
     count: Int,
@@ -1179,7 +1111,7 @@ def run_matmul_generic_batch[
     N_pad: Int,
     thread_id: UInt32,
     is_hmx: Bool,
-    b_scratch: Pointer[UInt8, MutUnsafeAnyOrigin],
+    b_scratch: ImmPointer[UInt8, _],
     num_n_tiles: Int,
     k_rot: Int = 0,
     nk_slots: Int = 1,
@@ -1254,6 +1186,11 @@ def run_matmul_generic_batch[
     4096-element chunk geometry (requires `b_mxfp6_fixed_grid=True`; see
     `_dma_b`'s b_mxfp8 docs).
 
+    Pre-croutonized A (`a_crouton=True`): `A_dev` contains one
+    `BATCH_CROUTON_ROWS` tile in Crouton layout, with `K_real % 32 == 0`.
+    The HVX croutonize step is skipped; `Ac_crouton` and `Ac_raw` ping-pong
+    as HMX LHS buffers by `ks % 2`.
+
     K-slice rotation (`nk_slots == num_k_tiles > 1`): the k-slices are
     loaded and multiplied from `k_rot` on, wrapping, so that cores with
     different `k_rot` read different K column ranges of A and B at the same
@@ -1264,6 +1201,17 @@ def run_matmul_generic_batch[
     summed in k order into `vtcm.cc_out(gi * nk_slots)` by the same fp16
     adds as the in-order fold, so every output bit is the same.
     """
+    comptime if a_crouton:
+        debug_assert(
+            MC == BATCH_CROUTON_ROWS
+            and M_pad == BATCH_CROUTON_ROWS
+            and m_idx == 0,
+            "packed A requires a single full Crouton tile",
+        )
+        debug_assert(
+            K_real % 32 == 0 and num_k_tiles * KC == K_real,
+            "packed A requires whole K tiles",
+        )
     comptime SIMD_W: Int = 64
     comptime RING_DEPTH: Int = _B_RING_DEPTH
     comptime b_mx = b_mxfp6 or b_mxfp4 or b_mxfp8
@@ -1290,10 +1238,13 @@ def run_matmul_generic_batch[
     var h_a: UInt32 = 0
     var h_b0: UInt32 = 0
     if is_hmx:
-        h_a = _dma_a_tile_generic(
+        var first_a = vtcm.Ac_raw
+        comptime if a_crouton:
+            first_a = vtcm.Ac_crouton
+        h_a = _dma_a_tile_generic[a_crouton](
             thread_id,
             A_dev,
-            vtcm.Ac_raw,
+            first_a,
             row_base,
             k_rot,
             mc_rows,
@@ -1338,12 +1289,18 @@ def run_matmul_generic_batch[
             kc_valid = KC
         if kc_valid < 0:
             kc_valid = 0
+        # Keep this parity aligned with the first-slice DMA and next_a, so
+        # prefetch cannot overwrite the LHS that HMX is reading.
+        var a_for_hmx = vtcm.Ac_crouton
+        comptime if a_crouton:
+            if ks % 2 == 1:
+                a_for_hmx = vtcm.Ac_raw
 
         # ---- A for this k-slice: wait its DMA, croutonize ONCE (shared by all
         #      `count` tiles of this batch). ----
         if is_hmx:
             _ = qshim_udma_wait(h_a)
-        # Make Ac_raw visible to the HVX croutonize threads.
+        # Make the DMA-loaded A source visible to the worker threads.
         sync_threads(thread_id)
 
         # K-pad correctness: on the last K-tile, when K_real % HMX_M != 0
@@ -1357,24 +1314,25 @@ def run_matmul_generic_batch[
         # (0*B=0). Guarded on kc_valid < KC, so the common K%32==0 fast path
         # pays no extra barrier. Mirrors the historical batch_matmul /
         # matmul_device_n_partition A-pad fix (#91735/#91878).
-        if kc_valid < KC:
-            if not is_hmx and thread_id == UInt32(0):
-                var a_pad_ptr = vtcm.Ac_raw.unsafe_bitcast[Scalar[dtype]]()
-                for r in range(mc_rows):
-                    var rb = r * KC
-                    for c in range(kc_valid, KC):
-                        a_pad_ptr[rb + c] = Scalar[dtype](0)
-            sync_threads(thread_id)
+        comptime if not a_crouton:
+            if kc_valid < KC:
+                if not is_hmx and thread_id == UInt32(0):
+                    var a_pad_ptr = vtcm.Ac_raw.unsafe_bitcast[Scalar[dtype]]()
+                    for r in range(mc_rows):
+                        var rb = r * KC
+                        for c in range(kc_valid, KC):
+                            a_pad_ptr[rb + c] = Scalar[dtype](0)
+                sync_threads(thread_id)
 
-        _croutonize_a_tile_generic(
-            thread_id,
-            vtcm.Ac_raw,
-            vtcm.Ac_crouton,
-            vtcm.ac_chunk_cr,
-            vtcm.ac_chunk_flat,
-            KC,
-            n_chunks,
-        )
+            _croutonize_a_tile_generic(
+                thread_id,
+                vtcm.Ac_raw,
+                vtcm.Ac_crouton,
+                vtcm.ac_chunk_cr,
+                vtcm.ac_chunk_flat,
+                KC,
+                n_chunks,
+            )
         # The batch's first B tile must have landed before its croutonize.
         if is_hmx and ks == 0:
             _ = qshim_udma_wait(h_b0)
@@ -1434,10 +1392,14 @@ def run_matmul_generic_batch[
                     var k_next = k + 1
                     if k_next == num_k_tiles:
                         k_next = 0
-                    h_a = _dma_a_tile_generic(
+                    var next_a = vtcm.Ac_raw
+                    comptime if a_crouton:
+                        if ks % 2 == 1:
+                            next_a = vtcm.Ac_crouton
+                    h_a = _dma_a_tile_generic[a_crouton](
                         thread_id,
                         A_dev,
-                        vtcm.Ac_raw,
+                        next_a,
                         row_base,
                         k_next,
                         mc_rows,
@@ -1512,7 +1474,7 @@ def run_matmul_generic_batch[
                 _ = hmx_matmul_bias_init_16b()
                 _ = hmx_crouton_matmul_16b(
                     c_dst,
-                    vtcm.Ac_crouton,
+                    a_for_hmx,
                     b_for_hmx,
                     Pointer(to=tile_dims),
                     clear_acc=True,
@@ -1593,7 +1555,7 @@ def finalize_generic_tile(
     nc_curr: Int,
     thread_id: UInt32,
 ):
-    """Unpack batch tile `slot`'s crouton accumulator to row-major Cc_crouton.
+    """Unpacks batch tile `slot`'s crouton accumulator to row-major Cc_crouton.
 
     Dragonfly QAIC — reads vtcm.cc_out(slot) (crouton domain) and writes the
     row-major result into the shared vtcm.Cc_crouton, which `_store_tile` then

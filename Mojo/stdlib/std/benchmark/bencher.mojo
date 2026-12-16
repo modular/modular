@@ -702,7 +702,7 @@ struct Bench(Writable):
         input: T,
         measures: List[ThroughputMeasure] = {},
     ) raises:
-        """Benchmarks an input function with input args of type AnyType.
+        """Benchmarks a function that takes an input of any type.
 
         Parameters:
             T: Benchmark function input type.
@@ -724,7 +724,7 @@ struct Bench(Writable):
         self.bench_function(input_closure, bench_id, measures)
 
     def bench_with_input[
-        T: TrivialRegisterPassable,
+        T: AnyType,
         FuncType: def(mut Bencher, T) -> None,
     ](
         mut self,
@@ -733,7 +733,7 @@ struct Bench(Writable):
         input: T,
         measures: List[ThroughputMeasure] = {},
     ) raises:
-        """Benchmarks an input function with input args of type TrivialRegisterPassable.
+        """Benchmarks a non-raising function that takes an input of any type.
 
         Parameters:
             T: Benchmark function input type.
@@ -750,37 +750,6 @@ struct Bench(Writable):
         """
 
         def input_closure(mut b: Bencher) {imm}:
-            func(b, input)
-
-        self.bench_function(input_closure, bench_id, measures)
-
-    def bench_with_input[
-        T: TrivialRegisterPassable,
-        FuncType: def(mut Bencher, T) raises -> None,
-    ](
-        mut self,
-        func: FuncType,
-        bench_id: BenchId,
-        input: T,
-        measures: List[ThroughputMeasure] = {},
-    ) raises:
-        """Benchmarks an input function with input args of type TrivialRegisterPassable.
-
-        Parameters:
-            T: Benchmark function input type.
-            FuncType: The body function type.
-
-        Args:
-            func: The closure carrying the captured state of the body function.
-            bench_id: The benchmark Id object used for identification.
-            input: Represents the target function's input arguments.
-            measures: Optional arg used to represent a list of ThroughputMeasure's.
-
-        Raises:
-            If the operation fails.
-        """
-
-        def input_closure(mut b: Bencher) raises {imm}:
             func(b, input)
 
         self.bench_function(input_closure, bench_id, measures)

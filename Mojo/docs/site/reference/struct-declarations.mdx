@@ -7,24 +7,15 @@ description: >
   methods.
 ---
 
-<!-- Sources:
-ParserStmts.cpp (parseStructStmt, parseVarStmt, parseClassStmt, parseSuite,
-parseComptimeCompoundStmt, parseAliasDeclStmtBody), DeclResolution.cpp
-(resolveSignature(StructDeclOp), resolveBody(StructDeclOp),
-resolveSignature(StructFieldOp), parseOptionalInheritanceList,
-verifyDerivedAncestorImplication, defSigDecorators), DeclResolver.cpp
-(resolveSignature dispatch, resolveBody dispatch), Signatures.cpp
-(TypeCheckeddefSignature::verifyFunctionNameBinding, checkSelfArgument,
-synthesizeFieldwiseInit), Signatures.h (ParsedArgument conventions,
-KWArgHandling, ParsedParamList), StructEmitter.cpp
-(synthesizeFieldwiseInit, synthesizeEmptyDtor,
-synthesizeEmptyMoveOrCopyInit, populateMoveCopy), StructEmitter.h,
-Traits.cpp (verifyConformanceMember,
-signatureResolveDefaultTraitdefStubs, checkMethodConstraintStatus),
-Traits.h, ASTDecl.h (traitConformanceLineage, computeSelfTypeForStruct,
-doesNominalTypeConformTo), ASTType.h, TokenKinds.def, ExprNode.h,
-MojoDiags.h, ParserBase.h
--->
+{/* Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+Last updated: 2026-12-15 (DOCS-3197: 1.3 accuracy pass)
+VERIFIED: Mojo/lib/MojoParser/ParserStmts.cpp (struct parsing),
+Mojo/lib/MojoParser/DeclResolution.cpp (implicit AnyType, Deinitable, and
+Movable conformances; conformance lists), Mojo/lib/MojoParser/Signatures.cpp
+(self conventions, lifecycle names), Mojo/lib/MojoParser/StructEmitter.cpp
+(synthesized initializers and deinitializer), Mojo/lib/MojoParser/Traits.cpp,
+and compiler probes of each claim;
+Mojo/docs/site/code/reference/struct-declarations/tests.mojo. */}
 
 A struct defines a custom type with fields and methods.
 Structs are value types: each variable holds its own
@@ -155,18 +146,18 @@ struct Color:
 
 def main():
     var color = Color(255, 0, 0)
-    print(color.r, color.g, color.b)  # 255, 0, 0
+    print(color.r, color.g, color.b)  # 255 0 0
 ```
 
 Synthesis fails if any field is non-copyable and non-movable:
 
 ```mojo
 @fieldwise_init
-struct Alpha:
+struct Alpha(not Movable):
     var a: UInt8
 
 @fieldwise_init
-struct Color:
+struct Color(not Movable):
     var r: UInt8
     var g: UInt8
     var b: UInt8
@@ -178,8 +169,8 @@ struct Color:
 
 ### Recursive references
 
-Structs can't point to themselves. Mojo won't let you build a type that
-stores another instance of itself, even when nested within an Optional:
+A struct can't store an instance of itself directly, even when nested
+within an `Optional`:
 
 ```mojo
 struct Node:
@@ -188,8 +179,9 @@ struct Node:
                               # reference
 ```
 
-To build recursive data structures such as linked lists and trees, you must
-use unsafe pointers.
+To build recursive data structures such as linked lists and trees, store
+the child through a heap-allocating type such as `OwnedPointer[Node]`,
+`ArcPointer[Node]`, or `List[Node]`.
 
 ## Parameters
 
@@ -250,10 +242,11 @@ struct Pair[T: Copyable & Deinitable](
 
 ### Implicit conformances
 
-The compiler automatically conforms every struct to `AnyType` and
-`Deinitable` when all members are also `Deinitable`. With
-parameterized types, the parameter's traits must include `Deinitable`
-for this to apply:
+The compiler conforms every struct to `AnyType`, `Deinitable`, and
+`Movable`, so every field must support destruction and moving. Opt out
+with `not Deinitable` or `not Movable`. With parameterized types, a
+`Self.T` field satisfies `Deinitable` only when `T`'s bounds include
+`Deinitable`:
 
 ```mojo
 @fieldwise_init
@@ -275,20 +268,15 @@ is safe to destroy using the built-in `__deinit__()` deinitializer:
 struct Box[T: Copyable](
     Equatable where conforms_to(T, Equatable)
 ):
-    var item: Self.T
-
-def main():
-    var box = Box(42)
-    print(box.item)
-    # Error about the 'box' being abandoned without being destroyed.
+    var item: Self.T  # Error: field 'item' has a non-Deinitable type
 ```
 
 ### Synthesized lifecycle methods
 
-If a struct conforms to `Movable` but doesn't define `__init__(move:)`, the
-compiler synthesizes one that moves each field. The same applies to
-`Copyable` and `__init__(copy:)`. Synthesis fails if any field can't
-support the operation:
+Every struct is `Movable` unless it opts out, so if a struct doesn't define
+`__init__(move:)`, the compiler synthesizes one that moves each field. The
+same applies to `Copyable` and `__init__(copy:)`. Synthesis fails if any field
+can't support the operation:
 
 ```mojo
 struct Unsound(Copyable):
@@ -333,30 +321,35 @@ struct Mathematical(
     GPUComputable where is_gpu()
 ):
     # conforms only on GPU targets
+    pass
 
 @fieldwise_init
 struct FixedBuffer[T: Copyable, N: Int](
     Iterable where N > 0
 ):
     # conforms if N is one or more, but not if N is zero or negative
+    pass
 
 @fieldwise_init
 struct Tensor[dtype: DType](
     FloatMath where dtype.is_floating_point()
 ):
     # conforms when dtype is a floating point type
+    pass
 
 @fieldwise_init
 struct Tagged[kind: StringLiteral](
     Printable where kind == "debug"
 ):
-    # only conforms in debug mode
+    # conforms only when kind is "debug"
+    pass
 
 @fieldwise_init
 struct Box[T: Copyable](
     Equatable where conforms_to(T, Equatable)
 ):
     # conforms to Equatable only when T does
+    pass
 ```
 
 ### Conditional conformance and compile-time values
@@ -371,7 +364,8 @@ For example, a type might conform to a trait only on a specific platform
 constant has a given value. If the condition can be fully resolved at
 compile time, it can restrict conformance.
 
-That said, conformance can't depend on a computed compile-time member.
+That said, conformance can't depend on the struct's own `comptime`
+members, computed or not: `Self` isn't available in the conformance list.
 Trait conformance is part of the type's signature, and the signature is
 needed to resolve members. Depending on a computed member would create a
 circular dependency.
@@ -573,6 +567,7 @@ type aliases, and computed members:
 struct Matrix2D[dtype: DType, w: Int, h: Int]:
     pass
 
+@fieldwise_init
 struct Test[dtype: DType]:
     comptime default_size = 1024
     comptime DefaultMatrixType = Matrix2D[Self.dtype, Self.default_size, Self.default_size]

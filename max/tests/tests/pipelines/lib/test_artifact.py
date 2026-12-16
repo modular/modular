@@ -1737,7 +1737,7 @@ def test_a_leaf_that_shares_its_pages_omits_request_private(
     [
         (
             ARTIFACT_VERSION - 1,
-            "changed significantly since.*capture limits drop max_batch_size.*Regenerate"
+            "changed significantly since.*share its MEF.*Regenerate"
             " the artifact with `max export` from this version of MAX",
         ),
         (ARTIFACT_VERSION + 1, "cannot read. Upgrade MAX"),

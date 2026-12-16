@@ -66,7 +66,7 @@ def double_kernel(
 def _make_sequential_dev_buf(
     ctx: DeviceContext, n: Int
 ) raises -> DeviceBuffer[.float32]:
-    """Allocate a device buffer initialised to [1, 2, ..., n]."""
+    """Allocates a device buffer initialised to [1, 2, ..., n]."""
     var host = List(
         length=n, fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
     )
@@ -81,7 +81,7 @@ def _make_sequential_dev_buf(
 def _read_back(
     ctx: DeviceContext, dev: DeviceBuffer[.float32], n: Int
 ) raises -> List[Float32]:
-    """Copy device buffer to a host list."""
+    """Copies device buffer to a host list."""
     var host = List(length=n, fill=Float32(0))
     ctx.enqueue_copy(host, dev)
     ctx.synchronize()

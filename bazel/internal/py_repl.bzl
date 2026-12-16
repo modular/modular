@@ -185,5 +185,5 @@ def py_repl(
         env = extra_env | env,
         testonly = True,
         tags = ["manual", ALLOW_UNUSED_TAG],
-        **kwargs
+        **kwargs,
     )

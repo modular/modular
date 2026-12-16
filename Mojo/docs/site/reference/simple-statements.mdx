@@ -7,13 +7,12 @@ description: >
   and other simple statements.
 ---
 
-<!-- VERIFIED: ParserStmts.cpp parseStmt(), parseImportStmt(),
-     parseFromImportStmt(), parseReturnStmt(), parseRaiseStmt(),
-     parseAssertStmt(), parseBreakOrContinueStmt(), parseVarStmt(),
-     parseComptimeCompoundStmt()
-     Compiler verified: 2026-10-15, Mojo 1.2.0.dev2026101405 (48ec2d26)
-       (list destructuring only)
-     Last updated: 2026-10-15 (adds list destructuring) -->
+{/* Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+     Last updated: 2026-12-15 (DOCS-3193: 1.3 accuracy pass)
+     VERIFIED: Mojo/lib/MojoParser/ParserStmts.cpp (statement parsing,
+     import placement), Mojo/lib/MojoParser/ExprNodes.cpp (in-place
+     operators), and compiler probes of each claim;
+     Mojo/docs/site/code/reference/simple-statements/tests.mojo. */}
 
 A *simple statement* performs a single action on one logical line. Multiple
 simple statements can share a line when separated by semicolons.
@@ -21,8 +20,10 @@ simple statements can share a line when separated by semicolons.
 ## Import statements
 
 *Import statements* expose modules and their members to the current scope.
-Imports can appear at module level, inside functions, or inside other scopes.
-They don't need to appear at the top of a file.
+Imports can appear at module level or directly in a function body,
+including inside `comptime if` and `comptime for` blocks. They can't appear
+in a struct body or inside runtime control flow such as `if` or `for`. They
+don't need to appear at the top of a file.
 
 ```mojo
 import std.math
@@ -44,7 +45,7 @@ from std.collections import (
 
 ```mojo
 import std.math
-import numpy as np            # Alias the module name to avoid collisions
+import std.collections as coll  # Alias the module name to avoid collisions
 ```
 
 ### Selective imports
@@ -138,7 +139,8 @@ var position: Vec3 = [0.0, 0.0, 0.0]
 
 Multiple assignments give you a concise syntax for initializing variables.
 
-Assign the same value to multiple names. This is right-associative.
+Assign the same value to multiple names. This is right-associative. Each
+name to the left receives a copy, so the type must be `ImplicitlyCopyable`.
 `z` is assigned first, then `y`, then `x`. If the RHS has side effects,
 they run once:
 
@@ -182,6 +184,8 @@ match values:
         print("middle:", len(middle), "last:", last)
     case [first, *rest]:
         print("first:", first, len(rest), "remain")
+    case _:
+        print("other")
 ```
 
 With list destructuring, at most one `*name` can appear. It binds a
@@ -225,23 +229,25 @@ print(a, b, c)  # 3 1 2
 
 ### Augmented assignment
 
-Augmented assignment is syntactic sugar that combines an operation with
-assignment. The left-hand side is evaluated once:
+Augmented assignment combines an operation with assignment by calling the
+type's in-place method. It doesn't fall back to the plain operator: a type
+that defines `__add__()` but not `__iadd__()` rejects `+=`. The left-hand
+side is evaluated once:
 
 ```mojo
-x += 5       # x = x + 5
-x -= 2       # x = x - 2
-x *= 3       # x = x * 3
-x /= 4       # x = x / 4
-x //= 2      # x = x // 2
-x %= 7       # x = x % 7
-x **= 2      # x = x ** 2
-x @= m       # x = x @ m  (matrix multiply)
-x &= mask    # x = x & mask
-x |= flags   # x = x | flags
-x ^= bits    # x = x ^ bits
-x <<= 1      # x = x << 1
-x >>= 1      # x = x >> 1
+x += 5       # x.__iadd__(5)
+x -= 2       # x.__isub__(2)
+x *= 3       # x.__imul__(3)
+x /= 4       # x.__itruediv__(4)
+x //= 2      # x.__ifloordiv__(2)
+x %= 7       # x.__imod__(7)
+x **= 2      # x.__ipow__(2)
+x @= m       # x.__imatmul__(m)  (matrix multiply)
+x &= mask    # x.__iand__(mask)
+x |= flags   # x.__ior__(flags)
+x ^= bits    # x.__ixor__(bits)
+x <<= 1      # x.__ilshift__(1)
+x >>= 1      # x.__irshift__(1)
 ```
 
 ## The pass statement
@@ -257,8 +263,8 @@ struct Empty:
     pass
 ```
 
-`pass` is required in empty function and struct bodies to avoid syntax
-errors.
+A function or struct body can't be empty, and a docstring alone doesn't
+count as a body. Use `pass`.
 
 ## The return statement
 
@@ -290,7 +296,8 @@ return 42    # Error: cannot return from this context
 ## The raise statement
 
 `raise` raises an error. The function must be declared with `raises` or
-included within a `try` block:
+included within a `try` block. A function declared `raises T` can raise
+only values of type `T`:
 
 ```mojo
 def validate(value: Int) raises -> Bool:
@@ -359,7 +366,7 @@ used to create type aliases and trait composition aliases:
 comptime Permissive = ImplicitlyCopyable & Deinitable
 
 trait SimpleTrait(Writable):  # `SimpleTrait` refines `Writable`
-    comptime Element = Permissive  # Associated type with a comptime alias
+    comptime Element: Permissive  # Associated type; conformers supply it
 ```
 
 A trailing `where` clause constrains a parametric declaration's parameters.

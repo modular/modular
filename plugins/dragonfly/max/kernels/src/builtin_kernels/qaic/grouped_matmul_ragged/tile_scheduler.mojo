@@ -117,7 +117,7 @@ struct QAICGroupedMatmulRaggedScheduler[sched_mc: Int](TrivialRegisterPassable):
 
     @inline(.always)
     def fetch_next_work(mut self, core_idx: Int, num_cores: Int) -> WorkInfo:
-        """Return the next scheduling tile for `core_idx`.
+        """Returns the next scheduling tile for `core_idx`.
 
         Args:
             core_idx: Physical NSP index in `[0, num_cores)`.

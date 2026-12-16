@@ -1,6 +1,7 @@
 [
   "batch_context",
   "block_diffusion_inputs",
+  "collective_regions",
   "conv_states",
   "decoder_inputs",
   "decoder_outputs",

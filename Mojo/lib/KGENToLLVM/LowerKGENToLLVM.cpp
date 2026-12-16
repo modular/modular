@@ -1253,10 +1253,13 @@ struct ConvertKGENStructCreate : ConvertPOPToLLVMPattern<StructCreateOp> {
     Value container = LLVM::UndefOp::create(b, llvmStructType);
 
     // Use remapped field indices to account for padding fields.
-    for (auto [logicalIdx, element] : llvm::enumerate(adaptor.getOperands())) {
+    for (auto [logicalIdx, operand, element] :
+         llvm::enumerate(op.getOperands(), adaptor.getOperands())) {
       int64_t llvmIdx =
           getTypeConverter()->getRemappedFieldIndex(kgenStructType, logicalIdx);
-      container = LLVM::InsertValueOp::create(b, container, element, llvmIdx);
+      Value field = getTypeConverter()->convertToMemoryValue(
+          b, op.getLoc(), element, operand.getType());
+      container = LLVM::InsertValueOp::create(b, container, field, llvmIdx);
     }
 
     rewriter.replaceOp(op, container);
@@ -1295,8 +1298,10 @@ struct ConvertKGENStructReplace : ConvertPOPToLLVMPattern<StructReplaceOp> {
                              op.getIndices().getValue());
     if (failed(positions))
       return op.emitError("index chain does not walk concrete struct types");
-    rewriter.replaceOpWithNewOp<LLVM::InsertValueOp>(
-        op, adaptor.getContainer(), adaptor.getValue(), *positions);
+    Value field = getTypeConverter()->convertToMemoryValue(
+        rewriter, op.getLoc(), adaptor.getValue(), op.getValue().getType());
+    rewriter.replaceOpWithNewOp<LLVM::InsertValueOp>(op, adaptor.getContainer(),
+                                                     field, *positions);
     return success();
   }
 };
@@ -1316,8 +1321,10 @@ struct ConvertKGENStructGet : ConvertPOPToLLVMPattern<StructExtractOp> {
                              op.getIndices().getValue());
     if (failed(positions))
       return op.emitError("index chain does not walk concrete struct types");
-    rewriter.replaceOpWithNewOp<LLVM::ExtractValueOp>(
-        op, adaptor.getContainer(), *positions);
+    Value field = LLVM::ExtractValueOp::create(
+        rewriter, op.getLoc(), adaptor.getContainer(), *positions);
+    rewriter.replaceOp(op, getTypeConverter()->convertFromMemoryValue(
+                               rewriter, op.getLoc(), field, op.getType()));
     return success();
   }
 };

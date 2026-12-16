@@ -100,7 +100,6 @@
       "className": "sidebar-heading",
       "collapsed": false,
       "items": [
-        "docs/manual/functions/functions",
         "docs/manual/functions/closures",
         "docs/manual/functions/lambda"
       ]

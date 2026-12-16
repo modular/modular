@@ -94,9 +94,9 @@ genrule(
     cmd = """
   set -eu
   mkdir -p mojosite_unpack
-  tar -xf $(location :mojosite_docs) -C mojosite_unpack
+  tar -xf $(execpath :mojosite_docs) -C mojosite_unpack
   chmod -R +w mojosite_unpack
-  $(location //Mojo/docs/site/scripts:post-process-mojodocs) mojosite_unpack
+  $(execpath //Mojo/docs/site/scripts:post-process-mojodocs) mojosite_unpack
   ( cd mojosite_unpack && tar -cf ../$@ . )
   """,
     tags = ["manual"],
@@ -107,7 +107,7 @@ genrule(
 genrule(
     name = "mojosite_releases_nightly_gen",
     outs = ["nightly.md"],
-    cmd = "$(location //Mojo/docs/site/scripts:write-nightly-release) $@",
+    cmd = "$(execpath //Mojo/docs/site/scripts:write-nightly-release) $@",
     tags = ["manual"],
     tools = ["//Mojo/docs/site/scripts:write-nightly-release"],
 )

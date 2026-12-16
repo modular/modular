@@ -16,13 +16,14 @@
 #include "Error.h"
 #include "HAL/M_driver_api.h"
 #include "HAL/M_driver_common.h"
+#include "Target/lib/Support/Validate.h"
+
+using M::Target::checkArgs;
 
 M_driver_status_t M_driver_device_count(M_driver_driver_t handle,
                                         int64_t *count) {
-  if (handle == nullptr)
-    return M_DRIVER_STATUS_BAD_DEVICE;
-  if (count == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(handle, count))
+    return status;
   DriverResult<int64_t> result = handle->deviceCount();
   if (!result)
     return result.error();
@@ -33,12 +34,9 @@ M_driver_status_t M_driver_device_count(M_driver_driver_t handle,
 M_driver_status_t M_driver_device_get(M_driver_driver_t driver,
                                       int64_t device_id,
                                       M_driver_device_t *device) {
-  if (driver == nullptr)
-    return M_DRIVER_STATUS_BAD_DEVICE;
-  if (device == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
-  DriverResult<M_driver_device_t> result =
-      M_driver_device::create(*driver, device_id);
+  if (M_driver_status_t status = checkArgs(driver, device))
+    return status;
+  DriverResult<M_driver_device_t> result = driver->device(device_id);
   if (!result)
     return result.error();
   *device = *result;
@@ -48,22 +46,22 @@ M_driver_status_t M_driver_device_get(M_driver_driver_t driver,
 M_driver_status_t M_driver_device_property(M_driver_device_t device,
                                            const char *property_name,
                                            void *value) {
-  if (device == nullptr)
-    return M_DRIVER_STATUS_BAD_DEVICE;
+  if (M_driver_status_t status = checkArgs(device, property_name, value))
+    return status;
   return device->property(property_name, value);
 }
 
 M_driver_status_t M_driver_device_attribute(M_driver_device_t device,
                                             int32_t attribute, int32_t *value) {
-  if (device == nullptr)
-    return M_DRIVER_STATUS_BAD_DEVICE;
+  if (M_driver_status_t status = checkArgs(device, value))
+    return status;
   return device->attribute(attribute, value);
 }
 
 M_driver_status_t M_driver_device_can_access_peer(M_driver_device_t device,
                                                   M_driver_device_t peer,
                                                   bool *out_can_access) {
-  if (device == nullptr || peer == nullptr)
-    return M_DRIVER_STATUS_BAD_DEVICE;
+  if (M_driver_status_t status = checkArgs(device, peer, out_can_access))
+    return status;
   return device->canAccessPeer(*peer, out_can_access);
 }

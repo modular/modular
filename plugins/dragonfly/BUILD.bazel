@@ -207,7 +207,7 @@ cc_binary(
 )
 
 _QAIC_CONTEXT_TEST_ENV = {
-    "MODULAR_DRIVER_PLUGINS": "$(location :dragonfly_plugin)",
+    "MODULAR_DRIVER_PLUGINS": "$(rootpath :dragonfly_plugin)",
     "LD_LIBRARY_PATH": "/opt/qti-aic/dev/lib/x86_64",
     "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_ONLY": "false",
     # Lease two devices so the cross-device D2D copy test

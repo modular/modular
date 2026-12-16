@@ -1856,7 +1856,7 @@ comptime _SM100_ROUTER_GATE_PREFETCH_ALL_K = get_defined_bool[
 whole weight slice above the PDL wait (see `prefetch_all_k`): one 16 B
 fragment per weight row per 1024 of K, 48 registers at `[128, 6144]`. The wide
 shapes keep the one-tile peel; they are not measured with it. The Moka
-component is `Kernels/test/gpu/Moka/kernels/moe/router_gate_plan.mojo`."""
+component is `Kernels/moka/kernels/moka_moe/router_gate_plan.mojo`."""
 comptime _SM100_ROUTER_GATE_BANDS = (
     (1, 1, 256, 1),
     (4, 1, 256, 1),

@@ -59,7 +59,7 @@ from builtin_kernels.qaic.mxfp6 import (
     swizzle_fp16_scales,
     unpack_vecs,
 )
-from builtin_kernels.qaic.utils import DMAOps
+from qaic_std.dma import DMAOps
 from qaic_std.hmx import hmx_sync_hvx_and_dma_threads
 from qaic_std.qshim import qshim_get_base_vtcm_addr
 from qaic_std.target import npu_thread_idx, HVX_VECTOR_SIZE
