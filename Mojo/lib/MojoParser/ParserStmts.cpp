@@ -3148,7 +3148,7 @@ void StmtParser::emitCases(ArrayRef<MatchCaseEntry> caseEntries,
   // installed by the caller should set this false so they stay visible).
   //
   // Unreachable cases still parse/emit their body so errors inside it are
-  // diagnosed, then the whole region is replaced with `hlcf.unreachable`.
+  // diagnosed, then the region is replaced with `hlcf.match.next`.
   auto emitCaseBody = [&](const MatchCaseEntry &caseEntry, bool inMatchCase,
                           bool needsScope = true) {
     Region *caseRegion = builder.getInsertionBlock()->getParent();
@@ -3234,12 +3234,19 @@ void StmtParser::emitCases(ArrayRef<MatchCaseEntry> caseEntries,
       }
     }
 
-    // Prior cases cover every subject value: drop the IR we just built (kept
-    // only long enough to diagnose the body) and terminate with unreachable.
-    if (caseEntry.isUnreachable)
-      LIT::markRegionUnreachable(
-          caseRegion, translateLocation(caseEntry.patternExpr->getLoc()),
-          getRaiseContext());
+    // A covered case never matches. In a match, values that miss earlier cases
+    // still reach it, so pass them on; at top level, earlier cases cover every
+    // value.
+    if (caseEntry.isUnreachable) {
+      auto caseLoc = translateLocation(caseEntry.patternExpr->getLoc());
+      LIT::markRegionUnreachable(caseRegion, caseLoc, getRaiseContext());
+      if (inMatchCase) {
+        Operation *unreachable = caseRegion->front().getTerminator();
+        OpBuilder nextBuilder(unreachable);
+        HLCF::MatchNextOp::create(nextBuilder, caseLoc);
+        unreachable->erase();
+      }
+    }
   };
 
   // Or-patterns materialize aggregate bindings while emitting commands, before
