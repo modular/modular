@@ -40,6 +40,11 @@ bool Plugin::isLoaded() const { return handle != nullptr; }
 // PluginManager
 //===----------------------------------------------------------------------===//
 
+const PluginManager &PluginManager::get() {
+  static const PluginManager manager;
+  return manager;
+}
+
 PluginManager::PluginManager() {
   ErrorOr<MojoConfig> config = MojoConfig::open();
   if (config.isError())
