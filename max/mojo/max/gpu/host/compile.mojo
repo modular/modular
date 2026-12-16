@@ -18,7 +18,7 @@ from std.os import getenv
 from std.pathlib import Path
 from std.sys.info import CompilationTarget
 
-from std.compile import CompiledFunctionInfo, compile_info
+from std.compile import CompiledFunctionInfo, EmissionKind, compile_info
 
 from .info import default_accelerator, get_gpu_target
 
@@ -39,7 +39,7 @@ def _compile_code[
     func: func_type,
     /,
     *,
-    emission_kind: StaticString = "asm",
+    emission_kind: EmissionKind = .asm,
     target: CompilationTarget = default_accelerator(),
     compile_options: StaticString = target.default_compile_options(),
     link_options: StaticString = "",

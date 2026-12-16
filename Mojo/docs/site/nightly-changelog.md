@@ -30,6 +30,16 @@ This version is still a work in progress.
 
 ## Library changes
 
+- `compile_info()` now takes its `emission_kind` parameter as the new
+  `EmissionKind` enum from `std.compile`, with cases `asm`, `llvm`,
+  `llvm_bitcode`, `llvm_opt`, `llvm_opt_bitcode`, and `object`, so you can
+  write `compile_info[my_func, emission_kind=.llvm_opt]()`. A string literal
+  such as `"llvm-opt"` still converts to the matching case, and an unknown
+  string is a compile-time error. A spelling that is a compile-time
+  `StaticString` but not a literal, such as one read from a `-D` define,
+  converts with `EmissionKind.from_string[spelling]()`.
+  `CompiledFunctionInfo.emission_kind` is now an `EmissionKind` too.
+
 - `Array` has a new `ptr()` method, which returns a `Pointer` to the first
   element like `unsafe_ptr()` does, but only compiles when the array is known
   to be non-empty. A function that is generic over the length needs a

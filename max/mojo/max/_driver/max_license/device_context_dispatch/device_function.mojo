@@ -903,7 +903,7 @@ struct DeviceExternalFunction[
         Raises:
             If `info` is not object code or the load fails.
         """
-        if info.emission_kind != "object":
+        if info.emission_kind != .object:
             raise Error("the function is not compiled to object code")
         self = Self(
             ctx,

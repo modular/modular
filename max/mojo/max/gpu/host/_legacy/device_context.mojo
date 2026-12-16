@@ -57,7 +57,7 @@ from std.builtin.device_passable import (
     DeviceTypeEncoder,
 )
 from std.atomic import Atomic
-from std.compile.compile import CompiledFunctionInfo
+from std.compile.compile import CompiledFunctionInfo, EmissionKind
 from std.reflection import reflect, reflect_fn
 from std.memory import (
     ImmOpaquePointer,
@@ -2444,9 +2444,9 @@ struct LegacyDeviceFunction[
     # ===-------------------------------------------------------------------===#
 
     # emit asm if cross compiling for nvidia gpus.
-    comptime _emission_kind = "asm" if (
+    comptime _emission_kind: EmissionKind = .asm if (
         _cross_compilation() and Self.target.is_nvidia_gpu()
-    ) else "object"
+    ) else .object
 
     comptime _wrapped_func = Self.Wrapper.wrap[Self.func]
 
@@ -2642,11 +2642,11 @@ struct LegacyDeviceFunction[
 
                     def ptx() {imm} -> StaticString:
                         # Cross-compiling already holds the PTX.
-                        comptime if Self._emission_kind == "asm":
+                        comptime if Self._emission_kind == .asm:
                             return self._func_impl.asm
                         return _compile_code[
                             Self._wrapped_func,
-                            emission_kind="asm",
+                            emission_kind=.asm,
                             target=Self.target,
                             compile_options=Self.compile_options,
                             link_options=Self.link_options,
@@ -3075,7 +3075,7 @@ struct LegacyDeviceExternalFunction[
         Raises:
             If function loading fails or if an unsupported attribute is provided.
         """
-        if info.emission_kind != "object":
+        if info.emission_kind != .object:
             raise Error(
                 "the function is not compiled to object code",
             )

@@ -419,7 +419,7 @@ struct Context[target: CompilationTarget](
     ](self) -> CompiledFunctionInfo[fn_type, func, Self.target,]:
         return compile_info[
             func,
-            emission_kind="object",
+            emission_kind=.object,
             target=Self.target,
             compile_options=compile_options,
             link_options=link_options,
