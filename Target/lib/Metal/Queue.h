@@ -101,7 +101,7 @@ struct M_driver_queue {
   // Foreign command buffers on the exported queue are not on the timeline.
   std::atomic<bool> mNativeHandleExported{false};
   // Guarded by mMutex.
-  NS::SharedPtr<MTL::CommandBuffer> mLastCommitted;
+  NS::SharedPtr<MTL::CommandBuffer> mLastCommitted{};
   // This queue's list in the context's `retireLists`. Set at registration.
   uint64_t mRetireList = 0;
 };
