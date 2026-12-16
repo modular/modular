@@ -93,7 +93,14 @@ comptime _MACROS: StaticString = """\
                  #name " does not fit in " #type);                            \\
   int64_t mojo_check_cabi_const_##name(void) {                                \\
     return (int64_t)(type)(name);                                             \\
-  }"""
+  }
+
+// `is_signed` is 1 when the mirror is a signed integer and 0 when it's an
+// unsigned one. Signedness doesn't change a type's size or alignment, so only
+// this check catches a mirror of the wrong signedness.
+#define MOJO_CHECK_CABI_SIGNEDNESS(type, is_signed)                           \\
+  _Static_assert((((type)-1) < 0) == (is_signed),                             \\
+                 #type " does not have the mirror's signedness");"""
 
 
 def preamble(headers: ImmSpan[StaticString, _]) -> String:
@@ -332,6 +339,9 @@ trait AbiTypedefLike:
 struct AbiTypedef[c_name: StaticString, T: AnyType](AbiTypedefLike):
     """A C type alias to check, as a `TypeList` entry.
 
+    The C name can also be a built-in type of several words, such as
+    `unsigned long`.
+
     Parameters:
         c_name: The alias's name as spelled in C.
         T: The Mojo mirror of the alias.
@@ -344,17 +354,40 @@ struct AbiTypedef[c_name: StaticString, T: AnyType](AbiTypedefLike):
     """The Mojo mirror of the alias."""
 
 
+def _c_identifier(c_name: StaticString) -> String:
+    """Returns a C type's name as one identifier, for the reporters' names:
+    `unsigned long` becomes `unsigned_long`."""
+    return String(c_name).replace(" ", "_")
+
+
+def _is_signed_integer[T: AnyType]() -> Optional[Bool]:
+    """Returns whether `T` is a signed integer type, or None if it isn't an
+    integer type."""
+    comptime if T == Int or T == Int8 or T == Int16 or T == Int32 or T == Int64:
+        return True
+    elif T == UInt or T == UInt8 or T == UInt16 or T == UInt32 or T == UInt64:
+        return False
+    else:
+        return None
+
+
 def typedef_checks[T: AbiTypedefLike]() -> String:
-    """Returns the size and alignment reporters for a C type alias.
+    """Returns the size, alignment, and signedness checks for a C type alias.
 
     Parameters:
         T: The typedef to report.
 
     Returns:
-        The alias's `MOJO_CHECK_CABI_LAYOUT` line.
+        The alias's `MOJO_CHECK_CABI_LAYOUT` line, and for an integer mirror a
+        `MOJO_CHECK_CABI_SIGNEDNESS` line, which fails the C build when the C
+        type's signedness differs from the mirror's.
     """
     comptime name = T.name
-    return String(t"MOJO_CHECK_CABI_LAYOUT({name}, {name})")
+    comptime ident = _c_identifier(name)
+    var out = String(t"MOJO_CHECK_CABI_LAYOUT({ident}, {name})")
+    comptime if case .some(is_signed) = _is_signed_integer[T.Type]():
+        out += String(t"\nMOJO_CHECK_CABI_SIGNEDNESS({name}, {Int(is_signed)})")
+    return out^
 
 
 def constant_checks(constant: AbiConstant) -> String:
@@ -484,7 +517,7 @@ def assert_cabi_layout[T: AbiTypedefLike]() raises:
     Raises:
         When the size or alignment differs.
     """
-    assert_cabi_layout[T.name, T.Type]()
+    assert_cabi_layout[_c_identifier(T.name), T.Type]()
 
 
 def assert_cabi_struct[T: AnyType]() raises:

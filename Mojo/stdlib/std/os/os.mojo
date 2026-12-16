@@ -30,6 +30,7 @@ from std.reflection import SourceLocation, call_location
 from std._gpu import thread_idx, block_idx
 from std.memory import OpaquePointer
 from std.sys import CompilationTarget, is_gpu, is_apple_gpu
+from std.testing._ffi import CStruct
 
 from .path import isdir, split, exists
 from .pathlike import PathLike as stdPathLike
@@ -57,33 +58,35 @@ comptime SEEK_END: UInt8 = 2
 # ===----------------------------------------------------------------------=== #
 
 
+@__annotation(CStruct(rename="dirent"))
 struct _DirentLinux(Copyable):
     comptime max_name_size = 256
-    var d_ino: Int64
+    var d_ino: UInt64
     """File serial number."""
     var d_off: Int64
     """Seek offset value."""
-    var d_reclen: Int16
+    var d_reclen: UInt16
     """Length of the record."""
-    var d_type: Int8
+    var d_type: UInt8
     """Type of file."""
-    var name: Array[c_char, Self.max_name_size]
+    var d_name: Array[c_char, Self.max_name_size]
     """Name of entry."""
 
 
+@__annotation(CStruct(rename="dirent"))
 struct _DirentMacOS(Copyable):
     comptime max_name_size = 1024
-    var d_ino: Int64
+    var d_ino: UInt64
     """File serial number."""
-    var d_off: Int64
+    var d_seekoff: UInt64
     """Seek offset value."""
-    var d_reclen: Int16
+    var d_reclen: UInt16
     """Length of the record."""
-    var d_namlen: Int16
+    var d_namlen: UInt16
     """Length of the name."""
-    var d_type: Int8
+    var d_type: UInt8
     """Type of file."""
-    var name: Array[c_char, Self.max_name_size]
+    var d_name: Array[c_char, Self.max_name_size]
     """Name of entry."""
 
 
@@ -148,7 +151,7 @@ struct _DirHandle:
         while case .some(ep) = external_call[
             "readdir", Optional[Pointer[_DirentLinux, MutUntrackedOrigin]]
         ](self._handle):
-            ref name = ep.unsafe_take_pointee().name
+            ref name = ep.unsafe_take_pointee().d_name
             var name_ptr = name.ptr().unsafe_bitcast[Byte]()
             var name_str = StringSpan(
                 unsafe_from_utf8=Span(
@@ -175,7 +178,7 @@ struct _DirHandle:
         while case .some(ep) = external_call[
             _readdir_symbol, Optional[Pointer[_DirentMacOS, MutUntrackedOrigin]]
         ](self._handle):
-            ref name = ep.unsafe_take_pointee().name
+            ref name = ep.unsafe_take_pointee().d_name
             var name_ptr = name.ptr().unsafe_bitcast[Byte]()
             var name_str = StringSpan(
                 unsafe_from_utf8=Span(

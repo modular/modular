@@ -15,6 +15,7 @@ from std.collections import Array
 from std.ffi import external_call
 from std.io import IOError
 from std.sys import CompilationTarget
+from std.testing._ffi import CStruct
 from std.time.time import _CTimeSpec
 
 from .fstat import stat_result
@@ -42,6 +43,7 @@ comptime blksize_t = Int32
 
 
 @fieldwise_init
+@__annotation(CStruct(rename="stat"))
 struct _CStat(Copyable, Defaultable, Writable):
     var st_dev: dev_t
     """ID of device containing file."""
