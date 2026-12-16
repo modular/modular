@@ -130,9 +130,10 @@ class KVConnectorConfig(ConfigFileModel):
     """KV cache connector configuration: the connector type and its settings.
 
     The type travels with its settings so the two are configured as one
-    object::
-
-        --kv-connector-config '{"type": "rust_tiered"}'
+    object. MAX currently supports only the ``null`` connector type, the
+    default, so the fields after ``type`` configure connector types that MAX
+    doesn't support yet. See :class:`~max.nn.kv_cache.KVConnectorType` for
+    each type.
 
     Common fields are typed. Additional connector-specific fields pass through
     via ``extra="allow"`` and are accessible via ``model_extra``.
@@ -143,8 +144,8 @@ class KVConnectorConfig(ConfigFileModel):
     type: KVConnectorType = Field(
         default=KVConnectorType.null,
         description=(
-            "Type of KV cache connector to use. "
-            "Defaults to ``null`` (no external caching)."
+            "Type of KV cache connector to use. MAX currently supports only "
+            "``null`` (no external caching), the default."
         ),
     )
     """Type of KV cache connector to use."""
@@ -163,12 +164,10 @@ class KVConnectorConfig(ConfigFileModel):
         default=None,
         description=(
             "Maximum host memory (GiB) for KV cache offloading, used by the "
-            "tiered connector. When unset, sized to hold 1.5 times the device "
-            "page pool."
+            "tiered connector."
         ),
     )
-    """Maximum host memory in GiB for KV cache offloading. ``None`` sizes it to
-    1.5 times the device page pool."""
+    """Maximum host memory in GiB for KV cache offloading."""
 
     host_staging_alloc: HostStagingAlloc = Field(
         default="registered",
@@ -273,8 +272,7 @@ class KVConnectorConfig(ConfigFileModel):
         description=(
             "Encrypt the rust_tiered disk tier with AES-256-GCM under a "
             "per-process key that is held only in memory, so no KV cache "
-            "bytes reach the disk in the clear. Only the Mach engine honors "
-            "this."
+            "bytes reach the disk in the clear."
         ),
     )
     """Whether the disk tier encrypts the blocks it writes."""
@@ -284,24 +282,24 @@ class KVConnectorConfig(ConfigFileModel):
         description=(
             "Place new blocks with the same request placement key in one "
             "dkv storage region per TP shard. Existing blocks keep their "
-            "original placement."
+            "original placement. Not available in open-source MAX."
         ),
     )
-    """Whether the dkv connector groups new placements by request key."""
+    """Whether the dkv connector groups new placements by request key.
+
+    Not available in open-source MAX.
+    """
 
     block_store_endpoint: str | None = Field(
         default=None,
         description=(
-            "Endpoint for the co-located dKV service. Supports IPC "
-            "(ipc:///path) or TCP (tcp://host:port). "
-            "Required when the connector type is 'dkv'."
+            "Endpoint for the co-located dKV service that the ``dkv`` "
+            "connector uses. Not available in open-source MAX."
         ),
     )
     """Endpoint for the co-located dKV service.
 
-    Remote dKV endpoints are discovered at runtime from the Orchestrator's
-    per-request ``dkv_cache_hint``, not configured statically. The connector
-    parses the hint in Rust and dials each named instance itself.
+    Not available in open-source MAX.
     """
 
 
@@ -342,12 +340,10 @@ class KVCacheConfig(ConfigModel):
         default_factory=KVConnectorConfig,
         description=(
             "KV cache connector configuration as inline JSON or a path to a "
-            "YAML/JSON file. The connector type is the ``type`` field, e.g. "
-            '``\'{"type": "rust_tiered"}\'``. Defaults to the ``null`` '
-            "connector (no external caching); each type has sensible defaults "
-            "for its remaining fields. Merges field-wise over a config file's "
-            "value, so overriding one field on the command line preserves the "
-            "rest."
+            "YAML or JSON file. The ``type`` field picks the connector. MAX "
+            "currently supports only ``null`` (no external caching), the "
+            "default. Merges field-wise over a config file's value, so "
+            "overriding one field on the command line preserves the rest."
         ),
     )
     """KV cache connector configuration, including the connector ``type``."""
@@ -371,10 +367,10 @@ class KVCacheConfig(ConfigModel):
             "``float4_e2m1fn`` "
             "is NVFP4: two E2M1 values per byte with an E4M3 scale per 16 "
             "values. It is supported only by architectures that implement "
-            "it (MiniMax-M3 sparse attention on NVIDIA SM100 and AMD "
-            "MI355X/gfx950), and there it "
-            "also puts the indexer cache in NVFP4 unless "
-            "``indexer_kv_cache_format`` says otherwise."
+            "it, on NVIDIA SM100 and AMD MI355X (gfx950) GPUs. For an "
+            "architecture with a sparse-attention indexer, it also puts the "
+            "indexer cache in NVFP4 unless ``indexer_kv_cache_format`` says "
+            "otherwise."
         ),
     )
     """An override for the default data type of the KV cache."""
@@ -382,7 +378,7 @@ class KVCacheConfig(ConfigModel):
     indexer_kv_cache_format: str | None = Field(
         default=None,
         description=(
-            "Override the MiniMax sparse-indexer (IndexK) cache dtype, "
+            "Override the sparse-attention indexer (IndexK) cache dtype, "
             "independent of ``kv_cache_format``. "
             "Supported values: ``bfloat16``, ``float8_e4m3fn``, "
             "``float4_e2m1fn`` (alias ``float4_e2m1``). ``None`` (default) "
@@ -395,7 +391,7 @@ class KVCacheConfig(ConfigModel):
             "``--kv-cache-format=float4_e2m1fn``."
         ),
     )
-    """Independent IndexK cache dtype for MiniMax sparse attention."""
+    """Independent IndexK cache dtype for sparse-attention indexers."""
 
     state_pool_dtype: str | None = Field(
         default=None,
@@ -418,10 +414,8 @@ class KVCacheConfig(ConfigModel):
         description=(
             "Hash algorithm used for KV-cache block identity. "
             "``ahash64`` (default) is fast and non-cryptographic; "
-            "``sha256`` is a cryptographic 256-bit hasher (the dKV "
-            "external tier keys blocks by the first 64 bits of the "
-            "digest); both support an optional seed/salt for "
-            "prefix-cache isolation."
+            "``sha256`` is a cryptographic 256-bit hasher. Both "
+            "support an optional seed for prefix-cache isolation."
         ),
     )
     """Hash algorithm used for KV-cache block identity."""
