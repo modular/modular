@@ -222,6 +222,19 @@ LogicalResult AllReduceSumOp::fold(FoldAdaptor adaptor,
 }
 
 //===----------------------------------------------------------------------===//
+// PureAllReduceSumOp
+//===----------------------------------------------------------------------===//
+LogicalResult PureAllReduceSumOp::fold(FoldAdaptor adaptor,
+                                       SmallVectorImpl<OpFoldResult> &results) {
+  if (getInputs().size() == 1 && getOutputs().size() == 1 &&
+      getInputs()[0].getType() == getOutputs()[0].getType()) {
+    results.push_back(getInputs()[0]);
+    return success();
+  }
+  return failure();
+}
+
+//===----------------------------------------------------------------------===//
 // BundledAllReduceSumOp
 //===----------------------------------------------------------------------===//
 LogicalResult

@@ -1522,43 +1522,55 @@ LogicalResult MutableStoreSliceOp::verify() {
 // AllReduceSumOp
 //===----------------------------------------------------------------------===//
 
-LogicalResult AllReduceSumOp::verify() {
-  auto inputs = getInputs();
+// Shared by AllReduceSumOp and PureAllReduceSumOp.
+static LogicalResult verifyAllReduceInputs(auto op) {
+  auto inputs = op.getInputs();
   if (inputs.empty())
-    return emitError("allreduce requires at least one input");
+    return op.emitError("allreduce requires at least one input");
 
   // Zero (the attribute default) means all devices form one group.
   int64_t ngpus = inputs.size();
-  int64_t groupSize = getGroupSizeAttr().getInt();
+  int64_t groupSize = op.getGroupSizeAttr().getInt();
   if (groupSize < 0)
-    return emitError("group_size must be non-negative");
+    return op.emitError("group_size must be non-negative");
   if (groupSize == 0)
     groupSize = ngpus;
   if (ngpus % groupSize != 0)
-    return emitError(llvm::formatv(
+    return op.emitError(llvm::formatv(
         "group_size must evenly divide the number of inputs ({0}), but got {1}",
         ngpus, groupSize));
 
   // Groups may differ in shape (e.g. per-DP-replica row counts). Inputs
   // differ in device (one per GPU), so AllTypesMatch can't be used.
-  // Output-input type matching and signal buffer count are TableGen traits.
-  auto firstInputType = getInputTensor(0).getType();
+  // Output-input type matching (and, on AllReduceSumOp, the signal buffer
+  // count) are TableGen traits.
+  auto firstInputType = op.getInputTensor(0).getType();
   for (size_t i = 1; i < inputs.size(); ++i) {
-    auto inputType = getInputTensor(i).getType();
+    auto inputType = op.getInputTensor(i).getType();
     if (inputType.getElementType() != firstInputType.getElementType())
-      return emitError("all inputs must have the same element type");
+      return op.emitError("all inputs must have the same element type");
   }
   for (int64_t groupStart = 0; groupStart < ngpus; groupStart += groupSize) {
-    auto groupInputType = getInputTensor(groupStart).getType();
+    auto groupInputType = op.getInputTensor(groupStart).getType();
     for (int64_t i = groupStart + 1, e = groupStart + groupSize; i < e; ++i) {
-      auto inputType = getInputTensor(i).getType();
+      auto inputType = op.getInputTensor(i).getType();
       if (inputType.getShape() != groupInputType.getShape())
-        return emitError(
+        return op.emitError(
             "all inputs in each allreduce group must have the same shape");
     }
   }
 
   return success();
+}
+
+LogicalResult AllReduceSumOp::verify() { return verifyAllReduceInputs(*this); }
+
+//===----------------------------------------------------------------------===//
+// PureAllReduceSumOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult PureAllReduceSumOp::verify() {
+  return verifyAllReduceInputs(*this);
 }
 
 //===----------------------------------------------------------------------===//

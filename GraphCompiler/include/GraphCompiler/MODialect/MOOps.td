@@ -4925,6 +4925,36 @@ def MO_AllReduceSumOp : MO_DistributedOp<"distributed.allreduce.sum", [
   }];
 }
 
+def MO_PureAllReduceSumOp : MO_TensorOp<"distributed.pure.allreduce.sum", [
+  Pure,
+  AllTypesMatch<["inputs", "outputs"]>,
+  MO_MultiDevice,
+]> {
+  let summary = "Allreduce sum across N devices with compiler-managed signal "
+                "buffers.";
+  let description = [{
+    Sums same-shaped inputs, one per device, across devices.
+
+    Unlike `mo.distributed.allreduce.sum`, this op takes only tensors: the
+    compiler manages the signal buffers and collective ordering.
+
+    A nonzero `group_size` smaller than the input count splits devices into
+    contiguous independent groups (e.g. TP groups under DP); shapes then only
+    need to match within a group.
+  }];
+  let hasVerifier = 1;
+  let hasFolder = 1;
+  let arguments = (ins
+    Variadic<MO_Tensor>:$inputs,
+    DefaultValuedAttr<I64Attr, "0">:$group_size
+  );
+  let results = (outs Variadic<MO_Tensor>:$outputs);
+  let assemblyFormat = [{
+    `(` operands `)` (` ` `[` `group_size` `=` $group_size^ `]`)? attr-dict `:`
+    functional-type(operands, results)
+  }];
+}
+
 def MO_BundledExpandOp : Op<MODialect, "bundled.expand", [
   MO_BundledCollective,
   MO_PreservedDuringKernelLowering,
