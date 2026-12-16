@@ -312,8 +312,14 @@ void M::MO::buildMoPipeline(mlir::OpPassManager &pm,
 
   pm.addPass(MO::createElideRedundantMutableOps());
 
+  // A decomposed composite must compute as its kernel does. The rest of the
+  // graph already had its fast-math runs, so this one keeps to exact folds.
   pm.addPass(MO::createDecomposeComposites());
-  pm.addPass(MO::createSymbolicOptimization(symbolicOptimizationOpts));
+  SymbolicOptimizationOptions decomposedSymbolicOptimizationOpts =
+      symbolicOptimizationOpts;
+  decomposedSymbolicOptimizationOpts.symbolicFfastMath = false;
+  pm.addPass(
+      MO::createSymbolicOptimization(decomposedSymbolicOptimizationOpts));
   pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
   pm.addNestedPass<GraphOp>(mlir::createCSEPass());
 

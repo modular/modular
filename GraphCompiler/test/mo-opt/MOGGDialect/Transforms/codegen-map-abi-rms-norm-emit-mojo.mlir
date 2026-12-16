@@ -4,7 +4,8 @@
 // fuse back into one rowwise kernel shaped like the hand-written one: a cached
 // bf16 row, a sum of squares in f32, the inverse rms once per row, and a map
 // phase that scales by gamma and casts back, with the same launch parameters.
-// The zero weight offset folds away, and the mean multiplies by 1/4096.
+// The zero weight offset folds away, and the mean divides by 4096 as the
+// hand-written kernel does.
 // CHECK-LABEL: def __cast_cast_mul_reduce_add_{{[0-9a-f]+}}(
 // CHECK:       var [[ROW:.*]] = algorithm.rowwise.Row[params, DType.float32, DType.bfloat16, 1, {{.*}}, keep_tile = True](row_coords, layout.Idx[4096], row_ctx, [[LOAD:load_+[0-9]+]])
 // CHECK-NEXT:  @__allow_legacy_any_origin_fields
@@ -15,7 +16,7 @@
 // CHECK-NEXT:    var [[SQ:.*]] = builtin_kernels.elementwise.Mul.elementwise[dtype = DType.float32]([[A]], [[A]])
 // CHECK-NEXT:    return [[SQ]]
 // CHECK:       var [[ACC:.*]] = [[ROW]].reduce[builtin_kernels.monoids.ReduceSum[dtype = DType.float32, W = params.simd_width]]
-// CHECK:       var [[MS:.*]] = builtin_kernels.elementwise.Mul.elementwise[dtype = DType.float32]([[ACC]].acc, SIMD[DType.float32, params.simd_width](2.44140625E-4))
+// CHECK:       var [[MS:.*]] = builtin_kernels.elementwise.Div.elementwise[dtype = DType.float32]([[ACC]].acc, SIMD[DType.float32, params.simd_width](4096.0))
 // CHECK-NEXT:  var [[V:.*]] = builtin_kernels.elementwise.Add.elementwise[dtype = DType.float32]([[MS]], SIMD[DType.float32, params.simd_width](9.99999997E-7))
 // CHECK-NEXT:  var [[INV:.*]] = builtin_kernels.elementwise.Rsqrt.elementwise[dtype = DType.float32]([[V]])
 // CHECK-NEXT:  @__allow_legacy_any_origin_fields
