@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Tests the bare-name rules in "Library handles and file paths" in
+# Tests the bare-name rules in "Choose a library path" in
 # interop/libraries.mdx. With libcustom in the working directory, a bare name
 # finds it on macOS but not on Linux. Adding the directory to
 # LD_LIBRARY_PATH or DYLD_LIBRARY_PATH makes the bare name work on both.
