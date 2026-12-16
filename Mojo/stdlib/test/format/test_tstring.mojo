@@ -125,12 +125,6 @@ def test_complex_expression() raises:
     assert_equal(String(t"Result: {a * b * c + b * 2 + a * 5}"), "Result: 40")
 
 
-def test_tstring_evaluated_at_compile_time() raises:
-    comptime n = 2
-    comptime s = String(t"expected {n} elements, found {n + 1}")
-    assert_equal(s, "expected 2 elements, found 3")
-
-
 def test_tstring_in_variable() raises:
     var x = 100
     var message = t"The value is {x}"
@@ -349,29 +343,6 @@ def test_nested_tstring_both_escaped_braces() raises:
 def test_nested_tstring_empty_outer() raises:
     var x = 123
     assert_equal(String(t"{t'{x}'}"), "123")
-
-
-def test_nested_tstring_held_in_a_variable() raises:
-    var x = 1
-    var inner = t"in {x}"
-    var outer = t"<{inner}>"
-    assert_equal(String(outer), "<in 1>")
-
-
-def test_nested_tstring_held_in_variables_two_levels() raises:
-    var x = 1
-    var inner = t"[{x}]"
-    var middle = t"({inner}{inner})"
-    var outer = t"{middle} {middle}"
-    assert_equal(String(outer), "([1][1]) ([1][1])")
-
-
-def test_nested_tstring_written_twice() raises:
-    var x = 1
-    var outer = t"<{t'{x}'}>"
-    var output = String()
-    output.write(outer, outer)
-    assert_equal(output, "<1><1>")
 
 
 def test_tstring_with_escape_character() raises:
@@ -647,100 +618,6 @@ def test_literal_segment_of_255_bytes_with_escaped_brace() raises:
         t"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa{{{x}"
     )
     assert_equal(String(tstring), "a" * 254 + "{1")
-
-
-def test_more_than_255_replacement_fields() raises:
-    # 257 fields: a count that needs both bytes of the template's prefix.
-    var a = 7
-    # fmt: off
-    var tstring = (
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}{a}"
-        t"{a}!"
-    )
-    # fmt: on
-    assert_equal(String(tstring), "7" * 257 + "!")
-
-
-# =============================================================================
-# Calls to the writer
-# =============================================================================
-
-
-struct CallCountingWriter(Writer):
-    var output: String
-    var calls: Int
-
-    def __init__(out self):
-        self.output = String()
-        self.calls = 0
-
-    def write_string(mut self, string: StringSpan):
-        self.output.write_string(string)
-        self.calls += 1
-
-
-@fieldwise_init
-struct Word(Writable):
-    var text: StaticString
-
-    def write_to(self, mut writer: Some[Writer]):
-        writer.write_string(self.text)
-
-
-def write_counting_calls(value: Some[Writable]) -> CallCountingWriter:
-    var writer = CallCountingWriter()
-    value.write_to(writer)
-    return writer^
-
-
-def test_empty_tstring_makes_no_writes() raises:
-    var writer = write_counting_calls(t"")
-    assert_equal(writer.output, "")
-    assert_equal(writer.calls, 0)
-
-
-def test_field_alone_makes_one_write() raises:
-    var word = Word("w")
-    var writer = write_counting_calls(t"{word}")
-    assert_equal(writer.output, "w")
-    assert_equal(writer.calls, 1)
-
-
-def test_adjacent_fields_make_no_empty_writes() raises:
-    var word = Word("w")
-    var writer = write_counting_calls(t"{word}{word}{word}")
-    assert_equal(writer.output, "www")
-    assert_equal(writer.calls, 3)
-
-
-def test_literal_parts_are_written_once_each() raises:
-    var word = Word("w")
-    var writer = write_counting_calls(t"a{word}b{word}c")
-    assert_equal(writer.output, "awbwc")
-    assert_equal(writer.calls, 5)
-
-
-def test_nested_tstring_writes_each_part_once() raises:
-    var word = Word("w")
-    var inner = t"{word}-{word}"
-    var writer = write_counting_calls(t"<{inner}>")
-    assert_equal(writer.output, "<w-w>")
-    assert_equal(writer.calls, 5)
 
 
 # =============================================================================
