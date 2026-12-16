@@ -30,6 +30,7 @@ RUNNERS = {
     "4xMI355": "modrunner-mi355-4x",
     "8xB200": "modrunner-b200-efa-8x",
     "8xMI355": "modrunner-mi355-8x",
+    "CPU": "modrunner-m7i-xlarge",
 }
 
 _1xB200 = {"B200"}
@@ -40,6 +41,7 @@ _4xB200 = {"4xB200"}
 _4xMI355 = {"4xMI355"}
 _8xB200 = {"8xB200"}
 _8xMI355 = {"8xMI355"}
+_CPU = {"CPU"}
 DISABLE: set[str] = set()
 NIGHTLY = {"NIGHTLY"}
 VARIANT = {"VARIANT"}
@@ -100,6 +102,7 @@ MODELS: Mapping[str, set[str]] = {
     "meta-llama/Llama-3.1-8B-Instruct__eagle": VARIANT | _1xB200 | _1xMI355,  # TODO(SERVOPT-1168)
     "meta-llama/Llama-3.1-8B-Instruct__modulev3": VARIANT | _1xB200 | _1xMI355,
     "meta-llama/Llama-3.1-8B-Instruct__rust_tiered_kvconnector": VARIANT | _1xB200 | _1xMI355,
+    "meta-llama/Llama-3.2-1B-Instruct": NIGHTLY | _CPU,
     "meta-models/Muse-Glimmer-30B": NIGHTLY | _1xB200,
     "meta-models/Muse-Glimmer-30B__gpu_vision_cache": NIGHTLY | VARIANT | MACH | _1xB200,
     "meta-models/Muse-Spark-Open-816B-A42B-NVFP4": NIGHTLY | MACH | _8xB200,
@@ -235,6 +238,7 @@ def parse_override(raw: str | None) -> list[str]:
 @click.option("--run-on-4xmi355", is_flag=True)
 @click.option("--run-on-8xb200", is_flag=True)
 @click.option("--run-on-8xmi355", is_flag=True)
+@click.option("--run-on-cpu", is_flag=True)
 def main(
     framework: str,
     models_override: str | None,
@@ -247,6 +251,7 @@ def main(
     run_on_4xmi355: bool,
     run_on_8xb200: bool,
     run_on_8xmi355: bool,
+    run_on_cpu: bool,
 ) -> None:
     flags = {
         "B200": run_on_b200,
@@ -257,6 +262,7 @@ def main(
         "4xMI355": run_on_4xmi355,
         "8xB200": run_on_8xb200,
         "8xMI355": run_on_8xmi355,
+        "CPU": run_on_cpu,
     }
     gpus = [gpu for gpu, ok in flags.items() if ok]
     models = parse_override(models_override) or tier_models(tier)

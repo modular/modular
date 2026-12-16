@@ -76,6 +76,7 @@ GPU_ARGS = {
         "--group-add", "video",
         "--security-opt", "seccomp=unconfined",
     ],
+    "cpu": [],
 }  # fmt: skip
 
 logging.basicConfig(level=logging.INFO)
@@ -462,19 +463,36 @@ def merge_serve_extra_args(args: list[str], extra: str) -> list[str]:
 
 
 def accelerator(image: str) -> str:
-    return "amd" if "rocm" in image.lower() else "nvidia"
+    image = image.lower()
+    if "rocm" in image:
+        return "amd"
+    # vLLM's CPU image is vllm-openai-cpu; SGLang's is the -xeon tag.
+    if "-cpu" in image or "-xeon" in image:
+        return "cpu"
+    return "nvidia"
 
 
 def container_argv(image: str, env: Mapping[str, str]) -> list[str]:
-    """Build the ``docker run`` prefix that serves ``image`` on the local GPUs."""
+    """Build the ``docker run`` prefix that serves ``image`` on the local
+    GPUs, or on the host for a CPU image."""
     offline = {
         key: os.environ[key] for key in ("HF_HUB_OFFLINE",) if key in os.environ
     }
-    hf_hub_cache = Path("~/.cache/huggingface/hub").expanduser()
+    # HF_HUB_CACHE, when set, is where the runner cached the model: the CPU
+    # runners keep it under the job's work volume, which their Docker daemon
+    # shares, rather than in a home directory it cannot see.
+    # The CPU runners' Docker daemon has a 64 MiB /dev/shm, so a CPU
+    # container gets its own rather than sharing the host's.
+    ipc = (
+        ["--shm-size", "8g"] if accelerator(image) == "cpu" else ["--ipc=host"]
+    )
+    hf_hub_cache = Path(
+        os.environ.get("HF_HUB_CACHE", "~/.cache/huggingface/hub")
+    ).expanduser()
     return [
         "docker", "run", "--rm", "--name", "smoke-server",
         *GPU_ARGS[accelerator(image)],
-        "--ipc=host",
+        *ipc,
         "-p", "127.0.0.1:8000:8000",
         "-v", f"{hf_hub_cache}:/root/.cache/huggingface/hub:ro",
         *[f for k, v in {**offline, **env}.items() for f in ("-e", f"{k}={v}")],
@@ -552,6 +570,10 @@ def get_server_cmd(
     # the flag is newer than the wheels the ``max`` framework installs.
     if framework == "max-ci":
         MAX += ["--eager-usage-validator", "enabled"]
+    # A host with no GPU serves on the CPU. vLLM's CPU image needs no flag.
+    if gpu_count == 0:
+        MAX += ["--devices", "cpu"]
+        SGLANG += ["--device", "cpu"]
 
     if gpu_count > 1:
         if recipe is not None:
