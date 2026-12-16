@@ -60,8 +60,8 @@ from max._driver.max_license.hal import (
     Stream,
 )
 from max._driver.max_license.hal.device import _DeviceCore
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsPeerAccessV1,
+from max._driver.max_license.hal.extensions.peer_access import (
+    RawPluginPeerAccess,
 )
 from max._driver.max_license.hal.context import (
     _ContextCore,
@@ -3570,8 +3570,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         if not (self._impl._driver is peer._impl._driver):
             raise Error("Peer access not implemented")
         comptime Ext = type_of(self._impl._context[].extensions())
-        comptime if conforms_to(Ext, SupportsPeerAccessV1):
-            self._impl._context[].extensions().enable_peer_access(
+        comptime if Ext.has[RawPluginPeerAccess]():
+            self._impl._context[].extensions().get[
+                RawPluginPeerAccess
+            ]().enable_peer_access(
                 self._impl._context[].raw_driver()[],
                 self._impl._context[].handle(),
                 peer._impl._context[].handle(),
@@ -3601,7 +3603,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             return
 
         comptime Ext = _HALDevice[Self.target].Extensions
-        comptime if conforms_to(Ext, SupportsPeerAccessV1):
+        comptime if Ext.has[RawPluginPeerAccess]():
             var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
             guard case .some(driver) = maybe_driver[] else:
                 return
@@ -3618,7 +3620,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     Int64(i)
                 )
                 # A non-vendor `.so` may lack the group; stay a no-op.
-                if not device[].extensions().supports_peer_access():
+                if not device[].extensions().try_get[RawPluginPeerAccess]():
                     return
                 contexts.append(_shared_context(driver, device))
             # Concurrent callers may repeat a grant; the plugin treats an
@@ -3627,7 +3629,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 for j in range(count):
                     if i == j:
                         continue
-                    contexts[i][].extensions().enable_peer_access(
+                    contexts[i][].extensions().get[
+                        RawPluginPeerAccess
+                    ]().enable_peer_access(
                         contexts[i][].raw_driver()[],
                         contexts[i][].handle(),
                         contexts[j][].handle(),

@@ -31,9 +31,11 @@ from max._driver.max_license.hal.device import (
 from max._driver.max_license.hal.queue import Queue
 from max._driver.max_license.hal.stream import Stream
 from max._driver.max_license.hal.event import Event, EVENT_FLAG_CPU_VISIBLE
+from max._driver.max_license.hal.extensions.peer_access import (
+    RawPluginPeerAccess,
+)
 from max._driver.max_license.hal.extensions.traits import (
     SupportsCompletionFlagV1,
-    SupportsPeerAccessV1,
     SupportsTraceCaptureV1,
 )
 from max._driver.max_license.hal.kernel_args import DenseArgPacker
@@ -876,11 +878,11 @@ def test_peer_access_mock() raises:
     var dev0 = driver[].get_accelerator(Int64(0))
     var dev1 = driver[].get_accelerator(Int64(1))
     comptime Ext = type_of(dev0[].extensions())
-    comptime if conforms_to(Ext, SupportsPeerAccessV1):
+    comptime if Ext.has[RawPluginPeerAccess]():
         # The mock exports the peer group but has no peer-capable pair.
-        ref ext = dev0[].extensions()
+        assert_true(Bool(dev0[].extensions().try_get[RawPluginPeerAccess]()))
+        var ext = dev0[].extensions().get[RawPluginPeerAccess]()
         var raw = dev0[].raw_driver()
-        assert_true(ext.supports_peer_access())
         assert_false(
             ext.can_access_peer(raw[], dev0[].handle(), dev1[].handle())
         )

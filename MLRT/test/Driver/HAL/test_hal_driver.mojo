@@ -27,11 +27,13 @@ from max._driver.max_license.hal.extensions.completion_flag import (
 from max._driver.max_license.hal.extensions.cuda import CUDAHALExtensions
 from max._driver.max_license.hal.extensions.hip import HIPHALExtensions
 from max._driver.max_license.hal.extensions.metal import MetalHALExtensions
+from max._driver.max_license.hal.extensions.peer_access import (
+    RawPluginPeerAccess,
+)
 from max._driver.max_license.hal.extensions.traits import (
     SupportsCompletionFlagAddressV1,
     SupportsCompletionFlagResetV1,
     SupportsCompletionFlagV1,
-    SupportsPeerAccessV1,
 )
 from max._driver.max_license.hal.status import HALError, STATUS_INVALID_ARG
 from std.testing import assert_equal, assert_false, assert_true
@@ -74,8 +76,8 @@ def test_peer_access[target: CompilationTarget]() raises:
     var dev0 = driver[].get_device[0, target]()
     var dev1 = driver[].get_device[1, target]()
     comptime Ext = type_of(dev0[].extensions())
-    comptime if conforms_to(Ext, SupportsPeerAccessV1):
-        ref ext = dev0[].extensions()
+    comptime if Ext.has[RawPluginPeerAccess]():
+        var ext = dev0[].extensions().get[RawPluginPeerAccess]()
         var raw = dev0[].raw_driver()
         assert_false(
             ext.can_access_peer(raw[], dev0[].handle(), dev0[].handle())

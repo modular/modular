@@ -22,10 +22,9 @@ from ..plugins import (
     PluginResultCode,
 )
 from ..status import HALError
-from .traits import PeerAccessV1
 
 
-struct RawPluginPeerAccess(HALSymbolGroup, PeerAccessV1):
+struct RawPluginPeerAccess(HALSymbolGroup):
     """Peer-access entry points of `M_driver_peer.h`, shared by CUDA and HIP."""
 
     comptime manifest_group = "peer_access"
@@ -49,24 +48,71 @@ struct RawPluginPeerAccess(HALSymbolGroup, PeerAccessV1):
         required=True,
     ]
 
-    def can_access_peer(
-        self, driver: RawDriver, device: DeviceHandle, peer: DeviceHandle
+    # Each handle carries its origin, so the device or context it belongs to
+    # stays alive across the call.
+    def can_access_peer[
+        device_origin: ImmOrigin, peer_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        device: Pointer[DeviceHandle.T, device_origin],
+        peer: Pointer[DeviceHandle.T, peer_origin],
     ) raises HALError -> Bool:
+        """Reports whether `device` can read and write `peer`'s memory.
+
+        Parameters:
+            device_origin: The origin of the device handle.
+            peer_origin: The origin of the peer handle.
+
+        Args:
+            driver: The driver, for status messages.
+            device: The device that would access the memory.
+            peer: The device that owns the memory.
+
+        Returns:
+            True if the pair supports peer access.
+
+        Raises:
+            If the plugin fails the query.
+        """
         var value = MaybeUninit[Bool]()
         raise_on_error(
             driver,
             self.device_can_access_peer.get()(
-                device, peer, OutParam[Bool](to=value)
+                rebind[DeviceHandle](device),
+                rebind[DeviceHandle](peer),
+                OutParam[Bool](to=value),
             ),
             "query peer access",
         )
         return value.unsafe_assume_init()
 
-    def enable_peer_access(
-        self, driver: RawDriver, context: ContextHandle, peer: ContextHandle
+    def enable_peer_access[
+        context_origin: ImmOrigin, peer_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+        peer: Pointer[ContextHandle.T, peer_origin],
     ) raises HALError:
+        """Lets `context` read and write memory that `peer` allocated.
+
+        Parameters:
+            context_origin: The origin of the context handle.
+            peer_origin: The origin of the peer handle.
+
+        Args:
+            driver: The driver, for status messages.
+            context: The context that gains access.
+            peer: The context that owns the memory.
+
+        Raises:
+            If the plugin refuses the pair.
+        """
         raise_on_error(
             driver,
-            self.context_enable_peer_access.get()(context, peer),
+            self.context_enable_peer_access.get()(
+                rebind[ContextHandle](context), rebind[ContextHandle](peer)
+            ),
             "enable peer access",
         )

@@ -338,14 +338,12 @@ A capability is a versioned `Supports<Name>V<N>` trait. Each device holds its
 backend's extension set behind `extensions()`, and you branch on a capability
 with `conforms_to()`. Inside the branch the type is refined, so the
 capability's methods are only visible where they're supported, and you can't
-call them by accident. For example, peer access between devices:
+call them by accident. For example, host access to a buffer:
 
 ```mojo
 comptime Ext = type_of(device.extensions())
-comptime if conforms_to(Ext, SupportsPeerAccessV1):
-    var ok = device.extensions().can_access_peer(
-        device.raw_driver()[], device.handle(), peer.handle()
-    )
+comptime if conforms_to(Ext, SupportsHostPointerV1):
+    var reachable = device.extensions().host_reachable(buffer)
 ```
 
 A capability can come in tiers, each a trait that refines the one below it.

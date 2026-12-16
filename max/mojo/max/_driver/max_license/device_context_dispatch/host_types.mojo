@@ -33,8 +33,8 @@ from max._driver.max_license.hal.extensions.traits import (
     SupportsCompletionFlagV1,
 )
 from max._driver.max_license.hal.plugins import FlagHandle
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsPeerAccessV1,
+from max._driver.max_license.hal.extensions.peer_access import (
+    RawPluginPeerAccess,
 )
 from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
 from max._driver.max_license.hal.context import (
@@ -1302,16 +1302,17 @@ struct Device[target: CompilationTarget, origin: ImmOrigin]:
         if self.id == peer.id:
             return False
         comptime Ext = type_of(ctx._device[].extensions())
-        comptime if conforms_to(Ext, SupportsPeerAccessV1):
-            return (
-                ctx._device[]
-                .extensions()
-                .can_access_peer(
+        comptime if Ext.has[RawPluginPeerAccess]():
+            # A non-vendor `.so` may lack the group, and then no pair has
+            # peer access.
+            if case .some(group) = (
+                ctx._device[].extensions().try_get[RawPluginPeerAccess]()
+            ):
+                return group.can_access_peer(
                     ctx._device[].raw_driver()[],
                     ctx._device[].handle(),
                     peer_ctx._device[].handle(),
                 )
-            )
         return False
 
 

@@ -31,7 +31,6 @@ from .traits import (
     SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
     SupportsHostRegisterV1,
-    SupportsPeerAccessV1,
 )
 
 
@@ -41,11 +40,9 @@ struct HIPHALExtensions(
     SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
     SupportsHostRegisterV1,
-    SupportsPeerAccessV1,
 ):
     """`HALExtensions` implementation for AMD HIP backends."""
 
-    comptime PeerGroup = RawPluginPeerAccess
     comptime FlagGroup = RawPluginCompletionFlag
     comptime ResetGroup = RawPluginCompletionFlagReset
     comptime AddressGroup = RawPluginCompletionFlagAddress
@@ -53,7 +50,7 @@ struct HIPHALExtensions(
     comptime FlagConditions = FlagConditionSet(
         FlagCondition.geq, FlagCondition.eq
     )
-    var _peer: OptionalReg[RawPluginPeerAccess]
+    var peer_access: OptionalGroup[RawPluginPeerAccess]
     var _flag: OptionalReg[RawPluginCompletionFlag]
     var _flag_reset: OptionalReg[RawPluginCompletionFlagReset]
     var _flag_address: OptionalReg[RawPluginCompletionFlagAddress]
@@ -65,7 +62,7 @@ struct HIPHALExtensions(
     ) raises HALError:
         # TODO(DRIV-4): require peer access once a `Device`'s spec follows its
         # loaded plugin.
-        self._peer = load_optional[RawPluginPeerAccess](lib, so_path)
+        self.peer_access = OptionalGroup[RawPluginPeerAccess](lib, so_path)
         self._flag = load_optional[RawPluginCompletionFlag](lib, so_path)
         self._flag_reset = load_optional[RawPluginCompletionFlagReset](
             lib, so_path
@@ -75,9 +72,6 @@ struct HIPHALExtensions(
         )
         self.occupancy = OptionalGroup[RawPluginOccupancy](lib, so_path)
         self._host_register = load_optional[RawPluginHostRegister](lib, so_path)
-
-    def peer_group(self) -> OptionalReg[Self.PeerGroup]:
-        return self._peer
 
     def completion_flag(self) -> OptionalReg[Self.FlagGroup]:
         return self._flag

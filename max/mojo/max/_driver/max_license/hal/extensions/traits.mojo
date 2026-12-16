@@ -62,18 +62,8 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
         )
     ```
 
-    The other capabilities are still `Supports<Name>V<N>` traits; the vendor
-    set holds their symbols as a `RawPluginComponent` field resolved in
-    `__init__`. Callers branch on a literal `conforms_to`, which refines
-    `Ext` so the call type-checks:
-
-    ```mojo
-    comptime Ext = type_of(device.extensions())
-    comptime if conforms_to(Ext, SupportsPeerAccessV1):
-        var ok = device.extensions().can_access_peer(
-            device.raw_driver()[], device.handle(), peer.handle()
-        )
-    ```
+    The other capabilities are still `Supports<Name>V<N>` traits, which a
+    caller tests with `conforms_to`.
     """
 
     pass
@@ -158,60 +148,6 @@ trait GraphCaptureV1:
 
     def end_capture(mut self) raises:
         ...
-
-
-trait SupportsPeerAccessV1(Deinitable, Movable):
-    """Capability: device-to-device memory access (`M_driver_peer.h`).
-
-    Vendors set `PeerGroup` and implement only `peer_group()`, as
-    `CUDAHALExtensions` does. It is None for plugins without peer support,
-    such as `CPUPlugin.so` in a CUDA build.
-    """
-
-    comptime PeerGroup: PeerAccessV1
-
-    def peer_group(self) -> OptionalReg[Self.PeerGroup]:
-        """Returns the loaded peer symbols, or None when the plugin has none."""
-        ...
-
-    def supports_peer_access(self) -> Bool:
-        return Bool(self.peer_group())
-
-    def can_access_peer[
-        device_origin: ImmOrigin, peer_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        device: Pointer[DeviceHandle.T, device_origin],
-        peer: Pointer[DeviceHandle.T, peer_origin],
-    ) raises HALError -> Bool:
-        if case .some(group) = self.peer_group():
-            return group.can_access_peer(
-                driver,
-                rebind[DeviceHandle](device),
-                rebind[DeviceHandle](peer),
-            )
-        return False
-
-    def enable_peer_access[
-        context_origin: ImmOrigin, peer_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-        peer: Pointer[ContextHandle.T, peer_origin],
-    ) raises HALError:
-        if case .some(group) = self.peer_group():
-            group.enable_peer_access(
-                driver,
-                rebind[ContextHandle](context),
-                rebind[ContextHandle](peer),
-            )
-        else:
-            raise HALError(
-                STATUS_UNKNOWN_SYMBOL,
-                message="plugin does not export peer access",
-            )
 
 
 trait SupportsHostPointerV1(Deinitable, Movable):
@@ -353,19 +289,6 @@ def buffer_unsafe_host_ptr[
             ),
         )
     return buffer._context[].memory_get_host_address[origin](buffer)
-
-
-trait PeerAccessV1(TrivialRegisterPassable):
-    # Status messages are driver-scoped, hence the `RawDriver` argument.
-    def can_access_peer(
-        self, driver: RawDriver, device: DeviceHandle, peer: DeviceHandle
-    ) raises HALError -> Bool:
-        ...
-
-    def enable_peer_access(
-        self, driver: RawDriver, context: ContextHandle, peer: ContextHandle
-    ) raises HALError:
-        ...
 
 
 trait SupportsTraceCaptureV1(Deinitable, Movable):
