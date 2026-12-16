@@ -11,8 +11,9 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Declaration for the Hexagon shared-object link step, shared between its
-// implementation and the `HexagonBackend` `TargetBackend` that drives it.
+// Declarations for the Hexagon shared-object link step, shared between its
+// implementation and the `HexagonBackend` `TargetBackend` that drives it, and
+// the getter for that `TargetBackend`.
 //
 //===----------------------------------------------------------------------===//
 
@@ -28,6 +29,11 @@
 #include <string>
 
 namespace M::KGEN {
+
+class TargetBackend;
+
+/// Returns the Hexagon backend, for the plugin to hand to the host.
+const TargetBackend &getHexagonBackend();
 
 /// Links a Dragonfly object buffer into a shared object with the configured
 /// LLD.

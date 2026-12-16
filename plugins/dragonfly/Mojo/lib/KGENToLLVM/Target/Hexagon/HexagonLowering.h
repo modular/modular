@@ -13,7 +13,7 @@
 //
 // Declarations for the Hexagon POP->LLVM lowering contributions, shared between
 // the pattern implementation and the `HexagonLowering` `TargetLowering` that
-// drives it.
+// drives it, and the getter for that `TargetLowering`.
 //
 //===----------------------------------------------------------------------===//
 
@@ -30,6 +30,11 @@ class SymbolTable;
 } // namespace mlir
 
 namespace M::KGEN {
+
+class TargetLowering;
+
+/// Returns the Hexagon lowering, for the plugin to hand to the host.
+const TargetLowering &getHexagonLowering();
 
 /// Contributes the Hexagon global (module-scoped) POP->LLVM patterns: VTCM
 /// placement for GPU_SHARED allocations plus libc `memalign`/`free` lowerings
