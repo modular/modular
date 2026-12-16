@@ -41,8 +41,9 @@ from std.memory.alloc import unsafe_alloc
 from std.sys.defines import get_defined_int
 from std.time import perf_counter_ns
 
-from max.gpu.host import DeviceContext, Dim
-from qaic_std.target import NPU_ALL_THREADS
+from max.gpu.host import Dim
+from qaic_max import DeviceContext  # extend DeviceContext
+from qaic_max.target import NPU_ALL_THREADS
 
 from builtin_kernels.qaic.attention._mha_per_tile import (
     FA_NUM_CORES,
@@ -148,7 +149,7 @@ def main() raises:
     var scale = Float16(Float32(1.0) / std_sqrt(Float32(D)))
     var failed = False
 
-    with DeviceContext(api="qaic") as ctx:
+    with DeviceContext.qaic() as ctx:
         var compiled = ctx.compile_function[kernel]()
         var seqs = List[Int]()
         comptime if SEQ != 0:

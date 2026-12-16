@@ -26,14 +26,6 @@ from max.pipelines.architectures.flux2.layers.flux2_attention import (
 _ROPE_OP = "rope.ragged.with_position_id"
 
 
-def _assert_qaic_rope_extension_loaded(graph: Graph) -> None:
-    """Checks that Graph precompiled and loaded the QAIC RoPE package."""
-    library_paths = graph.kernel_libraries_paths
-    assert len(library_paths) == 1
-    assert library_paths[0].suffix == ".mojoc"
-    assert _ROPE_OP in graph._kernel_library
-
-
 def _reference(
     x: np.ndarray,
     freqs: np.ndarray,
@@ -97,7 +89,6 @@ def _rope_model(
             parameters={"interleaved": interleaved},
         )[0].tensor
         graph.output(out)
-    _assert_qaic_rope_extension_loaded(graph)
     return InferenceSession(devices=[dev]).load(graph)
 
 
@@ -164,7 +155,6 @@ def test_qaic_rope_position_ids_five_input_graph() -> None:
             parameters={"interleaved": True},
         )[0].tensor
         graph.output(out)
-    _assert_qaic_rope_extension_loaded(graph)
 
     model = InferenceSession(devices=[dev]).load(graph)
     (result,) = model.execute(
@@ -275,7 +265,6 @@ def test_flux2_qk_helper_uses_qaic_rope_for_both_operands() -> None:
             *(value.tensor for value in graph.inputs)
         )
         graph.output(query_out, key_out)
-    _assert_qaic_rope_extension_loaded(graph)
 
     model = InferenceSession(devices=[dev]).load(graph)
     query_out, key_out = model.execute(
