@@ -3496,13 +3496,14 @@ void UninitializedValueScan::scanBlock(Block &block) {
       // Perform some general sanity checking of the OriginTrackable
       // implementation.
 
-      // Since this is an op result, the live in/out behavior must match each
-      // other: if this weren't true, then control flow paths that didn't cross
-      // the op could never be satisfied.
+      // On paths that skip the op, the synthetic entry state must satisfy its
+      // normal return requirement.
       bool endsUninit = false;
       if (trackable) {
         assert((trackable.endInitState == OriginTrackable::EndsInit ||
-                trackable.endInitState == OriginTrackable::EndsUninit) &&
+                trackable.endInitState == OriginTrackable::EndsUninit ||
+                (isa<RefAssumeReferentLifetimeOp>(op) &&
+                 trackable.endInitState == OriginTrackable::InitOnNormal)) &&
                "invalid end init state for an op result");
         endsUninit = trackable.endInitState == OriginTrackable::EndsUninit;
         assert(trackable.startsUninit == endsUninit &&
@@ -6474,6 +6475,16 @@ void DestructorInsertion::destroyValuesAtEntryIfNeeded(
     // Ok, we know that we are destroying some field of this value, find the
     // whole value so we know the MLIR value.
     ValueRef fullValueRef = valueSet.getFullValueRef(nextValueInfo);
+
+    // A transactional pointee can appear live on a path that skipped the
+    // operation entirely. Its synthetic entry state is not a real value.
+    const ValueInfo &info = valueInfos[nextValueInfo];
+    if (info.endInitState == OriginTrackable::InitOnNormal &&
+        info.value.getDefiningOp<RefAssumeReferentLifetimeOp>() &&
+        !valueSet.domInfo.properlyDominates(info.value, &block.front())) {
+      nextToDestroy = entriesToDestroy.find_next(fullValueRef.endBit - 1);
+      continue;
+    }
 
     // Emit destructor calls for the entire value or the correct subfields that
     // need to be destroyed.

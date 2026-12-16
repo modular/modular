@@ -5316,6 +5316,56 @@ AnyValue MagicFunctionNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
     return emitStructFieldRef(dest, emitter);
   }
 
+  // __unsafe_assume_referent_lifetime[mode](ref) tracks the same storage under
+  // a fresh origin. The caller guarantees its initial state.
+  if (kind == kAssumeReferentLifetime) {
+    if (subExprs.size() != 2) {
+      emitter.emitError(
+          getLoc(),
+          "expected one reference argument after referent lifetime mode");
+      return {};
+    }
+    if (!emitter.builder)
+      return emitter.emitErrorForDynamicValueInParameter(this);
+
+    const ExprNode *modeExpr = subExprs.front();
+    PValue modeValue = emitter.emitExprPValue(modeExpr, EC_MLIRMagic);
+    if (!modeValue)
+      return {};
+    // __mlir_attr wraps untyped attributes so they can be compile-time values.
+    ReferentLifetimeModeAttr mode;
+    if (auto wrappedMode = sugarDynCast<DeferredAttr>(modeValue.get()))
+      mode = sugarDynCast<ReferentLifetimeModeAttr>(wrappedMode.getAttr());
+    if (!mode) {
+      emitter.emitError(modeExpr->getLoc(),
+                        "expected a '#lit.referent_lifetime_mode' attribute");
+      return {};
+    }
+    // Get the operand as a !lit.ref dynamic value.
+    Value source = emitter.emitExprSRValue(subExprs.back(), dest.getContext());
+    if (!source || sugarIsa<TypeCheckErrorType>(source.getType()))
+      return {};
+    auto refType = sugarDynCast<RefType>(source.getType());
+    if (!refType || !refType.isMutableKnown(true)) {
+      emitter.emitError(subExprs.back()->getLoc())
+          << "operand must be a mutable '!lit.ref', not " << refType;
+      return {};
+    }
+    // Strip sugar if needed.
+    source = emitter.emitRebindOpIfNeeded(source, refType,
+                                          subExprs.back()->getLoc());
+    auto ref = RefAssumeReferentLifetimeOp::create(
+        *emitter.builder, getLocation(emitter), source,
+        emitter.getDeclScope().mangleParamName("referent"),
+        StringAttr::get(emitter.getContext(), "(reference value)"),
+        mode.getValue());
+    // Taking ownership exposes a live value that can be moved or destroyed.
+    // Both initialization modes instead expose an empty assignment destination.
+    if (mode.getValue() == ReferentLifetimeMode::TakeOwnership)
+      return emitter.emitResult(MRValue(ref), this, dest);
+    return emitter.emitResult(MLValue(ref), this, dest);
+  }
+
   // All other magic function types take exactly one argument.
   if (!checkArgCount(1))
     return {};

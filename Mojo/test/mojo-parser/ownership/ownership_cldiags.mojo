@@ -973,3 +973,17 @@ def use_only_before_noreturn(n: Int, flag: Bool):
     if flag:
         use(v)
         abort()
+
+
+def make_string_for_emplacement() raises -> String:
+    return "value"
+
+
+def emplacement_requires_live_pointee_on_error(
+    p: Pointer[String, MutUntrackedOrigin],
+) raises:
+    # expected-note @below {{'(reference value)' declared here}}
+    __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+        # expected-error @below {{use of uninitialized value '(reference value)'}}
+    ](p._mlir_value) = make_string_for_emplacement()

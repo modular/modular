@@ -1081,6 +1081,9 @@ def LIT_TypeConventionAttr : EnumAttr<LITDialect, LIT_TypeConvention,
 def LIT_VarDeclKindAttr : EnumAttr<LITDialect, LIT_VarDeclKind,
     "var.decl.kind">;
 
+def LIT_ReferentLifetimeModeAttr : EnumAttr<LITDialect, LIT_ReferentLifetimeMode,
+    "referent_lifetime_mode">;
+
 //===----------------------------------------------------------------------===//
 // ImplicitConversionKindAttr
 //===----------------------------------------------------------------------===//

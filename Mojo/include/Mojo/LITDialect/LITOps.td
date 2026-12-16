@@ -1913,6 +1913,35 @@ def LIT_RefFromPointerOp : LITOp<"ref.from_pointer", [
 
 
 //===----------------------------------------------------------------------===//
+// RefAssumeReferentLifetimeOp
+//===----------------------------------------------------------------------===//
+
+def LIT_RefAssumeReferentLifetimeOp : LITOp<"ref.assume_referent_lifetime", [
+    DeclareOpInterfaceMethods<ParamOpInterface>]>, OneParamDecl {
+  let summary = "Track the same storage under a fresh origin";
+  let description = [{
+    Introduces a fresh origin without changing the address. The caller must
+    guarantee the mode's initial state and avoid conflicting access through
+    the old origin. `initialize` hands back a live value on every exit,
+    `initialize_on_success` only on normal return, and `take_ownership` leaves
+    the slot empty on every exit.
+  }];
+  let arguments = (ins LIT_RefType:$source, StrAttr:$name,
+                       LIT_ReferentLifetimeModeAttr:$mode,
+                       KGEN_ParamDeclAttr:$paramDecl);
+  let results = (outs LIT_RefType:$ref);
+  let assemblyFormat = [{
+    $source $name $mode `:` type($source) `->`
+    custom<VarDeclType>(type($ref), $paramDecl) attr-dict
+  }];
+  let builders = [
+    OpBuilder<(ins "Value":$source, "StringAttr":$originName,
+                   "StringAttr":$name, "ReferentLifetimeMode":$mode)>,
+  ];
+  let hasVerifier = 1;
+}
+
+//===----------------------------------------------------------------------===//
 // RefFromPointerREPLOp
 //===----------------------------------------------------------------------===//
 

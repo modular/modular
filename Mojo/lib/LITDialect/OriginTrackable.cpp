@@ -474,6 +474,28 @@ OriginTrackable::OriginTrackable(Value v) {
     return;
   }
 
+  // __unsafe_assume_referent_lifetime takes a !lit.ref and returns one
+  // with changed ownership settings.
+  if (auto assume = v.getDefiningOp<RefAssumeReferentLifetimeOp>()) {
+    name = assume.getNameAttr();
+    isIndirect = true;
+    // On paths that skip the op, the synthetic entry state satisfies the
+    // normal return requirement without accessing the storage.
+    startsUninit = assume.getMode() == ReferentLifetimeMode::TakeOwnership;
+    switch (assume.getMode()) {
+    case ReferentLifetimeMode::Initialize:
+      endInitState = EndsInit;
+      break;
+    case ReferentLifetimeMode::InitializeOnSuccess:
+      endInitState = InitOnNormal;
+      break;
+    case ReferentLifetimeMode::TakeOwnership:
+      endInitState = EndsUninit;
+      break;
+    }
+    return;
+  }
+
   // This is a horrible hack for the REPL. :-(
   if (auto refFromPtr = v.getDefiningOp<RefFromPointerREPLOp>()) {
     name = refFromPtr.getNameAttr();
@@ -1013,6 +1035,14 @@ OverallOpValueEffect OperationEffects::analyze(Operation &op) {
                          : ResultEffect::memDefineInitToInit;
     }
     results.push_back(resultEffect);
+    return {};
+  }
+
+  if (auto assume = dyn_cast<RefAssumeReferentLifetimeOp>(op)) {
+    // The source supplies an address, not a read of the old pointee.
+    results.push_back(assume.getMode() == ReferentLifetimeMode::TakeOwnership
+                          ? ResultEffect::memDefineInitToUninit
+                          : ResultEffect::memDefineUninitToInit);
     return {};
   }
 

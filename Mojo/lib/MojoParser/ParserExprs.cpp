@@ -456,6 +456,7 @@ bool ParserBase::isPrimaryExprStart(Token::Kind tokKind) {
   case Token::kw___get_litref_as_mvalue:
   case Token::kw___get_address_as_owned_value:
   case Token::kw___get_address_as_uninit_lvalue:
+  case Token::kw___unsafe_assume_referent_lifetime:
   case Token::kw_conforms_to:
   case Token::kw_origin_of:
   case Token::kw_type_of:
@@ -687,6 +688,7 @@ ParseResult ExprParser::parsePrimaryExpr(ExprNode *&result) {
   case Token::kw___get_litref_as_mvalue:
   case Token::kw___get_address_as_owned_value:
   case Token::kw___get_address_as_uninit_lvalue:
+  case Token::kw___unsafe_assume_referent_lifetime:
   case Token::kw_origin_of:
   case Token::kw_type_of:
   case Token::kw_conforms_to:
@@ -1572,6 +1574,9 @@ ParseResult ExprParser::parseMagicFunction(ExprNode *&result) {
   case Token::kw___get_address_as_owned_value:
     nodeKind = ExprNode::kGetAddressAsOwned;
     break;
+  case Token::kw___unsafe_assume_referent_lifetime:
+    nodeKind = ExprNode::kAssumeReferentLifetime;
+    break;
   case Token::kw_conforms_to:
     nodeKind = ExprNode::kConformsTo;
     break;
@@ -1597,6 +1602,17 @@ ParseResult ExprParser::parseMagicFunction(ExprNode *&result) {
   StringRef spelling = tok.getSpelling();
 
   SmallVector<ExprNode *> subExprs;
+  if (nodeKind == ExprNode::kAssumeReferentLifetime) {
+    if (parseToken(Token::l_square,
+                   "expected '[' before referent lifetime mode") ||
+        parseExpression(subExprs.emplace_back()))
+      return failure();
+    consumeIf(Token::comma);
+    if (parseToken(Token::r_square,
+                   "expected ']' after referent lifetime mode"))
+      return failure();
+  }
+
   SMLoc rpLoc;
   // All "magic" functions take an argument.
   if (parseToken(Token::l_paren, "expected '('"))

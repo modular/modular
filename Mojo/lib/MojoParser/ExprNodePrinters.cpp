@@ -98,6 +98,8 @@ static StringRef stringifyExprKind(ExprNode::Kind kind) {
     return "GetAddressAsUninitLValue";
   case ExprNode::kGetAddressAsOwned:
     return "GetAddressAsOwned";
+  case ExprNode::kAssumeReferentLifetime:
+    return "AssumeReferentLifetime";
   case ExprNode::kOriginOf:
     return "OriginOf";
   case ExprNode::kTypeOf:

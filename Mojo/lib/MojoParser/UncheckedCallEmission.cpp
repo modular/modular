@@ -984,7 +984,9 @@ bool CallEmitter::isSafeToUseValueDestForDirectResult(
     // previous value to preserve.
     if (trackable.endInitState == OriginTrackable::ExitInitState::EndsInit) {
       auto refFromPtr = underlyingDest.getDefiningOp<RefFromPointerOp>();
-      if (!refFromPtr || !refFromPtr.getStartUninit())
+      auto assume = underlyingDest.getDefiningOp<RefAssumeReferentLifetimeOp>();
+      if ((!refFromPtr || !refFromPtr.getStartUninit()) &&
+          (!assume || assume.getMode() != ReferentLifetimeMode::Initialize))
         return false;
     }
 

@@ -276,6 +276,25 @@ def testCondGetAsUninitializedObject(exit_early: __mlir_type.`!kgen.scalar<bool>
   __get_address_as_uninit_lvalue(ptr) = MemExample()
 
 
+# CHECK-LABEL: lit.fn @"initialize_pointee
+def initialize_pointee(p: Pointer[MemExample, MutUntrackedOrigin]):
+  # CHECK: %[[SLOT:[^ ]+]] = lit.ref.assume_referent_lifetime {{.*}} <initialize> :
+  # CHECK-NEXT: lit.call {{.*}}__init__{{.*}}(%[[SLOT]])
+  __unsafe_assume_referent_lifetime[
+      __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+  ](p._mlir_value) = MemExample()
+
+
+# CHECK-LABEL: lit.fn @"take_owned_pointee
+def take_owned_pointee(p: Pointer[MemExample, MutUntrackedOrigin]):
+  # CHECK: %[[SLOT:[^ ]+]] = lit.ref.assume_referent_lifetime {{.*}} <take_ownership>
+  # CHECK-NEXT: lit.ownership.use %[[SLOT]]
+  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}(%[[SLOT]])
+  _ = __unsafe_assume_referent_lifetime[
+      __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+  ](p._mlir_value)
+
+
 # CHECK-LABEL: lit.struct.decl @FieldSensitiveMemExample
 struct FieldSensitiveMemExample(ImplicitlyCopyable):
   var f1 : MemExample

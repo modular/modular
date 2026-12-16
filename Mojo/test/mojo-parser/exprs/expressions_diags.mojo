@@ -1278,6 +1278,20 @@ def test_var_decl_error():
   var b = a # no secondary error.
   var c = b+1 # no tertiary error.
 
+def invalid_referent_lifetime(
+    p: Pointer[Int, MutUntrackedOrigin], imm_p: Pointer[Int, ImmUntrackedOrigin]
+):
+    _ = __unsafe_assume_referent_lifetime[
+        # expected-error @below {{expected a '#lit.referent_lifetime_mode' attribute}}
+        __mlir_attr.`#lit.type_convention<memory_only>`
+    ](p._mlir_value)
+
+    _ = __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`,
+        # expected-error @below {{operand must be a mutable '!lit.ref', not 'ref[ImmUntrackedOrigin] Int'}}
+    ](imm_p._mlir_value)
+
+
 # MOCO-2094 - String memory leak observed in _get_dylib_function
 def test_comptime_materialize():
   # This is ok!
