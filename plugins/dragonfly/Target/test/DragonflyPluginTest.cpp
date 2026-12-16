@@ -248,6 +248,45 @@ TEST_F(DriverPluginMemoryTest, AddressRanges) {
   ASSERT_SUCCESS(memory_free_sync(contexts[0], b));
 }
 
+// Fresh contexts, so every registry starts empty.
+struct DriverPluginFreshMemoryTest : DriverPluginMemoryTest {
+  DriverPluginFreshMemoryTest() { sharesContexts = false; }
+};
+
+TEST_F(DriverPluginFreshMemoryTest, ContextsShareAddressRange) {
+  if (contexts.size() < 2)
+    GTEST_SKIP() << "Need at least two devices for this check";
+  M_driver_memory_t a = nullptr;
+  M_driver_memory_t b = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kSize, &a));
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[1], kSize, &b));
+  uint64_t addr = address(a);
+  EXPECT_EQ(addr, address(b));
+
+  // An address resolves in the registry of the context it is used on, so the
+  // same address names a different buffer on each context.
+  M_driver_queue_t q1 = nullptr;
+  ASSERT_SUCCESS(queue_create(contexts[1], &q1));
+  std::vector<uint8_t> contentB(kSize, 0xBB);
+  M_driver_memory_view viewB{b, /*offset=*/0, kSize};
+  ASSERT_SUCCESS(queue_copy_to_device(q1, &viewB, contentB.data()));
+  write(a, std::vector<uint8_t>(kSize, 0xAA));
+
+  M_driver_memory_t onB = nullptr;
+  ASSERT_SUCCESS(memory_wrap(contexts[1], addr, kSize, /*owning=*/false, &onB));
+  std::vector<uint8_t> readB(kSize, 0);
+  M_driver_memory_view viewOnB{onB, /*offset=*/0, kSize};
+  ASSERT_SUCCESS(queue_copy_from_device(q1, readB.data(), &viewOnB));
+  ASSERT_SUCCESS(queue_synchronize(q1));
+  EXPECT_EQ(contentB, readB);
+  EXPECT_EQ(std::vector<uint8_t>(kSize, 0xAA), read(a, kSize));
+
+  ASSERT_SUCCESS(memory_free_sync(contexts[1], onB));
+  ASSERT_SUCCESS(queue_destroy(contexts[1], q1));
+  ASSERT_SUCCESS(memory_free_sync(contexts[0], a));
+  ASSERT_SUCCESS(memory_free_sync(contexts[1], b));
+}
+
 TEST_F(DriverPluginMemoryTest, WrapInteriorAddress) {
   constexpr uint64_t kOffset = 16;
   std::vector<uint8_t> content(kSize);
@@ -313,9 +352,6 @@ TEST_F(DriverPluginMemoryTest, WrapInteriorAddress) {
                         /*owning=*/true, &bad));
   EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
             memory_wrap(contexts[0], base + kSize, 1, /*owning=*/false, &bad));
-  if (contexts.size() > 1)
-    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
-              memory_wrap(contexts[1], base, kSize, /*owning=*/false, &bad));
 
   // Empty views need no backing allocation: one past the end, and a dangling
   // address.
