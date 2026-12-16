@@ -79,6 +79,13 @@ This version is still a work in progress.
   includes. The compiler loads it from the install's
   `lib/mojo-compiler-plugins/` directory.
 
+- The Mojo debugger now supports LLDB's Python scripting. In `mojo debug`,
+  the `script` command, the `lldb` Python module, and commands written in
+  Python and loaded with `command script import` now work. The debugger uses
+  the Python of the environment Mojo is installed in. To use a different
+  Python, set `LLDB_PYTHON_LIBRARY` to the path of its `libpython` shared
+  library.
+
 ## Removed
 
 - The experimental `__guard` spelling is no longer supported. Use `guard`
