@@ -30,11 +30,31 @@
 namespace M::KGEN {
 namespace {
 
-/// The `TargetBackend` each loaded plugin hands back.
-const std::vector<const TargetBackend *> &pluginBackends() {
-  static const std::vector<const TargetBackend *> backends =
-      PluginManager::get().collect<TargetBackend>("M_KGEN_getTargetBackend");
-  return backends;
+/// Signature of a plugin's `M_KGEN_getTargetBackend` entry point.
+using GetTargetBackendFn = const TargetBackend *(*)();
+
+/// Loaded plugins and the `TargetBackend` each contributes. The PluginManager
+/// owns the plugins the backends point into, so it is kept alongside them in a
+/// function-local static that lives for the process.
+struct LoadedPlugins {
+  PluginManager manager;
+  std::vector<const TargetBackend *> backends;
+
+  LoadedPlugins() {
+    for (const std::unique_ptr<Plugin> &plugin : manager.getPlugins()) {
+      ErrorOr<GetTargetBackendFn> fnOr = getFunction<GetTargetBackendFn>(
+          plugin->getHandle(), "M_KGEN_getTargetBackend");
+      if (fnOr.isError())
+        continue;
+      if (const TargetBackend *backend = (*fnOr)())
+        backends.push_back(backend);
+    }
+  }
+};
+
+const LoadedPlugins &loadedPlugins() {
+  static LoadedPlugins plugins;
+  return plugins;
 }
 
 #pragma GCC diagnostic push
@@ -45,7 +65,7 @@ RegisterTargetBackend<PluginBackend> registerPluginBackend;
 } // namespace
 
 const TargetBackend *PluginBackend::resolve(const llvm::Triple &triple) const {
-  for (const TargetBackend *backend : pluginBackends()) {
+  for (const TargetBackend *backend : loadedPlugins().backends) {
     if (backend->matches(triple))
       return backend;
   }
@@ -56,7 +76,7 @@ const TargetBackend *PluginBackend::resolve(const llvm::Triple &triple) const {
 // backend is not registered, so the dispatcher registers its passes.
 void PluginBackend::registerPipelinePasses(
     llvm::PassBuilder &passBuilder) const {
-  for (const TargetBackend *backend : pluginBackends())
+  for (const TargetBackend *backend : loadedPlugins().backends)
     backend->registerPipelinePasses(passBuilder);
 }
 

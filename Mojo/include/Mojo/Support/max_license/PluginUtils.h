@@ -64,10 +64,7 @@ private:
 /// `MODULAR_COMPILER_PLUGINS` and owns them for callers to enumerate.
 class PluginManager {
 public:
-  /// Returns the plugins, loaded on the first call and kept until exit.
-  /// Pointers a plugin hands back therefore stay valid for every caller.
-  MODULAR_CXX_EXPORT static const PluginManager &get();
-
+  MODULAR_CXX_EXPORT PluginManager();
   ~PluginManager() = default;
 
   /// The loaded plugins.
@@ -75,27 +72,7 @@ public:
     return plugins;
   }
 
-  /// Calls the `const T *()` entry point `symbolName` of each loaded plugin and
-  /// returns the non-null results in plugin order. Skips a plugin that does not
-  /// export `symbolName`.
-  template <typename T>
-  std::vector<const T *> collect(llvm::StringRef symbolName) const {
-    using EntryPointFn = const T *(*)();
-    std::vector<const T *> results;
-    for (const std::unique_ptr<Plugin> &plugin : plugins) {
-      ErrorOr<EntryPointFn> fnOr =
-          getFunction<EntryPointFn>(plugin->getHandle(), symbolName);
-      if (fnOr.isError())
-        continue;
-      if (const T *result = (*fnOr)())
-        results.push_back(result);
-    }
-    return results;
-  }
-
 private:
-  PluginManager();
-
   std::vector<std::unique_ptr<Plugin>> plugins;
 };
 
