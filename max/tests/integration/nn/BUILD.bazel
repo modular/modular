@@ -666,6 +666,7 @@ modular_py_test(
     },
     gpu_constraints = ["//:b200_gpu"],
     precompile_mefs = True,
+    precompile_shards = 6,
     tags = [
         "gpu",
     ],

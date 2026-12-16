@@ -223,6 +223,7 @@ modular_py_test(
     ],
     # The interpreter imports these ops lazily.
     ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    shard_count = 4,
     deps = [
         ":block_proposal_fixtures",
         ":fixture",
