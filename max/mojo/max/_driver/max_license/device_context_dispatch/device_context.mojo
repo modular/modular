@@ -75,8 +75,9 @@ from max._driver.max_license.hal.execution_config import (
     VendorIRDumpableExecutionConfig,
     _config_dumps,
 )
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsCompletionFlagResetV1,
+from max._driver.max_license.hal.extensions.completion_flag import (
+    RawPluginCompletionFlag,
+    RawPluginCompletionFlagReset,
 )
 from max._driver.max_license.hal.execution_config.gpu_execution_config import (
     GPUExecutionConfiguration,
@@ -1598,10 +1599,13 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             if self.api() != Self._default_api():
                 return False
             comptime Ext = type_of(self._impl._context[].extensions())
-            comptime if conforms_to(Ext, SupportsCompletionFlagResetV1):
+            comptime if (
+                Ext.has[RawPluginCompletionFlag]()
+                and Ext.has[RawPluginCompletionFlagReset]()
+            ):
                 ref ext = self._impl._context[].extensions()
-                return Bool(ext.completion_flag()) and Bool(
-                    ext.completion_flag_reset()
+                return Bool(ext.try_get[RawPluginCompletionFlag]()) and Bool(
+                    ext.try_get[RawPluginCompletionFlagReset]()
                 )
             return False
 

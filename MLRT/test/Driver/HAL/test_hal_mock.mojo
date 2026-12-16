@@ -37,8 +37,8 @@ from max._driver.max_license.hal.extensions.peer_access import (
 from max._driver.max_license.hal.extensions.trace_capture import (
     RawPluginTraceCapture,
 )
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsCompletionFlagV1,
+from max._driver.max_license.hal.extensions.completion_flag import (
+    RawPluginCompletionFlag,
 )
 from max._driver.max_license.hal.kernel_args import DenseArgPacker
 from max.gpu.host._launch_args import _IdentityWrapper
@@ -909,8 +909,10 @@ def test_completion_flag_absent() raises:
     var driver = Driver.create(_get_plugin_spec())
     var dev = driver[].get_accelerator(Int64(0))
     comptime Ext = type_of(dev[].extensions())
-    comptime if conforms_to(Ext, SupportsCompletionFlagV1):
-        assert_false(Bool(dev[].extensions().completion_flag()))
+    comptime if Ext.has[RawPluginCompletionFlag]():
+        assert_false(
+            Bool(dev[].extensions().try_get[RawPluginCompletionFlag]())
+        )
     else:
         print("extension set has no completion flags; nothing to load")
 

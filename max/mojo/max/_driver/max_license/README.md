@@ -346,19 +346,20 @@ comptime if conforms_to(Ext, SupportsHostPointerV1):
     var reachable = device.extensions().host_reachable(buffer)
 ```
 
-A capability can come in tiers, each a trait that refines the one below it.
-Completion flags (`M_driver_flag.h`) are one example: `SupportsCompletionFlagV1`
-creates, signals and waits on a flag, `SupportsCompletionFlagResetV1` adds an
-in-place reset, and `SupportsCompletionFlagAddressV1` (CUDA and HIP) adds the
-flag's device address. A wait takes its condition at run time, and the plugin
-rejects one it doesn't support. To fail at compile time instead, assert the
-condition against the comptime `FlagConditions` set. Here `flag` came from
-`create_flag` and `stream` is a `Stream` on the same device, which resolves the
-flag group from its own plugin:
+A capability can be split across several groups, so that a plugin can export
+only the parts it supports. Completion flags (`M_driver_flag.h`) are an
+example. The `completion_flag` group creates, signals, and waits on a flag,
+`completion_flag_reset` adds an in-place reset, and `completion_flag_address`
+adds the flag's device address (CUDA and HIP only). A wait takes its condition
+at run time, and the plugin rejects any condition it doesn't support. To catch
+an unsupported condition at compile time instead, assert it against the
+extension set's `FlagConditions`. In this example, `flag` was created with the
+group's `create` method, and `stream` is a `Stream` on the same device, so
+`wait_flag` uses the flag group from that device's plugin:
 
 ```mojo
 comptime Ext = type_of(device.extensions())
-comptime if conforms_to(Ext, SupportsCompletionFlagV1):
+comptime if Ext.has[RawPluginCompletionFlag]():
     comptime assert FlagCondition.eq in Ext.FlagConditions
     stream.wait_flag(flag, 5, FlagCondition.eq)
 ```

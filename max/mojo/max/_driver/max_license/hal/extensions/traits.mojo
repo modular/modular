@@ -20,8 +20,6 @@ from ..buffer import Buffer
 from ..plugin import RawDriver
 from ..plugins import (
     ContextHandle,
-    DeviceHandle,
-    FlagHandle,
     FunctionHandle,
     HALPluginConstructable,
     HALSymbolGroup,
@@ -29,12 +27,7 @@ from ..plugins import (
     OptionalGroupSlot,
 )
 from ..status import STATUS_INVALID_ARG, STATUS_UNKNOWN_SYMBOL, HALError
-from .completion_flag import (
-    CompletionFlagAddressV1,
-    CompletionFlagResetV1,
-    CompletionFlagV1,
-    FlagConditionSet,
-)
+from .completion_flag import FlagConditionSet
 from .host_register import HostRegisterV1
 
 
@@ -64,7 +57,14 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
     caller tests with `conforms_to`.
     """
 
-    pass
+    comptime FlagConditions: FlagConditionSet = FlagConditionSet(mask=0)
+    """The wait conditions this vendor's completion flags support.
+
+    A set that lists `RawPluginCompletionFlag` declares its own (GEQ at
+    minimum), for `comptime assert` checks. The loaded plugin reports its fixed
+    set through the group's `conditions`, which can differ for an out-of-tree
+    plugin.
+    """
 
     @staticmethod
     def has[G: HALSymbolGroup]() -> Bool:
@@ -357,86 +357,6 @@ trait DevicePrintV1(TrivialRegisterPassable):
     def is_enabled(
         self, driver: RawDriver, context: ContextHandle
     ) raises HALError -> Bool:
-        ...
-
-
-trait SupportsCompletionFlagV1(Deinitable, Movable):
-    """Capability: host-signaled flags a queue waits on (`M_driver_flag.h`).
-
-    `FlagConditions` is the in-tree vendor's set (GEQ at minimum), for
-    `comptime assert` checks. `M_driver_flag_conditions` reports the loaded
-    plugin's fixed set, which can differ for an out-of-tree plugin.
-    `completion_flag()` is None for plugins without flags, such as
-    `CPUPlugin.so` in a CUDA build.
-    """
-
-    comptime FlagGroup: CompletionFlagV1
-    comptime FlagConditions: FlagConditionSet
-
-    def completion_flag(self) -> OptionalReg[Self.FlagGroup]:
-        """Returns the loaded flag symbols, or None when the plugin has none."""
-        ...
-
-    # These take origin-carrying handles, as peer access does, so the context
-    # that owns a flag's memory stays alive across each call.
-    def create_flag[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-    ) raises HALError -> FlagHandle:
-        return _flag_group(self).create(driver, rebind[ContextHandle](context))
-
-    def destroy_flag[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-        flag: FlagHandle,
-    ) raises HALError:
-        _flag_group(self).destroy(driver, rebind[ContextHandle](context), flag)
-
-    def flag_conditions[
-        device_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        device: Pointer[DeviceHandle.T, device_origin],
-    ) raises HALError -> FlagConditionSet:
-        return _flag_group(self).conditions(
-            driver, rebind[DeviceHandle](device)
-        )
-
-
-def _flag_group[
-    Ext: SupportsCompletionFlagV1
-](ext: Ext) raises HALError -> Ext.FlagGroup:
-    if case .some(group) = ext.completion_flag():
-        return group
-    raise HALError(
-        STATUS_UNKNOWN_SYMBOL, message="plugin does not export completion flags"
-    )
-
-
-trait SupportsCompletionFlagResetV1(SupportsCompletionFlagV1):
-    """Capability: reset a flag to 0, keeping its handle."""
-
-    comptime ResetGroup: CompletionFlagResetV1
-
-    def completion_flag_reset(self) -> OptionalReg[Self.ResetGroup]:
-        """Returns the loaded reset symbol, or None when the plugin lacks it."""
-        ...
-
-
-trait SupportsCompletionFlagAddressV1(SupportsCompletionFlagV1):
-    """Capability: a flag's device-visible 64-bit slot (CUDA, HIP)."""
-
-    comptime AddressGroup: CompletionFlagAddressV1
-
-    def completion_flag_address(self) -> OptionalReg[Self.AddressGroup]:
-        """Returns the loaded address symbol, or None if absent."""
         ...
 
 

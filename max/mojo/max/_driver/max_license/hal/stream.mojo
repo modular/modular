@@ -21,8 +21,7 @@ from .execution_config.gpu_execution_config import GPUExecutionConfiguration
 from .kernel_args import UntypedKernelArgsSpan
 from .queue import Queue
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable
-from .extensions.completion_flag import FlagCondition
-from .extensions.traits import SupportsCompletionFlagV1
+from .extensions.completion_flag import FlagCondition, RawPluginCompletionFlag
 from .plugins import FlagHandle
 from .status import STATUS_SUCCESS, STATUS_UNKNOWN_SYMBOL, HALError
 from std.collections import OptionalReg
@@ -407,8 +406,10 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             flags, or the plugin's error if it refuses the wait.
         """
         _comptime_assert_known_static_target[Self.target]()
-        comptime if conforms_to(Self.HALExtensions, SupportsCompletionFlagV1):
-            if case .some(flags) = self.extensions().completion_flag():
+        comptime if Self.HALExtensions.has[RawPluginCompletionFlag]():
+            if case .some(flags) = self.extensions().try_get[
+                RawPluginCompletionFlag
+            ]():
                 self._chain_wait()
                 flags.wait(
                     self._queue._raw[],

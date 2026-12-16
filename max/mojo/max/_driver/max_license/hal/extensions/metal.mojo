@@ -26,7 +26,6 @@ from .trace_capture import RawPluginTraceCapture
 from .host_register import RawPluginHostRegister
 from .traits import (
     HALExtensions,
-    SupportsCompletionFlagResetV1,
     SupportsDevicePrintV1,
     SupportsHostPointerV1,
     SupportsHostRegisterV1,
@@ -35,21 +34,18 @@ from .traits import (
 
 struct MetalHALExtensions(
     HALExtensions,
-    SupportsCompletionFlagResetV1,
     SupportsDevicePrintV1,
     SupportsHostPointerV1,
     SupportsHostRegisterV1,
 ):
     """`HALExtensions` implementation for Apple Metal backends."""
 
-    comptime FlagGroup = RawPluginCompletionFlag
-    comptime ResetGroup = RawPluginCompletionFlagReset
     comptime HostRegisterGroup = RawPluginHostRegister
     # An `MTLSharedEvent` wait only compares greater-or-equal.
     comptime FlagConditions = FlagConditionSet(FlagCondition.geq)
     comptime DevicePrintGroup = RawPluginDevicePrint
-    var _flag: OptionalReg[RawPluginCompletionFlag]
-    var _flag_reset: OptionalReg[RawPluginCompletionFlagReset]
+    var completion_flag: OptionalGroup[RawPluginCompletionFlag]
+    var completion_flag_reset: OptionalGroup[RawPluginCompletionFlagReset]
     var _device_print: OptionalReg[RawPluginDevicePrint]
     var trace_capture: OptionalGroup[RawPluginTraceCapture]
     var _host_register: OptionalReg[RawPluginHostRegister]
@@ -57,19 +53,15 @@ struct MetalHALExtensions(
     def __init__(
         out self, lib: OwnedDLHandle, so_path: StringSpan
     ) raises HALError:
-        self._flag = load_optional[RawPluginCompletionFlag](lib, so_path)
-        self._flag_reset = load_optional[RawPluginCompletionFlagReset](
+        self.completion_flag = OptionalGroup[RawPluginCompletionFlag](
             lib, so_path
         )
+        self.completion_flag_reset = OptionalGroup[
+            RawPluginCompletionFlagReset
+        ](lib, so_path)
         self._device_print = load_optional[RawPluginDevicePrint](lib, so_path)
         self.trace_capture = OptionalGroup[RawPluginTraceCapture](lib, so_path)
         self._host_register = load_optional[RawPluginHostRegister](lib, so_path)
-
-    def completion_flag(self) -> OptionalReg[Self.FlagGroup]:
-        return self._flag
-
-    def completion_flag_reset(self) -> OptionalReg[Self.ResetGroup]:
-        return self._flag_reset
 
     def device_print_group(self) -> OptionalReg[Self.DevicePrintGroup]:
         return self._device_print

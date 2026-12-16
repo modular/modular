@@ -27,8 +27,6 @@ from .host_register import RawPluginHostRegister
 from .peer_access import RawPluginPeerAccess
 from .traits import (
     HALExtensions,
-    SupportsCompletionFlagAddressV1,
-    SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
     SupportsHostRegisterV1,
 )
@@ -36,24 +34,19 @@ from .traits import (
 
 struct HIPHALExtensions(
     HALExtensions,
-    SupportsCompletionFlagAddressV1,
-    SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
     SupportsHostRegisterV1,
 ):
     """`HALExtensions` implementation for AMD HIP backends."""
 
-    comptime FlagGroup = RawPluginCompletionFlag
-    comptime ResetGroup = RawPluginCompletionFlagReset
-    comptime AddressGroup = RawPluginCompletionFlagAddress
     comptime HostRegisterGroup = RawPluginHostRegister
     comptime FlagConditions = FlagConditionSet(
         FlagCondition.geq, FlagCondition.eq
     )
     var peer_access: OptionalGroup[RawPluginPeerAccess]
-    var _flag: OptionalReg[RawPluginCompletionFlag]
-    var _flag_reset: OptionalReg[RawPluginCompletionFlagReset]
-    var _flag_address: OptionalReg[RawPluginCompletionFlagAddress]
+    var completion_flag: OptionalGroup[RawPluginCompletionFlag]
+    var completion_flag_reset: OptionalGroup[RawPluginCompletionFlagReset]
+    var completion_flag_address: OptionalGroup[RawPluginCompletionFlagAddress]
     var occupancy: OptionalGroup[RawPluginOccupancy]
     var _host_register: OptionalReg[RawPluginHostRegister]
 
@@ -63,24 +56,17 @@ struct HIPHALExtensions(
         # TODO(DRIV-4): require peer access once a `Device`'s spec follows its
         # loaded plugin.
         self.peer_access = OptionalGroup[RawPluginPeerAccess](lib, so_path)
-        self._flag = load_optional[RawPluginCompletionFlag](lib, so_path)
-        self._flag_reset = load_optional[RawPluginCompletionFlagReset](
+        self.completion_flag = OptionalGroup[RawPluginCompletionFlag](
             lib, so_path
         )
-        self._flag_address = load_optional[RawPluginCompletionFlagAddress](
-            lib, so_path
-        )
+        self.completion_flag_reset = OptionalGroup[
+            RawPluginCompletionFlagReset
+        ](lib, so_path)
+        self.completion_flag_address = OptionalGroup[
+            RawPluginCompletionFlagAddress
+        ](lib, so_path)
         self.occupancy = OptionalGroup[RawPluginOccupancy](lib, so_path)
         self._host_register = load_optional[RawPluginHostRegister](lib, so_path)
-
-    def completion_flag(self) -> OptionalReg[Self.FlagGroup]:
-        return self._flag
-
-    def completion_flag_reset(self) -> OptionalReg[Self.ResetGroup]:
-        return self._flag_reset
-
-    def completion_flag_address(self) -> OptionalReg[Self.AddressGroup]:
-        return self._flag_address
 
     def host_register(self) -> OptionalReg[Self.HostRegisterGroup]:
         return self._host_register
