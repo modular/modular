@@ -38,7 +38,7 @@ from pathlib import Path
 import pytest
 import spec_parity
 from _tiny_pair import NARROW_LATENT, build_tiny_pair
-from spec_parity import ParityReport
+from spec_parity import SpecRunConfig
 
 _MAX_LENGTH = 384
 """Local max_length, sized to fit the test's prompts when padded to 128-token
@@ -72,7 +72,6 @@ def tiny_pair(
 
 def test_the_tiny_pair_decodes_the_plain_greedy_tokens(
     tiny_pair: tuple[Path, Path, Path],
-    clean_synthetic: ParityReport,
 ) -> None:
     """Parity, engagement and the teacher-forced oracle on the real-acceptance
     run; acceptance traffic through a synthetic run whose parity is not
@@ -84,22 +83,34 @@ def test_the_tiny_pair_decodes_the_plain_greedy_tokens(
     # budget the scheduler defaults out of ``max_length`` must clear a
     # whole page per prompt or the first prefill is refused.
     #
-    # Don't pre-build the plain pipeline: spec_parity.run() builds the spec
-    # pipeline first, runs and deletes it, then builds the plain pipeline.
-    # Loading both simultaneously exhausts GPU memory on mi355 when memory
-    # measurement is disabled.
-    report = spec_parity.run(
+    # ``run_many`` builds and tears down each speculative pipeline before
+    # building a single shared plain pipeline, avoiding concurrent VRAM use
+    # on mi355 while compiling the plain target once.
+    report, synthetic = spec_parity.run_many(
         target,
-        drafter,
         prompts,
+        [
+            SpecRunConfig(
+                drafter=drafter,
+                # Sixteen committed tokens is many verify steps even at the
+                # random drafter's near-zero acceptance: enough for parity,
+                # the engagement counts and the teacher-forced oracle, at half
+                # the generates of the old 32 (the synthetic run below carries
+                # the fold-sensitivity depth check).
+                max_new_tokens=16,
+                repeat=2,
+            ),
+            SpecRunConfig(
+                drafter=drafter,
+                # 33 tokens span a prefill and four decode steps: the graded
+                # bonuses sit at the ends of the first four chunks (the fifth
+                # is final and skipped), and the last two read a state a fold
+                # already landed.
+                max_new_tokens=33,
+                synthetic_acceptance=1.0,
+            ),
+        ],
         devices=1,
-        # Sixteen committed tokens is many verify steps even at the random
-        # drafter's near-zero acceptance: enough for parity, the engagement
-        # counts and the teacher-forced oracle, at half the generates of
-        # the old 32 (the synthetic run below carries the fold-sensitivity
-        # depth check).
-        max_new_tokens=16,
-        repeat=2,
         max_length=_MAX_LENGTH,
         trust_remote_code=True,
         teacher_forced=True,
@@ -117,7 +128,6 @@ def test_the_tiny_pair_decodes_the_plain_greedy_tokens(
     # own position, a rounding near-tie at worst.
     assert report.near_ties_only, report.teacher_forced_misses
 
-    synthetic = clean_synthetic
     assert synthetic.deterministic
     assert synthetic.drafts_proposed > 0
     # Accept-everything traffic: every verify folds the full draft block,
@@ -135,35 +145,3 @@ def test_the_tiny_pair_decodes_the_plain_greedy_tokens(
     # near-tie: the verify computes them through the spec kernel path, so
     # exact equality is a stronger demand than bf16 can make.
     assert synthetic.near_ties_only, synthetic.teacher_forced_misses
-
-
-@pytest.fixture(scope="module")
-def clean_synthetic(
-    tiny_pair: tuple[Path, Path, Path],
-) -> ParityReport:
-    """One clean rate-1.0 synthetic run, shared by every graded assertion.
-
-    Built once so the graded synthetic checks compare against one stream
-    instead of rebuilding the pair. 33 tokens span a prefill and four
-    decode steps: the graded bonuses sit at the ends of the first four
-    chunks (the fifth is final and skipped), and the last two of those
-    read a state a fold already landed.
-
-    Don't pre-build the plain pipeline: spec_parity.run() builds the spec
-    pipeline first, runs and deletes it, then builds the plain pipeline.
-    Loading both simultaneously exhausts GPU memory on mi355 when memory
-    measurement is disabled.
-    """
-    target, drafter, prompts_path = tiny_pair
-    return spec_parity.run(
-        target,
-        drafter,
-        prompts_path,
-        devices=1,
-        max_new_tokens=33,
-        max_length=_MAX_LENGTH,
-        trust_remote_code=True,
-        synthetic_acceptance=1.0,
-        teacher_forced=True,
-        device_memory_utilization=0.5,
-    )
