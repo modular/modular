@@ -422,11 +422,9 @@ def _fill(
 ) -> tuple[Path, bool]:
     # Shaped like PipelineConfig.model_dump, which holds only ``models``.
     config = _config(models={"main": {"model_path": model_path}}, **dumped)
-    keyed = cache.keyed_inputs(config, exporter.format_version)
     return cache.fill(
-        cache.key_of(keyed),
+        cache.keyed_inputs(config, exporter.format_version),
         lambda destination: exporter(PipelineArgs(model_path="m"), destination),
-        keyed,
     )
 
 
@@ -534,6 +532,31 @@ def test_a_corrupt_key_json_never_fails_the_export(
         _, cached = _fill(cache, exporter, max_batch_size=15)
     assert not cached
     assert _reexport_lines(caplog) == []
+
+
+def test_a_failed_key_json_write_keeps_the_export(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    write_text = Path.write_text
+
+    def refuse_key_json(
+        path: Path,
+        data: str,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> int:
+        if path.name == "key.json":
+            # Leaves a partial file, as a write that runs out of space does.
+            write_text(path, data[:10], encoding, errors, newline)
+            raise OSError("disk full")
+        return write_text(path, data, encoding, errors, newline)
+
+    monkeypatch.setattr(Path, "write_text", refuse_key_json)
+    artifact, cached = _fill(ArtifactCache(tmp_path), _Exporter())
+    assert not cached
+    assert artifact.exists()
+    assert not (artifact.parent / "key.json").exists()
 
 
 def test_a_text_architecture_falls_back_in_a_build_without_mach(

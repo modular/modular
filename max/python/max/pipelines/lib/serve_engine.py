@@ -28,6 +28,7 @@ server.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib
 import importlib.util
@@ -51,7 +52,7 @@ from max._artifact.value_types import (
     METADATA_FILE_NAME,
     ArtifactError,
     JsonValue,
-    flatten_json,
+    json_changes,
 )
 from max.pipelines.modeling.types import InputModality, PipelineTask
 
@@ -384,38 +385,42 @@ class ArtifactCache:
 
     def fill(
         self,
-        key: str,
+        keyed: Mapping[str, JsonValue],
         export: Callable[[Path], None],
-        keyed: Mapping[str, JsonValue] | None = None,
     ) -> tuple[Path, bool]:
-        """Exports the artifact for *key* unless it is cached.
+        """Exports the artifact for *keyed* unless it is cached.
 
         Exports into a private directory, then renames it into place, so a
         concurrent start never sees a partial artifact.
 
         Args:
-            key: The cache key, from :meth:`key`.
+            keyed: The inputs the cache key hashes, from
+                :meth:`keyed_inputs`. They are stored next to the artifact,
+                and a miss logs how they differ from the last export of the
+                same model.
             export: Writes the artifact to the path it gets.
-            keyed: The inputs *key* hashes, from :meth:`keyed_inputs`. When
-                given, they are stored next to the artifact, and a miss logs
-                how they differ from the last export of the same model.
 
         Returns:
             The artifact path, and whether it was already cached.
         """
+        key = self.key_of(keyed)
         if (cached := self.lookup(key)) is not None:
             return cached, True
-        if keyed is not None:
-            self._log_reexport_reason(keyed)
+        self._log_reexport_reason(keyed)
         self.root.mkdir(parents=True, exist_ok=True)
         # Unique even across PID namespaces sharing one cache volume.
         scratch = Path(tempfile.mkdtemp(prefix=f"{key}.tmp-", dir=self.root))
         try:
             export(scratch / "model.m")
-            if keyed is not None:
-                (scratch / _KEY_FILE).write_text(
-                    json.dumps(keyed, sort_keys=True, indent=2)
-                )
+            # The record only explains later re-exports; losing it must not
+            # discard a finished export.
+            key_file = scratch / _KEY_FILE
+            try:
+                key_file.write_text(json.dumps(keyed, sort_keys=True, indent=2))
+            except OSError:
+                _logger.debug("Could not record the cache key", exc_info=True)
+                with contextlib.suppress(OSError):
+                    key_file.unlink(missing_ok=True)
             # A concurrent start may have filled the key while this exported.
             if self.lookup(key) is None:
                 scratch.rename(self.root / key)
@@ -473,14 +478,7 @@ class ArtifactCache:
             previous = self._previous_inputs(keyed)
             if previous is None:
                 return
-            old = flatten_json(previous.get("config"))
-            new = flatten_json(keyed.get("config"))
-            changes = [
-                f"{name}: {_show_input(old.get(name))} ->"
-                f" {_show_input(new.get(name))}"
-                for name in sorted(old.keys() | new.keys())
-                if old.get(name) != new.get(name)
-            ]
+            changes = json_changes(previous.get("config"), keyed.get("config"))
             changes.extend(
                 label
                 for field, label in _KEYED_CHANGE_LABELS
@@ -494,10 +492,6 @@ class ArtifactCache:
                 )
         except (OSError, ValueError, KeyError, TypeError):
             _logger.debug("Could not explain the re-export", exc_info=True)
-
-
-def _show_input(value: object) -> str:
-    return "unset" if value is None else json.dumps(value)
 
 
 def mach_worker_gap(
@@ -1057,11 +1051,9 @@ def mach_artifact(
         RuntimeError: If the export fails.
     """
     cache = cache or ArtifactCache()
-    keyed = cache.keyed_inputs(config, exporter.format_version)
     return cache.fill(
-        cache.key_of(keyed),
+        cache.keyed_inputs(config, exporter.format_version),
         lambda destination: exporter(args, destination),
-        keyed,
     )
 
 
