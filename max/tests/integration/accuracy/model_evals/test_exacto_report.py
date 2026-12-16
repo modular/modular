@@ -12,6 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """Tests for the AutoExacto harness-output normalization."""
 
+import hashlib
+import importlib.metadata
 import json
 from pathlib import Path
 from typing import Any
@@ -819,6 +821,38 @@ def test_reasoning_passback_is_recorded_and_splits_the_config(
     assert on_config["reasoning_passback"] is True
     # Off is what every run before the switch did, so it keeps their config.
     assert off_config["reasoning_passback"] is None
+
+
+def test_harness_lock_and_package_versions_reach_the_score(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "0")
+    log_path = tmp_path / "tau2-results.json"
+    log_path.write_text(json.dumps(TAU2_LOG))
+    lock = tmp_path / "harness.lock"
+    lock.write_text("litellm==1.0.0\n")
+    out = tmp_path / "out"
+    exacto_report.main(
+        [
+            "--harness=tau2",
+            f"--log={log_path}",
+            "--dataset=taubench_airline",
+            f"--out-dir={out}",
+            "--metric-prefix=EXACTO_TAUBENCH",
+            f"--harness-lock={lock}",
+            "--harness-packages=pytest,not-an-installed-package",
+        ]
+    )
+    score = json.loads((out / "score.json").read_text())
+    assert score["harness_lock_sha256"] == (
+        hashlib.sha256(b"litellm==1.0.0\n").hexdigest()
+    )
+    assert score["harness_packages"] == {
+        "pytest": importlib.metadata.version("pytest"),
+        "not-an-installed-package": None,
+    }
+    config = json.loads((out / "config.json").read_text())
+    assert "harness_lock_sha256" not in config
 
 
 def test_an_unknown_full_count_keeps_the_subset_size() -> None:

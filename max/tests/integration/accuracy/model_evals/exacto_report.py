@@ -35,9 +35,12 @@ from __future__ import annotations
 import argparse
 import collections
 import dataclasses
+import hashlib
+import importlib.metadata
 import json
 import os
 import statistics
+from collections.abc import Sequence
 from typing import Any
 
 #: Datasets this module can normalize.
@@ -884,6 +887,33 @@ def merge_endpoint_meta(
     return summary
 
 
+def harness_provenance(
+    lock_path: str | None, packages: Sequence[str]
+) -> dict[str, Any]:
+    """Returns the harness lock's hash and the installed package versions.
+
+    A harness's packages are part of what its score measures, so scores
+    compare only across runs with the same lock. The report runs in the
+    harness venv, so the versions are the ones the harness used. A package
+    that isn't installed is recorded as None.
+    """
+    provenance: dict[str, Any] = {}
+    if lock_path:
+        with open(lock_path, "rb") as f:
+            provenance["harness_lock_sha256"] = hashlib.sha256(
+                f.read()
+            ).hexdigest()
+    if packages:
+        versions: dict[str, str | None] = {}
+        for name in packages:
+            try:
+                versions[name] = importlib.metadata.version(name)
+            except importlib.metadata.PackageNotFoundError:
+                versions[name] = None
+        provenance["harness_packages"] = versions
+    return provenance
+
+
 def _enforce_stop_ratio(summary: dict[str, Any]) -> None:
     """Exits nonzero when too many responses hit the token cap to trust the run.
 
@@ -971,6 +1001,15 @@ def main(argv: list[str] | None = None) -> None:
         help="JSON file describing what served the model, recorded verbatim.",
     )
     parser.add_argument(
+        "--harness-lock",
+        help="The lock the harness venv was built from; its hash is recorded.",
+    )
+    parser.add_argument(
+        "--harness-packages",
+        default="",
+        help="Comma-separated packages whose installed versions are recorded.",
+    )
+    parser.add_argument(
         "--reasoning-passback",
         choices=["on", "off"],
         help=(
@@ -998,6 +1037,12 @@ def main(argv: list[str] | None = None) -> None:
         summary["full_task_count"] = args.full_task_count
     if args.reasoning_passback:
         summary["reasoning_passback"] = args.reasoning_passback == "on"
+    summary.update(
+        harness_provenance(
+            args.harness_lock,
+            [p for p in args.harness_packages.split(",") if p],
+        )
+    )
     write_outputs(
         args.out_dir,
         args.dataset,

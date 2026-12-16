@@ -312,7 +312,11 @@ sh_binary(
     name = "exacto_taubench_local",
     testonly = True,
     srcs = ["run_exacto_taubench_local.sh"],
-    data = [":exacto_report"],
+    data = [
+        "harness_venv.sh",
+        "tau2_requirements.lock",
+        ":exacto_report",
+    ],
     tags = ["manual"],
 )
 
