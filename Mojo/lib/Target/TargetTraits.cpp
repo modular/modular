@@ -189,8 +189,29 @@ void TargetTraitsRegistry::addPlugins(const TargetTraits *traits) {
   pluginTargets.push_back(traits);
 }
 
+void TargetTraitsRegistry::setPluginLoader(PluginLoader loader) {
+  pluginLoader = loader;
+}
+
+void TargetTraitsRegistry::loadPlugins() const {
+  if (!pluginLoader)
+    return;
+  std::call_once(pluginsLoaded, [this] {
+    for (const TargetTraits *traits : pluginLoader()) {
+      allTargets.push_back(traits);
+      pluginTargets.push_back(traits);
+    }
+  });
+}
+
+llvm::ArrayRef<const TargetTraits *> TargetTraitsRegistry::targets() const {
+  loadPlugins();
+  return allTargets;
+}
+
 llvm::SmallVector<const TargetTraits *>
 TargetTraitsRegistry::resolvedTargets() const {
+  loadPlugins();
   llvm::SmallVector<const TargetTraits *> targets;
   llvm::StringSet<> names;
   auto addUnlessNamed = [&](const TargetTraits *traits) {
@@ -210,6 +231,10 @@ TargetTraitsRegistry::resolvedTargets() const {
 
 ErrorOr<const TargetTraits *>
 TargetTraitsRegistry::lookup(const llvm::Triple &triple) const {
+  // Another thread's first query can be adding the plugins' targets to
+  // `allTargets`. `loadPlugins` waits until it finishes.
+  loadPlugins();
+
   // A traits object that resolves `triple` to one it owns takes precedence over
   // a direct self-match.
   const TargetTraits *result = [&]() -> const TargetTraits * {
