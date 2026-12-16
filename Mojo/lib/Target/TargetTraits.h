@@ -190,7 +190,8 @@ public:
 
   /// Errors if this target does not accept `kind` as an emission kind,
   /// naming the kinds it does accept. Non-virtual, as above.
-  ErrorOrSuccess validateEmissionKind(llvm::StringRef kind) const;
+  MODULAR_CXX_EXPORT ErrorOrSuccess
+  validateEmissionKind(llvm::StringRef kind) const;
 
   /// The EmitAs this target's `kind` compiles to; errors like
   /// `validateEmissionKind` if the target does not accept `kind`.
@@ -267,7 +268,7 @@ public:
   registerAllDialects(mlir::DialectRegistry &registry) const;
   MODULAR_CXX_EXPORT void loadAllDialects(mlir::MLIRContext *ctx) const;
   MODULAR_CXX_EXPORT void configureContext(mlir::MLIRContext *ctx) const;
-  void registerAllPasses() const;
+  MODULAR_CXX_EXPORT void registerAllPasses() const;
   MODULAR_CXX_EXPORT void
   appendHostLinkArgs(llvm::StringRef accelerator,
                      llvm::SmallVectorImpl<std::string> &args) const;
