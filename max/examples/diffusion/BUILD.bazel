@@ -33,46 +33,6 @@ modular_py_binary(
 )
 
 modular_py_binary(
-    name = "wan_comparison",
-    srcs = ["wan_comparison.py"],
-    ignore_extra_deps = [
-        # Required at runtime by diffusers for device dispatch
-        requirement("accelerate"),
-    ],
-    deps = [
-        "//max/python/max/driver",
-        "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/wan",
-        "//max/python/max/pipelines/diffusion",
-        "//max/python/max/pipelines/lib",
-        "//max/python/max/pipelines/modeling",
-        "//max/python/max/pipelines/request",
-        requirement("accelerate"),
-        requirement("av"),
-        requirement("diffusers"),
-        requirement("numpy"),
-        requirement("pydantic"),
-        requirement("pillow"),
-        requirement("torch"),
-    ],
-)
-
-modular_py_binary(
-    name = "wan_mem_repro",
-    srcs = ["wan_mem_repro.py"],
-    deps = [
-        "//max/python/max/driver",
-        "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/wan",
-        "//max/python/max/pipelines/diffusion",
-        "//max/python/max/pipelines/lib",
-        "//max/python/max/pipelines/modeling",
-        "//max/python/max/pipelines/request",
-        requirement("torch"),
-    ],
-)
-
-modular_py_binary(
     name = "vae_decode_timing",
     srcs = ["vae_decode_timing.py"],
     deps = [

@@ -258,7 +258,7 @@ modular_py_test(
     precompile_mefs = True,
     # Manual: a numeric byte comparison across graphs, so `//...` skips it. The
     # op's numerics have their own gate in the Mojo test
-    # //Kernels/test/gpu/Moka:test_megaffn_mimo_port.mojo.test.
+    # //Kernels/moka:test_megaffn_mimo_port.mojo.test.
     tags = [
         "gpu",
         "manual",

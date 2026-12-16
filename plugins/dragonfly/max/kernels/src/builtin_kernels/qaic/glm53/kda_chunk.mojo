@@ -83,12 +83,8 @@ from qaic_std.vtcm import VTCMAllocator
 from .._device import DRAGONFLY
 from ..attention.msa_indexer_ops import hmx_mm
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
-from ..utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-    HVX_BESIDE_HMX,
-)
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from qaic_std.dma import DMAOps
 from .common import largest_power_of_two_within, rsqrt_f32
 from .kda_recurrence import GATE_LOWER_BOUND, L2NORM_EPS
 from .mhc import _widen_f16

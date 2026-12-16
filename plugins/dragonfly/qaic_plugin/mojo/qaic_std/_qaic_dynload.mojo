@@ -63,7 +63,7 @@ def _init_qaic_plugin() -> OwnedDLHandle:
 def _get_qaic_function[
     func_name: StaticString, result_type: TrivialRegisterPassable
 ]() -> result_type:
-    """Look up `func_name` in the QAIC plugin and return it as `result_type`.
+    """Looks up `func_name` in the QAIC plugin and returns it as `result_type`.
 
     `result_type` should be a Mojo `def(...)` type matching the C symbol's
     ABI.  Aborts if the library or symbol cannot be found.

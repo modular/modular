@@ -411,6 +411,27 @@ private:
   T targetValue;
 };
 
+// A splat of `TargetValue` seen through casts and broadcasts. Every cast keeps
+// 0 and 1 exactly, except a cast of 0 to f8e8m0fnu, which has no zero.
+template <typename BCastType, int64_t TargetValue>
+struct MOIdentityConstantMatcher {
+  static_assert(TargetValue == 0 || TargetValue == 1,
+                "only 0 and 1 survive every cast");
+
+  bool match(mlir::Value val, Logger *log = nullptr) {
+    while (mlir::Operation *op = val.getDefiningOp()) {
+      if (!llvm::isa<M::MO::CastOp, BCastType>(op))
+        break;
+      if (TargetValue == 0 &&
+          llvm::isa<mlir::Float8E8M0FNUType>(
+              llvm::cast<M::MO::TensorType>(val.getType()).getElementType()))
+        return false;
+      val = op->getOperand(0);
+    }
+    return MOSplatConstantMatcher<int64_t, false>(TargetValue).match(val, log);
+  }
+};
+
 // Check a value for a particular rank
 template <typename Matcher>
 struct MORankedValueMatcher {
@@ -645,6 +666,18 @@ auto m_SplatOrBroadcastedConstantOfAnyType(mlir::Value *val, T targetValue) {
   return m_Optional(
       m_SplatConstantOfAnyType(val, targetValue),
       m_Op<BCastType>(m_SplatConstantOfAnyType(val, targetValue)));
+}
+
+/// A splat of 0, through any casts and broadcasts of type `BCastType`.
+template <typename BCastType>
+auto m_ZeroThroughCastsAndBroadcasts() {
+  return Detail::MOIdentityConstantMatcher<BCastType, 0>();
+}
+
+/// A splat of 1, through any casts and broadcasts of type `BCastType`.
+template <typename BCastType>
+auto m_OneThroughCastsAndBroadcasts() {
+  return Detail::MOIdentityConstantMatcher<BCastType, 1>();
 }
 
 template <typename T, typename Matcher>

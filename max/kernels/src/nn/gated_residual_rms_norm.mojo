@@ -28,12 +28,12 @@ and the weights in registers for the whole launch. Rows are summed in the
 order of `rms_norm`'s rowwise block tier, so the outputs match the unfused
 ops bit for bit at any row count. The schedule and the
 arithmetic are the Moka component's
-(`Kernels/test/gpu/Moka/kernels/norm/gated_residual_norm_plan.mojo`), whose
+(`Kernels/moka/kernels/moka_norm/gated_residual_norm_plan.mojo`), whose
 ops call the helpers below.
 
 Under SM-count rows `gated_residual_rms_norm_split` spreads each row over a
 cluster of `SPLIT` CTAs instead, a thread per 16-byte piece; it is the port
-of `Kernels/test/gpu/Moka/kernels/norm/gated_split_plan.mojo`.
+of `Kernels/moka/kernels/moka_norm/gated_split_plan.mojo`.
 """
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder

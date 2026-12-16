@@ -41,12 +41,8 @@ from std.utils import StaticTuple
 
 from ._device import DRAGONFLY
 from .declarative import LaunchConfig, _num_cores
-from .utils import (
-    DMAOps,
-    DoubleBufferState,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-)
+from .utils import DoubleBufferState, DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from qaic_std.dma import DMAOps
 from qaic_max.sync import sync_threads
 from .softmax.exp import pred
 from .softmax.reduce import bin_op, reduce, reduce_tuple

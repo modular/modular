@@ -70,11 +70,8 @@ from builtin_kernels.qaic.state_space.decode_core2 import (
     _stage_store_cols2,
     _stage_store_state_cols2,
 )
-from builtin_kernels.qaic.utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    global_barrier,
-)
+from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES, global_barrier
+from qaic_std.dma import DMAOps
 
 comptime KD = 128
 comptime VD = 128

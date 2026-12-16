@@ -394,6 +394,7 @@ def test_the_adapter_declares_the_block_abi() -> None:
     arch = _pairing().adapter_arch
     assert arch == ARCH
     assert spec_adapters.primary_kv(arch, "dspark") == ROPE_MLA_GROUP
+    assert spec_adapters.verify_takes_prefill_rows(arch, "dspark", None)
     assert not spec_adapters.relaxed_thinking_acceptance(arch)
     assert not spec_adapters.prepares_every_batch(arch)
     spec_adapters.check(

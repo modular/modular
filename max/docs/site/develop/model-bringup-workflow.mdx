@@ -52,12 +52,13 @@ uses:
 ├── layers/
 ├── __init__.py
 ├── arch.py
-├── batch_processor.py
 ├── model_config.py
-├── model.py
 ├── {model_name}.py
 └── weight_adapters.py
 ```
+
+Architectures that need a custom pipeline model or custom batching also add
+`model.py` and `batch_processor.py`.
 
 Each file serves a distinct role:
 
@@ -66,28 +67,35 @@ Each file serves a distinct role:
 - `__init__.py`: exposes the `ARCHITECTURES` list that MAX reads to register
   each entry.
 - `arch.py`: registers the architecture with MAX. It declares the architecture's
-  name, supported encodings, and the classes that implement the config, model,
-  and weight adapter. The name must match the `architectures[0]` value in the
-  model's Hugging Face `config.json`. You don't declare memory estimates: at
-  startup the model worker measures peak memory during warmups and sizes the
-  KV cache from it.
-- `batch_processor.py`: optional batch processor that prepares model inputs for
-  each scheduled batch and declares the input types your module compiles
-  against. Create one only when the model has unique batching logic. If batching
-  matches an existing family, register that family's processor through the
-  [`batching`](/api/python/generated/max.pipelines.lib.registry.SupportedArchitecture/#max.pipelines.lib.registry.SupportedArchitecture.batching)
-  field in `arch.py` (for example, `batching=Llama3ModuleV3BatchProcessor`). See
-  [input preparation for a batch processor](/develop/pipelines/#delegate-input-preparation-to-a-batch-processor).
+  name, supported encodings, and the classes that implement the config, model
+  or module roles, and weight loading. The name must match the
+  `architectures[0]` value in the model's Hugging Face `config.json`. You
+  don't declare memory estimates: at startup the model worker measures peak
+  memory during warmups and sizes the KV cache from it.
 - `model_config.py`: translates Hugging Face `config.json` fields into a typed
   configuration object that your modules read when MAX builds them.
-- `model.py`: the pipeline model class registered in `arch.py`. Start from the
-  [ModuleV3 pipeline model base][m3-base] or a copy of the reference
-  architecture's pipeline model, and override the parts that differ.
 - `{model_name}.py`: defines the root module and the transformer stack. Most
   models with unique sub-layers, an encoder, or a structure that differs from
   the generic transformer require this file.
 - `weight_adapters.py`: translates Hugging Face checkpoint weight names to the
-  parameter names of your MAX module.
+  parameter names of your MAX module, either as declarative `weight_rules` or
+  as a Python adapter function.
+- `model.py` (optional): the pipeline model class registered through
+  `pipeline_model` in `arch.py`. Only needed when the model requires custom
+  serving behavior beyond the shared role-registered decoder path
+  (`modules={GraphRole.DECODER: ...}`). Start from the
+  [ModuleV3 pipeline model base][m3-base] or a copy of the reference
+  architecture's pipeline model, and override the parts that differ.
+- `batch_processor.py` (optional): batch processor that prepares model inputs
+  for each scheduled batch and declares the input types your module compiles
+  against. Role-registered decoders use MAX's built-in batching and don't need
+  one. A custom pipeline model does: the pipeline model base ships no batch
+  processor, so register one through the
+  [`batching`](/api/python/generated/max.pipelines.lib.registry.SupportedArchitecture/#max.pipelines.lib.registry.SupportedArchitecture.batching)
+  field in `arch.py` (a family's processor when batching matches an existing
+  family, your own `batch_processor.py` when it doesn't), or set
+  `batch_processor_cls` on the model. See
+  [input preparation for a batch processor](/develop/pipelines/#delegate-input-preparation-to-a-batch-processor).
 
 The following sections describe how each component works and whether it
 needs customization.
@@ -219,7 +227,8 @@ Choose a reference by its structural features:
   after each sublayer, and alternates local and global attention.
 - [Phi-3](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/phi3_modulev3):
   Use when your checkpoint stores fused `qkv_proj` and `gate_up_proj` weights.
-  It subclasses the Llama 3 pipeline model and adds only a weight adapter.
+  It registers `Llama3Decoder` through `modules={GraphRole.DECODER: ...}` and
+  adds its own weight adapter and tokenizer.
 - [GPT-OSS](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/gpt_oss_modulev3):
   Use when your model routes tokens to sparse Mixture-of-Experts (MoE) layers.
 - [DeepSeek-V2](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/deepseekV2_modulev3):
@@ -361,9 +370,12 @@ and `forward()` computes the logits as `h @ self.embed_tokens.weight.T`. If the
 checkpoint still stores an `lm_head.weight` entry, the entry matches no
 parameter, and `compile()` leaves it out.
 
-Renaming is the most common transformation needed in a weight adapter. You
-might also need to cast dtypes, drop weights the module doesn't use, and
-transform tensor layouts. To learn how to implement these transformations, see
+Renaming is the most common transformation needed in a weight adapter. When
+key renames are all your checkpoint needs, declare `weight_rules` with
+`use_weight_rules=True` in `arch.py` (as `olmo3` and `llama3_modulev3` do)
+instead of writing a Python adapter function. You might also need to cast
+dtypes, drop weights the module doesn't use, and transform tensor layouts. To
+learn how to implement both `weight_rules` and weight adapters, see
 [Write a weight adapter](/develop/weight-adapters/).
 
 :::note FP8 and FP4 checkpoints
@@ -708,20 +720,22 @@ more. Set `name` to the `architectures[0]` value from your model's
 
 <!-- invisible-code-block: python
 from max.pipelines.architectures.llama3_modulev3 import weight_adapters
+from max.pipelines.architectures.llama3_modulev3.batch_processor import (
+    Llama3ModuleV3BatchProcessor,
+)
 fake_module("yourpkg.weight_adapters", **vars(weight_adapters))
+fake_module("yourpkg.batch_processor", YourBatchProcessor=Llama3ModuleV3BatchProcessor)
 __name__ = "yourpkg.arch"
 -->
 
 ```python title="arch.py"
 from max.graph.weights import WeightsFormat
-from max.pipelines.architectures.llama3_modulev3.batch_processor import (
-    Llama3ModuleV3BatchProcessor,
-)
 from max.pipelines.context import TextContext
 from max.pipelines.lib import SupportedArchitecture, TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
 
 from . import weight_adapters
+from .batch_processor import YourBatchProcessor
 from .model import YourModel
 from .model_config import YourConfig
 
@@ -730,6 +744,7 @@ your_model_arch = SupportedArchitecture(
     example_repo_ids=["your-org/your-model"],
     task=PipelineTask.TEXT_GENERATION,
     pipeline_model=YourModel,
+    batching=YourBatchProcessor,
     config=YourConfig,
     default_encoding=YourConfig.DEFAULT_ENCODING,
     supported_encodings=YourConfig.SUPPORTED_ENCODINGS,
@@ -739,8 +754,6 @@ your_model_arch = SupportedArchitecture(
     weight_adapters={
         WeightsFormat.safetensors: weight_adapters.convert_safetensor_state_dict,
     },
-    # Reuse the Llama 3 family's batch processor.
-    batching=Llama3ModuleV3BatchProcessor,
     multi_gpu_supported=False,
     supports_overlap_scheduler=False,
     supports_device_graph_capture=False,
@@ -751,6 +764,14 @@ your_model_arch = SupportedArchitecture(
 fake_module("yourpkg.arch", your_model_arch=your_model_arch)
 assert your_model_arch.pipeline_model is YourModel
 -->
+
+If your decoder implements the role contract (`Module[[DecoderInputs],
+DecoderOutputs]`, as `Olmo3` does above), you can skip `model.py` and
+`batch_processor.py`. Register `modules={GraphRole.DECODER: YourDecoder}`
+(importing `GraphRole` from `max.pipelines.lib`) instead of `pipeline_model`
+and `batching`, and MAX builds the pipeline around your module. Keep a custom
+pipeline model when your architecture needs serving behavior the shared
+decoder path doesn't provide.
 
 After you create a `SupportedArchitecture` instance, expose it through your
 package's `__init__.py` so MAX can register it when serving:

@@ -62,7 +62,7 @@ from builtin_kernels.qaic.qshmem_sp import (
     sp_rows,
     sp_valid_rows,
 )
-from builtin_kernels.qaic.utils import DMAOps
+from qaic_std.dma import DMAOps
 
 from qshmem_test_utils import ep_add_expert_ids, qshmem_test_has_devices
 

@@ -51,7 +51,8 @@ from qaic_std.target import (
 from qaic_std.vtcm import VTCMAllocator
 
 from ..softmax.reduce import reduce_add
-from ..utils import DMAOps, extract_word, fmac_sf_hf, splat_word_hf
+from ..utils import extract_word, fmac_sf_hf, splat_word_hf
+from qaic_std.dma import DMAOps
 from .common import NUM_COMPUTE_THREADS
 
 comptime F16Ptr = Pointer[Float16, MutUnsafeAnyOrigin]
@@ -202,7 +203,7 @@ def absorb_q_body[
             base,
             0,
         )
-        var handle = DMAOps.submit_2d(
+        var handle = DMAOps.submit_2d_unsafe(
             UInt32(tid),
             head_rows.unsafe_bitcast[UInt8](),
             bufs[0],
@@ -221,7 +222,7 @@ def absorb_q_body[
         for c in range(chunks):
             var next: UInt32 = 0
             if c + 1 < chunks:
-                next = DMAOps.submit_2d(
+                next = DMAOps.submit_2d_unsafe(
                     UInt32(tid),
                     head_rows.unsafe_offset(
                         (c + 1) * _Q_CHUNK_ROWS * latent

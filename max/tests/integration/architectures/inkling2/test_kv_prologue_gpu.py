@@ -108,14 +108,14 @@ def _bf16(x: np.ndarray) -> np.ndarray:
     return bfloat16_as_uint16_to_float32(bits)
 
 
-def _ulps(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Distance in bfloat16 ulps between two arrays of bfloat16 values."""
+def _ulps_u16(a_bits: np.ndarray, b_bits: np.ndarray) -> np.ndarray:
+    """Distance in bfloat16 ulps between two uint16 arrays of bfloat16 bits."""
 
-    def ordered(x: np.ndarray) -> np.ndarray:
-        bits = float32_to_bfloat16_as_uint16(x).astype(np.int64)
-        return np.where(bits & 0x8000, -(bits & 0x7FFF), bits)
+    def ordered(bits: np.ndarray) -> np.ndarray:
+        signed = bits.astype(np.int32)
+        return np.where(signed & 0x8000, -(signed & 0x7FFF), signed)
 
-    return np.abs(ordered(a) - ordered(b))
+    return np.abs(ordered(a_bits) - ordered(b_bits))
 
 
 class _BothPaths(Module[..., Tensor]):
@@ -260,10 +260,17 @@ def _to_bf16_buffer(x: np.ndarray, device: Accelerator) -> Buffer:
     return Buffer.from_numpy(bits).view(DType.bfloat16).to(device)
 
 
-def _read_bf16(buf: Buffer) -> np.ndarray:
-    return bfloat16_as_uint16_to_float32(
-        buf.to(CPU()).view(DType.uint16).to_numpy()
+def _read_bf16_bits(buf: Buffer) -> np.ndarray:
+    return buf.to(CPU()).view(DType.uint16).to_numpy()
+
+
+def _pages_for(prompt_lens: list[int], cache_lengths: list[int]) -> int:
+    """A small page pool sized to the case, with spare sentinel pages."""
+    needed = sum(
+        (c + n + PAGE_SIZE - 1) // PAGE_SIZE
+        for c, n in zip(cache_lengths, prompt_lens, strict=True)
     )
+    return min(TOTAL_PAGES, max(16, needed + 16))
 
 
 def _run(
@@ -283,33 +290,36 @@ def _run(
     rows = sum(prompt_lens)
     kv_params = _kv_params(heads, head_dim)
     kv_dim = heads * head_dim
+    total_pages = _pages_for(prompt_lens, cache_lengths)
 
     def cache() -> KVCacheInputsPerDevice[Buffer, Buffer]:
         return paged_kv_cache_inputs(
             kv_params,
             prompt_lens,
             cache_lengths=cache_lengths,
-            total_num_pages=TOTAL_PAGES,
+            total_num_pages=total_pages,
         )
 
     # Pages handed out out of order, so a store that ignores the lookup table
     # lands on the wrong page.
     want_kv, got_kv = cache(), cache()
     lut = want_kv.lookup_table.to(CPU()).to_numpy()
-    perm = rng.permutation(TOTAL_PAGES).astype(np.uint32)
+    # Draw from TOTAL_PAGES so the downstream RNG stream for test inputs stays
+    # identical regardless of the per-case page pool size.
+    full_perm = rng.permutation(TOTAL_PAGES).astype(np.uint32)
+    perm = full_perm[full_perm < total_pages]
     lut = np.where(
-        lut < TOTAL_PAGES, perm[np.minimum(lut, TOTAL_PAGES - 1)], lut
+        lut < total_pages, perm[np.minimum(lut, total_pages - 1)], lut
     ).astype(np.uint32)
     # Every cache element starts as a sentinel no store writes, so a write
     # anywhere, including a legitimate zero, is visible.
     blocks_shape = want_kv.kv_blocks.shape
+    sentinel_blocks = np.full(blocks_shape, _SENTINEL, np.uint16)
     want_kv, got_kv = (
         dataclasses.replace(
             kv,
             lookup_table=Buffer.from_numpy(lut).to(device),
-            kv_blocks=Buffer.from_numpy(
-                np.full(blocks_shape, _SENTINEL, np.uint16)
-            )
+            kv_blocks=Buffer.from_numpy(sentinel_blocks)
             .view(DType.bfloat16)
             .to(device),
         )
@@ -358,30 +368,39 @@ def _run(
     ]
     model(*(Tensor(storage=b) for b in buffers))
 
-    want_blocks = _read_bf16(want_kv.kv_blocks)
-    got_blocks = _read_bf16(got_kv.kv_blocks)
+    want_blocks = _read_bf16_bits(want_kv.kv_blocks)
+    got_blocks = _read_bf16_bits(got_kv.kv_blocks)
     case = (
         f"heads={heads}x{head_dim} prompt_lens={prompt_lens}"
         f" cache_lengths={cache_lengths}"
     )
-    sentinel = bfloat16_as_uint16_to_float32(np.array([_SENTINEL], np.uint16))
-    written = want_blocks != sentinel
+    written = want_blocks != _SENTINEL
     others = [i for i in range(CACHE_LAYERS) if i != CACHE_LAYER]
     counts = [
-        int((b[:, :, CACHE_LAYER] != sentinel).sum())
+        int((b[:, :, CACHE_LAYER] != _SENTINEL).sum())
         for b in (want_blocks, got_blocks)
     ]
     assert counts == [2 * rows * kv_dim] * 2, f"{case}: {counts}"
     assert not written[:, :, others].any(), case
     for plane, name in ((0, "K"), (1, "V")):
-        ulps = _ulps(got_blocks[:, plane], want_blocks[:, plane])
+        got_plane = got_blocks[:, plane]
+        want_plane = want_blocks[:, plane]
+        diff = got_plane != want_plane
         mask = written[:, plane]
+        written_count = int(mask.sum())
+        if diff.any():
+            diff_ulps = _ulps_u16(got_plane[diff], want_plane[diff])
+            worst_ulp = int(diff_ulps.max())
+            identical_written = written_count - int((diff & mask).sum())
+        else:
+            worst_ulp = 0
+            identical_written = written_count
         print(
-            f"{case} {name}: max {ulps.max()} ulp,"
-            f" {int((ulps[mask] == 0).sum())}/{int(mask.sum())} written"
+            f"{case} {name}: max {worst_ulp} ulp,"
+            f" {identical_written}/{written_count} written"
             " values bit-identical"
         )
-        assert ulps.max() <= max_ulp, f"{case} {name}: {ulps.max()} ulp"
+        assert worst_ulp <= max_ulp, f"{case} {name}: {worst_ulp} ulp"
     for i, name in enumerate("KV"):
         want = ring_bufs[i].to(CPU()).to_numpy()
         got = ring_bufs[2 + i].to(CPU()).to_numpy()

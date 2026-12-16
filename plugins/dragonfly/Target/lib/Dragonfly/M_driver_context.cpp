@@ -53,7 +53,11 @@ M_driver_status_t M_driver_copy_to_device_sync(M_driver_context_t context,
                                                const void *src) {
   if (context == nullptr)
     return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (dst == nullptr || dst->memory == nullptr)
+  if (dst == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   if (src == nullptr)
     return M_DRIVER_STATUS_INVALID_ARG;
@@ -68,7 +72,11 @@ M_driver_status_t M_driver_copy_from_device_sync(M_driver_context_t context,
                                                  M_driver_memory_view_t src) {
   if (context == nullptr)
     return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (src == nullptr || src->memory == nullptr)
+  if (src == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (src->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (src->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   if (dst == nullptr)
     return M_DRIVER_STATUS_INVALID_ARG;
@@ -83,6 +91,10 @@ M_driver_status_t M_driver_copy_intra_device_sync(M_driver_context_t context,
                                                   M_driver_memory_view_t src) {
   if (context == nullptr)
     return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (dst == nullptr || src == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
   if (M_driver_status_t status = waitForDispatches(context);
       status != M_DRIVER_STATUS_SUCCESS)
     return status;
@@ -96,6 +108,10 @@ M_driver_status_t M_driver_copy_inter_device_sync(
     M_driver_memory_view_t src, M_driver_context_t src_context) {
   if (context == nullptr || src_context == nullptr)
     return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (dst == nullptr || src == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
   // Each side's queue may still be writing `src` or reading `dst`.
   if (M_driver_status_t status = waitForDispatches(src_context);
       status != M_DRIVER_STATUS_SUCCESS)
@@ -148,7 +164,11 @@ M_driver_status_t M_driver_fill_sync(M_driver_context_t context,
     return M_DRIVER_STATUS_BAD_CONTEXT;
   if (value_size != 1 && value_size != 2 && value_size != 4 && value_size != 8)
     return M_DRIVER_STATUS_INVALID_ARG;
-  if (dst == nullptr || dst->memory == nullptr)
+  if (dst == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   if (dst->size % value_size != 0)
     return M_DRIVER_STATUS_INVALID_ARG;

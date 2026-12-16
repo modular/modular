@@ -75,6 +75,7 @@ from max.pipelines.lib.module_registration import (
     _max_canvas_batch,
     _registered_weight_naming,
     _returned_types,
+    _stage_layer_adapter,
     bind_decoder_scratch,
     consumes_vision,
     decoder_input_types,
@@ -893,6 +894,60 @@ def test_rules_name_each_role_as_it_takes_its_weights() -> None:
         PreparedCheckpointConfig, modules, ToyVisionBatchProcessor
     )
     assert _registered_weight_naming(prepared, rules) == {}
+
+
+class StageNamedDecoder(PlainDecoder):
+    stage_layer_prefix: ClassVar[str] = "layers."
+
+
+def test_a_stage_names_its_layers_from_zero() -> None:
+    rules = WeightTransform([WeightRenaming(r"^lm\.", "language_model.")])
+    cls = module_pipeline_model(
+        SplitCheckpointConfig, ((GraphRole.DECODER, StageNamedDecoder),), None
+    )
+    stage = PipelineStage(1, 3, range(4, 6))
+    adapter = _stage_layer_adapter(cls, rules, stage)
+    assert isinstance(adapter, WeightTransform)
+    names = (
+        "lm.layers.4.w",
+        "lm.layers.5.w",
+        "lm.layers.0.w",
+        "lm.layers.10.w",
+        "lm.norm.w",
+    )
+    checkpoint = {
+        name: WeightData.from_numpy(np.zeros(1, np.float32), name)
+        for name in names
+    }
+    # The checkpoint's own layer 0 belongs to another stage, so the stage's
+    # layer 4 takes its name without a collision.
+    assert sorted(adapter.apply_data(checkpoint)) == [
+        "language_model.layers.0.w",
+        "language_model.layers.1.w",
+        "language_model.norm.w",
+    ]
+    # The export names the stage's weights with the same rules.
+    (entry,) = _registered_weight_naming(cls, adapter)[GraphRole.DECODER]
+    assert sorted(entry.transform.apply_data(checkpoint)) == [
+        "layers.0.w",
+        "layers.1.w",
+        "norm.w",
+    ]
+
+
+def test_only_a_stage_of_a_decoder_that_asks_renames_its_layers() -> None:
+    rules = WeightTransform([WeightRenaming(r"^lm\.", "language_model.")])
+    named = module_pipeline_model(
+        SplitCheckpointConfig, ((GraphRole.DECODER, StageNamedDecoder),), None
+    )
+    plain = module_pipeline_model(
+        SplitCheckpointConfig, ((GraphRole.DECODER, PlainDecoder),), None
+    )
+    stage = PipelineStage(1, 3, range(4, 6))
+    assert _stage_layer_adapter(named, rules, None) is rules
+    assert _stage_layer_adapter(plain, rules, stage) is rules
+    with pytest.raises(ValueError, match="loads through weight rules"):
+        _stage_layer_adapter(named, None, stage)
 
 
 def test_a_deployment_config_applies_no_runtime_by_default() -> None:

@@ -256,6 +256,7 @@ modular_py_test(
     name = "test_per_row_verify",
     size = "medium",
     srcs = ["test_per_row_verify.py"],
+    shard_count = 3,
     deps = [
         ":tiny_config",
         "//max/python/max:tensor",

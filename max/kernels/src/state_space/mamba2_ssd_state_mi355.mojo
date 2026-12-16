@@ -30,7 +30,7 @@ S^T[n, p] += B^T (w x) with 16x16x32 bf16 MFMAs whose operands are read
 token-major with `ds_read_tr16_b64`; w scales x's fragments in fp32 before
 they round to bf16. A lane stores 16 contiguous bytes of S.
 
-This is the Moka component `Kernels/test/gpu/Moka/amd/moka_amd/kernels/
+This is the Moka component `Kernels/moka/backends/amd/moka_amd/kernels/
 ssd_varlen.mojo` (`ssd_state_amd_plan`), statement for statement, with no
 Moka in it.
 """

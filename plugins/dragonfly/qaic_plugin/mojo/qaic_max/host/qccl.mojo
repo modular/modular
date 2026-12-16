@@ -79,7 +79,7 @@ from qaic_std._qaic_dynload import _get_qaic_function
 
 @inline(.always)
 def qaic_jit_semaphore_create(init_value: UInt64) raises -> QAicSemaphore:
-    """Create a JIT semaphore with the given initial value.
+    """Creates a JIT semaphore with the given initial value.
 
     Args:
         init_value: Initial semaphore value.
@@ -108,7 +108,7 @@ def qaic_jit_semaphore_create(init_value: UInt64) raises -> QAicSemaphore:
 
 @inline(.always)
 def qaic_jit_semaphore_free(sem: QAicSemaphore) raises:
-    """Release a JIT semaphore.
+    """Releases a JIT semaphore.
 
     Args:
         sem: Semaphore to release.
@@ -132,7 +132,7 @@ def qaic_jit_semaphore_wait(
     check: UInt32,
     value: UInt64,
 ) raises:
-    """Block until a semaphore satisfies the given predicate.
+    """Blocks until a semaphore satisfies the given predicate.
 
     Equivalent to `qaicJitSemaphoreWaitTimeout(&{sem,check,value}, NULL)` —
     blocks indefinitely.
@@ -240,7 +240,7 @@ def qaic_collective_stream(ctx: DeviceContext) raises -> QAicStream:
 def qaic_register_collective_wait(
     ctx: DeviceContext,
 ) raises -> Tuple[QAicSemaphore, UInt64]:
-    """Arm a device-side consumer wait for a collective's completion.
+    """Arms a device-side consumer wait for a collective's completion.
 
     Reserves the next collective-completion slot and arms the next main-stream
     submission to wait for the returned semaphore to reach `target`. Pass
@@ -285,7 +285,7 @@ def qaic_register_collective_wait(
 
 @inline(.always)
 def qccl_get_unique_id() raises -> QAicQcclUniqueId:
-    """Generate a fresh QCCL unique ID for communicator initialization.
+    """Generates a fresh QCCL unique ID for communicator initialization.
 
     The returned 128-byte ID must be shared (out-of-band) with every rank that
     will participate in the same communicator before they call
@@ -316,7 +316,7 @@ def qccl_comm_init_rank(
     rank: UInt32,
     n_ranks: UInt32,
 ) raises -> QAicQcclComm:
-    """Initialize this rank's QCCL communicator.
+    """Initializes this rank's QCCL communicator.
 
     Blocking collective: every rank in the communicator must call this with
     matching `unique_id` and `n_ranks` and a distinct `rank` before any of
@@ -361,7 +361,7 @@ def qccl_comm_init_rank(
 
 @inline(.always)
 def qccl_comm_destroy(comm: QAicQcclComm) raises:
-    """Destroy a QCCL communicator.
+    """Destroys a QCCL communicator.
 
     Args:
         comm: Communicator handle to destroy.
@@ -396,7 +396,7 @@ def qccl_send(
     wait_list: Optional[Pointer[QAicSemaphoreWaitList, ImmAnyOrigin]],
     signal_list: Optional[Pointer[QAicSemaphoreSignalList, ImmAnyOrigin]],
 ) raises:
-    """Send `num_elements` of `element_data_type` from `src_buf` to `dst_rank`.
+    """Sends `num_elements` of `element_data_type` from `src_buf` to `dst_rank`.
 
     Pass an empty `Optional` for `wait_list` / `signal_list` to skip semaphore
     plumbing.
@@ -455,7 +455,7 @@ def qccl_recv(
     wait_list: Optional[Pointer[QAicSemaphoreWaitList, ImmAnyOrigin]],
     signal_list: Optional[Pointer[QAicSemaphoreSignalList, ImmAnyOrigin]],
 ) raises:
-    """Receive `num_elements` of `element_data_type` into `dst_buf` from
+    """Receives `num_elements` of `element_data_type` into `dst_buf` from
     `src_rank`. See `qccl_send` for parameter semantics.
     """
     _checked(
@@ -572,7 +572,7 @@ def qccl_broadcast(
     wait_list: Optional[Pointer[QAicSemaphoreWaitList, ImmAnyOrigin]],
     signal_list: Optional[Pointer[QAicSemaphoreSignalList, ImmAnyOrigin]],
 ) raises:
-    """Broadcast `src_buf` from `root` rank to every rank's `dst_buf`."""
+    """Broadcasts `src_buf` from `root` rank to every rank's `dst_buf`."""
     _checked(
         _get_qaic_function[
             "AsyncRT_DeviceContext_qaic_qcclBroadcast",

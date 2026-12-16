@@ -644,6 +644,8 @@ TEST_F(TemplateDriverStubTest, StubsRejectNullHandles) {
                 memory_property(nullptr, nullptr, nullptr));
   EXPECT_STATUS(M_DRIVER_STATUS_BAD_MEMORY,
                 copy_to_device_sync(ctx, &nullMemoryView, host));
+  EXPECT_STATUS(M_DRIVER_STATUS_BAD_MEMORY,
+                copy_to_device_sync(ctx, nullptr, host));
 
   EXPECT_STATUS(M_DRIVER_STATUS_BAD_QUEUE, queue_destroy(ctx, nullptr));
   EXPECT_STATUS(M_DRIVER_STATUS_BAD_QUEUE, queue_synchronize(nullptr));
@@ -678,7 +680,6 @@ TEST_F(TemplateDriverStubTest, StubsRejectNullOutPointersAndBadArguments) {
   EXPECT_STATUS(I, context_create(dev, nullptr));
   EXPECT_STATUS(I, context_get_current_driver_context(ctx, nullptr));
   EXPECT_STATUS(I, context_memory_info(ctx, &u64Out, nullptr));
-  EXPECT_STATUS(I, copy_to_device_sync(ctx, nullptr, host));
   EXPECT_STATUS(I, copy_from_device_sync(ctx, nullptr, &view));
   EXPECT_STATUS(I, fill_sync(ctx, &view, 0, 3));
 

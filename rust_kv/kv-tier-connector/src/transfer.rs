@@ -54,6 +54,15 @@ impl Counter {
         self.inner.complete.load(Ordering::Acquire)
     }
 
+    /// Reports `count` blocks past the device-gating stage, for a copy that
+    /// landed a run of them at once.
+    pub fn mark(&self, count: usize) {
+        let prev = self.inner.done.fetch_add(count, Ordering::AcqRel);
+        if prev + count >= self.inner.total {
+            self.inner.complete.store(true, Ordering::Release);
+        }
+    }
+
     /// Reports one block past the device-gating stage.
     pub fn mark_one(&self) {
         let prev = self.inner.done.fetch_add(1, Ordering::AcqRel);
@@ -75,6 +84,16 @@ mod tests {
         c.mark_one();
         assert!(!c.is_complete());
         c.mark_one();
+        assert!(c.is_complete());
+    }
+
+    #[test]
+    fn counter_marks_a_landed_run_at_once() {
+        let c = Counter::new(5);
+        c.mark(2);
+        c.mark(2);
+        assert!(!c.is_complete());
+        c.mark(1);
         assert!(c.is_complete());
     }
 

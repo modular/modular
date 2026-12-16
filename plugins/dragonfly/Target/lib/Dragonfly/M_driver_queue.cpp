@@ -120,12 +120,14 @@ M_driver_status_t M_driver_queue_copy_to_device(M_driver_queue_t queue,
                                                 const void *src) {
   if (queue == nullptr)
     return M_DRIVER_STATUS_BAD_QUEUE;
-  if (dst == nullptr || dst->memory == nullptr)
+  if (dst == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   if (!viewInBounds(dst))
     return M_DRIVER_STATUS_INVALID_ARG;
-  if (dst->size == 0)
-    return M_DRIVER_STATUS_SUCCESS;
   if (M_driver_status_t status = orderHostWrite(queue, dst, src, dst->size);
       status != M_DRIVER_STATUS_SUCCESS)
     return status;
@@ -140,12 +142,14 @@ M_driver_status_t M_driver_queue_copy_from_device(M_driver_queue_t queue,
                                                   M_driver_memory_view_t src) {
   if (queue == nullptr)
     return M_DRIVER_STATUS_BAD_QUEUE;
-  if (src == nullptr || src->memory == nullptr)
+  if (src == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (src->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (src->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   if (!viewInBounds(src))
     return M_DRIVER_STATUS_INVALID_ARG;
-  if (src->size == 0)
-    return M_DRIVER_STATUS_SUCCESS;
   if (isPinned(src)) {
     // Host to host: only deferred copies into either side order it.
     if (M_driver_status_t status =
@@ -166,8 +170,11 @@ M_driver_status_t M_driver_queue_copy_intra_device(M_driver_queue_t queue,
                                                    M_driver_memory_view_t src) {
   if (queue == nullptr)
     return M_DRIVER_STATUS_BAD_QUEUE;
-  if (dst == nullptr || src == nullptr || dst->memory == nullptr ||
-      src->memory == nullptr)
+  if (dst == nullptr || src == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr || src->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   if (!viewInBounds(dst) || !viewInBounds(src))
     return M_DRIVER_STATUS_INVALID_ARG;
@@ -200,18 +207,20 @@ M_driver_status_t M_driver_queue_copy_inter_device(
     return M_DRIVER_STATUS_BAD_QUEUE;
   if (src_context == nullptr)
     return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (dst == nullptr || src == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
   // A copy between two SoCs' device buffers runs on both streams.
   M_driver_queue *srcQueue = src_context->liveQueue();
   if (M_driver_queue::asyncHostCopies() && srcQueue != nullptr &&
       srcQueue != queue &&
       src_context->device.qaicId() != queue->ctx->device.qaicId() &&
-      dst != nullptr && src != nullptr && dst->memory != nullptr &&
-      src->memory != nullptr && !isPinned(dst) && !isPinned(src) &&
-      dst->memory->buf != nullptr && src->memory->buf != nullptr) {
+      dst->memory != nullptr && src->memory != nullptr && !isPinned(dst) &&
+      !isPinned(src) && dst->memory->buf != nullptr &&
+      src->memory->buf != nullptr) {
     if (dst->size != src->size || !viewInBounds(dst) || !viewInBounds(src))
       return M_DRIVER_STATUS_INVALID_ARG;
-    if (dst->size == 0)
-      return M_DRIVER_STATUS_SUCCESS;
     return queue->copyFromQueue(srcQueue, src->memory->buf, bufOffset(src),
                                 dst->memory->buf, bufOffset(dst), dst->size);
   }
@@ -227,7 +236,11 @@ M_driver_status_t M_driver_queue_copy_inter_device(
 M_driver_status_t M_driver_queue_set_memory(M_driver_queue_t queue,
                                             M_driver_memory_view_t dst,
                                             uint8_t value) {
-  if (dst == nullptr || dst->memory == nullptr)
+  if (dst == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   if (M_driver_status_t status = orderHostWrite(queue, dst);
       status != M_DRIVER_STATUS_SUCCESS)
@@ -242,7 +255,11 @@ M_driver_status_t M_driver_queue_fill(M_driver_queue_t queue,
   // a whole multiple of it.
   if (value_size != 1 && value_size != 2 && value_size != 4 && value_size != 8)
     return M_DRIVER_STATUS_INVALID_ARG;
-  if (dst == nullptr || dst->memory == nullptr)
+  if (dst == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   if (dst->size % value_size != 0)
     return M_DRIVER_STATUS_INVALID_ARG;

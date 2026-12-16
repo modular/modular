@@ -15,9 +15,9 @@ package(
         name = stem + "_mef",
         srcs = [stem + ".mlir"],
         outs = [stem + ".mef"],
-        cmd = "$(location //MLRT/tools/GraphRT/mef-translate) " +
+        cmd = "$(execpath //MLRT/tools/GraphRT/mef-translate) " +
               "-export-mef -allow-unregistered-dialect " +
-              "$(location {}.mlir) -o $(location {}.mef)".format(stem, stem),
+              "$(execpath {}.mlir) -o $(execpath {}.mef)".format(stem, stem),
         tools = ["//MLRT/tools/GraphRT/mef-translate"],
     )
     for stem in [

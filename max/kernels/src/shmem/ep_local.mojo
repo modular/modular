@@ -254,7 +254,7 @@ struct LocalDispatchTables[
     Each method is one phase of the dispatch, run by every thread of a CTA of
     `_EP_SELF_THREADS`; the caller meets the CTA between phases. No method
     waits on another thread. `ep_local_dispatch`'s kernel and the dispatch's
-    Moka component (`Kernels/test/gpu/Moka/kernels/ep/`) call these phases.
+    Moka component (`Kernels/moka/kernels/moka_ep/`) call these phases.
     The kernel writes the scale offsets through its format's
     `pad_expert_offsets` and the component through `scale_offsets`; the
     component's test holds the two bit for bit.

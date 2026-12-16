@@ -50,12 +50,8 @@ from ._device import DRAGONFLY
 from .declarative import LaunchConfig
 from .fused_token_sampling import _NUM_COMPUTE_THREADS, _W, _work_split
 from .reduce import _reduce_view
-from .utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    global_barrier,
-    monotone_key,
-)
+from .utils import DRAGONFLY_NUM_CORES, global_barrier, monotone_key
+from qaic_std.dma import DMAOps
 
 comptime _slots = DRAGONFLY_NUM_CORES * _NUM_COMPUTE_THREADS
 """Compute threads in one launch, each with its own scratch slot per row."""

@@ -174,9 +174,12 @@ modular_py_test(
     imports = ["."],
     per_test_shard_count = {
         "test_conv_gpu.py": 2,
-        "test_mx_dequant_gpu.py": 4,
     },
     precompile_mefs = True,
+    precompile_shards = {
+        "test_mx_dequant_gpu.py": 9,
+        "test_nvfp4_dequant_gpu.py": 5,
+    },
     tags = [
         "gpu",
     ],
@@ -666,6 +669,7 @@ modular_py_test(
     },
     gpu_constraints = ["//:b200_gpu"],
     precompile_mefs = True,
+    precompile_shards = 6,
     tags = [
         "gpu",
     ],

@@ -21,7 +21,7 @@ from qaic_std.sync import _relax, _syncht
 from qaic_std.target import HVX_VECTOR_SIZE
 
 from ..glm53.layer_common import U8Ptr
-from ..utils import DMAOps
+from qaic_std.dma import DMAOps
 
 comptime LS_LINE: Int = HVX_VECTOR_SIZE
 """Bytes of one flag line."""

@@ -296,4 +296,31 @@ kgen.func @struct_replace_inner_padded(
     : !kgen.struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)>
 }
 
+// A bool field has its memory type, `i8`.
+// CHECK-LABEL: @struct_bool_field
+// CHECK-SAME: !llvm.struct<(i32, i8)>
+kgen.func @struct_bool_field(%a: !kgen.scalar<si32>, %b: !kgen.scalar<bool>,
+                             %s: !kgen.struct<(scalar<si32>, scalar<bool>)>)
+    -> !kgen.scalar<bool> {
+  // CHECK: %[[B:.*]] = llvm.zext %arg1 : i1 to i8
+  // CHECK: llvm.insertvalue %[[B]], %{{.*}}[1] : !llvm.struct<(i32, i8)>
+  %0 = kgen.struct.create(%a, %b) : !kgen.struct<(scalar<si32>, scalar<bool>)>
+  // CHECK: %[[R:.*]] = llvm.zext %arg1 : i1 to i8
+  // CHECK: %[[S:.*]] = llvm.insertvalue %[[R]], %arg2[1] : !llvm.struct<(i32, i8)>
+  %1 = kgen.struct.replace %b, %s[1] : !kgen.struct<(scalar<si32>, scalar<bool>)>
+  // CHECK: %[[BYTE:.*]] = llvm.extractvalue %[[S]][1] : !llvm.struct<(i32, i8)>
+  // CHECK: llvm.trunc %[[BYTE]] overflow<nuw> : i8 to i1
+  %2 = kgen.struct.extract %1[1] : !kgen.struct<(scalar<si32>, scalar<bool>)>
+  hlcf.return %2 : !kgen.scalar<bool>
+}
+
+// CHECK-LABEL: @struct_bool_field_constant
+kgen.func @struct_bool_field_constant() -> !kgen.struct<(scalar<si32>, scalar<bool>)> {
+  // CHECK: %[[TRUE:.*]] = llvm.mlir.constant(true) : i1
+  // CHECK: %[[B:.*]] = llvm.zext %[[TRUE]] : i1 to i8
+  // CHECK: llvm.insertvalue %[[B]], %{{.*}}[1] : !llvm.struct<(i32, i8)>
+  %0 = kgen.param.constant: struct<(scalar<si32>, scalar<bool>)> = <{ 7, true }>
+  hlcf.return %0 : !kgen.struct<(scalar<si32>, scalar<bool>)>
+}
+
 }

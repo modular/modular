@@ -23,7 +23,7 @@ from std.collections import Optional, OptionalReg
 from std.math import abs, align_up, ceildiv
 from std.memory import bitcast
 
-from std.sys import simd_width_of, size_of
+from std.sys import get_defined_int, simd_width_of, size_of
 from std.sys.info import align_of
 
 from max.algorithm.functional import _elementwise_impl_gpu
@@ -61,7 +61,7 @@ from layout.layout import ComptimeInt, RowMajorLayout
 from linalg.bmm import _batched_matmul_gpu, batched_matmul_dynamic_scaled_fp8
 from linalg.matmul import matmul
 from std.utils.index import StaticTuple
-from std.utils.numerics import get_accum_type
+from std.utils.numerics import get_accum_type, nan
 from linalg.fp8_quantization import (
     matmul_dynamic_scaled_fp8,
     quantize_dynamic_scaled_fp8,
@@ -1724,7 +1724,7 @@ def mla_absorb_q_core[
     bit-identical to the one a separate multiply gives. The log is read after
     the programmatic wait because an earlier launch of the step wrote it.
 
-    The staged-query kernel and its Moka component (`Kernels/test/gpu/Moka/kernels/mla/absorb_q_plan.mojo`)
+    The staged-query kernel and its Moka component (`Kernels/moka/kernels/moka_mla/absorb_q_plan.mojo`)
     both call this.
     """
     comptime assert dtype == DType.bfloat16, "the absorb role takes bf16"
@@ -3807,6 +3807,12 @@ def mla_decode_branch_fp8[
     var raw_output_buf = ctx.enqueue_create_buffer[dtype](
         seq_len * num_heads * kv_latent_dim
     )
+    # initcheck does not track the SM100 decode's TMA stores, so the quantize
+    # below reads `raw_output` as uninitialized. Under the initcheck lane's
+    # `FA4_WS_POISON`, the NaN fill silences that false report, and a row the
+    # decode fails to write reaches the output as NaN. See KERN-4148.
+    comptime if get_defined_int["FA4_WS_POISON", 0]() != 0:
+        ctx.enqueue_memset(raw_output_buf, nan[dtype]())
     var raw_output = TileTensor(
         raw_output_buf,
         row_major(seq_len, Idx[num_heads], Idx[kv_latent_dim]),

@@ -13,17 +13,19 @@
 """The norm chains folded into the fused qshmem launches, checked against the
 same launches followed by the norm as its own launch.
 
-`attn_mxfp6_decode_norm` and `ffn_mxfp6_allreduce_rank` hand-build explicit
-descriptor layouts in kernel-signature order. This test ties those layouts to the
-kernels: each case runs the folded launch and the production launch plus
+`attn_mxfp6_decode_norm`, `ffn_mxfp6_allreduce_rank`, and
+`ffn_mxfp6_batch_allreduce_rank` hand-build explicit descriptor layouts in
+kernel-signature order. This test ties those layouts to the kernels: each case
+runs the folded launch and the production launch plus
 `rms_norm_fused_residual_scale_norm` on identical inputs across four ranks,
-and requires bit-identical results on every surface either touches -- the
-reduced output, the new residual, the normed next input, and for attention
-the whole paged KV cache (and its scales on the int8 path). Both arms run the
-same kernels in the same order on the same data, so the comparison is exact.
+and compares every surface either touches -- the reduced output, the new
+residual, the normed next input, and for attention the whole paged KV cache
+(and its scales on the int8 path). Single-row arms use the same kernels and
+compare exactly. The batch FFN uses its HMX projections against separate
+decode-GEMV stages, so those comparisons use an fp16 tolerance.
 """
 
-from std.math import ceildiv
+from std.math import ceildiv, isfinite
 
 from max.gpu.host import DeviceBuffer, DeviceContext, DeviceContextArray
 
@@ -35,11 +37,13 @@ from builtin_kernels.qaic.fused_attn_mxfp6 import (
     attn_mxfp6_decode_norm,
 )
 from builtin_kernels.qaic.fused_gemv_allreduce import (
+    ffn_mxfp6_batch_allreduce_rank,
     ffn_mxfp6_allreduce_rank,
     ffn_mxfp6_kernel,
     gemv_allreduce_norm_tail,
     gemv_allreduce_rank,
 )
+from builtin_kernels.qaic.tile.batch_crouton import BATCH_CROUTON_ROWS
 from builtin_kernels.qaic.gemv_mxfp6 import (
     MXFP6_GEMV_WIN_CHUNKS,
     gemv_mxfp6_kernel,
@@ -174,15 +178,33 @@ def _compare(
     mut a: _F16Bufs,
     mut b: _F16Bufs,
     elems: Int,
+    tolerance: Bool = False,
 ) raises:
-    """Raises unless every rank's `a` and `b` agree bit for bit."""
+    """Raises unless every rank's `a` and `b` agree within the requested bar."""
     var ha = List(length=elems, fill=Float16(0))
     var hb = List(length=elems, fill=Float16(0))
     for i in range(NUM_DEVICES):
         dev_ctxs[i].enqueue_copy(ha, a[i])
         dev_ctxs[i].enqueue_copy(hb, b[i])
         dev_ctxs[i].synchronize()
-        var bad = _bitdiff(ha.unsafe_ptr(), hb.unsafe_ptr(), elems)
+        var bad = 0
+        if tolerance:
+            for j in range(elems):
+                var actual = Float32(ha[j])
+                var expected = Float32(hb[j])
+                if not isfinite(actual) or not isfinite(expected):
+                    bad += 1
+                    continue
+                var delta = actual - expected
+                var magnitude = expected
+                if delta < 0:
+                    delta = -delta
+                if magnitude < 0:
+                    magnitude = -magnitude
+                if delta > Float32(0.01) + Float32(0.01) * magnitude:
+                    bad += 1
+        else:
+            bad = _bitdiff(ha.unsafe_ptr(), hb.unsafe_ptr(), elems)
         if bad != 0:
             raise Error(
                 name,
@@ -190,7 +212,7 @@ def _compare(
                 i,
                 ": ",
                 what,
-                " differs from the separate-norm reference in ",
+                " differs from the separate-stage reference in ",
                 bad,
                 " of ",
                 elems,
@@ -649,13 +671,10 @@ def _row(
 def _check_ffn[
     hidden: Int, ffl: Int, with_norm: Bool, ROWS: Int
 ](name: String, dev_ctxs: DeviceContextArray) raises:
-    """The single-launch FFN (`ffn_mxfp6_allreduce_rank`: gate|up, barrier,
-    down, allreduce, and with `with_norm` the boundary norm) against the
-    gate|up gemv, `gemv_allreduce_rank`, and `gemv_allreduce_norm_tail` as
-    separate launches.
+    """The fused FFN rank launcher against its separate-stage reference.
 
-    With `ROWS` > 1 the single launch runs once per row, while the reference
-    runs the tail once over all rows, as the op does for M > 1.
+    Multi-row cases use the batch rank launcher, including its optional norm;
+    the reference runs the norm tail over all rows after the per-row FFNs.
     """
     comptime GU_BYTES = ceildiv(2 * ffl, TILE_ROWS) * ceildiv(
         hidden, CHUNK_K
@@ -709,6 +728,10 @@ def _check_ffn[
     var ro_r_bufs = _f16_out_bufs(dev_ctxs, ROWS * hidden)
     var no_f_bufs = _f16_out_bufs(dev_ctxs, ROWS * hidden)
     var no_r_bufs = _f16_out_bufs(dev_ctxs, ROWS * hidden)
+    comptime WORKSPACE_ELEMS = BATCH_CROUTON_ROWS * (
+        max(hidden, ffl) + max(2 * ffl, hidden) + hidden
+    )
+    var workspace_bufs = _f16_out_bufs(dev_ctxs, WORKSPACE_ELEMS)
     for i in range(NUM_DEVICES):
         dev_ctxs[i].synchronize()
 
@@ -723,6 +746,7 @@ def _check_ffn[
     var gu_r_v = _void_ptrs(gu_r_bufs)
     var ro_f_v = _void_ptrs(ro_f_bufs)
     var no_f_v = _void_ptrs(no_f_bufs)
+    var workspace_v = _void_ptrs(workspace_bufs)
     var x_p = _f16_ptrs(x_bufs)
     var res_p = _f16_ptrs(res_bufs)
     var g1_p = _f16_ptrs(g1_bufs)
@@ -762,24 +786,27 @@ def _check_ffn[
         imm wdn_v,
         imm ro_f_v,
         imm no_f_v,
+        imm workspace_v,
         imm res_v,
         imm g1_v,
         imm g2_v,
         imm ls_v,
         imm dev_ctxs,
     }:
-        for row in range(ROWS):
-            ffn_mxfp6_allreduce_rank[
-                gelu_scale=GELU_SCALE, with_norm=with_norm, num_cores=NUM_CORES
+        comptime if ROWS > 1:
+            ffn_mxfp6_batch_allreduce_rank[
+                gelu_scale=GELU_SCALE,
+                with_norm=with_norm,
+                num_cores=NUM_CORES,
             ](
-                _row(out_f_v[index], row * hidden),
-                _row(gu_f_v[index], row * 2 * ffl),
-                _row(x_v[index], row * hidden),
+                out_f_v[index],
+                gu_f_v[index],
+                x_v[index],
                 wgu_v[index],
                 wdn_v[index],
-                _row(ro_f_v[index], row * hidden),
-                _row(no_f_v[index], row * hidden),
-                _row(res_v[index], row * hidden),
+                ro_f_v[index],
+                no_f_v[index],
+                res_v[index],
                 g1_v[index],
                 g2_v[index],
                 ls_v[index],
@@ -792,7 +819,37 @@ def _check_ffn[
                 UInt32(index),
                 UInt32(NUM_DEVICES),
                 dev_ctxs[index],
+                ROWS,
+                workspace_v[index],
             )
+        else:
+            for row in range(ROWS):
+                ffn_mxfp6_allreduce_rank[
+                    gelu_scale=GELU_SCALE,
+                    with_norm=with_norm,
+                    num_cores=NUM_CORES,
+                ](
+                    _row(out_f_v[index], row * hidden),
+                    _row(gu_f_v[index], row * 2 * ffl),
+                    _row(x_v[index], row * hidden),
+                    wgu_v[index],
+                    wdn_v[index],
+                    _row(ro_f_v[index], row * hidden),
+                    _row(no_f_v[index], row * hidden),
+                    _row(res_v[index], row * hidden),
+                    g1_v[index],
+                    g2_v[index],
+                    ls_v[index],
+                    hidden,
+                    ffl,
+                    GU_BYTES,
+                    DN_BYTES,
+                    EPS,
+                    EPS,
+                    UInt32(index),
+                    UInt32(NUM_DEVICES),
+                    dev_ctxs[index],
+                )
 
     _launch_per_device[NUM_DEVICES](launch_merged, dev_ctxs, "launch_merged")
     for i in range(NUM_DEVICES):
@@ -870,14 +927,32 @@ def _check_ffn[
         dev_ctxs[i].synchronize()
 
     _compare(
-        name, "gate|up row", dev_ctxs, gu_f_bufs, gu_r_bufs, ROWS * 2 * ffl
+        name,
+        "gate|up row",
+        dev_ctxs,
+        gu_f_bufs,
+        gu_r_bufs,
+        ROWS * 2 * ffl,
+        tolerance=ROWS > 1,
     )
     _compare(
-        name, "FFN output", dev_ctxs, out_f_bufs, out_r_bufs, ROWS * hidden
+        name,
+        "FFN output",
+        dev_ctxs,
+        out_f_bufs,
+        out_r_bufs,
+        ROWS * hidden,
+        tolerance=ROWS > 1,
     )
     comptime if with_norm:
         _compare(
-            name, "residual", dev_ctxs, ro_f_bufs, ro_r_bufs, ROWS * hidden
+            name,
+            "residual",
+            dev_ctxs,
+            ro_f_bufs,
+            ro_r_bufs,
+            ROWS * hidden,
+            tolerance=ROWS > 1,
         )
         _compare(
             name,
@@ -886,6 +961,7 @@ def _check_ffn[
             no_f_bufs,
             no_r_bufs,
             ROWS * hidden,
+            tolerance=ROWS > 1,
         )
     print("PASS", name)
 
@@ -904,6 +980,7 @@ def _check_ffn[
     _ = g1_bufs^
     _ = g2_bufs^
     _ = ls_bufs^
+    _ = workspace_bufs^
     _ = wgu_bufs^
     _ = wdn_bufs^
     _ = out_f_bufs^

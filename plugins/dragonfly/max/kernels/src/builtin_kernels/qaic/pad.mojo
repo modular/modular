@@ -46,7 +46,8 @@ from qaic_std.target import (
 )
 
 from ._device import DRAGONFLY
-from .utils import DMAOps, DRAGONFLY_NUM_CORES
+from .utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 
 # Kernel arguments have a fixed size, so the per-axis values travel in arrays
 # of this length.

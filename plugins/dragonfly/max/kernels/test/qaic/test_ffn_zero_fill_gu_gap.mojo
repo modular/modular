@@ -38,7 +38,7 @@ from builtin_kernels.qaic.ffn_mega_moe.ffn_vector import (
     FFN_NUM_LANES,
     _ffn_zero_fill_gu_gap,
 )
-from builtin_kernels.qaic.utils import DMAOps
+from qaic_std.dma import DMAOps
 
 comptime LANES: Int = FFN_NUM_LANES
 comptime POISON: UInt16 = 0x5A5A

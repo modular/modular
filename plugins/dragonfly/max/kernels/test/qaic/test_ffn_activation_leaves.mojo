@@ -30,7 +30,7 @@ from builtin_kernels.qaic.ffn_mega_moe.ffn_vector import (
     FFN_NUM_LANES,
     _ffn_activation_gu_crouton,
 )
-from builtin_kernels.qaic.utils import DMAOps
+from qaic_std.dma import DMAOps
 from qaic_std.qshim import qshim_get_base_vtcm_addr
 from qaic_max.sync import sync_threads
 from qaic_std.target import npu_thread_idx

@@ -2073,33 +2073,6 @@ static TypeConvention typeConventionOf(SharedState &shared,
   return TypeConvention::MemoryOnly;
 }
 
-static TypeConvention typeConventionOf(SharedState &shared, ParamType paramType,
-                                       const Capture &capture,
-                                       ASTDecl &nestedFnDecl) {
-  // The captured value's type may have been refined in the capturing scope,
-  // wrapping the parameter reference in a `DowncastAttr` that carries the
-  // additional trait bounds (see the by-copy refinement in addCaptureValue).
-  // Strip it to recover the underlying parameter reference.
-  auto paramRef =
-      dyn_cast<ParamDeclRefAttr>(DowncastAttr::strip(paramType.getParam()));
-  if (!paramRef) {
-    shared.emitError(nestedFnDecl.getLoc(),
-                     "cannot capture " + capture.getSpelling() +
-                         " because its type is not a parameter reference.");
-    return TypeConvention::Unspecified;
-  }
-
-  if (!sugarIsa<TraitType>(paramRef.getType())) {
-    shared.emitError(nestedFnDecl.getLoc(),
-                     "cannot capture " + capture.getSpelling() +
-                         " because its type constraint is not a trait.");
-    return TypeConvention::Unspecified;
-  }
-
-  return ASTType(paramType).getRegisterPassability(nestedFnDecl.getLoc(),
-                                                   shared);
-}
-
 Value ClosureEmitter::emitClosure(ModuleASTDecl &moduleDecl,
                                   DefASTDecl &nestedFnDecl,
                                   ArrayRef<Capture> captures, Location location,
@@ -2221,9 +2194,11 @@ Value ClosureEmitter::emitClosure(ModuleASTDecl &moduleDecl,
                          "cannot capture a value of trait type yet because "
                          "existentials are not implemented.");
         return {};
-      } else if (auto paramType = sugarDynCast<ParamType>(mlirType)) {
-        updateCaptureConvention(
-            typeConventionOf(shared, paramType, capture, nestedFnDecl));
+      } else if (sugarIsa<ParamType>(mlirType)) {
+        // A dependent type can get its bounds from an associated-type witness
+        // as well as from a direct parameter reference.
+        updateCaptureConvention(ASTType(mlirType).getRegisterPassability(
+            nestedFnDecl.getLoc(), shared));
       }
       break;
     }

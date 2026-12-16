@@ -38,6 +38,7 @@ print(info)
 ```
 """
 
+from std.builtin.variadics import ParameterList
 from std.collections.string.string_span import _get_kgen_string
 from std.os import PathLike
 from std.pathlib import Path
@@ -101,7 +102,7 @@ struct CompiledFunctionInfo[
     var module_name: StaticString
     """Name of the module containing the compiled function."""
 
-    var emission_kind: StaticString
+    var emission_kind: EmissionKind
     """The emission kind the object was emitted to."""
 
     @inline(.never)
@@ -138,41 +139,143 @@ struct CompiledFunctionInfo[
         return content in String(self)
 
 
-comptime _emission_kind_asm = 0
-comptime _emission_kind_llvm = 1
-comptime _emission_kind_llvm_opt = 2
-comptime _emission_kind_object = 3
-comptime _emission_kind_llvm_bitcode = 4
-comptime _emission_kind_llvm_opt_bitcode = 5
+enum EmissionKind(Equatable, TrivialRegisterPassable, Writable):
+    """Selects the output format that `compile_info()` produces.
 
+    A string literal with the spelling that `write_to()` prints, such as
+    `"llvm-opt"`, converts implicitly to the matching case. For a spelling
+    that is a compile-time `StaticString` rather than a literal, such as one
+    read from a `-D` define, use `from_string()`.
 
-def _get_emission_kind_id[emission_kind: StaticString]() -> Int:
-    comptime assert emission_kind in [
+    Examples:
+
+    ```mojo
+    from std.compile import EmissionKind, compile_info
+
+    def my_func(x: Int) -> Int:
+        return x
+
+    var ir = compile_info[my_func, emission_kind=.llvm_opt]()
+    print(ir.emission_kind)  # llvm-opt
+    ```
+    """
+
+    # Each case's discriminant is the integer that `kgen.compile_offload` takes
+    # as its `emission_kind`, so the cases must stay in this order. Add a new
+    # case only at the end, with the next `kgen` ID.
+    case asm
+    """Assembly code."""
+    case llvm
+    """Unoptimized LLVM IR."""
+    case llvm_opt
+    """Optimized LLVM IR."""
+    case object
+    """Object code."""
+    case llvm_bitcode
+    """Unoptimized LLVM bitcode."""
+    case llvm_opt_bitcode
+    """Optimized LLVM bitcode."""
+
+    @implicit
+    def __init__(out self, name: StringLiteral):
+        """Converts a string literal to the emission kind it names.
+
+        Args:
+            name: One of `"asm"`, `"llvm"`, `"llvm-opt"`, `"object"`,
+                `"llvm-bitcode"` or `"llvm-opt-bitcode"`.
+
+        Constraints:
+            The literal must name an emission kind.
+        """
+        self = Self.from_string[StaticString(type_of(name)())]()
+
+    @staticmethod
+    def from_string[spelling: StaticString]() -> Self:
+        """Returns the emission kind that a compile-time string names.
+
+        Use this when the spelling is not a string literal, such as a value
+        read from a `-D` define.
+
+        Parameters:
+            spelling: One of `"asm"`, `"llvm"`, `"llvm-opt"`, `"object"`,
+                `"llvm-bitcode"` or `"llvm-opt-bitcode"`.
+
+        Returns:
+            The emission kind that `spelling` names.
+
+        Constraints:
+            The string must name an emission kind.
+
+        Examples:
+
+        ```mojo
+        from std.compile import EmissionKind
+        from std.sys import get_defined_string
+
+        comptime kind = EmissionKind.from_string[
+            get_defined_string["EMIT", "asm"]()
+        ]()
+        ```
+        """
+        comptime index = Self._find(spelling)
+        comptime assert index >= 0, String(
+            t"invalid emission kind '{spelling}', must be one of"
+            t" {Self._spelling_list()}"
+        )
+        return Self.__enum_init[index]()
+
+    @staticmethod
+    def _find(spelling: StaticString) -> Int:
+        comptime for i in range(Self._case_count):
+            comptime candidate = Self._spellings[i]
+            if candidate == spelling:
+                return i
+        return -1
+
+    @staticmethod
+    def _spelling_list() -> String:
+        var result = String()
+        comptime for i in range(Self._case_count):
+            if i > 0:
+                result += " or " if i == Self._case_count - 1 else ", "
+            comptime case_spelling = Self._spellings[i]
+            result += "'" + case_spelling + "'"
+        return result^
+
+    def write_to(self, mut writer: Some[Writer]):
+        """Writes the string spelling of the emission kind, such as
+        `llvm-opt`.
+
+        Args:
+            writer: The writer to write to.
+        """
+        writer.write(
+            materialize[Self._spellings]()[self._get_enum_discriminant()]
+        )
+
+    def _kgen_id(self) -> Int:
+        """Returns the integer that `kgen.compile_offload` takes as its
+        `emission_kind`.
+
+        Returns:
+            The `kgen` ID of the emission kind, which is its discriminant.
+        """
+        return self._get_enum_discriminant()
+
+    comptime _case_count = ParameterList[Self._enum_case_names]().length
+
+    # The string spelling of each case, indexed by discriminant, so its rows
+    # follow the order in which the cases are declared. A spelling is its case
+    # name with `-` in place of `_`, as `kgen` spells it, so this table is not
+    # a copy of `_enum_case_names`.
+    comptime _spellings: Array[StaticString, Self._case_count] = [
         "asm",
         "llvm",
-        "llvm-bitcode",
         "llvm-opt",
-        "llvm-opt-bitcode",
         "object",
-    ], (
-        "invalid emission kind '"
-        + emission_kind
-        + "', must be one of 'asm', 'llvm', 'llvm-opt', or 'object'"
-    )
-
-    comptime match emission_kind:
-        case "llvm":
-            return _emission_kind_llvm
-        case "llvm-bitcode":
-            return _emission_kind_llvm_bitcode
-        case "llvm-opt":
-            return _emission_kind_llvm_opt
-        case "llvm-opt-bitcode":
-            return _emission_kind_llvm_opt_bitcode
-        case "object":
-            return _emission_kind_object
-        case _:
-            return _emission_kind_asm
+        "llvm-bitcode",
+        "llvm-opt-bitcode",
+    ]
 
 
 @inline(.always)
@@ -182,7 +285,7 @@ def compile_info[
     func: FuncType,
     /,
     *,
-    emission_kind: StaticString = "asm",
+    emission_kind: EmissionKind = .asm,
     target: CompilationTarget = CompilationTarget.current(),
     compile_options: StaticString = target.default_compile_options(),
     link_options: StaticString = "",
@@ -198,11 +301,8 @@ def compile_info[
         FuncType: Type of the function to compile. Must be a trivially-copyable
             register type.
         func: The function to compile. Must match the specified `FuncType`.
-        emission_kind: The desired output format. Valid options are:
-            - "asm": Assembly code (default).
-            - "llvm": Unoptimized LLVM IR.
-            - "llvm-opt": Optimized LLVM IR.
-            - "object": Object code.
+        emission_kind: The desired output format. Defaults to assembly
+            code.
         target: The target architecture to compile for. Defaults to current
             architecture.
         compile_options: Additional compiler flags and options as a string.
@@ -235,7 +335,7 @@ def compile_info[
 
     var offload = __mlir_op.`kgen.compile_offload`[
         target_type=target._mlir_value,
-        emission_kind=_get_emission_kind_id[emission_kind]().__mlir_index__(),
+        emission_kind=emission_kind._kgen_id().__mlir_index__(),
         emission_option=_get_kgen_string[compile_options](),
         emission_link_option=_get_kgen_string[link_options](),
         func=func,

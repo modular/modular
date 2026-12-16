@@ -16,6 +16,7 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/SymbolTable.h"
+#include "llvm/ADT/MapVector.h"
 
 namespace M::KGEN {
 class GeneratorOp;
@@ -36,8 +37,10 @@ void hashModuleContents(mlir::ModuleOp module, const mlir::SymbolTable &symtab);
 /// Computes the semantic hash for each operation in the given module and then
 /// renames the `symbolsToRename` operations based on their semantic hash.
 ///
-/// `symtab` carries the same precondition as `hashModuleContents`.
-llvm::DenseMap<mlir::StringAttr, KGEN::GeneratorOp> applySemanticNaming(
+/// `symtab` carries the same precondition as `hashModuleContents`. The result
+/// iterates in `symbolsToRename` order, so callers that serialize it stay
+/// deterministic.
+llvm::MapVector<mlir::StringAttr, KGEN::GeneratorOp> applySemanticNaming(
     mlir::ModuleOp module, llvm::ArrayRef<mlir::StringAttr> symbolsToRename,
     const mlir::SymbolTable &symtab, llvm::StringRef namePrefix = "");
 

@@ -209,14 +209,14 @@ def build_max_attention_graph(
     }
 
     cache_dtype_eff = cache_dtype if cache_dtype is not None else dtype
+    # Single-layer unit test: ``layer_idx_in_cache`` is always 0, so allocating
+    # all 50 model layers wastes ~1.5 GB of KV memory per fixture.
     kv_params_local = MHAKVCacheParams(
         dtype=cache_dtype_eff,
         devices=[device_ref],
         n_kv_heads=text_config.num_key_value_heads,
         head_dim=text_config.head_dim,
-        num_layers=len(
-            [lt for lt in text_config.layer_types if lt == "sliding_attention"]
-        ),
+        num_layers=1,
         page_size=256,
     )
 
@@ -225,9 +225,7 @@ def build_max_attention_graph(
         devices=[device_ref],
         n_kv_heads=text_config.num_global_key_value_heads,
         head_dim=text_config.global_head_dim,
-        num_layers=len(
-            [lt for lt in text_config.layer_types if lt == "full_attention"]
-        ),
+        num_layers=1,
         page_size=256,
     )
 

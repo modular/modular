@@ -83,7 +83,8 @@ from ..elemwise import elemwise_kernel
 from ..gemv import gemv_batched_kernel, gemv_kernel
 from ..gemv_mxfp8 import gemv_mxfp8_batched_kernel, gemv_mxfp8_kernel
 from ..rms_norm import residual_add_rms_norm_kernel, rms_norm_impl
-from ..utils import DMAOps, _prefetch_code_box, global_barrier
+from ..utils import _prefetch_code_box, global_barrier
+from qaic_std.dma import DMAOps
 from .layer_trace import glm53_stamp
 
 comptime F16Ptr = Pointer[Float16, MutUnsafeAnyOrigin]
@@ -501,7 +502,7 @@ def _prefill_ar_copy(src: F16Ptr, dst: F16Ptr, count: Int) -> UInt32:
             dst.unsafe_bitcast[UInt8](),
             0,
         )
-    return DMAOps.submit_2d(
+    return DMAOps.submit_2d_unsafe(
         UInt32(0),
         src.unsafe_bitcast[UInt8](),
         dst.unsafe_bitcast[UInt8](),

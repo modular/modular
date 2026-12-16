@@ -76,7 +76,8 @@ from qaic_max.sync import sync_threads
 from qaic_std.target import hmx_thread_id, npu_core_idx, npu_thread_idx
 from qaic_max.target import NPU_ALL_THREADS, NPU_NUM_CORES, nsp_mask
 
-from ..utils import DRAGONFLY_VTCM_BYTES, DMAOps, HVX_BESIDE_HMX
+from ..utils import DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from qaic_std.dma import DMAOps
 from .msa_indexer_ops import (
     KDT_BF16,
     KDT_E4M3,

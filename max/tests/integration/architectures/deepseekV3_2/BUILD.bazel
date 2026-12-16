@@ -124,7 +124,7 @@ modular_py_test(
     # Each sparse decode test compiles its own graphs (~120-220s each), so
     # split those CPU record actions to compile in parallel.
     precompile_shards = {
-        "test_mla_sparse_decode_graph_gpu.py": 6,
+        "test_mla_sparse_decode_graph_gpu.py": 16,
     },
     tags = [
         "gpu",

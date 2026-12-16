@@ -239,6 +239,38 @@ def _ws_g_p_ceiling[
 
 
 @inline(.always)
+def _ws_g_by_cache[
+    MaskType: MHAMask, //, depth: Int, BM_mask: Int, BN: Int, page_size: Int
+](mask: MaskType, num_keys: UInt32) -> UInt32:
+    """Returns the split-K partition count that the WS-G decode route wants.
+    `_bucket_ws` then snaps the count to a rung and caps it.
+
+    A row bias adds a bias load and computed masking to each key tile. For
+    a sliding window with a row bias, a partition takes half the usual keys,
+    but at least one `BN` tile, because the extra tile work costs more than
+    the split-K combine. The span is the widest window that a replayed decode
+    graph can see. The start of a window aligns only to
+    `start_column_alignment`, so a row can see up to `alignment - 1` keys
+    more than `window`.
+
+    Other masks get one partition for each `512 * depth // 128` visible keys.
+    """
+    comptime base_kpp = 512 * depth // 128
+    comptime window = MaskType.sliding_window_size()
+    comptime if window > 0 and MaskType.has_row_bias:
+        comptime alignment = MaskType.start_column_alignment[
+            BM_mask, BN, page_size
+        ]()
+        comptime kpp = max(BN, base_kpp // 2)
+        return ceildiv(
+            min(num_keys, UInt32(window + alignment - 1)), UInt32(kpp)
+        )
+    return _visible_keys[BM_mask, BN, page_size](mask, num_keys) // UInt32(
+        base_kpp
+    )
+
+
+@inline(.always)
 def _1q_fills_waves_better[
     sm_count: UInt32
 ](raw_grid_2q: UInt32, raw_grid_1q: UInt32, visible_keys: UInt32) -> Bool:
@@ -1581,20 +1613,15 @@ def mha_sm100_dispatch[
                         if num_partitions_override > 0:
                             p_bucket_ws = UInt32(num_partitions_override)
                         else:
-                            # Size the ladder against the keys the mask leaves
-                            # VISIBLE, not the raw cache length: a windowed mask
-                            # over a long cache would otherwise be split into
-                            # partitions that see nothing (correctness-safe --
-                            # they egress `-inf` and the combine folds them --
-                            # but pure waste). Inert for non-windowing masks;
-                            # see `_visible_keys`.
-                            var by_cache_ws: UInt32 = _visible_keys[
+                            # Split only the keys that the mask lets a row see,
+                            # not the full cache. A partition with no visible
+                            # keys does no useful work.
+                            var by_cache_ws = _ws_g_by_cache[
+                                config.depth,
                                 fa4_config_ws.PairBM_eff(),
                                 fa4_config_ws.BN,
                                 KVType.page_size,
-                            ](mask, max_cache_valid_length) // UInt32(
-                                512 * config.depth // 128
-                            )
+                            ](mask, max_cache_valid_length)
                             var p_ceiling_ws: UInt32 = _ws_g_p_ceiling[
                                 ctx.default_device_info.sm_count,
                                 splitk_oversubscribe,

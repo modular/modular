@@ -3416,8 +3416,10 @@ public:
     MLIRContext *ctx = downOp.getContext();
     constexpr int64_t kAtomicPad = 32;
     constexpr int64_t kMinTokenBlock = 8;
+    // `moka.mega_ffn_nvfp4` takes two sets of counters, one per kernel it may
+    // launch.
     int64_t arrivalCountSize =
-        ((m + kMinTokenBlock - 1) / kMinTokenBlock + numExperts + 1) *
+        2 * ((m + kMinTokenBlock - 1) / kMinTokenBlock + numExperts + 1) *
         kAtomicPad;
     DType u32 = cast<MO::TensorType>(downOp.getExpertStartIndices().getType())
                     .getDtype();

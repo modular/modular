@@ -188,10 +188,8 @@ from extensibility import (
     InputVariadicTensors,
     LoadAccess,
     Loadable,
-    ManagedTensorSlice,
     MutableInput,
     Output,
-    OutputTensor,
     Storable,
     StoreAccess,
     Tensor,
@@ -202,9 +200,6 @@ from extensibility import (
     simd_load_from_managed_tensor_slice,
     simd_store_into_managed_tensor_slice,
     unsafe_fused_view,
-)
-from extensibility import (
-    _MutableInputTensor as MutableInputTensor,
 )
 from extensibility import (
     _MutableInputVariadicTensors as MutableInputVariadicTensors,

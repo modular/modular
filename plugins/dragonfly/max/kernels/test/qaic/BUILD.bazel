@@ -92,7 +92,9 @@ _KERNEL_TEST_DEPS = [
 # + manual so they don't fire under `//...`, and they occupy all the devices
 # they use for the duration of the run.
 _QSHMEM4_TESTS = [
+    "test_dragonfly_allreduce_sum_4pe.mojo",
     "test_fused_attn_mxfp6_allreduce.mojo",
+    "test_fused_batch_mxfp6_ffn.mojo",
     "test_fused_gemv_allreduce.mojo",
     "test_fused_norm_fold.mojo",
     "test_qshmem_allgather_hier_4pe.mojo",
@@ -738,6 +740,21 @@ test_suite(
     )
     for src in _KERNEL_TEST_SRCS
 ]
+
+mojo_dragonfly_test(
+    name = "test_gemma4_dense_attention_batch2.mojo.test",
+    srcs = ["test_fused_attn_mxfp6_allreduce.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        "-D",
+        "BATCH2_ONLY=True",
+    ],
+    qaic_device_count = 4,
+    tags = [
+        "exclusive",
+        "manual",
+    ],
+    deps = _KERNEL_TEST_DEPS + [":qshmem_test_utils"],
+)
 
 [
     mojo_dragonfly_compile_test(

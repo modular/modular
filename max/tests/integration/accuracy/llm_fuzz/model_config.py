@@ -171,6 +171,12 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         tags=["model:smollm"],
         description="SmolLM model-specific tests",
     ),
+    "ergo": ModelProfile(
+        name="ergo",
+        default_port=8970,
+        tags=["model:ergo"],
+        description="Ergo model-specific tests",
+    ),
     "deepseek_v4": ModelProfile(
         name="deepseek_v4",
         default_port=8091,

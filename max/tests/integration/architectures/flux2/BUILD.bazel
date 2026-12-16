@@ -86,7 +86,7 @@ modular_py_test(
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
-        "//max/python/max/pipelines/architectures/mistral3",
+        "//max/python/max/pipelines/architectures/flux2",
         "//max/python/max/pipelines/architectures/qwen3_common",
         "//max/python/max/profiler",
         requirement("numpy"),

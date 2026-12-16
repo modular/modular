@@ -104,7 +104,7 @@ def modular_cc_test(
             ALLOW_UNUSED_TAG,
         ],
         toolchains = toolchains + extra_toolchains,
-        **kwargs
+        **kwargs,
     )
 
     cc_test(
@@ -115,5 +115,5 @@ def modular_cc_test(
         toolchains = toolchains + extra_toolchains,
         size = size,
         python_version = python_version,
-        **kwargs
+        **kwargs,
     )

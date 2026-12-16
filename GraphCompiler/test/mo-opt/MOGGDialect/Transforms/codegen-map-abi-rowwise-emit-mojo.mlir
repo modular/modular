@@ -93,7 +93,7 @@ mo.graph @weightedMaxAndAdd(%x: !mo.tensor<[8, 128], f32>, %w: !mo.tensor<[128],
 // CHECK-NEXT:    return [[WEIGHTED]]
 // CHECK:       .reduce[builtin_kernels.monoids.ReduceMax[{{.*}}]({{.*}}, [[LOAD_NORM]])
 mo.graph @normMax(%x: !mo.tensor<[8, 128], f32>, %w: !mo.tensor<[128], f32>) -> !mo.tensor<[8, 1], f32> {
-  %n = mo.composite.reduce.rms_norm(%x, %w) {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>, multiply_before_cast = true} : (!mo.tensor<[8, 128], f32>, !mo.tensor<[128], f32>) -> !mo.tensor<[8, 128], f32>
+  %n = mo.composite.reduce.rms_norm(%x, %w) {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<1.0> : tensor<f32>, multiply_before_cast = true} : (!mo.tensor<[8, 128], f32>, !mo.tensor<[128], f32>) -> !mo.tensor<[8, 128], f32>
   %m = mo.reduce.max(%n) : (!mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32>
   mo.output %m : !mo.tensor<[8, 1], f32>
 }

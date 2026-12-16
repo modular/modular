@@ -41,6 +41,4 @@ deepseekV4_arch = SupportedArchitecture(
     config=DeepseekV4Config,
     reasoning_parser="deepseekv4",
     tool_parser="deepseekv4",
-    checkpoint_drafts={"dspark": "DSparkDeepseekV4DraftModel"},
-    spec_decode_graph_names={"dspark": "unified_dspark_deepseekV4"},
 )

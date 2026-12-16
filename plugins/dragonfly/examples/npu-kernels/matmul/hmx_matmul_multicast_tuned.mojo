@@ -741,7 +741,7 @@ struct TilingHmxMatmulMulticast:
     # this runs one full matmul tile through rhs/lhs crouton conversion, hmx and output unpack
     @inline(.always)
     def compute_hmx_matmul(self, col_tile: Int):
-        """Convert inputs to crouton layout, run HMX matmul, and unpack the output.
+        """Converts inputs to crouton layout, runs HMX matmul, and unpacks the output.
         """
         var rows = self.rows[self.state.curr]
         var cols = self.cols[self.state.curr]
@@ -862,7 +862,7 @@ struct TilingHmxMatmulMulticast:
     # final writeback for the tail column tile...
     @inline(.always)
     def nsp_writeback_tail_col(mut self):
-        """Submit and wait for the writeback of the last column tile."""
+        """Submits and waits for the writeback of the last column tile."""
 
         if self.thread_id == self.dma_tid:
             var last_col_tile = self.num_col_tiles - 1
@@ -902,7 +902,7 @@ struct TilingHmxMatmulMulticast:
 def is_tiling_across_common_dim_matmul_hmx(
     pointer_array: Pointer[AicJitPointerArray, MutUnsafeAnyOrigin],
 ) -> Bool:
-    """Return True if the minimum HMX tile (32x32x32) does not fit in VTCM.
+    """Returns True if the minimum HMX tile (32x32x32) does not fit in VTCM.
 
     Computes the worst-case VTCM footprint for a single 32x32 output tile
     (ping-pong LHS/RHS staging, crouton workspaces, output buffers, and all

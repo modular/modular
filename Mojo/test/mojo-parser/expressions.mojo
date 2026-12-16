@@ -172,6 +172,25 @@ def direct_call_init():
   # expected-warning @+1 {{'DirectInit' value is unused; assign to '_' to discard the result}}
   value.__init__()
 
+@fieldwise_init
+struct Pinned(not Movable):
+    var n: Int
+
+
+def make_pinned() raises -> Pinned:
+    return Pinned(1)
+
+
+# CHECK-LABEL: lit.fn @"emplace_pinned
+def emplace_pinned(ptr: Pointer[Pinned, MutUntrackedOrigin]) raises:
+    # CHECK: %[[PTR_REF:[^ ]+]] = lit.struct.extract %ptr[_mlir_value]
+    # CHECK-NEXT: %[[DEST:[^ ]+]] = lit.ref.assume_referent_lifetime %[[PTR_REF]] "(reference value)" <initialize_on_success>
+    # CHECK-NEXT: %{{.*}} = lit.call {{.*}}make_pinned{{.*}}(%__error__, %[[DEST]])
+    __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<initialize_on_success>`
+    ](ptr._mlir_value) = make_pinned()
+
+
 struct DummyFunc(Movable where False):
     @implicit
     def __init__(out self, f: def(Int) thin raises):

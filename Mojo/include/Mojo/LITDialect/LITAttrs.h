@@ -22,6 +22,7 @@
 
 namespace M::KGEN {
 class AnyFnPtrType;
+class ParamListType;
 class GeneratorType;
 class NoneType;
 namespace LIT {

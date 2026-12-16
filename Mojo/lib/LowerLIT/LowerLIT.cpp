@@ -2281,6 +2281,13 @@ static Value lowerOp(RefFromPointerOp op, RefFromPointerOpAdaptor adaptor,
   return adaptor.getPtr();
 }
 
+/// RefAssumeReferentLifetimeOp is just a pointer copy.
+static Value lowerOp(RefAssumeReferentLifetimeOp op,
+                     RefAssumeReferentLifetimeOpAdaptor adaptor,
+                     LITTypeLowerer &b) {
+  return adaptor.getSource();
+}
+
 static Value lowerOp(RefFromPointerREPLOp op,
                      RefFromPointerREPLOpAdaptor adaptor, LITTypeLowerer &b) {
   return adaptor.getPtr();
@@ -2553,11 +2560,12 @@ static LogicalResult lowerLITTypes(ModuleOp module, StructDecls &state,
     return llvm::TypeSwitch<Operation *, LogicalResult>(op)
         .Case<MaterializeIntoOp, StructInsertOp, LIT::StructExtractOp,
               RefImmutOp, RefUpcastOp, RefToPointerOp, RefFromPointerOp,
-              RefFromPointerREPLOp, RefFromKgenPtrOp, RefStructGEROp,
-              RefUnionCastOp, RefLoadOp, RefStoreOp, MemcpyOp, RebindOp,
-              RefPackCreateOp, RefPackExtractOp, RefPackFromPointerPackOp,
-              RefPackConcatOp, VarDeclOp, VarLifetimeStartOp, VarLifetimeEndOp,
-              MojoVersionMajorOp, MojoVersionMinorOp, MojoVersionPatchOp>(
+              RefAssumeReferentLifetimeOp, RefFromPointerREPLOp,
+              RefFromKgenPtrOp, RefStructGEROp, RefUnionCastOp, RefLoadOp,
+              RefStoreOp, MemcpyOp, RebindOp, RefPackCreateOp, RefPackExtractOp,
+              RefPackFromPointerPackOp, RefPackConcatOp, VarDeclOp,
+              VarLifetimeStartOp, VarLifetimeEndOp, MojoVersionMajorOp,
+              MojoVersionMinorOp, MojoVersionPatchOp>(
             [&](auto op) { return b.materializeLowering(op); })
         .Default([&](auto op) { return success(); });
   });

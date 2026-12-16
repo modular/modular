@@ -18,13 +18,15 @@ One NVFP4 MoE FFN graph (``grouped_matmul_swiglu_nvfp4`` into
 (the kernel generated from the recipe the dispatch names); without it, which
 fuses it into the production ``mo.composite.mega_ffn_nvfp4``; and with the
 intermediate kept, which blocks both fusions. The Moka op runs the recipe's
-kernel up to its rows per expert and the production dispatch above them, on
-the same persistent arrival counters, so the row counts alternate between the
-two. Every output must equal the unfused chain's bit for bit, and the CUDA
-launches show which kernel ran: the recipe's kernel only in the Moka model and
-only up to the recipe's rows per expert, and production's above them. The fused IR itself is
-checked by ``test_moka_megaffn_fusion_ir``, since a replayed precompiled model
-writes no IR.
+kernel up to its rows per expert and the production dispatch above them, each
+on its own half of the persistent arrival counters. The row counts alternate
+between the two, and put a recipe launch between two production decode
+launches, whose tile claim carries state from one launch to the next. Every
+output must equal the unfused chain's bit for bit, and the CUDA launches show
+which kernel ran: the recipe's kernel only in the Moka model and only up to
+the recipe's rows per expert, and production's above them. The fused IR itself
+is checked by ``test_moka_megaffn_fusion_ir``, since a replayed precompiled
+model writes no IR.
 """
 
 from __future__ import annotations
@@ -121,16 +123,18 @@ def _inputs(rows_per_expert: int, device: Accelerator) -> list[Buffer]:
 
 def _run(
     model: Model, inputs: list[Buffer], device: Accelerator
-) -> tuple[torch.Tensor, Counter[str]]:
+) -> tuple[Buffer, torch.Tensor, Counter[str]]:
     with profile(activities=[ProfilerActivity.CUDA]) as prof:
-        out = from_dlpack(model.execute(*inputs)[0]).cpu()
+        result = model.execute(*inputs)[0]
+        assert isinstance(result, Buffer)
+        out = from_dlpack(result).cpu()
         device.synchronize()
     names = Counter(
         e.name
         for e in prof.events()
         if e.device_type.name == "CUDA" and "Memcpy" not in e.name
     )
-    return out, names
+    return result, out, names
 
 
 def _ran(launches: Counter[str], prefix: str) -> bool:
@@ -144,12 +148,16 @@ def test_moka_megaffn_matches_unfused_chain() -> None:
     production = _load(session, moka=False, unfused=False)
     unfused = _load(session, moka=False, unfused=True)
 
-    for rows_per_expert in (1, 8, 16, 80, 4, 256, 8, 2):
+    for rows_per_expert in (1, 16, 4, 24, 80, 8, 256, 2):
         inputs = _inputs(rows_per_expert, device)
-        expected, unfused_launches = _run(unfused, inputs, device)
+        # The first two outputs stay on the device until the Moka model has
+        # run, so a launch that writes nothing cannot find the right answer
+        # in a reused buffer.
+        held, expected, unfused_launches = _run(unfused, inputs, device)
         assert torch.isfinite(expected).all()
-        prod_out, prod_launches = _run(production, inputs, device)
-        moka_out, moka_launches = _run(moka, inputs, device)
+        held_prod, prod_out, prod_launches = _run(production, inputs, device)
+        _, moka_out, moka_launches = _run(moka, inputs, device)
+        del held, held_prod
         for name, launches in (
             ("unfused", unfused_launches),
             ("production", prod_launches),

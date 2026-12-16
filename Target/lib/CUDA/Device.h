@@ -29,8 +29,6 @@ struct M_driver_device {
   [[nodiscard]] static DriverResult<M_driver_device_t>
   create(M_driver_driver &driver, int64_t deviceId);
 
-  static M_driver_status_t destroy(M_driver_device_t device);
-
   explicit M_driver_device(M_driver_driver &driver, CUdevice id)
       : driver(driver), deviceId(id) {}
 

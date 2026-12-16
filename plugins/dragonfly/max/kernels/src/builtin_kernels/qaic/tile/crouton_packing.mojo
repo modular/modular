@@ -29,7 +29,7 @@ from .crouton_layout import CROUTON_DEPTH
 
 @always_inline
 def _has_hvx_128b() -> Bool:
-    """Return whether the target has 128-byte HVX vectors.
+    """Returns whether the target has 128-byte HVX vectors.
 
     The `.128B` permute intrinsics need only the vector length, so this
     holds on every HVX generation the plugin targets, not only hexagonv68.
@@ -50,7 +50,7 @@ def vdealvdd[
 ) -> SIMD[
     dtype, SIMDLength(width * 2)
 ]:
-    """Deinterleave two HVX vectors into a vector pair."""
+    """Deinterleaves two HVX vectors into a vector pair."""
     comptime assert (
         size_of[dtype]() * width == HVX_VECTOR_SIZE
     ), "vdeal operands must be exactly one 128 byte HVX vector"
@@ -78,7 +78,7 @@ def vshuffvdd[
 ) -> SIMD[
     dtype, SIMDLength(width * 2)
 ]:
-    """Interleave two HVX vectors into a vector pair."""
+    """Interleaves two HVX vectors into a vector pair."""
     comptime assert (
         size_of[dtype]() * width == HVX_VECTOR_SIZE
     ), "vshuff operands must be exactly one 128 byte HVX vector"
@@ -107,7 +107,7 @@ def crouton_pack[
 ) -> Tuple[
     SIMD[dtype, width], SIMD[dtype, width]
 ]:
-    """Pack two rows into crouton subtiles (2-byte spatial-major)."""
+    """Packs two rows into crouton subtiles (2-byte spatial-major)."""
     comptime assert size_of[dtype]() == 2, (
         "crouton_pack is the 2-byte spatial-major case; 1-byte types put four"
         " rows in a subtile via crouton_pack4"
@@ -134,7 +134,7 @@ def crouton_unpack[
 ) -> Tuple[
     SIMD[dtype, width], SIMD[dtype, width]
 ]:
-    """Unpack crouton subtiles into two rows (2-byte spatial-major)."""
+    """Unpacks crouton subtiles into two rows (2-byte spatial-major)."""
     comptime assert size_of[dtype]() == 2, (
         "crouton_unpack is the 2-byte spatial-major case; 1-byte types use"
         " crouton_unpack4"
@@ -167,7 +167,7 @@ def crouton_pack4[
     SIMD[dtype, width],
     SIMD[dtype, width],
 ]:
-    """Pack four rows into crouton subtiles (1-byte spatial-major).
+    """Packs four rows into crouton subtiles (1-byte spatial-major).
 
     Produces `out[4*i + k] == row_k[i]`, returned as one width-element piece
     per destination column tile. The HVX path is taken on 128-byte HVX targets
@@ -230,7 +230,8 @@ def crouton_unpack4[
     SIMD[dtype, width],
     SIMD[dtype, width],
 ]:
-    """Unpack four crouton subtile groups into four rows (1-byte spatial-major).
+    """Unpacks four crouton subtile groups into four rows (1-byte
+    spatial-major).
 
     Exact inverse of `crouton_pack4`.
     """
@@ -279,7 +280,7 @@ def crouton_unpack4[
 def _segment[
     dtype: DType, width: SIMDLength, //, index: Int
 ](row: SIMD[dtype, width]) -> SIMD[dtype, CROUTON_DEPTH]:
-    """Return one 32-channel segment of a row vector."""
+    """Returns one 32-channel segment of a row vector."""
     return row.slice[CROUTON_DEPTH, offset=index * CROUTON_DEPTH]()
 
 
@@ -291,7 +292,7 @@ def crouton_transpose_segments[
 ](row0: SIMD[dtype, width], row1: SIMD[dtype, width]) -> Tuple[
     SIMD[dtype, width], SIMD[dtype, width]
 ]:
-    """Swap the 32-channel segments of two rows (2-byte channel-major).
+    """Swaps the 32-channel segments of two rows (2-byte channel-major).
 
     Returns `(row0.segment0 | row1.segment0, row0.segment1 | row1.segment1)`,
     one vector per channel-major Crouton. The transform is its own inverse,
@@ -333,7 +334,7 @@ def crouton_transpose_segments4[
     SIMD[dtype, width],
     SIMD[dtype, width],
 ]:
-    """Transpose the 32-channel segments of four rows (1-byte channel-major).
+    """Transposes the 32-channel segments of four rows (1-byte channel-major).
 
     Output `k` holds segment `k` of `row0` through `row3`, one vector per
     channel-major Crouton. The transform is its own inverse, so it serves

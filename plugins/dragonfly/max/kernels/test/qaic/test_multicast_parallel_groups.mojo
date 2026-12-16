@@ -87,7 +87,7 @@ def _pattern_byte(group_id: UInt32, idx: UInt32) -> UInt8:
 def multicast_probe_kernel[
     group_size: Int,
 ](result_ddr: Pointer[UInt32, MutUnsafeAnyOrigin],):
-    """Run one multicast probe round with `group_size` NSPs per group.
+    """Runs one multicast probe round with `group_size` NSPs per group.
 
     Group count = NUM_NSPS / group_size. Each group's leader is the
     lowest core in the group; the others are receivers. Each group uses

@@ -1141,6 +1141,7 @@ def _run_branch_fp8_case(ctx: DeviceContext) raises:
             else:
                 ctx.enqueue_copy(other, out)
                 _ = blocks_after^
+        ctx.synchronize()
 
         var peak = Float64(0)
         var nonfinite = 0

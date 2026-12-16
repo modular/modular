@@ -38,6 +38,7 @@ from qaic_std.qshim import (
     qshim_udma_wait,
     qshim_get_vtcm_size,
     qshim_get_base_vtcm_addr,
+    to_aic_jit_ptr,
 )
 
 
@@ -99,18 +100,18 @@ def vtcm_vec_add(
         )
         var h0 = qshim_linear_udma_submit(
             UInt32(tid),
-            lhs.unsafe_bitcast[UInt8](),
+            to_aic_jit_ptr(lhs.unsafe_bitcast[UInt8]()),
             UInt32(TILE_BYTES),
-            lhs_dst,
+            to_aic_jit_ptr(lhs_dst),
             Pointer(to=attrs),
             True,
             Pointer(to=status),
         )
         var h1 = qshim_linear_udma_submit(
             UInt32(tid),
-            rhs.unsafe_bitcast[UInt8](),
+            to_aic_jit_ptr(rhs.unsafe_bitcast[UInt8]()),
             UInt32(TILE_BYTES),
-            rhs_dst,
+            to_aic_jit_ptr(rhs_dst),
             Pointer(to=attrs),
             True,
             Pointer(to=status),
@@ -144,9 +145,9 @@ def dma_buf_to_vtcm(
         )
         var h = qshim_linear_udma_submit(
             UInt32(0),
-            buf.unsafe_bitcast[UInt8](),
+            to_aic_jit_ptr(buf.unsafe_bitcast[UInt8]()),
             UInt32(TOTAL_SIZE * 4),
-            vtcm_dst,
+            to_aic_jit_ptr(vtcm_dst),
             Pointer(to=attrs),
             True,
             Pointer(to=status),

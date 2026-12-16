@@ -89,6 +89,7 @@ public:
     kGetLitRefAsMValue,          // __get_litref_as_mvalue(x)
     kGetAddressAsUninitLValue,   // __get_address_as_uninit_lvalue(x)
     kGetAddressAsOwned,          // __get_address_as_owned_value(x)
+    kAssumeReferentLifetime,     // __unsafe_assume_referent_lifetime[...](x)
     kOriginOf,                   // origin_of(x)
     kTypeOf,                     // type_of(x)
     kConformsTo,                 // conforms_to(T, Trait)
@@ -96,9 +97,8 @@ public:
     kGetCurrentFunctionName,     // __get_current_function_name()
     kStructFieldRef,             // __struct_field_ref(idx, s)
     kIsRunInComptimeInterpreter, // __is_run_in_comptime_interpreter
-    kBindDeviceFnFromHostTypes,  // __bind_device_fn_from_host_types(f, Ts)
     kFirstMagicFunction = kGetMValueAsLitRef,
-    kLastMagicFunction = kBindDeviceFnFromHostTypes,
+    kLastMagicFunction = kIsRunInComptimeInterpreter,
 
     // Prefix and Postfix unary expressions.
     kNeg,      // -x

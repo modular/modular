@@ -52,12 +52,12 @@ from qaic_std.vtcm import VTCMAllocator
 
 from ..softmax.reduce import reduce_add
 from ..utils import (
-    DMAOps,
     DRAGONFLY_NUM_CORES,
     DRAGONFLY_VTCM_BYTES,
     fmac_sf_hf,
     read_cycle_counter,
 )
+from qaic_std.dma import DMAOps
 from .common import NUM_COMPUTE_THREADS
 from .layer_common import F16Ptr
 from .layer_trace import _STATE_OFFSET

@@ -36,13 +36,11 @@ modular_py_test(
     # not the test.
     ignore_extra_deps = [
         "//max/python/max/pipelines/architectures/dspark_qwen3",
-        "//max/python/max/pipelines/architectures/nemotron_h",
         "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
     ],
     deps = [
         "//max/python/max/pipelines",
         "//max/python/max/pipelines/architectures/dspark_qwen3",
-        "//max/python/max/pipelines/architectures/nemotron_h",
         "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
         "//max/python/max/pipelines/lib",
     ],
@@ -92,6 +90,7 @@ modular_py_test(
         "//max/python/max/dtype",
         "//max/python/max/graph",
         "//max/python/max/nn",
+        "//max/python/max/pipelines/architectures/dspark_qwen3",
         "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
         "//max/python/max/pipelines/speculative",
         "//max/tests/integration/architectures/nemotron_h_modulev3:tiny_config",
@@ -115,8 +114,7 @@ modular_py_test(
         "//:nvidia_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    # No precompile_mefs: the head's weights load onto the device before it
-    # compiles, so a record run has nothing to record.
+    precompile_mefs = True,
     tags = [
         "gpu",
     ],
@@ -127,6 +125,7 @@ modular_py_test(
         "//max/python/max/dtype",
         "//max/python/max/graph",
         "//max/python/max/nn",
+        "//max/python/max/pipelines/architectures/dspark_qwen3",
         "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
         "//max/python/max/pipelines/speculative",
         "//max/tests/integration/architectures/nemotron_h_modulev3:tiny_config",

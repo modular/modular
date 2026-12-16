@@ -12,10 +12,21 @@
 //===----------------------------------------------------------------------===//
 
 #include "Driver.h"
+#include "Device.h"
 
 #include <memory>
 
 using M::Target::HIP::hipErrorStatus;
+
+M_driver_driver::M_driver_driver(HIPApi &&rawHipApi)
+    : rawHipApi(std::move(rawHipApi)),
+      status(M_DRIVER_NUM_CUSTOM_STATUS_CODES) {}
+
+M_driver_driver::~M_driver_driver() {
+  // Free the devices first, while the runtime they may call is loaded.
+  devices.clear();
+  rawHipApi.unload();
+}
 
 DriverResult<M_driver_driver_t> M_driver_driver::create() {
   DriverResult<HIPApi> api = HIPApi::load();
@@ -35,4 +46,19 @@ DriverResult<int64_t> M_driver_driver::deviceCount() {
   if (hipError_t r = rawHipApi.hipGetDeviceCount(&countAsInt); r != hipSuccess)
     return tl::unexpected(hipErrorStatus(this, r, "hipGetDeviceCount"));
   return static_cast<int64_t>(countAsInt);
+}
+
+DriverResult<M_driver_device_t> M_driver_driver::device(int64_t deviceId) {
+  std::lock_guard<std::mutex> lock(devicesMutex);
+  if (deviceId >= 0 && static_cast<size_t>(deviceId) < devices.size() &&
+      devices[deviceId])
+    return devices[deviceId].get();
+  DriverResult<M_driver_device_t> created =
+      M_driver_device::create(*this, deviceId);
+  if (!created)
+    return created;
+  if (static_cast<size_t>(deviceId) >= devices.size())
+    devices.resize(deviceId + 1);
+  devices[deviceId].reset(*created);
+  return *created;
 }

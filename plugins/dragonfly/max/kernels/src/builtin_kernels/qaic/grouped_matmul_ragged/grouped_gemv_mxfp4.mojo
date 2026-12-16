@@ -93,13 +93,12 @@ from ..mxfp6 import (
 )
 from qaic_std.sync import sync_hvx_threads
 from ..utils import (
-    DMAOps,
     DRAGONFLY_VTCM_BYTES,
-    UINT16_MAX_U32,
     extract_word,
     fmac_sf_hf,
     splat_word_hf,
 )
+from qaic_std.dma import DMAOps, UINT16_MAX_U32
 from .grouped_gemv_mxfp6 import GROUPED_GEMV_SMALL_ROWS_MAX
 
 # Chunk stride of this grid (2176 bytes: 2048 packed-E2M1 + 128 scale), the

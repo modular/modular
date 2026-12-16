@@ -57,7 +57,7 @@ from std.builtin.device_passable import (
     DeviceTypeEncoder,
 )
 from std.atomic import Atomic
-from std.compile.compile import CompiledFunctionInfo
+from std.compile.compile import CompiledFunctionInfo, EmissionKind
 from std.reflection import reflect, reflect_fn
 from std.memory import (
     ImmOpaquePointer,
@@ -2444,9 +2444,9 @@ struct LegacyDeviceFunction[
     # ===-------------------------------------------------------------------===#
 
     # emit asm if cross compiling for nvidia gpus.
-    comptime _emission_kind = "asm" if (
+    comptime _emission_kind: EmissionKind = .asm if (
         _cross_compilation() and Self.target.is_nvidia_gpu()
-    ) else "object"
+    ) else .object
 
     comptime _wrapped_func = Self.Wrapper.wrap[Self.func]
 
@@ -2642,11 +2642,11 @@ struct LegacyDeviceFunction[
 
                     def ptx() {imm} -> StaticString:
                         # Cross-compiling already holds the PTX.
-                        comptime if Self._emission_kind == "asm":
+                        comptime if Self._emission_kind == .asm:
                             return self._func_impl.asm
                         return _compile_code[
                             Self._wrapped_func,
-                            emission_kind="asm",
+                            emission_kind=.asm,
                             target=Self.target,
                             compile_options=Self.compile_options,
                             link_options=Self.link_options,
@@ -2759,7 +2759,8 @@ struct LegacyDeviceFunction[
         var constant_memory: List[ConstantMemoryMapping] = [],
         location: Optional[SourceLocation] = None,
     ) raises:
-        """Encode `DevicePassable` args, then pass `host_args` by host layout.
+        """Encodes `DevicePassable` args, then passes `host_args` by host
+        layout.
 
         Use when the named kernel's trailing parameter is a capturing
         closure compiled as the host callable. Encoding that closure would
@@ -3075,7 +3076,7 @@ struct LegacyDeviceExternalFunction[
         Raises:
             If function loading fails or if an unsupported attribute is provided.
         """
-        if info.emission_kind != "object":
+        if info.emission_kind != .object:
             raise Error(
                 "the function is not compiled to object code",
             )
@@ -3488,14 +3489,15 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
 
     @doc_hidden
     def __init__(out self, ctx_ptr: _DeviceContextPtr[mut=True]):
-        """Create a Mojo DeviceContext from a pointer to an existing C++ object.
+        """Creates a Mojo DeviceContext from a pointer to an existing C++
+        object.
         """
         self._handle = ctx_ptr
         self._owning = False
 
     @doc_hidden
     def __init__(out self, handle: OpaquePointer[UntrackedOrigin[mut=True]]):
-        """Create a non-owning Mojo `DeviceContext` from a raw, type-erased
+        """Creates a non-owning Mojo `DeviceContext` from a raw, type-erased
         pointer to an existing C++ `DeviceContext`.
 
         Used at the Python/C ABI boundary (for example,
@@ -5533,7 +5535,8 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
 
     @staticmethod
     def enable_all_peer_access() raises:
-        """Enable peer-to-peer memory access between all available accelerators.
+        """Enables peer-to-peer memory access between all available
+        accelerators.
 
         This function detects all available accelerators in the system and enables
         peer-to-peer (P2P) memory access between every pair of devices.
@@ -5574,7 +5577,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
     @staticmethod
     @inline(.always)
     def all_peer_access_enabled() raises -> Bool:
-        """Check whether peer-to-peer memory access is enabled between all GPU pairs.
+        """Checks whether peer-to-peer memory access is enabled between all GPU pairs.
 
         This function queries whether P2P access has been successfully enabled
         between all pairs of GPUs in the system. It returns True only if every

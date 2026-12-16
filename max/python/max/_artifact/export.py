@@ -19,9 +19,13 @@ import json
 import logging
 import multiprocessing
 import os
+import signal
+import tempfile
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
+from multiprocessing.context import SpawnProcess
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -34,7 +38,7 @@ from max._kv_cache_ops import (
 )
 from max.driver import CPU, Device, load_devices
 from max.dtype import DType
-from max.engine import InferenceSession
+from max.engine import InferenceSession, MefStore
 from max.graph import SymbolicDim
 from max.nn.common_layers.context_parallel import (
     PCP_MAX_BATCH_CONTEXT,
@@ -55,6 +59,7 @@ from max.nn.kv_cache import (
 from max.pipelines.context import SamplingParams, SamplingParamsInput
 from max.pipelines.kv_cache import PagedKVCacheManagerInterface
 from max.pipelines.lib import SupportedArchitecture, memory_ledger
+from max.pipelines.lib.arch_lookup import checkpoint_format_spec
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.graph_specs import (
     GraphRole,
@@ -111,6 +116,7 @@ from max.pipelines.speculative.spec_adapters import (
 from max.pipelines.speculative.spec_width_policy import SpecWidthPolicy
 from max.pipelines.weights.hf_utils import HuggingFaceRepo
 from max.tensor.compilation import CompiledCallable
+from max.tensor.compile_pool import _CompileTarget, _enter_worker
 from max.tensor.sharding import BufferLayout, TensorLayout
 
 from .batch_processor import BatchProcessorDims
@@ -158,7 +164,7 @@ from .value_types import (
     ArtifactError,
     HuggingFaceRef,
     JsonValue,
-    flatten_json,
+    json_changes,
     treedef_to_json,
 )
 from .weight_census import CheckpointCensus, WeightCensus
@@ -761,19 +767,14 @@ def pipeline_speculative_config(
             " --synthetic-acceptance-rate to match"
         )
     depth = speculative.draft_width
-    runtime = pipeline_config.runtime
     # A graph that verifies beside prefill rows records its mixed width: the
     # serving engine decides at boot whether to serve mixed steps, and a
     # recorded width of 0 would rule them out for it.
-    mixed_steps_verify = (
-        runtime.enable_spec_decode_mixed_batches
-        or facts.verify_takes_prefill_rows
-    )
     policy = SpecWidthPolicy.from_config(
         speculative,
         depth,
         max_batch_size,
-        mixed_steps_verify=mixed_steps_verify,
+        mixed_steps_verify=facts.verify_takes_prefill_rows,
     )
     block = speculative.is_block_draft()
     draft_query_len = facts.draft_query_len
@@ -1347,25 +1348,6 @@ def pipeline_sampling_defaults(
     )
 
 
-def checkpoint_format_spec(
-    arch: SupportedArchitecture | None, repo: HuggingFaceRepo
-) -> Path | None:
-    """Returns the FormatSpec document the architecture names for a checkpoint.
-
-    Args:
-        arch: The pipeline's architecture.
-        repo: The checkpoint.
-
-    Returns:
-        The document's path, or ``None`` when the architecture names none.
-    """
-    if arch is None or arch.format_spec is None:
-        return None
-    if callable(arch.format_spec):
-        return arch.format_spec(repo)
-    return arch.format_spec
-
-
 def checkpoint_tokenizer(
     arch: SupportedArchitecture | None,
     repo: HuggingFaceRepo,
@@ -1633,11 +1615,7 @@ def pipeline_weight_census(
     Raises:
         ArtifactError: If a checkpoint's headers cannot be read.
     """
-    named = {
-        entry.checkpoint
-        for entries in naming.graphs.values()
-        for entry in entries
-    }
+    named = naming.checkpoints()
     sources: dict[CheckpointRole, list[Path]] = {}
     if CheckpointRole.TARGET in named:
         sources[CheckpointRole.TARGET] = (
@@ -1720,18 +1698,13 @@ def export_input_changes(
     if metadata.export_inputs is None:
         changes.append("it has no record of its settings")
         return changes
-    recorded = flatten_json(dict(metadata.export_inputs))
-    current = flatten_json(json.loads(json.dumps(inputs)))
-    for key in sorted(recorded.keys() | current.keys()):
-        old, new = recorded.get(key), current.get(key)
-        if old != new:
-            name = key.removeprefix("pipeline.")
-            changes.append(f"{name}: {_show(old)} -> {_show(new)}")
+    changes.extend(
+        line.removeprefix("pipeline.")
+        for line in json_changes(
+            dict(metadata.export_inputs), json.loads(json.dumps(inputs))
+        )
+    )
     return changes
-
-
-def _show(value: JsonValue) -> str:
-    return "unset" if value is None else json.dumps(value)
 
 
 def _narrows_below_draft_width(
@@ -2125,7 +2098,8 @@ def _assemble(
     (:data:`~max.pipelines.lib.pipeline_parallel.build.POSITIONAL_ROLES`)
     are listed once, and the first stage's model, which runs the vision
     graphs, gives their media layout. The per-step dims, the weight entries
-    and the captured host inputs cover every build's graphs. The tokenizer,
+    (:func:`_weight_naming`) and the captured host inputs cover every
+    build's graphs. The tokenizer,
     format spec and sampling defaults come from the first build, and the
     engine config from the last, which speculates.
 
@@ -2164,11 +2138,10 @@ def _assemble(
     # A per-step input is sized for the largest step any graph that reads
     # it takes.
     dims: dict[str, int] = {}
-    naming: dict[str, Sequence[WeightEntry]] = {}
     for build in builds:
         for dim, size in (build.dims or {}).items():
             dims[dim] = max(dims.get(dim, size), size)
-        naming.update(build.naming)
+    naming = _weight_naming(builds)
     repo = first.config.model.huggingface_model_repo
     if format_spec is None:
         format_spec = checkpoint_format_spec(first.arch, repo)
@@ -2209,11 +2182,127 @@ def _assemble(
             first.arch, repo, first.tokenizer, first.config
         ),
         sampling_defaults=pipeline_sampling_defaults(first.config),
-        weight_loader=WeightNaming(naming) if naming else None,
-        weight_census=pipeline_weight_census(last.config, WeightNaming(naming))
-        if naming
+        weight_loader=naming,
+        weight_census=pipeline_weight_census(last.config, naming)
+        if naming is not None
         else None,
     )
+
+
+def _weight_naming(builds: Sequence[_Build]) -> WeightNaming | None:
+    """Returns the entries that name the builds' graphs, or ``None``.
+
+    A role that every build running it names the same way is named once. A
+    role whose builds name it differently, as pipeline stages that name their
+    layers from zero do, is named per stage.
+    """
+    stages: dict[str, list[tuple[WeightEntry, ...] | None]] = {}
+    for index, build in enumerate(builds):
+        for role, entries in build.naming.items():
+            held = stages.setdefault(role, [None] * len(builds))
+            held[index] = tuple(entries)
+    graphs: dict[str, tuple[WeightEntry, ...]] = {}
+    stage_graphs: dict[str, list[tuple[WeightEntry, ...] | None]] = {}
+    for role, held in stages.items():
+        named = [entries for entries in held if entries is not None]
+        if all(entries == named[0] for entries in named):
+            graphs[role] = named[0]
+        else:
+            stage_graphs[role] = held
+    if not graphs and not stage_graphs:
+        return None
+    return WeightNaming(graphs, stage_graphs)
+
+
+def _compile_stage(
+    config: PipelineConfig, cache: str, target: _CompileTarget
+) -> None:
+    """Builds one pipeline stage in a helper process, for its compiled graphs.
+
+    The build compiles through the MEF cache the exporting process reads, so
+    the rest of the build is discarded.
+    """
+    _enter_worker(target)
+    PIPELINE_REGISTRY._import_custom_architectures(
+        config.runtime.custom_architectures
+    )
+    InferenceSession.default_mef_store = MefStore.for_cache(cache)
+    _build(config)
+
+
+@contextmanager
+def _compiling_stages_alongside(
+    configs: Iterable[PipelineConfig],
+) -> Iterator[tuple[list[PipelineConfig], Path]]:
+    """Compiles pipeline stages in helper processes while this one builds them.
+
+    Each stage gets a helper process that builds it, started as soon as the
+    stage's config is known. Inside the block, every session compiles
+    through a MEF cache that this process shares with the helpers. The
+    process that claims a program first compiles it, and the others read it.
+    So the stages compile at the same time, and stages whose graphs compile
+    to the same program compile it once.
+
+    Only an export for a ``--target`` starts helpers and installs the cache.
+    The cache gives every session that compiles a program the same compiled
+    artifact, which only sessions that never initialize one can share, as in
+    virtual-device mode. On real devices, where each helper would also load
+    its stage's weights on the device, the stages build one after another as
+    they do without helpers.
+
+    A stage whose sessions keep their own MEF store (``--export-mefs`` or
+    ``--precompiled-mefs``) gets no helper either. Such a session never reads
+    the cache, so a helper would only repeat the build and race this
+    process's writes to the store's directory.
+
+    Args:
+        configs: Each stage's config, in stage order.
+
+    Yields:
+        The configs, and the cache's directory, which holds one MEF per
+        program.
+    """
+    target = _CompileTarget.of_this_process()
+    with tempfile.TemporaryDirectory(prefix="max-export-stages-") as cache:
+        spawn = multiprocessing.get_context("spawn")
+        helpers: list[SpawnProcess] = []
+        staged: list[PipelineConfig] = []
+        previous = InferenceSession.default_mef_store
+        if target is not None:
+            InferenceSession.default_mef_store = MefStore.for_cache(cache)
+        try:
+            for stage, config in enumerate(configs):
+                staged.append(config)
+                runtime = config.runtime
+                if target is None or (
+                    runtime.export_mefs is not None
+                    or runtime.precompiled_mefs is not None
+                ):
+                    continue
+                helper = spawn.Process(
+                    target=_compile_stage,
+                    args=(config, cache, target),
+                    name=f"max-export-stage-{stage}",
+                )
+                helper.start()
+                helpers.append(helper)
+            yield staged, Path(cache)
+        finally:
+            InferenceSession.default_mef_store = previous
+            # When the block ends, this process has read every program a
+            # helper compiled, so the rest of a helper's build is not needed.
+            for helper in helpers:
+                if helper.exitcode is None:
+                    helper.terminate()
+                helper.join()
+            for helper in helpers:
+                if helper.exitcode not in (0, -signal.SIGTERM):
+                    logger.warning(
+                        "%s exited with code %s; the export compiled its"
+                        " graphs itself",
+                        helper.name,
+                        helper.exitcode,
+                    )
 
 
 def export_pipeline_parallel(
@@ -2232,8 +2321,9 @@ def export_pipeline_parallel(
 
     :func:`~max.pipelines.lib.pipeline_parallel.build.plan_stages` plans
     the stages and gives each stage's config, and each stage builds as
-    :func:`export_pipeline` builds a pipeline. The artifact holds every
-    stage (:func:`_assemble`).
+    :func:`export_pipeline` builds a pipeline, while helper processes compile
+    the stages at the same time (:func:`_compiling_stages_alongside`). The
+    artifact holds every stage (:func:`_assemble`).
 
     Args:
         pipeline_config: The pipeline's configuration, for the whole model.
@@ -2272,7 +2362,17 @@ def export_pipeline_parallel(
         plan = plan_stages(pipeline_config, target_config, partition)
     except (TypeError, ValueError) as e:
         raise ArtifactError(str(e)) from e
-    builds = [_build(config) for config in plan.configs()]
+    started = time.monotonic()
+    with _compiling_stages_alongside(plan.configs()) as (configs, cache):
+        builds = [_build(config) for config in configs]
+        programs = len(list(cache.glob("*.mef")))
+    logger.info(
+        "Built %d pipeline stages in %.1f s; the shared MEF cache holds %d"
+        " programs",
+        len(builds),
+        time.monotonic() - started,
+        programs,
+    )
     artifact = _assemble(
         builds,
         format_spec,

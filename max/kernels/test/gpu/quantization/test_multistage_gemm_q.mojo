@@ -819,10 +819,10 @@ def test_pdl_release_sites() raises:
     ]().asm
     assert_true(mma in beginning_asm)
 
-    # The helpers that emit these instructions gate on `SUPPORT_PDL_LAUNCH`,
-    # so the assembly this test compiles for the default accelerator carries
-    # them only where the target supports PDL. Check the target's own answer
-    # rather than assuming SM90+.
+    # The helpers that emit these instructions do so only where the target's MAX
+    # plugin has the PDL hooks, so the assembly this test compiles for the
+    # default accelerator carries them only where `SUPPORT_PDL_LAUNCH` holds.
+    # Check the target's own answer rather than assuming SM90+.
     comptime if SUPPORT_PDL_LAUNCH:
         assert_true(wait in end_asm)
         assert_true(release in end_asm)

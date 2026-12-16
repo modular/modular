@@ -110,5 +110,5 @@ def modular_eager_py_test(
         deps = deps + [_PLUGIN_LABEL, _INTERPRETER_OPS],
         ignore_extra_deps = ignore_extra_deps + [_PLUGIN_LABEL, _INTERPRETER_OPS],
         args = ["-p", _PLUGIN_MODULE] + args,
-        **kwargs
+        **kwargs,
     )

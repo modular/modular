@@ -18,16 +18,18 @@
 #include "HAL/M_driver_api.h"
 #include "Queue.h"
 
+#include "Target/lib/Support/Validate.h"
 #include "llvm/Support/FormatVariadic.h"
+
+using M::Target::checkArgs;
+using M::Target::checkFill;
 
 using M::Target::CUDA::cudaErrorStatus;
 
 M_driver_status_t M_driver_queue_create(M_driver_context_t context,
                                         M_driver_queue_t *queue) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(context, queue))
+    return status;
 
   DriverResult<M_driver_queue_t> result = M_driver_queue::create(*context);
   if (!result)
@@ -38,32 +40,38 @@ M_driver_status_t M_driver_queue_create(M_driver_context_t context,
 
 M_driver_status_t M_driver_queue_destroy(M_driver_context_t context,
                                          M_driver_queue_t queue) {
+  if (M_driver_status_t status = checkArgs(context, queue))
+    return status;
   return M_driver_queue::destroy(queue);
 }
 
 M_driver_status_t M_driver_queue_copy_to_device(M_driver_queue_t queue,
                                                 M_driver_memory_view_t dst,
                                                 const void *src) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
+  if (M_driver_status_t status = checkArgs(queue, dst, src))
+    return status;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
   return queue->copyToDevice(dst->memory, dst->offset, src, dst->size);
 }
 
 M_driver_status_t M_driver_queue_copy_from_device(M_driver_queue_t queue,
                                                   void *dst,
                                                   M_driver_memory_view_t src) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
+  if (M_driver_status_t status = checkArgs(queue, dst, src))
+    return status;
+  if (src->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
   return queue->copyFromDevice(dst, src->memory, src->offset, src->size);
 }
 
 M_driver_status_t M_driver_queue_copy_intra_device(M_driver_queue_t queue,
                                                    M_driver_memory_view_t dst,
                                                    M_driver_memory_view_t src) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (dst == nullptr || src == nullptr)
-    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (M_driver_status_t status = checkArgs(queue, dst, src))
+    return status;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
   return queue->copyIntraDevice(dst->memory, dst->offset, src->memory,
                                 src->offset, dst->size);
 }
@@ -71,12 +79,10 @@ M_driver_status_t M_driver_queue_copy_intra_device(M_driver_queue_t queue,
 M_driver_status_t M_driver_queue_copy_inter_device(
     M_driver_queue_t queue, M_driver_memory_view_t dst,
     M_driver_memory_view_t src, M_driver_context_t src_context) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (dst == nullptr || src == nullptr)
-    return M_DRIVER_STATUS_BAD_MEMORY;
-  if (src_context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (M_driver_status_t status = checkArgs(queue, dst, src, src_context))
+    return status;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
   return queue->copyInterDevice(dst->memory, dst->offset, src->memory,
                                 src->offset, dst->size, src_context);
 }
@@ -84,56 +90,54 @@ M_driver_status_t M_driver_queue_copy_inter_device(
 M_driver_status_t M_driver_queue_set_memory(M_driver_queue_t queue,
                                             M_driver_memory_view_t dst,
                                             uint8_t value) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (dst == nullptr)
-    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (M_driver_status_t status = checkArgs(queue, dst))
+    return status;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
   return queue->setMemory(dst->memory, dst->offset, dst->size, value);
 }
 
 M_driver_status_t M_driver_queue_fill(M_driver_queue_t queue,
                                       M_driver_memory_view_t dst,
                                       uint64_t value, uint64_t value_size) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (dst == nullptr)
-    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (M_driver_status_t status = checkArgs(queue))
+    return status;
+  if (M_driver_status_t status = checkFill(dst, value_size))
+    return status;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
   return queue->fillMemory(dst->memory, dst->offset, dst->size, value,
                            value_size);
 }
 
 M_driver_status_t M_driver_queue_record_event(M_driver_queue_t queue,
                                               M_driver_event_t event) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (event == nullptr)
-    return M_DRIVER_STATUS_BAD_EVENT;
+  if (M_driver_status_t status = checkArgs(queue, event))
+    return status;
   return queue->recordEvent(event);
 }
 
 M_driver_status_t M_driver_queue_wait_for_events(M_driver_queue_t queue,
                                                  M_driver_event_t *events,
                                                  uint32_t num_events) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
+  if (M_driver_status_t status = checkArgs(queue))
+    return status;
   if (events == nullptr)
     return M_DRIVER_STATUS_BAD_EVENT;
   return queue->waitForEvents(events, num_events);
 }
 
 M_driver_status_t M_driver_queue_synchronize(M_driver_queue_t queue) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
+  if (M_driver_status_t status = checkArgs(queue))
+    return status;
   return queue->synchronize();
 }
 
 M_driver_status_t M_driver_queue_property(M_driver_queue_t queue,
                                           const char *property_name,
                                           void *value) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (property_name == nullptr || value == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(queue, property_name, value))
+    return status;
   if (llvm::StringRef(property_name) == M_DRIVER_QUEUE_PROPERTY_NATIVE_HANDLE) {
     *static_cast<uint64_t *>(value) = reinterpret_cast<uint64_t>(queue->stream);
     return M_DRIVER_STATUS_SUCCESS;
@@ -143,10 +147,8 @@ M_driver_status_t M_driver_queue_property(M_driver_queue_t queue,
 
 M_driver_status_t M_driver_queue_is_stream(M_driver_queue_t queue,
                                            bool *is_stream) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (is_stream == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(queue, is_stream))
+    return status;
   *is_stream = true;
   return M_DRIVER_STATUS_SUCCESS;
 }
@@ -155,12 +157,8 @@ M_driver_status_t
 M_driver_queue_execute(M_driver_queue_t queue, M_driver_function_t function,
                        M_driver_queue_execute_config_t *config, void **args,
                        uint64_t *arg_sizes, uint32_t num_args) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (function == nullptr)
-    return M_DRIVER_STATUS_BAD_FUNCTION;
-  if (config == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(queue, function, config))
+    return status;
 
   ScopedContext scope(queue->context.primaryCtx,
                       queue->context.device.driver.rawCuda);
@@ -198,7 +196,7 @@ M_driver_queue_execute(M_driver_queue_t queue, M_driver_function_t function,
 M_driver_status_t M_driver_queue_launch_host_func(M_driver_queue_t queue,
                                                   void (*fn)(void *),
                                                   void *user_data) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
+  if (M_driver_status_t status = checkArgs(queue, fn))
+    return status;
   return queue->launchHostFunc(fn, user_data);
 }

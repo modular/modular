@@ -46,6 +46,7 @@ from max.gpu.memory.memory import (
     _AsyncCopyGroupPluginHookFnType,
     _AsyncCopyWaitGroupPluginHookFnType,
 )
+from max.gpu.primitives.grid_controls import _GridDependencyPluginHookFnType
 from max.gpu.primitives.warp import _FULL_MASK
 from max.gpu.sync.sync import (
     _BarrierPluginHookFnType,
@@ -375,6 +376,32 @@ trait MaxPluginHooks:
 
     Args:
         mask: The lanes taking part; a target without lane masks ignores it.
+    """
+
+    # ===-------------------------------------------------------------------===#
+    # Device: Programmatic Dependent Launch Hooks
+    # ===-------------------------------------------------------------------===#
+
+    comptime launch_dependent_grids_fn: OptionalReg[
+        _GridDependencyPluginHookFnType
+    ] = None
+    """Lowers `launch_dependent_grids()`, which lets the grids launched
+    behind this one with programmatic dependent launch (PDL) start.
+
+    A target without PDL leaves this and `wait_on_dependent_grids_fn`
+    `None`. Both calls then compile to nothing, and `pdl_launch_config()`
+    launches without the PDL attribute. A target sets both or neither: with
+    one of them `None`, the target is taken to have no PDL. A target that
+    sets them accepts a `GridBlockAttributeLaunchConfig` that carries the
+    PDL launch attribute.
+    """
+
+    comptime wait_on_dependent_grids_fn: OptionalReg[
+        _GridDependencyPluginHookFnType
+    ] = None
+    """Lowers `wait_on_dependent_grids()`, which blocks until the grids this
+    one was launched behind have completed and their memory is visible; see
+    `launch_dependent_grids_fn`.
     """
 
     # ===-------------------------------------------------------------------===#

@@ -1386,7 +1386,7 @@ def ffn_mega_dispatch[
     BD_SLOTS: Int = -1,
     remap_roles: Bool = False,
 ) raises:
-    """Build and enqueue `ffn_mega_kernel` at one runtime tile point.
+    """Builds and enqueues `ffn_mega_kernel` at one runtime tile point.
 
     `A` is `[total_tokens, hidden]`, `W_gate_up` is `[E, 2*moe_dim, hidden]`
     (gate rows first), `W_down` is `[E, hidden, moe_dim]`, `C` is

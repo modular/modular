@@ -86,7 +86,8 @@ from qaic_std.vtcm import VTCMAllocator
 from .._device import DRAGONFLY
 from ..rms_norm import _rms_norm, rms_norm
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, fmac_sf_hf, splat_word_hf
+from ..utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, splat_word_hf
+from qaic_std.dma import DMAOps
 from .common import (
     DMA_THREAD,
     NUM_COMPUTE_THREADS,
@@ -2608,7 +2609,7 @@ def mhc_write_back_prep_body[
     if tid == 0:
         var streams_h = INVALID_UDMA_HANDLE
         if sl.count > 0:
-            streams_h = DMAOps.submit_2d(
+            streams_h = DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 streams.unsafe_offset(sl.begin).unsafe_bitcast[UInt8](),
                 sl.streams().unsafe_bitcast[UInt8](),
@@ -2675,7 +2676,7 @@ def mhc_write_back_decode_body[
     sync_hvx_threads(UInt32(tid))
     if tid == 0:
         _ = DMAOps.wait(
-            DMAOps.submit_2d(
+            DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 sl.out().unsafe_bitcast[UInt8](),
                 output.unsafe_offset(sl.begin).unsafe_bitcast[UInt8](),

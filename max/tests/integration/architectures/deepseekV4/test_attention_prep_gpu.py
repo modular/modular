@@ -342,10 +342,11 @@ def test_qkv_prep_bitwise_to_graph(
     """The fused op equals the graph composition bit for bit at the model's
     shapes (TP2 and TP1 head counts, ``q_lora_rank`` 1024), bfloat16.
 
-    The kernel sums every row in the graph's reduction order, rounds the
-    query's squares before summing them, rotates with the complex multiply
-    of the graph's ``rope_ragged`` kernel, and adds the latent RMSNorm's
-    epsilon in float32, so nothing is left to round differently. This pins
+    The kernel sums every row in the graph's reduction order, folds each
+    square into its sum as the graph's fused kernels do, rotates with the
+    complex multiply of the graph's ``rope_ragged`` kernel, and adds the
+    latent RMSNorm's epsilon in float32, so nothing is left to round
+    differently. This pins
     the graph's current kernels and codegen rather than the model's math:
     when a graph-side change breaks it, follow it in the kernel (or relax
     this check to :func:`assert_within_ulps`); it is not a kernel bug. Each

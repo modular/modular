@@ -180,7 +180,7 @@ def _local_participant_index(thread_id: Int, mask: Int) -> Int:
 
 @inline(.always)
 def _call_intra_barrier[tag: StaticString](tid: Int):
-    """Emit the intra-NSP barrier named by `tag`, or nothing for `TAG_NONE`."""
+    """Emits the intra-NSP barrier named by `tag`, or nothing for `TAG_NONE`."""
 
     comptime if tag == TAG_NONE:
         pass  # baseline: no barrier, race
@@ -202,7 +202,7 @@ def _call_intra_barrier[tag: StaticString](tid: Int):
 
 @inline(.always)
 def _call_cross_nsp_barrier[tag: StaticString](tid: Int, num_nsps: Int):
-    """Emit the cross-NSP barrier named by `tag`, or nothing for `TAG_NONE`."""
+    """Emits the cross-NSP barrier named by `tag`, or nothing for `TAG_NONE`."""
 
     comptime if tag == TAG_NONE:
         pass

@@ -92,7 +92,7 @@ def zero_then_bump(tcm: Pointer[UInt32, MutUnsafeAnyOrigin]):
 
 
 def bump_only(tcm: Pointer[UInt32, MutUnsafeAnyOrigin]):
-    """Do the useful work only, trusting the persisted scratch."""
+    """Does the useful work only, trusting the persisted scratch."""
     if npu_thread_idx() == 0:
         tcm[0] = tcm[0] + 1
 

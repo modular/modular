@@ -47,18 +47,13 @@ from nn.pool import avg_pool, pool_shape, pool_shape_ceil
 from extensibility import (
     Fused,
     Input,
-    InputTensor,
     Output,
-    OutputTensor,
     Storable,
     StoreAccess,
     Tensor,
     TileTensorable,
     UnsafeFusedView,
     unsafe_fused_view,
-)
-from extensibility import (
-    _FusedOutputTensor as FusedOutputTensor,
 )
 from std.logger import Logger
 from std.sys import size_of

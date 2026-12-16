@@ -77,9 +77,19 @@ from qaic_sdk.device.jit_qshim_api import (
 # ===-----------------------------------------------------------------------===#
 
 
+comptime AicJitPtr = UInt64
+"""A device address as the qshim ABI passes it: `uint64_t`, so that AI 200
+can use 64-bit addresses.
+
+Build one from a pointer with `to_aic_jit_ptr`. Any `UInt64` type-checks,
+but `UInt64(Int(p))` sign-extends a 32-bit NSP address at or above
+`0x80000000`.
+"""
+
+
 @inline(.always)
-def _to_aic_jit_ptr(p: ImmPointer[UInt8, _]) -> UInt64:
-    """Widen a device pointer to the `AicJitPtr` (`uint64_t`) qshim ABI.
+def to_aic_jit_ptr(p: ImmPointer[UInt8, _]) -> AicJitPtr:
+    """Widens a device pointer to the `AicJitPtr` (`uint64_t`) qshim ABI.
 
     SDK 1.23 changed every qshim pointer parameter from `void *` to
     `AicJitPtr`, which is a `uint64_t` (to support 64-bit AI 200 addressing).
@@ -88,7 +98,7 @@ def _to_aic_jit_ptr(p: ImmPointer[UInt8, _]) -> UInt64:
     64. Passing a bare 32-bit pointer instead of a 64-bit value would
     misalign the register pair the callee reads for the `uint64_t` argument.
     """
-    return UInt64(UInt32(Int(p)))
+    return AicJitPtr(UInt32(Int(p)))
 
 
 # ===-----------------------------------------------------------------------===#
@@ -138,7 +148,7 @@ def qshim_sync_threads(
     thread_id: UInt32,
     sync_point: MutPointer[QShimThreadSyncStruct, _],
 ) -> UInt32:
-    """Synchronize multiple HVX threads at a barrier.
+    """Synchronizes multiple HVX threads at a barrier.
 
     All threads specified in the sync_point's thread_mask must call this
     function. Threads block until all participating threads reach the barrier,
@@ -197,16 +207,16 @@ def qshim_linear_udma_submit[
     attrs_origin: MutOrigin
 ](
     thread_id: UInt32,
-    src: ImmPointer[UInt8, _],
+    src: AicJitPtr,
     size: UInt32,
-    dst: MutPointer[UInt8, _],
+    dst: AicJitPtr,
     udma_desc_attrs: Optional[
         MutPointer[QShimUdmaDescCommonAttrs, attrs_origin]
     ],
     require_handle: Bool,
     status: MutPointer[UInt32, _],
 ) -> UInt32:
-    """Submit a linear (1D) DMA transfer request.
+    """Submits a linear (1D) DMA transfer request.
 
     Initiates an asynchronous memory copy from src to dst. The transfer runs
     in the background while the thread continues execution.
@@ -237,9 +247,9 @@ def qshim_linear_udma_submit[
         # Start async DMA transfer
         var handle = qshim_linear_udma_submit[MutUntrackedOrigin](
             thread_id,
-            src_ptr,
+            to_aic_jit_ptr(src_ptr),
             1024,  # Transfer 1KB
-            dst_ptr,
+            to_aic_jit_ptr(dst_ptr),
             None,  # No special attrs
             True,  # We want to wait on this
             Pointer(to=status),
@@ -269,9 +279,9 @@ def qshim_linear_udma_submit[
         UInt32,
     ](
         thread_id,
-        _to_aic_jit_ptr(src),
+        src,
         size,
-        _to_aic_jit_ptr(dst),
+        dst,
         udma_desc_attrs,
         require_handle,
         status,
@@ -283,13 +293,13 @@ def qshim_2d_udma_submit[
     common_origin: MutOrigin, //
 ](
     thread_id: UInt32,
-    src: ImmPointer[UInt8, _],
-    dst: MutPointer[UInt8, _],
+    src: AicJitPtr,
+    dst: AicJitPtr,
     udma_desc_attrs: MutPointer[QShim2DUdmaDescAttrs[common_origin], _],
     require_handle: Bool,
     status: MutPointer[UInt32, _],
 ) -> UInt32:
-    """Submit a 2D DMA transfer request.
+    """Submits a 2D DMA transfer request.
 
     Transfers a rectangular region of memory with potentially different source
     and destination strides. Useful for matrix operations and image processing
@@ -321,7 +331,7 @@ def qshim_2d_udma_submit[
 
         var status: UInt32 = 0
         var handle = qshim_2d_udma_submit(
-            thread_id, src_ptr, dst_ptr,
+            thread_id, to_aic_jit_ptr(src_ptr), to_aic_jit_ptr(dst_ptr),
             Pointer(to=attrs), True, Pointer(to=status)
         )
         ```
@@ -337,8 +347,8 @@ def qshim_2d_udma_submit[
         UInt32,
     ](
         thread_id,
-        _to_aic_jit_ptr(src),
-        _to_aic_jit_ptr(dst),
+        src,
+        dst,
         udma_desc_attrs,
         require_handle,
         status,
@@ -369,7 +379,7 @@ def hexagon_dm_wait() -> UInt32:
 
 @inline(.always)
 def qshim_udma_wait(handle: UInt32) -> UInt32:
-    """Wait for a DMA transfer to complete.
+    """Waits for a DMA transfer to complete.
 
     Blocks the calling thread until the DMA transfer associated with the
     given handle finishes.
@@ -411,7 +421,7 @@ def qshim_udma_wait(handle: UInt32) -> UInt32:
 
 @inline(.always)
 def qshim_get_base_vtcm_addr() -> Pointer[UInt8, MutAnyOrigin]:
-    """Get the base address of VTCM (Vector Tightly Coupled Memory).
+    """Gets the base address of VTCM (Vector Tightly Coupled Memory).
 
     VTCM is fast on-chip memory accessible to HVX vector operations with
     single-cycle latency. Use it for frequently accessed data.
@@ -446,7 +456,7 @@ def qshim_get_base_vtcm_addr() -> Pointer[UInt8, MutAnyOrigin]:
 
 @inline(.always)
 def qshim_get_vtcm_size() -> UInt32:
-    """Get the size of VTCM in bytes.
+    """Gets the size of VTCM in bytes.
 
     Returns:
         VTCM size in bytes (8 MiB on hexagonv68, 16 MiB on hexagonv81).
@@ -485,7 +495,7 @@ def qshim_mmap(
     flag: UInt32,
     status: MutPointer[UInt32, _],
 ) -> Optional[Pointer[UInt8, MutAnyOrigin]]:
-    """Map a buffer region into the kernel's virtual address space.
+    """Maps a buffer region into the kernel's virtual address space.
 
     Maps part of a buffer, named by a handle from the kernel's
     `pointer_array`, and returns its address.
@@ -532,7 +542,7 @@ def qshim_mmap(
 
 @inline(.always)
 def qshim_unmap(va_addr: Pointer[UInt8, MutAnyOrigin]):
-    """Unmap a previously mapped buffer region.
+    """Unmaps a previously mapped buffer region.
 
     Releases a virtual memory mapping created by qshim_mmap().
 
@@ -546,7 +556,7 @@ def qshim_unmap(va_addr: Pointer[UInt8, MutAnyOrigin]):
             qshim_unmap(mapped)
         ```
     """
-    external_call["qshimUnmap", NoneType](_to_aic_jit_ptr(va_addr))
+    external_call["qshimUnmap", NoneType](to_aic_jit_ptr(va_addr))
 
 
 # ===-----------------------------------------------------------------------===#
@@ -558,7 +568,7 @@ def qshim_unmap(va_addr: Pointer[UInt8, MutAnyOrigin]):
 def qshim_profiling_entry_start(
     thread_id: UInt32, event_name: ImmPointer[UInt8, _]
 ):
-    """Mark the start of a profiling event.
+    """Marks the start of a profiling event.
 
     Records a timestamp for the start of a named event, which appears in
     Chrome trace format profiling output.
@@ -595,7 +605,7 @@ def qshim_profiling_entry_start(
 def qshim_profiling_entry_end(
     thread_id: UInt32, event_name: ImmPointer[UInt8, _]
 ):
-    """Mark the end of a profiling event.
+    """Marks the end of a profiling event.
 
     Records a timestamp for the end of a named event started with
     qshim_profiling_entry_start().
@@ -753,7 +763,7 @@ def qshim_log(
 
 @inline(.always)
 def qshim_profiling_start_event(thread_id: UInt32, event_id: UInt32):
-    """Mark the start of a profiling event using an integer ID.
+    """Marks the start of a profiling event using an integer ID.
 
     This is a PIC-compatible alternative to qshim_profiling_entry_start that
     avoids string literal relocations by using integer event IDs.
@@ -789,7 +799,7 @@ def qshim_profiling_start_event(thread_id: UInt32, event_id: UInt32):
 
 @inline(.always)
 def qshim_profiling_end_event(thread_id: UInt32, event_id: UInt32):
-    """Mark the end of a profiling event using an integer ID.
+    """Marks the end of a profiling event using an integer ID.
 
     This is a PIC-compatible alternative to qshim_profiling_entry_end.
 
@@ -818,7 +828,7 @@ def _qshim_query_u8(query_type: UInt32) -> UInt8:
 
 @inline(.always)
 def qshim_get_num_threads() -> UInt8:
-    """Get the number of HVX threads executing the kernel.
+    """Gets the number of HVX threads executing the kernel.
 
     Returns:
         Thread count: 1-5 on hexagonv68.
@@ -838,7 +848,7 @@ def qshim_get_num_threads() -> UInt8:
 
 @inline(.always)
 def qshim_get_core_id() -> UInt8:
-    """Get the NSP core ID executing the current thread.
+    """Gets the NSP core ID executing the current thread.
 
     Returns:
         Core ID: 0-15 on hexagonv68.
@@ -855,7 +865,7 @@ def qshim_get_core_id() -> UInt8:
 
 @inline(.always)
 def qshim_get_thread_id() -> UInt8:
-    """Get the HVX thread ID within the current core.
+    """Gets the HVX thread ID within the current core.
 
     Returns:
         Thread ID: 0-4 on hexagonv68.
@@ -871,7 +881,7 @@ def qshim_get_thread_id() -> UInt8:
 
 @inline(.always)
 def qshim_get_num_cores() -> UInt8:
-    """Get the number of NSP cores executing the kernel.
+    """Gets the number of NSP cores executing the kernel.
 
     Returns:
         Core count: 1-16 on hexagonv68.
@@ -891,7 +901,7 @@ def qshim_get_num_cores() -> UInt8:
 
 @inline(.always)
 def qshim_get_num_hvx_units() -> UInt8:
-    """Get the number of HVX units available.
+    """Gets the number of HVX units available.
 
     Returns:
         Number of HVX units on the device.
@@ -1006,7 +1016,7 @@ def qshim_multicast_xfer(
         UInt32,
     ](
         thread_id,
-        _to_aic_jit_ptr(src),
+        to_aic_jit_ptr(src),
         dst_offsets,
         dst_nsp_mask,
         syncpoint,
@@ -1043,7 +1053,7 @@ def qshim_wait_on_multicast(syncpoint: UInt32) -> UInt32:
 
 @inline(.always)
 def qshim_sync_nsps(nsp_mask: UInt32) -> UInt32:
-    """Synchronize multiple NSP cores at a barrier.
+    """Synchronizes multiple NSP cores at a barrier.
 
     One thread on each NSP in `nsp_mask` calls it, and it returns once all
     of them have. Other threads are not waited for; for a barrier over every
@@ -1078,7 +1088,7 @@ def qshim_sync_all_threads_all_nsps(
     sync_point: MutPointer[QShimThreadSyncStruct, _],
     leader_thread_id: UInt32 = 0,
 ) -> UInt32:
-    """Synchronize all participating threads across all participating NSPs.
+    """Synchronizes all participating threads across all participating NSPs.
 
     This helper implements the required hierarchical barrier:
 

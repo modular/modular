@@ -740,26 +740,28 @@ def test_combine[
                     comptime if mx_msg:
                         # An MXFP8 element sits within half an E4M3 step
                         # (1/16) of its group's largest magnitude.
-                        for i in range(hidden_size):
-                            var g0 = i // EP_MX_MSG_GROUP * EP_MX_MSG_GROUP
+                        for g0 in range(0, hidden_size, EP_MX_MSG_GROUP):
+                            var g_end = min(g0 + EP_MX_MSG_GROUP, hidden_size)
                             var group_max = Float32(0)
-                            for j in range(EP_MX_MSG_GROUP):
+                            for i in range(g0, g_end):
                                 group_max = max(
                                     group_max,
-                                    abs(ref_token[g0 + j].cast[.float32]()),
+                                    abs(ref_token[i].cast[.float32]()),
                                 )
-                            var err = abs(
-                                received_token[i].cast[.float32]()
-                                - ref_token[i].cast[.float32]()
-                            )
-                            assert_true(
-                                err <= group_max / 16.0,
-                                String(
-                                    t"MXFP8 token mismatch for dev {dev_idx}"
-                                    t" token {token_idx} topk {topk_idx}"
-                                    t" hidden {i}: off by {err}"
-                                ),
-                            )
+                            var tol = group_max / 16.0
+                            for i in range(g0, g_end):
+                                var err = abs(
+                                    received_token[i].cast[.float32]()
+                                    - ref_token[i].cast[.float32]()
+                                )
+                                assert_true(
+                                    err <= tol,
+                                    String(
+                                        t"MXFP8 token mismatch for dev"
+                                        t" {dev_idx} token {token_idx} topk"
+                                        t" {topk_idx} hidden {i}: off by {err}"
+                                    ),
+                                )
                         continue
                     for i in range(hidden_size):
                         assert_equal(

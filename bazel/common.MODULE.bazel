@@ -42,7 +42,7 @@ bazel_dep(name = "zstd", version = "1.5.7.bcr.1", repo_name = "llvm_zstd")
 # TODO: Bump when deps go past this version
 bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.1")
 
-bazel_dep(name = "buildifier_prebuilt", version = "8.2.1", dev_dependency = True)
+bazel_dep(name = "buildifier_prebuilt", version = "10.3.0.2", dev_dependency = True)
 
 archive_override(
     module_name = "rules_mojo",

@@ -54,7 +54,8 @@ from ...glm53.layer_trace import (
     ST_QL_CK_NORM,
     glm53_stamp,
 )
-from ...utils import DMAOps, DRAGONFLY_NUM_CORES, fmac_sf_hf, splat_word_hf
+from ...utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, splat_word_hf
+from qaic_std.dma import DMAOps
 
 
 comptime QSA_VECTOR_WIDTH: Int = simd_width_of[

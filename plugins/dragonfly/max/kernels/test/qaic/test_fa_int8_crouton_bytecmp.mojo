@@ -50,7 +50,7 @@ from max.gpu.host import DeviceContext
 from std.memory import AddressSpace
 from std.sys import exit, size_of
 
-from builtin_kernels.qaic.utils import DMAOps
+from qaic_std.dma import DMAOps
 from qaic_std.sync import _syncht
 from qaic_max.sync import sync_threads
 from builtin_kernels.qaic.attention._mha_per_tile_split_barrier import (
@@ -114,8 +114,8 @@ def bytecmp_kernel[
     out_v_ref: Pointer[Float16, MutUnsafeAnyOrigin],
     out_v_fused: Pointer[Float16, MutUnsafeAnyOrigin],
 ):
-    """Build K/V croutons two ways (two-step widen+pack vs fused) from the same
-    int8 + scale tile and DMA both out for a host byte-compare."""
+    """Builds K/V croutons two ways (two-step widen+pack vs fused) from the same
+    int8 + scale tile and DMAs both out for a host byte-compare."""
     comptime SB = D // MB  # per-token scale-block count (== D/mx_block)
     comptime KV_BYTES = BN * D  # int8, 1 byte/elem
     # Scale tile padded +128B (64 fp16) for the width=64 over-read in the widen.
@@ -161,7 +161,7 @@ def bytecmp_kernel[
 
     # DMA int8 KV + fp16 scales into VTCM (T4/DMA thread).
     if is_dma:
-        var hk = DMAOps.submit_2d(
+        var hk = DMAOps.submit_2d_unsafe(
             thread_id,
             i8k_ddr,
             i8k,
@@ -173,7 +173,7 @@ def bytecmp_kernel[
             0,
         )
         _ = qshim_udma_wait(hk)
-        var hv = DMAOps.submit_2d(
+        var hv = DMAOps.submit_2d_unsafe(
             thread_id,
             i8v_ddr,
             i8v,
@@ -185,7 +185,7 @@ def bytecmp_kernel[
             0,
         )
         _ = qshim_udma_wait(hv)
-        var hsk = DMAOps.submit_2d(
+        var hsk = DMAOps.submit_2d_unsafe(
             thread_id,
             sck_ddr.unsafe_bitcast[UInt8](),
             sck,
@@ -197,7 +197,7 @@ def bytecmp_kernel[
             0,
         )
         _ = qshim_udma_wait(hsk)
-        var hsv = DMAOps.submit_2d(
+        var hsv = DMAOps.submit_2d_unsafe(
             thread_id,
             scv_ddr.unsafe_bitcast[UInt8](),
             scv,
@@ -280,7 +280,7 @@ def bytecmp_kernel[
 
     # ---- DMA all four crouton tiles out (BN rows of D*2 bytes; width < 64 KiB).
     if is_dma:
-        var a = DMAOps.submit_2d(
+        var a = DMAOps.submit_2d_unsafe(
             thread_id,
             Kcr_ref,
             out_k_ref.unsafe_bitcast[UInt8](),
@@ -292,7 +292,7 @@ def bytecmp_kernel[
             0,
         )
         _ = qshim_udma_wait(a)
-        var b = DMAOps.submit_2d(
+        var b = DMAOps.submit_2d_unsafe(
             thread_id,
             Kcr_fused,
             out_k_fused.unsafe_bitcast[UInt8](),
@@ -304,7 +304,7 @@ def bytecmp_kernel[
             0,
         )
         _ = qshim_udma_wait(b)
-        var c = DMAOps.submit_2d(
+        var c = DMAOps.submit_2d_unsafe(
             thread_id,
             Vcr_ref,
             out_v_ref.unsafe_bitcast[UInt8](),
@@ -316,7 +316,7 @@ def bytecmp_kernel[
             0,
         )
         _ = qshim_udma_wait(c)
-        var e = DMAOps.submit_2d(
+        var e = DMAOps.submit_2d_unsafe(
             thread_id,
             Vcr_fused,
             out_v_fused.unsafe_bitcast[UInt8](),
@@ -336,7 +336,7 @@ def _first_mismatch(
     fused: Pointer[Float16, MutUnsafeAnyOrigin],
     n_elems: Int,
 ) -> Int:
-    """Return the first fp16-element index where the two crouton tiles differ
+    """Returns the first fp16-element index where the two crouton tiles differ
     bit-for-bit, or -1 if identical. Compares the raw 16-bit patterns so a NaN
     payload difference also counts as a mismatch."""
     var rp = refp.unsafe_bitcast[UInt16]()

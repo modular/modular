@@ -107,7 +107,7 @@ def _barrier_arrive_and_wait(
     barrier: Pointer[Atomic[UInt32], MutUnsafeAnyOrigin],
     n_ranks: UInt32,
 ) raises:
-    """Increment barrier, spin until all ranks arrive (or someone aborts)."""
+    """Increments barrier, spins until all ranks arrive (or someone aborts)."""
     _ = barrier[].fetch_add(UInt32(1))
     while True:
         var v = barrier[].load()
@@ -121,7 +121,7 @@ def _barrier_arrive_and_wait(
 def _barrier_abort(
     barrier: Pointer[Atomic[UInt32], MutUnsafeAnyOrigin],
 ):
-    """Mark the barrier as aborted so peers exit their wait."""
+    """Marks the barrier as aborted so peers exit their wait."""
     _ = barrier[].fetch_add(BARRIER_ABORT)
 
 
@@ -323,7 +323,7 @@ def run_2_ranks[
         dst_bytes: UInt64,
     ) raises thin -> Int,
 ](description: String, src_bytes: UInt64, dst_bytes: UInt64,) raises -> Bool:
-    """Run a 2-rank QCCL test using the standard pthread harness.
+    """Runs a 2-rank QCCL test using the standard pthread harness.
 
     Skips (returns True) if a second QAIC device isn't visible.
 

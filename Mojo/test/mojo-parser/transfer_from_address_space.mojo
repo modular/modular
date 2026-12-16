@@ -71,14 +71,16 @@ struct MoveOnly(Movable):
 
 
 # CHECK-LABEL: lit.fn @"move_from_pointer
-# CHECK: [[SRC:%.*]] = lit.ref.from_pointer {{.*}}end_uninit
+# CHECK: [[SRC:%.*]] = lit.ref.assume_referent_lifetime {{.*}} <take_ownership>
 # CHECK: [[TMP:%.*]] = lit.var.decl "anonymous
 # CHECK-NEXT: lit.memcpy [[SRC]], [[TMP]]
 # CHECK-NEXT: lit.ownership.mark_destroyed [[SRC]]
 def move_from_pointer[o: MutOrigin](
     p: Pointer[MoveOnly, o, address_space=.shared],
 ) -> MoveOnly:
-    return __get_address_as_owned_value(p._get_kgen_pointer())
+    return __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+    ](p._mlir_value)
 
 
 struct RegisterMoveOnly(RegisterPassable):
@@ -86,9 +88,11 @@ struct RegisterMoveOnly(RegisterPassable):
 
 
 # CHECK-LABEL: lit.fn @"move_register_from_pointer
-# CHECK: [[SRC:%.*]] = lit.ref.from_pointer {{.*}}end_uninit
+# CHECK: [[SRC:%.*]] = lit.ref.assume_referent_lifetime {{.*}} <take_ownership>
 # CHECK: lit.load.consume [[SRC]]
 def move_register_from_pointer[o: MutOrigin](
     p: Pointer[RegisterMoveOnly, o, address_space=.shared],
 ) -> RegisterMoveOnly:
-    return __get_address_as_owned_value(p._get_kgen_pointer())
+    return __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+    ](p._mlir_value)

@@ -64,6 +64,7 @@ from qaic_std.qshim import (
     qshim_linear_udma_submit,
     qshim_udma_wait,
     QShimUdmaDescCommonAttrs,
+    to_aic_jit_ptr,
 )
 from qaic_std.hmx import (
     hmx_flat_dims_yd,
@@ -98,7 +99,7 @@ def crouton_pad_probe_kernel(
     m_ptr: Pointer[UInt32, MutUnsafeAnyOrigin],
     k_ptr: Pointer[UInt32, MutUnsafeAnyOrigin],
 ):
-    """Pack [M,K] into a sentinel-filled crouton buffer and export both the
+    """Packs [M,K] into a sentinel-filled crouton buffer and exports both the
     reconstructed row-major result and the raw crouton bytes.
     """
     var thread_id = UInt32(npu_thread_idx())
@@ -134,9 +135,9 @@ def crouton_pad_probe_kernel(
         var at = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h = qshim_linear_udma_submit(
             thread_id,
-            inp_ptr,
+            to_aic_jit_ptr(inp_ptr),
             UInt32(data_bytes),
-            inp_vtcm,
+            to_aic_jit_ptr(inp_vtcm),
             Pointer(to=at),
             True,
             Pointer(to=st),
@@ -174,9 +175,9 @@ def crouton_pad_probe_kernel(
         var at = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h_rm = qshim_linear_udma_submit(
             thread_id,
-            out_vtcm,
+            to_aic_jit_ptr(out_vtcm),
             UInt32(data_bytes),
-            out_rm_ptr,
+            to_aic_jit_ptr(out_rm_ptr),
             Pointer(to=at),
             True,
             Pointer(to=st),
@@ -184,9 +185,9 @@ def crouton_pad_probe_kernel(
         _ = qshim_udma_wait(h_rm)
         var h_cr = qshim_linear_udma_submit(
             thread_id,
-            crouton_vtcm,
+            to_aic_jit_ptr(crouton_vtcm),
             UInt32(crouton_bytes),
-            out_crouton_ptr,
+            to_aic_jit_ptr(out_crouton_ptr),
             Pointer(to=at),
             True,
             Pointer(to=st),

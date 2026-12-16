@@ -77,12 +77,12 @@ from ..qshmem_allreduce import (
 )
 from ..softmax.reduce import reduce_add
 from ..utils import (
-    DMAOps,
     DRAGONFLY_NUM_CORES,
     DRAGONFLY_VTCM_BYTES,
     fmac_sf_hf,
     global_barrier,
 )
+from qaic_std.dma import DMAOps
 from .layer_stream import (
     ls_line,
     ls_publish,
@@ -1019,7 +1019,7 @@ def _hc_mix_phase[
     var u_v = mine.unsafe_bitcast[Float16]()
     var n_v = mine.unsafe_offset(plane).unsafe_bitcast[Float16]()
     var m_v = mine.unsafe_offset(2 * plane).unsafe_bitcast[Float16]()
-    var h_u = DMAOps.submit_2d(
+    var h_u = DMAOps.submit_2d_unsafe(
         UInt32(tid),
         mix_up.unsafe_offset(col0).unsafe_bitcast[UInt8](),
         u_v.unsafe_bitcast[UInt8](),
@@ -1030,7 +1030,7 @@ def _hc_mix_phase[
         True,
         0,
     )
-    var h_n = DMAOps.submit_2d(
+    var h_n = DMAOps.submit_2d_unsafe(
         UInt32(tid),
         normed.unsafe_offset(col0).unsafe_bitcast[UInt8](),
         n_v.unsafe_bitcast[UInt8](),
@@ -1045,7 +1045,7 @@ def _hc_mix_phase[
     _ = DMAOps.wait(h_n)
     _hc_mix_cols(m_v, u_v, n_v, rows, hc, cols, Float16(1.0) / Float16(hc))
     _ = DMAOps.wait(
-        DMAOps.submit_2d(
+        DMAOps.submit_2d_unsafe(
             UInt32(tid),
             m_v.unsafe_bitcast[UInt8](),
             mixed.unsafe_offset(col0).unsafe_bitcast[UInt8](),
@@ -1103,7 +1103,7 @@ def _hc_write_cols_phase[
     var gains = mine.unsafe_offset(
         2 * plane + _vtcm(rows * max_cols * 2)
     ).unsafe_bitcast[Float16]()
-    var h_hs = DMAOps.submit_2d(
+    var h_hs = DMAOps.submit_2d_unsafe(
         UInt32(tid),
         hs.unsafe_offset(col0).unsafe_bitcast[UInt8](),
         hs_v.unsafe_bitcast[UInt8](),
@@ -1114,7 +1114,7 @@ def _hc_write_cols_phase[
         True,
         0,
     )
-    var h_y = DMAOps.submit_2d(
+    var h_y = DMAOps.submit_2d_unsafe(
         UInt32(tid),
         y.unsafe_offset(col0).unsafe_bitcast[UInt8](),
         y_v.unsafe_bitcast[UInt8](),
@@ -1139,7 +1139,7 @@ def _hc_write_cols_phase[
     _gains(gains, rows * hc, Float16(1.0) / Float16(hc))
     _hc_write_cols(o_v, hs_v, y_v, gains, rows, hc, cols)
     _ = DMAOps.wait(
-        DMAOps.submit_2d(
+        DMAOps.submit_2d_unsafe(
             UInt32(tid),
             o_v.unsafe_bitcast[UInt8](),
             out_hs.unsafe_offset(col0).unsafe_bitcast[UInt8](),
@@ -1368,7 +1368,7 @@ def _hc_up_mix_phase[
                 )
         _hc_mix_cols(m_v, u_v, n_v, rows, hc, cc, inv_hc)
         _ = DMAOps.wait(
-            DMAOps.submit_2d(
+            DMAOps.submit_2d_unsafe(
                 UInt32(tid),
                 m_v.unsafe_bitcast[UInt8](),
                 mixed.unsafe_offset(col0 + j0).unsafe_bitcast[UInt8](),
@@ -2490,7 +2490,7 @@ def _hcs_dma_role[
         return
     var h_hsk: UInt32 = 0
     comptime if (load_mask & 1) != 0:
-        h_hsk = DMAOps.submit_2d(
+        h_hsk = DMAOps.submit_2d_unsafe(
             t,
             hs.unsafe_offset(kslice).unsafe_bitcast[UInt8](),
             U8Ptr(unsafe_from_address=scratch + _HCS_O_HSK),
@@ -2513,7 +2513,7 @@ def _hcs_dma_role[
         )
     var h_wik: UInt32 = 0
     comptime if (load_mask & 4) != 0:
-        h_wik = DMAOps.submit_2d(
+        h_wik = DMAOps.submit_2d_unsafe(
             t,
             w_inject.unsafe_offset(kslice).unsafe_bitcast[UInt8](),
             U8Ptr(unsafe_from_address=scratch + _HCS_O_WIK),
@@ -2526,7 +2526,7 @@ def _hcs_dma_role[
         )
     var h_hsb: UInt32 = 0
     comptime if (load_mask & 8) != 0:
-        h_hsb = DMAOps.submit_2d(
+        h_hsb = DMAOps.submit_2d_unsafe(
             t,
             hs.unsafe_offset(core * HCS_COLS).unsafe_bitcast[UInt8](),
             U8Ptr(unsafe_from_address=scratch + _HCS_O_HSB),
@@ -2539,7 +2539,7 @@ def _hcs_dma_role[
         )
     var h_wnb: UInt32 = 0
     comptime if (load_mask & 16) != 0:
-        h_wnb = DMAOps.submit_2d(
+        h_wnb = DMAOps.submit_2d_unsafe(
             t,
             norm_w.unsafe_offset(core * HCS_COLS).unsafe_bitcast[UInt8](),
             U8Ptr(unsafe_from_address=scratch + _HCS_O_WNB),

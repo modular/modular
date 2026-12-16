@@ -40,6 +40,7 @@ from .fused_layer import *
 from .fused_attn_mxfp6 import *
 from .fused_token_sampling import *
 from .argmax import *
+from .keyed_uniform import *
 from .greedy_tail import *
 from .log_probabilities import *
 from .profiling import *

@@ -137,61 +137,6 @@ def _cast_vision_weight(checkpoint_name: str, weight: Weights) -> WeightData:
 
 
 # ---------------------------------------------------------------------------
-# Eagle3 draft checkpoint adapter
-# ---------------------------------------------------------------------------
-
-# Eagle3 checkpoint key prefix -> Eagle3DeepseekV3 module path.
-_EAGLE3_KEY_MAP: dict[str, str] = {
-    "layers.0.hidden_norm.": "hidden_norm.",
-    "layers.0.input_layernorm.": "decoder_layer.input_layernorm.",
-    "layers.0.self_attn.": "decoder_layer.self_attn.",
-    "layers.0.post_attention_layernorm.": "decoder_layer.post_attention_layernorm.",
-    "layers.0.mlp.": "decoder_layer.mlp.",
-}
-
-
-def convert_eagle3_draft_state_dict(
-    state_dict: dict[str, Weights],
-    **unused_kwargs,
-) -> dict[str, WeightData]:
-    """Convert an Eagle3 draft checkpoint to Eagle3DeepseekV3 module keys.
-
-    The Eagle3 checkpoint (``nvidia/Kimi-K2.5-Thinking-Eagle3``) has keys:
-    ``fc.*``, ``layers.0.*``, ``norm.*``, ``lm_head.*``.
-
-    All weights are loaded; ``norm`` and ``lm_head`` are kept independent
-    from the target model.  Only ``embed_tokens``
-    is shared from the target. Float weights are cast to bfloat16, the
-    head's dtype: some drafts ship float32 (``nvidia/Kimi-K2.6-Eagle3``
-    before its 2026-06-11 revision).
-
-    Args:
-        **unused_kwargs: Accepted so every adapter shares one signature.
-        state_dict: Raw Eagle3 checkpoint.
-
-    Returns:
-        State dict with keys matching ``Eagle3DeepseekV3`` module hierarchy.
-    """
-    result: dict[str, WeightData] = {}
-
-    for name, weight in state_dict.items():
-        # Apply key mapping
-        mapped = False
-        for before, after in _EAGLE3_KEY_MAP.items():
-            if name.startswith(before):
-                new_name = after + name[len(before) :]
-                result[new_name] = _cast_vision_weight(name, weight)
-                mapped = True
-                break
-
-        if not mapped:
-            # fc.*, norm.*, lm_head.* pass through directly
-            result[name] = _cast_vision_weight(name, weight)
-
-    return result
-
-
-# ---------------------------------------------------------------------------
 # Llama-style Eagle3 draft checkpoint adapter
 # ---------------------------------------------------------------------------
 

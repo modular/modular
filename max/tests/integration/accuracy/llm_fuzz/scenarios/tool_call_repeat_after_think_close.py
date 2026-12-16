@@ -22,7 +22,7 @@ a second time, and the response carries every call twice.
 Every model whose format spec drops replayed calls (see
 `FormatSpec::drops_replayed_calls`) has the same failure open to it, so
 the scenario runs under each such profile: Nemotron, MiMo-V2, GLM-5.1,
-Hy4, Gemma 4, MiniMax-M3 and DeepSeek-V4. The request
+Hy4, Gemma 4, MiniMax-M3, DeepSeek-V4 and Ergo. The request
 turns thinking on the way OpenRouter does, since Gemma 4 does not think by
 default. Each model writes its own reasoning close and call markup, so the
 check looks for any of theirs.
@@ -68,9 +68,9 @@ if TYPE_CHECKING:
 
 # Markup a served call leaves behind, in each covered model's format:
 # Nemotron and MiMo's function tags, GLM's and Hy4's argument tags, Hy4's
-# section, MiniMax-M3's namespace and invokes, DeepSeek's DSML, Gemma 4's call
-# tokens. DSML's bars are fullwidth (U+FF5C) on the wire, so RUF001 is
-# suppressed on that line: an ASCII `|` would match ordinary text.
+# section, MiniMax-M3's namespace and invokes, DeepSeek's DSML, Gemma 4's and
+# Ergo's call tokens. DSML's bars are fullwidth (U+FF5C) on the wire, so RUF001
+# is suppressed on that line: an ASCII `|` would match ordinary text.
 CALL_MARKUP = (
     "<tool_call>",
     "</tool_call>",
@@ -86,9 +86,17 @@ CALL_MARKUP = (
     "｜DSML｜",  # noqa: RUF001
     "<|tool_call>",
     "<tool_call|>",
+    "<ctrl3>",
+    "<ctrl4>",
 )
 # The reasoning close the replay follows, in each covered model's format.
-CLOSES = ("</think>", "</think:opensource>", "</mm:think>", "<channel|>")
+CLOSES = (
+    "</think>",
+    "</think:opensource>",
+    "</mm:think>",
+    "<channel|>",
+    "<ctrl2>",
+)
 
 # How `check` classifies a run. Only `FAILING` kinds fail the scenario.
 OK = "ok"
@@ -404,6 +412,7 @@ class ToolCallRepeatAfterThinkClose(BaseScenario):
         "minimax-m3",
         "minimax-m3-mach",
         "deepseek_v4",
+        "ergo",
     )
 
     async def run(

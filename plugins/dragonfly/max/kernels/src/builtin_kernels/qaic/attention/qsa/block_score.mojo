@@ -62,7 +62,8 @@ from std.math import ceildiv, max, min
 from std.sys import simd_width_of, size_of
 from std.utils.numerics import min_or_neg_inf
 
-from ...utils import DMAOps, DRAGONFLY_NUM_CORES, HVX_BESIDE_HMX, fmac_sf_hf
+from ...utils import DRAGONFLY_NUM_CORES, HVX_BESIDE_HMX, fmac_sf_hf
+from qaic_std.dma import DMAOps
 
 
 comptime QSA_SCORE_VECTOR_WIDTH: Int = simd_width_of[

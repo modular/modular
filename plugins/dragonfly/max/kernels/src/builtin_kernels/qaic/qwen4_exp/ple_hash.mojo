@@ -43,7 +43,8 @@ from ..ple.gather import (
     _ple_decode_row,
     ple_mxfp4_bytes_per_row,
 )
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES
+from ..utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 
 comptime _MAX_CTX: Int = 4
 """Most preceding tokens an n-gram reads (`ngram_size - 1`)."""

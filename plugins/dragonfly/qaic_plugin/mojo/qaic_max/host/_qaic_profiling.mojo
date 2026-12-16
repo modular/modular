@@ -89,7 +89,7 @@ def qaic_start_profiling(
     var file_name_prefix: String = "",
     var profiling_dir: String = "",
 ) raises:
-    """Start QAIC JIT profiling for performance analysis.
+    """Starts QAIC JIT profiling for performance analysis.
 
     Starts hardware-level profiling that captures detailed execution traces
     of kernel dispatches, memory transfers, and synchronization events.
@@ -180,7 +180,7 @@ def qaic_start_profiling(
 
 @inline(.always)
 def qaic_stop_profiling(ctx: DeviceContext) raises:
-    """Stop QAIC JIT profiling and dump collected data.
+    """Stops QAIC JIT profiling and dumps collected data.
 
     Stops the profiling session started with `qaic_start_profiling` and writes
     the collected profiling data to files in the `profiling_dir` given when
@@ -218,7 +218,7 @@ def qaic_stop_profiling(ctx: DeviceContext) raises:
 
 @inline(.always)
 def qaic_is_profiling_active(ctx: DeviceContext) -> Bool:
-    """Check if QAIC JIT profiling is currently active.
+    """Checks if QAIC JIT profiling is currently active.
 
     Args:
         ctx: The QAIC DeviceContext.

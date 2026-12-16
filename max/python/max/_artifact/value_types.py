@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import tempfile
 from collections import OrderedDict
@@ -184,7 +185,7 @@ JsonValue: TypeAlias = (
 """A value as :func:`json.load` returns it."""
 
 
-def flatten_json(value: JsonValue, prefix: str = "") -> dict[str, JsonValue]:
+def _flatten_json(value: JsonValue, prefix: str = "") -> dict[str, JsonValue]:
     """Flattens nested objects into one level of dotted keys.
 
     Args:
@@ -198,8 +199,32 @@ def flatten_json(value: JsonValue, prefix: str = "") -> dict[str, JsonValue]:
         return {prefix: value} if prefix else {}
     flat: dict[str, JsonValue] = {}
     for key, child in value.items():
-        flat.update(flatten_json(child, f"{prefix}.{key}" if prefix else key))
+        flat.update(_flatten_json(child, f"{prefix}.{key}" if prefix else key))
     return flat
+
+
+def json_changes(old: JsonValue, new: JsonValue) -> list[str]:
+    """Lists the leaves that differ between two JSON values.
+
+    Args:
+        old: The earlier value.
+        new: The later value.
+
+    Returns:
+        One ``"path: old -> new"`` line per differing dotted path of a
+        leaf, sorted by path. Non-objects and empty objects are leaves. A
+        missing or null leaf shows as ``unset``.
+    """
+    before, after = _flatten_json(old), _flatten_json(new)
+    return [
+        f"{path}: {_show(before.get(path))} -> {_show(after.get(path))}"
+        for path in sorted(before.keys() | after.keys())
+        if before.get(path) != after.get(path)
+    ]
+
+
+def _show(value: JsonValue) -> str:
+    return "unset" if value is None else json.dumps(value)
 
 
 @runtime_checkable

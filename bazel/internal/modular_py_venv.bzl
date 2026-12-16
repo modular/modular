@@ -82,7 +82,7 @@ def modular_py_venv(name, data = [], deps = [], target_compatible_with = []):
         target_compatible_with = target_compatible_with,
         env = {
             "VENV_NAME": ("." + native.package_name() + "/" + name).replace("/", "+"),
-            "VENV_MANIFEST": "$(location {})".format(name + ".collect_venv_files"),
+            "VENV_MANIFEST": "$(rootpath {})".format(name + ".collect_venv_files"),
         },
         deps = deps,
         tags = ["manual", "no-mypy"],

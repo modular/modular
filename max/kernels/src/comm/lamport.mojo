@@ -306,7 +306,7 @@ def lamport_arrive[
     Other configurations keep the default add, see `lamport_arrive_is_relaxed`.
 
     The 4-GPU component is
-    `Kernels/test/gpu/Moka/test/allreduce/lamport_allreduce_plan.mojo`, which
+    `Kernels/moka/test/allreduce/lamport_allreduce_plan.mojo`, which
     runs this same add.
 
     Parameters:

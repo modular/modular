@@ -61,7 +61,8 @@ from qaic_std.target import (
 )
 from qaic_std.vtcm import VTCMAllocator
 
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from qaic_std.dma import DMAOps
 
 comptime ENGRAM_HC_MULT: Int = 4
 """Residual stream copies (`hc_mult`)."""

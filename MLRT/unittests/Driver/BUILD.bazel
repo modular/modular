@@ -25,11 +25,11 @@ GRAPH_CAPTURE_HSACO_DATA = [
         name = "graph_capture_vec_add_{}_hsaco".format(arch),
         srcs = ["graph_capture_vec_add.amdgpu.ll"],
         outs = ["graph_capture_vec_add_{}.hsaco".format(arch)],
-        cmd = "$(location @llvm-project//llvm:llc) " +
+        cmd = "$(execpath @llvm-project//llvm:llc) " +
               "-mtriple=amdgcn-amd-amdhsa " +
               "-mcpu={} ".format(arch) +
               "-filetype=obj $< -o $@.o && " +
-              "$(location @llvm-project//lld:ld.lld) -shared $@.o -o $@ && " +
+              "$(execpath @llvm-project//lld:ld.lld) -shared $@.o -o $@ && " +
               "rm -f $@.o",
         tools = [
             "@llvm-project//lld:ld.lld",

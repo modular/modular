@@ -108,12 +108,8 @@ from ..qshmem_allreduce import (
     _ar_require_pow2,
 )
 from ..matmul.device_adapter import matmul_hmx_batched_body
-from ..utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-    global_barrier,
-)
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, global_barrier
+from qaic_std.dma import DMAOps
 from .absorb import absorb_o_body, absorb_q_body, check_absorb_dims
 from .common import NUM_COMPUTE_THREADS, split_range
 from .dsa_prefill import (
@@ -756,7 +752,7 @@ def _head_logits_stage[
     var out_v = vtcm.alloc[Float32](width)
 
     if tid == 0:
-        var h_w = DMAOps.submit_2d(
+        var h_w = DMAOps.submit_2d_unsafe(
             UInt32(0),
             weight.unsafe_offset(j0 * hidden).unsafe_bitcast[UInt8](),
             w16.unsafe_bitcast[UInt8](),

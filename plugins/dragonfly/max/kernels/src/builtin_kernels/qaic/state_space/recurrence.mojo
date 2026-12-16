@@ -81,7 +81,8 @@ from qaic_max.sync import sync_threads
 from qaic_std.target import npu_core_idx, npu_thread_idx
 from qaic_std.vtcm import VTCMAllocator
 
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES
+from ..utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 from .hvx import (
     COMPUTE_THREADS,
     DMA_THREAD,

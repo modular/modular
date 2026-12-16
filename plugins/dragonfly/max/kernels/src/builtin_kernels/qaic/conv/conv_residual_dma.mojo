@@ -17,7 +17,7 @@ from qaic_std.target import HVX_VECTOR_SIZE, num_hvx_threads
 from std.math import iota
 from std.sys import masked_load, masked_store
 
-from ..utils import DMAOps
+from qaic_std.dma import DMAOps
 from .conv_indices import Conv2DIndexMapper
 
 

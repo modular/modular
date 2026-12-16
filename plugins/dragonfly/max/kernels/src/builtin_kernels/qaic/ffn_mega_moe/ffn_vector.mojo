@@ -192,7 +192,7 @@ def _ffn_zero_fill_run[
     dtype: DType,
     NUM_LANES: Int,
 ](ptr: MutPointer[Scalar[dtype], _], count: Int, lane: UInt32):
-    """Zero `count` contiguous elements at `ptr`, `NUM_LANES`-way.
+    """Zeros `count` contiguous elements at `ptr`, `NUM_LANES`-way.
 
     The run's 128-byte-aligned body is zeroed with whole HVX vector stores,
     strided over the lanes; the head up to the first aligned address and the
@@ -229,7 +229,7 @@ def _ffn_zero_fill_gu_gap[
     leg: Int,
     lane: UInt32,
 ):
-    """Zero the two N-axis row gaps of the per-leg-padded combined gate+up
+    """Zeros the two N-axis row gaps of the per-leg-padded combined gate+up
     raw tile -- `[moe_dim, leg)` (gate's own pad) and `[leg + moe_dim,
     2 * leg)` (up's), `leg = round32(moe_dim)`. Unlike the K-tail zero-fill
     (a COLUMN range across every row), these rows
@@ -270,7 +270,7 @@ def _ffn_zero_fill_bd_pad[
     moe_dim: Int,
     lane: UInt32,
 ):
-    """Zero Bd's raw `(nc_curr, ncg)` row-major down-weight tile's
+    """Zeros Bd's raw `(nc_curr, ncg)` row-major down-weight tile's
     `[moe_dim, ncg)` K-pad columns, `NUM_LANES`-way row-strided.
 
     The shared `_prefill_zero_fill_b` (matmul_prefill_2d.mojo) only
@@ -994,7 +994,7 @@ def _ffn_fold_range[
     range_elems: Int,
     lane: UInt32,
 ):
-    """Fold one HMX strip's landing pad into the ffn accumulator
+    """Folds one HMX strip's landing pad into the ffn accumulator
     (fp16 add) over a caller-chosen contiguous row range.
 
     `acc`/`pad` are already offset to the strip's byte range
@@ -1043,7 +1043,7 @@ def _ffn_zero_fill_a[
     kc_valid: Int,
     lane: UInt32,
 ):
-    """Zero `A_raw`'s `[kc_valid, kc)` K-pad lanes so the HMX dot product's
+    """Zeros `A_raw`'s `[kc_valid, kc)` K-pad lanes so the HMX dot product's
     K-pad contribution is exactly 0 (K is the reduction dim, unlike M/N whose
     pad rows/cols are simply discarded at the store). Mirrors
     `run_matmul_generic_batch`'s A-pad zero-fill
@@ -1075,7 +1075,7 @@ def _ffn_zero_fill_rows[
     kc_valid: Int,
     lane: UInt32,
 ):
-    """Zero exactly `[kc_valid, kc)` of every `lane`-strided row of a
+    """Zeros exactly `[kc_valid, kc)` of every `lane`-strided row of a
     row-major (rows, kc) tile. `kc` is always an HMX-tile (32) multiple
     (`KC % 32 == 0`, asserted elsewhere), but `kc_valid` (`K_real - k*KC`)
     is NOT — this kernel takes an arbitrary `K_real`, and only the
@@ -1122,7 +1122,7 @@ def _ffn_zero_fill_b[
     kc_valid: Int,
     lane: UInt32,
 ):
-    """Zero `B_raw`'s `[kc_valid, kc)` K-pad lanes (b_transposed row-major
+    """Zeros `B_raw`'s `[kc_valid, kc)` K-pad lanes (b_transposed row-major
     (nc_curr, kc) tile, row stride kc) — same layout, `NUM_LANES`-way lane-
     strided parallelization, and reason as `_ffn_zero_fill_a`.
 

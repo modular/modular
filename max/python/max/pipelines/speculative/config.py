@@ -337,8 +337,8 @@ class SpeculativeConfig(ConfigModel):
 
     ``None`` leaves mixed batches on the batch-size schedule, which is the
     behavior when the field is unset. Reachable only alongside
-    ``--enable-spec-decode-mixed-batches``; without it a mixed batch verifies
-    nothing at all.
+    ``--enable-in-flight-batching``; without it no batch mixes prefill and
+    decode requests.
     """
 
     synthetic_acceptance_rate: float | None = Field(

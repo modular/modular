@@ -439,11 +439,11 @@ def main():
 
 Mojo's `ASSERT` flag controls `debug_assert()` behavior:
 
-| Define   | Flag                | Type     | Values                                  |
-|----------|---------------------|----------|-----------------------------------------|
-| `ASSERT` | `-D ASSERT=<value>` | `String` | `none`, `safe` (default), `all`, `warn` |
+| Define   | Flag                | Type     | Values                        |
+|----------|---------------------|----------|-------------------------------|
+| `ASSERT` | `-D ASSERT=<value>` | `String` | `none`, `safe`, `all`, `warn` |
 
-`debug_assert()` reads this value directly. Supported assertion levels are:
+`debug_assert()` reads this value. Supported assertion levels are:
 
 - `none`: disable all assertions
 - `safe` (default in non-debug builds): only run assertions tagged
@@ -460,10 +460,11 @@ mojo run -D ASSERT=all hello.mojo
 ## Using `debug_assert()` with `-D ASSERT`
 
 `debug_assert()` is a runtime assertion controlled by the `-D ASSERT` flag,
-which defaults to `safe`. Other debug-related settings such as `-g` and
-`-O` don't affect `debug_assert()` behavior.
+which defaults to `all` if `-D DEBUG` or `-D BUILD_TYPE=debug` is
+specified, and to `safe` otherwise. Other debug-related settings such as
+`-g` and `-O` don't affect `debug_assert()` behavior.
 
-The default `safe` mode runs only assertions explicitly tagged as
+The `safe` mode runs only assertions explicitly tagged as
 low-overhead:
 
 ```mojo

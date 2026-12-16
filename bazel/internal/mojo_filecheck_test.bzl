@@ -67,7 +67,7 @@ def mojo_filecheck_test(
         tags = tags,
         target_compatible_with = target_compatible_with,
         toolchains = toolchains + ["//bazel/internal:current_gpu_toolchain"],
-        **kwargs
+        **kwargs,
     )
 
     if expect_crash and expect_fail:
@@ -85,16 +85,16 @@ def mojo_filecheck_test(
             "@llvm-project//llvm:not",
         ],
         env = env | GPU_TEST_ENV | runtime_sanitizer_env() | default_test_env.env | {
-            "BINARY": "$(location :{}.binary)".format(name),
+            "BINARY": "$(rootpath :{}.binary)".format(name),
             "EXPECT_CRASH": "1" if expect_crash else "0",
             "EXPECT_FAIL": "1" if expect_fail else "0",
-            "FILECHECK": "$(location @llvm-project//llvm:FileCheck)",
-            "NOT": "$(location @llvm-project//llvm:not)",
-            "SOURCE": "$(location {})".format(filecheck_src),
+            "FILECHECK": "$(rootpath @llvm-project//llvm:FileCheck)",
+            "NOT": "$(rootpath @llvm-project//llvm:not)",
+            "SOURCE": "$(rootpath {})".format(filecheck_src),
         },
         tags = ["filecheck"] + tags,
         target_compatible_with = target_compatible_with,
         exec_properties = default_exec_properties | exec_properties,
         toolchains = toolchains + ["//bazel/internal:current_gpu_toolchain"] + default_test_env.toolchains,
-        **kwargs
+        **kwargs,
     )

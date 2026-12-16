@@ -1309,10 +1309,11 @@ struct VariadicList[
 
         for i in range(len(self)):
             var ptr = Pointer(to=self[i])
-            # TODO: Cannot use Pointer.unsafe_take_pointee because it requires
-            # the element to be Movable, which is not required here.
             elt_handler(
-                i, __get_address_as_owned_value(ptr._get_kgen_pointer())
+                i,
+                __unsafe_assume_referent_lifetime[
+                    __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+                ](ptr.unsafe_mut_cast[True]()._mlir_value),
             )
 
     # FIXME: This is a hack to work around a miscompile, do not use.
@@ -1583,10 +1584,10 @@ struct VariadicPack[
 
         comptime for i in range(Self.__len__()):
             var ptr = Pointer(to=self[i])
-            # TODO: Cannot use Pointer.unsafe_take_pointee because it requires
-            # the element to be Movable, which is not required here.
             elt_handler[i](
-                __get_address_as_owned_value(ptr._get_kgen_pointer())
+                __unsafe_assume_referent_lifetime[
+                    __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+                ](ptr.unsafe_mut_cast[True]()._mlir_value)
             )
 
     # ===-------------------------------------------------------------------===#

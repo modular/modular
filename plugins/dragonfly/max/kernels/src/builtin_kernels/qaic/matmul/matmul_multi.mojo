@@ -42,13 +42,13 @@ from .matmul_smem_alloc import (
     HmxTileDescriptors,
     _A_CHUNK_ROWS,
 )
+from qaic_std.dma import DMAOps
 from .matmul_universal_impl import (
     CONVERT_REPLICATION,
     NUM_HVX,
     NUM_CROUTON_HVX,
     _croutonize_a_tile_generic,
     _croutonize_b_tile_generic,
-    _dma_2d_safe,
     _dma_a_tile_generic,
     _dma_b,
     _decompress_mxfp6_b_tile_generic,
@@ -513,14 +513,15 @@ def _multi_store(
     """DMAs the row-major tile in `cc` to its segment's `C` and waits."""
     if mc_write > 0 and nc_real > 0:
         if is_hmx:
-            var h_c = _dma_2d_safe(
+            var h_c = DMAOps.submit_2d(
                 thread_id,
                 cc,
                 c_dev.unsafe_offset((row_base * n_real + col_start) * 2),
                 UInt32(mc_write),
                 UInt32(nc_real * 2),
-                UInt32(nc_curr * 2),
                 UInt32(n_real * 2),
+                UInt32(nc_curr * 2),
+                0,
             )
             _ = qshim_udma_wait(h_c)
     sync_threads(thread_id)

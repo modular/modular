@@ -116,7 +116,7 @@ def build_mxfp4_grouped_b[
     num_experts: Int,
     num_cores: Int,
 ) raises -> DeviceBuffer[dtype]:
-    """Build the "mxfp4" per-expert fixed grid from host raw [E, N, K] B.
+    """Builds the "mxfp4" per-expert fixed grid from host raw [E, N, K] B.
 
     Matches the checkpoint fixed grid exactly (`_dma_b`'s b_mxfp4 docs):
     `ceildiv(N, 32)` row-tiles, each the WHOLE K span chunked every 128

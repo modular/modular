@@ -72,7 +72,7 @@ from qaic_sdk.device.jit_qshmem_api import (
 # not released.
 #
 # `dest` and `source` are plain `void *` in the SDK, not the 64-bit `AicJitPtr`
-# the qshim uDMA submits take (see `_to_aic_jit_ptr` in `qshim.mojo`), so the
+# the qshim uDMA submits take (see `to_aic_jit_ptr` in `qshim.mojo`), so the
 # bindings pass `Pointer` values through unchanged. This path is not yet tested
 # on hardware.
 #

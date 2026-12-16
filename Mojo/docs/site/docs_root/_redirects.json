@@ -50,6 +50,16 @@
     "status": 301
   },
   {
+    "source": "/docs/manual/functions/",
+    "dest": "/docs/reference/function-declarations",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/control-flow/",
+    "dest": "/docs/reference/compound-statements/",
+    "status": 301
+  },
+  {
     "source": "/docs/layout",
     "dest": "https://max.modular.com/api/mojo/layout/",
     "status": 302

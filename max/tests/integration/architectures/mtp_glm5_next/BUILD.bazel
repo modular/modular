@@ -230,6 +230,7 @@ modular_py_test(
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     precompile_mefs = True,
+    precompile_shards = 4,
     tags = ["gpu"],
     deps = [
         "//max/python/max:tensor",

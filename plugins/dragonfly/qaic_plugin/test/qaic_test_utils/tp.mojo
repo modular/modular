@@ -76,7 +76,7 @@ def fill_fp16_seeded(
     seed: UInt32,
     scale: Float64 = 1.0,
 ):
-    """Fill `ptr[0:count]` with seed-deterministic FP16 values in `[0, scale)`.
+    """Fills `ptr[0:count]` with seed-deterministic FP16 values in `[0, scale)`.
 
     Both ranks call this with the same seed to materialize bit-identical full
     matrices, so each can compute the same CPU reference independently.
@@ -99,7 +99,7 @@ def extract_col_block(
     c0: Int,
     block_cols: Int,
 ):
-    """Copy the column band `src[:, c0:c0+block_cols]` into contiguous `dst`.
+    """Copies the column band `src[:, c0:c0+block_cols]` into contiguous `dst`.
 
     `src` is row-major `[rows, full_cols]`; `dst` becomes a contiguous
     row-major `[rows, block_cols]` matrix. Used to carve a per-rank shard out
@@ -155,7 +155,7 @@ def _barrier_arrive_and_wait(
     barrier: Pointer[Atomic[UInt32], MutUnsafeAnyOrigin],
     n_ranks: UInt32,
 ) raises:
-    """Increment barrier, spin until all ranks arrive (or someone aborts)."""
+    """Increments barrier, spins until all ranks arrive (or someone aborts)."""
     _ = barrier[].fetch_add(UInt32(1))
     while True:
         var v = barrier[].load()
@@ -169,7 +169,7 @@ def _barrier_arrive_and_wait(
 def _barrier_abort(
     barrier: Pointer[Atomic[UInt32], MutUnsafeAnyOrigin],
 ):
-    """Mark the barrier as aborted so peers exit their wait."""
+    """Marks the barrier as aborted so peers exit their wait."""
     _ = barrier[].fetch_add(BARRIER_ABORT)
 
 
@@ -282,7 +282,7 @@ def _tp_rank_thread_entry[
 def run_n_ranks_raw[
     rank_fn: def(args: TPRankArgs) raises thin -> Int,
 ](description: String, n_ranks: Int) raises -> Bool:
-    """Run an `n_ranks`-rank tensor-parallel test using the pthread harness.
+    """Runs an `n_ranks`-rank tensor-parallel test using the pthread harness.
 
     Skips (returns True) if fewer than `n_ranks` QAIC devices are visible.
 

@@ -797,6 +797,7 @@ def HLCF_MatchOp : HLCFParentOp<"match"> {
     std::optional<unsigned> getCaseRegionIndexContaining(Operation *op);
   }];
 
+  let hasCanonicalizer = 1;
   let hasVerifier = 1;
 }
 

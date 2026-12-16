@@ -75,7 +75,8 @@ from ..qshmem_sp import (
     sp_rows,
     sp_valid_rows,
 )
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES
+from ..utils import DRAGONFLY_NUM_CORES
+from qaic_std.dma import DMAOps
 from .vision_rope_pad_op import _VEC_W, _rope_row, _wait
 
 comptime _BytePtr = Pointer[UInt8, MutUnsafeAnyOrigin]

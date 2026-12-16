@@ -19,20 +19,22 @@ logits the drafts were picked from.
 
 from __future__ import annotations
 
+import functools
 from unittest.mock import Mock
 
 import numpy as np
 from _tiny_config import TINY, TINY_LAYERS, model_config
 from _tiny_draft import (
     draft_config,
-    load_random_weights,
+    random_weights,
     tiny_draft,
 )
 from max import functional as F
-from max.driver import CPU
+from max.driver import CPU, Buffer, float32_array_to_buffer
 from max.dtype import DType
 from max.graph import DeviceRef, Dim, TensorType, TensorValue
 from max.nn import Module
+from max.pipelines.architectures.dspark_qwen3.dspark_qwen3 import DSparkQwen3
 from max.pipelines.architectures.nemotron_h_modulev3.nemotron_h import (
     NemotronH,
 )
@@ -49,22 +51,28 @@ from max.pipelines.speculative.block_driver import (
     BlockBatch,
     DraftSampler,
 )
-from max.pipelines.speculative.draft_scores import top_token_logit
 from max.pipelines.speculative.spec_adapters import (
     merged_rows_marker,
     verifies_per_row,
 )
 from max.tensor import Tensor, default_device, default_dtype
 
-BLOCK = 8
-"""The tiny draft's block size: one anchor plus K = 7 drafts."""
+BLOCK = 3
+"""The tiny draft's block size: one anchor plus K = 2 drafts.
+
+The head loop only has two distinct step shapes — step 0 biased by the anchor
+token and step >= 1 biased by the previous sampled draft token — so two drafts
+exercise anchor input, token carry-over, non-zero position offsets, and
+multi-step concatenation.
+"""
 HIDDEN = TINY["hidden_size"]
 VOCAB = 64
 """The tiny target's vocabulary, ``_tiny_config.hf_config``'s default."""
 
 
-def _proposer() -> DSparkNemotronHProposer:
-    """The DSpark proposer over a tiny random target and draft."""
+@functools.cache
+def _models_and_weights() -> tuple[NemotronH, DSparkQwen3, dict[str, Buffer]]:
+    """The tiny random target, draft, and host weights, built once."""
     with (
         F.lazy(),
         default_device(CPU()),
@@ -72,15 +80,20 @@ def _proposer() -> DSparkNemotronHProposer:
     ):
         target = NemotronH(model_config(TINY_LAYERS, TINY))
         draft = tiny_draft(draft_config(HIDDEN, VOCAB, BLOCK))
-    load_random_weights(target, seed=21)
-    load_random_weights(draft, seed=22)
-    return DSparkNemotronHProposer(
-        draft,
-        NemotronHBlockTarget(target),
-        block_size=BLOCK,
-        mask_token_id=draft.config.mask_token_id,
-        hidden_size=HIDDEN,
+    weights = random_weights(target, seed=21, prefix="target.") | (
+        random_weights(draft, seed=22, prefix="draft.")
     )
+    return target, draft, weights
+
+
+def _top_token_logit_ref(logits: np.ndarray) -> np.ndarray:
+    """Reference ``-log(sum_{j != top} exp(l_j - l_max))`` per row."""
+    x = logits.astype(np.float64)
+    top = np.argmax(x, axis=-1, keepdims=True)
+    l_max = np.take_along_axis(x, top, axis=-1)
+    shifted = x - l_max
+    np.put_along_axis(shifted, top, -np.inf, axis=-1)
+    return (-np.log(np.exp(shifted).sum(axis=-1))).astype(np.float32)
 
 
 class _RecordingSampler(ArgmaxDraftSampler):
@@ -104,18 +117,33 @@ class _HeadRun(Module[..., tuple[Tensor, ...]]):
     per-position logits the sampler drew from."""
 
     def __init__(
-        self, proposer: DSparkNemotronHProposer, sampler: DraftSampler
+        self,
+        target: NemotronH,
+        draft: DSparkQwen3,
+        sampler: DraftSampler,
+        *,
+        confidence_outputs: bool,
     ) -> None:
-        self.proposer = proposer
+        self.target = target
+        self.draft = draft
         self.sampler = sampler
+        self.confidence_outputs = confidence_outputs
 
     def forward(self, block: Tensor, anchors: Tensor) -> tuple[Tensor, ...]:
+        proposer = DSparkNemotronHProposer(
+            self.draft,
+            NemotronHBlockTarget(self.target),
+            block_size=BLOCK,
+            mask_token_id=self.draft.config.mask_token_id,
+            hidden_size=HIDDEN,
+        )
+        proposer.confidence_outputs = self.confidence_outputs
         # A graph input cannot carry a dim expression, so the block arrives
         # as [batch, block, hidden] and flattens inside the graph.
         block_hs = block.reshape([-1, HIDDEN])
         batch = Mock(spec=BlockBatch)
         accepted = Mock(spec=Accepted, next_tokens=as_graph_values(anchors))
-        headed = self.proposer.head(
+        headed = proposer.head(
             batch,
             as_graph_values([block_hs]),
             accepted,
@@ -144,20 +172,28 @@ _HEAD_TYPES = (
 
 
 def _run_head(
-    proposer: DSparkNemotronHProposer,
     sampler: DraftSampler,
     hs: Tensor,
     anchors: Tensor,
+    *,
+    confidence_outputs: bool,
 ) -> tuple[Tensor, ...]:
-    run = _HeadRun(proposer, sampler).compile(*_HEAD_TYPES)
+    target, draft, weights = _models_and_weights()
+    run = _HeadRun(
+        target, draft, sampler, confidence_outputs=confidence_outputs
+    ).compile(*_HEAD_TYPES, weights=weights)
     return run(hs, anchors)
 
 
 def _head_inputs(rows: int) -> tuple[Tensor, Tensor]:
     rng = np.random.default_rng(7)
     hs = Tensor.from_dlpack(
-        rng.standard_normal((rows, BLOCK, HIDDEN)).astype(np.float32)
-    ).cast(DType.bfloat16)
+        float32_array_to_buffer(
+            rng.standard_normal((rows, BLOCK, HIDDEN), dtype=np.float32),
+            dtype=DType.bfloat16,
+            device=CPU(),
+        )
+    )
     anchors = Tensor.from_dlpack(
         rng.integers(0, VOCAB, (rows,)).astype(np.int64)
     )
@@ -165,26 +201,25 @@ def _head_inputs(rows: int) -> tuple[Tensor, Tensor]:
 
 
 def test_per_row_head_returns_scores() -> None:
-    """The scored head returns one float32 score per position, equal to
-    ``top_token_logit`` over the same corrected logits the sampler drew
-    the drafts from.
+    """The scored head returns one float32 score per position, matching an
+    independent float64 NumPy reference (``_top_token_logit_ref``) of the
+    ``top_token_logit`` formula over the same corrected logits the sampler
+    drew the drafts from.
 
     Guards the head scoring a tensor other than those corrected logits:
     the op and shape checks pass while it is present.
     """
     rows = 2
     hs, anchors = _head_inputs(rows)
-    proposer = _proposer()
-    proposer.confidence_outputs = True
     sampler = _RecordingSampler()
-    _, scores, *logits = _run_head(proposer, sampler, hs, anchors)
+    _, scores, *logits = _run_head(
+        sampler, hs, anchors, confidence_outputs=True
+    )
 
     assert scores.dtype == DType.float32
     assert tuple(scores.shape) == (rows, BLOCK - 1)
-    # The scores are the top token's log-odds of the recorded logits,
-    # recomputed in a graph of their own.
     expected = np.stack(
-        [np.from_dlpack(top_token_logit(each)) for each in logits],
+        [_top_token_logit_ref(np.from_dlpack(each)) for each in logits],
         axis=1,
     )
     scores_host = np.from_dlpack(scores)
@@ -197,9 +232,10 @@ def test_flag_off_head_returns_the_drafts_alone() -> None:
     """With confidence outputs off, the head returns the drafts alone, one
     tensor and not a pair, so a flag-off caller reads what it did before.
     Staged, not compiled."""
-    proposer = _proposer()
-    proposer.confidence_outputs = False
-    staged, _ = _HeadRun(proposer, ArgmaxDraftSampler()).stage(*_HEAD_TYPES)
+    target, draft, weights = _models_and_weights()
+    staged, _ = _HeadRun(
+        target, draft, ArgmaxDraftSampler(), confidence_outputs=False
+    ).stage(*_HEAD_TYPES, weights=weights)
     (drafts,) = staged.graph.output_types
     assert isinstance(drafts, TensorType)
     assert drafts.rank == 2

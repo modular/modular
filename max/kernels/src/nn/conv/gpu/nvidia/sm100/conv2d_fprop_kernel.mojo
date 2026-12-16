@@ -143,9 +143,9 @@ struct Conv2dFpropKernel[
 
     With the 2-SM config (`Conv2dConfig.default_bf16`), the schedule is the
     pair-CTA Moka component
-    `Kernels/test/gpu/Moka/kernels/conv/conv2d_paircta_plan.mojo` built with
+    `Kernels/moka/kernels/moka_conv/conv2d_paircta_plan.mojo` built with
     `-D BN=256`; with the 1-SM config (`default_bf16_1sm`) it is the 1-CTA
-    component `Kernels/test/gpu/Moka/kernels/conv/conv2d_fprop_umma_plan.mojo`.
+    component `Kernels/moka/kernels/moka_conv/conv2d_fprop_umma_plan.mojo`.
     Both model the elementwise epilogue's FastDiv row split under
     `-D RES_NCHW=1`.
 

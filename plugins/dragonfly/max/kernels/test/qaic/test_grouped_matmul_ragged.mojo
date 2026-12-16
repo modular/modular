@@ -107,7 +107,7 @@ def pack_grouped_b_dev[
     num_experts: Int,
     num_cores: Int,
 ) raises -> DeviceBuffer[dtype]:
-    """Pack [num_experts, N, K] B into K-tile-major crouton layout on device.
+    """Packs [num_experts, N, K] B into K-tile-major crouton layout on device.
 
     Each expert's packed slice has `K * ceildiv(N, _NC) * _NC` elements.
     The packed stride may exceed N*K when N is not divisible by _NC=256.

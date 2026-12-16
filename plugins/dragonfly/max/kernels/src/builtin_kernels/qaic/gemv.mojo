@@ -84,7 +84,8 @@ from .elemwise import _gelu_gate_up_prod_row
 from .matmul.epilogue import plain_store
 from qaic_std.sync import sync_hvx_threads
 from .softmax.reduce import reduce_add
-from .utils import DMAOps, fmac_sf_hf
+from .utils import fmac_sf_hf
+from qaic_std.dma import DMAOps
 
 
 comptime _GEMV_NUM_COMPUTE_THREADS: Int = num_hvx_threads()
