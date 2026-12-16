@@ -311,14 +311,19 @@ class KVCacheConfig(ConfigModel):
     kv_cache_page_size: int = Field(
         default=128,
         description=(
-            "The number of tokens in a single page in the paged KVCache."
+            "The number of tokens in a single page in the paged KV cache. "
+            "Defaults to ``128``."
         ),
     )
     """The number of tokens in a single page in the paged KV cache."""
 
     enable_prefix_caching: bool = Field(
         default=True,
-        description="Whether to enable prefix caching for the paged KVCache.",
+        description=(
+            "Whether to enable prefix caching for the paged KV cache. "
+            "Enabled by default, except on architectures that don't "
+            "support it."
+        ),
     )
     """Whether to enable prefix caching for the paged KV cache."""
 
@@ -330,7 +335,8 @@ class KVCacheConfig(ConfigModel):
             "request's replica to serve a cache hit. When disabled, "
             "cross-replica reuse is only served from the shared host/disk "
             "tier via the KV connector (or recomputed). Only relevant when "
-            "``data_parallel_degree > 1`` and prefix caching is enabled."
+            "``data_parallel_degree > 1`` and prefix caching is enabled. "
+            "Enabled by default."
         ),
     )
     """Whether DP cross-replica prefix-cache hits may be served by
@@ -353,7 +359,8 @@ class KVCacheConfig(ConfigModel):
         description=(
             "The fraction of device memory the process may use. The KV "
             "cache gets what is left of it after the weights, the measured "
-            "warmup peaks, graph capture and a fixed margin."
+            "warmup peaks, graph capture and a fixed margin. Defaults to "
+            "``0.95``."
         ),
     )
     """The fraction of available device memory the process should consume."""
@@ -361,7 +368,11 @@ class KVCacheConfig(ConfigModel):
     kv_cache_format: str | None = Field(
         default=None,
         description=(
-            "Override the default data type for the KV cache. "
+            "Override the default data type for the KV cache. By default, "
+            "the KV cache matches a ``float32``, ``float16`` or ``bfloat16`` "
+            "model's weight dtype, and uses ``bfloat16`` for FP8, FP6, FP4 "
+            "and GPTQ weights and ``float32`` for GGUF ``q4_k``, ``q4_0`` "
+            "and ``q6_k`` weights. "
             "Supported values: ``float32``, ``bfloat16``, ``float16``, "
             "``float8_e4m3fn``, ``float4_e2m1fn`` (alias ``float4_e2m1``). "
             "``float4_e2m1fn`` "
@@ -440,7 +451,8 @@ class KVCacheConfig(ConfigModel):
             "selects, through a per-request hot buffer. Only the GLM-5.x "
             "and DeepSeek-V3.2 ModuleV3 architectures read it, with an FP8 "
             "latent and no context parallelism. ``max serve`` takes it with "
-            "``--hisparse-host-gb``, and ``max generate`` refuses it."
+            "``--hisparse-host-gb``, and ``max generate`` refuses it. "
+            "Disabled by default."
         ),
     )
     """Whether the graph takes Hybrid HiSparse's host and hot tables.
