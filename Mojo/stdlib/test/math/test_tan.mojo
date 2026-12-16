@@ -13,6 +13,7 @@
 
 from std.math import exp2, inf, isinf, isnan, nan, nextafter, pi, tan, ulp
 from std.math.math import _call_libm
+from std.sys import CompilationTarget
 from std.testing import assert_equal, assert_true, TestSuite
 
 comptime max_ulp = 2.0
@@ -273,6 +274,7 @@ def test_tan_correctly_rounded_reference() raises:
         8.470043124657052e214,
         -6.19237338839139e148,
         -2.634525703167884e18,
+        3.220616911755962e196,
     ]
     var w64: List[Float64] = [
         0.8269730656298917,
@@ -311,6 +313,7 @@ def test_tan_correctly_rounded_reference() raises:
         -4.422809497415507,
         10.8243303193624,
         0.8897804755781987,
+        -0.9702627857856007,
     ]
     _check_reference(x32, w32)
     _check_reference(x64, w64)
@@ -350,4 +353,10 @@ def test_tan_special_values() raises:
 
 
 def main() raises:
-    TestSuite.discover_tests[__functions_in_module()]().run()
+    var suite = TestSuite.discover_tests[__functions_in_module()]()
+    comptime if not CompilationTarget.is_linux():
+        # The sweeps use the host libm as the reference, and only glibc's tan
+        # is accurate enough for the 2-ulp bound.
+        suite.skip[test_tan_float32]()
+        suite.skip[test_tan_float64]()
+    suite^.run()

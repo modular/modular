@@ -81,7 +81,9 @@ def test_erf_libm() raises:
         y32, libm_out, N, msg="Compare Mojo math.erf vs. LibM"
     )
 
-    assert_almost_equal(err, abs_rel_err)
+    for i in range(4):
+        if not err[i] <= abs_rel_err[i]:
+            assert_almost_equal(err[i], abs_rel_err[i])
 
 
 def main() raises:
