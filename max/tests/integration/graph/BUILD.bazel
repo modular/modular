@@ -192,8 +192,10 @@ modular_py_test(
     precompile_shards = {
         "test_kda_ops.py": 4,
         "test_mamba2_fused_inputs.py": 4,
+        "test_reshape_epilogue_fusion.py": 4,
         "test_resize_linear.py": 4,
         "test_resize_nearest.py": 8,
+        "test_rowwise_concat.py": 4,
     },
     tags = [
         "gpu",

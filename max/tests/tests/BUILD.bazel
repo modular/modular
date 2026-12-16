@@ -40,6 +40,9 @@ modular_py_test(
         # Unsure why, test_tensor slows down if this doesn't exist.
         "//max/python/max/_interpreter_ops",
     ],
+    per_test_shard_count = {
+        "test_eager_usage_validator.py": 4,
+    },
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
         "//conditions:default": [],

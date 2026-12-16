@@ -155,6 +155,7 @@ modular_py_test(
         "//max/python/max/_interpreter_ops",
     ],
     precompile_mefs = True,
+    precompile_shards = 4,
     tags = [
         "gpu",
     ],
