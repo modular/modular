@@ -180,7 +180,7 @@ struct DMAOps:
         require_handle: Bool,
         order: UInt32,
     ) -> UInt32:
-        """Submit a linear (1D) DMA transfer."""
+        """Submits a linear (1D) DMA transfer."""
         var attrs = QShimUdmaDescCommonAttrs(order_and_reserved=order)
         var status: UInt32 = 0
         return qshim_linear_udma_submit(
@@ -206,7 +206,7 @@ struct DMAOps:
         require_handle: Bool,
         order: UInt32,
     ) -> UInt32:
-        """Emulate a 2D DMA transfer using a sequence of linear submits.
+        """Emulates a 2D DMA transfer using a sequence of linear submits.
 
         Used as a fallback when height, width, or strides exceed 16 bits.
         """
@@ -281,7 +281,7 @@ struct DMAOps:
         require_handle: Bool,
         order: UInt32 = 1,
     ) -> UInt32:
-        """Submit a 2D DMA transfer, splitting into multiple submits if height > 16 bits.
+        """Submits a 2D DMA transfer, splitting into multiple submits if height > 16 bits.
         """
         var i: UInt32 = 0
         var dma_handle: UInt32 = 0
@@ -324,7 +324,7 @@ struct DMAOps:
         src_stride: UInt32,
         udma_desc_attrs_order: UInt32,
     ) -> UInt32:
-        """Submit a 2D DMA transfer, falling back to linear submits if needed.
+        """Submits a 2D DMA transfer, falling back to linear submits if needed.
 
         Uses a single native 2D descriptor when height, width, and strides all
         fit in 16 bits. Falls back to a sequence of linear submits otherwise.

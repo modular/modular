@@ -357,7 +357,7 @@ def _prepack_raw_in[
     N_real: Int,
     lane: Pointer[UInt8, MutUnsafeAnyOrigin],
 ) -> UInt32:
-    """Submit (no wait) the raw-B DMA for prepack tile `tile_id` into `lane`.
+    """Submits (no wait) the raw-B DMA for prepack tile `tile_id` into `lane`.
 
     Dragonfly QAIC — the raw-in half of `_prepack_b_into_scratch`'s per-tile work,
     factored out so the pipeline can prefetch tile t+1's raw-in into the pong
@@ -675,7 +675,7 @@ def _croutonize_a_tile_generic(
     kc: Int,
     n_chunks: Int,
 ):
-    """Croutonize one full MC×KC A tile, _A_CHUNK_ROWS rows per HVX call.
+    """Croutonizes one full MC×KC A tile, _A_CHUNK_ROWS rows per HVX call.
 
     Dragonfly QAIC — HVX-only, NO inter-chunk barrier: the converting HVX
     threads march through all chunks (disjoint reads of `Ac_raw`, disjoint
@@ -716,7 +716,7 @@ def _croutonize_b_tile_generic[
     kc_valid: Int,
     nc_curr: Int,
 ):
-    """Croutonize one KC×NC_curr B tile in a single HVX call.
+    """Croutonizes one KC×NC_curr B tile in a single HVX call.
 
     Dragonfly QAIC — HVX-only. Picks the cm (b_transposed, B is [N, K]) or rm
     (B is [K, N]) shuffle. The caller barriers afterward. Tail N-tiles read
@@ -815,7 +815,7 @@ def _decompress_mxfp6_b_tile_generic[
     kc: Int,
     nc: Int,
 ):
-    """Expand one MXFP6-compressed KC×NC crouton tile to fp16 in Bc_crouton.
+    """Expands one MXFP6-compressed KC×NC crouton tile to fp16 in Bc_crouton.
 
     Dragonfly — HVX-only (mirrors `_croutonize_b_tile_generic`'s call shape:
     the caller barriers afterward). `Bc_compressed` holds the tile `_dma_b`'s
@@ -969,7 +969,7 @@ def _raw_lane(
     p3: Pointer[UInt8, MutUnsafeAnyOrigin],
     lane: Int,
 ) -> Pointer[UInt8, MutUnsafeAnyOrigin]:
-    """Select one of the depth-4 raw ring lanes (lane in [0, 4)).
+    """Selects one of the depth-4 raw ring lanes (lane in [0, 4)).
 
     Dragonfly QAIC — the generic k-loop stages each k-tile in its own raw VTCM slot
     within a batch (lane = local_k % 4), so a prefetch DMA never lands on a slot
@@ -1555,7 +1555,7 @@ def finalize_generic_tile(
     nc_curr: Int,
     thread_id: UInt32,
 ):
-    """Unpack batch tile `slot`'s crouton accumulator to row-major Cc_crouton.
+    """Unpacks batch tile `slot`'s crouton accumulator to row-major Cc_crouton.
 
     Dragonfly QAIC — reads vtcm.cc_out(slot) (crouton domain) and writes the
     row-major result into the shared vtcm.Cc_crouton, which `_store_tile` then

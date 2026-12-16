@@ -105,7 +105,7 @@ def scale_kernel(
     size: Pointer[UInt32, MutUnsafeAnyOrigin],
     scale: Pointer[Float32, MutUnsafeAnyOrigin],
 ):
-    """Scale each element: output[i] = input[i] * scale."""
+    """Scales each element: output[i] = input[i] * scale."""
     var n = Int(size[])
     var s = scale[]
     for i in range(n):

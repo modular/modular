@@ -99,8 +99,8 @@ def bytecmp_kernel[
     out_v_ref: Pointer[Float16, MutUnsafeAnyOrigin],
     out_v_own: Pointer[Float16, MutUnsafeAnyOrigin],
 ):
-    """Build K/V croutons two ways (generic converters vs our own builders)
-    from the same fp16 tile and DMA both out for a host byte-compare."""
+    """Builds K/V croutons two ways (generic converters vs our own builders)
+    from the same fp16 tile and DMAs both out for a host byte-compare."""
     comptime RM_BYTES = BN * D * size_of[Float16]()
     comptime CR_BYTES = BN * D * size_of[Float16]()
 

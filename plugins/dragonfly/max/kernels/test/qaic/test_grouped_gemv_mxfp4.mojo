@@ -110,7 +110,7 @@ def build_mxfp4_grouped_b[
     num_experts: Int,
     num_cores: Int,
 ) raises -> DeviceBuffer[dtype]:
-    """Build the "mxfp4" per-expert fixed grid from host raw [E, N, K] B.
+    """Builds the "mxfp4" per-expert fixed grid from host raw [E, N, K] B.
 
     The MXFP4 test counterpart of `test_grouped_matmul_ragged_mxfp6.mojo`'s
     `build_mxfp6_grouped_b`: `ceildiv(N, 32)` row-tiles, each the WHOLE K span

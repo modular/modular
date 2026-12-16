@@ -92,7 +92,7 @@ struct DMAOps:
         is_last: Bool,
         has_multiple_submits: Bool,
     ) -> UInt32:
-        """Return ordering attributes for one descriptor in a logical copy.
+        """Returns ordering attributes for one descriptor in a logical copy.
 
         Ordered copies put an ordering point on every descriptor so none can
         bypass DMA work submitted before the logical copy. Unordered split
@@ -113,7 +113,7 @@ struct DMAOps:
         dst_stride_bytes: UInt32,
         src_stride_bytes: UInt32,
     ) -> Bool:
-        """Return whether every packed native 2-D field fits in 16 bits."""
+        """Returns whether every packed native 2-D field fits in 16 bits."""
         return (
             height <= UINT16_MAX_U32
             and width_bytes <= UINT16_MAX_U32
@@ -153,7 +153,7 @@ struct DMAOps:
         dst: DMAPointer[_],
         order: UInt32,
     ) -> UInt32:
-        """Submit a logical linear copy in descriptor-sized chunks."""
+        """Submits a logical linear copy in descriptor-sized chunks."""
         # Whole vectors, so every descriptor of a split copy keeps the
         # copy's own alignment.
         var max_chunk = Int(UINT16_MAX_U32) // HVX_VECTOR_SIZE * HVX_VECTOR_SIZE
@@ -320,7 +320,7 @@ struct DMAOps:
         has_other_regions: Bool,
         order: UInt32,
     ) -> UInt32:
-        """Submit one region belonging to a potentially larger logical copy."""
+        """Submits one region belonging to a potentially larger logical copy."""
         if Self._fits_native_2d_descriptor(
             height, width, dest_stride, src_stride
         ):
@@ -383,7 +383,7 @@ struct DMAOps:
         src_stride: UInt32,
         order: UInt32,
     ) -> UInt32:
-        """Submit a 2D DMA transfer, falling back to linear submits if needed.
+        """Submits a 2D DMA transfer, falling back to linear submits if needed.
 
         Uses one native descriptor when all packed fields fit in 16 bits.
         Splits a tall transfer into native 2-D descriptors when only its height

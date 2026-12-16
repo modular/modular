@@ -82,7 +82,7 @@ struct _QcclCommSet(Movable):
 
 
 def _spin_barrier(counter: Pointer[UInt32, MutUnsafeAnyOrigin], n: UInt32):
-    """Arrive at `counter`, then spin until all `n` ranks have arrived."""
+    """Arrives at `counter`, then spins until all `n` ranks have arrived."""
     _ = Atomic[UInt32].fetch_add(counter, UInt32(1))
     while Atomic[UInt32].load(counter) < n:
         _ = external_call["sched_yield", c_int]()
@@ -91,7 +91,7 @@ def _spin_barrier(counter: Pointer[UInt32, MutUnsafeAnyOrigin], n: UInt32):
 def _get_or_create_set(
     name: String, rank: UInt32, n_ranks: UInt32
 ) raises -> Pointer[_QcclCommSet, MutUnsafeAnyOrigin]:
-    """Return the process-global comm set, creating it on rank 0 if absent."""
+    """Returns the process-global comm set, creating it on rank 0 if absent."""
     if rank == 0:
         var existing = _get_global_or_null(name)
         if case .some(existing) = existing:
@@ -229,7 +229,7 @@ def _qccl_comm_for_rank(
     rank: UInt32,
     n_ranks: UInt32,
 ) raises -> QAicQcclComm:
-    """Get this rank's QCCL communicator, building the set once per group.
+    """Gets this rank's QCCL communicator, building the set once per group.
 
     Contiguous groups only: QCCL is the fallback for runtimes without qshmem,
     which have no two-level collectives."""
@@ -320,7 +320,7 @@ def _launch_per_device[
     num_devices: Int,
     F: def[Int]() raises -> None,
 ](func: F, dev_ctxs: DeviceContextArray, op: StaticString) raises:
-    """Run `func[i]()` for each device concurrently on its affinity worker.
+    """Runs `func[i]()` for each device concurrently on its affinity worker.
 
     The op's own profiler range is open only on the dispatching thread, so
     each task opens a range named `op` on its worker. The kernels it launches

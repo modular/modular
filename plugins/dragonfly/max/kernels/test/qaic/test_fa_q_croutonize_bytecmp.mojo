@@ -108,8 +108,8 @@ def q_bytecmp_kernel[
     out_ref: Pointer[Float16, MutUnsafeAnyOrigin],
     out_maw: Pointer[Float16, MutUnsafeAnyOrigin],
 ):
-    """Build the Q crouton two ways (legacy zero-pad + generic full-tile pack
-    vs M-aware pack with poisoned dead rows) and DMA both out for a host
+    """Builds the Q crouton two ways (legacy zero-pad + generic full-tile pack
+    vs M-aware pack with poisoned dead rows) and DMAs both out for a host
     byte-compare."""
     comptime Q_BYTES = BM * D * size_of[Float16]()
 
@@ -222,7 +222,7 @@ def _first_real_mismatch[
     maw: Pointer[Float16, MutUnsafeAnyOrigin],
     q_rows: Int,
 ) -> Int:
-    """Return the first fp16-element index inside a REAL pair (p <
+    """Returns the first fp16-element index inside a REAL pair (p <
     n_real_pairs, any dtile) where the two croutons differ bit-for-bit, or
     -1 if all real pairs are identical."""
     var rp = refp.unsafe_bitcast[UInt16]()
@@ -240,7 +240,7 @@ def _first_real_mismatch[
 def _first_dead_touched[
     D: Int
 ](maw: Pointer[Float16, MutUnsafeAnyOrigin], q_rows: Int,) -> Int:
-    """Return the first fp16-element index inside a DEAD pair (p >=
+    """Returns the first fp16-element index inside a DEAD pair (p >=
     n_real_pairs) that no longer holds the 0xA5A5 poison (i.e. the skip
     version wrote where it must not), or -1 if the dead region is intact."""
     var mp = maw.unsafe_bitcast[UInt16]()

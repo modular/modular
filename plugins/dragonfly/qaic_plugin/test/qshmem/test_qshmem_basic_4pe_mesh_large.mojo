@@ -231,7 +231,8 @@ struct _Barrier:
         barrier: Pointer[Atomic[UInt32], MutUnsafeAnyOrigin],
         n_pes: UInt32,
     ) raises:
-        """Increment barrier, spin until all PEs arrive (or someone aborts)."""
+        """Increments barrier, spins until all PEs arrive (or someone
+        aborts)."""
         _ = barrier[].fetch_add(UInt32(1))
         while True:
             var v = barrier[].load()
@@ -245,7 +246,7 @@ struct _Barrier:
     def abort(
         barrier: Pointer[Atomic[UInt32], MutUnsafeAnyOrigin],
     ):
-        """Mark the barrier as aborted so peers exit their wait."""
+        """Marks the barrier as aborted so peers exit their wait."""
         _ = barrier[].fetch_add(BARRIER_ABORT)
 
 

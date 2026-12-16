@@ -80,7 +80,7 @@ def compile_info_npu[
 ]() -> CompiledFunctionInfo[
     _NpuWrappedKernelType, kernel, default_qaic_accelerator()
 ]:
-    """Compile a raw QAIC kernel (no wrapping needed).
+    """Compiles a raw QAIC kernel (no wrapping needed).
 
     Parameters:
         kernel: A kernel with the raw QAIC signature.
@@ -115,7 +115,7 @@ def compile_info_npu[
     make_npu_wrapper[user_def],
     default_qaic_accelerator(),
 ]:
-    """Compile a variadic NPU kernel, auto-wrapping with make_npu_wrapper.
+    """Compiles a variadic NPU kernel, auto-wrapping with make_npu_wrapper.
 
     Accepts kernels with any combination of Pointer, TileTensor,
     and scalar argument types. The compiler infers declared_arg_types

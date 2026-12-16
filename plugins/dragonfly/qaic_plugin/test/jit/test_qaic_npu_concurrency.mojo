@@ -132,7 +132,7 @@ def _alloc_ddr(
 def _u32_buf(
     ctx: DeviceContext, dev: QAicDevice, value: UInt32
 ) raises -> QAicBuf:
-    """Allocate a 1-element UInt32 device buffer holding `value`."""
+    """Allocates a 1-element UInt32 device buffer holding `value`."""
     var buf = _alloc_ddr(ctx, dev, 4)
     var host: List[UInt32] = [value]
     qaic_copy_jit_buffer(

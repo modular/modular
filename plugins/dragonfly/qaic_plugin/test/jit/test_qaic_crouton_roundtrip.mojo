@@ -324,7 +324,7 @@ def count_mismatches(
     size: Int,
     max_to_print: Int = 5,
 ) -> Int:
-    """Count elements that differ at all (the round trip must be exact)."""
+    """Counts elements that differ at all (the round trip must be exact)."""
     var mismatches = 0
     for i in range(size):
         if actual[i] != expected[i]:

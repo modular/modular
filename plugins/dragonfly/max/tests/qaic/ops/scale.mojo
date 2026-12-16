@@ -27,7 +27,7 @@ def _scale_by_two_npu[
     input_ptr: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     n: Int32,
 ):
-    """Scale each element by two: output[i] = input[i] * 2."""
+    """Scales each element by two: output[i] = input[i] * 2."""
     for i in range(Int(n)):
         output_ptr[i] = input_ptr[i] * 2
 

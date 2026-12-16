@@ -114,8 +114,8 @@ def bytecmp_kernel[
     out_v_ref: Pointer[Float16, MutUnsafeAnyOrigin],
     out_v_fused: Pointer[Float16, MutUnsafeAnyOrigin],
 ):
-    """Build K/V croutons two ways (two-step widen+pack vs fused) from the same
-    int8 + scale tile and DMA both out for a host byte-compare."""
+    """Builds K/V croutons two ways (two-step widen+pack vs fused) from the same
+    int8 + scale tile and DMAs both out for a host byte-compare."""
     comptime SB = D // MB  # per-token scale-block count (== D/mx_block)
     comptime KV_BYTES = BN * D  # int8, 1 byte/elem
     # Scale tile padded +128B (64 fp16) for the width=64 over-read in the widen.
@@ -336,7 +336,7 @@ def _first_mismatch(
     fused: Pointer[Float16, MutUnsafeAnyOrigin],
     n_elems: Int,
 ) -> Int:
-    """Return the first fp16-element index where the two crouton tiles differ
+    """Returns the first fp16-element index where the two crouton tiles differ
     bit-for-bit, or -1 if identical. Compares the raw 16-bit patterns so a NaN
     payload difference also counts as a mismatch."""
     var rp = refp.unsafe_bitcast[UInt16]()

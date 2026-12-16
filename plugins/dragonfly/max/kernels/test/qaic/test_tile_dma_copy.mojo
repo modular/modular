@@ -51,7 +51,7 @@ def tile_dma_copy_kernel(
     roundtrip_dst: Pointer[UInt8, MutUnsafeAnyOrigin],
     direct_dst: Pointer[UInt8, MutUnsafeAnyOrigin],
 ):
-    """Copy a split rank-3 tensor directly and through VTCM."""
+    """Copies a split rank-3 tensor directly and through VTCM."""
     var scratch = stack_allocation[.uint8, address_space=AddressSpace.shared](
         DMA_LAYOUT
     )

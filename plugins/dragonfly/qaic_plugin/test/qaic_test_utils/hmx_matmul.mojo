@@ -252,7 +252,7 @@ def hmx_matmul_kernel[
 def alloc_dev_16b(
     ctx: DeviceContext, jit_device: QAicDevice, n_elems: Int
 ) raises -> QAicBuf:
-    """Allocate a read-write device DDR buffer holding `n_elems` 16-bit values.
+    """Allocates a read-write device DDR buffer holding `n_elems` 16-bit values.
 
     Args:
         ctx: The QAIC DeviceContext.
@@ -276,7 +276,8 @@ def alloc_dev_16b(
 def alloc_dev_fp16(
     ctx: DeviceContext, jit_device: QAicDevice, n_elems: Int
 ) raises -> QAicBuf:
-    """Allocate a read-write device DDR buffer holding `n_elems` FP16 values."""
+    """Allocates a read-write device DDR buffer holding `n_elems` FP16
+    values."""
     return alloc_dev_16b(ctx, jit_device, n_elems)
 
 
@@ -314,7 +315,7 @@ def run_hmx_matmul(
     k: Int,
     n: Int,
 ) raises:
-    """Run `C = A * B` on device, blocking until the kernel completes.
+    """Runs `C = A * B` on device, blocking until the kernel completes.
 
     `a_buf`/`b_buf` must already hold the row-major FP16 inputs (`[m, k]` and
     `[k, n]`); `c_buf` receives the row-major FP16 output (`[m, n]`). Dimensions

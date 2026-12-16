@@ -430,7 +430,7 @@ def npu_get_buffer[
 ](
     pointer_array: Pointer[AicJitPointerArray, MutAnyOrigin], index: Int
 ) -> Pointer[T, MutAnyOrigin]:
-    """Extract a typed buffer pointer from the pointer_array.
+    """Extracts a typed buffer pointer from the pointer_array.
 
     This helper simplifies the FAM (Flexible Array Member) access pattern
     for QAIC kernels.
@@ -475,7 +475,7 @@ def npu_get_buffer[
 def npu_get_grid_config(
     pointer_array: Pointer[AicJitPointerArray, MutAnyOrigin],
 ) -> NpuGridConfig:
-    """Return the logical launch parameters at FAM slot 0.
+    """Returns the logical launch parameters at FAM slot 0.
 
     NpuGridConfig is stored at FAM slot 0 by the closure launch path.
     The closure blob follows at slot 1 and capture pointers at slots
@@ -499,7 +499,7 @@ def npu_get_grid_config(
 
 
 def looks_like_pointer[T: AnyType]() -> Bool:
-    """Detect Pointer types by their base type name.
+    """Detects Pointer types by their base type name.
 
     Parameters:
         T: The type to check.
@@ -512,7 +512,7 @@ def looks_like_pointer[T: AnyType]() -> Bool:
 
 
 def looks_like_tile_tensor[T: AnyType]() -> Bool:
-    """Detect TileTensor types by their base type name.
+    """Detects TileTensor types by their base type name.
 
     Parameters:
         T: The type to check.
@@ -536,7 +536,8 @@ On Hexagon (32-bit): size_of[T]() == 4 (one 32-bit pointer, zero layout bytes)
 
 
 def looks_like_static_tile_tensor[T: AnyType]() -> Bool:
-    """Detect TileTensor types whose struct is pointer-only (all-static layout).
+    """Detects TileTensor types whose struct is pointer-only (all-static
+    layout).
 
     A static TileTensor has all ComptimeInt layout dimensions, so no runtime
     layout bytes are stored.  Its struct is exactly one pointer in size:
@@ -597,7 +598,7 @@ enum NpuArgKind(ImplicitlyCopyable):
 
 
 def npu_arg_kind[T: AnyType]() -> NpuArgKind:
-    """Classify a declared kernel-argument type by its FAM-slot shape.
+    """Classifies a declared kernel-argument type by its FAM-slot shape.
 
     The single source of truth for argument-kind classification; slot
     counting and host-side packing both dispatch on its result so the
@@ -699,7 +700,7 @@ def _serialize_npu_struct[
     T: AnyType,
     target: CompilationTarget,
 ](src: ImmPointer[UInt8, _], dest: MutPointer[UInt8, _]) raises:
-    """Serialize a value of `T` into its device-target layout at `dest`.
+    """Serializes a value of `T` into its device-target layout at `dest`.
 
     - Same host/device size: copied verbatim.
     - Pointer: left zeroed; device wrapper patches via FAM.
@@ -760,7 +761,7 @@ def _build_npu_closure_bytes[
     //,
     target: CompilationTarget,
 ](closure: ClosureType) raises -> List[UInt8]:
-    """Serialize a closure into a host buffer sized for the NPU device target.
+    """Serializes a closure into a host buffer sized for the NPU device target.
 
     Allocates a zeroed host buffer equal to the closure's device-target
     footprint, then delegates field serialization to `_serialize_npu_struct`,
@@ -1007,7 +1008,7 @@ def make_npu_wrapper[
     entry_config: Pointer[AicJitEntryPointConfig, MutAnyOrigin],
     pointer_array: Pointer[AicJitPointerArray, MutAnyOrigin],
 ) -> UInt32:
-    """Generate a QAIC-compliant wrapper for a variadic NPU kernel.
+    """Generates a QAIC-compliant wrapper for a variadic NPU kernel.
 
     Handles any combination of Pointer, TileTensor, and scalar
     argument types by extracting each from the QAIC FAM pointer array
@@ -1198,7 +1199,7 @@ def _walk_npu_capture_leaves[
     T: AnyType,
     V: NpuCaptureLeafVisitor,
 ](mut visitor: V, base_off: Int):
-    """Walk struct `T`'s pointer-like capture leaves, invoking `visitor`.
+    """Walks struct `T`'s pointer-like capture leaves, invoking `visitor`.
 
     The single traversal shared by the FAM count, fill, and device-patch
     walks. Visits every `Pointer` / `TileTensor` leaf in field order,
@@ -1279,7 +1280,7 @@ def _patch_npu_capture_pointers[
     base_off: Int,
     mut fam_idx: Int,
 ):
-    """Walk struct `T` and patch device-side closure-blob pointer fields.
+    """Walks struct `T` and patches device-side closure-blob pointer fields.
 
     Walks every field of struct `T` starting at `base_off` bytes into the
     device closure blob. At each pointer-like leaf (`Pointer` or
@@ -1318,7 +1319,7 @@ def make_npu_wrapper_closure[
     entry_config: Pointer[AicJitEntryPointConfig, MutAnyOrigin],
     pointer_array: Pointer[AicJitPointerArray, MutAnyOrigin],
 ) -> UInt32:
-    """Generate a QAIC-compliant device-side wrapper for a zero-parameter closure kernel.
+    """Generates a QAIC-compliant device-side wrapper for a zero-parameter closure kernel.
 
     The closure captures all runtime state it needs. FAM slot 0 holds the
     `NpuGridConfig` buffer used by the QAIC runtime to dispatch threads
@@ -1406,7 +1407,7 @@ comptime _NpuWrappedKernelType = def(
 def npu_barrier(
     sync_point: MutPointer[qshim.QShimThreadSyncStruct, _],
 ) -> UInt32:
-    """Synchronize all HVX threads within an NPU core (like GPU barrier()).
+    """Synchronizes all HVX threads within an NPU core (like GPU barrier()).
 
     This function synchronizes all threads specified in the sync_point's
     thread_mask. All threads block until all participating threads reach
@@ -1733,7 +1734,7 @@ struct NPUWorkerContext(Copyable, Movable):
         out self,
         entry_config: Pointer[AicJitEntryPointConfig, MutAnyOrigin],
     ):
-        """Initialize worker context from entry_config.
+        """Initializes worker context from entry_config.
 
         Args:
             entry_config: The entry_config pointer passed to the kernel.

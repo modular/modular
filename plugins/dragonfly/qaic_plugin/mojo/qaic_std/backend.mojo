@@ -146,7 +146,7 @@ def _abort():
 def _debug_assert_emit[
     O: Origin
 ](message: Pointer[Byte, O], length: Int, loc: SourceLocation) -> None:
-    """Emit assertion message via `qshim_log`. Body must not call any code
+    """Emits assertion message via `qshim_log`. Body must not call any code
     that uses `debug_assert` (`_FixedWriteBuffer`, `_libc.malloc`,
     `Int.write_to`, ...) — those re-enter this function and deadlock the
     compiler. Until we have a `debug_assert`-free formatter (e.g. a C

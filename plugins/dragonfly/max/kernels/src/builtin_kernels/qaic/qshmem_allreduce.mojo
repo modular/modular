@@ -712,7 +712,7 @@ def _ar_desc(
 
 @inline(.always)
 def _ar_require_ranks[name: StaticString](num_devices: Int) raises:
-    """Reject a rank count past `_QSHMEM_AR_MAX_RANKS`.
+    """Rejects a rank count past `_QSHMEM_AR_MAX_RANKS`.
 
     Past the cap, ranks index beyond the per-rank arrays and their SIGNAL
     ranges overlap the next range, which hangs rather than fails.
@@ -736,7 +736,7 @@ def _ar_require_ranks[name: StaticString](num_devices: Int) raises:
 
 @inline(.always)
 def _ar_require_pow2[name: StaticString](num_devices: Int) raises:
-    """Reject a rank count past the cap or not a power of two.
+    """Rejects a rank count past the cap or not a power of two.
 
     The allreduce and allgather paths take any rank count up to the cap
     (`_ar_require_ranks`). The expert- and sequence-parallel kernels and the
@@ -753,7 +753,7 @@ def _ar_require_pow2[name: StaticString](num_devices: Int) raises:
 def _ar_write_header_nbytes(
     ctx: DeviceContext, data_buf: QAicBuf, nbytes: UInt32
 ) raises:
-    """Write the payload byte count into header word 1 of a DATA buffer.
+    """Writes the payload byte count into header word 1 of a DATA buffer.
 
     Callers must have retired any kernel running against this header first --
     the write has no ordering against one. See the launchers' size-change
@@ -807,7 +807,7 @@ def _ar_sync_header_nbytes(
     rank: Int,
     drains: MutPointer[UInt32, MutAnyOrigin],
 ) raises:
-    """Bring header word 1 up to date for this call's payload size.
+    """Brings header word 1 up to date for this call's payload size.
 
     Steady state writes nothing: only a size CHANGE touches the header, and
     only under a drain, so the write cannot land beneath a still-running
@@ -2883,7 +2883,7 @@ def _get_or_create_set(
     ep_cfg: Optional[QshmemEpConfig] = None,
     signal_level: Int = 0,
 ) raises -> MutPointer[_QshmemAllReduceSet, MutUnsafeAnyOrigin]:
-    """Return the process-global allreduce set, creating it on rank 0.
+    """Returns the process-global allreduce set, creating it on rank 0.
 
     Only rank 0's `ep_cfg` is used, since it creates the set; every rank of
     one fan-out passes the same one.
@@ -3246,7 +3246,7 @@ def _qshmem_set_for_rank(
     ep_cfg: Optional[QshmemEpConfig],
     stride: Int = 1,
 ) raises -> MutPointer[_QshmemAllReduceSet, MutUnsafeAnyOrigin]:
-    """Get this rank's cached state, building the set once per group (keyed
+    """Gets this rank's cached state, building the set once per group (keyed
     like `_qccl_comm_for_rank`). `ep_cfg` only matters to the call that
     builds it.
     """
@@ -3311,7 +3311,7 @@ def _qshmem_allreduce_state_for_rank(
     n_ranks: UInt32,
     stride: Int = 1,
 ) raises -> MutPointer[_QshmemAllReduceSet, MutUnsafeAnyOrigin]:
-    """Get this rank's cached allreduce state, building the set once per
+    """Gets this rank's cached allreduce state, building the set once per
     group (keyed like `_qccl_comm_for_rank`)."""
     return _qshmem_set_for_rank(ctx, rank, n_ranks, None, stride)
 

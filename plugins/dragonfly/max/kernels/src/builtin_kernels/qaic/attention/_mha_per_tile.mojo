@@ -253,7 +253,7 @@ def _make_q1_ctx[
     t: Int,
     sink: Float32 = 0.0,
 ) -> Array[FAPerQContext[dtype], 1]:
-    """Wrap single-Q per-Q state in a 1-element Array for the body.
+    """Wraps single-Q per-Q state in a 1-element Array for the body.
 
     Single-Q call sites pass loose pointers; the body expects an
     `Array[FAPerQContext, N_Q]`. This helper hides the wrapping so

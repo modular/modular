@@ -77,7 +77,7 @@ def _ffn_issue_store_deferred(
     N_real: Int,
     want_handle: Bool,
 ) -> UInt32:
-    """Submit (never wait) the C store of `rows_real` real rows of `pad`.
+    """Submits (never waits) the C store of `rows_real` real rows of `pad`.
 
     2D-fits-16-bit fast path (one `qshim_2d_udma_submit`, `require_handle=
     want_handle`) when height/width/both strides fit `QShim2DUdmaDescAttrs`'s
@@ -199,7 +199,7 @@ def _ffn_issue_a(
     KC1: Int,
     hidden: Int,
 ) -> UInt32:
-    """Issue (never wait) row block `blk` of A's k-tile `k`, `ARB` rows."""
+    """Issues (never waits) row block `blk` of A's k-tile `k`, `ARB` rows."""
     var rows = _clamp(mc_real - blk * ARB, 0, ARB)
     if rows <= 0:
         return 0
@@ -312,7 +312,7 @@ def _ffn_issue_bgu[
     mut h_g: UInt32,
     mut h_u: UInt32,
 ):
-    """Issue (never wait) the gate and up tiles of n1-pass `n1`, k-tile `k`.
+    """Issues (never waits) the gate and up tiles of n1-pass `n1`, k-tile `k`.
 
     Both land in one zone, gate at `+0` and up one tile further in. The up
     leg is the same tile of a base shifted past the gate rows, so a narrow
@@ -383,7 +383,7 @@ def _ffn_issue_bd[
     NC2: Int,
     NCg: Int,
 ) -> UInt32:
-    """Issue (never wait) stage-3 weight tile `n3`: rows `[n3*NC2, +NC2)` of
+    """Issues (never waits) stage-3 weight tile `n3`: rows `[n3*NC2, +NC2)` of
     the expert's `[hidden, moe_dim]` down weight, clamped to `hidden`, packed
     at row stride `NCg`. DMA thread only.
     """

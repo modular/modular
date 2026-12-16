@@ -95,7 +95,7 @@ comptime THREAD0_CHUNK: Int = 64
 
 @inline(.always)
 def _skewed_range(thread_id: Int, n: Int) -> Tuple[Int, Int]:
-    """Return (start, end) for a deliberately skewed work split.
+    """Returns (start, end) for a deliberately skewed work split.
 
     Thread 0 gets THREAD0_CHUNK elements; the remaining (n - THREAD0_CHUNK)
     elements are divided equally among threads 1 .. NUM_THREADS-1.

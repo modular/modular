@@ -188,7 +188,7 @@ def scalar_multiply_kernel(
 
 
 def is_elf_binary(data: String) -> Bool:
-    """Check if data starts with ELF magic bytes (0x7F 'E' 'L' 'F')."""
+    """Checks if data starts with ELF magic bytes (0x7F 'E' 'L' 'F')."""
     if data.byte_length() < 4:
         return False
     return (
@@ -200,7 +200,7 @@ def is_elf_binary(data: String) -> Bool:
 
 
 def print_elf_info(data: String):
-    """Print basic info about ELF binary."""
+    """Prints basic info about ELF binary."""
     if not is_elf_binary(data):
         print("  Not an ELF binary")
         return

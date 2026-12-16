@@ -157,7 +157,7 @@ def apply_epilogue[
     thread_id: UInt32,
     is_hmx: Bool,
 ):
-    """Apply elementwise epilogue to the row-major Cc_out tile in VTCM.
+    """Applies elementwise epilogue to the row-major Cc_out tile in VTCM.
 
     HVX threads 0-3 split rows in round-robin (stride 4). Thread 4 (HMX/DMA)
     skips. Each row is processed as one SIMD[dtype, 32] vector (nc must equal 32).

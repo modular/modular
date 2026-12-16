@@ -269,7 +269,7 @@ def _widen_i8_to_f16_deq(
     n_elems: Int,
     deq: SIMD[.float16, 64],
 ):
-    """Widen `n_elems` int8 codes `src_i8[elem0:]` -> dequantized fp16
+    """Widens `n_elems` int8 codes `src_i8[elem0:]` -> dequantized fp16
     `dst_f16[elem0:]`.
 
     Element index == byte offset in the int8 buffer and == element offset in
@@ -356,7 +356,7 @@ def _vdelta(vu: SIMD[.int32, 32], ctl: SIMD[.int32, 32]) -> SIMD[.int32, 32]:
 
 @inline(.always)
 def _splat_hword[src: Int](v: SIMD[.float16, 64]) -> SIMD[.float16, 64]:
-    """Broadcast fp16 lane `src` across all 64 lanes, all on the permute/shift
+    """Broadcasts fp16 lane `src` across all 64 lanes, all on the permute/shift
     unit (no scalar load, no GPR round-trip).  Vendor `splatNBytes(2, ., src)`
     (`QAicHexagonHVX.h:388`): `vror` hword `src` to lane 0, then a fixed `vdelta`
     that replicates the first hword.  `src` comptime => the `vror` amount and the
@@ -587,7 +587,7 @@ def _widen_hd64_scaled[
     in8_row: Pointer[UInt8, MutUnsafeAnyOrigin],
     sc_row: Pointer[Float16, MutUnsafeAnyOrigin],
 ) -> SIMD[.float16, 64]:
-    """Widen the 64 head_dim-contiguous int8 codes `in8_row[hd0:hd0+64]` at a
+    """Widens the 64 head_dim-contiguous int8 codes `in8_row[hd0:hd0+64]` at a
     fixed token to per-`BS`-block-scaled fp16.
 
     Bit-identical to the 64-lane slice of `_widen_i8_to_f16_mxblock` that writes

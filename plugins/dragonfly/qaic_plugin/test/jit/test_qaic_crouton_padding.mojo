@@ -99,7 +99,7 @@ def crouton_pad_probe_kernel(
     m_ptr: Pointer[UInt32, MutUnsafeAnyOrigin],
     k_ptr: Pointer[UInt32, MutUnsafeAnyOrigin],
 ):
-    """Pack [M,K] into a sentinel-filled crouton buffer and export both the
+    """Packs [M,K] into a sentinel-filled crouton buffer and exports both the
     reconstructed row-major result and the raw crouton bytes.
     """
     var thread_id = UInt32(npu_thread_idx())

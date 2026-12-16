@@ -1215,7 +1215,7 @@ def _dec_partial_weights[
     mut L: Float32,
     mut w_arr: Array[Float32, NPART],
 ):
-    """Rebase NPART online-softmax partials onto their common max.
+    """Rebases NPART online-softmax partials onto their common max.
 
     Returns the common max `M`, the rescaled denominator `L`, and the per
     partial rescale weights `w_arr[t] = exp(m_t - M)` that the matching PV
@@ -1426,7 +1426,7 @@ def _dec_merge_to_partial[
     gi: Int,
     tidx: Int,
 ):
-    """Reduce this core's NHVX per-thread states for one head into ONE fp32
+    """Reduces this core's NHVX per-thread states for one head into ONE fp32
     online-softmax partial, written as `O` at `xo` and the scalars at
     `xm` / `xl`.
 
