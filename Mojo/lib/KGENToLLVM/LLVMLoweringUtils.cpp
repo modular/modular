@@ -1000,7 +1000,7 @@ Value POPToLLVMTypeConverter::convertFromFieldValues(OpBuilder &b, Location loc,
 /// Return true if `type` is an untagged union, or if a struct field, an array
 /// element or a `pop.union` member of `type` contains one. A struct whose field
 /// types are not known yet does not count.
-static bool containsUntaggedUnionStorage(Type type) {
+[[maybe_unused]] static bool containsUntaggedUnionStorage(Type type) {
   if (isa<UntaggedUnionType>(type))
     return true;
   if (auto structure = dyn_cast<StructType>(type)) {
@@ -1018,17 +1018,13 @@ unsigned KGEN::getAlignment(const POPToLLVMTypeConverter *tc,
                             PointerType ptrType, TypedAttr alignmentAttr) {
   if (alignmentAttr)
     return cast<IntegerAttr>(alignmentAttr).getInt();
+  // The LLVM type of the pointee can be less aligned than its KGEN type.
   Type elementType = ptrType.getElementType();
-  if (containsUntaggedUnionStorage(elementType)) {
-    auto alignment =
-        DataLayoutInterface::getTypeABIAlign(tc->getTarget(), elementType);
-    assert(alignment &&
-           "lowered untagged union storage must have known alignment");
-    return alignment.value();
-  }
-  // TODO(MOCO-5651): For a pop.union, this is the alignment of its LLVM
-  // storage struct, which can be less than the union's alignment. Use the KGEN
-  // alignment, as for untagged unions.
+  if (std::optional<int64_t> alignment =
+          DataLayoutInterface::getTypeABIAlign(tc->getTarget(), elementType))
+    return *alignment;
+  assert(!containsUntaggedUnionStorage(elementType) &&
+         "lowered untagged union storage must have known alignment");
   return tc->getTypeABIAlign(tc->convertType(elementType));
 }
 

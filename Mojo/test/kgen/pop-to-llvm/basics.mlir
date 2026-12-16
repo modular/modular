@@ -929,7 +929,7 @@ kgen.func @atomic_rmw(%ptr0: !kgen.pointer<scalar<index>>,
                       %val1: !kgen.scalar<f32>,
                       %ptr2: !kgen.pointer<scalar<ui32>>,
                       %val2: !kgen.scalar<ui32>) {
-  // CHECK: llvm.atomicrmw add {{.*}} monotonic
+  // CHECK: llvm.atomicrmw add {{.*}} monotonic <alignment = 8>
   %0 = pop.atomic.rmw add(%ptr0, %val0) monotonic : !kgen.pointer<scalar<index>>
   // CHECK: llvm.atomicrmw sub {{.*}} monotonic
   %1 = pop.atomic.rmw sub(%ptr0, %val0) monotonic : !kgen.pointer<scalar<index>>
