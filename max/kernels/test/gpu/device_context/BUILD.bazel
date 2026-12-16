@@ -93,9 +93,9 @@ mojo_test(
         "//conditions:default": [":vec_add_cubin_sm80"],
     }),
     env = select({
-        "//:b200_gpu": {"CUBIN_PATH": "$(location :vec_add_cubin_sm100)"},
-        "//:h100_gpu": {"CUBIN_PATH": "$(location :vec_add_cubin_sm90)"},
-        "//conditions:default": {"CUBIN_PATH": "$(location :vec_add_cubin_sm80)"},
+        "//:b200_gpu": {"CUBIN_PATH": "$(execpath :vec_add_cubin_sm100)"},
+        "//:h100_gpu": {"CUBIN_PATH": "$(execpath :vec_add_cubin_sm90)"},
+        "//conditions:default": {"CUBIN_PATH": "$(execpath :vec_add_cubin_sm80)"},
     }),
     tags = ["gpu"],
     target_compatible_with = [

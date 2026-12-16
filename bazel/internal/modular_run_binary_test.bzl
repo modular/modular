@@ -49,5 +49,5 @@ def modular_run_binary_test(
         toolchains = toolchains + [
             "//bazel/internal:current_gpu_toolchain",
         ] + default_test_env.toolchains,
-        **kwargs
+        **kwargs,
     )

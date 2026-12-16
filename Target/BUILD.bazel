@@ -156,9 +156,9 @@ _HSACO_ARCHS = {
 }
 
 _HSACO_CODE_OBJECTS = [
-    ("$(location @llvm-project//llvm:llc) -mtriple=amdgpu{sub}-amd-amdhsa " +
+    ("$(execpath @llvm-project//llvm:llc) -mtriple=amdgpu{sub}-amd-amdhsa " +
      "-filetype=obj $< -o $$T/{arch}.o && " +
-     "$(location @llvm-project//lld:ld.lld) -shared $$T/{arch}.o " +
+     "$(execpath @llvm-project//lld:ld.lld) -shared $$T/{arch}.o " +
      "-o $$T/{arch}.co").format(
         arch = arch,
         sub = sub,
@@ -168,8 +168,8 @@ _HSACO_CODE_OBJECTS = [
 
 # The bundler shells out to `llvm-objcopy`.
 _HSACO_BUNDLE = (
-    "PATH=$$(dirname $(location @llvm-project//llvm:llvm-objcopy)):$$PATH " +
-    "$(location @llvm-project//clang:clang-offload-bundler) -type=o " +
+    "PATH=$$(dirname $(execpath @llvm-project//llvm:llvm-objcopy)):$$PATH " +
+    "$(execpath @llvm-project//clang:clang-offload-bundler) -type=o " +
     "-targets=host-x86_64-unknown-linux-gnu," +
     ",".join(["hipv4-amdgcn-amd-amdhsa--" + arch for arch in _HSACO_ARCHS]) +
     " -input=/dev/null " +
@@ -211,7 +211,7 @@ modular_cc_test(
         ":vec_add_ptx",
     ],
     env = _CUDA_TEST_KERNEL_ENV | {
-        "MODULAR_DRIVER_PLUGINS": "$(location :CUDAPlugin.so)",
+        "MODULAR_DRIVER_PLUGINS": "$(rootpath :CUDAPlugin.so)",
     },
     gpu_constraints = ["//:nvidia_gpu"],
     tags = ["gpu"],
@@ -239,7 +239,7 @@ modular_cc_test(
         ":vec_add_ptx",
     ],
     env = _CUDA_TEST_KERNEL_ENV | {
-        "MODULAR_DRIVER_PLUGINS": "$(location :CUDAPlugin.so)",
+        "MODULAR_DRIVER_PLUGINS": "$(rootpath :CUDAPlugin.so)",
         # Otherwise each context-level case sets up a context on every GPU on
         # the node, which is much slower. Two GPUs cover the peer-copy cases.
         "MODULAR_DRIVER_TEST_MAX_DEVICES": "2",
@@ -270,7 +270,7 @@ modular_cc_test(
     copts = ["-Wno-global-constructors"],
     data = [":CUDAPlugin.so"],
     env = {
-        "MODULAR_DRIVER_PLUGINS": "$(location :CUDAPlugin.so)",
+        "MODULAR_DRIVER_PLUGINS": "$(rootpath :CUDAPlugin.so)",
     },
     gpu_constraints = [
         "//:nvidia_gpu",
@@ -323,7 +323,7 @@ modular_cc_test(
         ":vec_add_hsaco",
     ],
     env = _HIP_TEST_KERNEL_ENV | {
-        "MODULAR_DRIVER_PLUGINS": "$(location :HIPPlugin.so)",
+        "MODULAR_DRIVER_PLUGINS": "$(rootpath :HIPPlugin.so)",
     },
     gpu_constraints = ["//:amd_gpu"],
     # run manually for now, as this isn't quite up to full impl coverage
@@ -378,7 +378,7 @@ modular_cc_test(
         ":vec_add_hsaco",
     ],
     env = _HIP_TEST_KERNEL_ENV | {
-        "MODULAR_DRIVER_PLUGINS": "$(location :HIPPlugin.so)",
+        "MODULAR_DRIVER_PLUGINS": "$(rootpath :HIPPlugin.so)",
     },
     gpu_constraints = [
         "//:amd_gpu",
@@ -434,7 +434,7 @@ modular_cc_test(
         ":vec_add_metal",
     ],
     env = _METAL_TEST_KERNEL_ENV | {
-        "MODULAR_DRIVER_PLUGINS": "$(location :MetalPlugin.so)",
+        "MODULAR_DRIVER_PLUGINS": "$(rootpath :MetalPlugin.so)",
     },
     gpu_constraints = ["//:apple_gpu"],
     tags = ["gpu"],
@@ -465,7 +465,7 @@ modular_cc_test(
         ":vec_add_metal",
     ],
     env = _METAL_TEST_KERNEL_ENV | {
-        "MODULAR_DRIVER_PLUGINS": "$(location :MetalPlugin.so)",
+        "MODULAR_DRIVER_PLUGINS": "$(rootpath :MetalPlugin.so)",
         "MTL_CAPTURE_ENABLED": "1",
     },
     gpu_constraints = ["//:apple_gpu"],
@@ -507,7 +507,7 @@ modular_cc_binary(
 )
 
 _CPU_PLUGIN_TEST_ENV = {
-    "MODULAR_DRIVER_PLUGINS": "CPU@$(location :CPUPlugin.so)",
+    "MODULAR_DRIVER_PLUGINS": "CPU@$(rootpath :CPUPlugin.so)",
 }
 
 # `CPUPluginSharedContextsTest` runs the context-level cases

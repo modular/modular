@@ -52,7 +52,7 @@ def _lit_test(name, srcs, args = None, data = None, deps = None, **kwargs):
         args = args + ["-v"] + ["$(execpath %s)" % src for src in srcs],
         data = data + srcs,
         deps = deps + [Label("@llvm-project//llvm:lit")],
-        **kwargs
+        **kwargs,
     )
 
 def _generate_site_cfg_impl(ctx):
@@ -196,16 +196,6 @@ def lit_tests(
 
     validate_gpu_tags(tags, target_compatible_with + gpu_constraints)
 
-    tool_names = []
-    tool_paths = []
-
-    for tool in tools:
-        separator = "/"
-        if ":" in tool:
-            separator = ":"
-        tool_names.append('"{}"'.format(tool.split(separator)[-1]))
-        tool_paths.append('"{}"'.format(Label(tool).package))
-
     tools = list(tools)
     tools.append("@llvm-project//llvm:llvm-symbolizer")
 
@@ -334,7 +324,7 @@ EOF
             target_compatible_with = target_compatible_with + gpu_constraints,
             tags = tags + ["no-mypy", "lit", "enable-sanitizers"],
             args = default_args + ["-a"],
-            **kwargs
+            **kwargs,
         )
 
     upstream_py_test(
@@ -364,5 +354,5 @@ EOF
         tags = tags + ["manual", "no-mypy"],
         target_compatible_with = target_compatible_with + gpu_constraints,
         args = default_args + ["-sv"],
-        **kwargs
+        **kwargs,
     )

@@ -102,5 +102,5 @@ def dragonfly_py_binary(
         tags = tags + ["no-pydeps"],
         testonly = testonly,
         target_compatible_with = target_compatible_with,
-        **kwargs
+        **kwargs,
     )

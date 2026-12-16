@@ -142,7 +142,7 @@ def dragonfly_pipelines(
             "//plugins/dragonfly/max/collectives",
             "//plugins/dragonfly/max/kv_cache",
         ] + deps,
-        **kwargs
+        **kwargs,
     )
 
 def dragonfly_py_tool(
@@ -206,7 +206,7 @@ def dragonfly_py_tool(
             "//plugins/dragonfly/max/kv_cache",
             "//plugins/dragonfly/python/dragonfly_profiler",
         ] + deps,
-        **kwargs
+        **kwargs,
     )
 
 def dragonfly_serve_bench(
@@ -269,7 +269,7 @@ def dragonfly_serve_bench(
             requirement("requests"),
             requirement("transformers"),
         ] + deps,
-        **kwargs
+        **kwargs,
     )
 
 def dragonfly_serve_sweep_test(
@@ -364,5 +364,5 @@ def dragonfly_serve_sweep_test(
             requirement("requests"),
             requirement("transformers"),
         ] + deps,
-        **kwargs
+        **kwargs,
     )

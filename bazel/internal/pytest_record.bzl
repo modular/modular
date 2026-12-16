@@ -192,7 +192,7 @@ pytest_record = rule(
         ),
         "expansion_targets": attr.label_list(
             allow_files = True,
-            doc = "Targets `$(location ...)` in `pytest_args` may name.",
+            doc = "Targets that location variables such as `$(execpath ...)` in `pytest_args` may name.",
         ),
         "producer": attr.label(
             mandatory = True,

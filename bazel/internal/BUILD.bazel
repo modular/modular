@@ -435,7 +435,7 @@ cc_shared_library(
         # Matches libLLVM.
         "@platforms//os:linux": [
             "-Wl,-Bsymbolic-functions",
-            "-Wl,--version-script,$(location :libLLVM.map)",
+            "-Wl,--version-script,$(execpath :libLLVM.map)",
         ],
         "//conditions:default": [],
     }),
@@ -465,7 +465,7 @@ cc_shared_library(
     user_link_flags = select({
         "@platforms//os:linux": [
             "-Wl,-Bsymbolic-functions",
-            "-Wl,--version-script,$(location :libMLIR.map)",
+            "-Wl,--version-script,$(execpath :libMLIR.map)",
         ],
         "//conditions:default": [],
     }),

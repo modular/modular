@@ -45,7 +45,7 @@ modular_py_binary(
         ":config",
     ],
     env = {
-        "PIPELINES_TESTDATA": "$(location :config)",
+        "PIPELINES_TESTDATA": "$(rootpath :config)",
     },
     deps = [
         ":_graph_defs",
@@ -72,7 +72,7 @@ modular_py_test(
         ":precompiled_mef",
     ],
     env = {
-        "PIPELINES_TESTDATA": "$(location :config)",
+        "PIPELINES_TESTDATA": "$(rootpath :config)",
         "MEF_RLOCATION": "$(rlocationpath :precompiled_mef)",
         "MODULAR_TORCH_MEMORY_PERCENT": "0.6",
     },

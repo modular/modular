@@ -42,7 +42,7 @@ def mojo_test(
         env = GPU_TEST_ENV | runtime_sanitizer_env() | default_test_env.env | env,
         size = size,
         exec_properties = default_exec_properties | resources_exec_properties | exec_properties,
-        **kwargs
+        **kwargs,
     )
 
     # NOTE: Different from modular_cc_test just to exercise both rules
@@ -57,5 +57,5 @@ def mojo_test(
         toolchains = toolchains + ["//bazel/internal:current_gpu_toolchain"],
         env = env,
         testonly = True,
-        **kwargs
+        **kwargs,
     )

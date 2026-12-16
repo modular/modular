@@ -43,7 +43,7 @@ def _mojo_toolchain_impl(ctx):
     # is present, without requiring a hardcoded --action_env in local.bazelrc.
     build_env = ctx.attr.precompile_env | ctx.attr.build_env
     if ctx.file.compiler_plugin:
-        build_env["MODULAR_COMPILER_PLUGINS"] = "$(location " + str(ctx.attr.compiler_plugin.label) + ")"
+        build_env["MODULAR_COMPILER_PLUGINS"] = "$(execpath " + str(ctx.attr.compiler_plugin.label) + ")"
         build_files.append(depset([ctx.file.compiler_plugin]))
         build_targets.append(ctx.attr.compiler_plugin)
 
@@ -55,7 +55,7 @@ def _mojo_toolchain_impl(ctx):
     entries = []
     for target, plugin_name in ctx.attr.driver_plugins.items():
         plugin = target[DefaultInfo].files.to_list()[0]
-        entries.append((plugin_name + "@" if plugin_name else "") + "$(location " + str(target.label) + ")")
+        entries.append((plugin_name + "@" if plugin_name else "") + "$(rootpath " + str(target.label) + ")")
         extra_runfiles.append(plugin)
 
         # The plugin's shared library deps, which its RPATH finds in runfiles.

@@ -122,7 +122,7 @@ def dragonfly_py_test(
             "//plugins/dragonfly:has_dragonfly": [],
             "//conditions:default": ["@platforms//:incompatible"],
         }) + target_compatible_with,
-        **kwargs
+        **kwargs,
     )
 
 def qwen4_exp_bringup_py_test(name, tags = [], **kwargs):
@@ -143,5 +143,5 @@ def qwen4_exp_bringup_py_test(name, tags = [], **kwargs):
     dragonfly_py_test(
         name = name,
         tags = ["manual", "no-mypy"] + tags,  # FIXME (SDLC-4326)
-        **kwargs
+        **kwargs,
     )

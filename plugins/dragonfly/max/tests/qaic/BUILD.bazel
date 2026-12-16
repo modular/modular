@@ -1095,7 +1095,7 @@ dragonfly_py_test(
         "@gpt2-weights-fp16//:gpt2-weights-fp16",
     ],
     env = {
-        "GPT2_BIN_PATH": "$(location @gpt2-weights-fp16)",
+        "GPT2_BIN_PATH": "$(rootpath @gpt2-weights-fp16)",
     },
     mojo_deps = [":ops"],
     tags = [
@@ -1121,7 +1121,7 @@ dragonfly_py_test(
     srcs = ["test_gpt2_declarative_kv_ops.py"],
     data = ["@gpt2-weights-fp16//:gpt2-weights-fp16"],
     env = {
-        "GPT2_BIN_PATH": "$(location @gpt2-weights-fp16)",
+        "GPT2_BIN_PATH": "$(rootpath @gpt2-weights-fp16)",
     },
     mojo_deps = [":ops"],
     tags = [
@@ -1154,7 +1154,7 @@ dragonfly_py_test(
         "@gpt2-weights-fp16//:gpt2-weights-fp16",
     ],
     env = {
-        "GPT2_BIN_PATH": "$(location @gpt2-weights-fp16)",
+        "GPT2_BIN_PATH": "$(rootpath @gpt2-weights-fp16)",
     },
     mojo_deps = [":ops"],
     tags = [
