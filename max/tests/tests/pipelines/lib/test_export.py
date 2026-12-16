@@ -1909,6 +1909,22 @@ def test_a_cli_export_records_its_inputs(
     assert json.loads(json.dumps(inputs)) == inputs
 
 
+def test_a_cli_export_forwards_and_records_the_served_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served = tmp_path / "converted"
+    served.mkdir()
+    run = _run_cli_export(
+        tmp_path / "pipeline",
+        monkeypatch,
+        ["--served-checkpoint", str(served)],
+    )
+    assert run.result.exit_code == 0, run.result.output
+    (export,) = run.exports
+    assert export["served_checkpoint"] == served
+    assert export["inputs"]["served_checkpoint"] == str(served.resolve())
+
+
 def test_a_hisparse_cli_export_records_the_offload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3667,6 +3683,81 @@ def test_weight_census_records_a_named_draft_of_its_own(tmp_path: Path) -> None:
         census = pipeline_weight_census(config, naming)
         assert census is not None
         assert list(census.checkpoints) == [CheckpointRole.TARGET]
+
+
+def test_weight_census_records_the_served_checkpoint_in_place_of_the_built_one(
+    tmp_path: Path,
+) -> None:
+    """The target census is the served checkpoint's, not the built one's.
+
+    A pipeline whose weights a converter renames, slices or splits offline is
+    built from the source checkpoint, but a serving engine loads the
+    converter's output, so the census must name the converted tensors.
+    """
+    (tmp_path / "source").mkdir()
+    (tmp_path / "converted").mkdir()
+    source = [
+        _safetensors(
+            tmp_path / "source" / "model.safetensors", {"w": ("BF16", [4, 2])}
+        )
+    ]
+    _safetensors(
+        tmp_path / "converted" / "model-0.safetensors",
+        {"w.shard0": ("F16", [2, 2])},
+    )
+    _safetensors(
+        tmp_path / "converted" / "model-1.safetensors",
+        {"w.shard1": ("F16", [2, 2])},
+    )
+    census = pipeline_weight_census(
+        _census_config(source),
+        _naming(CheckpointRole.TARGET),
+        tmp_path / "converted",
+    )
+    assert census is not None
+    assert census.checkpoints[CheckpointRole.TARGET].tensors == {
+        "w.shard0": TensorRecord("F16", (2, 2)),
+        "w.shard1": TensorRecord("F16", (2, 2)),
+    }
+
+
+def test_weight_census_keeps_a_drafter_in_the_built_files_unrecorded(
+    tmp_path: Path,
+) -> None:
+    """A served checkpoint doesn't make the built files' drafter its own."""
+    (tmp_path / "converted").mkdir()
+    target = [_safetensors(tmp_path / "t.safetensors", {"w": ("BF16", [4])})]
+    _safetensors(
+        tmp_path / "converted" / "model.safetensors", {"v": ("F16", [4])}
+    )
+    census = pipeline_weight_census(
+        _census_config(target, target),
+        _naming(CheckpointRole.TARGET, CheckpointRole.DRAFT),
+        tmp_path / "converted",
+    )
+    assert census is not None
+    assert list(census.checkpoints) == [CheckpointRole.TARGET]
+
+
+def test_weight_census_refuses_a_served_checkpoint_it_cannot_record(
+    tmp_path: Path,
+) -> None:
+    """A served checkpoint is refused when no entry names the target, or
+    when it holds no safetensors file, rather than silently ignored."""
+    target = [_safetensors(tmp_path / "t.safetensors", {"w": ("BF16", [4])})]
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(ArtifactError, match="no weight entry names the target"):
+        pipeline_weight_census(
+            _census_config(target),
+            _naming(CheckpointRole.DRAFT),
+            tmp_path / "empty",
+        )
+    with pytest.raises(ArtifactError, match="holds no safetensors file"):
+        pipeline_weight_census(
+            _census_config(target),
+            _naming(CheckpointRole.TARGET),
+            tmp_path / "empty",
+        )
 
 
 def test_weight_census_skips_a_checkpoint_that_is_not_safetensors(

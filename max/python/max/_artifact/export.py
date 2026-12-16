@@ -1591,42 +1591,64 @@ def _with_padding_masked(
 
 
 def pipeline_weight_census(
-    pipeline_config: PipelineConfig, naming: WeightNaming
+    pipeline_config: PipelineConfig,
+    naming: WeightNaming,
+    served_checkpoint: Path | None = None,
 ) -> WeightCensus | None:
     """Returns the census of each checkpoint the artifact's weights come from.
 
-    The target is the pipeline's model. The draft is the speculative-decoding
-    draft model's own checkpoint, when an entry names the draft and its files
-    are not the target's. Only the safetensors headers are read, and only of
-    the files directly in the checkpoint's directory: a serving engine loads
-    no file from its subdirectories, such as a drafter's or an audio
-    tokenizer's, which MAX's weight discovery also finds. A checkpoint
-    that is not all safetensors files is left out, since a serving engine
-    loads none other; with none left there is no census, and the engine
-    serves the artifact unchecked.
+    The target is the pipeline's model, or ``served_checkpoint`` when the
+    serving engine loads another checkpoint than the one the pipeline was
+    built from. The draft is the speculative-decoding draft model's own
+    checkpoint, when an entry names the draft and its files are not the
+    target's. Only the safetensors headers are read, and only of the files
+    directly in the checkpoint's directory: a serving engine loads no file
+    from its subdirectories, such as a drafter's or an audio tokenizer's,
+    which MAX's weight discovery also finds. A checkpoint that is not all
+    safetensors files is left out, since a serving engine loads none other;
+    with none left there is no census, and the engine serves the artifact
+    unchecked.
 
     Args:
         pipeline_config: The pipeline's configuration, its weights resolved.
         naming: The entries that name each graph's weights.
+        served_checkpoint: The directory of the target checkpoint a serving
+            engine loads, when the pipeline was built from another one, such
+            as the source of an offline weight conversion.
 
     Returns:
         The census, or ``None`` when no checkpoint can be recorded.
 
     Raises:
-        ArtifactError: If a checkpoint's headers cannot be read.
+        ArtifactError: If a checkpoint's headers cannot be read, or
+            ``served_checkpoint`` is given but no entry names the target or
+            it holds no safetensors file.
     """
     named = naming.checkpoints()
-    sources: dict[CheckpointRole, list[Path]] = {}
-    if CheckpointRole.TARGET in named:
-        sources[CheckpointRole.TARGET] = (
-            pipeline_config.model.resolved_weight_paths()
+    if served_checkpoint is not None and CheckpointRole.TARGET not in named:
+        raise ArtifactError(
+            f"the served checkpoint {served_checkpoint} has no census to"
+            " replace: no weight entry names the target checkpoint"
         )
+    sources: dict[CheckpointRole, list[Path]] = {}
+    built_from: list[Path] = []
+    if CheckpointRole.TARGET in named:
+        built_from = pipeline_config.model.resolved_weight_paths()
+        sources[CheckpointRole.TARGET] = built_from
+        if served_checkpoint is not None:
+            served = sorted(served_checkpoint.glob("*.safetensors"))
+            if not served:
+                raise ArtifactError(
+                    f"the served checkpoint {served_checkpoint} holds no"
+                    " safetensors file"
+                )
+            sources[CheckpointRole.TARGET] = served
     draft = pipeline_config.draft_model
     if draft is not None and CheckpointRole.DRAFT in named:
         paths = draft.resolved_weight_paths()
-        if paths and sorted(paths) != sorted(
-            sources.get(CheckpointRole.TARGET, [])
-        ):
+        # A drafter inside the files the pipeline was built from has no
+        # checkpoint of its own.
+        if paths and sorted(paths) != sorted(built_from):
             sources[CheckpointRole.DRAFT] = paths
     checkpoints: dict[CheckpointRole, CheckpointCensus] = {}
     for role, paths in sources.items():
@@ -1814,6 +1836,7 @@ def export_pipeline(
     prefill_capture_tokens: int = 0,
     inputs: Mapping[str, JsonValue] | None = None,
     overwrite: bool = False,
+    served_checkpoint: Path | None = None,
 ) -> Path:
     """Builds the pipeline for a config and writes it as a ``.m`` artifact.
 
@@ -1845,6 +1868,10 @@ def export_pipeline(
         inputs: The settings the export runs with, recorded as given in
             the artifact's metadata.
         overwrite: Whether to replace an artifact at ``path``.
+        served_checkpoint: The directory of the target checkpoint a serving
+            engine loads, when it is not the one the pipeline is built from,
+            such as an offline conversion of it. The weight census records
+            this checkpoint.
 
     Returns:
         The path of the written artifact.
@@ -1866,6 +1893,7 @@ def export_pipeline(
         format_spec,
         prefill_token_budget=prefill_token_budget,
         prefill_capture_tokens=prefill_capture_tokens,
+        served_checkpoint=served_checkpoint,
     )
     written = serialize(
         artifact, dest, export_inputs=inputs, overwrite=overwrite
@@ -2088,6 +2116,7 @@ def _assemble(
     prefill_token_budget: int | None,
     prefill_capture_tokens: int,
     partition: Sequence[int] | None = None,
+    served_checkpoint: Path | None = None,
 ) -> ModelArtifact:
     """Returns the artifact of one build, or of a decoder cut into stages.
 
@@ -2110,6 +2139,7 @@ def _assemble(
         prefill_capture_tokens: As for :func:`export_pipeline`.
         partition: Each stage's decoder layer count, in stage order, or
             ``None`` for the build of the whole decoder.
+        served_checkpoint: As for :func:`export_pipeline`.
     """
     first, last = builds[0], builds[-1]
     if partition is None:
@@ -2142,6 +2172,11 @@ def _assemble(
         for dim, size in (build.dims or {}).items():
             dims[dim] = max(dims.get(dim, size), size)
     naming = _weight_naming(builds)
+    if naming is None and served_checkpoint is not None:
+        raise ArtifactError(
+            f"the served checkpoint {served_checkpoint} has no census to"
+            " replace: the pipeline names none of its graphs' weights"
+        )
     repo = first.config.model.huggingface_model_repo
     if format_spec is None:
         format_spec = checkpoint_format_spec(first.arch, repo)
@@ -2183,7 +2218,9 @@ def _assemble(
         ),
         sampling_defaults=pipeline_sampling_defaults(first.config),
         weight_loader=naming,
-        weight_census=pipeline_weight_census(last.config, naming)
+        weight_census=pipeline_weight_census(
+            last.config, naming, served_checkpoint
+        )
         if naming is not None
         else None,
     )
@@ -2316,6 +2353,7 @@ def export_pipeline_parallel(
     prefill_capture_tokens: int = 0,
     inputs: Mapping[str, JsonValue] | None = None,
     overwrite: bool = False,
+    served_checkpoint: Path | None = None,
 ) -> Path:
     """Builds a pipeline's decoder cut into stages and writes one artifact.
 
@@ -2338,6 +2376,7 @@ def export_pipeline_parallel(
         prefill_capture_tokens: As for :func:`export_pipeline`.
         inputs: As for :func:`export_pipeline`.
         overwrite: As for :func:`export_pipeline`.
+        served_checkpoint: As for :func:`export_pipeline`.
 
     Returns:
         The path of the written artifact.
@@ -2379,6 +2418,7 @@ def export_pipeline_parallel(
         prefill_token_budget=prefill_token_budget,
         prefill_capture_tokens=prefill_capture_tokens,
         partition=plan.partition,
+        served_checkpoint=served_checkpoint,
     )
     written = serialize(
         artifact, dest, export_inputs=inputs, overwrite=overwrite
