@@ -29,14 +29,21 @@ import pytest
 from _tiny_config import TINY, TINY_LAYERS, model_config
 from _tiny_draft import (
     draft_config,
-    load_random_weights,
+    random_weights,
     tiny_draft,
 )
 from max import functional as F
-from max.driver import CPU, Accelerator, accelerator_count
+from max.driver import (
+    CPU,
+    Accelerator,
+    Buffer,
+    accelerator_count,
+    float32_array_to_buffer,
+)
 from max.dtype import DType
 from max.graph import DeviceRef, Dim, TensorType, TensorValue
 from max.nn import Module
+from max.pipelines.architectures.dspark_qwen3.dspark_qwen3 import DSparkQwen3
 from max.pipelines.architectures.nemotron_h_modulev3.nemotron_h import (
     NemotronH,
 )
@@ -53,12 +60,15 @@ from max.pipelines.speculative.block_driver import (
 )
 from max.tensor import Tensor, default_device, default_dtype
 
-BLOCK = 8
+BLOCK = 3
+"""One anchor plus K = 2 drafts: covers step 0 (anchor bias), step >= 1
+(sampled-token carry-over and non-zero position offset), and concat."""
 HIDDEN = TINY["hidden_size"]
 VOCAB = 64
 
 
-def _proposer() -> DSparkNemotronHProposer:
+def _models_and_weights() -> tuple[NemotronH, DSparkQwen3, dict[str, Buffer]]:
+    """Lazy GPU modules and host weights so precompile_mefs records."""
     device = Accelerator()
     with (
         F.lazy(),
@@ -67,15 +77,10 @@ def _proposer() -> DSparkNemotronHProposer:
     ):
         target = NemotronH(model_config(TINY_LAYERS, TINY))
         draft = tiny_draft(draft_config(HIDDEN, VOCAB, BLOCK), device)
-    load_random_weights(target, seed=31)
-    load_random_weights(draft, seed=32)
-    return DSparkNemotronHProposer(
-        draft,
-        NemotronHBlockTarget(target),
-        block_size=BLOCK,
-        mask_token_id=draft.config.mask_token_id,
-        hidden_size=HIDDEN,
+    weights = random_weights(target, seed=31, prefix="target.") | (
+        random_weights(draft, seed=32, prefix="draft.")
     )
+    return target, draft, weights
 
 
 class _GreedySampler(DraftSampler):
@@ -105,19 +110,32 @@ class _HeadRun(Module[..., tuple[Tensor, ...]]):
 
     def __init__(
         self,
-        proposer: DSparkNemotronHProposer,
+        target: NemotronH,
+        draft: DSparkQwen3,
         sampler: DraftSampler,
+        *,
+        confidence_outputs: bool,
     ) -> None:
-        self.proposer = proposer
+        self.target = target
+        self.draft = draft
         self.sampler = sampler
+        self.confidence_outputs = confidence_outputs
 
     def forward(self, block: Tensor, anchors: Tensor) -> tuple[Tensor, ...]:
+        proposer = DSparkNemotronHProposer(
+            self.draft,
+            NemotronHBlockTarget(self.target),
+            block_size=BLOCK,
+            mask_token_id=self.draft.config.mask_token_id,
+            hidden_size=HIDDEN,
+        )
+        proposer.confidence_outputs = self.confidence_outputs
         # A graph input cannot carry a dim expression, so the block arrives
         # as [batch, block, hidden] and flattens inside the graph.
         block_hs = block.reshape([-1, HIDDEN])
         batch = Mock(spec=BlockBatch)
         accepted = Mock(spec=Accepted, next_tokens=as_graph_values(anchors))
-        headed = self.proposer.head(
+        headed = proposer.head(
             batch,
             as_graph_values([block_hs]),
             accepted,
@@ -140,11 +158,18 @@ def _head_types(device: DeviceRef) -> tuple[TensorType, TensorType]:
 
 
 def _compile_head(
-    proposer: DSparkNemotronHProposer,
+    target: NemotronH,
+    draft: DSparkQwen3,
+    weights: dict[str, Buffer],
     sampler: DraftSampler,
     device: DeviceRef,
+    name: str,
 ) -> Callable[[Tensor, Tensor], tuple[Tensor, ...]]:
-    return _HeadRun(proposer, sampler).compile(*_head_types(device))
+    return _HeadRun(target, draft, sampler, confidence_outputs=True).compile(
+        *_head_types(device),
+        weights=weights,
+        name=name,
+    )
 
 
 @pytest.mark.skipif(accelerator_count() == 0, reason="needs a GPU")
@@ -157,22 +182,25 @@ def test_dspark_head_scores_gpu() -> None:
     kernel test and every shape check, and the CPU cannot reach that arm.
     """
     device_ref = DeviceRef.GPU()
-    # One proposer for both arms: the same weights, so an arm-to-arm
-    # difference is the head's, not the seed's.
-    proposer = _proposer()
-    proposer.confidence_outputs = True
-    fused = _compile_head(proposer, ArgmaxDraftSampler(), device_ref)
-    sampled = _compile_head(proposer, _GreedySampler(), device_ref)
+    # One set of host weights for both arms, compiled before touching the GPU
+    # so precompile_mefs records both graphs on CPU.
+    target, draft, weights = _models_and_weights()
+    fused = _compile_head(
+        target, draft, weights, ArgmaxDraftSampler(), device_ref, "head_fused"
+    )
+    sampled = _compile_head(
+        target, draft, weights, _GreedySampler(), device_ref, "head_sampled"
+    )
 
     device = Accelerator()
     rows = 2
     rng = np.random.default_rng(9)
-    hs = (
-        Tensor.from_dlpack(
-            rng.standard_normal((rows, BLOCK, HIDDEN)).astype(np.float32)
+    hs = Tensor.from_dlpack(
+        float32_array_to_buffer(
+            rng.standard_normal((rows, BLOCK, HIDDEN), dtype=np.float32),
+            dtype=DType.bfloat16,
+            device=device,
         )
-        .cast(DType.bfloat16)
-        .to(device)
     )
     anchors = Tensor.from_dlpack(
         rng.integers(0, VOCAB, (rows,)).astype(np.int64)
@@ -199,10 +227,9 @@ def test_dspark_head_scores_gpu() -> None:
 
     # The flag-off fused arm returns the drafts alone. Staged, not
     # compiled: the kernel test pins its ids against the scored launch.
-    proposer.confidence_outputs = False
-    staged, _ = _HeadRun(proposer, ArgmaxDraftSampler()).stage(
-        *_head_types(device_ref)
-    )
+    staged, _ = _HeadRun(
+        target, draft, ArgmaxDraftSampler(), confidence_outputs=False
+    ).stage(*_head_types(device_ref), weights=weights)
     (drafts_type,) = staged.graph.output_types
     assert isinstance(drafts_type, TensorType)
     assert drafts_type.rank == 2
