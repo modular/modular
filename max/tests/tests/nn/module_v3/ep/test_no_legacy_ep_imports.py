@@ -34,15 +34,12 @@ from legacy_ep_scan import legacy_ep_imports, scan
 _MODULEV2_ARCHITECTURES = frozenset(
     {
         "deepseekV3_2",
-        "deepseekV3_2_nextn",
         "deepseekV3_common",
         "deepseekV3_nextn",
-        "hy_v3",
         "kimik2_5",
         "laguna",
         "llama3",
         "minimax_m2",
-        "step3p5",
     }
 )
 """The architecture packages that build ModuleV2 models, which stay on the

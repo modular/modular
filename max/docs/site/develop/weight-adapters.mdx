@@ -402,9 +402,7 @@ Common cases include:
   representation expected by the kernel.
 
 The following example permutes the rows of each attention head in the query and
-key projection weights, the transformation a partial-RoPE layout needs. It
-follows
-[`convert_step3p5_state_dict`](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/step3p5/weight_adapters.py).
+key projection weights, the transformation a partial-RoPE layout needs.
 NumPy has no `bfloat16` type, so the adapter views each `bfloat16`
 [`Buffer`](/api/python/generated/max.driver.Buffer/) as `uint16` while it
 reorders rows, then views the result as `bfloat16` again:

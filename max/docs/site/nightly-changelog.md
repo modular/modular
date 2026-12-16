@@ -29,6 +29,13 @@ This version is still a work in progress.
   recipe configs no longer exist. Where a target has a DFlash draft, use it
   instead.
 
+- Removed the legacy implementations of `bert`, `hy_v3`, `internvl`, `lfm2`,
+  `llama4`, `mistral`, `mistral3`, `mpnet`, `nemotron_h`, `olmo2`, `step3p5`,
+  `umt5`, `wan`, `whisper`, and the DeepSeek-V3.2 NextN draft. `mpnet`,
+  `nemotron_h`, and `olmo2` keep serving through their ModuleV3
+  implementations. The others have no planned replacement, so their serving
+  paths, recipes, and docs are removed with them.
+
 - DeepSeek-V3 and Kimi-K2.5 speculative decoding now needs
   `data_parallel_degree=1`. Under data parallelism, the speculative drivers
   verify each replica's drafts on the replica's first device, and these targets

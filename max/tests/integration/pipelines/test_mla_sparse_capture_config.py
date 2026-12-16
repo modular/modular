@@ -25,17 +25,14 @@ from max.pipelines.architectures.deepseekV3_2.model_config import (
 from max.pipelines.architectures.deepseekV3_2_modulev3.model_config import (
     DeepseekV3_2Config as DeepseekV3_2ModuleV3Config,
 )
-from max.pipelines.architectures.deepseekV3_2_nextn.model_config import (
-    DeepseekV3_2NextNConfig,
-)
 from max.pipelines.lib import KVCacheConfig
 from transformers import DeepseekV32Config
 
 
 @pytest.mark.parametrize(
     "config_cls",
-    [DeepseekV3_2Config, DeepseekV3_2ModuleV3Config, DeepseekV3_2NextNConfig],
-    ids=["legacy", "modulev3", "nextn"],
+    [DeepseekV3_2Config, DeepseekV3_2ModuleV3Config],
+    ids=["legacy", "modulev3"],
 )
 @pytest.mark.parametrize("cache_dtype", [DType.float8_e4m3fn, DType.uint8])
 def test_indexer_capture_identity_matches_physical_mla(

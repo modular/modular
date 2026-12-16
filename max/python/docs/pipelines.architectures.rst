@@ -18,7 +18,6 @@ family.
 .. toctree::
    :hidden:
 
-   pipelines.architectures.bert
    pipelines.architectures.d1
    pipelines.architectures.deepseekV2
    pipelines.architectures.deepseekV3_2
@@ -42,32 +41,23 @@ family.
    pipelines.architectures.gemma4_assistant
    pipelines.architectures.glm5_next
    pipelines.architectures.glm5_next.dfly_arch
-   pipelines.architectures.hy_v3
    pipelines.architectures.ideogram4
    pipelines.architectures.inkling
    pipelines.architectures.inkling2
-   pipelines.architectures.internvl
    pipelines.architectures.kimik2_5
    pipelines.architectures.laguna
-   pipelines.architectures.lfm2
    pipelines.architectures.lfm2_vl
    pipelines.architectures.lfm3
    pipelines.architectures.lfm3_audio
    pipelines.architectures.lfm3_omni
    pipelines.architectures.lfm3_vl
    pipelines.architectures.llama3
-   pipelines.architectures.llama4
    pipelines.architectures.mamba
    pipelines.architectures.minimax_m2
    pipelines.architectures.minimax_music3
-   pipelines.architectures.mistral
-   pipelines.architectures.mistral3
-   pipelines.architectures.mpnet
    pipelines.architectures.mtp_glm5_next
    pipelines.architectures.mtp_inkling
    pipelines.architectures.muse_glimmer
-   pipelines.architectures.nemotron_h
-   pipelines.architectures.olmo2
    pipelines.architectures.olmo3
    pipelines.architectures.qwen2_5vl
    pipelines.architectures.qwen3_5
@@ -75,8 +65,6 @@ family.
    pipelines.architectures.qwen3vl_moe
    pipelines.architectures.qwen_image
    pipelines.architectures.ricursiveforcausallm
-   pipelines.architectures.step3p5
-   pipelines.architectures.wan
 
 Text generation
 ---------------
@@ -106,35 +94,26 @@ Text generation
    ~max.pipelines.architectures.gemma4_assistant
    ~max.pipelines.architectures.glm5_next
    ~max.pipelines.architectures.glm5_next.dfly_arch
-   ~max.pipelines.architectures.hy_v3
    ~max.pipelines.architectures.inkling
    ~max.pipelines.architectures.inkling2
-   ~max.pipelines.architectures.internvl
    ~max.pipelines.architectures.kimik2_5
    ~max.pipelines.architectures.laguna
-   ~max.pipelines.architectures.lfm2
    ~max.pipelines.architectures.lfm2_vl
    ~max.pipelines.architectures.lfm3
    ~max.pipelines.architectures.lfm3_audio
    ~max.pipelines.architectures.lfm3_omni
    ~max.pipelines.architectures.lfm3_vl
    ~max.pipelines.architectures.llama3
-   ~max.pipelines.architectures.llama4
    ~max.pipelines.architectures.mamba
    ~max.pipelines.architectures.minimax_m2
-   ~max.pipelines.architectures.mistral
-   ~max.pipelines.architectures.mistral3
    ~max.pipelines.architectures.mtp_glm5_next
    ~max.pipelines.architectures.mtp_inkling
    ~max.pipelines.architectures.muse_glimmer
-   ~max.pipelines.architectures.nemotron_h
-   ~max.pipelines.architectures.olmo2
    ~max.pipelines.architectures.olmo3
    ~max.pipelines.architectures.qwen2_5vl
    ~max.pipelines.architectures.qwen3_5
    ~max.pipelines.architectures.qwen3vl_moe
    ~max.pipelines.architectures.ricursiveforcausallm
-   ~max.pipelines.architectures.step3p5
 
 Embeddings
 ----------
@@ -142,8 +121,6 @@ Embeddings
 .. autosummary::
    :nosignatures:
 
-   ~max.pipelines.architectures.bert
-   ~max.pipelines.architectures.mpnet
    ~max.pipelines.architectures.qwen3_embedding
 
 Image generation
@@ -155,7 +132,6 @@ Image generation
    ~max.pipelines.architectures.flux2
    ~max.pipelines.architectures.ideogram4
    ~max.pipelines.architectures.qwen_image
-   ~max.pipelines.architectures.wan
 
 Audio generation
 ----------------

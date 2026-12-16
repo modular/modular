@@ -87,7 +87,6 @@ def register_all_models() -> None:
         _LazyArch(
             "BeamForCausalLM_ModuleV3", ".beam_modulev3", "beam_modulev3_arch"
         ),
-        _LazyArch("BertModel", ".bert", "bert_arch"),
         _LazyArch("D1Model", ".d1", "d1_arch"),
         _LazyArch("DeepseekV2ForCausalLM", ".deepseekV2", "deepseekV2_arch"),
         _LazyArch(
@@ -282,7 +281,6 @@ def register_all_models() -> None:
             ".granite_modulev3",
             "granite_modulev3_arch",
         ),
-        _LazyArch("HYV3ForCausalLM", ".hy_v3", "hy_v3_arch"),
         _LazyArch("HYV4ForCausalLM_ModuleV3", ".hy_v4", "hy_v4_arch"),
         _LazyArch(
             "HYV4VLForConditionalGeneration_ModuleV3",
@@ -320,7 +318,6 @@ def register_all_models() -> None:
             ".inkling",
             "inkling_arch",
         ),
-        _LazyArch("InternVLChatModel", ".internvl", "internvl_arch"),
         _LazyArch(
             "KimiK25ForConditionalGeneration", ".kimik2_5", "kimik2_5_arch"
         ),
@@ -359,7 +356,6 @@ def register_all_models() -> None:
             ".laguna_modulev3",
             "laguna_modulev3_arch",
         ),
-        _LazyArch("Lfm2ForCausalLM", ".lfm2", "lfm2_arch"),
         _LazyArch(
             "Lfm2VlForConditionalGeneration",
             ".lfm2_vl",
@@ -380,12 +376,6 @@ def register_all_models() -> None:
             "LlamaForCausalLM_ModuleV3",
             ".llama3_modulev3",
             "llama_modulev3_arch",
-        ),
-        _LazyArch("Llama4ForCausalLM", ".llama4", "llama4_arch"),
-        _LazyArch(
-            "Llama4ForConditionalGeneration",
-            ".llama4",
-            "llama4_conditional_arch",
         ),
         _LazyArch("MambaForCausalLM", ".mamba", "mamba_arch"),
         _LazyArch("MTPHYV4DraftModel", ".mtp_hy_v4", "mtp_hy_v4_draft_arch"),
@@ -420,22 +410,16 @@ def register_all_models() -> None:
             ".minimax_music3",
             "minimax_music3_arch",
         ),
-        _LazyArch("NemotronHForCausalLM", ".nemotron_h", "nemotron_h_arch"),
         _LazyArch(
             "NemotronHForCausalLM_ModuleV3",
             ".nemotron_h_modulev3",
             "nemotron_h_modulev3_arch",
-        ),
-        _LazyArch("MistralForCausalLM", ".mistral", "mistral_arch"),
-        _LazyArch(
-            "Mistral3ForConditionalGeneration", ".mistral3", "mistral3_arch"
         ),
         _LazyArch(
             "MistralLarge4ForConditionalGeneration_ModuleV3",
             ".mistral_large4_modulev3",
             "mistral_large4_modulev3_arch",
         ),
-        _LazyArch("MPNetForMaskedLM", ".mpnet", "mpnet_arch"),
         _LazyArch(
             "MPNetForMaskedLM_ModuleV3",
             ".mpnet_modulev3",
@@ -456,7 +440,6 @@ def register_all_models() -> None:
             ".dspark_muse_spark",
             "muse_spark_dspark_draft_arch",
         ),
-        _LazyArch("Olmo2ForCausalLM", ".olmo2", "olmo2_arch"),
         _LazyArch(
             "Olmo2ForCausalLM_ModuleV3",
             ".olmo2_modulev3",
@@ -510,9 +493,6 @@ def register_all_models() -> None:
             "qwen3vl_moe_arch",
         ),
         _LazyArch("QwenImagePipeline", ".qwen_image", "qwen_image_arch"),
-        _LazyArch("Step3p5ForCausalLM", ".step3p5", "step3p5_arch"),
-        _LazyArch("WanPipeline", ".wan", "wan_arch"),
-        _LazyArch("WanImageToVideoPipeline", ".wan", "wan_i2v_arch"),
         _LazyArch("ZImagePipeline", ".z_image_modulev3", "z_image_arch"),
     ]
 
