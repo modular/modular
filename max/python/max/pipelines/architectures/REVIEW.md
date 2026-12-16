@@ -21,9 +21,9 @@
 - Scope: a cheaper route to the same result (an existing helper, flag or
   config, or a fix in the caller), the same fix already on main or in
   another open PR, or more than one independent change in the PR.
-- Design: shared logic copied into the model, a per-model case added to
-  shared code, a parallel mechanism where sibling models do the same thing
-  another way, or an invariant bent without stating it where it is pinned.
+- Design: a per-model case added to shared code, a parallel mechanism where
+  sibling models do the same thing another way, or an invariant bent without
+  stating it where it is pinned.
 - Correctness: a fix on one path (MAX or Mach, one architecture or
   package) whose analogue stays unchanged; bad input dropped, clamped or
   defaulted without a log or an error; something written but never
