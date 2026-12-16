@@ -1986,6 +1986,22 @@ void SharedState::setDefaultCaptureForScope(ASTDecl &scope,
   getImpl().captureConventionForScope[&scope] = convention;
 }
 
+void SharedState::moveCapturesToScope(ASTDecl &from, ASTDecl &to) {
+  Impl &impl = getImpl();
+  if (auto it = impl.capturesInScope.find(&from);
+      it != impl.capturesInScope.end()) {
+    llvm::MapVector<StringRef, Capture> captures = std::move(it->second);
+    impl.capturesInScope.erase(it);
+    impl.capturesInScope[&to] = std::move(captures);
+  }
+  if (auto it = impl.captureConventionForScope.find(&from);
+      it != impl.captureConventionForScope.end()) {
+    CaptureConvention convention = it->second;
+    impl.captureConventionForScope.erase(it);
+    impl.captureConventionForScope[&to] = convention;
+  }
+}
+
 CaptureConvention SharedState::defaultCaptureConventionInScope(ASTDecl &decl) {
   auto ptr = getImpl().captureConventionForScope.find(&decl);
   if (ptr != getImpl().captureConventionForScope.end())

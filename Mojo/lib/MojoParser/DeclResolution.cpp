@@ -1703,39 +1703,47 @@ static ClosureCopyability copyabilityOf(ArrayRef<Capture> captures,
   return result;
 }
 
+static SmallVector<ParamDeclRefAttr>
+collectParamCaptures(FnOp nestedFn,
+                     ArrayRef<ParamDeclRefAttr> bodyParamCaptures) {
+  auto [capturedRefs, _] = DeclResolver::createSelfContainedSignature(
+      nestedFn.getFuncTypeGenerator());
+  SmallPtrSet<StringAttr, 8> seen;
+  for (ParamDeclRefAttr ref : capturedRefs)
+    seen.insert(ref.getName());
+  for (ParamDeclRefAttr ref : bodyParamCaptures) {
+    if (seen.insert(ref.getName()).second)
+      capturedRefs.push_back(ref);
+  }
+  return capturedRefs;
+}
+
+static Location getClosureInstanceLoc(SharedState &shared,
+                                      DefASTDecl &nestedFnDecl) {
+  Location mlirLoc = shared.translateLocation(nestedFnDecl.getLoc());
+  if (shared.diBuilder)
+    mlirLoc = shared.diBuilder->createScopedLoc(mlirLoc);
+  return mlirLoc;
+}
+
 static MLValue
 emitClosureInstance(ArrayRef<Capture> captures, DefASTDecl &nestedFnDecl,
                     SharedState &shared,
                     ArrayRef<ParamDeclRefAttr> bodyParamCaptures) {
   FnOp nestedFn = nestedFnDecl.getOp();
   SMLoc loc = nestedFnDecl.getLoc();
-  Location mlirLoc = shared.translateLocation(loc);
-  if (shared.diBuilder)
-    mlirLoc = shared.diBuilder->createScopedLoc(mlirLoc);
-  FnTypeGeneratorType closureSig = nestedFn.getFuncTypeGenerator();
+  Location mlirLoc = getClosureInstanceLoc(shared, nestedFnDecl);
   assert(nestedFnDecl.getParentDecl() &&
          "closure instance must have a parent function");
 
   auto *moduleDecl = nestedFnDecl.getNearestDeclOfType<FileModuleASTDecl>();
-  auto [capturedRefs, _] =
-      DeclResolver::createSelfContainedSignature(closureSig);
+  SmallVector<ParamDeclRefAttr> capturedRefs =
+      collectParamCaptures(nestedFn, bodyParamCaptures);
 
   ClosureCopyability copyability =
       copyabilityOf(captures, shared, loc, nestedFnDecl);
 
   ClosureEmitter &emitter = shared.getClosureEmitter();
-  // Merge in parameter captures found in the body (from runtime capture types,
-  // body ops, and locations) that are not already in capturedRefs from the
-  // signature walk.
-  {
-    SmallPtrSet<StringAttr, 8> seen;
-    for (ParamDeclRefAttr ref : capturedRefs)
-      seen.insert(ref.getName());
-    for (ParamDeclRefAttr ref : bodyParamCaptures) {
-      if (seen.insert(ref.getName()).second)
-        capturedRefs.push_back(ref);
-    }
-  }
   Value closureInstance = emitter.emitClosure(
       *moduleDecl, nestedFnDecl, captures, mlirLoc, copyability, capturedRefs);
   if (!closureInstance)
@@ -1752,10 +1760,11 @@ struct BodyCaptures {
 };
 } // namespace
 
-/// Collect what the resolved body of a (nested) function captures from
-/// enclosing scopes: `values` are the captured runtime values in scope and
-/// `paramRefs` are the parameter references used from above (deduplicated
-/// across the sugared/canonical versions of the same type).
+/// Collect what a (nested) function captures from enclosing scopes: `values`
+/// are the captured runtime values in scope and `paramRefs` are the parameter
+/// references used from above (deduplicated across the sugared/canonical
+/// versions of the same type). Before the body is parsed, this covers only the
+/// capture list and the parameters its types reference.
 static BodyCaptures collectBodyCaptures(SharedState &shared, DefASTDecl &decl,
                                         FnOp funcOp) {
   BodyCaptures result;
@@ -1822,6 +1831,55 @@ static LogicalResult constructClosure(SharedState &shared, DefASTDecl &decl,
   if (!instance)
     return failure();
   shared.declResolver->replaceDecl(decl, instance);
+  return success();
+}
+
+// TODO(MOCO-5662): Support `{var}` captures and parametric closures.
+static bool
+capturesAreKnownBeforeBody(const ParsedCaptureList &captureSignature,
+                           FnTypeGeneratorType signature) {
+  return !captureSignature.parsedCaptures.empty() &&
+         !captureSignature.captureAllByConvention &&
+         signature.getInputParamTypes().empty() &&
+         !signature.getFnEffects().isCABI();
+}
+
+/// Create the storage struct of `decl` from its explicit captures, parse the
+/// body directly as the struct's `__call__` method, and replace `decl` with
+/// the closure instance.
+static LogicalResult resolveClosureIntoStorage(SharedState &shared,
+                                               DefASTDecl &decl, Lexer &lexer) {
+  FnOp funcOp = decl.getOp();
+  BodyCaptures knownCaptures = collectBodyCaptures(shared, decl, funcOp);
+  SmallVector<ParamDeclRefAttr> paramCaptures =
+      collectParamCaptures(funcOp, knownCaptures.paramRefs);
+  ClosureCopyability copyability =
+      copyabilityOf(knownCaptures.values, shared, decl.getLoc(), decl);
+
+  ClosureEmitter &closureEmitter = shared.getClosureEmitter();
+  auto *moduleDecl = decl.getNearestDeclOfType<FileModuleASTDecl>();
+  FailureOr<ClosureEmitter::PendingClosure> pending =
+      closureEmitter.beginClosure(*moduleDecl, decl, knownCaptures.values,
+                                  getClosureInstanceLoc(shared, decl),
+                                  copyability, paramCaptures);
+  if (failed(pending))
+    return failure();
+
+  {
+    ParserProfiler::Scope profile(shared.getDeclResolver().getProfiler(), decl,
+                                  ParserActivity::Body);
+    if (failed(pending->getCallDecl().resolveBodyWithPrologue(
+            lexer, [&](IREmitter &emitter) {
+              pending->emitCaptureUnpacking(emitter);
+            })))
+      return failure();
+  }
+  decl.resolvedness = DeclResolvedness::body;
+
+  Value instance = pending->finish();
+  if (!instance)
+    return failure();
+  shared.declResolver->replaceDecl(decl, MLValue(instance));
   return success();
 }
 
@@ -2605,6 +2663,10 @@ LogicalResult DefASTDecl::resolveSignature(Lexer &lexer) {
   if (!funcOp->getParentOfType<FnOp>())
     return success();
 
+  if (shared.shouldEmitClosureStruct() &&
+      capturesAreKnownBeforeBody(captureSignature, signature))
+    return resolveClosureIntoStorage(shared, *this, lexer);
+
   // Fully resolve the body so we can swap the IR value of the decl. Later on,
   // we will need this to determine the capture signature.
   {
@@ -2654,6 +2716,11 @@ LogicalResult DefASTDecl::resolveSyntheticBody() {
 }
 
 LogicalResult DefASTDecl::resolveBody(Lexer &lexer) {
+  return resolveBodyWithPrologue(lexer, /*emitPrologue=*/{});
+}
+
+LogicalResult DefASTDecl::resolveBodyWithPrologue(
+    Lexer &lexer, llvm::function_ref<void(IREmitter &)> emitPrologue) {
   auto &resolver = shared.getDeclResolver();
   FnOp funcOp = getOp();
   // TODO: Sink this to when the body is actually resolved.
@@ -2767,6 +2834,10 @@ LogicalResult DefASTDecl::resolveBody(Lexer &lexer) {
        llvm::enumerate(funcOp.getBody()->getArguments(),
                        funcSignature.getArgConventions())) {
     size_t argIdx = argIdxX;
+    if (isClosureStorageMethod() && argIdx == 0) {
+      argumentDecls.push_back(getArgDecls().front());
+      continue;
+    }
 
     StringAttr argName = funcSignature.getArgName(argIdx);
 
@@ -2851,6 +2922,8 @@ LogicalResult DefASTDecl::resolveBody(Lexer &lexer) {
     shared.notifyListenerOnArgumentDecl(argDecl, resultName, argDecl.getLoc());
   }
   setArgDecls(argumentDecls);
+  if (emitPrologue)
+    emitPrologue(emitter);
 
   // With all the argument declarations set up, we can resolve the body of the
   // function.

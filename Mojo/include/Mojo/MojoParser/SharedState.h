@@ -205,6 +205,13 @@ public:
     return frontendOptions.disablePrebuiltPackages;
   }
 
+  /// Returns true if a nested closure's body should be emitted directly as the
+  /// `__call__` method of its storage struct, instead of being emitted as a
+  /// nested `FnOp` and lifted into the struct afterwards.
+  bool shouldEmitClosureStruct() const {
+    return frontendOptions.emitClosureStruct;
+  }
+
   /// Get the library base path for documentation generation.
   StringRef getDocsBasePath() const { return frontendOptions.docsBasePath; }
 
@@ -655,6 +662,8 @@ public:
   /// Override the default capture convention for captures in this scope.
   void setDefaultCaptureForScope(ASTDecl &scope,
                                  CaptureConvention defaultConvention);
+  /// Move the captures and default capture convention of `from` to `to`.
+  void moveCapturesToScope(ASTDecl &from, ASTDecl &to);
 
   /// These two methods are used to memoize whether a type is implicitly
   /// convertible to another type, which includes overload resolution etc.

@@ -71,10 +71,6 @@ using namespace M;
 using namespace M::KGEN;
 using namespace M::KGEN::LIT;
 
-static bool usesClosurePipeline(FnOp fn) {
-  return fn->getParentOfType<FnOp>() && !fn.isOptionalSymbol();
-}
-
 LogicalResult ExprNode::emitDestructuringPValue(PValue value,
                                                 IREmitter &emitter) const {
   emitter.emitError(
@@ -1675,8 +1671,7 @@ DeclRefNode::emitUnqualLookup(StringRef spelling, const ExprNode *expr,
   }
   if (needsCapture) {
     auto &nearestEscapingDef = *nearestEscapingFnOrNone;
-    FnOp parent = nearestEscapingDef.getOp();
-    if (usesClosurePipeline(parent)) {
+    if (usesClosurePipeline(nearestEscapingDef)) {
       if (!emitter.shared.captureInstanceExistsInScope(*nearestEscapingFnOrNone,
                                                        spelling)) {
         CaptureConvention defaultConvention =

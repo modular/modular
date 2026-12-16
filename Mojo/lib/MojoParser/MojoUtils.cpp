@@ -181,6 +181,13 @@ bool LIT::typeHasAnyOrigin(SharedState &shared, Type type) {
 
 bool LIT::isInternalName(StringRef name) { return name.starts_with('_'); }
 
+bool LIT::usesClosurePipeline(DefASTDecl &def) {
+  if (def.isClosureStorageMethod())
+    return true;
+  FnOp fn = def.getOp();
+  return fn->getParentOfType<FnOp>() && !fn.isOptionalSymbol();
+}
+
 StringRef LIT::getEnumOrUnionNoun(StructDeclOp structOp) {
   return structOp.isEnum() ? "enum" : "union";
 }

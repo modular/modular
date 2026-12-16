@@ -33,6 +33,7 @@ class ASTDecl;
 class AsyncCallOp;
 class CachedOriginFinder;
 class CValue;
+class DefASTDecl;
 class ExprNode;
 class FnTypeGeneratorType;
 class IREmitter;
@@ -119,6 +120,9 @@ bool typeHasAnyOrigin(SharedState &shared, Type type);
 
 /// Check if a name is for an internal decl or not.
 bool isInternalName(StringRef name);
+
+/// Returns true if captures in `def` go through the closure storage struct.
+bool usesClosurePipeline(DefASTDecl &def);
 
 /// Return how diagnostics name `structOp`, a struct declared with `enum` or
 /// `union`: "enum" or "union".
