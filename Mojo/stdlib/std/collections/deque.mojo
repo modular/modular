@@ -291,9 +291,9 @@ struct Deque[ElementType: Movable](
         for i in range(len(self)):
             var offset = self._physical_index(self._head + i)
             deinit_func(
-                __get_address_as_owned_value(
-                    (self._data.unsafe_offset(offset))._get_kgen_pointer()
-                )
+                __unsafe_assume_referent_lifetime[
+                    __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+                ]((self._data.unsafe_offset(offset))._mlir_value)
             )
         self^._unsafe_assume_destroyed_and_deallocate()
 

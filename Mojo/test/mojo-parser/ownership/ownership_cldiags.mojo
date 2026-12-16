@@ -629,9 +629,11 @@ def testConditionalMut(cond: __mlir_type.`!kgen.scalar<bool>`):
 # address space.
 def bad_addr_space[
     addr_space: AddressSpace
-](ptr: Pointer[MemExample, address_space=addr_space, ...]):
+](ptr: Pointer[mut=True, MemExample, address_space=addr_space, ...]):
     # expected-error @+1 {{cannot destroy value in non-default address space}}
-    _ = __get_address_as_owned_value(ptr._get_kgen_pointer())
+    _ = __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+    ](ptr._mlir_value)
 
 
 # Returning a reference to the caller's stack.

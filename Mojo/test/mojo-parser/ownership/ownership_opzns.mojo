@@ -130,12 +130,16 @@ struct SharedToken(RegisterPassable):
 # MOCO-5754 - Discarding an owned RP value from a non-default addrspace
 # doesn't move it out first
 # CHECK-LABEL: lit.fn @"discard_shared_token
-def discard_shared_token(p: Pointer[SharedToken, _, address_space=.shared]):
-    # CHECK: [[SRC:%[^ ]+]] = lit.ref.from_pointer {{.*}} end_uninit
+def discard_shared_token(
+    p: Pointer[mut=True, SharedToken, MutUntrackedOrigin, address_space=.shared]
+):
+    # CHECK: [[SRC:%[^ ]+]] = lit.ref.assume_referent_lifetime {{.*}} <take_ownership>
     # CHECK-NEXT: lit.ownership.use [[SRC]]
     # CHECK-NEXT: [[VALUE:%[^ ]+]] = lit.load.consume [[SRC]]
     # CHECK-NEXT: lit.call {{.*}}@SharedToken::@"__deinit__{{.*}}([[VALUE]])
-    _ = __get_address_as_owned_value(p._get_kgen_pointer())
+    _ = __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+    ](p._mlir_value)
 
 
 # CHECK-LABEL: lit.fn @"result_mem1

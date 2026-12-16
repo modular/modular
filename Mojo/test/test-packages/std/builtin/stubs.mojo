@@ -1613,8 +1613,12 @@ struct Pointer[
         and Self.address_space == .generic
         and conforms_to(Self.T, Movable)
     ):
-        return __get_address_as_owned_value(
-            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
+        return __unsafe_assume_referent_lifetime[
+            __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+        ](
+            self.unsafe_mut_cast[True]()
+            .unsafe_address_space_cast[.generic]()
+            ._mlir_value
         )
 
     @always_inline("nodebug")

@@ -160,11 +160,15 @@ def move_out[
 ](p: Pointer[T, o, address_space=.shared]) -> T where downcast[
     T, Movable
 ].__unsafe_is_trivially_movable:
-    return __get_address_as_owned_value(p._get_kgen_pointer())
+    return __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+    ](p._mlir_value)
 
 
 def move_out_unproven[T: Movable, o: MutOrigin](
     p: Pointer[T, o, address_space=.shared],
 ) -> T:
     # expected-error @+1 {{non-trivially movable value cannot be moved from a non-default address space}}
-    return __get_address_as_owned_value(p._get_kgen_pointer())
+    return __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+    ](p._mlir_value)

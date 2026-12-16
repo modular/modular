@@ -211,88 +211,84 @@ struct Complicated(Movable where False):
   var a: MemExample
   var b: MemExample
 
-# This exercises turning a pop.pointer into an RValue, which produces an 'owned'
-# pointer magically from memory.
+# This exercises taking ownership of a value through a reference.
 # CHECK-LABEL: lit.fn @"testTakePointeeAsOwned1
-def testTakePointeeAsOwned1(ptr: __mlir_type[`!kgen.pointer<`, MemExample, `>`]):
-  # Each conversion introduces a separate lifetime, even for the same raw
-  # pointer. This is a compile-only test; executing it would destroy twice.
-  # CHECK-NEXT: [[REF1:%.*]] = lit.ref.from_pointer %ptr "(reference value)" end_uninit : {{.*}}"pointee`
+def testTakePointeeAsOwned1(ptr: Pointer[MemExample, MutUntrackedOrigin]):
+  # Each conversion introduces a separate origin. This is a compile-only test;
+  # executing it would destroy the same value twice.
+  # CHECK: [[REF1:%.*]] = lit.ref.assume_referent_lifetime {{.*}} <take_ownership>
   # CHECK-NEXT: lit.ownership.use [[REF1]]
   # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[REF1]])
-  _ = __get_address_as_owned_value(ptr)
+  _ = __unsafe_assume_referent_lifetime[
+      __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+  ](ptr._mlir_value)
 
-  # CHECK-NEXT: [[REF2:%.*]] = lit.ref.from_pointer %ptr "(reference value)" end_uninit : {{.*}}"pointee`
+  # CHECK: [[REF2:%.*]] = lit.ref.assume_referent_lifetime {{.*}} <take_ownership>
   # CHECK-NEXT: lit.ownership.use [[REF2]]
   # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[REF2]])
-  _ = __get_address_as_owned_value(ptr)
+  _ = __unsafe_assume_referent_lifetime[
+      __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+  ](ptr._mlir_value)
 
 
 # CHECK-LABEL: lit.fn @"testTakePointeeAsOwned2
-def testTakePointeeAsOwned2(ptr: __mlir_type[`!kgen.pointer<`, MemExample, `>`],
-                          i1ptr: __mlir_type.`!kgen.pointer<i1>`):
+def testTakePointeeAsOwned2(
+    ptr: Pointer[MemExample, MutUntrackedOrigin],
+    i1ptr: Pointer[Bool, MutUntrackedOrigin],
+):
 
   # The RValue can be consumed directly.
-  # CHECK-NEXT: [[REF:%.*]] = lit.ref.from_pointer %ptr "(reference value)" end_uninit :
+  # CHECK: [[REF:%.*]] = lit.ref.assume_referent_lifetime {{.*}} <take_ownership>
   # CHECK-NEXT: lit.call {{.*}}consume{{.*}}([[REF]])
-  consume(__get_address_as_owned_value(ptr))
+  consume(__unsafe_assume_referent_lifetime[
+      __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+  ](ptr._mlir_value))
 
-  # i1 doesn't have ownership but should still work for generality.
-  # CHECK-NEXT: [[REF:%.*]] = lit.ref.from_pointer %i1ptr "(reference value)" end_uninit :
+  # Bool doesn't have ownership but should still work for generality.
+  # CHECK: [[REF:%.*]] = lit.ref.assume_referent_lifetime {{.*}} <take_ownership>
   # CHECK-NEXT: %ownedI1 = lit.var.decl
   # CHECK-NEXT: [[I1VAL:%.*]] = lit.load.consume [[REF]]
   # CHECK-NEXT: lifetime.start %ownedI1
   # CHECK-NEXT: lit.ref.store [[I1VAL]], %ownedI1
   # CHECK-NEXT: lifetime.end %ownedI1
   # expected-warning @+1 {{assignment to 'ownedI1' was never used}}
-  var ownedI1 = __get_address_as_owned_value(i1ptr)
+  var ownedI1 = __unsafe_assume_referent_lifetime[
+      __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+  ](i1ptr._mlir_value)
 
   # CHECK-NEXT: kgen.param.constant: none = <#kgen.none>
 
 
 # CHECK-LABEL: testGetAsUninitializedObject
-def testGetAsUninitializedObject(ptr: __mlir_type[`!kgen.pointer<`, MemExample, `>`]):
-   # Overwriting the value in a __get_address_as_uninit_lvalue does not destroy
+def testGetAsUninitializedObject(ptr: Pointer[MemExample, MutUntrackedOrigin]):
+  # Overwriting an uninitialized slot does not destroy
   # the memory, because it is uninit.
-  # CHECK-NEXT: [[REF:%.*]] = lit.ref.from_pointer %ptr "(reference value)" start_uninit : {{.*}}"pointee`
+  # CHECK: [[REF:%.*]] = lit.ref.assume_referent_lifetime {{.*}} <initialize>
   # CHECK-NEXT: lit.call {{.*}}__init__{{.*}}([[REF]])
-  __get_address_as_uninit_lvalue(ptr) = MemExample()
+  __unsafe_assume_referent_lifetime[
+      __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+  ](ptr._mlir_value) = MemExample()
 
   # CHECK-NEXT: kgen.param.constant: none
 
 # CHECK-LABEL: testCondGetAsUninitializedObject
-# Early exit from def using __get_address_as_uninit_lvalue should work.
+# Early exit from def before initializing the slot should work.
 # https://github.com/modularml/modular/issues/27472
-def testCondGetAsUninitializedObject(exit_early: __mlir_type.`!kgen.scalar<bool>`,
-                                  ptr: __mlir_type[`!kgen.pointer<`, MemExample, `>`]):
+def testCondGetAsUninitializedObject(
+    exit_early: __mlir_type.`!kgen.scalar<bool>`,
+    ptr: Pointer[MemExample, MutUntrackedOrigin],
+):
   # CHECK: hlcf.if
   if exit_early:
       return
 
-  # CHECK: [[REF:%.*]] = lit.ref.from_pointer %ptr "(reference value)" start_uninit :
+  # CHECK: [[REF:%.*]] = lit.ref.assume_referent_lifetime {{.*}} <initialize>
   # CHECK-NEXT: lit.call {{.*}}__init__{{.*}}([[REF]])
   # CHECK-NEXT: %none = kgen.param.constant: none
   # CHECK-NEXT: hlcf.return %none
-  __get_address_as_uninit_lvalue(ptr) = MemExample()
-
-
-# CHECK-LABEL: lit.fn @"initialize_pointee
-def initialize_pointee(p: Pointer[MemExample, MutUntrackedOrigin]):
-  # CHECK: %[[SLOT:[^ ]+]] = lit.ref.assume_referent_lifetime {{.*}} <initialize> :
-  # CHECK-NEXT: lit.call {{.*}}__init__{{.*}}(%[[SLOT]])
   __unsafe_assume_referent_lifetime[
       __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
-  ](p._mlir_value) = MemExample()
-
-
-# CHECK-LABEL: lit.fn @"take_owned_pointee
-def take_owned_pointee(p: Pointer[MemExample, MutUntrackedOrigin]):
-  # CHECK: %[[SLOT:[^ ]+]] = lit.ref.assume_referent_lifetime {{.*}} <take_ownership>
-  # CHECK-NEXT: lit.ownership.use %[[SLOT]]
-  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}(%[[SLOT]])
-  _ = __unsafe_assume_referent_lifetime[
-      __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
-  ](p._mlir_value)
+  ](ptr._mlir_value) = MemExample()
 
 
 # CHECK-LABEL: lit.struct.decl @FieldSensitiveMemExample
@@ -686,22 +682,18 @@ def def_imm(imm a: MemExample) raises -> None:
 
 
 # https://github.com/modularml/modular/issues/24161
-struct AddrSpace(TrivialRegisterPassable):
-    var _value: __mlir_type.index
-    @always_inline("builtin")
-    @implicit
-    def __init__(out self, value: __mlir_type.index):
-        self._value = value
-    def value(self) -> __mlir_type.index:
-        return self._value
 @fieldwise_init
-struct MemExamplePtr[addrspace: AddrSpace = __mlir_attr.`0:index`](TrivialRegisterPassable):
-    var value: __mlir_type[
-        `!kgen.pointer<`, MemExample, `, `, Self.addrspace._value, `>`
+struct MemExamplePtr[
+    addrspace: AddressSpace = .generic
+](TrivialRegisterPassable):
+    var value: Pointer[
+        MemExample, MutUntrackedOrigin, address_space=Self.addrspace
     ]
 
 def sadge(ptr: MemExamplePtr[]):
-    __get_address_as_uninit_lvalue(ptr.value) = MemExample()
+    __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+    ](ptr.value._mlir_value) = MemExample()
     return
 
 
