@@ -538,8 +538,9 @@ the C interface before a budget carve-out, calls
 // Create host-accessible buffer for CPU/GPU transfers
 ErrorOr<DeviceBufferRef> hostBuffer = deviceContext->createHostBuffer(1024);
 if (!hostBuffer.isError()) {
-    void* hostPtr = hostBuffer.takeValue()->ptr();
-    // Can directly read/write from CPU
+    DeviceBufferRef buf = hostBuffer.takeValue();
+    void* hostPtr = buf->ptr();
+    // Can directly read/write from CPU while `buf` holds the buffer
     memcpy(hostPtr, sourceData, 1024);
     // Can also be used in GPU operations
 }
