@@ -53,6 +53,22 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_FALSE(host_func_group.present());
 }
 
+// The dragonfly manifest marks its groups optional for other builds of the
+// plugin, but this one exports all of them. This test and the Mojo test check
+// the plugin and its Mojo bindings against the same file.
+TEST_F(DriverPluginTest, DragonflyGroups) {
+#define M_DRIVER_HAL_GROUP(group, required)                                    \
+  HALSymbolGroup group##_group{#group, /*required=*/true};
+#include "plugins/dragonfly/Target/lib/Dragonfly/M_driver_dragonfly_symbols.inc"
+#define M_DRIVER_HAL_SYMBOL(group, name)                                       \
+  group##_group.add(dlsym(soHandle, "M_driver_" #name) != nullptr,             \
+                    "M_driver_" #name);
+#include "plugins/dragonfly/Target/lib/Dragonfly/M_driver_dragonfly_symbols.inc"
+#define M_DRIVER_HAL_GROUP(group, required)                                    \
+  EXPECT_NO_FATAL_FAILURE(group##_group.check());
+#include "plugins/dragonfly/Target/lib/Dragonfly/M_driver_dragonfly_symbols.inc"
+}
+
 TEST_F(DriverPluginTest, CustomStatusMessage) {
   char errorMessage[1024];
   ASSERT_EQ(M_DRIVER_STATUS_SUCCESS,

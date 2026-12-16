@@ -50,11 +50,7 @@ from .execution_config.ai100 import (
     AI200ExecutionConfiguration,
     DragonflyExecutionConfiguration,
 )
-from .extensions import (
-    DragonflyArgKind,
-    DragonflyLaunch,
-    SupportsDragonflyLaunchV1,
-)
+from .extensions import DragonflyArgKind, DragonflyLaunch, DragonflyLauncher
 from max._driver.max_license.hal.kernel_args import (
     DeviceMemoryHandle,
     HalArgPacker,
@@ -257,8 +253,8 @@ def dragonfly_execute[
 ) raises HALError:
     """Enqueues `func` on `queue` through the dragonfly launch extension."""
     comptime Ext = type_of(queue.extensions())
-    comptime if conforms_to(Ext, SupportsDragonflyLaunchV1):
-        queue.extensions().dragonfly_launch().execute(
+    comptime if Ext.has[DragonflyLauncher]():
+        queue.extensions().get[DragonflyLauncher]().execute(
             queue._raw[],
             queue._handle,
             func,

@@ -55,7 +55,6 @@ from qaic_max.hal.extensions import (
     DragonflyArgKind,
     DragonflyDevice,
     DragonflyLaunch,
-    SupportsDragonflyDeviceV1,
 )
 from max._driver.max_license.device_context_dispatch.backend_selection import (
     HAL_DEVICE_CONTEXT,
@@ -302,10 +301,8 @@ def _dragonfly_device[
 ](ctx: DeviceContext[target]) raises -> DragonflyDevice:
     var hal = ctx.unwrap_hal()
     comptime Ext = type_of(hal._context[].extensions())
-    comptime if conforms_to(Ext, SupportsDragonflyDeviceV1):
-        return rebind[DragonflyDevice](
-            hal._context[].extensions().dragonfly_device()
-        )
+    comptime if Ext.has[DragonflyDevice]():
+        return hal._context[].extensions().get[DragonflyDevice]()
     else:
         raise Error("QAIC JIT device attributes need the dragonfly HAL plugin")
 

@@ -32,7 +32,6 @@ from std.sys.info import CompilationTarget
 
 from qaic_max.hal.extensions import (
     DragonflyProfiling,
-    SupportsDragonflyProfilingV1,
 )
 from max._driver.max_license.device_context_dispatch.backend_selection import (
     HAL_DEVICE_CONTEXT,
@@ -44,10 +43,8 @@ def _extension[
 ](ctx: DeviceContext[target]) raises -> DragonflyProfiling:
     var hal = ctx.unwrap_hal()
     comptime Ext = type_of(hal._context[].extensions())
-    comptime if conforms_to(Ext, SupportsDragonflyProfilingV1):
-        return rebind[DragonflyProfiling](
-            hal._context[].extensions().dragonfly_profiling()
-        )
+    comptime if Ext.has[DragonflyProfiling]():
+        return hal._context[].extensions().get[DragonflyProfiling]()
     else:
         raise Error("QAIC profiling needs the dragonfly HAL plugin")
 

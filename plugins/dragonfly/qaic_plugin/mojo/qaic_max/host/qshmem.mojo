@@ -70,7 +70,6 @@ from qaic_sdk.host.qaic_runtime_types import (
 from qaic_std._qaic_dynload import _get_qaic_function
 from qaic_max.hal.extensions import (
     DragonflyQshmem,
-    SupportsDragonflyQshmemV1,
 )
 from max._driver.max_license.device_context_dispatch.backend_selection import (
     HAL_DEVICE_CONTEXT,
@@ -82,10 +81,8 @@ def _extension[
 ](ctx: DeviceContext[target]) raises -> DragonflyQshmem:
     var hal = ctx.unwrap_hal()
     comptime Ext = type_of(hal._context[].extensions())
-    comptime if conforms_to(Ext, SupportsDragonflyQshmemV1):
-        return rebind[DragonflyQshmem](
-            hal._context[].extensions().dragonfly_qshmem()
-        )
+    comptime if Ext.has[DragonflyQshmem]():
+        return hal._context[].extensions().get[DragonflyQshmem]()
     else:
         raise Error("qshmem needs the dragonfly HAL plugin")
 

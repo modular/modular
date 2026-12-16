@@ -15,6 +15,22 @@ mojo_test(
     ],
 )
 
+# The dragonfly extension groups against `M_driver_dragonfly_symbols.inc`.
+# Loads no plugin, so it runs on the host in every configuration.
+mojo_test(
+    name = "test_symbol_manifest.mojo.test",
+    srcs = ["test_symbol_manifest.mojo"],
+    data = ["//plugins/dragonfly/Target:lib/Dragonfly/M_driver_dragonfly_symbols.inc"],
+    env = {
+        "DRAGONFLY_SYMBOL_MANIFEST": "$(rootpath //plugins/dragonfly/Target:lib/Dragonfly/M_driver_dragonfly_symbols.inc)",
+    },
+    deps = [
+        "//max:max_mojo",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+        "@mojo//:std",
+    ],
+)
+
 mojo_test(
     name = "test_execute.mojo.test",
     srcs = ["test_execute.mojo"],
