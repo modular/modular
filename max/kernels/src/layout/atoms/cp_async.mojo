@@ -43,6 +43,7 @@ from layout.atoms import (
     TransferAtom,
     vector_map,
 )
+from layout.atoms.engine_ids import ENGINE_CP_ASYNC
 from layout.atoms.mbarrier import MBarrierRef, MBarrierTryWait
 from layout.tensor_engine import DefaultEngine, TensorEngine
 from layout.layout import TensorLayout
@@ -144,6 +145,9 @@ struct CpAsyncArrivals(SealsToBarrier):
 struct CpAsyncEngine(HasBarrier, HasGroups):
     """The unit that runs `cp.async`. Its copies complete out of order, as
     groups or sealed onto an mbarrier."""
+
+    comptime ID = ENGINE_CP_ASYNC
+    """This engine's id in the atom catalogs' rows."""
 
     comptime in_order = False
     """Copies may complete in any order."""

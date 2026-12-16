@@ -24,14 +24,14 @@ from max.nn.kv_cache.cache_params import (
     MLAKVCacheParams,
     MultiKVCacheParams,
 )
-from max.pipelines.architectures.deepseekV3.model_config import (
-    mla_kv_cache_quant_config,
-)
 from max.pipelines.architectures.deepseekV3_2.layers.sparse_mla import (
     sparse_selection_width,
 )
 from max.pipelines.architectures.deepseekV3_2.model_config import (
     DeepseekV3_2Config,
+)
+from max.pipelines.architectures.deepseekV3_common.model_config import (
+    mla_kv_cache_quant_config,
 )
 from max.pipelines.lib import KVCacheConfig, PipelineConfig
 from transformers import AutoConfig

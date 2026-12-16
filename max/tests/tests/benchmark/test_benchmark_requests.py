@@ -2963,6 +2963,45 @@ class TestSerializeBeforeTheClock:
             "application/x-www-form-urlencoded"
         )
 
+    @pytest.mark.parametrize("post_status", [200, 202])
+    @pytest.mark.asyncio
+    async def test_video_job_polls_after_a_queued_post(
+        self, mock_aiohttp_session: Any, mocker: MockerFixture, post_status: int
+    ) -> None:
+        """sglang answers the POST with 200 and TRT-LLM with 202 Accepted."""
+        post = mocker.AsyncMock()
+        post.status = post_status
+        post.json = mocker.AsyncMock(
+            return_value={"id": "video_1", "status": "queued"}
+        )
+        mock_aiohttp_session.setup_post_response(post)
+        poll = mocker.AsyncMock()
+        poll.status = 200
+        poll.json = mocker.AsyncMock(
+            return_value={"id": "video_1", "status": "completed"}
+        )
+        poll_context = mocker.AsyncMock()
+        poll_context.__aenter__ = mocker.AsyncMock(return_value=poll)
+        poll_context.__aexit__ = mocker.AsyncMock(return_value=None)
+        mock_aiohttp_session.get = mocker.Mock(return_value=poll_context)
+        request_input = PixelGenerationRequestFuncInput(
+            model="test-model",
+            session_id=None,
+            prompt="a video",
+            input_image_paths=None,
+            api_url="http://localhost:8000/v1/videos",
+        )
+
+        output = await SglangVideoRequestDriver(
+            session=mock_aiohttp_session
+        ).request(request_input)
+
+        assert output.success is True
+        assert output.num_generated_outputs == 1
+        assert mock_aiohttp_session.get.call_args.kwargs["url"] == (
+            "http://localhost:8000/v1/videos/video_1"
+        )
+
     @pytest.mark.asyncio
     async def test_unencodable_body_fails_only_that_request(
         self, mock_aiohttp_session: Any

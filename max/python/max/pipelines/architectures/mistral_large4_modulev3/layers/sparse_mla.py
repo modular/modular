@@ -61,7 +61,7 @@ from ..config import sparse_selection_width
 from ..model_config import ML4_DSPARK_VERIFY_ROWS, pins_verify_split
 from .fp8_block import checkpoint_linear
 from .indexer import MistralLarge4Indexer
-from .ssmax import SSMaxScaling
+from .ssmax import SSMaxScaling, log_positions
 
 
 def _zero_prefill_plan(
@@ -186,6 +186,7 @@ class MistralLarge4SparseMLA(
         norm_eps: float = 1e-6,
         index_norm_eps: float = 1e-6,
         row_invariant_decode: bool = False,
+        deterministic: bool = True,
     ) -> None:
         """Builds the layer's projections for its place in the schedule.
 
@@ -213,6 +214,8 @@ class MistralLarge4SparseMLA(
             row_invariant_decode: Whether a decode step takes the DSpark
                 verify's split-K count and row-invariant BF16 projections,
                 so it computes each row bit for bit as the verify does.
+            deterministic: Whether an owned indexer's selection is
+                deterministic; see :class:`MistralLarge4Indexer`.
         """
         super().__init__()
         self.n_heads = num_attention_heads
@@ -238,6 +241,12 @@ class MistralLarge4SparseMLA(
         self.pins_verify_split = pins_verify_split(
             row_invariant_decode, graph_mode
         )
+        # The combined prefill/decode op applies SSMax itself: inside its
+        # decode branch's absorbed-query launch, or in a scale pass before any
+        # other branch. That op takes the FP8 latent cache the row-invariant
+        # decode needs; a decode-only graph runs another op and keeps the
+        # multiply.
+        self.folds_ssmax = row_invariant_decode and graph_mode != "decode"
         self.norm_eps = norm_eps
         self.wq = checkpoint_linear(
             hidden_size, num_attention_heads * self.qk_head_dim, quant_config
@@ -270,6 +279,7 @@ class MistralLarge4SparseMLA(
                 rope_interleaved=rope_interleaved,
                 norm_eps=index_norm_eps,
                 row_invariant_decode=row_invariant_decode,
+                deterministic=deterministic,
             )
             if owns_indexer
             else None
@@ -362,8 +372,13 @@ class MistralLarge4SparseMLA(
         kv_norm_gamma: Tensor,
         sparse_indices: Tensor,
         mla_prefill_metadata: tuple[Tensor, Tensor, Tensor] | None,
+        ssmax_log: Tensor | None = None,
     ) -> Tensor:
-        """Runs the fused sparse MLA op and returns the flattened output."""
+        """Runs the fused sparse MLA op and returns the flattened output.
+
+        ``ssmax_log`` is the rows' SSMax logs when ``xq`` is unscaled and the
+        op applies SSMax; ``None`` takes ``xq`` as already scaled.
+        """
         attn_kwargs: dict[str, Any] = {
             "q": xq,
             "kv": kv,
@@ -397,6 +412,10 @@ class MistralLarge4SparseMLA(
             assert sparse_indices is not None
             attn_kwargs["buffer_length"] = buffer_length.to(CPU())
             attn_kwargs["w_k"] = self.w_k
+            if ssmax_log is not None:
+                attn_kwargs["ssmax_log"] = ssmax_log
+                attn_kwargs["ssmax_s"] = self.ssmax_scaling.s
+                attn_kwargs["ssmax_b"] = self.ssmax_scaling.b
         assert kv_collection.attention_dispatch_metadata is not None
         attn_kwargs["scalar_args"] = kv_collection.attention_dispatch_metadata
         assert kv_collection.mla_num_partitions is not None
@@ -494,16 +513,18 @@ class MistralLarge4SparseMLA(
         xq = xq.reshape((xq.shape[0], self.n_heads, self.qk_head_dim))
         # SSMax on the whole query, after the rope the fused op will apply.
         if ssmax_log_positions is None:
-            xq = self.ssmax_scaling(xq, positions)
-        else:
-            # One log per step is rounded once, then scaled and rounded to the
-            # query's dtype: a log rounded to another dtype would round twice.
-            if ssmax_log_positions.dtype != xq.dtype:
-                raise ValueError(
-                    "the batch's SSMax logs are"
-                    f" {ssmax_log_positions.dtype} where the query path rounds"
-                    f" {xq.dtype}"
-                )
+            ssmax_log_positions = log_positions(positions, xq.dtype)
+        # One log per step is rounded once, then scaled and rounded to the
+        # query's dtype: a log rounded to another dtype would round twice.
+        if ssmax_log_positions.dtype != xq.dtype:
+            raise ValueError(
+                "the batch's SSMax logs are"
+                f" {ssmax_log_positions.dtype} where the query path rounds"
+                f" {xq.dtype}"
+            )
+        # The fold leaves the query unscaled for the op to scale.
+        fold_log = ssmax_log_positions if self.folds_ssmax else None
+        if fold_log is None:
             xq = self.ssmax_scaling.scale_by_log(xq, ssmax_log_positions)
 
         runs_indexer = self.indexer is not None and not reuse_prev_topk
@@ -596,5 +617,6 @@ class MistralLarge4SparseMLA(
             kv_norm_gamma,
             sparse_indices=topk_indices,
             mla_prefill_metadata=mla_prefill_metadata,
+            ssmax_log=fold_log,
         )
         return self.wo(attn_out), topk_indices, carried

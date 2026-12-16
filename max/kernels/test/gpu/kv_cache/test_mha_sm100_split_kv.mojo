@@ -48,9 +48,7 @@ than the cache has key tiles. A pinned count that a route cannot honor must
 raise rather than run unsplit.
 
 `-D SPLIT_KV_K_DIM=128 -D SPLIT_KV_V_DIM=128` runs the same cases on an
-ordinary 128-wide cache. With `-D FA4_TMEM_CROSS_P=false` that is the 2Q
-shared-ring schedule without cross-stage P, the schedule the K-tail tile
-runs, covered here independently of the tail code.
+ordinary 128-wide cache.
 
 `-D SPLIT_KV_SWA=true` runs the sliding-window group instead: group 8, a
 128-key window and a learned sink logit per Q head, on all three paths. Its
@@ -88,7 +86,6 @@ comptime group = 8 if swa else 16
 comptime window = 128 if swa else 0
 comptime k_dim = get_defined_int["SPLIT_KV_K_DIM", 192]()
 comptime v_dim = get_defined_int["SPLIT_KV_V_DIM", 128]()
-comptime cross_p = get_defined_bool["FA4_TMEM_CROSS_P", True]()
 comptime split = k_dim != v_dim
 comptime padded_dim = 256
 # Workspace partials rounded to bfloat16 put the split path at 1.19-1.27x.
@@ -142,26 +139,26 @@ def reference_kernel[
     var token, h = divmod(tid, num_q_heads)
     var kv_h = h // group
     var b = 0
-    while UInt32(token) >= q_offsets[unsafe_offset=b + 1]:
+    while UInt32(token) >= q_offsets.unsafe_offset(b + 1)[]:
         b += 1
     var pos = (
-        Int(cache_lens[unsafe_offset=b])
+        Int(cache_lens.unsafe_offset(b)[])
         + token
-        - Int(q_offsets[unsafe_offset=b])
+        - Int(q_offsets.unsafe_offset(b)[])
     )
     var q_row = q.unsafe_offset((token * num_q_heads + h) * k_dim)
     var row_max = Float32(-3.0e38)
     var row_sum = Float32(0)
     var first = 0
     comptime if swa:
-        row_max = sinks[unsafe_offset=h].cast[DType.float32]()
+        row_max = sinks.unsafe_offset(h)[].cast[DType.float32]()
         row_sum = 1
         first = max(0, pos - window + 1)
     var acc = SIMD[DType.float32, v_dim](0)
     for j in range(first, pos + 1):
-        var kv_row = (Int(key_offsets[unsafe_offset=b]) + j) * num_kv_heads + (
-            kv_h
-        )
+        var kv_row = (
+            Int(key_offsets.unsafe_offset(b)[]) + j
+        ) * num_kv_heads + (kv_h)
         var k_row = k.unsafe_offset(kv_row * k_dim)
         var s = Float32(0)
         for c in range(k_dim // chunk):
@@ -200,9 +197,9 @@ def _errors(
     var max_ref = Float64(0)
     for r in range(rows):
         for d in range(v_dim):
-            var g = got[unsafe_offset=r * got_dim + d].cast[DType.float64]()
+            var g = got.unsafe_offset(r * got_dim + d)[].cast[DType.float64]()
             assert_false(isnan(g), "NaN in an attention output")
-            var w = want[unsafe_offset=r * v_dim + d].cast[DType.float64]()
+            var w = want.unsafe_offset(r * v_dim + d)[].cast[DType.float64]()
             var e = abs(g - w)
             max_abs = max(max_abs, e)
             max_ref = max(max_ref, abs(w))
@@ -383,8 +380,8 @@ def _run_case[
         for d in range(k_dim):
             # Q in [-3, 3) gives the softmax some peaks to resolve.
             var x = (3 * _uniform(1, i * k_dim + d)).cast[dtype]()
-            qh[unsafe_offset=i * k_dim + d] = x
-            qph[unsafe_offset=i * padded_dim + d] = x
+            qh.unsafe_offset(i * k_dim + d)[] = x
+            qph.unsafe_offset(i * padded_dim + d)[] = x
     for b in range(batch_size):
         for j in range(cache_lens[b] + prompt_lens[b]):
             var key = Int(key_offsets_host[b]) + j
@@ -405,14 +402,14 @@ def _run_case[
                 var v_padded = padded + page_size * num_kv_heads * padded_dim
                 for d in range(k_dim):
                     var x = _uniform(2, dense * k_dim + d).cast[dtype]()
-                    kd[unsafe_offset=dense * k_dim + d] = x
-                    nb[unsafe_offset=native + d] = x
-                    pb[unsafe_offset=padded + d] = x
+                    kd.unsafe_offset(dense * k_dim + d)[] = x
+                    nb.unsafe_offset(native + d)[] = x
+                    pb.unsafe_offset(padded + d)[] = x
                 for d in range(v_dim):
                     var x = _uniform(3, dense * v_dim + d).cast[dtype]()
-                    vd[unsafe_offset=dense * v_dim + d] = x
-                    nb[unsafe_offset=v_native + d] = x
-                    pb[unsafe_offset=v_padded + d] = x
+                    vd.unsafe_offset(dense * v_dim + d)[] = x
+                    nb.unsafe_offset(v_native + d)[] = x
+                    pb.unsafe_offset(v_padded + d)[] = x
     k_dense.to_device()
     v_dense.to_device()
     q.to_device()
@@ -471,7 +468,7 @@ def _run_case[
 
     if case .some(reason) = refused:
         with assert_raises(contains=reason):
-            flash_attention[ragged=True, sink=swa, cross_p=cross_p](
+            flash_attention[ragged=True, sink=swa](
                 out.device_tensor(),
                 q.device_tensor().as_imm(),
                 native.get_key_cache(0),
@@ -491,7 +488,7 @@ def _run_case[
         )
         _ = key_offsets^
         return []
-    flash_attention[ragged=True, sink=swa, cross_p=cross_p](
+    flash_attention[ragged=True, sink=swa](
         out.device_tensor(),
         q.device_tensor().as_imm(),
         native.get_key_cache(0),
@@ -504,7 +501,7 @@ def _run_case[
         sink_weights=sink_weights,
         decode_dispatch_metadata=metadata,
     )
-    flash_attention[ragged=True, sink=swa, cross_p=cross_p](
+    flash_attention[ragged=True, sink=swa](
         out_pad.device_tensor(),
         q_pad.device_tensor().as_imm(),
         padded.get_key_cache(0),
@@ -575,7 +572,7 @@ def _run_case[
     var got = out.host_tensor().unsafe_ptr()
     var result = List[Scalar[dtype]](capacity=rows * num_q_heads * v_dim)
     for i in range(rows * num_q_heads * v_dim):
-        result.append(got[unsafe_offset=i])
+        result.append(got.unsafe_offset(i)[])
     return result^
 
 

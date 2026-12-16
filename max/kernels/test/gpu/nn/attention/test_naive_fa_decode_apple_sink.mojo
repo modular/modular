@@ -40,8 +40,8 @@ from std.math import exp
 from std.random import seed
 
 from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
     KVCacheStaticParams,
+    PagedKVCacheCollection,
 )
 from layout import Idx, row_major
 from layout._host_device_tile_tensor import HostDeviceTileTensor
@@ -55,6 +55,9 @@ from nn.attention.mha_mask import NullMask
 from nn.attention.mha_operand import KVCacheMHAOperand
 
 from std.testing import assert_almost_equal
+
+# One page holds the whole sequence; every case attends at most 128 keys.
+comptime page_size = 128
 
 
 def _run_sink_closed_form[
@@ -77,6 +80,7 @@ def _run_sink_closed_form[
     # = False`). Want exactly `num_keys` attended -> cache_length = num_keys - 1.
     var cache_len = num_keys - 1
     var max_context_len = num_keys
+    assert max_context_len <= page_size, "num_keys must fit in one page"
 
     print(
         t"  decode-sink dtype: {dtype} depth: {depth} q_heads:"
@@ -110,14 +114,14 @@ def _run_sink_closed_form[
     var cl_host = cache_lengths_managed.host_tensor()
     cl_host[0] = UInt32(cache_len)
 
-    # ---- continuous KV blocks; V = 1 everywhere so the output is the
+    # ---- KV pages; V = 1 everywhere so the output is the
     #      probability mass on the real keys. K irrelevant (scale=0). ------ #
     var kv_block = HostDeviceTileTensor[dtype](
         row_major(
             num_blocks,
             2,
             num_layers,
-            max_context_len,
+            Idx[page_size],
             kv_params.num_heads,
             depth,
         ),
@@ -126,16 +130,18 @@ def _run_sink_closed_form[
     var kv_host = kv_block.host_tensor()
     # kv_idx 0 = K (0.0), kv_idx 1 = V (1.0).
     for blk in range(num_blocks):
-        for tok in range(max_context_len):
+        for tok in range(page_size):
             for kvh in range(kv_params.num_heads):
                 for d in range(depth):
                     kv_host[blk, 0, layer_idx, tok, kvh, d] = Scalar[dtype](0.0)
                     kv_host[blk, 1, layer_idx, tok, kvh, d] = Scalar[dtype](1.0)
 
-    # ---- lookup table: sequence 0 uses block 0 --------------------------- #
-    var lookup_table = HostDeviceTileTensor[.uint32](row_major(batch_size), ctx)
+    # ---- lookup table: sequence 0 uses page 0 ---------------------------- #
+    var lookup_table = HostDeviceTileTensor[.uint32](
+        row_major(batch_size, 1), ctx
+    )
     var lut_host = lookup_table.host_tensor()
-    lut_host[0] = UInt32(0)
+    lut_host[0, 0] = UInt32(0)
 
     # ---- sink weights [num_heads] ---------------------------------------- #
     var sink_managed = HostDeviceTileTensor[dtype](row_major(num_q_heads), ctx)
@@ -150,7 +156,9 @@ def _run_sink_closed_form[
     kv_block.to_device()
     lookup_table.to_device()
     sink_managed.to_device()
-    var kv_collection = ContinuousBatchingKVCacheCollection[dtype, kv_params](
+    var kv_collection = PagedKVCacheCollection[
+        dtype, kv_params, page_size, scales_origin=MutUntrackedOrigin
+    ](
         kv_block.device_tensor().as_unsafe_any_origin(),
         cache_lengths_managed.device_tensor(),
         lookup_table.device_tensor(),

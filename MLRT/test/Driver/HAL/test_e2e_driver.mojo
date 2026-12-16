@@ -35,7 +35,9 @@ def vec_add(
     var tid = global_idx.x
     if tid >= n:
         return
-    result[unsafe_offset=tid] = a[unsafe_offset=tid] + b[unsafe_offset=tid]
+    result.unsafe_offset(tid)[] = (
+        a.unsafe_offset(tid)[] + b.unsafe_offset(tid)[]
+    )
 
 
 def do_execute[
@@ -238,22 +240,22 @@ def do_pinned_copy_test[
     var in_ptr = ctx.memory_get_host_address[MutAnyOrigin](pinned_in)
     var out_ptr = ctx.memory_get_host_address[MutAnyOrigin](pinned_out)
     for i in range(n):
-        in_ptr[unsafe_offset=i] = UInt8(i % 251)
-        out_ptr[unsafe_offset=i] = UInt8(0)
+        in_ptr.unsafe_offset(i)[] = UInt8(i % 251)
+        out_ptr.unsafe_offset(i)[] = UInt8(0)
 
     # pinned -> device -> pinned through the queue's unified copy.
     queue.copy(dst=dev, src=pinned_in)
     queue.copy(dst=pinned_out, src=dev)
     queue.synchronize()
     for i in range(n):
-        assert_equal(out_ptr[unsafe_offset=i], UInt8(i % 251))
+        assert_equal(out_ptr.unsafe_offset(i)[], UInt8(i % 251))
 
     # The synchronous free `copy` handles pinned -> pinned as a host memcpy.
     for i in range(n):
-        out_ptr[unsafe_offset=i] = UInt8(0)
+        out_ptr.unsafe_offset(i)[] = UInt8(0)
     copy(dst=pinned_out, src=pinned_in)
     for i in range(n):
-        assert_equal(out_ptr[unsafe_offset=i], UInt8(i % 251))
+        assert_equal(out_ptr.unsafe_offset(i)[], UInt8(i % 251))
 
     print("Pinned copy test OK")
 

@@ -2,6 +2,9 @@ load("//bazel:api.bzl", "mojo_test")
 
 package(default_visibility = ["//max:consumers"])
 
+# Every test here compiles for NVIDIA GPUs on every host. The host compiler has
+# no NVIDIA target, so their builds load the NVPTX compiler plugin.
+
 # Codegen budgets have to read the assembly a release build emits, so this test
 # opts out of the debug info and the assertions that land instructions in the
 # loops it measures.
@@ -9,6 +12,7 @@ mojo_test(
     name = "test_range_codegen.mojo.test",
     srcs = ["test_range_codegen.mojo"],
     enable_assertions = False,
+    override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin",
     target_compatible_with = select({
         # OSS repo: incompatible when Mojo is built from the open-source
         # subset, since this test uses GPU compiler backends the prebuilt
@@ -30,6 +34,7 @@ mojo_test(
 mojo_test(
     name = "test_sync_codegen.mojo.test",
     srcs = ["test_sync_codegen.mojo"],
+    override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin",
     target_compatible_with = select({
         "//:oss_source_only_build": ["@platforms//:incompatible"],
         # Retargets to NVPTX, AMDGPU and AIR at comptime, which times out under
@@ -46,6 +51,7 @@ mojo_test(
 mojo_test(
     name = "test_shuffle_codegen.mojo.test",
     srcs = ["test_shuffle_codegen.mojo"],
+    override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin",
     target_compatible_with = select({
         "//:oss_source_only_build": ["@platforms//:incompatible"],
         # TODO(MOCO-3794): Same comptime retargeting and asan timeout as
@@ -62,6 +68,7 @@ mojo_test(
 mojo_test(
     name = "test_vote_match_codegen.mojo.test",
     srcs = ["test_vote_match_codegen.mojo"],
+    override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin",
     target_compatible_with = select({
         "//:oss_source_only_build": ["@platforms//:incompatible"],
         # TODO(MOCO-3794): Same comptime retargeting and asan timeout as
@@ -78,6 +85,7 @@ mojo_test(
 mojo_test(
     name = "test_plugin_select.mojo.test",
     srcs = ["test_plugin_select.mojo"],
+    override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin",
     target_compatible_with = select({
         "//:oss_source_only_build": ["@platforms//:incompatible"],
         # TODO(MOCO-3794): Same comptime retargeting and asan timeout as

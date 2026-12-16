@@ -10,6 +10,9 @@ package(default_visibility = ["//max:consumers"])
             "--debug-level",
             "full",
         ],
+        # The tests compile for NVIDIA GPUs on every host. The host compiler
+        # has no NVIDIA target, so their builds load the NVPTX compiler plugin.
+        override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin",
         # `test_compile_atomic.mojo` invokes `compile_info[...]` 14 times, 7 of
         # which retarget to NVPTX/AMDGPU backends. Under asan on aarch64 the
         # comptime compiler invocations blow past the remote-executor timeout.

@@ -854,9 +854,9 @@ def test_mla_indexer_cp_nvfp4_cache_rows_carry_scale_rows() -> None:
 
 
 def test_mla_indexer_deterministic_reaches_the_op() -> None:
-    """``deterministic=True`` becomes the op's parameter; the default adds none.
+    """Only ``deterministic=False`` is named on the op; the default adds none.
 
-    The kernel defaults the parameter to ``False``, so a default call that
+    The kernel defaults the parameter to ``True``, so a default call that
     named it would still select the same kernel, but it would change the graph
     of every model that never asked for it.
     """
@@ -929,11 +929,11 @@ def test_mla_indexer_deterministic_reaches_the_op() -> None:
             if '"attention.mla.indexer.ragged.float8.paged.remap"' in line
         ]
 
-    for deterministic in (None, False):
+    for deterministic in (None, True):
         (op,) = indexer_ops(deterministic)
         assert "deterministic" not in op, op
-    (op,) = indexer_ops(True)
-    assert re.search(r"deterministic = true", op), op
+    (op,) = indexer_ops(False)
+    assert re.search(r"deterministic = false", op), op
 
 
 @pytest.mark.parametrize("enabled", [False, True])

@@ -1,0 +1,92 @@
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
+load(
+    "//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl",
+    "mojo_dragonfly_compile_suite",
+    "mojo_dragonfly_compile_test",
+    "mojo_dragonfly_test",
+)
+
+package(default_visibility = ["//visibility:private"])
+
+# qshmem tests need 2 PEs rendezvousing on a real QAIC device, so they're
+# 2-device and manual, gated behind
+# `//plugins/dragonfly/qaic_plugin/test/qshmem:qshmem_tests` (or the
+# top-level `//plugins/dragonfly:qshmem_tests` alias) so they don't fire
+# under `//...`.
+_QSHMEM_TESTS = [
+    "test_qshmem_basic.mojo",
+]
+
+# 4-PE generalization of _QSHMEM_TESTS — same raw bindings, across 4 devices.
+#
+# test_qshmem_basic_4pe.mojo drives a *star* topology (one source pulled from
+# by 3 peers); the two test_qshmem_basic_4pe_mesh*.mojo drive a full *mesh*
+# (every rank concurrently a get source and a get issuer), matching the
+# topology qshmem_allreduce_1stage_kernel actually uses. The _large variant
+# runs the mesh at gemma4's real per-rank TP=4 decode payload rather than a
+# token one.
+#
+# These were written to isolate whether a hang seen only at rank count 4
+# (never at 2) lived in the qshmem bindings or in the allreduce kernel built
+# on them. It was neither: the test kernels themselves were missing a
+# terminating DONE handshake, so a rank could return while a peer's inbound
+# get against its DATA was still in flight, stranding it.
+_QSHMEM_4PE_TESTS = [
+    "test_qshmem_basic_4pe.mojo",
+    "test_qshmem_basic_4pe_mesh.mojo",
+    "test_qshmem_basic_4pe_mesh_large.mojo",
+]
+
+_ALL_TESTS = glob(["*.mojo"])
+
+_DEPS = [
+    "//max:layout",
+    "//max:max_mojo",
+    "//plugins/dragonfly/qaic_plugin/test:common",
+    "//plugins/dragonfly/qaic_plugin/test/qaic_test_utils",
+]
+
+[
+    mojo_dragonfly_test(
+        name = src + ".test",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        qaic_device_count = 4 if src in _QSHMEM_4PE_TESTS else 2,
+        tags = ["manual"],
+        deps = _DEPS,
+    )
+    for src in _ALL_TESTS
+]
+
+test_suite(
+    name = "suite",
+    visibility = ["//visibility:public"],
+)
+
+test_suite(
+    name = "qshmem_tests",
+    tests = [
+        src + ".test"
+        for src in _QSHMEM_TESTS + _QSHMEM_4PE_TESTS
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Compile-only smoke coverage: builds every test, never runs it. The accelerator
+# follows the active config: aic100 (`--config=local-ai100`) or aic200
+# (`--config=local-ai200`).
+[
+    mojo_dragonfly_compile_test(
+        name = src + ".compile",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        deps = _DEPS,
+    )
+    for src in _ALL_TESTS
+]
+
+mojo_dragonfly_compile_suite(
+    name = "compile",
+    targets = [src + ".compile" for src in _ALL_TESTS],
+    visibility = ["//visibility:public"],
+)

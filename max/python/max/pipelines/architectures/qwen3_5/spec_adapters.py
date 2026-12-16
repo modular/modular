@@ -414,9 +414,11 @@ def _verify(
     verify_state = state.verify_state(batch.passthrough_kv)
     with state.capturing(batch.n_devs, batch.num_draft_tokens):
         # The positions cover the merged window. ``None`` keeps the target on
-        # its static rope table. Images arrive only in a K = 0 step, which
-        # merges no drafts, so the scatter indices into the step's tokens
-        # need no remapping.
+        # its static rope table.
+        # The scatter indices address the merged window: on a fixed-width verify
+        # step Mach moves them past the drafts of the rows ahead, it keeps images off
+        # a per-row verify step, and the Python engine verifies no drafts on a step
+        # with images.
         outputs = state.target(
             batch.merged_tokens,
             batch.kv_collections,

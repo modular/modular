@@ -1156,7 +1156,7 @@ struct _RowIndexer[
                 )
                 rem = rem // d
             else:
-                var quot, dim_coord = self._divs[Self._slot[i]()].__divmod__(
+                var quot, dim_coord = self._divs[Self._slot[i]()].__rdivmod__(
                     rem
                 )
                 res[i] = rebind[Self.Coords.Ts[i]](

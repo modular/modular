@@ -205,12 +205,10 @@ struct MojoTypeSystem::Impl {
   /// The cache to be used for querying data layouts.
   std::unique_ptr<MojoTypeDataLayoutContext> dataLayoutContext;
 
-  std::unique_ptr<MojoDWARFParser> dwarfParser;
-
   /// A cache for the full type names. The `GetTypeName` method of the type
   /// system gets called very frequently for the same type, hence the value of
   /// having a cache.
-  DenseMap<lldb::opaque_compiler_type_t, ConstString> typeNames;
+  DenseMap<lldb::opaque_compiler_type_t, std::string> typeNames;
 };
 
 //===----------------------------------------------------------------------===//
@@ -221,7 +219,10 @@ MojoTypeSystem::MojoTypeSystem(ContextRef ctx, Target *target,
                                const ArchSpec &archSpec)
     : impl(std::make_unique<Impl>(std::move(ctx), target, archSpec)) {}
 
-MojoTypeSystem::~MojoTypeSystem() = default;
+MojoTypeSystem::~MojoTypeSystem() {
+  // The DWARF parser refers to the members of this type system.
+  ClearSymbolFileParsers();
+}
 char MojoTypeSystem::ID = 0;
 
 MLIRContext *MojoTypeSystem::getMLIRContext() { return &impl->mlirContext; }
@@ -274,6 +275,7 @@ void MojoTypeSystem::Initialize(CreateContextFn ctxFn) {
   LanguageSet languages;
   languages.Insert(lldb::eLanguageTypeMojo);
   createContextFn.store(ctxFn);
+  DWARFASTParser::RegisterPlugin(MojoDWARFParser::CreateInstance);
   lldb_private::PluginManager::RegisterPlugin(getPluginNameStatic(),
                                               "Mojo TypeSystem", createInstance,
                                               languages, languages);
@@ -281,6 +283,7 @@ void MojoTypeSystem::Initialize(CreateContextFn ctxFn) {
 
 void MojoTypeSystem::Terminate() {
   lldb_private::PluginManager::UnregisterPlugin(createInstance);
+  DWARFASTParser::UnregisterPlugin(MojoDWARFParser::CreateInstance);
 }
 
 //===----------------------------------------------------------------------===//
@@ -390,10 +393,10 @@ MojoTypeSystem::GetPointeeType(lldb::opaque_compiler_type_t type) {
   return {};
 }
 
-lldb_private::CompilerType
+llvm::Expected<lldb_private::CompilerType>
 MojoTypeSystem::AddAddressSpaceModifier(lldb::opaque_compiler_type_t type,
-                                        uint32_t addressSpace) {
-  return {weak_from_this(), type};
+                                        lldb::addr_space_t addressSpace) {
+  return lldb_private::CompilerType(weak_from_this(), type);
 }
 
 lldb_private::CompilerType
@@ -575,7 +578,7 @@ lldb::Encoding MojoTypeSystem::GetEncoding(lldb::opaque_compiler_type_t type) {
   return lldb::eEncodingInvalid;
 }
 
-ConstString MojoTypeSystem::GetTypeName(lldb::opaque_compiler_type_t type,
+std::string MojoTypeSystem::GetTypeName(lldb::opaque_compiler_type_t type,
                                         bool baseOnly) {
   LIT::ASTType astType = dereferenceIfREPLResult(type);
   if (!astType)
@@ -600,10 +603,10 @@ ConstString MojoTypeSystem::GetTypeName(lldb::opaque_compiler_type_t type,
          << "}";
     }
   }
-  return impl->typeNames.insert({opaqueType, ConstString(name)}).first->second;
+  return impl->typeNames.try_emplace(opaqueType, std::move(name)).first->second;
 }
 
-ConstString
+std::string
 MojoTypeSystem::GetDisplayTypeName(lldb::opaque_compiler_type_t type) {
   LIT::ASTType astType = dereferenceIfREPLResult(type);
   if (!astType)
@@ -620,9 +623,9 @@ MojoTypeSystem::GetDisplayTypeName(lldb::opaque_compiler_type_t type) {
   if (succeeded(mangledOr) && !mangledOr->moduleNames.empty() &&
       MojoPersistentExpressionState::isExpressionModuleName(
           mangledOr->moduleNames.back()))
-    return ConstString(mangledOr->symName);
+    return mangledOr->symName.str();
 
-  return ConstString(name);
+  return name;
 }
 
 //===----------------------------------------------------------------------===//
@@ -747,9 +750,8 @@ llvm::Expected<lldb_private::ChildTypeInfo> MojoTypeSystem::GetChildAtIndex(
       child.byte_size = layout->getByteSize();
       child.byte_offset = 0;
       child.is_deref_of_parent = true;
-      const char *parentName =
-          valobj ? valobj->GetName().GetCString() : nullptr;
-      if (parentName) {
+      llvm::StringRef parentName = valobj ? valobj->GetName() : "";
+      if (!parentName.empty()) {
         child.name.assign(1, '*');
         child.name += parentName;
       }
@@ -950,12 +952,6 @@ PersistentExpressionState *MojoTypeSystem::GetPersistentExpressionState() {
 //===--------------------------------------------------------------------===//
 // Debug info parsing
 //===--------------------------------------------------------------------===//
-
-DWARFASTParser *MojoTypeSystem::GetDWARFParser() {
-  if (!impl->dwarfParser)
-    impl->dwarfParser = std::make_unique<MojoDWARFParser>(*this);
-  return impl->dwarfParser.get();
-}
 
 CompilerType
 MojoTypeSystem::getBuiltinTypeFromMLIRTypeName(llvm::StringRef typeName) {
@@ -1254,20 +1250,20 @@ MojoTypeSystem::addFieldToStruct(LIT::StructASTDecl *structDecl,
   return fieldDecl;
 }
 
-ConstString
+std::string
 MojoTypeSystem::DeclContextGetScopeQualifiedName(void *opaqueDeclCtx) {
   if (!opaqueDeclCtx)
     return {};
   auto *decl = static_cast<LIT::ASTDecl *>(opaqueDeclCtx);
-  return ConstString(decl->getToolingType().getAsString(
-      LIT::ASTTypePrinterContext(&impl->parserContext->getSharedState())));
+  return decl->getToolingType().getAsString(
+      LIT::ASTTypePrinterContext(&impl->parserContext->getSharedState()));
 }
 
-ConstString MojoTypeSystem::DeclContextGetName(void *opaqueDeclCtx) {
+std::string MojoTypeSystem::DeclContextGetName(void *opaqueDeclCtx) {
   if (opaqueDeclCtx) {
     if (std::optional<StringRef> name =
             static_cast<LIT::ASTDecl *>(opaqueDeclCtx)->getName()) {
-      return ConstString(*name);
+      return name->str();
     }
   }
   return {};

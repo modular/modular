@@ -135,7 +135,7 @@ mo.graph @concat_no_args() -> !mo.tensor<[7], f32> {
 
 mo.graph @concat_non_matching_input_ranks(%arg0: !mo.tensor<[7], f32>, %arg1: !mo.tensor<[2, 3], f32>) -> !mo.tensor<[9], f32> {
   %ax = mo.constant <#M.dense_array<0> : tensor<si64>> : !mo.tensor<[], si64>
-  // expected-error @below {{input and output ranks must be all dynamic, or all static and match}}
+  // expected-error @below {{input and output ranks must match}}
   %0 = mo.concat[0](%arg0, %arg1) : (!mo.tensor<[7], f32>, !mo.tensor<[2, 3], f32>) -> !mo.tensor<[9], f32>
   mo.output %0 : !mo.tensor<[9], f32>
 }
@@ -144,7 +144,7 @@ mo.graph @concat_non_matching_input_ranks(%arg0: !mo.tensor<[7], f32>, %arg1: !m
 
 mo.graph @concat_non_matching_output_rank(%arg0: !mo.tensor<[2, 2], f32>, %arg1: !mo.tensor<[2, 3], f32>) -> !mo.tensor<[9], f32> {
   %ax = mo.constant <#M.dense_array<0> : tensor<si64>> : !mo.tensor<[], si64>
-  // expected-error @below {{input and output ranks must be all dynamic, or all static and match}}
+  // expected-error @below {{input and output ranks must match}}
   %0 = mo.concat[0](%arg0, %arg1) : (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 3], f32>) -> !mo.tensor<[9], f32>
   mo.output %0 : !mo.tensor<[9], f32>
 }
@@ -169,7 +169,7 @@ mo.graph @concat_incorrect_element_type(%arg0: !mo.tensor<[1], si64>, %arg1: !mo
 //===----------------------------------------------------------------------===//
 
 mo.graph @split_non_shapelike_splits(%arg0: !mo.tensor<[7], f32>, %arg1: !mo.tensor<[2], f32>) -> (!mo.tensor<[?], f32>, !mo.tensor<[?], f32>) {
-  // expected-error @below {{'mo.split' op operand #1 must be rank 1 or unranked with integer or index elements, but got '!mo.tensor<[2], f32>}}
+  // expected-error @below {{'mo.split' op operand #1 must be rank-1 tensor with indices, but got '!mo.tensor<[2], f32>}}
   %0, %1 = mo.split(%arg0, %arg1) [axis = 0] : (!mo.tensor<[7], f32>, !mo.tensor<[2], f32>) -> (!mo.tensor<[?], f32>, !mo.tensor<[?], f32>)
   mo.output %0, %1 : !mo.tensor<[?], f32>, !mo.tensor<[?], f32>
 }
@@ -185,7 +185,7 @@ mo.graph @split_axis_out_of_range(%arg0: !mo.tensor<[7], f32>, %arg1: !mo.tensor
 // -----
 
 mo.graph @split_non_matching_output_rank(%arg0: !mo.tensor<[6, 7], f32>, %arg1: !mo.tensor<[2], si64>) -> (!mo.tensor<[?], f32>, !mo.tensor<[?], f32>) {
-  // expected-error @below {{input and output ranks must be all dynamic, or all static and match}}
+  // expected-error @below {{input and output ranks must match}}
   %0, %1 = mo.split(%arg0, %arg1) [axis = 0] : (!mo.tensor<[6, 7], f32>, !mo.tensor<[2], si64>) -> (!mo.tensor<[?], f32>, !mo.tensor<[?], f32>)
   mo.output %0, %1 : !mo.tensor<[?], f32>, !mo.tensor<[?], f32>
 }
@@ -239,7 +239,7 @@ mo.graph @gather_mixed_input_output_types(%input: !mo.tensor<[4], si32>, %indice
 // -----
 
 mo.graph @gather_scalar_param(%input: !mo.tensor<[], f32>, %indices: !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32> {
-  // expected-error@+1 {{'mo.gather' op operand #0 must be unranked or non-scalar tensor, but got '!mo.tensor<[], f32>'}}
+  // expected-error@+1 {{'mo.gather' op operand #0 must be non-scalar tensor, but got '!mo.tensor<[], f32>'}}
   %0 = mo.gather(%input, %indices) [axis = 0] : (!mo.tensor<[], f32>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32>
   mo.output %0 : !mo.tensor<[2, 2], f32>
 }
@@ -313,7 +313,7 @@ mo.graph @pad_invalid_static_paddings(%input: !mo.tensor<[2, 3], f32>, %paddings
 mo.graph @range_result_rank(
   %arg0: !mo.tensor<[], si32>, %arg1: !mo.tensor<[], si32>, %arg2: !mo.tensor<[], si32>
 ) -> !mo.tensor<[5, 1], si32> {
-  // expected-error@+1 {{'mo.range' op result #0 must be rank 1 or unranked, but got '!mo.tensor<[5, 1], si32>'}}
+  // expected-error@+1 {{'mo.range' op result #0 must be rank-1 tensor, but got '!mo.tensor<[5, 1], si32>'}}
   %res = mo.range(%arg0, %arg1, %arg2) : (
     !mo.tensor<[], si32>, !mo.tensor<[], si32>, !mo.tensor<[], si32>) -> !mo.tensor<[5, 1], si32>
   mo.output %res : !mo.tensor<[5, 1], si32>
@@ -382,8 +382,8 @@ mo.graph @shape_of_rank_mismatch(%arg: !mo.tensor<[1, ?], f32>) -> !mo.tensor<[1
 
 // -----
 
-mo.graph @shape_of_dyn_rank_static_res(%arg: !mo.tensor<[?, ?], f32>) -> !mo.tensor<[?], si64> {
-  // expected-error@+1 {{input must have dynamic rank if result has unknown size}}
+mo.graph @shape_of_dynamic_result_size(%arg: !mo.tensor<[?, ?], f32>) -> !mo.tensor<[?], si64> {
+  // expected-error@+1 {{result must have a static size}}
   %res = mo.shape_of(%arg) : (!mo.tensor<[?, ?], f32>) -> !mo.tensor<[?], si64>
   mo.output %res : !mo.tensor<[?], si64>
 }
@@ -400,7 +400,7 @@ mo.graph @slice_non_vector_index(
   %stop : !mo.tensor<[2], si32>,
   %step : !mo.tensor<[2], si64>
 ) -> !mo.tensor<[8, 5], f32> {
-  // expected-error @below {{'mo.slice' op operand #1 must be rank 1 or unranked with integer or index elements, but got '!mo.tensor<[1, 2], si64>'}}
+  // expected-error @below {{'mo.slice' op operand #1 must be rank-1 tensor with indices, but got '!mo.tensor<[1, 2], si64>'}}
   %res = mo.slice(%input, %start, %stop, %step) : (
     !mo.tensor<[10, 10], f32>, !mo.tensor<[1, 2], si64>, !mo.tensor<[2], si32>, !mo.tensor<[2], si64>
   ) -> !mo.tensor<[8, 5], f32>
@@ -415,7 +415,7 @@ mo.graph @slice_f32_index(
   %stop : !mo.tensor<[2], f32>,
   %step : !mo.tensor<[2], si64>
 ) -> !mo.tensor<[8, 5], f32> {
-  // expected-error @below {{'mo.slice' op operand #2 must be rank 1 or unranked with integer or index elements, but got '!mo.tensor<[2], f32>'}}
+  // expected-error @below {{'mo.slice' op operand #2 must be rank-1 tensor with indices, but got '!mo.tensor<[2], f32>'}}
   %res = mo.slice(%input, %start, %stop, %step) : (
     !mo.tensor<[10, 10], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], f32>, !mo.tensor<[2], si64>
   ) -> !mo.tensor<[8, 5], f32>
@@ -501,7 +501,7 @@ mo.graph @transpose_invalid_perm_size_static(%input: !mo.tensor<[2, 3], f32>) ->
 // -----
 
 mo.graph @transpose_perm_size_dynamic(%input: !mo.tensor<[?, ?], f32>, %perm: !mo.tensor<[?], si64>) -> !mo.tensor<[?, ?], f32> {
-  // expected-error@+1 {{argument and result must be dynamically ranked if perm has unknown shape}}
+  // expected-error@+1 {{perm must have a static size}}
   %res = mo.transpose(%input, %perm) : (!mo.tensor<[?, ?], f32>, !mo.tensor<[?], si64>) -> !mo.tensor<[?, ?], f32>
   mo.output %res : !mo.tensor<[?, ?], f32>
 }
@@ -577,7 +577,7 @@ mo.graph @arg_nonzero_fp_result_type(%arg: !mo.tensor<[7, 7], f32>) -> !mo.tenso
 // -----
 
 mo.graph @arg_max_bad_rank(%arg: !mo.tensor<[7, 7], f32>) -> !mo.tensor<[7, 1, 1], si64> {
-  // expected-error@+1 {{'mo.reduce.arg_max' op input and output must either both have dynamic ranks or both have the same size static ranks}}
+  // expected-error@+1 {{'mo.reduce.arg_max' op input and output ranks must match}}
   %res = mo.reduce.arg_max(%arg) [axis = 0] : (!mo.tensor<[7, 7], f32>) -> !mo.tensor<[7, 1, 1], si64>
   mo.output %res : !mo.tensor<[7, 1, 1], si64>
 }
@@ -660,7 +660,7 @@ mo.graph @tile_2d_repeats(%input: !mo.tensor<[2, 3], f32>) -> !mo.tensor<[4, 3],
 // -----
 
 mo.graph @tile_repeats_size_dynamic(%input: !mo.tensor<[?, ?], f32>, %repeats: !mo.tensor<[?], si64>) -> !mo.tensor<[?, ?], f32> {
-  // expected-error@+1 {{argument and result must be dynamically ranked if repeats has unknown shape}}
+  // expected-error@+1 {{repeats must have a static size}}
   %res = mo.tile(%input, %repeats) : (!mo.tensor<[?, ?], f32>, !mo.tensor<[?], si64>) -> !mo.tensor<[?, ?], f32>
   mo.output %res : !mo.tensor<[?, ?], f32>
 }

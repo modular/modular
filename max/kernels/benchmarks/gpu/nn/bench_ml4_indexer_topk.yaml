@@ -1,0 +1,27 @@
+##===----------------------------------------------------------------------===##
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+##===----------------------------------------------------------------------===##
+
+# The deterministic indexer top-2048 of a 6144-wide MLA model at decode, per
+# TP8 rank, at 4, 8 and 32 query rows (1, 2 and 8 sequences with 3 draft
+# tokens) and 90k and 256k tokens of context. The row stride stays at the
+# captured maximum (262152) and `bound` sets the live length. The cluster arm
+# runs the cluster size the dispatch picks for each row count; the RESULT line
+# reports it as `cs`. Add `$cs: [N]` below to force a size.
+name: bench_ml4_indexer_topk
+file: $KERNEL_BENCHMARKS_ROOT/gpu/nn/bench_topk_det_decode.mojo
+
+params:
+- $rows: [4, 8, 32]
+  $N: [262152]
+  $K: [2048]
+  $bound: [90000, 262000]

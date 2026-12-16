@@ -47,9 +47,6 @@ static TensorType permuteDims(TensorType ty, ArrayRef<int64_t> perm) {
 
 static bool isStaticConcat(ConcatOp op) {
   auto inputType = op.getType();
-  if (!inputType.hasRank())
-    return false;
-
   uint64_t axis = normalizeAxis(op.getAxisAttr().getInt(), inputType.getRank());
   if (axis >= inputType.getRank())
     return false;
@@ -123,9 +120,6 @@ static std::optional<int64_t> findSqueezeAxis(MO::TensorType inputType,
 // dimension is statically known.
 static bool isStaticSplit(SplitOp op) {
   auto inputType = llvm::cast<TensorType>(op.getInput().getType());
-  if (!inputType.hasRank())
-    return false;
-
   int64_t axis = normalizeAxis(op.getAxisAttr().getInt(), inputType.getRank());
   if (!isStaticDimAttr(inputType.getDim(axis)))
     return false;
@@ -205,7 +199,7 @@ struct CommuteBroadcastWithFlatennedArgNonzero
 
     TensorValue inputVal = argNonzeroOp.getInput();
     TensorType inputTy = inputVal.getType();
-    if (!inputTy.hasRank() || inputTy.getRank() != 1)
+    if (inputTy.getRank() != 1)
       return rewriter.notifyMatchFailure(loc, "input is not rank-1");
 
     auto reshapeOp = inputVal.getDefiningOp<Static::ReshapeOp>();
@@ -214,10 +208,6 @@ struct CommuteBroadcastWithFlatennedArgNonzero
 
     TensorValue reshapeInput = reshapeOp.getInput();
     TensorType reshapeInputTy = reshapeInput.getType();
-    if (!reshapeInputTy.hasRank()) {
-      return rewriter.notifyMatchFailure(
-          loc, "preceding reshape has dynamic input rank");
-    }
 
     auto bcastOp = reshapeInput.getDefiningOp<Static::BroadcastToOp>();
     if (!bcastOp)
@@ -225,10 +215,6 @@ struct CommuteBroadcastWithFlatennedArgNonzero
 
     TensorValue bcastInput = bcastOp.getInput();
     TensorType bcastInputTy = bcastInput.getType();
-    if (!bcastInputTy.hasRank()) {
-      return rewriter.notifyMatchFailure(
-          loc, "preceding static bcast has dynamic input rank");
-    }
 
     // A rank-increasing broadcast is the exit condition.
     int64_t rankDiff =
@@ -511,11 +497,6 @@ struct SinkTransposeThroughStaticBroadcastToOpPattern
 
     MO::TensorType oldBroadcastResTy = op.getType();
     MO::TensorType transposeResTy = transposeOp.getType();
-    if (!oldBroadcastResTy.hasRank())
-      return rewriter.notifyMatchFailure(op, "broadcast shape is unranked");
-    if (!transposeResTy.hasRank())
-      return rewriter.notifyMatchFailure(op, "transpose shape is unranked");
-
     auto maybePermVec = tryGetConstantIntVector(cast<TensorValue>(perm));
     if (!maybePermVec.has_value())
       return rewriter.notifyMatchFailure(op, "permutation isn't constant");
@@ -610,10 +591,6 @@ struct SwimConcatThroughReshapeLikeOpsPattern
     for (Value operand : concatOp.getInputs()) {
       auto op = operand.getDefiningOp();
       auto reshapeLikeOp = dyn_cast<ReshapeOpType>(op);
-      if (!reshapeLikeOp.getType().hasRank()) {
-        return rewriter.notifyMatchFailure(concatOp,
-                                           "Reshape inputs must be ranked");
-      }
       reshapeOps.push_back(reshapeLikeOp);
       reshapeOperands.push_back(reshapeLikeOp.getInput());
       rewriter.pushOp(op);
@@ -777,10 +754,6 @@ struct SinkStaticReshapeLikeOpThroughBroadcastedElementwiseBinaryOp
     TensorType reshapedTensorTy = reshapedTensor.getType();
     TensorType elemwiseTensorTy = elemwiseTensor.getType();
     TensorType broadcastTensorTy = broadcastTensor.getType();
-    if (!reshapedTensorTy.hasRank() || !elemwiseTensorTy.hasRank() ||
-        !inputTensorTy.hasRank() || !broadcastTensorTy.hasRank())
-      return rewriter.notifyMatchFailure(
-          op, "Cannot prove correctness in case of dynamic rank.");
     size_t smallestRank =
         std::min(reshapedTensorTy.getRank(), elemwiseTensorTy.getRank());
     smallestRank = std::min(smallestRank, inputTensorTy.getRank());
@@ -1010,10 +983,6 @@ struct SinkSqueezeLikeReshapeThroughTranspose
     MO::TensorType inputType = reshapeOp.getInput().getType();
     MO::TensorType outputType = reshapeOp.getResult().getType();
 
-    if (!outputType.hasRank() || !inputType.hasRank())
-      return rewriter.notifyMatchFailure(op,
-                                         "Input/output ranks not fully known");
-
     auto maybeSqueezeIdx = findSqueezeAxis(inputType, outputType);
 
     if (!maybeSqueezeIdx)
@@ -1079,10 +1048,6 @@ struct RemoveExtraneousPaddingReshapeWithBroadcast
 
     TensorType reshapeInputTy = reshapeOp.getInput().getType();
     TensorType reshapeOutputTy = reshapeOp.getType();
-
-    if (!reshapeInputTy.hasRank() || !reshapeOutputTy.hasRank())
-      return rewriter.notifyMatchFailure(
-          reshapeOp, "Reshape is not statically ranked fully.");
 
     int64_t inputRank = reshapeInputTy.getRank();
     int64_t outputRank = reshapeOutputTy.getRank();
@@ -1371,7 +1336,7 @@ struct SinkSplitThroughElementwisePattern
     if (!isStaticSplit(op) ||
         !allResultsAreUniquelyUsedBy<ElementWiseUnary, ElementWiseBinary>(op)) {
       return rewriter.notifyMatchFailure(
-          op, "Split op must be statically ranked and have one use and one "
+          op, "Split op must split a static axis and have one use and one "
               "user per result");
     }
 
@@ -1569,8 +1534,8 @@ struct SinkSplitThroughStaticReshapeLikeOpsPattern
                              DeviceAwareRewriter &rewriter) const override {
     if (!isStaticSplit(op) || !allResultsAreUniquelyUsedBy<ReshapeOpType>(op)) {
       return rewriter.notifyMatchFailure(
-          op, "Split op must be statically ranked, operate on last statically "
-              "known axis and have one use and one user per result");
+          op, "Split op must split a static axis and have one use and one "
+              "user per result");
     }
 
     auto resultTypes = op->getResultTypes();
@@ -1745,9 +1710,6 @@ struct SwimStaticReshapeLikeOpsThroughSliceOp
     auto inputType = llvm::cast<TensorType>(op.getInput().getType());
     auto sliceType = llvm::cast<TensorType>(op.getResult().getType());
     auto reshapeType = reshapeOp.getType();
-
-    if (!inputType.hasRank() || !sliceType.hasRank() || !reshapeType.hasRank())
-      return rewriter.notifyMatchFailure(op, "Types must be ranked");
 
     int64_t sliceAxis = -1;
     int64_t differentDimensions = 0;
@@ -1941,9 +1903,6 @@ struct SinkBroadcastsThroughReduction
       return rewriter.notifyMatchFailure(loc, "Not preceded by broadcast.");
 
     auto bcastOpInput = bcastOp.getInput();
-    if (!bcastOpInput.getType().hasRank() || !bcastOp.getType().hasRank())
-      return rewriter.notifyMatchFailure(
-          loc, "BCast to be statically ranked to work.");
 
     std::optional<int64_t> axisOr = op.getReductionAxis();
     if (!axisOr)
@@ -2123,9 +2082,6 @@ struct SinkBroadcastsThroughLinalgBandPartOp
                              DeviceAwareRewriter &rewriter) const override {
     Location loc = op->getLoc();
     MO::TensorType resTy = op.getType();
-    if (!resTy.hasRank())
-      return rewriter.notifyMatchFailure(loc, "not statically ranked");
-
     MO::TensorValue inputVal = op.getInput();
     auto bcastOp = inputVal.getDefiningOp<MO::Static::BroadcastToOp>();
     if (!bcastOp)
@@ -2133,9 +2089,6 @@ struct SinkBroadcastsThroughLinalgBandPartOp
 
     MO::TensorValue bcastInput = bcastOp.getInput();
     MO::TensorType bcastInputTy = bcastInput.getType();
-    if (!bcastInputTy.hasRank())
-      return rewriter.notifyMatchFailure(
-          loc, "preceding broadcast has unranked input");
 
     MO::TensorType inputTy = inputVal.getType();
     SmallVector<TypedAttr> newBcastResDims;

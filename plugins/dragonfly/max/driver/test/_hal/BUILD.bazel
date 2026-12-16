@@ -1,0 +1,198 @@
+load("//bazel:api.bzl", "mojo_test")
+load("//plugins/dragonfly/bazel:dragonfly_image.bzl", "DRAGONFLY_CONTAINER_IMAGE")
+
+package(default_visibility = ["//visibility:private"])
+
+mojo_test(
+    name = "test_ai100.mojo.test",
+    srcs = ["test_ai100.mojo"],
+    # Host-only: no device constraint, so it runs on the host in every
+    # Dragonfly configuration, with or without the HAL `DeviceContext`.
+    deps = [
+        "//max:max_mojo",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+        "@mojo//:std",
+    ],
+)
+
+mojo_test(
+    name = "test_execute.mojo.test",
+    srcs = ["test_execute.mojo"],
+    data = [
+        "//plugins/dragonfly/Target:DragonflyPlugin.so",
+        "//plugins/dragonfly/Target:increment_kernel",
+    ],
+    env = {
+        # Outside --config=hal-device-context the toolchain's
+        # MODULAR_DRIVER_PLUGINS names the legacy plugin.
+        "DRAGONFLY_HAL_DRIVER_PLUGIN": "qaic@$(rootpath //plugins/dragonfly/Target:DragonflyPlugin.so)",
+        "DRAGONFLY_TEST_KERNEL": "$(rootpath //plugins/dragonfly/Target:increment_kernel)",
+    },
+    # Only the compile needs the SDK, so its exec group runs in the SDK image;
+    # `target_compatible_with` alone sends the test to a device host.
+    exec_properties = {
+        "mojo_compile.container-image": DRAGONFLY_CONTAINER_IMAGE,
+    },
+    tags = [
+        "no-sandbox",
+        "qaic",
+    ],
+    target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
+    deps = [
+        "//max:max_mojo",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+        "@mojo//:std",
+    ],
+)
+
+mojo_test(
+    name = "test_same_name_kernels.mojo.test",
+    srcs = ["test_same_name_kernels.mojo"],
+    data = [
+        "//plugins/dragonfly/Target:DragonflyPlugin.so",
+        "//plugins/dragonfly/Target:increment_kernel",
+        "//plugins/dragonfly/Target:increment_kernel_step2",
+    ],
+    env = {
+        # Outside --config=hal-device-context the toolchain's
+        # MODULAR_DRIVER_PLUGINS names the legacy plugin.
+        "DRAGONFLY_HAL_DRIVER_PLUGIN": "qaic@$(rootpath //plugins/dragonfly/Target:DragonflyPlugin.so)",
+        "DRAGONFLY_TEST_KERNEL": "$(rootpath //plugins/dragonfly/Target:increment_kernel)",
+        "DRAGONFLY_TEST_KERNEL_STEP2": "$(rootpath //plugins/dragonfly/Target:increment_kernel_step2)",
+    },
+    # Only the compile needs the SDK, so its exec group runs in the SDK image;
+    # `target_compatible_with` alone sends the test to a device host.
+    exec_properties = {
+        "mojo_compile.container-image": DRAGONFLY_CONTAINER_IMAGE,
+    },
+    tags = [
+        "no-sandbox",
+        "qaic",
+    ],
+    target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
+    deps = [
+        "//max:max_mojo",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+        "@mojo//:std",
+    ],
+)
+
+mojo_test(
+    name = "test_thread_masks.mojo.test",
+    srcs = ["test_thread_masks.mojo"],
+    # Host-only, like `test_ai100.mojo.test`.
+    deps = [
+        "//max:max_mojo",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+        "@mojo//:std",
+    ],
+)
+
+mojo_test(
+    name = "test_read_only_slots.mojo.test",
+    srcs = ["test_read_only_slots.mojo"],
+    # Host-only, like `test_ai100.mojo.test`.
+    deps = [
+        "//max:layout",
+        "//max:max_mojo",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
+        "@mojo//:std",
+    ],
+)
+
+# Launches through the HAL `DeviceContext`, whose plugin the toolchain names
+# only under --config=hal-device-context.
+mojo_test(
+    name = "test_launch_config.mojo.test",
+    srcs = ["test_launch_config.mojo"],
+    exec_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
+    exec_group_compatible_with = {
+        "mojo_compile": ["//plugins/dragonfly:has_dragonfly"],
+    },
+    tags = [
+        "no-sandbox",
+        "qaic",
+    ],
+    target_compatible_with = select({
+        "//plugins/dragonfly:hal_device_context_dragonfly": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//max:layout",
+        "//max:max_mojo",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
+        "@mojo//:std",
+    ],
+)
+
+# Launches through the typed HAL `Queue.execute` on the HAL `DeviceContext`'s
+# context, whose plugin the toolchain names only under
+# --config=hal-device-context.
+mojo_test(
+    name = "test_typed_execute.mojo.test",
+    srcs = ["test_typed_execute.mojo"],
+    exec_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
+    exec_group_compatible_with = {
+        "mojo_compile": ["//plugins/dragonfly:has_dragonfly"],
+    },
+    tags = [
+        "no-sandbox",
+        "qaic",
+    ],
+    target_compatible_with = select({
+        "//plugins/dragonfly:hal_device_context_dragonfly": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//max:layout",
+        "//max:max_mojo",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
+        "@mojo//:std",
+    ],
+)
+
+# The shared typed `Queue.execute` kernel suites from //MLRT/test/Driver/HAL,
+# on dragonfly's own execution config. The plugin path travels in
+# `MODULAR_HAL_TEST_DRIVER_PLUGINS` for the reason `test_execute.mojo.test`
+# gives.
+[
+    mojo_test(
+        name = src + ".test",
+        srcs = [
+            "//MLRT/test/Driver/HAL:" + src,
+            "//MLRT/test/Driver/HAL:ukl_test_support.mojo",
+            src.replace(".mojo", "_main.mojo"),
+        ],
+        data = ["//plugins/dragonfly/Target:DragonflyPlugin.so"],
+        env = {
+            "MODULAR_HAL_TEST_DRIVER_PLUGINS": "qaic@$(rootpath //plugins/dragonfly/Target:DragonflyPlugin.so)",
+        },
+        exec_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
+        exec_group_compatible_with = {
+            "mojo_compile": ["//plugins/dragonfly:has_dragonfly"],
+        },
+        main = src.replace(".mojo", "_main.mojo"),
+        tags = [
+            "no-sandbox",
+            "qaic",
+        ],
+        # Dragonfly's execution config TypeDict has no aic200 entry yet.
+        target_compatible_with = select({
+            "//plugins/dragonfly:qaic_arch_aic200": ["@platforms//:incompatible"],
+            "//conditions:default": ["//plugins/dragonfly:has_dragonfly"],
+        }),
+        deps = [
+            "//max:layout",
+            "//max:max_mojo",
+            "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+            "@mojo//:std",
+        ],
+    )
+    for src in [
+        "test_e2e_driver_ukl.mojo",
+        "test_gpt2_kernels_ukl.mojo",
+    ]
+]

@@ -37,7 +37,6 @@ from max.pipelines.lib.interfaces.arch_config import (
 )
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.registration_draft import DraftRegistration
-from max.pipelines.speculative import DrafterExport
 from transformers import AutoConfig
 from typing_extensions import Self
 
@@ -192,37 +191,12 @@ def _accepts_target(target: SupportedArchitecture) -> bool:
     return target.modules.get(GraphRole.DECODER) is Qwen3_5Decoder
 
 
-def _drafter_export(
-    context: ModelLoadContext, config: DSpineModuleConfig
-) -> DrafterExport:
-    """Records the draft checkpoint a built graph baked in, for the sidecar."""
-    draft_model = context.pipeline_config.draft_model
-    if draft_model is None:
-        raise ValueError("The drafter requires a draft model checkpoint.")
-    paths = draft_model.resolved_weight_paths()
-    if not paths:
-        raise ValueError(
-            "The drafter checkpoint resolves no weight files to record."
-        )
-    speculative = context.pipeline_config.speculative
-    if speculative is None:
-        raise ValueError("The drafter exports only beside a speculative graph.")
-    return DrafterExport(
-        directory=paths[0].parent,
-        target_layer_ids=list(config.target_layer_ids),
-        num_speculative_tokens=speculative.draft_width,
-        spec_block_size=config.block_size,
-    )
-
-
 dspine_draft_registration = DraftRegistration[DSpineDraft, DSpineModuleConfig](
     pairs_with=_accepts_target,
     method="dspine",
     configure=configure_dspine_draft,
     create_config_aware_proposer=dspine_proposer,
     shared_modules=("embed_tokens", "lm_head"),
-    drafter_export=_drafter_export,
-    export_requires_checkpoint_width=True,
     registered_only=True,
     state_pool_dtype=DType.float32,
     separate_checkpoint_drafter=True,

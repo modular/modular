@@ -136,6 +136,8 @@ const char *LIT::getContextMessage(ExprContext context) {
     return " in conforms_to";
   case EC_FunctionsInModule:
     return " in __functions_in_module";
+  case EC_BindDeviceFnFromHostTypes:
+    return " in __bind_device_fn_from_host_types";
   case EC_PyBindGen:
     return " in Python binding generation";
   case EC_MergeWith:

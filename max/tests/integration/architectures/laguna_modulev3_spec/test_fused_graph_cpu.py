@@ -184,7 +184,6 @@ def test_the_adapters_refuse_a_target_they_cannot_read() -> None:
     draft_config = DFlashLagunaDraftConfig(
         module=cast(Any, SimpleNamespace(num_target_layers=5)),
         sampleable_vocab_size=SAMPLEABLE,
-        drafter_export=cast(Any, None),
     )
     with pytest.raises(ValueError, match="trained against 5 target layers"):
         verify(target, None, ReturnHiddenStates.SELECTED_LAYERS, draft_config)

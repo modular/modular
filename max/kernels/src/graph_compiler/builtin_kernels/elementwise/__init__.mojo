@@ -56,8 +56,7 @@ from extensibility import (
     ElementwiseUnaryOp,
 )
 from layout import (
-    Coord,
-    Idx,
+    coord,
     DefaultEngine,
     ImmTileTensor,
     MutTileTensor,
@@ -66,6 +65,7 @@ from layout import (
 )
 from layout.layout import TensorLayout
 from std.logger import Logger
+from std.memory import AddressSpace
 
 comptime logger = Logger()
 
@@ -80,9 +80,14 @@ def _elementwise_tile[
     dtype: DType,
     LayoutType: TensorLayout,
     Engine: TensorEngine = DefaultEngine[element_width=1],
+    address_space: AddressSpace = AddressSpace.generic,
 ](
-    lhs: MutTileTensor[dtype, LayoutType, _, Engine=Engine],
-    rhs: ImmTileTensor[dtype, LayoutType, _, Engine=Engine],
+    lhs: MutTileTensor[
+        dtype, LayoutType, _, Engine=Engine, address_space=address_space
+    ],
+    rhs: ImmTileTensor[
+        dtype, LayoutType, _, Engine=Engine, address_space=address_space
+    ],
 ) -> type_of(lhs):
     """Naive in-place element-wise binary op over two statically-shaped tiles.
 
@@ -102,10 +107,10 @@ def _elementwise_tile[
     comptime num_elements = LayoutType.static_product
 
     comptime for i in range(num_elements):
-        var lhs_val = lhs.load[alignment=align_of[dtype]()](Coord(Idx[i]))
-        var rhs_val = rhs.load[alignment=align_of[dtype]()](Coord(Idx[i]))
+        var lhs_val = lhs.load[alignment=align_of[dtype]()](coord[i])
+        var rhs_val = rhs.load[alignment=align_of[dtype]()](coord[i])
         lhs.store[alignment=align_of[dtype]()](
-            Coord(Idx[i]),
+            coord[i],
             Op.elementwise[dtype, element_size](lhs_val, rhs_val),
         )
     return lhs
@@ -127,9 +132,19 @@ struct Add(ElementwiseBinaryOp):
         dtype: DType,
         LayoutType: TensorLayout,
         Engine: TensorEngine = DefaultEngine[element_width=1],
+        address_space: AddressSpace = AddressSpace.generic,
     ](
-        lhs: TileTensor[mut=True, dtype, LayoutType, _, Engine=Engine],
-        rhs: TileTensor[dtype, LayoutType, _, Engine=Engine],
+        lhs: TileTensor[
+            mut=True,
+            dtype,
+            LayoutType,
+            _,
+            Engine=Engine,
+            address_space=address_space,
+        ],
+        rhs: TileTensor[
+            dtype, LayoutType, _, Engine=Engine, address_space=address_space
+        ],
     ) -> type_of(lhs):
         """Element-wise add two tiles in place into `lhs`; see `_elementwise_tile`.
 
@@ -137,14 +152,15 @@ struct Add(ElementwiseBinaryOp):
             dtype: The element type of the operands and the returned tile.
             LayoutType: The static memory layout shared by both tiles.
             Engine: The storage policy of the operand tiles.
+            address_space: The address space of the operand tiles.
 
         Args:
             lhs: Left operand tile; also the in-place result and return value.
             rhs: Right operand tile of the element-wise sum.
         """
-        return _elementwise_tile[Self, dtype, LayoutType, Engine](
-            lhs, rhs.as_imm()
-        )
+        return _elementwise_tile[
+            Self, dtype, LayoutType, Engine, address_space
+        ](lhs, rhs.as_imm())
 
 
 @extensibility.register("mo.sub")
@@ -175,9 +191,19 @@ struct Mul(ElementwiseBinaryOp):
         dtype: DType,
         LayoutType: TensorLayout,
         Engine: TensorEngine = DefaultEngine[element_width=1],
+        address_space: AddressSpace = AddressSpace.generic,
     ](
-        lhs: TileTensor[mut=True, dtype, LayoutType, _, Engine=Engine],
-        rhs: TileTensor[dtype, LayoutType, _, Engine=Engine],
+        lhs: TileTensor[
+            mut=True,
+            dtype,
+            LayoutType,
+            _,
+            Engine=Engine,
+            address_space=address_space,
+        ],
+        rhs: TileTensor[
+            dtype, LayoutType, _, Engine=Engine, address_space=address_space
+        ],
     ) -> type_of(lhs):
         """Element-wise multiply two tiles in place into `lhs`; see `_elementwise_tile`.
 
@@ -185,14 +211,15 @@ struct Mul(ElementwiseBinaryOp):
             dtype: The element type of the operands and the returned tile.
             LayoutType: The static memory layout shared by both tiles.
             Engine: The storage policy of the operand tiles.
+            address_space: The address space of the operand tiles.
 
         Args:
             lhs: Left operand tile; also the in-place result and return value.
             rhs: Right operand tile of the element-wise product.
         """
-        return _elementwise_tile[Self, dtype, LayoutType, Engine](
-            lhs, rhs.as_imm()
-        )
+        return _elementwise_tile[
+            Self, dtype, LayoutType, Engine, address_space
+        ](lhs, rhs.as_imm())
 
 
 @extensibility.register("mo.div")
@@ -365,6 +392,51 @@ struct Cast(ElementwiseUnaryMixedOp):
     ](x: SIMD[dtype, width]) -> SIMD[out_dtype, width]:
         return x.cast[out_dtype]()
 
+    @staticmethod
+    def elementwise[
+        dtype: DType,
+        out_dtype: DType,
+        LayoutType: TensorLayout,
+        Engine: TensorEngine = DefaultEngine[element_width=1],
+        address_space: AddressSpace = AddressSpace.generic,
+    ](
+        dst: MutTileTensor[
+            out_dtype,
+            LayoutType,
+            _,
+            Engine=Engine,
+            address_space=address_space,
+        ],
+        src: TileTensor[
+            dtype, LayoutType, _, Engine=Engine, address_space=address_space
+        ],
+    ) -> type_of(dst):
+        """Converts `src` element-wise into `dst`, which it returns.
+
+        With `out_dtype == dtype` this copies `src` into `dst`.
+
+        Parameters:
+            dtype: The element type of the source tile.
+            out_dtype: The element type of the destination tile.
+            LayoutType: The static memory layout shared by both tiles.
+            Engine: The storage policy of both tiles.
+            address_space: The address space of both tiles.
+
+        Args:
+            dst: The destination tile receiving the converted values.
+            src: The source tile to convert.
+        """
+        comptime assert (
+            LayoutType.shape_known
+        ), "elementwise(TileTensor) requires a statically known layout"
+
+        comptime for element in range(LayoutType.static_product):
+            var value = src.load[alignment=align_of[dtype]()](coord[element])
+            dst.store[alignment=align_of[out_dtype]()](
+                coord[element], value.cast[out_dtype]()
+            )
+        return dst
+
 
 @extensibility.register("mo.negative")
 struct Negative(ElementwiseUnaryOp):
@@ -394,7 +466,12 @@ struct ReLU(ElementwiseUnaryOp):
         dtype: DType,
         LayoutType: TensorLayout,
         Engine: TensorEngine = DefaultEngine[element_width=1],
-    ](x: TileTensor[dtype, LayoutType, _, Engine=Engine]) -> type_of(x):
+        address_space: AddressSpace = AddressSpace.generic,
+    ](
+        x: TileTensor[
+            dtype, LayoutType, _, Engine=Engine, address_space=address_space
+        ]
+    ) -> type_of(x):
         # TODO(GEX-3799): implement TileTensor element-wise relu.
         return x
 

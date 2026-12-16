@@ -20,6 +20,8 @@ it. `--legacy` serves every model on the legacy server.
 | DFlashKimiK25DraftModel                        | text_generation       | python | standard server handling | DFlashKimiK25DraftModel registers no decoder graph by role, which max export needs                |
 | DFlashLagunaForCausalLM                        | text_generation       | python | standard server handling | DFlashLagunaForCausalLM registers no decoder graph by role, which max export needs                |
 | DFlashMiMoV2DraftModel                         | text_generation       | python | standard server handling | DFlashMiMoV2DraftModel registers no decoder graph by role, which max export needs                 |
+| DFlyDeepseekV41DraftModel_ModuleV3             | text_generation       | python | standard server handling | DFlyDeepseekV41DraftModel_ModuleV3 registers no decoder graph by role, which max export needs     |
+| DFlyGlm53DraftModel_ModuleV3                   | text_generation       | python | standard server handling | DFlyGlm53DraftModel_ModuleV3 registers no decoder graph by role, which max export needs           |
 | DFlyHYV4FlashDraftModel                        | text_generation       | python | standard server handling | DFlyHYV4FlashDraftModel registers no decoder graph by role, which max export needs                |
 | DFlyHYV4VLDraftModel                           | text_generation       | python | standard server handling | DFlyHYV4VLDraftModel registers no decoder graph by role, which max export needs                   |
 | DSparkDeepseekV41DraftModel                    | text_generation       | python | standard server handling | DSparkDeepseekV41DraftModel registers no decoder graph by role, which max export needs            |
@@ -32,7 +34,6 @@ it. `--legacy` serves every model on the legacy server.
 | DeepseekV2ForCausalLM_ModuleV3                 | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | DeepseekV32ForCausalLM                         | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | DeepseekV32ForCausalLM_ModuleV3                | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| DeepseekV3ForCausalLM                          | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | DeepseekV3ForCausalLMNextN                     | text_generation       | python | standard server handling | DeepseekV3ForCausalLMNextN registers no decoder graph by role, which max export needs             |
 | DeepseekV3ForCausalLM_ModuleV3                 | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | DeepseekV41ForCausalLM                         | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
@@ -40,6 +41,7 @@ it. `--legacy` serves every model on the legacy server.
 | DeepseekV4ForCausalLM_ModuleV3                 | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | DiffusionGemmaForBlockDiffusion                | text_generation       | python | standard server handling | the Mach worker does not serve block diffusion yet                                                |
 | Eagle3DeepseekV3DraftModel                     | text_generation       | python | standard server handling | Eagle3DeepseekV3DraftModel registers no decoder graph by role, which max export needs             |
+| Eagle3DraftModel_ModuleV3                      | text_generation       | python | standard server handling | Eagle3DraftModel_ModuleV3 registers no decoder graph by role, which max export needs              |
 | Eagle3MHADeepseekV3DraftModel                  | text_generation       | python | standard server handling | Eagle3MHADeepseekV3DraftModel registers no decoder graph by role, which max export needs          |
 | ErgoForCausalLM_ModuleV3                       | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | FlintForCausalLM_ModuleV3                      | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
@@ -56,7 +58,6 @@ it. `--legacy` serves every model on the legacy server.
 | Gemma4UnifiedForConditionalGeneration_ModuleV3 | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Glm5NextForConditionalGeneration_ModuleV3      | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach                                                                                 |
 | GlmMoeDsaForCausalLM                           | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| GptOssForCausalLM                              | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | GptOssForCausalLM_ModuleV3                     | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | GraniteForCausalLM                             | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | GraniteForCausalLM_ModuleV3                    | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
@@ -64,7 +65,6 @@ it. `--legacy` serves every model on the legacy server.
 | HYV4FlashForConditionalGeneration_ModuleV3     | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach                                                                                 |
 | HYV4ForCausalLM_ModuleV3                       | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach                                                                                 |
 | HYV4VLForConditionalGeneration_ModuleV3        | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach                                                                                 |
-| Idefics3ForConditionalGeneration               | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Idefics3ForConditionalGeneration_ModuleV3      | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Ideogram4Pipeline                              | pixel_generation      | python | standard server handling | the Mach worker serves text generation, not pixel_generation                                      |
 | Inkling2DSparkDraftModel_ModuleV3              | text_generation       | python | standard server handling | Inkling2DSparkDraftModel_ModuleV3 registers no decoder graph by role, which max export needs      |
@@ -93,7 +93,6 @@ it. `--legacy` serves every model on the legacy server.
 | LlamaForCausalLMEagle                          | text_generation       | python | standard server handling | LlamaForCausalLMEagle registers no decoder graph by role, which max export needs                  |
 | LlamaForCausalLMEagle3                         | text_generation       | python | standard server handling | LlamaForCausalLMEagle3 registers no decoder graph by role, which max export needs                 |
 | LlamaForCausalLM_ModuleV3                      | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| LlavaForConditionalGeneration                  | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | LlavaForConditionalGeneration_ModuleV3         | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | MPNetForMaskedLM                               | embeddings_generation | python | standard server handling | the Mach worker serves text generation, not embeddings_generation                                 |
 | MPNetForMaskedLM_ModuleV3                      | embeddings_generation | python | standard server handling | the Mach worker serves text generation, not embeddings_generation                                 |

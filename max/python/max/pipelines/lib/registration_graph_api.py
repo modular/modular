@@ -901,16 +901,7 @@ def graph_api_pipeline_model(
     if hasattr(decoder_cls, "state_store"):
         bases = (RequestStateMixin, *bases)
     name = f"{decoder_cls.__name__}PipelineModel"
-    layout = (
-        config.ep_dispatch_token_layout
-        if issubclass(config, ExpertParallelDeploymentConfig)
-        else None
-    )
-    exporter_attrs = (
-        {} if layout is None else {"ep_dispatch_token_layout": layout}
-    )
     namespace: dict[str, Any] = {
-        **exporter_attrs,
         "__module__": __name__,
         "__qualname__": name,
         "_registration": registration,

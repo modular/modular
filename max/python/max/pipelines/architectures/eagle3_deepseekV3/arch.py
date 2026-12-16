@@ -19,7 +19,7 @@ from max.pipelines.context import TextContext
 from max.pipelines.lib import SupportedArchitecture, TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
 
-from ..deepseekV3.model_config import DeepseekV3Config
+from ..deepseekV3_common.model_config import DeepseekV3Config
 from ..kimik2_5.weight_adapters import (
     convert_eagle3_draft_state_dict,
     convert_llama_eagle3_draft_state_dict,

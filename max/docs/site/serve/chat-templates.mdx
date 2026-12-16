@@ -33,11 +33,6 @@ custom chat templates. To check, look for a `chat_template` argument in the
 tokenizer's constructor. If the argument is missing, the tokenizer ignores the
 flag.
 
-Additionally, some models, such as Gemma 4, require parts of their original chat
-template to be preserved. If the server fails to start with your custom
-template, start with a copy of the model's original template or try the
-`--legacy` flag.
-
 ## How chat templates work
 
 Chat models are typically trained on conversations that use a specific

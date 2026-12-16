@@ -25,9 +25,10 @@ from std.random import seed
 
 from max.gpu.host import DeviceContext
 from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
     KVCacheStaticParams,
+    PagedKVCacheCollection,
 )
+from kv_cache_test_utils import padded_lut_cols
 from layout import Idx, row_major
 from layout._fillers import random
 from layout._host_device_tile_tensor import HostDeviceTileTensor
@@ -47,6 +48,8 @@ def test_decode_with_sink[
     comptime layer_idx = 1
     comptime head_size = kv_params.head_size
     comptime group = num_q_heads // kv_params.num_heads
+    # One page per sequence, large enough for every cache length below.
+    comptime page_size = 512
 
     print(
         t"decode sink: heads= {num_q_heads} kv_heads="
@@ -56,6 +59,7 @@ def test_decode_with_sink[
 
     var total_length = 1
     var max_context = cache_len + 1
+    assert max_context <= page_size, "the context must fit in one page"
     var q_layout = row_major(total_length, Idx[num_q_heads], Idx[head_size])
 
     var row_offsets = HostDeviceTileTensor[.uint32](row_major(Int64(2)), ctx)
@@ -79,9 +83,9 @@ def test_decode_with_sink[
     var kv_block = HostDeviceTileTensor[dtype](
         row_major(
             Int64(num_blocks),
-            Int64(2),
+            Idx[2],
             Int64(num_layers),
-            Int64(max_context),
+            Idx[page_size],
             Idx[kv_params.num_heads],
             Idx[head_size],
         ),
@@ -90,12 +94,20 @@ def test_decode_with_sink[
     random(kv_block.host_tensor())
     kv_block.to_device()
 
-    var lookup_table = HostDeviceTileTensor[.uint32](row_major(Int64(1)), ctx)
-    lookup_table.host_tensor()[0] = 0
+    var lookup_table = HostDeviceTileTensor[.uint32](
+        row_major(Int64(1), Int64(padded_lut_cols(1))), ctx
+    )
+    _ = lookup_table.host_tensor().fill(0)
     lookup_table.to_device()
 
-    comptime Collection = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
+    comptime Collection = PagedKVCacheCollection[
+        dtype,
+        kv_params,
+        page_size,
+        MutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
+        MutAnyOrigin,
     ]
     var kv_collection = Collection(
         kv_block.device_tensor().as_unsafe_any_origin(),

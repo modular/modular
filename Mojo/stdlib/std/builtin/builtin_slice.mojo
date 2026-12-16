@@ -189,7 +189,7 @@ struct Slice(
 
     @inline(.always)
     def __eq__(self, other: Self) -> Bool:
-        """Compare this slice to the other.
+        """Compares this slice to the other.
 
         Args:
             other: The slice to compare to.

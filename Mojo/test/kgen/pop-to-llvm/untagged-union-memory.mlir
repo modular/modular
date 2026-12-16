@@ -23,7 +23,7 @@ kgen.func @stack_two(%value: !kgen.untagged_union<simd<4, si64>, struct<(i64, i6
 
 // CHECK-LABEL: define internal void @array_stack(
 // CHECK: alloca [2 x { { [4 x i64], i64 }, [24 x i8] }], i64 1, align 32
-// CHECK: getelementptr inbounds [2 x { { [4 x i64], i64 }, [24 x i8] }], {{.*}}, i32 0, i32 1
+// CHECK: getelementptr inbounds i8, {{.*}}, i64 64
 // CHECK: store { [4 x i64], i64 } {{.*}}, align 32
 kgen.func @array_stack(%value: !kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i64, i64, i64)>>) {
  %p = pop.stack_allocation 1 x !pop.array<2, !kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i64, i64, i64)>>>
@@ -57,7 +57,7 @@ kgen.func @global_array(%value: !kgen.untagged_union<simd<4, si64>, struct<(i64,
 }
 
 // CHECK-LABEL: define internal ptr @offset_one(
-// CHECK: getelementptr inbounds { { [4 x i64], i64 }, [24 x i8] }, {{.*}}, i32 1
+// CHECK: getelementptr inbounds i8, {{.*}}, i64 64
 kgen.func @offset_one(%p: !kgen.pointer<!kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i64, i64, i64)>>>) -> !kgen.pointer<!kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i64, i64, i64)>>> {
  %one = index.constant 1
  %offidx = pop.cast_from_builtin %one : index to !kgen.scalar<index>
@@ -66,7 +66,7 @@ kgen.func @offset_one(%p: !kgen.pointer<!kgen.untagged_union<simd<4, si64>, stru
 }
 
 // CHECK-LABEL: define internal ptr @array_gep(
-// CHECK: getelementptr inbounds [2 x { { [4 x i64], i64 }, [24 x i8] }], {{.*}}, i32 0, i32 1
+// CHECK: getelementptr inbounds i8, {{.*}}, i64 64
 kgen.func @array_gep(%p: !kgen.pointer<!pop.array<2, !kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i64, i64, i64)>>>>) -> !kgen.pointer<!kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i64, i64, i64)>>> {
  %one = index.constant 1
  %gepidx = pop.cast_from_builtin %one : index to !kgen.scalar<index>
@@ -100,7 +100,7 @@ kgen.func @global_initialized_symbol() {
 
 // CHECK-LABEL: define internal void @heap(
 // CHECK: call ptr @KGEN_CompilerRT_AlignedAlloc(i64 32, i64 128)
-// CHECK: getelementptr inbounds { { [4 x i64], i64 }, [24 x i8] }, {{.*}}, i32 1
+// CHECK: getelementptr inbounds i8, {{.*}}, i64 64
 // CHECK: store { [4 x i64], i64 } {{.*}}, align 32
 // CHECK: store { [4 x i64], i64 } {{.*}}, align 32
 kgen.func @heap(%value: !kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i64, i64, i64)>>) {
@@ -117,14 +117,14 @@ kgen.func @heap(%value: !kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i6
 }
 
 // CHECK-LABEL: define internal ptr @enum_field(
-// CHECK: getelementptr { { [4 x i64], i64 }, i8, [23 x i8] }, {{.*}}, i32 0, i32 1
+// CHECK: getelementptr i8, {{.*}}, i64 40
 kgen.func @enum_field(%p: !kgen.pointer<struct<(!kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i64, i64, i64)>>, i8)>>) -> !kgen.pointer<i8> {
  %q = kgen.struct.gep %p[1] : <struct<(!kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i64, i64, i64)>>, i8)>>
  hlcf.return %q : !kgen.pointer<i8>
 }
 
 // CHECK-LABEL: define internal ptr @enum_field_24(
-// CHECK: getelementptr { { [2 x i64], i64 }, i8 }, {{.*}}, i32 0, i32 1
+// CHECK: getelementptr i8, {{.*}}, i64 24
 kgen.func @enum_field_24(%p: !kgen.pointer<struct<(!kgen.untagged_union<simd<2, si64>, struct<(i64, i64, i64)>>, i8)>>) -> !kgen.pointer<i8> {
  %q = kgen.struct.gep %p[1] : <struct<(!kgen.untagged_union<simd<2, si64>, struct<(i64, i64, i64)>>, i8)>>
  hlcf.return %q : !kgen.pointer<i8>

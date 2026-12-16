@@ -426,6 +426,11 @@ def _select(
     )
 
 
+# The block groups whose layer selects compressed entries; every other
+# group publishes nothing a drafter could read.
+SELECTING_GROUPS = ("full_r2", "full_r1_cand", "reindex_r1")
+
+
 class DecoderLayer(Module[..., Any]):
     """One trunk layer; layers of one block group share one subgraph body.
 
@@ -462,12 +467,16 @@ class DecoderLayer(Module[..., Any]):
         self.layer_id = layer
         self.group = block_group(config, layer)
         self.plan = layer_plan(config, layer)
+        self.compress_ratio = info.compress_ratio
         self.hc_mult = config.hc_mult
         # The mHC gate RMS shares the checkpoint's ``rms_norm_eps`` with
         # the norms; the fused step would otherwise default it.
         self.norm_eps = config.rms_norm_eps
         self.mesh = mesh
         self.data_parallel = data_parallel
+        # Set by a consumer around a pass that wants this layer's
+        # selections, else ``None``.
+        self.selection_capture: list[Tensor] | None = None
         h = config.hidden_size
         mix = (2 + config.hc_mult) * config.hc_mult
 
@@ -542,7 +551,7 @@ class DecoderLayer(Module[..., Any]):
         comp_indices: Tensor | None = None
         produced: list[Tensor] = []
         plan = self.plan
-        selects = group in ("full_r2", "full_r1_cand", "reindex_r1")
+        selects = group in SELECTING_GROUPS
         # One stacked projection for the whole site: the query path and,
         # where this layer selects, the indexer's qr both read it, so the
         # layer traces exactly one project call.
@@ -574,6 +583,11 @@ class DecoderLayer(Module[..., Any]):
             produced = [comp_indices]
             if pool is not None:
                 produced.append(pool)
+            # A consumer that planted a capture list reads this layer's
+            # selection; with none planted the pass is unchanged.
+            capture = self.selection_capture
+            if capture is not None:
+                capture.append(comp_indices)
             # One list per selection group: the window part is the window
             # leaf's layer-0 slots and the compressed part this layer's
             # selection, which every reuse layer of the group reads.

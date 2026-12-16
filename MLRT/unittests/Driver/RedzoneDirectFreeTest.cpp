@@ -19,6 +19,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "TestUtils.h"
 
@@ -39,7 +40,7 @@ TEST(RedzoneDirectFreeTest, CpuFreeReturnsUnshiftedPointer) {
   // Large enough that tcmalloc serves it from the page heap, which aborts on
   // a pointer that is not the start of an allocation. A small allocation with
   // a shifted pointer is freed without a diagnostic.
-  MemoryManagerFreeList &freeList = ctx->freeList();
+  MemoryManagerFreeList &freeList = DeviceContextInternal::freeList(*ctx);
   ASSIGN_NO_ERR(void *, ptr,
                 freeList.allocate(1 << 20, AllocatorContext::AllocMode::SYNC));
   EXPECT_NO_ERR(freeList.free(ptr));

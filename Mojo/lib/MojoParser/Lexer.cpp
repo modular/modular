@@ -86,7 +86,6 @@ bool Token::isStatementKeyword() const {
   case kw_case:
   case kw___match:
   case kw_guard:
-  case kw___guard:
   case kw___async:
   case kw___await:
   case kw_global:

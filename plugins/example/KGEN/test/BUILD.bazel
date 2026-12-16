@@ -1,0 +1,22 @@
+load("//bazel:api.bzl", "lit_tests")
+
+package(default_visibility = ["//visibility:private"])
+
+# Proves the compiler plugin is actually picked up: the test compiles a trivial
+# Mojo file with `MODULAR_COMPILER_PLUGINS` pointing at the plugin and checks
+# for the banner its static constructor writes to stderr.
+lit_tests(
+    name = "kgen",
+    srcs = ["plugin_enabled.mojo"],
+    env = {
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //plugins/example/KGEN:mojo-compiler-plugin)",
+    },
+    # Non-empty `mojo_deps` is what makes the macro export the
+    # MODULAR_MOJO_MAX_* driver environment the `%mojo-build` substitution
+    # needs.
+    mojo_deps = ["@mojo//:std"],
+    tools = [
+        "//Mojo/tools/mojo",
+        "//plugins/example/KGEN:mojo-compiler-plugin",
+    ],
+)

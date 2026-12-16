@@ -77,8 +77,8 @@ getStdlibStructParamNames(mlir::SymbolRefAttr symbol) {
   static constexpr llvm::StringRef kIndexListParams[] = {kParameterSize,
                                                          kParameterElementType};
   static constexpr llvm::StringRef kTileTensorParams[] = {
-      kParameterMut,           kParameterDType,   kParameterLayoutType,
-      kParameterOrigin,        kParameterStorage, kParameterAddressSpace,
+      kParameterMut,           kParameterDType,  kParameterLayoutType,
+      kParameterOrigin,        kParameterEngine, kParameterAddressSpace,
       kParameterLinearIdxType, "origin_mut",
   };
   auto leaf = symbol.getLeafReference().strref();

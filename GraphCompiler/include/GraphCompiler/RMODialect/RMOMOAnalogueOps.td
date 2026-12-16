@@ -149,11 +149,11 @@ def RMO_MOBroadcastShapeOp : RMO_MOAnaloguePureTensorOp<"broadcast_shape"> {
     Returns the broadcast of two shape tensors.
   }];
   let arguments = (ins
-    MO_ShapeLikeIfRanked:$input_x,
-    MO_ShapeLikeIfRanked:$input_y,
+    MO_ShapeLike:$input_x,
+    MO_ShapeLike:$input_y,
     MO_ParamDecls:$outputParamDecls
   );
-  let results = (outs MO_ShapeLikeIfRanked:$shape);
+  let results = (outs MO_ShapeLike:$shape);
 }
 
 def RMO_MOReshapeOp : RMO_MOAnaloguePureTensorOp<"reshape"> {
@@ -163,7 +163,7 @@ def RMO_MOReshapeOp : RMO_MOAnaloguePureTensorOp<"reshape"> {
   }];
   let arguments = (ins
     MO_Tensor:$input,
-    MO_ShapeLikeIfRanked:$newShape,
+    MO_ShapeLike:$newShape,
     MO_ParamDecls:$outputParamDecls
   );
 
@@ -177,7 +177,7 @@ def RMO_MOBroadcastToOp : RMO_MOAnaloguePureTensorOp<"broadcast_to"> {
   }];
   let arguments = (ins
     MO_Tensor:$input,
-    MO_ShapeLikeIfRanked:$newShape,
+    MO_ShapeLike:$newShape,
     MO_ParamDecls:$outputParamDecls
   );
   let results = (outs MO_Tensor:$result);
@@ -255,13 +255,12 @@ def RMO_MOConvOp : RMO_MOAnaloguePureTensorOp<"conv"> {
     Supports 1D-3D convolution with a channel-last input (NHWC for 2D) and an
     RSCF filter, i.e. (height, width, in_channels / num_groups, out_channels).
 
-    `strides`, `dilations`, and `paddings` are rank 1 or unranked. With a
-    static input rank, statically shaped hyperparameters have `input_rank - 2`
-    elements, one per spatial dimension, except `paddings`, which has
-    `2 * (input_rank - 2)` elements of the form (dim1_before, dim1_after,
-    dim2_before, ...) and zero-pads the spatial dimensions of `input` (dim1 is
-    H, dim2 is W in 2D). For example, padding a 2x3 spatial `input` with
-    [0, 1, 2, 1] yields:
+    `strides`, `dilations`, and `paddings` are rank 1. Statically shaped
+    hyperparameters have `input_rank - 2` elements, one per spatial dimension,
+    except `paddings`, which has `2 * (input_rank - 2)` elements of the form
+    (dim1_before, dim1_after, dim2_before, ...) and zero-pads the spatial
+    dimensions of `input` (dim1 is H, dim2 is W in 2D). For example, padding a
+    2x3 spatial `input` with [0, 1, 2, 1] yields:
 
     ```python
     input = [
@@ -336,12 +335,11 @@ def RMO_MOConvTransposeOp : RMO_MOAnaloguePureTensorOp<"conv_transpose"> {
     - input is channel-last (NHWC for 2D)
     - filter has layout RSFC, i.e., (height, width, out_channels, in_channels)
 
-    All hyperparameters are rank 1 or unranked. With a static input rank,
-    statically shaped hyperparameters have `input_rank - 2` elements, except
-    `paddings`, which has `2 * (input_rank - 2)` elements of the form
-    (dim1_before, dim1_after, dim2_before, ...) over the output's spatial
-    dimensions (dim1 is H_out, dim2 is W_out in 2D). For example, padding a
-    2x4 spatial `output` with [0, 1, 2, 1] yields:
+    All hyperparameters are rank 1. Statically shaped hyperparameters have
+    `input_rank - 2` elements, except `paddings`, which has `2 * (input_rank -
+    2)` elements of the form (dim1_before, dim1_after, dim2_before, ...) over
+    the output's spatial dimensions (dim1 is H_out, dim2 is W_out in 2D). For
+    example, padding a 2x4 spatial `output` with [0, 1, 2, 1] yields:
 
     ```python
     output = [
@@ -432,11 +430,10 @@ def RMO_MOAvgPoolOp : RMO_MOAnaloguePurePoolOp<"avg_pool"> {
 
     Only 2D pooling on a 4D NHWC input is supported.
 
-    All hyperparameters are rank 1 or unranked. With a static input rank,
-    statically shaped hyperparameters have `input_rank - 2` elements, except
-    `paddings`, which has `2 * (input_rank - 2)` elements of the form
-    (H_before, H_after, W_before, W_after). Strides and dilations apply only to
-    the filter.
+    All hyperparameters are rank 1. Statically shaped hyperparameters have
+    `input_rank - 2` elements, except `paddings`, which has `2 * (input_rank -
+    2)` elements of the form (H_before, H_after, W_before, W_after). Strides and
+    dilations apply only to the filter.
 
     Example:
 
@@ -480,11 +477,10 @@ def RMO_MOAvgPoolCeilOp : RMO_MOAnaloguePurePoolOp<"avg_pool_ceil_mode_true"> {
 
     Only 2D pooling on a 4D NHWC input is supported.
 
-    All hyperparameters are rank 1 or unranked. With a static input rank,
-    statically shaped hyperparameters have `input_rank - 2` elements, except
-    `paddings`, which has `2 * (input_rank - 2)` elements of the form
-    (H_before, H_after, W_before, W_after). Strides and dilations apply only to
-    the filter.
+    All hyperparameters are rank 1. Statically shaped hyperparameters have
+    `input_rank - 2` elements, except `paddings`, which has `2 * (input_rank -
+    2)` elements of the form (H_before, H_after, W_before, W_after). Strides and
+    dilations apply only to the filter.
 
     Example:
 
@@ -528,11 +524,10 @@ def RMO_MOMaxPoolOp : RMO_MOAnaloguePurePoolOp<"max_pool"> {
 
     Only 2D pooling on a 4D NHWC input is supported.
 
-    All hyperparameters are rank 1 or unranked. With a static input rank,
-    statically shaped hyperparameters have `input_rank - 2` elements, except
-    `paddings`, which has `2 * (input_rank - 2)` elements of the form
-    (H_before, H_after, W_before, W_after). Strides and dilations apply only to
-    the filter.
+    All hyperparameters are rank 1. Statically shaped hyperparameters have
+    `input_rank - 2` elements, except `paddings`, which has `2 * (input_rank -
+    2)` elements of the form (H_before, H_after, W_before, W_after). Strides and
+    dilations apply only to the filter.
 
     Example:
 
@@ -558,11 +553,10 @@ def RMO_MOMaxPoolCeilOp : RMO_MOAnaloguePurePoolOp<"max_pool_ceil_mode_true"> {
 
     Only 2D pooling on a 4D NHWC input is supported.
 
-    All hyperparameters are rank 1 or unranked. With a static input rank,
-    statically shaped hyperparameters have `input_rank - 2` elements, except
-    `paddings`, which has `2 * (input_rank - 2)` elements of the form
-    (H_before, H_after, W_before, W_after). Strides and dilations apply only to
-    the filter.
+    All hyperparameters are rank 1. Statically shaped hyperparameters have
+    `input_rank - 2` elements, except `paddings`, which has `2 * (input_rank -
+    2)` elements of the form (H_before, H_after, W_before, W_after). Strides and
+    dilations apply only to the filter.
 
     Example:
 
@@ -792,11 +786,11 @@ def RMO_MOSqueezeShapeOp : RMO_MOAnaloguePureTensorOp<"squeeze_shape", [
   }];
 
   let arguments = (ins
-    MO_ShapeLikeIfRanked:$input_shape,
-    MO_ShapeLikeIfRanked:$remove_indices,
+    MO_ShapeLike:$input_shape,
+    MO_ShapeLike:$remove_indices,
     MO_ParamDecls:$outputParamDecls
   );
-  let results = (outs MO_ShapeLikeIfRanked:$result);
+  let results = (outs MO_ShapeLike:$result);
 }
 
 #endif // GENERICML_GRAPHCOMPILER_RMODIALECT_RMOMOANALOGUEOPS_TD

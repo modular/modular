@@ -76,7 +76,6 @@ LogicalResult SpecializeInf::matchArgument(Type actualType,
   switch (expectedConvention) {
   case ArgConvention::Unresolved:
     llvm_unreachable("unresolved convention in a resolved signature");
-  case ArgConvention::OwnedReg:
   case ArgConvention::PackImmMem:
   case ArgConvention::PackMut:
   case ArgConvention::PackOwnedMem:
@@ -149,6 +148,8 @@ LogicalResult SpecializeInf::matchArgument(Type actualType,
     expectedType = expectedType.getReferenceElementType();
     break;
   case ArgConvention::ImmReg:
+  case ArgConvention::DeinitReg:
+  case ArgConvention::OwnedReg:
     break;
   }
 

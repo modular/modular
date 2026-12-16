@@ -46,7 +46,7 @@ from max.tensor.sharding import DeviceMesh
 from transformers import AutoConfig
 from typing_extensions import Self, override
 
-from ..deepseekV3.model_config import mla_kv_cache_quant_config
+from ..deepseekV3_common.model_config import mla_kv_cache_quant_config
 
 
 @dataclass(kw_only=True)

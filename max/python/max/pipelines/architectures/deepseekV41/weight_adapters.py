@@ -1452,3 +1452,40 @@ def dspark_v41_weight_rules(huggingface_config: object) -> Sequence[WeightRule]:
             r"\.ffn\.experts\.\d+\.w[123]\.weight$", DType.int8, DType.uint8
         ),
     )
+
+
+def deepseek_v41_dfly_weight_rules(
+    huggingface_config: PretrainedConfig,
+) -> Sequence[WeightRule]:
+    """Returns the rules that name the DFly2 drafter as its module does.
+
+    Args:
+        huggingface_config: The drafter checkpoint's config.
+    """
+    del huggingface_config
+    return (
+        # The query ladder holds the checkpoint's wq_a and wkv as two raw
+        # leaves, so this rename runs before the layer strip below.
+        WeightRenaming(
+            r"^model\.layers\.(\d+)\.attn\.(wq_a|wkv|wq_b|q_norm)\.weight$",
+            r"layers.\1.attn.query_proj.\2.weight",
+        ),
+        WeightRenaming(r"^model\.layers\.", "layers."),
+        # The attentive term nests under ``attention.`` and the correction
+        # module holds it directly, so the specific rule runs first.
+        WeightRenaming(
+            r"^model\.hidden_correction\.attention\.", "hidden_correction."
+        ),
+        WeightRenaming(r"^model\.hidden_correction\.", "hidden_correction."),
+        WeightRenaming(r"^model\.mtp_fusion\.", "mtp_fusion."),
+        WeightRenaming(r"^model\.final_norm\.", "final_norm."),
+        Ignore(r"\.ffn\.gate\.bias_vl$", reason="the drafter routes text only"),
+        # The raw per-expert leaves declare uint8, where the checkpoint
+        # stores I8.
+        Bitcast(
+            r"\.ffn\.experts\.\d+\.w[123]\.weight$", DType.int8, DType.uint8
+        ),
+        # Guards an export that stores the E8M0 scales as U8; this checkpoint
+        # already spells them E8M0.
+        Bitcast(r"\.scale$", DType.uint8, DType.float8_e8m0fnu),
+    )

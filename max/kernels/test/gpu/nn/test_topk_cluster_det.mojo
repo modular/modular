@@ -12,12 +12,13 @@
 # ===----------------------------------------------------------------------=== #
 """The deterministic cluster top-k against the ranked select it replaces.
 
-`topk_cluster_det` promises the ranked streaming select's output slot for
+`topk_cluster_det` writes the ranked streaming select's output slot for
 slot: the same columns in the same slots, ties at the threshold included.
 That select is the oracle here, launched directly with the parameters the
 dispatch gave it for few rows over a long stride, so a wrong tie cut, a
 misplaced column or an unwritten slot shows as a differing slot, and is
-checked at every cluster size the kernel takes:
+checked at every cluster size the kernel takes, with and without the
+candidate list:
 
 - Strides: Mistral Large 4's capture-frozen 262144 plus a decode query, and
   two shorter ones past the resident select's widest row.
@@ -28,12 +29,20 @@ checked at every cluster size the kernel takes:
   then random.
 - Scores: Gaussian; 17 levels, so the threshold is a wide plateau; all
   equal, so the column alone decides; signed zeros, which are distinct keys;
-  all negative; a few infinities; uniform.
+  all negative; a few infinities; uniform; a contiguous window of high scores,
+  which gives a few threads far more candidates than the others hold; a
+  ReLU-like row, a long zero plateau under a positive tail.
 
-A smaller `K` repeats the comparison on a subset. Then two inputs launched
-1000 times each must give one result, and the dispatch's route is pinned on
-the predicate it decides by: the cluster kernel up to a 32-row batch, the
-ranked select at 128 rows, both writing the oracle's output.
+Every case also runs the column-order form (`by_column=True`), whose
+oracle is the ranked select's columns per row sorted ascending, then its
+`-1` slots. A smaller `K` repeats the comparison on a subset. Then two inputs
+launched 1000 times each must give one result, and the dispatch is pinned on
+the predicate it decides by: the rows it sends to the cluster kernel are
+written in ascending column order, and so are the rows it leaves to the
+other selects, which the last test sweeps over every route the
+`ordered=False, deterministic=True` launcher takes: the single-block sort,
+the register-resident select at both widths and the streaming select, at
+the same bounds and scores.
 """
 
 from std.testing import assert_equal, assert_true
@@ -72,6 +81,8 @@ def _dists() -> List[String]:
         "negative",
         "inf",
         "uniform",
+        "window",
+        "relu",
     ]
 
 
@@ -103,6 +114,20 @@ def _score(dist: String, key: UInt64) -> Float32:
         return Float32(0.0) if u % 2 == 0 else Float32(-0.0)
     if dist == "uniform":
         return Float32(_u01(k) * 2.0 - 1.0)
+    if dist == "window":
+        # Columns [30000, 33100) outscore the rest by a wide margin, so a
+        # thread whose slice sits inside holds only candidates.
+        var col = Int(key & 0xFFFFF)
+        var acc = Float64(0.0)
+        for t in range(6):
+            acc += _u01(k + UInt64(t))
+        var w = Float32((acc - 3.0) * 1.4142135623730951)
+        return w + 20.0 if col >= 30000 and col < 33100 else w
+    if dist == "relu":
+        var acc = Float64(0.0)
+        for t in range(6):
+            acc += _u01(k + UInt64(t))
+        return max(Float32((acc - 3.0) * 1.4142135623730951) - 1.0, 0.0)
     var acc = Float64(0.0)
     for t in range(6):
         acc += _u01(k + UInt64(t))
@@ -183,6 +208,7 @@ struct _Case:
     var bounds_buf: DeviceBuffer[DType.int32]
     var out: DeviceBuffer[DType.int32]
     var expect: List[Int32]
+    var expect_col: List[Int32]
 
     def __init__(
         out self,
@@ -200,6 +226,7 @@ struct _Case:
         self.bounds_buf = ctx.enqueue_create_buffer[.int32](rows)
         self.out = ctx.enqueue_create_buffer[.int32](rows * k)
         self.expect = List[Int32](capacity=rows * k)
+        self.expect_col = List[Int32](capacity=rows * k)
         # Columns past a row's bound are never selected, so only its live
         # prefix is written; the kernels may read the rest, never use it.
         with self.scores.map_to_host() as h:
@@ -217,6 +244,14 @@ struct _Case:
         with ref_buf.map_to_host() as h:
             for i in range(rows * k):
                 self.expect.append(h[i])
+        for r in range(rows):
+            var live = List[Int32]()
+            for q in range(k):
+                if self.expect[r * k + q] >= 0:
+                    live.append(self.expect[r * k + q])
+            sort(live)
+            for q in range(k):
+                self.expect_col.append(live[q] if q < len(live) else Int32(-1))
 
     def ptr(self) -> ImmPointer[BFloat16, ImmAnyOrigin]:
         return rebind[ImmPointer[BFloat16, ImmAnyOrigin]](
@@ -230,12 +265,13 @@ struct _Case:
             )
         )
 
-    def differing(self) raises -> Int:
+    def differing(self, by_column: Bool = False) raises -> Int:
         """Slots of `self.out` that differ from the oracle's."""
         var n = 0
         with self.out.map_to_host() as h:
             for i in range(self.rows * self.k):
-                if h[i] != self.expect[i]:
+                var want = self.expect_col[i] if by_column else self.expect[i]
+                if h[i] != want:
                     n += 1
         return n
 
@@ -248,27 +284,34 @@ def _check_all_sizes(ctx: DeviceContext, tc: _Case, dist: String) raises -> Int:
     """Runs every cluster size on `tc` against its oracle; returns the slots
     compared."""
     for cs in [16, 8, 4, 2, 1]:
-        tc.out.enqueue_fill(Int32(-7))
-        topk_cluster_det(
-            ctx,
-            rebind[ImmPointer[BFloat16, ImmUntrackedOrigin]](tc.ptr()),
-            rebind[MutPointer[Int32, MutUntrackedOrigin]](_mut_ptr(tc.out)),
-            tc.N,
-            tc.k,
-            tc.rows,
-            tc.rb(),
-            cs,
-        )
-        var bad = tc.differing()
-        assert_equal(
-            bad,
-            0,
-            String(
-                t"N={tc.N} rows={tc.rows} K={tc.k} dist={dist} cs={cs}: {bad}"
-                t" slots differ from the ranked select"
-            ),
-        )
-    return 5 * tc.rows * tc.k
+        for compact in [True, False]:
+            for by_column in [False, True]:
+                tc.out.enqueue_fill(Int32(-7))
+                topk_cluster_det(
+                    ctx,
+                    rebind[ImmPointer[BFloat16, ImmUntrackedOrigin]](tc.ptr()),
+                    rebind[MutPointer[Int32, MutUntrackedOrigin]](
+                        _mut_ptr(tc.out)
+                    ),
+                    tc.N,
+                    tc.k,
+                    tc.rows,
+                    tc.rb(),
+                    cs,
+                    compact,
+                    by_column=by_column,
+                )
+                var bad = tc.differing(by_column)
+                assert_equal(
+                    bad,
+                    0,
+                    String(
+                        t"N={tc.N} rows={tc.rows} K={tc.k} dist={dist} cs={cs}"
+                        t" compact={compact} by_column={by_column}: {bad}"
+                        t" slots differ from the ranked select"
+                    ),
+                )
+    return 20 * tc.rows * tc.k
 
 
 def test_matches_ranked(ctx: DeviceContext) raises:
@@ -315,7 +358,8 @@ def test_reproducible(ctx: DeviceContext) raises:
         var tc = _Case(ctx, rows, FROZEN_N, inp[1], UInt64(7 + rows))
         var cs = topk_cluster_det_cluster_size[B200.sm_count](rows)
         var strays = 0
-        for _ in range(1000):
+        for i in range(2000):
+            var by_column = i % 2 == 1
             tc.out.enqueue_fill(Int32(-7))
             topk_cluster_det(
                 ctx,
@@ -326,41 +370,45 @@ def test_reproducible(ctx: DeviceContext) raises:
                 rows,
                 tc.rb(),
                 cs,
+                by_column=by_column,
             )
-            if tc.differing() != 0:
+            if tc.differing(by_column) != 0:
                 strays += 1
         assert_equal(
             strays,
             0,
             String(rows, " rows: launches disagreed with the oracle"),
         )
-    print("PASS test_reproducible: 2 inputs x 1000 launches, 1 result each")
+    print(
+        "PASS test_reproducible: 2 inputs x 1000 launches per order, 1 result"
+        " each"
+    )
 
 
 def test_dispatch(ctx: DeviceContext) raises:
-    """The route the dispatch takes, and its output.
+    """The route the dispatch takes, and the slot order it writes.
 
     `topk_det_cluster_route` is the predicate `persistent_topk_block_split`
     decides by, so asserting on it pins the route rather than re-deriving
-    it: decode, verify and a 32-row batch take the cluster kernel, 128 rows
-    (a 32-request speculative verify) keep the ranked select, and so does a
-    launch without row bounds. Both routes must write the oracle's output.
+    it: decode, verify and a batch up to the most rows a cluster of two keeps
+    in one wave take the cluster kernel, and one row more (a 32-request
+    speculative verify is 128) keeps the streaming select, as does a launch
+    without row bounds. Every row count must write the selection in ascending
+    column order, with no flag to ask for it, whichever select the launch
+    takes.
     """
-    for rows in [1, 4, 32, 128]:
+    for rows in [1, 4, 32, 74, 75, 128]:
         var cs = topk_det_cluster_route[
             DType.bfloat16, ordered=False, deterministic=True
         ](ctx, FROZEN_N, K, rows, True)
-        if rows <= 32:
-            assert_equal(
-                cs,
-                topk_cluster_det_cluster_size[B200.sm_count](rows),
-                String(rows, " rows: cluster size"),
-            )
-            assert_true(cs >= 2, String(rows, " rows should take a cluster"))
+        var fits = topk_cluster_det_cluster_size[B200.sm_count](rows)
+        if fits >= 2:
+            assert_equal(cs, fits, String(rows, " rows: cluster size"))
         else:
             assert_equal(
-                cs, 0, String(rows, " rows should keep the ranked select")
+                cs, 0, String(rows, " rows should keep the streaming select")
             )
+        assert_equal(rows <= 74, cs > 0, String(rows, " rows: route"))
         var tc = _Case(ctx, rows, FROZEN_N, "normal", UInt64(11 + rows))
         tc.out.enqueue_fill(Int32(-7))
         persistent_topk_block_split[deterministic=True](
@@ -372,7 +420,17 @@ def test_dispatch(ctx: DeviceContext) raises:
             rows,
             Optional(tc.rb()),
         )
-        assert_equal(tc.differing(), 0, String(rows, " rows"))
+        assert_equal(
+            tc.differing(by_column=True),
+            0,
+            String(rows, " rows should be written in column order"),
+        )
+        # A one-row batch has a zero bound, so both orders are all `-1`.
+        if rows >= 4:
+            assert_true(
+                tc.differing() > 0,
+                String(rows, " rows: column order equals the ranked order"),
+            )
     assert_equal(
         topk_det_cluster_route[
             DType.bfloat16, ordered=False, deterministic=True
@@ -387,7 +445,76 @@ def test_dispatch(ctx: DeviceContext) raises:
         0,
         "the default contract should not take the deterministic kernel",
     )
+    assert_equal(
+        topk_det_cluster_route[
+            DType.bfloat16, ordered=True, deterministic=True
+        ](ctx, FROZEN_N, K, 1, True),
+        0,
+        "the ranked contract should not take the deterministic kernel",
+    )
     print("PASS test_dispatch")
+
+
+def test_column_order_all_routes(ctx: DeviceContext) raises:
+    """Every select `ordered=False, deterministic=True` takes writes ascending
+    column order, at the oracle's set.
+
+    Each shape sits on one route: the single-block sort up to 2048 columns;
+    the register-resident select at 2049 to 8192 columns and, wider, to 16384,
+    where the rows under-fill the GPU; the streaming select past that and for
+    rows that fill it; the cluster kernel for few rows over a long stride.
+    Strides are multiples of 8, the bf16 load width.
+    """
+    var shapes: List[Tuple[Int, Int, Int]] = [
+        (2048, 4, K),
+        (2048, 128, K),
+        (1000, 7, 512),
+        (5104, 4, K),
+        (8192, 12, K),
+        (8192, 160, K),
+        (12288, 4, K),
+        (16384, 3, K),
+        (20008, 4, K),
+        (32776, 11, K),
+        (FROZEN_N, 1, K),
+        (FROZEN_N, 4, K),
+        (FROZEN_N, 32, K),
+        (FROZEN_N, 74, K),
+        (FROZEN_N, 75, K),
+        (FROZEN_N, 128, K),
+        (FROZEN_N, 160, K),
+    ]
+    var checked = 0
+    for shape in shapes:
+        var N = shape[0]
+        var rows = shape[1]
+        var k = shape[2]
+        var dists = _dists()
+        if rows * N > 8_000_000:
+            dists = ["normal", "q17", "equal"]
+        for dist in dists:
+            var tc = _Case(ctx, rows, N, dist, UInt64(N + 3 * rows + 5), k=k)
+            tc.out.enqueue_fill(Int32(-7))
+            persistent_topk_block_split[deterministic=True](
+                ctx,
+                tc.ptr(),
+                _mut_ptr(tc.out),
+                N,
+                k,
+                rows,
+                Optional(tc.rb()),
+            )
+            var bad = tc.differing(by_column=True)
+            assert_equal(
+                bad,
+                0,
+                String(
+                    t"N={N} rows={rows} K={k} dist={dist}: {bad} slots differ"
+                    t" from the ascending column order"
+                ),
+            )
+            checked += rows * k
+    print("PASS test_column_order_all_routes:", checked, "slots")
 
 
 def main() raises:
@@ -395,3 +522,4 @@ def main() raises:
         test_matches_ranked(ctx)
         test_reproducible(ctx)
         test_dispatch(ctx)
+        test_column_order_all_routes(ctx)

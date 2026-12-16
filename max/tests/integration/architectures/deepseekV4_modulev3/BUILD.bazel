@@ -71,7 +71,13 @@ modular_py_test(
     name = "test_init_hoisting_ir",
     size = "large",
     srcs = ["test_init_hoisting_ir.py"],
-    env = {"MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false"},
+    data = ["//bazel/internal:mojo_compiler_nvptx_plugin"],
+    env = {
+        "MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false",
+        # The test compiles for virtual NVIDIA GPUs on a CPU host. The toolchain
+        # provides the NVPTX compiler plugin only to NVIDIA builds.
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //bazel/internal:mojo_compiler_nvptx_plugin)",
+    },
     target_compatible_with = select({
         # No NVPTX target for the staged sm_100a virtual devices.
         "@platforms//os:macos": ["@platforms//:incompatible"],

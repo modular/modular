@@ -15,8 +15,6 @@ SchedulingStrategy, ScheduleConfig, WarpStaggerRule, PipelineConfig, and
 TargetProfile.
 """
 
-from std.builtin._enum import EnumLike
-
 from .types import OpDesc, OpRole, TargetCostModel
 
 # =============================================================================
@@ -88,8 +86,7 @@ struct FragOrder(ImplicitlyCopyable, Movable):
         return Self(b_before_a=False)
 
 
-@fieldwise_init
-struct SchedulingStrategy(EnumLike, Equatable, ImplicitlyCopyable, Movable):
+enum SchedulingStrategy(Equatable, ImplicitlyCopyable, Movable):
     """Scheduling strategy for pipeline op ordering.
 
     IDENTITY: Declaration order (no scheduling).
@@ -97,39 +94,9 @@ struct SchedulingStrategy(EnumLike, Equatable, ImplicitlyCopyable, Movable):
     CSP: Backtracking CSP solver (provably optimal).
     """
 
-    var _value: Int
-
-    comptime IDENTITY = Self(0)
-    comptime GREEDY = Self(1)
-    comptime CSP = Self(2)
-
-    comptime _enum_case_names = ParameterList.Of[
-        "IDENTITY".value,
-        "GREEDY".value,
-        "CSP".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "SchedulingStrategy has no payload"
-
-    def __eq__(self, other: Self) -> Bool:
-        return self._value == other._value
-
-    def __ne__(self, other: Self) -> Bool:
-        return self._value != other._value
+    case IDENTITY
+    case GREEDY
+    case CSP
 
 
 struct ScheduleConfig(ImplicitlyCopyable, Movable):

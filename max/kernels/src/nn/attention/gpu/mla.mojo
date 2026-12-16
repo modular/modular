@@ -48,7 +48,7 @@ import max.gpu.primitives.warp as warp
 from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
-    pdl_launch_attributes,
+    pdl_launch_config,
 )
 from std.algorithm.functional import (
     tile_and_unswitch,
@@ -1002,10 +1002,12 @@ struct AMDMLA(MLAKernels):
                     valid_length.as_imm(),
                     mask_functor,
                     lse_out,
-                    grid_dim=(1, num_blocks_y, batch_size),
-                    block_dim=(num_threads, 1, 1),
-                    shared_mem_bytes=shared_mem_bytes,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=(1, num_blocks_y, batch_size),
+                        block_dim=(num_threads, 1, 1),
+                        shared_mem_bytes=shared_mem_bytes,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
             else:
                 # Split-K: per-partition output (depth_v) and softmax stats.
@@ -1045,14 +1047,16 @@ struct AMDMLA(MLAKernels):
                     valid_length.as_imm(),
                     mask_functor,
                     lse_out,
-                    grid_dim=(
-                        num_partitions_value,
-                        num_blocks_y,
-                        batch_size,
+                    execution_config=pdl_launch_config(
+                        grid_dim=(
+                            num_partitions_value,
+                            num_blocks_y,
+                            batch_size,
+                        ),
+                        block_dim=(num_threads, 1, 1),
+                        shared_mem_bytes=shared_mem_bytes,
+                        pdl_level=PDLLevel.ON,
                     ),
-                    block_dim=(num_threads, 1, 1),
-                    shared_mem_bytes=shared_mem_bytes,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
 
                 # AMD softmax always uses exp2.
@@ -1165,9 +1169,11 @@ struct AMDMLA(MLAKernels):
                         Int32(num_partitions_value),
                         valid_length.as_imm(),
                         lse_out,
-                        grid_dim=(D_TILES, _split_k_rows, batch_size),
-                        block_dim=(W_PARTS_64 * warp_size, 1, 1),
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                        execution_config=pdl_launch_config(
+                            grid_dim=(D_TILES, _split_k_rows, batch_size),
+                            block_dim=(W_PARTS_64 * warp_size, 1, 1),
+                            pdl_level=PDLLevel.ON,
+                        ),
                     )
                 elif num_partitions_value <= 128:
                     ctx.enqueue_function[kernel_reduce_128](
@@ -1179,9 +1185,11 @@ struct AMDMLA(MLAKernels):
                         Int32(num_partitions_value),
                         valid_length.as_imm(),
                         lse_out,
-                        grid_dim=(D_TILES, _split_k_rows, batch_size),
-                        block_dim=(W_PARTS_128 * warp_size, 1, 1),
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                        execution_config=pdl_launch_config(
+                            grid_dim=(D_TILES, _split_k_rows, batch_size),
+                            block_dim=(W_PARTS_128 * warp_size, 1, 1),
+                            pdl_level=PDLLevel.ON,
+                        ),
                     )
                 else:
                     ctx.enqueue_function[kernel_reduce_256](
@@ -1193,9 +1201,11 @@ struct AMDMLA(MLAKernels):
                         Int32(num_partitions_value),
                         valid_length.as_imm(),
                         lse_out,
-                        grid_dim=(D_TILES, _split_k_rows, batch_size),
-                        block_dim=(W_PARTS_256 * warp_size, 1, 1),
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                        execution_config=pdl_launch_config(
+                            grid_dim=(D_TILES, _split_k_rows, batch_size),
+                            block_dim=(W_PARTS_256 * warp_size, 1, 1),
+                            pdl_level=PDLLevel.ON,
+                        ),
                     )
                 _ = exp_sum_qk_max_data^
                 _ = output_intermediate_data^
@@ -1502,14 +1512,16 @@ struct AMDMLA(MLAKernels):
                         ]()
                     ),
                     Int32(total_rows),
-                    grid_dim=LaunchDim(
-                        config.num_heads,
-                        ceildiv(max_prompt_len, BM),
-                        batch_size * num_splits,
+                    execution_config=pdl_launch_config(
+                        grid_dim=LaunchDim(
+                            config.num_heads,
+                            ceildiv(max_prompt_len, BM),
+                            batch_size * num_splits,
+                        ),
+                        block_dim=(config.num_threads(), 1, 1),
+                        shared_mem_bytes=smem_use,
+                        pdl_level=PDLLevel.ON,
                     ),
-                    block_dim=(config.num_threads(), 1, 1),
-                    shared_mem_bytes=smem_use,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
                 comptime combine = mla_prefill_split_kv_combine[
                     output.dtype, config.num_heads, v_depth
@@ -1545,10 +1557,12 @@ struct AMDMLA(MLAKernels):
             Int32(1),
             OptionalReg[MutPointer[Float32, MutUntrackedOrigin]](None),
             Int32(total_rows),
-            grid_dim=grid_dim,
-            block_dim=(config.num_threads(), 1, 1),
-            shared_mem_bytes=smem_use,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_dim,
+                block_dim=(config.num_threads(), 1, 1),
+                shared_mem_bytes=smem_use,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -2179,10 +2193,12 @@ struct LegacyNVMLA(MLAKernels):
                     Int32(max_cache_valid_length),
                     valid_length.as_imm(),
                     mask_functor,
-                    grid_dim=(1, num_blocks_y, batch_size),
-                    block_dim=(num_threads, 1, 1),
-                    shared_mem_bytes=shared_mem_bytes,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=(1, num_blocks_y, batch_size),
+                        block_dim=(num_threads, 1, 1),
+                        shared_mem_bytes=shared_mem_bytes,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
             else:
                 # Split-K: per-partition output (depth_v) and softmax stats.
@@ -2221,14 +2237,16 @@ struct LegacyNVMLA(MLAKernels):
                     Int32(max_cache_valid_length),
                     valid_length.as_imm(),
                     mask_functor,
-                    grid_dim=(
-                        num_partitions_value,
-                        num_blocks_y,
-                        batch_size,
+                    execution_config=pdl_launch_config(
+                        grid_dim=(
+                            num_partitions_value,
+                            num_blocks_y,
+                            batch_size,
+                        ),
+                        block_dim=(num_threads, 1, 1),
+                        shared_mem_bytes=shared_mem_bytes,
+                        pdl_level=PDLLevel.ON,
                     ),
-                    block_dim=(num_threads, 1, 1),
-                    shared_mem_bytes=shared_mem_bytes,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
 
                 # The non-FA3 CUDA softmax uses exp.
@@ -2248,9 +2266,11 @@ struct LegacyNVMLA(MLAKernels):
                     qk_max_device,
                     Int32(batch_size),
                     Int32(num_partitions_value),
-                    grid_dim=(1, num_heads, batch_size),
-                    block_dim=(warp_size, 1, 1),
-                    attributes=pdl_launch_attributes(MHA_PDL_LEVEL),
+                    execution_config=pdl_launch_config(
+                        grid_dim=(1, num_heads, batch_size),
+                        block_dim=(warp_size, 1, 1),
+                        pdl_level=MHA_PDL_LEVEL,
+                    ),
                 )
                 _ = exp_sum_qk_max_data^
                 _ = output_intermediate_data^
@@ -2364,10 +2384,12 @@ struct LegacyNVMLA(MLAKernels):
             valid_length.as_imm(),
             cache_offsets,
             mask_functor,
-            grid_dim=grid_dim,
-            block_dim=(config.num_threads(), 1, 1),
-            shared_mem_bytes=smem_use,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_dim,
+                block_dim=(config.num_threads(), 1, 1),
+                shared_mem_bytes=smem_use,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -6172,9 +6194,11 @@ def mla_prefill_plan[
         comptime kernel = set_buffer_lengths_to_zero[buffer_lengths.LayoutType,]
         ctx.enqueue_function[kernel](
             buffer_lengths,
-            grid_dim=1,
-            block_dim=1,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=1,
+                block_dim=1,
+                pdl_level=PDLLevel.ON,
+            ),
         )
     else:
         comptime kernel = mla_prefill_plan_kernel[
@@ -6192,9 +6216,11 @@ def mla_prefill_plan[
             input_row_offsets.as_imm(),
             k_cache,
             buffer_token_size,
-            grid_dim=(ceildiv(batch_size, 128), 1, 1),
-            block_dim=(128, 1, 1),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=(ceildiv(batch_size, 128), 1, 1),
+                block_dim=(128, 1, 1),
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -6274,7 +6300,6 @@ def mla_prefill_plan_kernel[
 
     comptime MAX_CHUNKS = buffer_lengths.static_shape[0]
     comptime page_size = cache_t.page_size_
-    comptime assert page_size != 0, "Only PagedKVCache is supported."
 
     if seq_idx >= batch_size:
         return

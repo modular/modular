@@ -28,10 +28,13 @@ multiple kernels need to execute in a specific order with minimal overhead. They
 eliminate the need for host-side synchronization when orchestrating dependent GPU work.
 """
 from max.gpu.host import (
+    Dim,
+    GridBlockLaunchConfig,
     LaunchAttribute,
     LaunchAttributeID,
     LaunchAttributeValue,
 )
+from max.gpu.host.nvidia import GridBlockAttributeLaunchConfig
 from std._gpu.host.info import TargetAccelerator
 from std.sys import CompilationTarget
 
@@ -94,6 +97,64 @@ def pdl_launch_attributes(
         ]
     else:
         return List[LaunchAttribute]()
+
+
+comptime _DEFAULT_ACCELERATOR_IS_NVIDIA = (
+    TargetAccelerator.DefaultAccelerator[TARGETS]().target.is_nvidia_gpu()
+)
+
+comptime PDLLaunchConfig = (
+    GridBlockAttributeLaunchConfig if _DEFAULT_ACCELERATOR_IS_NVIDIA else GridBlockLaunchConfig
+)
+"""The launch configuration type `pdl_launch_config()` returns.
+
+On NVIDIA targets it carries launch attributes; elsewhere it is the portable
+`GridBlockLaunchConfig`, since PDL only exists on NVIDIA. Like
+`pdl_launch_attributes()`, it follows the default accelerator, not the target
+of a given `DeviceContext`.
+"""
+
+
+@doc_hidden
+@inline(.nodebug)
+def pdl_launch_config(
+    *,
+    grid_dim: Dim,
+    block_dim: Dim,
+    shared_mem_bytes: Int = 0,
+    pdl_level: PDLLevel = PDLLevel(),
+) -> PDLLaunchConfig:
+    """Returns a grid/block launch configuration that requests programmatic
+    dependency launch (PDL) where the target supports it.
+
+    Vendor-generic kernels launch with this instead of choosing between
+    `GridBlockAttributeLaunchConfig` and `GridBlockLaunchConfig` themselves.
+    Where PDL is unavailable, `pdl_launch_attributes()` is empty, so the
+    launch is the same plain grid/block launch on every target.
+
+    Args:
+        grid_dim: The grid dimensions.
+        block_dim: The block dimensions.
+        shared_mem_bytes: The dynamic shared memory per thread block, in bytes.
+        pdl_level: The PDL level to request.
+
+    Returns:
+        A `PDLLaunchConfig` with the given dimensions and the attributes from
+        `pdl_launch_attributes(pdl_level)`.
+    """
+    comptime if _DEFAULT_ACCELERATOR_IS_NVIDIA:
+        return GridBlockAttributeLaunchConfig(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=pdl_launch_attributes(pdl_level),
+        )
+    else:
+        return GridBlockLaunchConfig(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            shared_mem_bytes=shared_mem_bytes,
+        )
 
 
 @inline(.nodebug)

@@ -89,12 +89,13 @@ enum ExprContext {
   EC_TypeOf,               // type_of(x)
   EC_ConformsTo,           // conforms_to
   EC_FunctionsInModule,    // __functions_in_module()
-  EC_PyBindGen,            // within Python binding generation
-  EC_MergeWith,            // implicit __merge_with__ call
-  EC_RefBinding,           // ref r = x
-  EC_SynthesizedMethod,    // synthesized method call
-  EC_ConversionThunk,      // conversion thunk call
-  EC_OverloadResolution,   // internal overload resolution error
+  EC_BindDeviceFnFromHostTypes, // __bind_device_fn_from_host_types
+  EC_PyBindGen,                 // within Python binding generation
+  EC_MergeWith,                 // implicit __merge_with__ call
+  EC_RefBinding,                // ref r = x
+  EC_SynthesizedMethod,         // synthesized method call
+  EC_ConversionThunk,           // conversion thunk call
+  EC_OverloadResolution,        // internal overload resolution error
 };
 const char *getContextMessage(ExprContext context);
 

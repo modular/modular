@@ -248,6 +248,7 @@ def is_vision_model(model: str) -> bool:
             "gemma-4",
             "hy4-fp8",
             "inkling",
+            "liquidai/d1-",
             "minimax-m3",
             "muse-glimmer",
             "muse-spark",

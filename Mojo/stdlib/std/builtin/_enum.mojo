@@ -106,7 +106,7 @@ trait EnumLike:
     """Whether no case carries a payload."""
 
     def _get_enum_discriminant(self) -> Int:
-        """Return the active case index.
+        """Returns the active case index.
 
         Different cases must return different discriminants. Two values are
         equal when their discriminants and payloads are equal, so for a case
@@ -123,7 +123,7 @@ trait EnumLike:
     ](ref self) -> ref[origin_of(self)._subtree] TypeList[
         Trait=AnyType, Self._enum_case_types
     ]()[id]:
-        """Return a reference to the payload of case `id`.
+        """Returns a reference to the payload of case `id`.
 
         Only valid when `_get_enum_discriminant()` equals `id`.
 

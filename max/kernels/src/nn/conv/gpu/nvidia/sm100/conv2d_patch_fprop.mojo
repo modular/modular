@@ -101,6 +101,7 @@ from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
     pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.gpu.sync import (
@@ -985,9 +986,11 @@ def conv2d_patch_dispatch[
             filter.as_imm(),
             packed.unsafe_ptr(),
             Int32(fout),
-            grid_dim=ceildiv(packed_elems // _PACK_VEC, pack_block),
-            block_dim=pack_block,
-            attributes=pdl_launch_attributes(PDLLevel.OVERLAP_AT_BEGINNING),
+            execution_config=pdl_launch_config(
+                grid_dim=ceildiv(packed_elems // _PACK_VEC, pack_block),
+                block_dim=pack_block,
+                pdl_level=PDLLevel.OVERLAP_AT_BEGINNING,
+            ),
         )
         var packed_tt = TileTensor(packed, row_major(2 * fout, K.K))
         conv2d_patch_fprop[OW, CIN, FH, FW, has_epilogue_fn, has_compute_fn](

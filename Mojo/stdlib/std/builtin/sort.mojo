@@ -36,7 +36,7 @@ def _insertion_sort[
     origin: MutOrigin,
     //,
 ](span: Span[T, origin], cmp_fn: Some[def(T, T) -> Bool]):
-    """Sort the array[start:end] slice"""
+    """Sorts the array[start:end] slice"""
     var array = span.as_ref().as_unsafe_any_origin()
     var size = len(span)
 
@@ -265,7 +265,7 @@ def _merge[
     result: MutSpan[T, _],
     cmp_fn: Some[def(T, T) -> Bool],
 ):
-    """Merge span1 and span2 into result using the given cmp_fn. The function
+    """Merges span1 and span2 into result using the given cmp_fn. The function
     will crash if result is not large enough to hold both span1 and span2.
 
     Note that if result contains data previously, its destructor will not be called.
@@ -428,7 +428,7 @@ def partition[
     T: Copyable,
     //,
 ](span: MutSpan[T, _], k: Int, cmp_fn: Some[def(T, T) -> Bool]):
-    """Partition the input buffer inplace such that first k elements are the
+    """Partitions the input buffer inplace such that first k elements are the
     largest (or smallest if cmp_fn is < operator) elements.
     The ordering of the first k elements is undefined.
 

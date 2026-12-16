@@ -63,7 +63,7 @@ from max.gpu.host.info import is_gpu
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.runtime.tracing import Trace, TraceLevel
@@ -363,9 +363,11 @@ def hyper_connection_gates[
             pre_post_comb_scale,
             hc_eps,
             Int32(num_rows),
-            grid_dim=ceildiv(num_rows, rows_per_block),
-            block_dim=warps_per_block * WARP_SIZE,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=ceildiv(num_rows, rows_per_block),
+                block_dim=warps_per_block * WARP_SIZE,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -2062,9 +2064,11 @@ def mhc_post[
                 y,
                 post,
                 comb,
-                grid_dim=(num_rows, k_blocks),
-                block_dim=block_size,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=(num_rows, k_blocks),
+                    block_dim=block_size,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
         if non_temporal:

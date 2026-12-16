@@ -1,0 +1,81 @@
+package(default_visibility = ["//plugins/opencl:__subpackages__"])
+
+# Which plugin a build targets. Toolchains, the `max` overlay and tests key on
+# this constraint, so a build selects the plugin by targeting a platform that
+# carries it, the same way it selects any other hardware.
+constraint_setting(name = "accelerator")
+
+constraint_value(
+    name = "opencl_accelerator",
+    constraint_setting = ":accelerator",
+)
+
+# Which OpenCL device, because the copts toolchain's arch differs per device.
+# Every value belongs to one setting, so no platform can carry two devices and
+# no platform can match two copts toolchains. The driver also exposes only the
+# device its build selected (see `Target/BUILD.bazel`).
+constraint_setting(name = "opencl_device")
+
+constraint_value(
+    name = "bmg_g21",
+    constraint_setting = ":opencl_device",
+)
+
+constraint_value(
+    name = "pocl_cpu",
+    constraint_setting = ":opencl_device",
+)
+
+constraint_value(
+    name = "intel_cpu",
+    constraint_setting = ":opencl_device",
+)
+
+# The plugin's `max` overlay is HAL-only. Over the constraint and the HAL flag,
+# so it specializes `//:hal_device_context_enabled` and a `select` picks it
+# over that without ambiguity. A skylib `config_setting_group` is not a
+# specialization.
+config_setting(
+    name = "hal_enabled_setting",
+    constraint_values = [":opencl_accelerator"],
+    flag_values = {"//:hal_device_context": "true"},
+)
+
+# The plugin's identity: targeting one of these platforms is what selects the
+# plugin, and which one selects the device. `flags` turns on the HAL
+# DeviceContext with it, because the plugin runs only through NeoDriver, so the
+# constraint alone implies HAL. No platform names an OS: the B580 and Intel CPU
+# runtimes are Linux-only and the PoCL build is macOS-only today, but a platform
+# names the device, not the host.
+#
+# They parent `@platforms//host`, not `@mojo_host_platform`, on purpose.
+# `@mojo_host_platform` probes the machine and stamps `has_gpu` plus a vendor
+# and die constraint onto the target platform. `@mojo_gpu_toolchains`'
+# toolchains gate on exactly those, so a detected GPU resolves one -- and
+# `mojo_toolchain` then appends `--target-accelerator=` for it *in addition to*
+# the one the plugin's copts toolchain in `bazel/toolchain` contributes. Two of
+# them is a hard error: `too many specified target accelerators, expected
+# exactly one`. It does not reproduce on a host with no detected GPU, which is
+# the trap: the first person to build on a machine with a GPU -- including any
+# Apple-silicon Mac -- hits an error that names neither the plugin nor the
+# platform.
+#
+# A `platform()` child can give a `constraint_setting` a different value but
+# cannot return it to unset, and `@mojo_gpu_toolchains` declares no "no GPU"
+# value to override with, so parenting the unprobed host is the only option.
+[
+    platform(
+        name = name,
+        constraint_values = [
+            ":opencl_accelerator",
+            device,
+        ],
+        flags = ["--//:hal_device_context=true"],
+        parents = ["@platforms//host"],
+    )
+    for name, device in [
+        ("b580-platform", ":bmg_g21"),
+        ("pocl-platform", ":pocl_cpu"),
+        ("intel-cpu-platform", ":intel_cpu"),
+    ]
+]

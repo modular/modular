@@ -934,7 +934,6 @@ def test_benchmark_result_to_result_dict_includes_diagnostic_scalars() -> None:
             "steady_state_window_count": 120,
             "steady_state_mode": "full",
             "steady_state_warning": None,
-            "num_outliers_rejected": 3,
             "spec_decode_stats": SpecDecodeStats(
                 acceptance_rate=55.0,
                 acceptance_length=2.0,
@@ -946,7 +945,6 @@ def test_benchmark_result_to_result_dict_includes_diagnostic_scalars() -> None:
     assert d["steady_state_window_count"] == 120
     assert d["steady_state_mode"] == "full"
     assert d["steady_state_warning"] is None
-    assert d["num_outliers_rejected"] == 3
     assert d["spec_decode_acceptance_rate"] == 55.0
 
 
@@ -956,7 +954,6 @@ def test_benchmark_result_to_result_dict_omits_diagnostics_when_none() -> None:
     d = result.to_result_dict()
     assert "steady_state_detected" not in d
     assert "steady_state_window_count" not in d
-    assert "num_outliers_rejected" not in d
 
 
 def test_finite_or_none() -> None:

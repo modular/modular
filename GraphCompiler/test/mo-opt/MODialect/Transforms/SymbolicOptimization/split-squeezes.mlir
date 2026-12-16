@@ -7,7 +7,7 @@ mo.graph @split_squeezes<D0 -> D1, D2>(
 // CHECK-SAME: ) -> (!mo.tensor<[[[D1]], 10], f32>, !mo.tensor<[[[D2]], 10], f32>) {
 ) -> (!mo.tensor<[D1, 10], f32>, !mo.tensor<[D2, 10], f32>)  {
 
-  // CHECK-DAG: %[[SPLIT_SIZES:.*]] = mo.constant <#M.dense_array<1, 1> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
+  // CHECK-DAG: %[[START1:.*]] = mo.constant <#M.dense_array<1, 0, 0> : !M.array<3xsi64>> : !mo.tensor<[3], si64>
   %split_sizes = mo.constant <#M.dense_array<1, 1> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
 
   // Notice the extra transpose on input
@@ -15,21 +15,21 @@ mo.graph @split_squeezes<D0 -> D1, D2>(
   // CHECK-NEXT: %[[INPUT_T:.*]] = mo.transpose(%[[INPUT]], %[[PERM]])
   // CHECK-SAME: : (!mo.tensor<[[[D0]], 2, 10], f32>, !mo.tensor<[3], si64>) -> !mo.tensor<[2, [[D0]], 10], f32>
 
-  // Notice the change in input and axis (from -2 to 0)
-  // CHECK-NEXT: %[[SPLIT_RES:.*]]:2 = mo.split(%[[INPUT_T]], %[[SPLIT_SIZES]]) [axis = 0]
-  // CHECK-SAME: : (!mo.tensor<[2, [[D0]], 10], f32>, !mo.tensor<[2], si64>) -> (!mo.tensor<[?, ?, ?], f32>, !mo.tensor<[?, ?, ?], f32>)
+  // The split moves to axis 0 (from -2), then lowers to slices.
+  // CHECK-NEXT: %[[PIECE0:.*]] = mo.slice(%[[INPUT_T]], {{.*}}) : (!mo.tensor<[2, [[D0]], 10], f32>, {{.*}}) -> !mo.tensor<[?, ?, ?], f32>
+  // CHECK-NEXT: %[[PIECE1:.*]] = mo.slice(%[[INPUT_T]], %[[START1]], {{.*}}) : (!mo.tensor<[2, [[D0]], 10], f32>, {{.*}}) -> !mo.tensor<[?, ?, ?], f32>
   %split_res:2 = mo.split(%input, %split_sizes) [axis = -2]
   : (!mo.tensor<[D0, 2, 10], f32>, !mo.tensor<[2], si64>) -> (!mo.tensor<[?, ?, ?], f32>, !mo.tensor<[?, ?, ?], f32>)
 
   // Notice the permutation in rebind output shape
-  // CHECK-NEXT: %[[RES_REB1:.*]] = mo.rebind<() -> [[D3:.*]], [[D4:.*]], [[D5:.*]]>(%[[SPLIT_RES]]#0)
+  // CHECK-NEXT: %[[RES_REB1:.*]] = mo.rebind<() -> [[D3:.*]], [[D4:.*]], [[D5:.*]]>(%[[PIECE0]])
   // CHECK-SAME: : !mo.tensor<[?, ?, ?], f32> -> !mo.tensor<[[[D4]], [[D3]], [[D5]]], f32>
   %res_reb1 = mo.rebind<() -> D3, D4, D5>(%split_res#0) : !mo.tensor<[?, ?, ?], f32> -> !mo.tensor<[D3, D4, D5], f32>
   // CHECK-NEXT: %[[RES_RESHAPE1:.*]] = mo.static.reshape(%[[RES_REB1]])
   // CHECK-SAME: : !mo.tensor<[[[D4]], [[D3]], [[D5]]], f32> -> !mo.tensor<[[[D3]], 10], f32>
   %res_reshape1 = mo.static.reshape(%res_reb1) : !mo.tensor<[D3, D4, D5], f32> -> !mo.tensor<[D3, 10], f32>
 
-  // CHECK-NEXT: %[[RES_REB2:.*]] = mo.rebind<() -> [[D6:.*]], [[D7:.*]], [[D8:.*]]>(%[[SPLIT_RES]]#1)
+  // CHECK-NEXT: %[[RES_REB2:.*]] = mo.rebind<() -> [[D6:.*]], [[D7:.*]], [[D8:.*]]>(%[[PIECE1]])
   // CHECK-SAME: : !mo.tensor<[?, ?, ?], f32> -> !mo.tensor<[[[D7]], [[D6]], [[D8]]], f32>
   %res_reb2 = mo.rebind<() -> D6, D7, D8>(%split_res#1) : !mo.tensor<[?, ?, ?], f32> -> !mo.tensor<[D6, D7, D8], f32>
   // CHECK-NEXT: %[[RES_RESHAPE2:.*]] = mo.static.reshape(%[[RES_REB2]])
@@ -48,7 +48,7 @@ mo.graph @split_squeeze_with_device<D0 -> D1, D2>(
 // CHECK-SAME: ) -> (!mo.tensor<[[[D1]], 10], f32>, !mo.tensor<[[[D2]], 10], f32>) {
 ) -> (!mo.tensor<[D1, 10], f32, cpu:0>, !mo.tensor<[D2, 10], f32, cpu:0>)  {
 
-  // CHECK-DAG: %[[SPLIT_SIZES:.*]] = mo.constant <#M.dense_array<1, 1> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
+  // CHECK-DAG: %[[START1:.*]] = mo.constant <#M.dense_array<1, 0, 0> : !M.array<3xsi64>> : !mo.tensor<[3], si64>
   %split_sizes = mo.constant <#M.dense_array<1, 1> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
 
   // Notice the extra transpose on input
@@ -56,21 +56,21 @@ mo.graph @split_squeeze_with_device<D0 -> D1, D2>(
   // CHECK-NEXT: %[[INPUT_T:.*]] = mo.transpose(%[[INPUT]], %[[PERM]])
   // CHECK-SAME: : (!mo.tensor<[[[D0]], 2, 10], f32>, !mo.tensor<[3], si64>) -> !mo.tensor<[2, [[D0]], 10], f32>
 
-  // Notice the change in input and axis (from -2 to 0)
-  // CHECK-NEXT: %[[SPLIT_RES:.*]]:2 = mo.split(%[[INPUT_T]], %[[SPLIT_SIZES]]) [axis = 0]
-  // CHECK-SAME: : (!mo.tensor<[2, [[D0]], 10], f32>, !mo.tensor<[2], si64>) -> (!mo.tensor<[?, ?, ?], f32>, !mo.tensor<[?, ?, ?], f32>)
+  // The split moves to axis 0 (from -2), then lowers to slices.
+  // CHECK-NEXT: %[[PIECE0:.*]] = mo.slice(%[[INPUT_T]], {{.*}}) : (!mo.tensor<[2, [[D0]], 10], f32>, {{.*}}) -> !mo.tensor<[?, ?, ?], f32>
+  // CHECK-NEXT: %[[PIECE1:.*]] = mo.slice(%[[INPUT_T]], %[[START1]], {{.*}}) : (!mo.tensor<[2, [[D0]], 10], f32>, {{.*}}) -> !mo.tensor<[?, ?, ?], f32>
   %split_res:2 = mo.split(%input, %split_sizes) [axis = -2]
   : (!mo.tensor<[D0, 2, 10], f32, cpu:0>, !mo.tensor<[2], si64>) -> (!mo.tensor<[?, ?, ?], f32, cpu:0>, !mo.tensor<[?, ?, ?], f32, cpu:0>)
 
   // Notice the permutation in rebind output shape
-  // CHECK-NEXT: %[[RES_REB1:.*]] = mo.rebind<() -> [[D3:.*]], [[D4:.*]], [[D5:.*]]>(%[[SPLIT_RES]]#0) 
+  // CHECK-NEXT: %[[RES_REB1:.*]] = mo.rebind<() -> [[D3:.*]], [[D4:.*]], [[D5:.*]]>(%[[PIECE0]]) 
   // CHECK-SAME: : !mo.tensor<[?, ?, ?], f32> -> !mo.tensor<[[[D4]], [[D3]], [[D5]]], f32>
   %res_reb1 = mo.rebind<() -> D3, D4, D5>(%split_res#0) : !mo.tensor<[?, ?, ?], f32, cpu:0> -> !mo.tensor<[D3, D4, D5], f32, cpu:0>
   // CHECK-NEXT: %[[RES_RESHAPE1:.*]] = mo.static.reshape(%[[RES_REB1]])
   // CHECK-SAME: : !mo.tensor<[[[D4]], [[D3]], [[D5]]], f32> -> !mo.tensor<[[[D3]], 10], f32>
   %res_reshape1 = mo.static.reshape(%res_reb1) : !mo.tensor<[D3, D4, D5], f32, cpu:0> -> !mo.tensor<[D3, 10], f32, cpu:0>
 
-  // CHECK-NEXT: %[[RES_REB2:.*]] = mo.rebind<() -> [[D6:.*]], [[D7:.*]], [[D8:.*]]>(%[[SPLIT_RES]]#1) 
+  // CHECK-NEXT: %[[RES_REB2:.*]] = mo.rebind<() -> [[D6:.*]], [[D7:.*]], [[D8:.*]]>(%[[PIECE1]]) 
   // CHECK-SAME: : !mo.tensor<[?, ?, ?], f32> -> !mo.tensor<[[[D7]], [[D6]], [[D8]]], f32>
   %res_reb2 = mo.rebind<() -> D6, D7, D8>(%split_res#1) : !mo.tensor<[?, ?, ?], f32, cpu:0> -> !mo.tensor<[D6, D7, D8], f32, cpu:0>
   // CHECK-NEXT: %[[RES_RESHAPE2:.*]] = mo.static.reshape(%[[RES_REB2]]) 
@@ -91,26 +91,26 @@ mo.graph @split_squeezes_dyn_axis<D0 -> D1, D2>(
 // CHECK-SAME: ) -> (!mo.tensor<[[[D1]], 10], f32>, !mo.tensor<[[[D2]], 10], f32>) {
 ) -> (!mo.tensor<[D1, 10], f32>, !mo.tensor<[D2, 10], f32>)  {
 
-  // CHECK-DAG: %[[SPLIT_SIZES:.*]] = mo.constant <#M.dense_array<1, 1> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
+  // CHECK-DAG: %[[START1:.*]] = mo.constant <#M.dense_array<1, 0, 0> : !M.array<3xsi64>> : !mo.tensor<[3], si64>
   %split_sizes = mo.constant <#M.dense_array<1, 1> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
 
   // CHECK-DAG: %[[PERM:.*]] = mo.constant <#M.dense_array<1, 0, 2> : !M.array<3xsi64>> : !mo.tensor<[3], si64>
   // CHECK-NEXT: %[[INPUT_T:.*]] = mo.transpose(%[[INPUT]], %[[PERM]])
   // CHECK-SAME: : (!mo.tensor<[[[D0]], 2, 10], f32>, !mo.tensor<[3], si64>) -> !mo.tensor<[2, [[D0]], 10], f32>
 
-  // CHECK-NEXT: %[[SPLIT_RES:.*]]:2 = mo.split(%[[INPUT_T]], %[[SPLIT_SIZES]]) [axis = 0]
-  // CHECK-SAME: : (!mo.tensor<[2, [[D0]], 10], f32>, !mo.tensor<[2], si64>) -> (!mo.tensor<[?, ?, ?], f32>, !mo.tensor<[?, ?, ?], f32>)
+  // CHECK-NEXT: %[[PIECE0:.*]] = mo.slice(%[[INPUT_T]], {{.*}}) : (!mo.tensor<[2, [[D0]], 10], f32>, {{.*}}) -> !mo.tensor<[?, ?, ?], f32>
+  // CHECK-NEXT: %[[PIECE1:.*]] = mo.slice(%[[INPUT_T]], %[[START1]], {{.*}}) : (!mo.tensor<[2, [[D0]], 10], f32>, {{.*}}) -> !mo.tensor<[?, ?, ?], f32>
   %split_res:2 = mo.split(%input, %split_sizes) [axis = 1]
   : (!mo.tensor<[D0, 2, 10], f32>, !mo.tensor<[2], si64>) -> (!mo.tensor<[?, ?, ?], f32>, !mo.tensor<[?, ?, ?], f32>)
 
-  // CHECK-NEXT: %[[RES_REB1:.*]] = mo.rebind<() -> [[D3:.*]], [[D4:.*]], [[D5:.*]]>(%[[SPLIT_RES]]#0)
+  // CHECK-NEXT: %[[RES_REB1:.*]] = mo.rebind<() -> [[D3:.*]], [[D4:.*]], [[D5:.*]]>(%[[PIECE0]])
   // CHECK-SAME: : !mo.tensor<[?, ?, ?], f32> -> !mo.tensor<[[[D4]], [[D3]], [[D5]]], f32>
   %res_reb1 = mo.rebind<() -> D3, D4, D5>(%split_res#0) : !mo.tensor<[?, ?, ?], f32> -> !mo.tensor<[D3, D4, D5], f32>
   // CHECK-NEXT: %[[RES_RESHAPE1:.*]] = mo.static.reshape(%[[RES_REB1]])
   // CHECK-SAME: : !mo.tensor<[[[D4]], [[D3]], [[D5]]], f32> -> !mo.tensor<[[[D3]], 10], f32>
   %res_reshape1 = mo.static.reshape(%res_reb1) : !mo.tensor<[D3, D4, D5], f32> -> !mo.tensor<[D3, 10], f32>
 
-  // CHECK-NEXT: %[[RES_REB2:.*]] = mo.rebind<() -> [[D6:.*]], [[D7:.*]], [[D8:.*]]>(%[[SPLIT_RES]]#1)
+  // CHECK-NEXT: %[[RES_REB2:.*]] = mo.rebind<() -> [[D6:.*]], [[D7:.*]], [[D8:.*]]>(%[[PIECE1]])
   // CHECK-SAME: : !mo.tensor<[?, ?, ?], f32> -> !mo.tensor<[[[D7]], [[D6]], [[D8]]], f32>
   %res_reb2 = mo.rebind<() -> D6, D7, D8>(%split_res#1) : !mo.tensor<[?, ?, ?], f32> -> !mo.tensor<[D6, D7, D8], f32>
   // CHECK-NEXT: %[[RES_RESHAPE2:.*]] = mo.static.reshape(%[[RES_REB2]])
@@ -200,11 +200,11 @@ mo.graph @split_squeezes_non_squeezing_reshape<D0 -> D1, D2>(
 // CHECK-DAG: [[VAR3:%.*]] = mo.constant <#M.dense_array<0, 2> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
 // CHECK-DAG: [[VAR4:%.*]] = mo.constant <#M.dense_array<9223372036854775807, 4> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
 // CHECK-DAG: [[VAR5:%.*]] = mo.constant <#M.dense_array<2, 0, 1> : !M.array<3xsi64>> : !mo.tensor<[3], si64>
-// CHECK-DAG: [[VAR6:%.*]] = mo.constant <#M.dense_array<2, 2> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
 // CHECK-DAG: [[VAR8:%.*]] = mo.constant <#M.dense_array<2, 1, 0> : !M.array<3xsi64>> : !mo.tensor<[3], si64>
 // CHECK: [[TRANSPOSE:%.*]] = mo.transpose(%arg0, [[VAR5]]) : (!mo.tensor<[2, 2, 2], f32>, !mo.tensor<[3], si64>) -> !mo.tensor<[2, 2, 2], f32>
 // CHECK: [[RESHAPE:%.*]] = mo.static.reshape([[TRANSPOSE]]) : !mo.tensor<[2, 2, 2], f32> -> !mo.tensor<[4, 2], f32>
-// CHECK: %{{.*}}:2 = mo.split([[RESHAPE]], [[VAR6]]) [axis = 0] : (!mo.tensor<[4, 2], f32>, !mo.tensor<[2], si64>) -> (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>)
+// CHECK: mo.slice([[RESHAPE]], {{.*}}) : (!mo.tensor<[4, 2], f32>, {{.*}}) -> !mo.tensor<[2, 2], f32>
+// CHECK-NEXT: mo.slice([[RESHAPE]], {{.*}}) : (!mo.tensor<[4, 2], f32>, {{.*}}) -> !mo.tensor<[2, 2], f32>
 
 mo.graph @rotary_embeddings_2(%arg0: !mo.tensor<[2, 2, 2], f32>, %arg1: !mo.tensor<[1, 2, 2], f32>) -> !mo.tensor<[2, 2], f32> {
   %0 = mo.constant <#M.dense_array<1, 1, 1> : !M.array<3xsi64>> : !mo.tensor<[3], si64>

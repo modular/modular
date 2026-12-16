@@ -20,7 +20,6 @@ graph holds.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from max import functional as F
@@ -40,7 +39,7 @@ from max.pipelines.lib.weight_transform import (
     WeightEntry,
     WeightTransform,
 )
-from max.pipelines.speculative import DrafterExport, sampleable_vocab_size
+from max.pipelines.speculative import sampleable_vocab_size
 from max.tensor import default_device, default_dtype
 from transformers import AutoConfig
 from typing_extensions import Self
@@ -155,16 +154,9 @@ class DFlash2BeamDraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
                 f" parameters: missing {sorted(names - stored)[:8]},"
                 f" unexpected {sorted(stored - names)[:8]}."
             )
-        paths = draft_model.resolved_weight_paths()
         return draft, DFlash2BeamDraftConfig(
             module=config,
             sampleable_vocab_size=sampleable_vocab_size(pipeline_config),
-            drafter_export=DrafterExport(
-                directory=Path(paths[0]).parent,
-                target_layer_ids=config.target_layer_ids,
-                num_speculative_tokens=speculative.draft_width,
-                spec_block_size=block,
-            ),
         )
 
     @classmethod

@@ -71,7 +71,7 @@ def fill_e4m3_kernel(
     var stride = grid_dim.x * block_dim.x
     while i < Int(n):
         var x = _hash(i, stream)
-        ptr[unsafe_offset=i] = (
+        ptr.unsafe_offset(i)[] = (
             UInt8((x >> 31) & 1) << 7
             | UInt8(4 + ((x >> 8) % 4)) << 3
             | UInt8((x >> 16) & 7)
@@ -86,7 +86,7 @@ def fill_scale_kernel(
     var i = global_idx.x
     var stride = grid_dim.x * block_dim.x
     while i < Int(n):
-        ptr[unsafe_offset=i] = Float32(0.5) + Float32(
+        ptr.unsafe_offset(i)[] = Float32(0.5) + Float32(
             _hash(i, stream) >> 8
         ) / Float32(1 << 24)
         i += stride

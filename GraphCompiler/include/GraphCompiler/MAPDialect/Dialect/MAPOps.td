@@ -150,6 +150,11 @@ def MAP_IterOpaqueOp : MAP_Op<"iter.opaque", [
     /// Sets the input chain operand. No-op when `chain` is null. Requires a
     /// chain input to already exist.
     void setChain(::mlir::Value chain);
+    /// See `IterOpInterface::cloneEmpty`.
+    ::mlir::Operation *cloneEmpty(::mlir::OpBuilder &builder,
+                                       ::mlir::TypeRange resultTypes,
+                                       ::mlir::ValueRange inputs,
+                                       ::mlir::Value chain);
   }];
 
   let hasCustomAssemblyFormat = 1;
@@ -379,6 +384,11 @@ def MAP_IterElementwiseOp : MAP_Op<"iter.elementwise", [
     Value getOutputChain();
     // No-op when `chain` is null.
     void setChain(Value chain);
+    /// See `IterOpInterface::cloneEmpty`.
+    ::mlir::Operation *cloneEmpty(::mlir::OpBuilder &builder,
+                                       ::mlir::TypeRange resultTypes,
+                                       ::mlir::ValueRange inputs,
+                                       ::mlir::Value chain);
   }];
 }
 
@@ -557,6 +567,11 @@ def MAP_IterRowwiseOp : MAP_Op<"iter.rowwise", [
     ::mlir::Value getOutputChain();
     // No-op when `chain` is null.
     void setChain(::mlir::Value chain);
+    /// See `IterOpInterface::cloneEmpty`.
+    ::mlir::Operation *cloneEmpty(::mlir::OpBuilder &builder,
+                                       ::mlir::TypeRange resultTypes,
+                                       ::mlir::ValueRange inputs,
+                                       ::mlir::Value chain);
   }];
 }
 
@@ -1372,7 +1387,8 @@ def MAP_ReshapeIndexOp : MAP_Op<"index.reshape", [
   DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["flatten", "getOutputLayout"]>,
   Pure,
   DeclareOpInterfaceMethods<MAP_IndexTransformOpInterface, [
-    "createStridedView", "mapLoopDims", "requiresContiguousSource"]>,
+    "createStridedView", "mapLoopDims", "requiresContiguousSource",
+    "preservesLinearIndex"]>,
   DeclareOpInterfaceMethods<MAP_DynamicShapeIndexOpInterface>,
   DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
   DeclareOpInterfaceMethods<MAP_MaxSimdWidthInterface, ["getMaxSimdWidth"]>,

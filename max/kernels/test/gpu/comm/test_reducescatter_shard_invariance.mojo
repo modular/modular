@@ -171,17 +171,19 @@ def shard_invariance_test[
             row_major(shape_type()),
         )
     )
-    var out_bufs = Array[OutputTileType, ngpus](uninitialized=True)
-    for i in range(ngpus):
+
+    def make_out_buf(i: Int) {ref out_bufs_list, imm} -> OutputTileType:
         var output_shape = shape_type()
         output_shape[0] = _coerce_dynamic[output_shape.Ts[0]](
             config.rank_units(i)
         )
         output_shape[1] = _coerce_dynamic[output_shape.Ts[1]](cols)
-        out_bufs[i] = OutputTileType(
+        return OutputTileType(
             out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(output_shape),
         )
+
+    var out_bufs = Array[OutputTileType, ngpus](fill_with=make_out_buf)
 
     for i in range(ngpus):
         reducescatter[dtype=dtype, ngpus=ngpus, axis=0](

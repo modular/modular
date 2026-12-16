@@ -21,7 +21,7 @@ import extensibility
 from extensibility import Input, Output, Tensor, TileTensorable
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import is_gpu
-from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
+from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_config
 from max.gpu import WARP_SIZE
 
 from nn.mtp_eh_norm import mtp_eh_norm_kernel
@@ -129,9 +129,11 @@ struct MTPEhNorm:
             hw_tt.as_imm(),
             epsilon,
             Int32(num_tokens),
-            grid_dim=num_tokens,
-            block_dim=block_threads,
-            # The launch may start while the grid before it in the stream
-            # drains; the kernel waits for that grid before its first read.
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=num_tokens,
+                block_dim=block_threads,
+                # The launch may start while the grid before it in the stream
+                # drains; the kernel waits for that grid before its first read.
+                pdl_level=PDLLevel.ON,
+            ),
         )

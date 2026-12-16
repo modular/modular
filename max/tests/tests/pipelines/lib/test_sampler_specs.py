@@ -14,7 +14,8 @@
 
 Grouping skips the session's MEF store, so it has to be off wherever an
 artifact would be reused or recorded, and the bitmask sampler's name follows
-the group rather than the request for one.
+the group rather than the request for one. Every sampler graph also takes the
+model's ``deterministic`` option.
 """
 
 from __future__ import annotations
@@ -36,9 +37,11 @@ def _config(
     precompiled_mefs: Any = None,
     export_mefs: Any = None,
     needs_bitmask: bool = True,
+    deterministic: bool = True,
 ) -> Any:
     """A stand-in carrying only the fields `sampler_specs` reads."""
     return SimpleNamespace(
+        model=SimpleNamespace(deterministic=deterministic),
         sampling=SamplingConfig(),
         needs_bitmask_constraints=needs_bitmask,
         runtime=SimpleNamespace(
@@ -96,3 +99,22 @@ def test_one_variant_still_takes_the_plain_name() -> None:
     specs = _specs(_config(needs_bitmask=False))
     assert list(specs) == [GraphRole.SAMPLER]
     assert specs[GraphRole.SAMPLER].name == "top_k_sampler"
+
+
+@pytest.mark.parametrize("deterministic", [True, False])
+def test_every_sampler_takes_the_deterministic_option(
+    deterministic: bool,
+) -> None:
+    """Only an opt-out names the op's parameter; a default graph names none."""
+    specs = _specs(_config(deterministic=deterministic))
+    assert len(specs) == 2
+    for spec in specs.values():
+        (op,) = [
+            line
+            for line in str(spec.trace()).splitlines()
+            if '"sampler.fused_token_sampling"' in line
+        ]
+        if deterministic:
+            assert "deterministic" not in op, op
+        else:
+            assert "deterministic = false" in op, op

@@ -1,10 +1,32 @@
-load("//bazel:api.bzl", "modular_py_test")
+load(
+    "//bazel:api.bzl",
+    "modular_py_library",
+    "modular_py_test",
+    "requirement",
+)
 
 package(default_visibility = [
     "//:__pkg__",
     "//max/tests:__subpackages__",
     "//oss/modular/max/tests:__subpackages__",
 ])
+
+modular_py_library(
+    name = "tiny_draft",
+    testonly = True,
+    srcs = ["_tiny_draft.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/dspark_qwen3",
+        requirement("numpy"),
+    ],
+)
 
 modular_py_test(
     name = "test_arch_registration",
@@ -31,7 +53,11 @@ modular_py_test(
     size = "medium",
     srcs = ["test_draft_config.py"],
     deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
         "//max/python/max/pipelines/architectures/dspark_qwen3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
     ],
 )
 
@@ -45,11 +71,65 @@ modular_py_test(
     # skip the CI job rather than the platform.
     tags = ["skip-ci-macos"],
     deps = [
+        ":tiny_draft",
+        "//max/python/max:tensor",
+        "//max/python/max/dtype",
+        "//max/python/max/pipelines/architectures/dspark_qwen3",
+    ],
+)
+
+# The DSpark Nemotron drafter's per-row scores, on the CPU: the head's
+# confidence arm, the factory's flag pass and the adapter's per-row
+# opt-ins.
+modular_py_test(
+    name = "test_nemotron_per_row_head",
+    size = "large",
+    srcs = ["test_nemotron_per_row_head.py"],
+    deps = [
+        ":tiny_draft",
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
-        "//max/python/max/nn/kv_cache",
-        "//max/python/max/pipelines/architectures/dspark_qwen3",
+        "//max/python/max/nn",
+        "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/integration/architectures/nemotron_h_modulev3:tiny_config",
+        requirement("numpy"),
+    ],
+)
+
+# The fused arm's ids and scores against the sampler arm's, on the GPU
+# the fused arm needs: ids equal, scores within the kernel's tolerance.
+# Guards the GPU-only fused arm diverging from the sampler arm (a dropped
+# cast or miswired with_score call); no CPU test reaches that arm.
+modular_py_test(
+    name = "test_nemotron_head_scores_gpu",
+    size = "large",
+    srcs = ["test_nemotron_head_scores_gpu.py"],
+    # Set from a measurement: the scores run peaks at 9.33 GB on the
+    # executor; rounded up plus 1 GB headroom.
+    exec_properties = {"test.resources:gpu-memory": "11"},
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:mi355_gpu": [],
+        "//:nvidia_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    # No precompile_mefs: the head's weights load onto the device before it
+    # compiles, so a record run has nothing to record.
+    tags = [
+        "gpu",
+    ],
+    deps = [
+        ":tiny_draft",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/integration/architectures/nemotron_h_modulev3:tiny_config",
+        requirement("numpy"),
     ],
 )

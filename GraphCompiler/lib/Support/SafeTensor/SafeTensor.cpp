@@ -15,11 +15,20 @@
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
 #include "Support/PlatformUtils.h"
 #include "Support/Preprocessor.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Process.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <fcntl.h>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unistd.h>
 
 // `madvise(MADV_WILLNEED)` is worth issuing on macOS only. Linux's mmap read
 // path already read-aheads aggressively, and its `MADV_WILLNEED` submits the
@@ -94,6 +103,9 @@ static void prefetchPages(const M::Driver::DeviceBuffer &buffer, size_t offset,
   X(si32, I32)                                                                 \
   X(si64, I64)                                                                 \
   X(f4e2m1fn, F4)                                                              \
+  X(f6e2m3fn, F6_E2M3)                                                         \
+  X(f6e3m2fn, F6_E3M2)                                                         \
+  X(complex_f32, C64)                                                          \
   X(f8e8m0fnu, F8_E8M0)                                                        \
   X(f8e4m3fn, F8_E4M3)                                                         \
   X(f8e5m2, F8_E5M2)                                                           \
@@ -122,7 +134,7 @@ static ErrorOr<DType> getDType(std::optional<StringRef> nameOr) {
   return Error(Twine("unknown dtype: ") + name);
 }
 
-static ErrorOr<std::string> fromDType(DType dtype) {
+ErrorOr<std::string> SafeTensor::getDTypeName(DType dtype) {
   switch (dtype.getValue()) {
   default:
     return Error(Twine("cannot convert dtype: ") + dtype.getAsString());
@@ -195,7 +207,7 @@ size_t SafeTensor::TensorInfo::getSizeInBytes() const {
 
 llvm::json::Value SafeTensor::TensorInfo::toJSON() const {
   llvm::json::Object json;
-  json["dtype"] = *fromDType(dtype);
+  json["dtype"] = *SafeTensor::getDTypeName(dtype);
   json["shape"] = llvm::json::Array(shape);
   json["data_offsets"] = llvm::json::Array({offsets.first, offsets.second});
   return json;
@@ -213,7 +225,8 @@ ErrorOr<SafeTensor> SafeTensor::get(M::Driver::DeviceContextRef device,
 
 ErrorOr<SafeTensor> SafeTensor::get(M::Driver::DeviceContextRef device,
                                     M::Driver::DeviceBufferRef parentBuffer,
-                                    bool isFileMapping) {
+                                    bool isFileMapping,
+                                    std::optional<size_t> dataRegionSize) {
   size_t bufferSize = parentBuffer->byteSize();
 
   if (bufferSize < kHeaderBinarySize)
@@ -256,8 +269,11 @@ ErrorOr<SafeTensor> SafeTensor::get(M::Driver::DeviceContextRef device,
     return Error("failed to convert JSON value to object");
 
   // The data region starts after the header and is what every tensor's
-  // `data_offsets` indexes into.
-  const size_t dataRegionSize = bufferSize - kHeaderBinarySize - headerLength;
+  // `data_offsets` indexes into. A caller that parsed a header on its own
+  // passes the region's size, since it does not hold the region itself.
+  const size_t dataRegionByteSize =
+      dataRegionSize ? *dataRegionSize
+                     : bufferSize - kHeaderBinarySize - headerLength;
 
   llvm::json::Object metadata;
   llvm::DenseMap<std::string, TensorInfo> tensorInfo;
@@ -280,7 +296,7 @@ ErrorOr<SafeTensor> SafeTensor::get(M::Driver::DeviceContextRef device,
     auto tensorInfoOr = TensorInfo::get(*tensorInfoObject);
     if (tensorInfoOr.isError())
       return tensorInfoOr.takeError();
-    if (tensorInfoOr->offsets.second > dataRegionSize)
+    if (tensorInfoOr->offsets.second > dataRegionByteSize)
       return Error(Twine("tensor '") + key.str() +
                    "' has data_offsets outside the data region");
 
@@ -295,11 +311,116 @@ ErrorOr<SafeTensor> SafeTensor::get(M::Driver::DeviceContextRef device,
 
 ErrorOr<SafeTensor> SafeTensor::get(const std::filesystem::path &path,
                                     M::Driver::DeviceContextRef device) {
+  if (device->device().api() != M::Driver::Device::cpuAPI) {
+    // An accelerator cannot map a file: read its header, then stream the
+    // tensors straight into device memory.
+    auto safeTensor = getWithoutMapping(path, std::move(device));
+    if (safeTensor.isError())
+      return safeTensor.takeError();
+    safeTensor->filePath = path;
+    auto loaded = safeTensor->loadTensorsOntoDevice();
+    if (loaded)
+      return loaded.takeError();
+    return safeTensor;
+  }
+
   auto result = device->memmapFile(path);
   if (result)
     return result.takeError();
 
-  return get(std::move(device), std::move(*result), /*isFileMapping=*/true);
+  auto safeTensor =
+      get(std::move(device), std::move(*result), /*isFileMapping=*/true);
+  if (safeTensor.isError())
+    return safeTensor.takeError();
+  safeTensor->filePath = path;
+  return safeTensor;
+}
+
+ErrorOr<SafeTensor>
+SafeTensor::getWithoutMapping(const std::filesystem::path &path,
+                              M::Driver::DeviceContextRef device) {
+  uint64_t fileSize = 0;
+  if (std::error_code ec =
+          llvm::sys::fs::file_size(Twine(path.string()), fileSize))
+    return Error(Twine("cannot size ") + path.string() + ": " + ec.message());
+  if (fileSize < kHeaderBinarySize)
+    return Error("file is too small to be a safetensor");
+
+  auto fileOr = llvm::sys::fs::openNativeFileForRead(Twine(path.string()));
+  if (!fileOr)
+    return Error(Twine("cannot open ") + path.string() + ": " +
+                 toString(fileOr.takeError()));
+  llvm::sys::fs::file_t fileDescriptor = *fileOr;
+  auto closeFile = [&]() { llvm::sys::fs::closeFile(fileDescriptor); };
+
+  uint64_t headerLength = 0;
+  {
+    char lengthBytes[kHeaderBinarySize];
+    auto read = llvm::sys::fs::readNativeFileSlice(
+        fileDescriptor, llvm::MutableArrayRef<char>(lengthBytes), 0);
+    if (!read) {
+      closeFile();
+      return Error(Twine("cannot read the header length of ") + path.string());
+    }
+    if (*read != static_cast<size_t>(kHeaderBinarySize)) {
+      closeFile();
+      return Error(Twine("cannot read the header length of ") + path.string());
+    }
+    headerLength =
+        llvm::support::endian::read<uint64_t, llvm::support::unaligned>(
+            lengthBytes, llvm::endianness::little);
+  }
+
+  if (headerLength > kHeaderMaxSize) {
+    closeFile();
+    return Error("header length is greater than the max header size");
+  }
+  if (headerLength + kHeaderBinarySize > fileSize) {
+    closeFile();
+    return Error("header length is greater than the file size");
+  }
+
+  auto bufferOr = device->createHostBuffer(kHeaderBinarySize + headerLength);
+  if (bufferOr.isError()) {
+    closeFile();
+    return bufferOr.takeError();
+  }
+  M::Driver::DeviceBufferRef header = bufferOr.takeValue();
+  {
+    // Read the length prefix with the header, as the mapped path does, so the
+    // parser sees the same bytes either way.
+    auto read = llvm::sys::fs::readNativeFileSlice(
+        fileDescriptor,
+        llvm::MutableArrayRef<char>(static_cast<char *>(header->ptr()),
+                                    header->byteSize()),
+        0);
+    if (!read) {
+      closeFile();
+      return Error(Twine("cannot read the header of ") + path.string());
+    }
+    if (*read != header->byteSize()) {
+      closeFile();
+      return Error(Twine("cannot read the header of ") + path.string());
+    }
+  }
+  closeFile();
+
+  return get(std::move(device), std::move(header), /*isFileMapping=*/false,
+             /*dataRegionSize=*/fileSize - kHeaderBinarySize - headerLength);
+}
+
+ErrorOr<std::pair<const void *, size_t>> SafeTensor::getMapping() const {
+  if (!isFileMapping)
+    return Error("the tensor data does not come from a file mapping");
+  return std::pair<const void *, size_t>{parentBuffer->ptr(),
+                                         parentBuffer->byteSize()};
+}
+
+ErrorOr<size_t> SafeTensor::getDataRegionSize() const {
+  const size_t bufferSize = parentBuffer->byteSize();
+  if (bufferSize < kHeaderBinarySize + headerLength)
+    return Error("file is shorter than its header");
+  return bufferSize - kHeaderBinarySize - headerLength;
 }
 
 ErrorOr<SafeTensor::TensorInfo>
@@ -314,6 +435,10 @@ SafeTensor::getTensorInfo(StringRef name) const {
 
 M::Driver::DeviceBufferRef
 SafeTensor::getTensorMemory(const TensorInfo &info) const {
+  if (auto it = deviceTensors.find(info.offsets.first);
+      it != deviceTensors.end())
+    return it->second;
+
   const size_t byteOffset =
       kHeaderBinarySize + headerLength + info.offsets.first;
   const size_t byteSize = info.getSizeInBytes();
@@ -328,7 +453,193 @@ SafeTensor::getTensorMemory(const TensorInfo &info) const {
   assert(!subBuffer.isError() &&
          "sub-buffer dimensions should already have been validated");
 
+  if (pageCachePrefetcher)
+    pageCachePrefetcher->release(byteSize);
+
   return std::move(*subBuffer);
+}
+
+//===----------------------------------------------------------------------===//
+// Device load
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+// One bounce buffer and the copy that last read from it. The read fills the
+// slot, the copy drains it, and the slot is reused once that copy completed.
+// Eight slots is enough copy depth for a device queue without pinning a
+// large working set.
+constexpr size_t kMaxBounceSlots = 8;
+constexpr size_t kMaxBounceChunkBytes = 8ULL << 20;
+
+struct BounceSlot {
+  M::Driver::DeviceBufferRef buffer;
+  M::Driver::DeviceEventRef copy;
+  std::mutex mutex;
+};
+
+/// One read request: `byteSize` bytes at `fileOffset`, into `slabOffset`.
+struct DeviceJob {
+  size_t fileOffset;
+  size_t slabOffset;
+  size_t byteSize;
+};
+
+/// A range of the checkpoint whose tensors are adjacent in the file, so one
+/// request can span the tensor boundaries inside it.
+struct DeviceRun {
+  size_t fileOffset;
+  size_t slabOffset;
+  size_t byteSize;
+};
+
+} // namespace
+
+ErrorOrSuccess SafeTensor::loadTensorsOntoDevice() {
+  if (tensorInfo.empty())
+    return success();
+
+  // One slab holds the checkpoint in file order, so a run of adjacent tensors
+  // shares a copy and is one request, not one per tensor.
+  SmallVector<std::pair<size_t, const TensorInfo *>> ordered;
+  ordered.reserve(tensorInfo.size());
+  size_t slabBytes = 0;
+  for (const auto &[_name, info] : tensorInfo) {
+    ordered.emplace_back(info.offsets.first, &info);
+    slabBytes += info.getSizeInBytes();
+  }
+  std::sort(
+      ordered.begin(), ordered.end(),
+      [](const auto &lhs, const auto &rhs) { return lhs.first < rhs.first; });
+
+  auto slabOr = device->enqueueCreateBuffer(slabBytes);
+  if (slabOr.isError())
+    return slabOr.takeError();
+  M::Driver::DeviceBufferRef slab = slabOr.takeValue();
+
+  size_t slabCursor = 0;
+  SmallVector<DeviceRun> runs;
+  const size_t dataRegionStart = kHeaderBinarySize + headerLength;
+  for (const auto &[fileOffset, info] : ordered) {
+    auto viewOr = slab->createSubBuffer(slabCursor, info->getSizeInBytes());
+    if (viewOr.isError())
+      return viewOr.takeError();
+    deviceTensors.try_emplace(fileOffset, viewOr.takeValue());
+
+    const size_t absoluteOffset = dataRegionStart + fileOffset;
+    if (!runs.empty() &&
+        runs.back().fileOffset + runs.back().byteSize == absoluteOffset)
+      runs.back().byteSize += info->getSizeInBytes();
+    else
+      runs.push_back({absoluteOffset, slabCursor, info->getSizeInBytes()});
+    slabCursor += info->getSizeInBytes();
+  }
+
+  // A slot is sized by the largest request, so a checkpoint of small tensors
+  // pins small bounce buffers rather than the chunk cap.
+  size_t largestRun = 0;
+  for (const auto &run : runs)
+    largestRun = std::max(largestRun, run.byteSize);
+  const size_t chunkBytes = std::min(kMaxBounceChunkBytes, largestRun);
+
+  SmallVector<DeviceJob> jobs;
+  for (const auto &run : runs) {
+    if (run.byteSize == 0)
+      continue;
+    for (size_t done = 0; done < run.byteSize; done += chunkBytes)
+      jobs.push_back({run.fileOffset + done, run.slabOffset + done,
+                      std::min(chunkBytes, run.byteSize - done)});
+  }
+  // Heap slots: the per-slot mutex makes `BounceSlot` non-copyable.
+  const size_t slotCount = std::min(kMaxBounceSlots, jobs.size());
+  SmallVector<std::unique_ptr<BounceSlot>> slots;
+  slots.reserve(slotCount);
+  for (size_t i = 0; i < slotCount; ++i) {
+    auto bufferOr = device->createHostBuffer(chunkBytes);
+    if (bufferOr.isError())
+      return bufferOr.takeError();
+    slots.push_back(std::make_unique<BounceSlot>());
+    slots.back()->buffer = bufferOr.takeValue();
+  }
+
+  std::atomic<size_t> nextJob{0};
+  std::string failure;
+  std::mutex failureMutex;
+  const size_t readers = slotCount;
+
+  auto readJobs = [&]() {
+    auto fileOr =
+        llvm::sys::fs::openNativeFileForRead(Twine(filePath.string()));
+    if (!fileOr) {
+      std::lock_guard<std::mutex> guard(failureMutex);
+      failure = "cannot open " + filePath.string() + ": " +
+                toString(fileOr.takeError());
+      return;
+    }
+    llvm::sys::fs::file_t fileDescriptor = *fileOr;
+    while (true) {
+      const size_t index = nextJob.fetch_add(1);
+      if (index >= jobs.size() || !failure.empty())
+        break;
+      const DeviceJob &job = jobs[index];
+      BounceSlot &slot = *slots[index % slotCount];
+      // One reader per slot: the copy that last used it has to complete
+      // before its bytes are overwritten.
+      std::lock_guard<std::mutex> guard(slot.mutex);
+      std::string slotFailure;
+      if (slot.copy) {
+        auto synced = slot.copy->synchronize();
+        if (synced)
+          slotFailure = synced.takeError().get();
+      }
+      if (slotFailure.empty()) {
+        auto read = llvm::sys::fs::readNativeFileSlice(
+            fileDescriptor,
+            llvm::MutableArrayRef<char>(static_cast<char *>(slot.buffer->ptr()),
+                                        job.byteSize),
+            job.fileOffset);
+        if (!read || *read != job.byteSize)
+          slotFailure = "short read of " + filePath.string();
+      }
+      if (slotFailure.empty()) {
+        auto dstOr = slab->createSubBuffer(job.slabOffset, job.byteSize);
+        if (dstOr.isError())
+          slotFailure = dstOr.takeError().get();
+        else {
+          auto copied = device->enqueueCopyToDevice(*dstOr.takeValue(),
+                                                    slot.buffer->ptr());
+          if (copied)
+            slotFailure = copied.takeError().get();
+          else {
+            auto eventOr = device->enqueueEvent();
+            if (eventOr.isError())
+              slotFailure = eventOr.takeError().get();
+            else
+              slot.copy = eventOr.takeValue();
+          }
+        }
+      }
+      if (!slotFailure.empty()) {
+        std::lock_guard<std::mutex> failureGuard(failureMutex);
+        failure = slotFailure;
+      }
+    }
+    llvm::sys::fs::closeFile(fileDescriptor);
+  };
+
+  SmallVector<std::thread> workers;
+  workers.reserve(readers);
+  for (size_t i = 0; i < readers; ++i)
+    workers.emplace_back(readJobs);
+  for (auto &worker : workers)
+    worker.join();
+
+  auto synced = device->synchronize();
+  if (!failure.empty())
+    return Error(failure);
+  if (synced)
+    return synced.takeError();
+  return success();
 }
 
 //===----------------------------------------------------------------------===//

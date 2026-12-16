@@ -1,0 +1,81 @@
+load("//bazel:api.bzl", "modular_run_binary_test", "mojo_binary", "mojo_test")
+
+package(default_visibility = ["//visibility:private"])
+
+mojo_binary(
+    name = "file_context_mgr",
+    srcs = [
+        "file_context_mgr.mojo",
+    ],
+    deps = [
+        "@mojo//:std",
+    ],
+)
+
+modular_run_binary_test(
+    name = "file_context_mgr_test",
+    size = "small",
+    binary = "file_context_mgr",
+)
+
+mojo_binary(
+    name = "context_mgr",
+    srcs = [
+        "context_mgr.mojo",
+    ],
+    deps = [
+        "@mojo//:std",
+    ],
+)
+
+mojo_test(
+    name = "context_mgr_test",
+    size = "small",
+    srcs = [
+        "context_mgr.mojo",
+        "test_context_mgr.mojo",
+    ],
+    main = "test_context_mgr.mojo",
+    deps = [
+        "@mojo//:std",
+    ],
+)
+
+mojo_binary(
+    name = "conditional_context_mgr",
+    srcs = [
+        "conditional_context_mgr.mojo",
+    ],
+    deps = [
+        "@mojo//:std",
+    ],
+)
+
+mojo_test(
+    name = "conditional_context_mgr_test",
+    size = "small",
+    srcs = [
+        "conditional_context_mgr.mojo",
+        "test_conditional_context_mgr.mojo",
+    ],
+    main = "test_conditional_context_mgr.mojo",
+    deps = [
+        "@mojo//:std",
+    ],
+)
+
+mojo_binary(
+    name = "resource_guard",
+    srcs = [
+        "resource_guard.mojo",
+    ],
+    deps = [
+        "@mojo//:std",
+    ],
+)
+
+modular_run_binary_test(
+    name = "resource_guard_test",
+    size = "small",
+    binary = "resource_guard",
+)

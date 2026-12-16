@@ -180,11 +180,10 @@ def _verify_results[
             v_rs_shard[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(Coord(config.rank_units(i), num_cols)),
         )
-        # `reducescatter`'s output is a world-view array (every device's own
-        # shard, indexed by global rank); only THIS device's slot is ever
-        # read back, so the rest is left uninitialized.
-        var world_out_shard = Array[OutShardType, ngpus](uninitialized=True)
-        world_out_shard[i] = out_shard
+        # `reducescatter`'s output is a world-view array indexed by global
+        # rank. Only THIS device's slot is read back, so every slot holds
+        # this device's shard.
+        var world_out_shard = Array[OutShardType, ngpus](fill=out_shard)
         reducescatter[dtype=in_dtype, ngpus=ngpus, axis=0](
             in_bufs, world_out_shard, rank_sigs, list_of_ctx[i], my_rank=i
         )
@@ -816,14 +815,14 @@ def bench_reducescatter_rmsnorm[
         def call_fn(ctx_inner: DeviceContext[], cache_iter: Int) raises {imm}:
             # Local views: `{var}` cannot copy `Array[TileTensor, …]`, and
             # `{imm}` nested under `{mut in_bufs}` aliases.
-            var in_bufs = Array[InTensorType, ngpus](uninitialized=True)
-            comptime for _j in range(ngpus):
-                in_bufs[_j] = InTensorType(
+            var in_bufs = Array[InTensorType, ngpus](
+                fill_with_unrolled=lambda [i](): InTensorType(
                     rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-                        cb_inputs[_j].offset_ptr(cache_iter)
+                        cb_inputs[i].offset_ptr(cache_iter)
                     ),
                     row_major(Coord(num_rows, num_cols)),
                 )
+            )
 
             @inline(.always)
             def two_launch() raises {imm}:

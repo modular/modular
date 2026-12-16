@@ -146,7 +146,7 @@ struct _ExtensionCache(Movable):
         var published = Int(self.count.load[ordering=.acquire]())
         var entries = self.entries.unsafe_ptr()
         for i in range(published):
-            if entries[unsafe_offset=i].name == name:
+            if entries.unsafe_offset(i)[].name == name:
                 return i
         return -1
 
@@ -155,7 +155,8 @@ struct _ExtensionCache(Movable):
     ](ref[origin] self, index: Int) -> ref[ImmOrigin(origin)] E:
         """Returns the published set at `index`, as an `E`."""
         return (
-            self.entries.unsafe_ptr()[unsafe_offset=index]
+            self.entries.unsafe_ptr()
+            .unsafe_offset(index)[]
             .storage.unsafe_ptr()
             .unsafe_bitcast[E]()
             .as_imm()

@@ -271,9 +271,9 @@ def run_one_case(
                 b_host[e, n, kb] = UInt8(random_ui64(0, 255))
 
     for i in range(a_scales_host.num_elements()):
-        a_scales_host._storage[unsafe_offset=i] = Scalar[scales_dtype](0.0)
+        a_scales_host._storage.unsafe_offset(i)[] = Scalar[scales_dtype](0.0)
     for i in range(b_scales_host.num_elements()):
-        b_scales_host._storage[unsafe_offset=i] = Scalar[scales_dtype](0.0)
+        b_scales_host._storage.unsafe_offset(i)[] = Scalar[scales_dtype](0.0)
 
     # Scale rows past an expert's token count are padding the kernel still
     # reads; leaving them nonzero corrupts neighbouring tiles.

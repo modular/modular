@@ -559,11 +559,6 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
     """
 
     takes_batch_context_lengths: ClassVar[bool] = True
-    ep_dispatch_token_layout: ClassVar[str | None] = "tp_sharded"
-    """How tokens reach the expert dispatch. Without allreduce, attention
-    reduce-scatters them across the TP ranks first, which is the layout
-    GLM-5.3's recipe serves; exporters pick the matching EP backend from it.
-    """
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float8_e4m3fn"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
@@ -662,6 +657,9 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
     indexer_types: list[str] = field(default_factory=list)
     # GLM-5.x sets indexer_rope_interleave=true.
     indexer_rope_interleave: bool = False
+    deterministic: bool = True
+    """Whether the indexers' top-k is deterministic, from
+    :attr:`~max.pipelines.MAXModelConfig.deterministic`."""
     decode_context_parallel_degree: int = 1
     """Attention ranks that split each request's KV positions (1 = off).
 
@@ -1161,6 +1159,7 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             indexer_rope_interleave=getattr(
                 config, "indexer_rope_interleave", False
             ),
+            deterministic=model_config.deterministic,
             quantization_encoding=quantization_encoding,
             unpadded_vocab_size=glm_unpadded_vocab_size(pipeline_config),
             hisparse=hisparse,

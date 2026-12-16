@@ -260,8 +260,7 @@ def _sampled_draft_vocab_size(
 
     Raises:
         ValueError: If the config asks for a sampled proposal the graph does
-            not implement, or the reverse, or for a ``draft_probs_layout``
-            the graph's distribution outputs don't match.
+            not implement, or the reverse.
     """
     vocab_size = (
         model.sampled_draft_vocab_size
@@ -278,19 +277,6 @@ def _sampled_draft_vocab_size(
             f" {'does not return' if sampled else 'returns'} the draft's"
             " proposal distributions"
         )
-    if vocab_size is not None:
-        assert isinstance(
-            model, (_UnifiedSpecDecodeModelMixin, SpecDecodePipelineModel)
-        )
-        if (speculative.draft_probs_layout == "replica") != (
-            model.num_draft_distributions > 1
-        ):
-            raise ValueError(
-                f"{type(model).__name__} does not support"
-                f" draft_probs_layout='{speculative.draft_probs_layout}': its"
-                f" compiled graph returns {model.num_draft_distributions}"
-                " proposal distributions"
-            )
     return vocab_size
 
 
@@ -709,7 +695,7 @@ class SpecDecodeState:
     only the acceptance graph reads it."""
 
     replica_draft_probs: list[Buffer] | None = None
-    """Under ``draft_probs_layout="replica"``, in place of
+    """For a block draft under data parallelism, in place of
     :attr:`persistent_draft_probs_full`: one ``[max_batch_size, K,
     vocab_size]`` buffer per data-parallel replica, on its leader device,
     holding that replica's rows."""
@@ -823,8 +809,16 @@ class SpecDecodeState:
         replica_draft_probs: list[Buffer] | None = None
         replica_draft_probs_zero_rows: list[Buffer] | None = None
         zero_shape = (num_speculative_tokens, draft_vocab_size or 0)
-        if pipeline_config.speculative.draft_probs_layout == "replica":
-            assert draft_vocab_size is not None
+        # The compiled graph's distribution outputs say where they live: one
+        # per data-parallel replica, or one on device 0.
+        distributions = (
+            model.num_draft_distributions
+            if isinstance(
+                model, (_UnifiedSpecDecodeModelMixin, SpecDecodePipelineModel)
+            )
+            else 0
+        )
+        if draft_vocab_size is not None and distributions > 1:
             dp = pipeline_config.model.data_parallel_degree
             leaders: list[Device] = (
                 [buffer_device] * dp
@@ -1038,8 +1032,8 @@ class AsyncSpecDecodeBatch:
     """
 
     next_draft_probs_replicas_device: list[Buffer] | None = None
-    """:attr:`next_draft_probs_full_device` under
-    ``draft_probs_layout="replica"``: each replica's rows on its own device."""
+    """:attr:`next_draft_probs_full_device` for a block draft under data
+    parallelism: each replica's rows on its own device."""
 
     @property
     def num_draft_tokens_to_verify(self) -> int:
@@ -3091,16 +3085,18 @@ class OverlapTextGenerationPipeline(
     ) -> Buffer | list[Buffer] | None:
         """Binds this batch's draft-distribution view.
 
-        Under ``draft_probs_layout="replica"`` it binds one view per replica,
-        of that replica's rows, on its own device, cleared to zero: the carry
-        copies only the rows carried over from the previous batch.
+        Under data parallelism, when the graph keeps a sampled draft's
+        distributions per replica, it binds one view per replica, of that
+        replica's rows, on its own device, cleared to zero: the carry copies
+        only the rows carried over from the previous batch.
 
-        These distributions live only on device, indexed by batch slot. Under
-        the full layout, when the realize graph runs it rewrites every row:
-        carried-over rows from the previous batch, zeros for the rest. When it
-        does not, every row still holds whatever request last occupied that
-        slot, so ``clear`` zeroes them; a request that was preempted, resumed,
-        or simply moved slots gets zeros rather than a stranger's proposal.
+        These distributions live only on device, indexed by batch slot.
+        Without data parallelism, when the realize graph runs it rewrites
+        every row: carried-over rows from the previous batch, zeros for the
+        rest. When it does not, every row still holds whatever request last
+        occupied that slot, so ``clear`` zeroes them; a request that was
+        preempted, resumed, or simply moved slots gets zeros rather than a
+        stranger's proposal.
 
         Zero is what the acceptance path reads as "no distribution for this
         row": it falls back to typical acceptance and the argmax residual,
@@ -3331,7 +3327,7 @@ class OverlapTextGenerationPipeline(
                 and structured output is enabled.
             draft_probs_full: Distributions the draft sampled ``draft_tokens``
                 from. Set iff ``draft_proposal="sampled"``; one per replica
-                under ``draft_probs_layout="replica"``.
+                for a block draft under data parallelism.
 
         Returns:
             The model outputs containing logits and other inference results.

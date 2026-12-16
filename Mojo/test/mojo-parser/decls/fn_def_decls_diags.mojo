@@ -177,7 +177,7 @@ def ref_result_invalid3(mut a: MemoryType, mut b: MemoryType)
     return b
 
 def ref_result_invalid4(mut a: MemoryType, b: Int) -> ref [a] MemoryType:
-    # expected-error @+1 {{cannot implicitly convert 'Int' value to 'MemoryType'}}
+    # expected-error @+1 {{cannot implicitly convert 'Int' value to 'MemoryType': no implicit constructor found}}
     return b
 
 # expected-error @+1 {{cannot return 'a's origin, because it might expand to a RegisterPassable type; use a 'ref' argument with an ImmOrigin instead}}
@@ -235,12 +235,10 @@ def ref_address_space_type_error[o: Origin[mut=True], addr_space: AddressSpace](
 struct SBValue(RegisterPassable):
     pass
 
-# expected-error @below {{TODO: read-only non-trivial register-passable arguments are not yet supported in async functions}}
-__async def invalid_sb_value(value: SBValue):
+__async def async_borrow_register_value(value: SBValue):
     pass
 
-# expected-error @below {{TODO: read-only non-trivial register-passable arguments are not yet supported in async functions}}
-__async def invalid_sb_value_variadic(*value: SBValue):
+__async def async_borrow_register_values(*value: SBValue):
     pass
 
 __async def borrowed_generic_arg[T: AnyType](value: T):

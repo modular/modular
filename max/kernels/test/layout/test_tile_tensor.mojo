@@ -86,7 +86,7 @@ def test_distribute() raises:
     comptime thread_layout = row_major(Idx[2], Idx[2])
 
     var array = Array[UInt32, 16](fill=-1)
-    var ptr: MutPointer[UInt32, origin_of(array)] = array.unsafe_ptr()
+    var ptr: MutPointer[UInt32, origin_of(array)] = array.ptr()
 
     comptime data_layout_shape = Coord[ComptimeInt[4], ComptimeInt[4]]
     comptime data_layout_stride = Coord[ComptimeInt[4], ComptimeInt[1]]
@@ -132,7 +132,7 @@ def test_distribute_with_swizzle() raises:
     comptime swizzle = Swizzle(1, 0, 2)
 
     var array = Array[UInt32, 16](fill=-1)
-    var ptr: MutPointer[UInt32, origin_of(array)] = array.unsafe_ptr()
+    var ptr: MutPointer[UInt32, origin_of(array)] = array.ptr()
 
     comptime data_layout_shape = Coord[ComptimeInt[4], ComptimeInt[4]]
     comptime data_layout_stride = Coord[ComptimeInt[4], ComptimeInt[1]]
@@ -187,13 +187,13 @@ def test_distribute_swizzle_vs_no_swizzle() raises:
     var array_no_swizzle = Array[UInt32, 16](fill=0)
     var ptr_no_swizzle: MutPointer[
         UInt32, origin_of(array_no_swizzle)
-    ] = array_no_swizzle.unsafe_ptr()
+    ] = array_no_swizzle.ptr()
 
     # Array with swizzle
     var array_with_swizzle = Array[UInt32, 16](fill=0)
     var ptr_with_swizzle: MutPointer[
         UInt32, origin_of(array_with_swizzle)
-    ] = array_with_swizzle.unsafe_ptr()
+    ] = array_with_swizzle.ptr()
 
     comptime data_layout_shape = Coord[ComptimeInt[4], ComptimeInt[4]]
     comptime data_layout_stride = Coord[ComptimeInt[4], ComptimeInt[1]]
@@ -320,6 +320,17 @@ def test_tensor_span_constructor() raises:
         bytes,
         row_major(Idx[2], Idx[2]),
     )
+
+
+def test_tensor_unsafe_from_uninit_constructor() raises:
+    var storage = Array[UInt32, 16].uninitialized()
+    var tensor = TileTensor(
+        unsafe_from_uninit=storage, layout=row_major[4, 4]()
+    ).fill(7)
+
+    for i in range(Int(tensor.dim[0]())):
+        for j in range(Int(tensor.dim[1]())):
+            assert_equal(tensor[i, j], 7)
 
 
 def test_fill() raises:
@@ -716,7 +727,7 @@ def test_distribute_runtime_dims() raises:
     comptime thread_layout = row_major(Idx[2], Idx[2])
 
     var array = Array[UInt32, 16](fill=-1)
-    var ptr: MutPointer[UInt32, origin_of(array)] = array.unsafe_ptr()
+    var ptr: MutPointer[UInt32, origin_of(array)] = array.ptr()
 
     # Create 4x4 tensor with runtime first dim.
     var layout_tensor = TileTensor(
@@ -747,7 +758,7 @@ def test_distribute_with_offset_runtime_dims() raises:
     comptime thread_layout = row_major(Idx[2], Idx[2])
 
     var array = Array[UInt32, 16](fill=-1)
-    var ptr: MutPointer[UInt32, origin_of(array)] = array.unsafe_ptr()
+    var ptr: MutPointer[UInt32, origin_of(array)] = array.ptr()
 
     # Create 4x4 tensor with runtime dims.
     var layout_tensor = TileTensor(
@@ -908,7 +919,7 @@ def test_load_store_non_trivial_stride() raises:
     # Column-major layout: stride[0]=1, stride[1]=2
     comptime col_major_shape = Coord[ComptimeInt[2], ComptimeInt[3]]
     comptime col_major_stride = Coord[ComptimeInt[1], ComptimeInt[2]]
-    var data_ptr: MutPointer[Int32, origin_of(data)] = data.unsafe_ptr()
+    var data_ptr: MutPointer[Int32, origin_of(data)] = data.ptr()
     var tensor = TileTensor(
         ptr=data_ptr,
         layout=Layout(
@@ -1656,9 +1667,7 @@ def test_copy_from_respects_non_contiguous_layout() raises:
 
     comptime padded_shape = Coord[ComptimeInt[2], ComptimeInt[3]]
     comptime padded_stride = Coord[ComptimeInt[4], ComptimeInt[1]]
-    var dst_data_ptr: MutPointer[
-        Int32, origin_of(dst_data)
-    ] = dst_data.unsafe_ptr()
+    var dst_data_ptr: MutPointer[Int32, origin_of(dst_data)] = dst_data.ptr()
     var dst = TileTensor(
         ptr=dst_data_ptr,
         layout=Layout(

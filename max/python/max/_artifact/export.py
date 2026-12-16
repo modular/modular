@@ -74,6 +74,8 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     SpecDecodeArchConfig,
     SpecDecodePipelineModel,
     route_per_row_verify_layout_error,
+    route_verifies_per_row,
+    route_wires_head_score,
 )
 from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
@@ -101,6 +103,10 @@ from max.pipelines.speculative.config import (
 from max.pipelines.speculative.decoder_replay import (
     checkpoint_decoder_replay,
     per_row_verify_replay_refusal,
+)
+from max.pipelines.speculative.spec_adapters import (
+    draft_score_source_route_error,
+    per_row_verify_route_error,
 )
 from max.pipelines.speculative.spec_width_policy import SpecWidthPolicy
 from max.pipelines.weights.hf_utils import HuggingFaceRepo
@@ -1750,13 +1756,13 @@ def _narrows_below_draft_width(
 def _check_per_row_verify(pipeline_config: PipelineConfig) -> None:
     """Refuses, before the build, the per-row combinations no boot serves.
 
-    The per-row export lift removed the blanket refusal, but three
-    refusals still stand around a per-row export: the layout rule the
-    target's adapter declares, the one over the decoder-replay
-    kept-row inputs its checkpoint resolves, and the engine boot's
-    against no width below its drafts in effect. All are checked here,
-    before a build that can take minutes, so a bad export fails in
-    seconds.
+    A per-row export needs a route whose verify wires per-row prefix
+    selection and, for the ``head`` score source, a drafter that wires a
+    checkpoint confidence head. It also needs a layout the target's
+    adapter serves, no decoder-replay kept-row inputs from its checkpoint,
+    and a width below its drafts in effect for the engine boot. All are
+    checked here, before a build that can take minutes, so a bad export
+    fails in seconds.
 
     Raises:
         ArtifactError: If the configuration asks for a per-row verify no
@@ -1772,19 +1778,37 @@ def _check_per_row_verify(pipeline_config: PipelineConfig) -> None:
         prefer_module_v3=pipeline_config.runtime.prefer_module_v3,
     )
     model = pipeline_config.models["main"]
-    layout_error = route_per_row_verify_layout_error(
-        pipeline_config.models.main_architecture_name,
-        speculative.speculative_method or "",
-        prefer_module_v3=pipeline_config.runtime.prefer_module_v3,
-        data_parallel_degree=model.data_parallel_degree,
-        hisparse=model.kv_cache.hisparse_offload,
-        decode_context_parallel_degree=model.decode_context_parallel_degree,
-        n_devices=len(model.device_specs),
+    target_arch = pipeline_config.models.main_architecture_name
+    method = speculative.speculative_method or ""
+    prefer_module_v3 = pipeline_config.runtime.prefer_module_v3
+    route_error = per_row_verify_route_error(
+        wired_per_row=route_verifies_per_row(
+            target_arch,
+            method,
+            prefer_module_v3=prefer_module_v3,
+            data_parallel_degree=model.data_parallel_degree,
+            hisparse=model.kv_cache.hisparse_offload,
+            decode_context_parallel_degree=model.decode_context_parallel_degree,
+            n_devices=len(model.device_specs),
+        ),
+        per_row_verify=True,
+        layout_error=route_per_row_verify_layout_error(
+            target_arch,
+            method,
+            prefer_module_v3=prefer_module_v3,
+            data_parallel_degree=model.data_parallel_degree,
+            hisparse=model.kv_cache.hisparse_offload,
+            decode_context_parallel_degree=model.decode_context_parallel_degree,
+            n_devices=len(model.device_specs),
+        ),
+    ) or draft_score_source_route_error(
+        wired_head=route_wires_head_score(
+            target_arch, method, prefer_module_v3=prefer_module_v3
+        ),
+        score_source=speculative.draft_score_source,
     )
-    if layout_error is not None:
-        raise ArtifactError(
-            f"--per-row-verify is not exported for this layout: {layout_error}"
-        )
+    if route_error is not None:
+        raise ArtifactError(route_error)
     if arch is not None and checkpoint_decoder_replay(
         pipeline_config.models["main"].huggingface_config,
         artifact_export=pipeline_config.artifact_export,

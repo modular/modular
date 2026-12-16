@@ -665,7 +665,7 @@ struct AMDPingPongMatmul[
         def _bind[entry: ScheduleEntry](k_base: Int) {imm}:
             comptime k_off = entry.op.k_offset.signed_bk_multiple()
             var k = k_base + k_off * BK
-            comptime op = PingPongOps(entry.op.tag)
+            comptime op = PingPongOps.from_tag(entry.op.tag)
             comptime match op:
                 case .LOAD_A:
                     load_a[entry.op.stage, entry.op.subtile](k)

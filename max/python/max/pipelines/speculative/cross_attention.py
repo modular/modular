@@ -32,6 +32,7 @@ from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
+from ._tensor_compat import as_tensors
 from .driver import (
     CarryDimNames,
     DecodeKVSwap,
@@ -184,6 +185,7 @@ class CrossAttentionModuleV3MTPProposer(TensorAdapter):
     uses_thinking_phase = True
     supports_zero_draft_rows = True
     takes_distributed_inputs = True
+    reads_verify_lengths = True
 
     def __init__(
         self, draft: CrossAttentionModuleV3Draft, hidden_dim: DimLike
@@ -223,6 +225,11 @@ class CrossAttentionModuleV3MTPProposer(TensorAdapter):
             None,
             return_logits=ReturnLogits.VARIABLE,
             return_hidden_states=ReturnHiddenStates.ALL,
+            verify_lengths=(
+                as_tensors(batch.verify_lengths)
+                if batch.verify_lengths is not None
+                else None
+            ),
         )
         # (last_logits, logits, offsets, hs_0..hs_{n-1}).
         return Proposed(

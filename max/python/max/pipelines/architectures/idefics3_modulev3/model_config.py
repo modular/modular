@@ -43,11 +43,95 @@ from max.pipelines.modeling.config_enums import (
 from transformers import AutoConfig
 from typing_extensions import Self, override
 
-# Reuse the vision config from the V2 implementation (no V3-specific changes).
-from ..idefics3.model_config import Idefics3VisionConfig
-
 # Use the V3 Llama3Config for the text component.
 from ..llama3_modulev3.model_config import Llama3Config
+
+
+@dataclass
+class Idefics3VisionConfig:
+    """Configuration for Idefics3 Vision Model (SigLIP-based)."""
+
+    dtype: DType
+    """DType of the Idefics3 vision model weights."""
+
+    hidden_size: int
+    """Hidden size of the vision encoder."""
+
+    intermediate_size: int
+    """Intermediate size in the vision encoder's feed-forward layers."""
+
+    image_size: int
+    """Input image size."""
+
+    patch_size: int
+    """Vision transformer patch size."""
+
+    num_channels: int
+    """Number of input channels (typically 3 for RGB)."""
+
+    num_attention_heads: int
+    """Number of attention heads in the vision encoder."""
+
+    head_dim: int
+    """Dimension of each attention head."""
+
+    layer_norm_eps: float
+    """Epsilon for layer normalization."""
+
+    hidden_act: str
+    """Activation function used in the vision encoder."""
+
+    num_hidden_layers: int
+    """Number of hidden layers in the vision encoder."""
+
+    initializer_range: float
+    """Standard deviation for weight initialization."""
+
+    scale_factor: int
+    """Scale factor for pixel shuffle operation in the connector."""
+
+    text_config_hidden_size: int
+    """Hidden size from the text config for modality projection."""
+
+    @classmethod
+    def initialize_from_config(
+        cls,
+        pipeline_config: PipelineConfig,
+        huggingface_config: AutoConfig,
+        text_config_hidden_size: int,
+    ) -> Idefics3VisionConfig:
+        """Initialize Idefics3VisionConfig from HuggingFace config."""
+        quantization_encoding = _select_quantization_encoding(
+            pipeline_config.model, Idefics3Config.DEFAULT_ENCODING
+        )
+        dtype = supported_encoding_dtype(quantization_encoding)
+
+        vision_config = getattr(huggingface_config, "vision_config", None)
+        if vision_config is None:
+            raise ValueError("vision_config not found in huggingface_config")
+        scale_factor = getattr(huggingface_config, "scale_factor", 2)
+
+        num_attention_heads = vision_config.num_attention_heads
+        hidden_size = vision_config.hidden_size
+        head_dim = hidden_size // num_attention_heads
+        return cls(
+            dtype=dtype,
+            hidden_size=hidden_size,
+            intermediate_size=vision_config.intermediate_size,
+            image_size=vision_config.image_size,
+            patch_size=vision_config.patch_size,
+            num_channels=getattr(vision_config, "num_channels", 3),
+            num_attention_heads=num_attention_heads,
+            head_dim=head_dim,
+            layer_norm_eps=getattr(vision_config, "layer_norm_eps", 1e-6),
+            hidden_act=getattr(
+                vision_config, "hidden_act", "gelu_pytorch_tanh"
+            ),
+            num_hidden_layers=vision_config.num_hidden_layers,
+            initializer_range=getattr(vision_config, "initializer_range", 0.02),
+            scale_factor=scale_factor,
+            text_config_hidden_size=text_config_hidden_size,
+        )
 
 
 @dataclass(kw_only=True)

@@ -195,6 +195,35 @@ modular_py_test(
     ],
 )
 
+# Also guards shared speculative code: the per-row gather dispatch in
+# driver.py and the export route's per-row registration and layout rule.
+modular_py_test(
+    name = "test_mtp_per_row",
+    size = "medium",
+    srcs = ["test_mtp_per_row.py"],
+    ignore_extra_deps = ["//max/python/max/pipelines/architectures/gemma4"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        # outputs.py sits in nn's core target, outside its glob.
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/kv_cache",
+        # The registration case resolves the Gemma 4 archs by name, and
+        # imports the graph-API package dynamically, which pydeps can't see.
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/gemma4",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
+        # The registration case resolves the export route by name.
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
 modular_py_test(
     name = "test_preprocess_graph",
     srcs = ["test_preprocess_graph.py"],

@@ -2815,9 +2815,7 @@ FailureOr<TypedAttr> BuiltinFunctionFolder::fold(Operation &op) {
     //   lit.load.consume %tmp
     // Which happens in ctors for builtin operations.  Ignore anything more
     // complex.
-    ASTDecl *decl = ASTType(eltType).getDecl(shared);
-    if (decl &&
-        ASTType(eltType).isTrivialRegisterType(decl->getLoc(), shared)) {
+    if (ASTDecl *decl = ASTType(eltType).getDecl(shared)) {
       // A struct with no fields never get initialized, so it has to start as a
       // pre-built value.
       auto *structDecl = dyn_cast<StructASTDecl>(decl);

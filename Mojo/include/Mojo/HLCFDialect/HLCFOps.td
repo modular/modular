@@ -102,13 +102,17 @@ def HLCF_ForOp : HLCFParentOp<"for"> {
     to reconstruct a general loop lowered from for-loop.
 
     The body region must contain exactly one block that terminates with
-    `scf.for.continue`.
+    `hlcf.for.yield`.
 
     The operation can define loop-carried values and operation results. The
     operand types of `hlcf.for.yield` operations in the immediate loop scope
-    must match the initArgs types of the operation. The operand types of
-    `hlcf.break` in the immediate loop scope must match the result types of the
+    must match the iterArgs types of the operation. The operand types of the
+    `retvals` segment of `hlcf.for.yield` must match the result types of the
     operation.
+
+    The lower bound, upper bound and step must all have the same type. The
+    type is `index` (the default) or a signed `!kgen.scalar`, written as an
+    optional `: type` after the step.
 
     Example:
 
@@ -116,19 +120,19 @@ def HLCF_ForOp : HLCFParentOp<"for"> {
      hlcf.for [%lb to %up step %step slt add] (%arg0 = %c1: index) {
        %5 = index.add %arg0, %c2
        hlcf.for.yield[induction_var (%5 : index)] [retvals ()] [iterargs ()]
-     } {unrollLevel = #hlcf<unroll_level full>}
+     } <unrollLevel = #hlcf<unroll_level full>>
     ```
 
     or
 
     ```mlir
     %0 = hlcf.for [%lb to %up step %step sge sub]
-                  (%arg1 = %k: index, %arg0 = %i: index) -> (index, index) {
+                  (%arg1 = %k: index, %arg0 = %i: index) -> index {
       %3 = index.add %arg1, %index2
       %5 = index.add %arg0, %arg1
       hlcf.for.yield [induction_var (%3 : index)] [retvals (%5: index)]
                      [iterargs ()]
-    } {unrollLevel = #hlcf<unroll_level full>}
+    } <unrollLevel = #hlcf<unroll_level full>>
     ```
 
    The arg operands are ordered in three parts:
@@ -207,13 +211,12 @@ def HLCF_LoopOp : HLCFParentOp<"loop"> {
 
     ```mlir
     hlcf.loop {
-      cf.cond_br %arg0, ^continue, ^break
-
-    ^continue:
-      hlcf.continue
-
-    ^break:
-      hlcf.break
+      hlcf.if %arg0 {
+        hlcf.continue
+      } else {
+        hlcf.break
+      }
+      hlcf.unreachable
     }
     ```
 
@@ -323,11 +326,13 @@ def HLCF_SwitchOp : HLCFParentOp<"switch",
     Example:
 
     ```mlir
-    hlcf.switch %s -> (i32, i64)
+    hlcf.switch %s -> i32, i64
     default {
       hlcf.yield %arg0, %arg1 : i32, i64
     }
     ```
+
+    Case values must be unique and sorted in ascending order.
   }];
 
   let arguments = (ins Index:$arg, DenseI32ArrayAttr:$caseValues);
@@ -480,7 +485,7 @@ def HLCF_ForYieldOp : HLCFTerminatorOp<"for.yield", [
     control-flow either back to the beginning or after the parent `hlcf.for`
     operation, depending on whether the for-loop continues or not.
     The operation expects its operand types to match the types of the
-    `initArgs` of `hlcf.for`.
+    `iterArgs` of `hlcf.for`.
 
     There are three segments of operands:
     1. Induction variable. There should always be one value.
@@ -491,10 +496,10 @@ def HLCF_ForYieldOp : HLCFTerminatorOp<"for.yield", [
     Example:
 
     ```mlir
-    hlcf.for [%lb to %up step %step] (%arg0 = %c1: index) {
+    hlcf.for [%lb to %up step %step slt add] (%arg0 = %c1: index) {
       %5 = index.add %arg0, %c2
       hlcf.for.yield[induction_var (%5 : index)] [retvals ()] [iterargs ()]
-    } {unrollLevel = #hlcf<unroll_level full>}
+    } <unrollLevel = #hlcf<unroll_level full>>
     ```
   }];
 
@@ -1038,9 +1043,10 @@ def HLCF_ComptimeYieldOp : HLCFTerminatorOp<"comptime.yield", [
   let summary = "conditional yield operation";
   let description = [{
     The `hlcf.comptime.yield` operation is used to denote the terminator of a
-    block in the `hlcf.comptime.if` op. Conceptually, it branches to the next
-    op after a `hlcf.comptime.if`, but in reality it's to make sure the IR
-    stays in a reasonable state and is possible to inline directly.
+    block in the `hlcf.comptime.if` op (or of a `hlcf.comptime.for`).
+    Conceptually, it branches to the next op after a `hlcf.comptime.if`, but in
+    reality it's to make sure the IR stays in a reasonable state and is possible
+    to inline directly.
 
     This op defines the parameter that is used as the result parameter on the
     enclosing `hlcf.comptime.if`.
@@ -1086,7 +1092,7 @@ def HLCF_ReturnOp : HLCFTerminatorOp<"return", [ReturnLike,
     example:
 
     ```mlir
-      kgen.generator @foo() : i32, f8 {
+      kgen.generator @foo() -> (i32, f8) {
         ...
         hlcf.return %0, %1 : i32, f8
       }

@@ -23,16 +23,13 @@ elements along K share one E8M0 scale -- so `MXFP6_SF_VECTOR_SIZE` matches
 its MXFP4 counterpart exactly.
 """
 
-from std.builtin._enum import EnumLike
-from std.os import abort
 from std.utils.numerics import FPUtils
 from std.memory import bitcast
 
 comptime MXFP6_SF_VECTOR_SIZE = 32
 
 
-@fieldwise_init
-struct FP6Format(EnumLike, Equatable, TrivialRegisterPassable):
+enum FP6Format(Equatable, TrivialRegisterPassable):
     """Selects between the two OCP MX FP6 element encodings.
 
     The numeric parameters returned by the accessors below are the entire
@@ -40,61 +37,32 @@ struct FP6Format(EnumLike, Equatable, TrivialRegisterPassable):
     parameterized on this type rather than duplicated per encoding.
     """
 
-    var _value: Int32
-
-    comptime E2M3 = Self(0)
-    comptime E3M2 = Self(1)
-
-    comptime _enum_case_names = ParameterList.Of[
-        "E2M3".value,
-        "E3M2".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "FP6Format has no payload"
-
-    def __init__(out self, value: Int):
-        self._value = Int32(value)
-
-    def __eq__(self, other: Self) -> Bool:
-        return self._value == other._value
+    case E2M3
+    case E3M2
 
     def mantissa_width(self) -> Int:
         """Returns the mantissa field width in bits."""
-        if self == FP6Format.E2M3:
-            return 3
-        if self == FP6Format.E3M2:
-            return 2
-        abort("invalid FP6 format")
+        match self:
+            case .E2M3:
+                return 3
+            case .E3M2:
+                return 2
 
     def exponent_width(self) -> Int:
         """Returns the exponent field width in bits."""
-        if self == FP6Format.E2M3:
-            return 2
-        if self == FP6Format.E3M2:
-            return 3
-        abort("invalid FP6 format")
+        match self:
+            case .E2M3:
+                return 2
+            case .E3M2:
+                return 3
 
     def exponent_bias(self) -> Int:
         """Returns the exponent bias."""
-        if self == FP6Format.E2M3:
-            return 1
-        if self == FP6Format.E3M2:
-            return 3
-        abort("invalid FP6 format")
+        match self:
+            case .E2M3:
+                return 1
+            case .E3M2:
+                return 3
 
     def max_exponent(self) -> Int:
         """Returns the unbiased exponent of the largest finite value.
@@ -103,19 +71,19 @@ struct FP6Format(EnumLike, Equatable, TrivialRegisterPassable):
         so this is 2 and 4 respectively. `compute_mxfp6_even_scale` subtracts
         it from the block maximum's exponent to derive the E8M0 scale.
         """
-        if self == FP6Format.E2M3:
-            return 2
-        if self == FP6Format.E3M2:
-            return 4
-        abort("invalid FP6 format")
+        match self:
+            case .E2M3:
+                return 2
+            case .E3M2:
+                return 4
 
     def max_value(self) -> Float32:
         """Returns the largest finite magnitude the encoding represents."""
-        if self == FP6Format.E2M3:
-            return 7.5
-        if self == FP6Format.E3M2:
-            return 28.0
-        abort("invalid FP6 format")
+        match self:
+            case .E2M3:
+                return 7.5
+            case .E3M2:
+                return 28.0
 
 
 comptime E2M3_TO_FLOAT32 = SIMD[.float32, 64](
@@ -263,7 +231,7 @@ def fp6_reference_table[fmt: FP6Format]() -> SIMD[.float32, 64]:
     Returns:
         All 64 decoded values, indexed by raw 6-bit code.
     """
-    comptime if fmt == FP6Format.E2M3:
+    comptime if fmt == .E2M3:
         return E2M3_TO_FLOAT32
     else:
         return E3M2_TO_FLOAT32

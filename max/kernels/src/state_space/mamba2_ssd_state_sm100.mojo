@@ -171,7 +171,7 @@ def _info(p: StPtr, k: Int) -> Int:
     return Int(
         Pointer[Int32, ImmUntrackedOrigin](
             unsafe_from_address=Int(p[].info_addr)
-        )[unsafe_offset=k]
+        ).unsafe_offset(k)[]
     )
 
 
@@ -304,8 +304,8 @@ def _scale(p: StPtr, smem: SPtr[UInt8], bars: Bars, T: Int, t: Int):
                 var dt = dt0.unsafe_offset(hh * VEC_ROW + sk)
                 var j = rb * ROWS + t
                 var f = (
-                    exp2(cs[unsafe_offset=L - 1] - cs[unsafe_offset=j])
-                    * dt[unsafe_offset=j]
+                    exp2(cs.unsafe_offset(L - 1)[] - cs.unsafe_offset(j)[])
+                    * dt.unsafe_offset(j)[]
                 )
                 var src = (
                     smem.unsafe_offset(OFF_X + Int(xs) * SLOT + 16384 * hh)
@@ -467,7 +467,7 @@ def _epi(p: StPtr, smem: SPtr[UInt8], bars: Bars, T: Int, n: Int):
                 var h = w.hp * HP + hh
                 var base = ((w.slot * nh + h) * P + 32 * half) * N + n
                 comptime for q in range(32):
-                    sp[unsafe_offset=base + q * N] = r[q]
+                    sp.unsafe_offset(base + q * N)[] = r[q]
         tcgen05_fence_before()
         _arrive_warp(bars.empty[B_S, 2](s))
     tcgen05_fence_before()

@@ -938,17 +938,11 @@ LogicalResult DebugPrintIntOp::emitMojo(MOGG::EmitMojoState &state) {
 // ModelOp
 //===----------------------------------------------------------------------===//
 
-// Builds an !mgp.opaque type with the given symbol name.
-static OpaqueType opaqueType(MLIRContext *ctx, StringRef symbol) {
-  return OpaqueType::get(ctx, StringAttr::get(ctx, symbol),
-                         /*metadata=*/{});
-}
-
 // Extends args with the weights registry and device context implicit args.
 static void appendInitExecImplicitArgs(SmallVectorImpl<Type> &args,
                                        MLIRContext *ctx,
                                        ArrayRef<DeviceRef> devices) {
-  args.push_back(opaqueType(ctx, "weights_registry"));
+  args.push_back(WeightsRegistryType::get(ctx));
 
   for (const DeviceRef &device : devices) {
     args.push_back(DeviceContextType::get(
@@ -1161,9 +1155,12 @@ LogicalResult ModelOp::verifyRegions() {
                            << numDeviceArgs << " vs " << getDevices().size()
                            << ".";
     }
-    for (auto t : initArgTypes) {
-      if (!mlir::isa<OpaqueType, DeviceContextType>(t)) {
-        return emitOpError() << "init block arguments must be !mgp.opaque or "
+    for (auto [i, t] : llvm::enumerate(initArgTypes)) {
+      bool isValid = i == 0 ? mlir::isa<WeightsRegistryType>(t)
+                            : mlir::isa<DeviceContextType>(t);
+      if (!isValid) {
+        return emitOpError() << "init block arguments must be an "
+                                "!mgp.weights_registry followed by "
                                 "!mgp.device_context, but got "
                              << t;
       }

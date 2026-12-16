@@ -71,6 +71,23 @@ SmallVector<DeviceRefAttr> MO::getUniqueDevicesFromKernel(Operation *op) {
   return devices;
 }
 
+bool MO::usesTileBasedFusion(Operation *op, DeviceRefAttr device) {
+  if (!device || device.getLabel() == M::kCPULabel)
+    return false;
+  auto moduleOp = op->getParentOfType<ModuleOp>();
+  if (!moduleOp)
+    return false;
+  DeviceInfoAttr info = DeviceInfoMapping(moduleOp).get(device);
+  return info && info.getTileBasedFusion();
+}
+
+bool MO::usesTileBasedFusion(Operation *kernel) {
+  return llvm::any_of(getUniqueDevicesFromKernel(kernel),
+                      [&](DeviceRefAttr device) {
+                        return usesTileBasedFusion(kernel, device);
+                      });
+}
+
 bool MO::isOnHost(Operation *op) {
   if (auto hasDeviceOp = dyn_cast<MOHasDeviceInterface>(op)) {
     auto devices = hasDeviceOp.getExecutionDevices();

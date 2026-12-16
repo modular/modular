@@ -33,9 +33,9 @@ from legacy_ep_scan import legacy_ep_imports, scan
 
 _MODULEV2_ARCHITECTURES = frozenset(
     {
-        "deepseekV3",
         "deepseekV3_2",
         "deepseekV3_2_nextn",
+        "deepseekV3_common",
         "deepseekV3_nextn",
         "hy_v3",
         "kimik2_5",
@@ -61,8 +61,8 @@ ModuleV2 model. Each must still import it."""
 
 _FAMILY_TEST_DIRS = (
     "beam_modulev3",
-    "deepseekV3",
     "deepseekV3_2",
+    "deepseekV3_common",
     "deepseekV41",
     "dflash2_beam_modulev3",
     "dflash_mimo_v2_modulev3",

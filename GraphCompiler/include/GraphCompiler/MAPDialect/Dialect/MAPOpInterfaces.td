@@ -174,6 +174,11 @@ def MAP_IterOpInterface : OpInterface<"IterOpInterface"> {
       "return $_op.getHasReadEffect();"
     >,
     InterfaceMethod<
+      "Sets whether the kernel reads memory.",
+      "void", "setHasReadEffect", (ins "bool":$hasReadEffect),
+      "$_op.setHasReadEffect(hasReadEffect);"
+    >,
+    InterfaceMethod<
       "Returns whether the kernel writes memory.",
       "bool", "getHasWriteEffect", (ins),
       "return $_op.getHasWriteEffect();"
@@ -182,6 +187,14 @@ def MAP_IterOpInterface : OpInterface<"IterOpInterface"> {
       "Returns how the runtime schedules the kernel.",
       "::M::MOGG::DispatchKind", "getDispatch", (ins),
       "return $_op.getDispatch();"
+    >,
+    InterfaceMethod<
+      "Creates a kernel of this kind, shape, device, effects and dispatch "
+      "over `inputs` and `chain`, with `resultTypes` and an empty body.",
+      "::mlir::Operation *", "cloneEmpty",
+      (ins "::mlir::OpBuilder &":$builder, "::mlir::TypeRange":$resultTypes,
+           "::mlir::ValueRange":$inputs, "::mlir::Value":$chain),
+      "return $_op.cloneEmpty(builder, resultTypes, inputs, chain);"
     >,
   ];
 
@@ -333,6 +346,12 @@ def MAP_IndexTransformOpInterface : OpInterface<"IndexTransformOpInterface"> {
       "Returns whether `createStridedView` needs a contiguous `tensor`. Such a "
       "view is contiguous itself, so a chain of these views stays valid.",
       "bool", "requiresContiguousSource", (ins), [{}],
+      "return false;"
+    >,
+    InterfaceMethod<
+      "Returns whether the transform preserves the linear index of every "
+      "element and the number of elements.",
+      "bool", "preservesLinearIndex", (ins), [{}],
       "return false;"
     >,
     InterfaceMethod<

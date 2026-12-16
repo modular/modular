@@ -437,6 +437,9 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
     indexer_types: list[str] = field(default_factory=list)
     # GLM-5.x sets indexer_rope_interleave=true.
     indexer_rope_interleave: bool = False
+    deterministic: bool = True
+    """Whether the indexers' top-k is deterministic, from
+    :attr:`~max.pipelines.MAXModelConfig.deterministic`."""
     decode_context_parallel_degree: int = 1
     """Attention ranks that split each request's KV positions (1 = off).
 
@@ -996,6 +999,7 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
             indexer_rope_interleave=getattr(
                 config, "indexer_rope_interleave", False
             ),
+            deterministic=model_config.deterministic,
             quantization_encoding=quantization_encoding,
             hisparse=hisparse,
             layer_ids=stage_layers(pipeline_config, config.num_hidden_layers),

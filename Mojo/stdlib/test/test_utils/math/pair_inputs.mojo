@@ -13,57 +13,30 @@
 """Provides input pairs for testing two-argument math functions such as
 `hypot` and `remainder`."""
 
-from std.builtin._enum import EnumLike
 from std.math import inf, nan
 from std.utils.numerics import FPUtils, max_finite
 
 from .rng import SplitMix64
 
 
-@fieldwise_init
-struct PairMode(EnumLike, Equatable, ImplicitlyCopyable):
+enum PairMode(Equatable, ImplicitlyCopyable):
     """The kind of random `(x, y)` pairs that `pair_inputs` generates."""
 
-    var _value: Int
-
-    comptime random_bits = Self(0)
+    case random_bits
     """Both `x` and `y` have uniformly random bit patterns."""
 
-    comptime integer_y = Self(1)
+    case integer_y
     """`x` has a random bit pattern and `y` is a small integer, sometimes plus
     one half and sometimes scaled by 1e6."""
 
-    comptime small_quotients = Self(2)
+    case small_quotients
     """`x / y` is a half-integer below 1024, which `remainder` must round as
     a tie, or a random value from 1 to 9."""
 
-    comptime near_multiples = Self(3)
+    case near_multiples
     """`x` is within 3 ULPs of `n * y` for a quotient `n` of up to
     `mantissa_width + 1` bits, where an inexact `x / y` misjudges
     `trunc(x / y)`."""
-
-    comptime _enum_case_names = ParameterList.Of[
-        "random_bits".value,
-        "integer_y".value,
-        "small_quotients".value,
-        "near_multiples".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return self._value
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "PairMode has no payload"
 
 
 def pair_inputs[

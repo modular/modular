@@ -154,6 +154,7 @@ class KimiK3DSAAttention(KimiK3MLAAttention):
         dcp_size: int = 1,
         dcp_interleave: int = 1,
         dcp_q_replicate: bool = True,
+        deterministic: bool = True,
     ) -> None:
         """Builds the gated DSA layer.
 
@@ -208,6 +209,9 @@ class KimiK3DSAAttention(KimiK3MLAAttention):
             dcp_q_replicate: Whether every rank computes all its group's
                 query heads itself. Only ``True`` is implemented -- see
                 :meth:`_check_dcp`.
+            deterministic: Whether the indexer's selection returns the same
+                rows in the same columns on every launch. ``False`` lets
+                greedy decode vary run to run.
 
         Raises:
             ValueError: If the layer has no cache parameters to serve over, or
@@ -280,6 +284,7 @@ class KimiK3DSAAttention(KimiK3MLAAttention):
             # owns and scores only those, then the group merges the top-k.
             dcp_size=dcp_size,
             dcp_interleave=dcp_interleave,
+            deterministic=deterministic,
         )
 
     def _check_dcp(

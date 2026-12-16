@@ -105,7 +105,7 @@ def take_raising_lambda[E: AnyType](f: Some[def(Int) raises E -> Int]):
 # CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::SIMD[DType.int, 1],kw:::SIMD[DType.int, 1]**)`
 # CHECK-SAME: (%x: !Int, *, %kw: !lit.ref<!lit.struct<#StringDict <:{{.*}} !Int>>, mut {{.*}}> owned_in_mem|kw_vararg) -> !Int
 # CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::SIMD[DType.int, 1]$)`
-# CHECK-SAME: (%x: !lit.ref<!Int, mut {{.*}}> owned_in_mem) -> !Int
+# CHECK-SAME: (%x: !Int owned) -> !Int
 def infer():
     take_lambda_param[lambda (x): x + 1]()
 

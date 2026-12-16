@@ -5,9 +5,8 @@ Rust KV cache components for MAX Serve. All of the crates here are open source
 repository as well as in the monorepo.
 
 - `kv-core`: host-side KV cache bookkeeping with no GPU, async runtime, or
-  Python dependency. Holds the prefix-hit rules and block hashing, the Jenga
-  geometry planner, and the Jenga block pool. Mach's `engine-kv` depends on it
-  by path.
+  Python dependency. Holds the prefix-hit rules and block hashing and the Jenga
+  block pool. Mach reaches it through `kv-tier-connector`.
 - `kv-core-pyo3`: the pyo3 bindings of kv-core, which ship in the `max` wheel
   as the compiled module `max._kv_core` (built by
   `//max/python/max:_kv_core.bindings`, the way `max._core` is). Its public

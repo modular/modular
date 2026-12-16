@@ -84,11 +84,7 @@ def _to_sass[
     Raises:
         If the selected `nvdisasm` or `ptxas` does not exist.
     """
-    # Resolve both tools here, outside the `with` below: `TemporaryDirectory`
-    # swallows errors raised inside its block, which would turn a missing
-    # tool into empty SASS.
     var nvdisasm_path = _nvdisasm_path()
-    _ = _ptxas_path()
     with std.tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         var elf_file = Path(tmpdir) / "output.elf"
         _ = _ptxas_compile[target](

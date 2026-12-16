@@ -18,30 +18,76 @@ from std.testing import (
     assert_true,
     assert_false,
 )
-from std.ffi import CStringSpan, c_char, external_call
+from std.ffi import (
+    CStringSpan,
+    InteriorNulError,
+    NulTerminationError,
+    c_char,
+    external_call,
+)
 from test_utils import check_write_to
 
 
 def test_init_from_invalid_string() raises:
-    with assert_raises(contains="not nul-terminated"):
+    with assert_raises(error=NulTerminationError.missing_nul()):
         _ = CStringSpan(String(""))
 
-    with assert_raises(contains="not nul-terminated"):
+    with assert_raises(error=NulTerminationError.missing_nul()):
         _ = CStringSpan(String("mojo!"))
 
-    with assert_raises(contains="interior nul byte"):
+    with assert_raises(
+        error=NulTerminationError.interior_nul(InteriorNulError(at=4))
+    ):
         _ = CStringSpan(String("mojo\0mojo"))
+
+    with assert_raises(
+        error=NulTerminationError.interior_nul(InteriorNulError(at=4))
+    ):
+        _ = CStringSpan(String("mojo\0mojo\0"))
+
+    with assert_raises(
+        error=NulTerminationError.interior_nul(InteriorNulError(at=0))
+    ):
+        _ = CStringSpan(String("\0mojo\0"))
 
 
 def test_init_from_invalid_byte_span() raises:
-    with assert_raises(contains="not nul-terminated"):
+    with assert_raises(error=NulTerminationError.missing_nul()):
         _ = CStringSpan(Span[Byte, ImmUntrackedOrigin]())
 
-    with assert_raises(contains="not nul-terminated"):
+    with assert_raises(error=NulTerminationError.missing_nul()):
         _ = CStringSpan([Byte(1), Byte(2)])
 
-    with assert_raises(contains="interior nul byte"):
+    with assert_raises(
+        error=NulTerminationError.interior_nul(InteriorNulError(at=1))
+    ):
         _ = CStringSpan([Byte(1), Byte(0), Byte(2)])
+
+    with assert_raises(
+        error=NulTerminationError.interior_nul(InteriorNulError(at=0))
+    ):
+        _ = CStringSpan([Byte(0), Byte(0)])
+
+
+def test_interior_nul_error_write_to() raises:
+    check_write_to(
+        InteriorNulError(at=4),
+        expected="interior nul byte at byte index 4",
+        is_repr=False,
+    )
+
+
+def test_nul_termination_error_write_to() raises:
+    check_write_to(
+        NulTerminationError.interior_nul(InteriorNulError(at=4)),
+        expected="interior nul byte at byte index 4",
+        is_repr=False,
+    )
+    check_write_to(
+        NulTerminationError.missing_nul(),
+        expected="missing nul terminator",
+        is_repr=False,
+    )
 
 
 def test_c_string_span_from_ptr() raises:

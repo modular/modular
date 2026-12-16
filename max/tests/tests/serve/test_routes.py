@@ -12,12 +12,13 @@
 # ===----------------------------------------------------------------------=== #
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from max.pipelines.context import TextContext
 from max.pipelines.lib import PIPELINE_REGISTRY, PipelineConfig
 from max.pipelines.modeling.types import PipelineTask
 from max.serve.api_server import ServingTokenGeneratorSettings, fastapi_app
-from max.serve.config import APIType, Settings
+from max.serve.config import Settings
 from max.serve.pipelines.echo_gen import (
     EchoPipelineTokenizer,
     EchoTokenGenerator,
@@ -47,7 +48,7 @@ def patch_pipeline_registry_context_type(
 
 @pytest.fixture
 def app(mock_pipeline_config: PipelineConfig):  # noqa: ANN201
-    settings = Settings(api_types=[APIType.KSERVE], use_heartbeat=False)
+    settings = Settings(use_heartbeat=False)
 
     pipeline_settings = ServingTokenGeneratorSettings(
         model_factory=EchoTokenGenerator,
@@ -97,3 +98,80 @@ def test_prompts() -> None:
         [[1, 2, 3], [4, 5, 6]]
     )
     assert len(prompts) == 2
+
+
+def _mounted_paths(app: FastAPI) -> set[str]:
+    return set(app.openapi()["paths"])
+
+
+def test_default_routes_for_pixel_generation(
+    mock_pipeline_config: PipelineConfig,
+) -> None:
+    settings = Settings(use_heartbeat=False)
+    settings.log_server_info()
+
+    pipeline_settings = ServingTokenGeneratorSettings(
+        model_factory=EchoTokenGenerator,
+        pipeline_config=mock_pipeline_config,
+        tokenizer=EchoPipelineTokenizer(),
+        task=PipelineTask.PIXEL_GENERATION,
+    )
+    paths = _mounted_paths(fastapi_app(settings, pipeline_settings))
+    assert "/v1/responses" in paths
+    assert "/v1/images/{image_id}/content" in paths
+    assert "/v1/models" in paths
+    assert "/v1/health" in paths
+    assert "/ping" in paths
+    assert "/v1/chat/completions" not in paths
+    assert "/v1/completions" not in paths
+    assert "/v1/embeddings" not in paths
+    assert "/v1/decisions" not in paths
+    assert "/v1/systemone" not in paths
+    assert "/v1/audio/speech" not in paths
+    assert "/invocations" not in paths
+
+
+def test_default_routes_for_audio_generation(
+    mock_pipeline_config: PipelineConfig,
+) -> None:
+    pipeline_settings = ServingTokenGeneratorSettings(
+        model_factory=EchoTokenGenerator,
+        pipeline_config=mock_pipeline_config,
+        tokenizer=EchoPipelineTokenizer(),
+        task=PipelineTask.AUDIO_GENERATION,
+    )
+    paths = _mounted_paths(
+        fastapi_app(Settings(use_heartbeat=False), pipeline_settings)
+    )
+    assert "/v1/responses" in paths
+    assert "/v1/audio/speech" in paths
+    assert "/v1/models" in paths
+    assert "/v1/health" in paths
+    assert "/ping" in paths
+    assert "/v1/chat/completions" not in paths
+    assert "/v1/decisions" not in paths
+    assert "/invocations" not in paths
+
+
+def test_default_routes_for_text_generation(
+    mock_pipeline_config: PipelineConfig,
+) -> None:
+    pipeline_settings = ServingTokenGeneratorSettings(
+        model_factory=EchoTokenGenerator,
+        pipeline_config=mock_pipeline_config,
+        tokenizer=EchoPipelineTokenizer(),
+        task=PipelineTask.TEXT_GENERATION,
+    )
+    paths = _mounted_paths(
+        fastapi_app(Settings(use_heartbeat=False), pipeline_settings)
+    )
+    assert "/v1/chat/completions" in paths
+    assert "/v1/completions" in paths
+    assert "/v1/decisions" in paths
+    assert "/v1/systemone" in paths
+    assert "/invocations" in paths
+    assert "/ping" in paths
+    assert "/v1/models" in paths
+    assert "/v1/health" in paths
+    assert "/v1/responses" not in paths
+    assert "/v1/audio/speech" not in paths

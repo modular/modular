@@ -40,7 +40,7 @@ from max.nn.kv_cache import (
 from max.nn.legacy.transformer import DecoderOutputs
 from max.pipelines.lib.vlm_utils import merge_multimodal_embeddings
 
-from ...deepseekV3.deepseekV3 import (
+from ...deepseekV3_common.deepseekV3 import (
     DeepseekV3,
 )
 

@@ -275,7 +275,7 @@ struct Device[target: CompilationTarget](
         self._core[]._raw[].get_device_property_string["name"](
             self._core[]._handle, buf
         )
-        return String(unsafe_from_utf8_ptr=buf.unsafe_ptr())
+        return String(unsafe_from_utf8_ptr=buf.ptr())
 
     def arch(self) raises HALError -> String:
         """Queries the device's compile-target architecture name.
@@ -288,4 +288,4 @@ struct Device[target: CompilationTarget](
         self._core[]._raw[].get_device_property_string["arch"](
             self._core[]._handle, buf
         )
-        return String(unsafe_from_utf8_ptr=buf.unsafe_ptr())
+        return String(unsafe_from_utf8_ptr=buf.ptr())

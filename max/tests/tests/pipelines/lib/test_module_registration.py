@@ -79,6 +79,7 @@ from max.pipelines.lib.module_registration import (
     consumes_vision,
     decoder_input_types,
     decoder_vision_input_types,
+    device_mesh,
     finalize_config,
     graph_name,
     lora_targets,
@@ -838,14 +839,6 @@ class SplitCheckpointConfig(ToyConfig, DeploymentConfig):
     }
 
 
-@dataclass(frozen=True)
-class ShardedExpertsConfig(ToyConfig, ExpertParallelDeploymentConfig):
-    ep_dispatch_token_layout: ClassVar[str | None] = "tp_sharded"
-
-    def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:
-        raise NotImplementedError
-
-
 def test_a_role_takes_the_weights_under_its_prefix() -> None:
     state = {"language_model.a": 1, "vision_encoder.b": 2}
     config = SplitCheckpointConfig()
@@ -983,24 +976,6 @@ def test_a_pipeline_model_reports_its_batch_processors_video_metrics() -> None:
     assert model.pop_video_metrics() == VideoEncoderMetrics(num_clips_total=3)
 
 
-def test_a_registration_exposes_its_ep_dispatch_token_layout() -> None:
-    model = SupportedArchitecture(
-        name="ToyForCausalLM",
-        example_repo_ids=[],
-        default_encoding="float32",
-        supported_encodings={"float32"},
-        task=PipelineTask.TEXT_GENERATION,
-        tokenizer=TextTokenizer,
-        context_type=TextContext,
-        default_weights_format=WeightsFormat.safetensors,
-        config=ShardedExpertsConfig,
-        modules={GraphRole.DECODER: PlainDecoder},
-    ).pipeline_model
-    assert vars(model)["ep_dispatch_token_layout"] == "tp_sharded"
-    plain = _arch(modules={GraphRole.DECODER: PlainDecoder}).pipeline_model
-    assert not hasattr(plain, "ep_dispatch_token_layout")
-
-
 def test_the_batch_processor_needs_a_batch_per_replica() -> None:
     with pytest.raises(ValueError, match="expects 2 replica batches"):
         _batch_processor(2).prepare_initial_token_inputs(
@@ -1050,6 +1025,12 @@ def test_replicas_span_devices_only_where_the_decoder_supports_it() -> None:
     mesh = shared._device_mesh()
     assert mesh.mesh_shape == (2, 2)
     assert mesh.axis_names == ("dp", "tp")
+    # A draft, which knows only the devices and the replicas, lands on its
+    # target's mesh.
+    assert device_mesh([CPU()] * 4, 2) == mesh
+    assert device_mesh([CPU()] * 4, 1).axis_names == ("tp",)
+    with pytest.raises(ValueError, match="don't split 3 devices"):
+        device_mesh([CPU()] * 3, 2)
     # One replica per device keeps the one-axis mesh.
     assert _data_parallel_model(
         SharedReplicaDecoder, 4, 4
@@ -2351,21 +2332,6 @@ def test_the_deployment_carries_the_planned_batch_size() -> None:
     assert config.runtime is not None
     assert config.runtime.max_batch_size == 7
     assert config.runtime.max_batch_total_tokens == 64
-
-
-@dataclass(frozen=True)
-class LayoutRecordingConfig(RuntimeRecordingConfig):
-    def export_records(self, runtime: ModuleRuntime) -> Mapping[str, object]:
-        return {"layout_record": {"replicas": runtime.data_parallel_degree}}
-
-
-def test_the_pipeline_model_publishes_what_the_deployment_records() -> None:
-    model = _deployed_model(LayoutRecordingConfig())
-    model._create_model_config({})
-    assert model.export_records == {"layout_record": {"replicas": 1}}
-    plain = _deployed_model(RuntimeRecordingConfig())
-    plain._create_model_config({})
-    assert plain.export_records == {}
 
 
 def test_bound_token_positions_follow_each_context() -> None:

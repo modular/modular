@@ -256,19 +256,17 @@ def main() raises:
         ctxs[i].synchronize()
 
     var d_recv_ptrs = Array[MutPointer[UInt8, MutAnyOrigin], N_RANKS](
-        uninitialized=True
+        fill_with=lambda i {ref}: d_recv[i].unsafe_ptr().as_unsafe_any_origin()
     )
     var d_recv_count_ptrs = Array[MutPointer[UInt64, MutAnyOrigin], N_RANKS](
-        uninitialized=True
+        fill_with=lambda i {ref}: (
+            d_recv_count[i].unsafe_ptr().as_unsafe_any_origin()
+        )
     )
     var c_send_ptrs = List(length=N_RANKS, fill=UInt64(0))
     var c_recv_ptrs = List(length=N_RANKS, fill=UInt64(0))
     var c_recv_count_ptrs = List(length=N_RANKS, fill=UInt64(0))
     for i in range(N_RANKS):
-        d_recv_ptrs[i] = d_recv[i].unsafe_ptr().as_unsafe_any_origin()
-        d_recv_count_ptrs[i] = (
-            d_recv_count[i].unsafe_ptr().as_unsafe_any_origin()
-        )
         c_send_ptrs[i] = UInt64(Int(c_send[i].unsafe_ptr()))
         c_recv_ptrs[i] = UInt64(Int(c_recv[i].unsafe_ptr()))
         c_recv_count_ptrs[i] = UInt64(Int(c_recv_count[i].unsafe_ptr()))

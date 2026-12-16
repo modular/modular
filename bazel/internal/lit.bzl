@@ -255,9 +255,11 @@ EOF
 
     mojo_test_deps = []
     mojo_test_env = {}
+    compiler_plugin_env = {}
     extra_tool_paths = []
     if mojo_deps:
         mojo_test_deps.append(name + "_mojo_deps")
+        compiler_plugin_env = {"MODULAR_COMPILER_PLUGINS": "$(MODULAR_COMPILER_PLUGINS)"}
         mojo_test_env = {
             "MODULAR_MOJO_MAX_COMPILERRT_PATH": "$(COMPILER_RT_PATH)",
             "MODULAR_MOJO_MAX_DRIVER_PATH": "$(MOJO_BINARY_PATH)",
@@ -316,7 +318,9 @@ EOF
             "@llvm-project//llvm:FileCheck",
             "@llvm-project//llvm:not",
         ],
-        "env": env_for_available_tools() | default_env | env | mojo_test_env,
+        # A suite that names its own compiler plugin in `env` overrides the
+        # toolchain's.
+        "env": env_for_available_tools() | default_env | compiler_plugin_env | env | mojo_test_env,
         "env_inherit": env_inherit,
         "size": size,
         "exec_properties": all_exec_properties,

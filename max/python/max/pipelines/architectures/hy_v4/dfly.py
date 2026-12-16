@@ -21,22 +21,25 @@ top-k, followed by the block.
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import fields, replace
 from functools import partial
 
 from max import functional as F
-from max.driver import CPU
 from max.dtype import DType
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.common_layers.quant_ops import is_fp8_block_quantized
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
 from max.nn.norm import RMSNorm
 from max.nn.sequential import ModuleList
 from max.pipelines.speculative.dfly import (
+    DFlySupport,
     MTPFusion,
     block_sparse_rows,
+    layer_slot,
     mlp_hidden_correction,
     narrow_draft_config,
+    refuse_unsupported_dfly_keys,
 )
 from max.tensor import Tensor, default_dtype
 from max.tensor.compilation import as_subgraph
@@ -48,32 +51,61 @@ from .mrope import mla_rope_tables
 
 __all__ = ["HYV4DFlyDrafter", "draft_config"]
 
+_SUPPORT = DFlySupport(
+    mtp_fusion="slot0",
+    enable_hidden_correction=True,
+    enable_ihc=False,
+    mlp_type="dense",
+    attn_causal=True,
+    context_local_window=None,
+)
+"""What the drafter's graph bakes, declared from its checkpoint's
+``dfly_*`` keys and the code that reads them."""
 
-def draft_config(config: HYV4VLConfig, num_draft_tokens: int) -> HYV4VLConfig:
+
+def draft_config(
+    config: HYV4VLConfig, num_draft_tokens: int, huggingface_config: object
+) -> HYV4VLConfig:
     """Returns the target config narrowed to the drafter's layers.
 
-    The shared narrowing computes the block size, the sparse-row width
-    and the quant coverage; this applies them to the model's own config.
+    The shared narrowing computes the block size and the sparse-row
+    width; this applies them to the model's own config. The drafter's
+    block-FP8 checkpoint quantizes every attention projection, unlike
+    the target's, so the coverage is set here.
 
     Args:
         config: The target's config.
         num_draft_tokens: The served number of draft tokens.
+        huggingface_config: The drafter checkpoint's config, whose
+            ``dfly_*`` keys are checked against the declaration above.
 
     Raises:
-        ValueError: If the served width, the bonus token plus
-            ``num_draft_tokens``, passes the trained block.
+        ValueError: If a checked ``dfly_*`` key disagrees with what the
+            drafter's graph bakes, or the served width, the bonus token
+            plus ``num_draft_tokens``, passes the trained block.
     """
+    refuse_unsupported_dfly_keys(
+        {
+            field.name: getattr(huggingface_config, f"dfly_{field.name}")
+            for field in fields(DFlySupport)
+            if hasattr(huggingface_config, f"dfly_{field.name}")
+        },
+        _SUPPORT,
+    )
     n = config.dfly.num_hidden_layers
     plan = narrow_draft_config(
-        num_hidden_layers=n,
         block_size=config.dfly.block_size,
         target_index_topk=config.dfly.target_index_topk,
-        quant_config=config.quant_config,
         num_draft_tokens=num_draft_tokens,
     )
+    quant_config = config.quant_config
+    if quant_config is not None and is_fp8_block_quantized(quant_config):
+        quant_config = replace(
+            quant_config, attn_quantized_layers=set(range(n))
+        )
     return replace(
         config,
-        quant_config=plan.quant_config,
+        quant_config=quant_config,
         dfly=replace(config.dfly, block_size=plan.block_size),
         num_hidden_layers=n,
         indexer_types=["shared"] * n,
@@ -108,10 +140,6 @@ class HYV4DFlyHiddenCorrection(HYV4MLP):
         return mlp_hidden_correction(
             self, self.hidden_norm, self.embed_norm, hidden, embeds
         )
-
-
-def _slot(index: int) -> Tensor:
-    return F.constant(index, DType.uint32, device=CPU())
 
 
 class HYV4DFlyDrafter(Module[..., Tensor]):
@@ -200,8 +228,8 @@ class HYV4DFlyDrafter(Module[..., Tensor]):
             # subgraph and take their cache slot as an input.
             h, _ = as_subgraph(layer, name="dfly_layer")(
                 h,
-                _slot(self.kv_layers[i]),
-                _slot(0),
+                layer_slot(self.kv_layers[i]),
+                layer_slot(0),
                 kv_collection,
                 # Unread: a layer without an indexer has no indexer cache.
                 kv_collection,

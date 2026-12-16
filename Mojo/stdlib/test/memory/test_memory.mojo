@@ -25,7 +25,7 @@ from std.memory import (
     unsafe_destroy_n,
     unsafe_uninit_copy_n,
     unsafe_uninit_move_n,
-    forget_deinit,
+    unsafe_forget_deinit,
     dealloc,
 )
 from std.memory.memory import _memcmp_short_bytes
@@ -921,8 +921,8 @@ def test_memmove_overlapping_regions() raises:
     # shift all values down by 1
     unsafe_memmove(
         # NOTE: need `as_unsafe_any_origin` to avoid exclusivity violations
-        dest=list.unsafe_ptr().as_unsafe_any_origin(),
-        src=list.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(1),
+        dest=list.ptr().as_unsafe_any_origin(),
+        src=list.ptr().as_unsafe_any_origin().unsafe_offset(1),
         count=len(list) - 1,
     )
     assert_equal(list, [2, 3, 4, 5, 6, 7, 7])
@@ -970,9 +970,7 @@ def test_memmove_non_overlapping_regions() raises:
     var list1 = [1, 2, 3]
     var list2 = [4, 5, 6]
     # shift all values down by 1
-    unsafe_memmove(
-        dest=list1.unsafe_ptr(), src=list2.unsafe_ptr(), count=len(list1)
-    )
+    unsafe_memmove(dest=list1.ptr(), src=list2.ptr(), count=len(list1))
     assert_equal(list1, [4, 5, 6])
     assert_equal(list2, [4, 5, 6])
 
@@ -1377,14 +1375,14 @@ struct Child(Movable):
         abort("@ Child.__deinit__ should not have run")
 
 
-def test_forget_deinit() raises:
+def test_unsafe_forget_deinit() raises:
     # Test that simple case skips destructors
     var abort_on_del = AbortOnDel(0)
-    forget_deinit(abort_on_del^)
+    unsafe_forget_deinit(abort_on_del^)
 
     # Test that field destructors are skipped as well
     var parent = Parent(Child())
-    forget_deinit(parent^)
+    unsafe_forget_deinit(parent^)
 
 
 def main() raises:

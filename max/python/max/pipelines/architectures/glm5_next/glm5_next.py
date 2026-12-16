@@ -37,6 +37,7 @@ from max.nn import Module, ModuleDict, as_subgraph
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.common_layers.linear import ColumnParallelLinear
+from max.nn.common_layers.lm_head import gather_replica_rows
 from max.nn.common_layers.mesh_axis import DP, TP
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.ep import EPBuffers
@@ -50,7 +51,6 @@ from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.data_parallel import (
     DataParallelBatch,
     gather_last_tokens,
-    gather_replica_rows,
     is_data_parallel,
     replica_mapping,
     split_replicas,

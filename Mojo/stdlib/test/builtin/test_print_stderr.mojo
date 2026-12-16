@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# RUN: %mojo %s 2>&1 1>/dev/null | FileCheck %s --check-prefix=CHECK-STDERR
+# RUN: %mojo %s 2>&1 >/dev/null | FileCheck %s --check-prefix=CHECK-STDERR
 
 
 import std.sys

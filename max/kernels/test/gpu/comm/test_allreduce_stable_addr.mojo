@@ -138,11 +138,11 @@ def stable_allreduce_test[
     # Built over the slots before either slot holds a pointer; no data
     # address is involved until a kernel dereferences the tile.
     comptime InType = StableTileTensor[dtype, type_of(row_major(length))]
-    var in_tensors = Array[InType, ngpus](uninitialized=True)
-    for i in range(ngpus):
-        in_tensors[i] = stable_tile_tensor[dtype](
+    var in_tensors = Array[InType, ngpus](
+        fill_with=lambda i {ref slots, imm}: stable_tile_tensor[dtype](
             _slot_over(slots[i]), row_major(length)
         )
+    )
 
     comptime OutType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin

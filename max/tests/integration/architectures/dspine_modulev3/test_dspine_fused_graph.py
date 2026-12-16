@@ -460,7 +460,6 @@ def test_load_model_builds_the_fused_pair(tmp_path: Path) -> None:
     spec = model.arch_config_as(SpecDecodeArchConfig).input_spec
     assert spec is not None and spec.distributed
     assert len(fused.output_metadata) == 3
-    assert model.export_acceptance_mode == "stochastic"
 
 
 def _load_model_config(target_ckpt: Path, draft_ckpt: Path) -> PipelineConfig:

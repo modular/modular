@@ -29,6 +29,7 @@ from layout.atoms.b200.cp_async import CpAsyncBulk, TmaEngine
 
 from layout import ImmTileTensor, MutTileTensor
 from layout.atoms import Arrives, HasBarrier, TransferAtom, vector_map
+from layout.atoms.engine_ids import ENGINE_TMA
 from layout.atoms.mbarrier import (
     MBarrierExpectTx,
     MBarrierRef,
@@ -56,6 +57,9 @@ struct TmaArrivals(Arrives):
 struct TmaEngine(HasBarrier):
     """The Tensor Memory Accelerator, which runs bulk copies. Its copies
     complete out of order, as transaction bytes on an mbarrier."""
+
+    comptime ID = ENGINE_TMA
+    """This engine's id in the atom catalogs' rows."""
 
     comptime in_order = False
     """Copies may complete in any order."""

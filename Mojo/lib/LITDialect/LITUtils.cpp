@@ -17,6 +17,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Mojo/LITDialect/LITUtils.h"
+#include "Mojo/HLCFDialect/HLCFOps.h"
 #include "Mojo/KGENDialect/KGENInterfaces.h"
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/KGENDialect/KGENPogUtils.h"
@@ -30,6 +31,7 @@
 #include "Support/Compiler/OperationUtils.h"
 #include "Support/MDialect/ParserUtils.h"
 #include "mlir/AsmParser/AsmParser.h"
+#include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
@@ -40,12 +42,42 @@ using namespace M;
 using namespace KGEN;
 using namespace LIT;
 
+/// Record that a `deinit` argument's value is destroyed when the callee
+/// returns or lets an error escape, so lifetime checking does not destroy
+/// the value again.
+///
+/// For example, in `def __deinit__(deinit self)`, a `deinit_mem` `%self`
+/// already refers to the storage to mark. A `deinit_in_reg` `%self` is stored
+/// into a local slot at entry, so mark that slot instead. A forwarding thunk
+/// has no such slot: it passes ownership on to the callee.
+void LIT::markDeinitArgumentsDestroyed(FnOp fn, ImplicitLocOpBuilder &builder) {
+  for (auto [conv, arg] : llvm::zip(
+           fn.getFuncTypeGenerator().getArgConventions(), fn.getArguments())) {
+    if (conv == ArgConvention::DeinitMem) {
+      OwnershipMarkDestroyedOp::create(builder, arg);
+    } else if (conv == ArgConvention::DeinitReg) {
+      // When present, the argument spill is in the first few operations of
+      // the function prologue, so the scan usually stops almost immediately.
+      for (auto store : fn.getBody()->getOps<RefStoreOp>()) {
+        if (RefImmutOp::stripRebinds(store.getValue()) != arg)
+          continue;
+        auto slot = store.getDest().getDefiningOp<VarDeclOp>();
+        if (slot && slot.getKind() == VarDeclKind::Arg) {
+          OwnershipMarkDestroyedOp::create(builder, slot);
+          break;
+        }
+      }
+    }
+  }
+}
+
 StringRef LIT::getClosureTraitName(ArgConvention convention) {
   switch (convention) {
   case ArgConvention::ImmMem:
     return UNI_CLOSURE_TRAIT_IMM_NAME;
   case ArgConvention::Mut:
     return UNI_CLOSURE_TRAIT_MUT_NAME;
+  case ArgConvention::DeinitReg:
   case ArgConvention::DeinitMem:
     return UNI_CLOSURE_TRAIT_DEINIT_NAME;
   default:
@@ -413,6 +445,7 @@ std::optional<bool> LIT::getDefaultArgumentAccess(ArgConvention convention) {
     return true;
   // Owned and compiler-generated slots cannot have access refinements.
   case ArgConvention::OwnedReg:
+  case ArgConvention::DeinitReg:
   case ArgConvention::OwnedMem:
   case ArgConvention::DeinitMem:
   case ArgConvention::ByRefResult:
@@ -1295,10 +1328,132 @@ bool LIT::isPropositionPrecluded(TypedAttr proposition, TypedAttr assumptions) {
   return isPropositionImplied(negated, assumptions).isTrue();
 }
 
+/// Recover a boolean conditional even when the scalar proposition is extracted
+/// from a conditional returning the builtin `Bool` struct.
+std::optional<BooleanConditional> LIT::getBooleanConditional(TypedAttr value) {
+  StructExtractAttr extract;
+  TypedAttr inner = getCanonicalAttr(value);
+  if ((extract = dyn_cast<StructExtractAttr>(inner)))
+    inner = extract.getStructValue();
+
+  auto op = dyn_cast<ParamOperatorAttr>(inner);
+  if (!op || op.getOpcode() != POC::Cond)
+    return std::nullopt;
+
+  ArrayRef<TypedAttr> operands = op.getOperands();
+  assert(operands.size() == 3 && "cond should have 3 operands");
+  auto [condition, thenValue, elseValue] =
+      BooleanConditional{operands[0], operands[1], operands[2]};
+  if (extract) {
+    thenValue = StructExtractAttr::get(thenValue, extract.getField(),
+                                       extract.getType());
+    elseValue = StructExtractAttr::get(elseValue, extract.getField(),
+                                       extract.getType());
+  }
+  return BooleanConditional{condition, thenValue, elseValue};
+}
+
+/// Rewrite cond(a, b, a) patterns to and(a, b) for constraint propositions.
+/// This handles patterns from "and"/"or" operators to make constraints
+/// decomposable:
+///   cond(a, b, a) -> and(a, b)  // from "a and b"
+///   cond(a, a, b) -> or(a, b)   // from "a or b"
+/// Also distributes struct field extraction through cond operations:
+///   struct.extract(cond(a, b, c), field) ->
+///     and/or(struct.extract(b, field), struct.extract(c, field))
+/// Recursively processes nested cond operations to handle "a and b and c", and
+/// conds under logical operators to handle "not (a and b)".
+TypedAttr LIT::deShortCircuitCond(TypedAttr value) {
+  assert(isScalarOf<KGENDType::kBool>(value.getType()) &&
+         "expected scalar<bool>");
+
+  auto cond = getBooleanConditional(value);
+  if (!cond) {
+    auto op = dyn_cast<ParamOperatorAttr>(getCanonicalAttr(value));
+    if (!op || (op.getOpcode() != POC::And && op.getOpcode() != POC::Or &&
+                op.getOpcode() != POC::Xor))
+      return value;
+    bool changed = false;
+    SmallVector<TypedAttr> operands;
+    for (TypedAttr operand : op.getOperands()) {
+      TypedAttr rewritten = operand;
+      if (isScalarOf<KGENDType::kBool>(operand.getType()))
+        rewritten = deShortCircuitCond(operand);
+      changed |= rewritten != operand;
+      operands.push_back(rewritten);
+    }
+    if (!changed)
+      return value;
+    return SugarAttr::getPreserved(
+        value, ParamOperatorAttr::get(op.getOpcode(), operands));
+  }
+  auto [condOrig, trueVal, falseVal] = *cond;
+
+  POC opcode;
+  if (condOrig == falseVal) {
+    opcode = POC::And;
+  } else if (condOrig == trueVal) {
+    opcode = POC::Or;
+  } else {
+    // Not a pattern we recognize. Return unchanged.
+    return value;
+  }
+
+  // Recursively rewrite nested conds in all operands.
+  trueVal = deShortCircuitCond(trueVal);
+  falseVal = deShortCircuitCond(falseVal);
+
+  TypedAttr logicalOp = ParamOperatorAttr::get(opcode, {trueVal, falseVal});
+  // Use Preserved sugar to indicate this is an internal transformation for
+  // preserving nested sugar.
+  return SugarAttr::getPreserved(value, logicalOp);
+}
+
+ConstraintAttr LIT::buildBranchAssumption(TypedAttr cond, bool invertCondition,
+                                          Location loc) {
+  // Convert `x and y` to `x & y` so we get better canonicalization.
+  TypedAttr branchCondition = deShortCircuitCond(cond);
+  if (invertCondition)
+    branchCondition = ParamOperatorAttr::getNot(branchCondition);
+  return ConstraintAttr::get(branchCondition, loc, /*message=*/StringAttr());
+}
+
+void LIT::appendComptimeBranchAssumptions(
+    Block *block, Operation *stopAt, SmallVectorImpl<ConstraintAttr> &result) {
+  for (Region *region = block->getParent(); region;) {
+    Operation *parent = region->getParentOp();
+    if (!parent || parent == stopAt)
+      return;
+    // Elaboration keeps only the selected arm, so its body may assume that the
+    // arm was selected.
+    if (auto ifOp = dyn_cast<HLCF::ComptimeIfOp>(parent)) {
+      ArrayRef<Attribute> conds = ifOp.getCondAttrs();
+      unsigned arm = region->getRegionNumber();
+      unsigned numPrior = std::min<unsigned>(arm, conds.size());
+      for (Attribute cond : conds.take_front(numPrior))
+        result.push_back(buildBranchAssumption(
+            cast<TypedAttr>(cond), /*invertCondition=*/true, ifOp.getLoc()));
+      if (arm < conds.size())
+        result.push_back(buildBranchAssumption(cast<TypedAttr>(conds[arm]),
+                                               /*invertCondition=*/false,
+                                               ifOp.getLoc()));
+    }
+    region = parent->getParentRegion();
+  }
+}
+
+/// Read short-circuit `and`/`or` conditionals in `prop` as logical operators,
+/// which is sound for implication even though evaluation must short-circuit.
+static TypedAttr getImplicationForm(TypedAttr prop) {
+  if (!isScalarOf<KGENDType::kBool>(prop.getType()))
+    return getCanonicalAttr(prop);
+  return getCanonicalAttr(deShortCircuitCond(prop));
+}
+
 TriBool LIT::isPropositionImplied(TypedAttr proposition, TypedAttr assumption) {
   assert(assumption && "an assumption set is never null");
-  switch (
-      testClause(getCanonicalAttr(assumption), getCanonicalAttr(proposition))) {
+  switch (testClause(getImplicationForm(assumption),
+                     getImplicationForm(proposition))) {
   case ClauseInsertResult::Redundant:
     return TriBool::yes();
   case ClauseInsertResult::Contradiction:

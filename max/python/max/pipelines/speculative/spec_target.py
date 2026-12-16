@@ -20,6 +20,7 @@ the driver hands its verify callable.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import partial
 from typing import Any, Generic
 
@@ -27,13 +28,33 @@ from max import tree
 from max.graph import TensorValue
 from typing_extensions import TypeVar
 
-__all__ = ["DistributedVerify", "Verified"]
+__all__ = [
+    "DistributedVerify",
+    "TapBlockTarget",
+    "TrunkRun",
+    "Verified",
+]
 
 _TargetHiddenT = TypeVar("_TargetHiddenT")
 """The target's hidden-state payload, opaque to whichever driver carries it."""
 
 _LogitsT = TypeVar("_LogitsT", default=TensorValue)
 """The logits' value type: a graph value, or an experimental ``Tensor``."""
+
+_BatchT = TypeVar("_BatchT", default=object)
+"""The batch a target's hooks take: the driver's merged batch."""
+
+_TrunkHiddenT = TypeVar("_TrunkHiddenT", default=object)
+"""The hidden states a trunk run holds: graph values or ``Tensor``s."""
+
+_StreamT = TypeVar("_StreamT", default=object)
+"""The type of a trunk run's stream."""
+
+_PreT = TypeVar("_PreT", default=object)
+"""The type of a trunk run's ``pre``."""
+
+_TapsT = TypeVar("_TapsT", default=object)
+"""The type of a trunk run's captured taps."""
 
 
 @tree.dataclass(frozen=True)
@@ -74,3 +95,48 @@ class DistributedVerify(partial[Verified[Any]]):
     """
 
     takes_distributed_inputs = True
+
+
+@dataclass(frozen=True)
+class TrunkRun(Generic[_StreamT, _PreT, _TapsT]):
+    """One verify's trunk forward, before the target names its payload.
+
+    A block target that taps more than the hidden states overrides
+    :meth:`TapBlockTarget.run_trunk` to capture them and builds its own
+    payload from ``stream``, ``pre`` and the captured taps.
+    """
+
+    stream: _StreamT
+    pre: _PreT
+    taps: _TapsT | None = None
+    """The taps the trunk captured; ``None`` for a run without them."""
+
+
+_RunT = TypeVar("_RunT", default=TrunkRun)
+"""The trunk run a block target's hooks pass: a :class:`TrunkRun`."""
+
+
+class TapBlockTarget(Generic[_TargetHiddenT, _BatchT, _TrunkHiddenT, _RunT]):
+    """Verifies the previous drafts with the target's trunk.
+
+    The trunk runs over the merged window. Two hooks are shared by the
+    block targets: :meth:`run_trunk` runs the target once and returns its
+    stream, ``pre`` and any captured taps; :meth:`hidden_payload` names
+    what the verify hands its proposer. Each subclass writes its own
+    ``__call__``: the logits gather, the per-replica split and the
+    :class:`Verified` build differ per model.
+    """
+
+    def __call__(self, batch: _BatchT) -> Verified[_TargetHiddenT]:
+        """Runs the trunk over the merged window and returns its taps."""
+        raise NotImplementedError
+
+    def run_trunk(self, batch: _BatchT) -> _RunT:
+        """Runs the target once and returns its stream, ``pre`` and taps."""
+        raise NotImplementedError
+
+    def hidden_payload(
+        self, hidden: _TrunkHiddenT, run: _RunT
+    ) -> _TargetHiddenT:
+        """Names the hidden states this verify hands its proposer."""
+        raise NotImplementedError

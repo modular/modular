@@ -135,6 +135,7 @@ def _initialize(
         kv_cache=KVCacheConfig(enable_prefix_caching=enable_prefix_caching),
         device_specs=[DeviceSpec.cpu()],
         data_parallel_degree=1,
+        deterministic=True,
     )
     pipeline_config = SimpleNamespace(
         model=model,

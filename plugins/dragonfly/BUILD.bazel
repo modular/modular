@@ -1,0 +1,283 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//plugins/dragonfly/bazel:dragonfly_image.bzl", "DRAGONFLY_CONTAINER_IMAGE")
+load("//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl", "qaic_arch_flag")
+load("//plugins/dragonfly/bazel:qaic_device.bzl", "qaic_device_exec_properties")
+
+package(default_visibility = ["//visibility:public"])
+
+# The MXFP6 checkpoint converter doubles as the quantizer/packer tests seed
+# their weights with, so it needs a label outside this package. The upgrade
+# script goes with it: the one test that both routes write the same packed
+# head has to load each of them.
+exports_files([
+    "max/tests/data/gemma4/add_mxfp6_lm_head.py",
+    "max/tests/data/gemma4/convert_fp16_to_crouton_to_mxfp6.py",
+])
+
+# A platform with a QAIC device. Every target that needs one requires it.
+constraint_setting(name = "has_dragonfly_setting")
+
+constraint_value(
+    name = "has_dragonfly",
+    constraint_setting = ":has_dragonfly_setting",
+)
+
+# This host, with its QAIC device. `--config=local-ai100` targets it.
+platform(
+    name = "ai100-host-platform",
+    constraint_values = [":has_dragonfly"],
+    parents = ["@mojo_host_platform"],
+)
+
+# Marks a platform that compiles for dragonfly without holding a device. An action
+# asks for it next to `:has_dragonfly` to keep off the device hosts.
+constraint_setting(name = "dragonfly_executor_setting")
+
+constraint_value(
+    name = "dragonfly_compile_executor",
+    constraint_setting = ":dragonfly_executor_setting",
+)
+
+# A CPU platform with the SDK image. Only actions that ask for
+# `:dragonfly_compile_executor` land here.
+platform(
+    name = "ai100-build-platform",
+    constraint_values = [
+        ":has_dragonfly",
+        ":dragonfly_compile_executor",
+    ],
+    exec_properties = {"container-image": DRAGONFLY_CONTAINER_IMAGE},
+    parents = ["//:m7i-platform"],
+)
+
+# The same role under `--config=local-ai100`, where the host compiles too.
+platform(
+    name = "ai100-host-build-platform",
+    constraint_values = [":dragonfly_compile_executor"],
+    parents = [":ai100-host-platform"],
+)
+
+# QAIC accelerator that Dragonfly Mojo code is compiled for.
+# Set with `--//:qaic_arch=aic200`, normally via `--config=local-ai200`.
+qaic_arch_flag(
+    name = "qaic_arch",
+    build_setting_default = "aic100",
+)
+
+config_setting(
+    name = "qaic_arch_aic080",
+    flag_values = {":qaic_arch": "aic080"},
+)
+
+config_setting(
+    name = "qaic_arch_aic200",
+    flag_values = {":qaic_arch": "aic200"},
+)
+
+# Load-phase allocation packing in runtime_impl (QAICDeviceContext packedAlloc),
+# for GLM-5.3 builds only. Set with `--//plugins/dragonfly:pack_load_allocs`.
+bool_flag(
+    name = "pack_load_allocs",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "pack_load_allocs_enabled",
+    flag_values = {":pack_load_allocs": "true"},
+)
+
+# Dragonfly builds under --config=hal-device-context. Selects the HAL driver
+# plugins, toolchains and packaging, and gates the tests that need the HAL
+# `DeviceContext` on a Dragonfly device.
+config_setting(
+    name = "hal_device_context_dragonfly",
+    constraint_values = [":has_dragonfly"],
+    flag_values = {"//:hal_device_context": "true"},
+    visibility = ["//visibility:public"],
+)
+
+test_suite(
+    name = "qccl_tests",
+    tags = ["manual"],
+    tests = ["//plugins/dragonfly/qaic_plugin/test:qccl_tests"],
+)
+
+test_suite(
+    name = "tp_tests",
+    tags = ["manual"],
+    tests = ["//plugins/dragonfly/qaic_plugin/test:tp_tests"],
+)
+
+test_suite(
+    name = "tp4_tests",
+    tags = ["manual"],
+    tests = ["//plugins/dragonfly/qaic_plugin/test:tp4_tests"],
+)
+
+test_suite(
+    name = "qshmem_tests",
+    tags = ["manual"],
+    tests = ["//plugins/dragonfly/qaic_plugin/test:qshmem_tests"],
+)
+
+# Compile-only coverage across the plugin; arch follows `//:qaic_arch`.
+test_suite(
+    name = "compile",
+    tags = ["manual"],
+    tests = [
+        "//plugins/dragonfly/examples/npu-kernels:compile",
+        "//plugins/dragonfly/max/kernels/test/qaic:compile",
+        "//plugins/dragonfly/qaic_plugin/test:compile",
+        "//plugins/dragonfly/qaic_plugin/test/jit:compile",
+        "//plugins/dragonfly/qaic_plugin/test/qccl:compile",
+        "//plugins/dragonfly/qaic_plugin/test/qshmem:compile",
+    ],
+)
+
+# Wrapper that acquires exclusive flock-based access to a QAIC device before
+# running a test, enabling safe concurrent test execution across devices.
+# Usage: bazel test --run_under=//plugins/dragonfly:qaic_device_wrapper ...
+sh_binary(
+    name = "qaic_device_wrapper",
+    srcs = ["//plugins/dragonfly/bazel:qaic_device_wrapper.sh"],
+)
+
+# TODO: Use `modular_*` rules.
+
+# QAIC runtime implementation (DeviceContext, Driver, MojoBindings).
+# Links against the monorepo DeviceContextImpl so base-class symbols
+# (Device ctor, MemoryManager, etc.) resolve at link time.  This is
+# required because the monorepo toolchain compiles with -fvisibility=hidden.
+cc_library(
+    name = "runtime_impl",
+    srcs = glob(["runtime/lib/qaic/*.cpp"]),
+    hdrs = glob(["runtime/lib/qaic/*.h"]),
+    defines = [
+        "MODULAR_ASYNCRT_MAX_PROFILING_LEVEL=0000000",
+    ],
+    includes = [
+        # FIXME (SDLC-4326): We should have only one canonical include path.
+        ".",
+        "runtime/lib",
+    ],
+    # Without `:pack_load_allocs` every allocation is per tensor.
+    local_defines = select({
+        ":pack_load_allocs_enabled": ["DRAGONFLY_PACK_LOAD_ALLOCS=1"],
+        "//conditions:default": ["DRAGONFLY_PACK_LOAD_ALLOCS=0"],
+    }),
+    # The HAL build replaces the legacy `DeviceContext` this implements.
+    target_compatible_with = select({
+        ":hal_device_context_dragonfly": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Buffer",
+        # The device-init notification resolves into the DSO that hosts the
+        # device context; without the glue here it is silently dropped.
+        "//Support:ProfilerHostGlue",
+        "//Support:Profiling",
+        "//Support:ProfilingRanges",
+        "//plugins/dragonfly/runtime/lib/QAICDriver",
+        "//plugins/dragonfly/runtime/lib/QAICDriver:QAICHardware",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:Support",
+    ],
+    alwayslink = True,
+)
+
+# Plugin shared library loaded by the mojo JIT via
+# EPCDynamicLibrarySearchGenerator (MODULAR_DRIVER_PLUGINS env var).
+# Exports AsyncRT_DeviceContext_qaic_* and M_driver_* symbols.
+#
+# Bazel notes: must be cc_binary (not cc_library) with linkshared/linkstatic
+# as below, otherwise Bazel produces a .so.a instead of a .so.
+cc_binary(
+    name = "dragonfly_plugin",
+    dynamic_deps = ["//bazel/internal:MLIR"],
+    linkopts = ["-Wl,--unresolved-symbols=ignore-all"],
+    linkshared = True,
+    linkstatic = False,
+    target_compatible_with = ["//:linux_x86_64"],
+    deps = [":runtime_impl"],
+)
+
+_QAIC_CONTEXT_TEST_ENV = {
+    "MODULAR_DRIVER_PLUGINS": "$(location :dragonfly_plugin)",
+    "LD_LIBRARY_PATH": "/opt/qti-aic/dev/lib/x86_64",
+    "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_ONLY": "false",
+    # Lease two devices so the cross-device D2D copy test
+    # (CrossDeviceDDRBufferCopy) can run.
+    "QAIC_DEVICE_COUNT": "2",
+}
+
+cc_test(
+    name = "QAICContextTest",
+    srcs = [
+        "runtime/test/driver/QAICContextTest.cpp",
+        "runtime/test/driver/TestUtils.h",
+    ],
+    copts = [
+        # FIXME (SDLC-4326)
+        "-Wno-global-constructors",
+    ],
+    env = _QAIC_CONTEXT_TEST_ENV,
+    exec_properties = {
+        "container-image": DRAGONFLY_CONTAINER_IMAGE,
+    } | qaic_device_exec_properties(_QAIC_CONTEXT_TEST_ENV),
+    tags = [
+        "manual",
+    ],
+    target_compatible_with = [":has_dragonfly"],
+    deps = [
+        ":dragonfly_plugin",
+        ":runtime_impl",
+        "//Support:Filesystem",
+        "//plugins/dragonfly/runtime/lib/QAICDriver",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//third-party/unittest:gtest",
+        "@llvm-project//third-party/unittest:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "QAICExitTest",
+    srcs = [
+        "runtime/test/driver/QAICExitTest.cpp",
+        "runtime/test/driver/TestUtils.h",
+    ],
+    # FIXME (SDLC-4326)
+    copts = ["-Wno-global-constructors"],
+    env = {
+        "QAIC_LIB_PATH": "/opt/qti-aic/dev/lib/x86_64/libQAic.so",
+    },
+    exec_properties = {
+        "container-image": DRAGONFLY_CONTAINER_IMAGE,
+    },
+    tags = ["qaic"],
+    target_compatible_with = [":has_dragonfly"],
+    deps = [
+        ":runtime_impl",
+        "@llvm-project//third-party/unittest:gtest",
+        "@llvm-project//third-party/unittest:gtest_main",
+    ],
+)
+
+test_suite(
+    name = "dragonfly_test",
+    tests = [
+        "//plugins/dragonfly:QAICContextTest",
+        "//plugins/dragonfly:QAICExitTest",
+        "//plugins/dragonfly/Mojo/test:suite",
+        "//plugins/dragonfly/examples:suite",
+        "//plugins/dragonfly/max/kernels/test/qaic:suite",
+        "//plugins/dragonfly/qaic_plugin/test:suite",
+        "//plugins/dragonfly/qaic_plugin/test/jit:suite",
+        "//plugins/dragonfly/qaic_plugin/test/qccl:suite",
+        "//plugins/dragonfly/qaic_plugin/test/qshmem:suite",
+    ],
+)

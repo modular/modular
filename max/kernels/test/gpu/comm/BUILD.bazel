@@ -105,11 +105,12 @@ _TARGET_COMPATIBLE_WITH = {
         "//:b200_gpu": ["//:has_multi_gpu"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    # The local all-reduce-mode EP kernels serve NVIDIA GPUs, and the test
-    # needs one of them with FP8 conversions.
+    # The local all-reduce-mode EP kernels serve NVIDIA and AMD GPUs, and the
+    # test needs one with FP8 conversions.
     "test_ep_local_allreduce.mojo": select({
         "//:b200_gpu": ["//:has_gpu"],
         "//:h100_gpu": ["//:has_gpu"],
+        "//:amd_gpu": ["//:has_gpu"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     # The P2P small EP path it tests is AMD-only.
@@ -351,6 +352,7 @@ mojo_test(
 mojo_test(
     name = "test_lamport_arrive_codegen.mojo.test",
     srcs = ["test_lamport_arrive_codegen.mojo"],
+    override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin",
     deps = [
         "//max:comm",
         "//max:max_mojo",

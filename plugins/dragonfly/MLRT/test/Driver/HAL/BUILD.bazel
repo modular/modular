@@ -1,0 +1,104 @@
+load("//bazel:api.bzl", "mojo_test")
+load("//plugins/dragonfly/bazel:dragonfly_image.bzl", "DRAGONFLY_CONTAINER_IMAGE")
+
+# HAL tests against `//plugins/dragonfly/Target:DragonflyPlugin.so`.
+#
+# Under the legacy DeviceContext (`--//:hal_device_context=false`), the dragonfly
+# toolchain and `dragonfly_py_test` set `MODULAR_DRIVER_PLUGINS` to the runtime
+# `//plugins/dragonfly:dragonfly_plugin`, which lacks the `M_driver_*` HAL table,
+# after applying a target's `env`. The dragonfly port below names its plugin in
+# `DRAGONFLY_TARGET_SO` instead. The shared suites read `MODULAR_DRIVER_PLUGINS`, so
+# they run only under the HAL DeviceContext, where it names `DragonflyPlugin.so`.
+_PLUGIN = "//plugins/dragonfly/Target:DragonflyPlugin.so"
+
+_COMPILER_PLUGIN = "//plugins/dragonfly/Mojo:mojo-compiler-plugin"
+
+_ENV = {
+    "LD_LIBRARY_PATH": "/opt/qti-aic/dev/lib/x86_64",
+    "MODULAR_COMPILER_PLUGINS": "./$(rootpath " + _COMPILER_PLUGIN + ")",
+    "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_ONLY": "false",
+    "QAIC_COMPILER_LIB": "/opt/qti-aic/dev/lib/x86_64/libQAicCompiler.so",
+}
+
+_HAL_DEVICE_CONTEXT_ONLY = select({
+    "//plugins/dragonfly:hal_device_context_dragonfly": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+# The dragonfly port of the shared e2e test.
+[
+    mojo_test(
+        name = src + ".test",
+        size = "large",
+        srcs = [src],
+        additional_compiler_inputs = [_COMPILER_PLUGIN],
+        data = [
+            _COMPILER_PLUGIN,
+            _PLUGIN,
+        ],
+        env = _ENV | {
+            "DRAGONFLY_TARGET_SO": "./$(rootpath " + _PLUGIN + ")",
+        },
+        # Only the compile needs the SDK, so its exec group runs in the SDK image;
+        # `target_compatible_with` alone sends the test to a device host.
+        exec_properties = {
+            "mojo_compile.container-image": DRAGONFLY_CONTAINER_IMAGE,
+        },
+        tags = [
+            "no-sandbox",
+            "qaic",
+        ],
+        target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
+        deps = [
+            "//max:max_mojo",
+            "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+            "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
+            "@mojo//:std",
+        ],
+    )
+    for src in [
+        "test_e2e_driver.mojo",
+    ]
+]
+
+# The shared suites that are library functions over a target, and the skye main
+# that picks the skye target for each.
+_SHARED_MAINS = {
+    "test_hal_driver.mojo": "test_hal_driver_main.mojo",
+    "test_hal_ops.mojo": "test_hal_ops_main.mojo",
+}
+
+# The kernel-free shared Mojo HAL suites from //MLRT/test/Driver/HAL. Its
+# kernel suites on the typed `Queue.execute` run from
+# //plugins/dragonfly/max/driver/test/_hal.
+[
+    mojo_test(
+        name = "shared_" + src + ".test",
+        size = "large",
+        srcs = ["//MLRT/test/Driver/HAL:" + src] + ([_SHARED_MAINS[src]] if src in _SHARED_MAINS else []),
+        additional_compiler_inputs = [_COMPILER_PLUGIN],
+        data = [_COMPILER_PLUGIN],
+        env = _ENV,
+        exec_properties = {
+            "mojo_compile.container-image": DRAGONFLY_CONTAINER_IMAGE,
+        },
+        main = _SHARED_MAINS.get(
+            src,
+            "//MLRT/test/Driver/HAL:" + src,
+        ),
+        tags = [
+            "no-sandbox",
+            "qaic",
+        ],
+        target_compatible_with = _HAL_DEVICE_CONTEXT_ONLY,
+        deps = [
+            "//max:max_mojo",
+            "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+            "@mojo//:std",
+        ],
+    )
+    for src in [
+        "test_hal_driver.mojo",
+        "test_hal_ops.mojo",
+    ]
+]

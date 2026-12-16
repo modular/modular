@@ -23,10 +23,10 @@ def var_decl_without_type():
     # expected-error @+1 {{cannot declare 'x' without a contextual type from its initializer}}
     var x
 
-    # expected-error @+1 {{invalid implicit conversion to 'SomeOtherStruct': no constructors found}}
+    # expected-error @+1 {{cannot implicitly convert 'SomeStruct' value to 'SomeOtherStruct': no implicit constructor found}}
     var y : SomeOtherStruct = SomeStruct()
 
-    # expected-error @+1 {{invalid implicit conversion to 'SomeOtherStruct': no constructors found}}
+    # expected-error @+1 {{cannot implicitly convert 'SomeStruct' value to 'SomeOtherStruct': no implicit constructor found}}
     var z: SomeOtherStruct = SomeStruct()
 
 def fudge_int(x: Int): pass

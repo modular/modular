@@ -14,8 +14,11 @@
 #include "Mojo/Support/Configuration.h"
 #include "Support/Configuration.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/Process.h"
+#include <optional>
 #include <system_error>
 #include <variant> // IWYU pragma: keep (std::visit)
 
@@ -77,21 +80,31 @@ void MojoConfig::getParserImportPaths(SmallVectorImpl<StringRef> &paths) {
   importPaths.split(paths, ',', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
 }
 
+static constexpr StringLiteral getLibExtension() {
 #ifdef __APPLE__
-#define EXT ".dylib"
+  return ".dylib";
 #else
-#define EXT ".so"
+  return ".so";
 #endif
+}
 
 //===----------------------------------------------------------------------===//
 // Plugin Configurations
 //===----------------------------------------------------------------------===//
 
 SmallVector<std::string> MojoConfig::getPluginPaths(StringRef defaultPaths) {
+  // MODULAR_COMPILER_PLUGINS overrides `mojo_plugin_paths`, so a run can try
+  // other plugins without editing modular.cfg. An empty value counts as unset.
+  // A launcher that always sets the variable then keeps modular.cfg in effect.
+  std::optional<std::string> envPaths =
+      llvm::sys::Process::GetEnv("MODULAR_COMPILER_PLUGINS");
+  StringRef selectedPaths =
+      envPaths && !envPaths->empty()
+          ? StringRef(*envPaths)
+          : getConfig().getValueOr(STRINGIFY_MOJO_CONFIG(".mojo_plugin_paths"),
+                                   defaultPaths);
   SmallVector<StringRef> selected;
-  getConfig()
-      .getValueOr(STRINGIFY_MOJO_CONFIG(".mojo_plugin_paths"), defaultPaths)
-      .split(selected, ';', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+  selectedPaths.split(selected, ';', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
   SmallVector<std::string> paths(selected.begin(), selected.end());
 
   // The plugin directory holds targets that ship with the compiler, so they
@@ -105,7 +118,7 @@ SmallVector<std::string> MojoConfig::getPluginPaths(StringRef defaultPaths) {
   std::error_code ec;
   for (llvm::sys::fs::directory_iterator it(pluginDir, ec), end;
        !ec && it != end; it.increment(ec)) {
-    if (llvm::sys::path::extension(it->path()) == EXT)
+    if (llvm::sys::path::extension(it->path()) == getLibExtension())
       paths.push_back(it->path());
   }
   llvm::sort(paths.begin() + numSelected, paths.end());
@@ -118,7 +131,7 @@ SmallVector<std::string> MojoConfig::getPluginPaths(StringRef defaultPaths) {
 
 StringRef MojoConfig::getLLDBPluginPath() {
   return getPath(STRINGIFY_MOJO_CONFIG(".lldb_plugin_path"),
-                 "lib/libMojoLLDB" EXT);
+                 ("lib/libMojoLLDB" + getLibExtension()).str());
 }
 
 StringRef MojoConfig::getLLDBPath() {
@@ -131,26 +144,29 @@ StringRef MojoConfig::getLLDBPath() {
 
 StringRef MojoConfig::getCompilerRTPath() {
   return getPath(STRINGIFY_MOJO_CONFIG(".compilerrt_path"),
-                 "lib/libKGENCompilerRTShared" EXT);
+                 ("lib/libKGENCompilerRTShared" + getLibExtension()).str());
 }
 
 StringRef MojoConfig::getCompilerRTTSanPath() {
-  return getPath(STRINGIFY_MOJO_CONFIG(".compilerrt_tsan_path"),
-                 "lib/tsan/libKGENCompilerRTShared" EXT);
+  return getPath(
+      STRINGIFY_MOJO_CONFIG(".compilerrt_tsan_path"),
+      ("lib/tsan/libKGENCompilerRTShared" + getLibExtension()).str());
 }
 
 StringRef MojoConfig::getMDriverTSanPath() {
   return getPath(STRINGIFY_MOJO_CONFIG(".mdriver_tsan_path"),
-                 "lib/tsan/libMDriver" EXT);
+                 ("lib/tsan/libMDriver" + getLibExtension()).str());
 }
 
 StringRef MojoConfig::getRuntimeGlobalsTSanPath() {
-  return getPath(STRINGIFY_MOJO_CONFIG(".runtime_globals_tsan_path"),
-                 "lib/tsan/libAsyncRTRuntimeGlobals" EXT);
+  return getPath(
+      STRINGIFY_MOJO_CONFIG(".runtime_globals_tsan_path"),
+      ("lib/tsan/libAsyncRTRuntimeGlobals" + getLibExtension()).str());
 }
 
 StringRef MojoConfig::getMGPRTPath() {
-  return getPath(STRINGIFY_MOJO_CONFIG(".mgprt_path"), "lib/libMGPRT" EXT);
+  return getPath(STRINGIFY_MOJO_CONFIG(".mgprt_path"),
+                 ("lib/libMGPRT" + getLibExtension()).str());
 }
 
 //===----------------------------------------------------------------------===//
@@ -215,8 +231,9 @@ void MojoConfig::appendSharedLibraryLinkArgs(SmallVectorImpl<StringRef> &args) {
   // this is the only way `mojo build` can learn that an imported package
   // (`max`) needs them. Bazel builds resolve the same library through the
   // dependency graph instead and never reach this.
-  StringRef bindings = getPath(STRINGIFY_MOJO_CONFIG(".shared_libs_artmb"),
-                               "lib/libAsyncRTMojoBindings" EXT);
+  StringRef bindings =
+      getPath(STRINGIFY_MOJO_CONFIG(".shared_libs_artmb"),
+              ("lib/libAsyncRTMojoBindings" + getLibExtension()).str());
   if (llvm::sys::fs::exists(bindings))
     args.push_back(bindings);
 }

@@ -22,7 +22,8 @@ folds each head's scale into its scoring weight, and
 `indexer_k_quantize_store` replaces the whole key chain from the raw key
 projection on (a biased LayerNorm, interleaved RoPE over the leading columns,
 per-key FP8 quantization with an E8M0 scale, then the paged-cache stores of the
-key and its scale).
+key and its scale). `indexer_qk_ssmax_rope_quantize_store` runs the SSMax query
+op and the key op in one launch, each CTA running one of the two bodies.
 
 Each step rounds where the graph-op chain it replaces rounds, so the outputs
 are bit-identical to that chain: SSMax's factor is rounded to BF16 after the
@@ -68,11 +69,7 @@ from max.gpu import (
     warp_id,
 )
 from max.gpu.host import DeviceContext
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 import max.gpu.primitives.warp as warp
 from internal_utils.fp8_utils import fp8_quantize
 from kv_cache.types import KVCacheT
@@ -164,7 +161,7 @@ def _batch_of(
     var high = num_offsets - 1
     while low + 1 != high:
         var mid = (low + high) // 2
-        if row >= Int(row_offsets[unsafe_offset=mid]):
+        if row >= Int(row_offsets.unsafe_offset(mid)[]):
             low = mid
         else:
             high = mid
@@ -234,10 +231,11 @@ def _indexer_q_head[
     var v = src.unsafe_load[width=_LANE_WIDTH](col)
     comptime if ssmax:
         var log_pos = log(
-            positions[unsafe_offset=row].cast[.float32]() + Float32(1)
+            positions.unsafe_offset(row)[].cast[.float32]() + Float32(1)
         ).cast[.bfloat16]()
         var factor = (
-            log_pos * ssmax_s[unsafe_offset=head] + ssmax_b[unsafe_offset=head]
+            log_pos * ssmax_s.unsafe_offset(head)[]
+            + ssmax_b.unsafe_offset(head)[]
         )
         v = v * factor
 
@@ -249,8 +247,8 @@ def _indexer_q_head[
             rotated = col < rope_dim
         if rotated:
             var batch = _batch_of(row_offsets, num_offsets, row)
-            var pos = Int(start_pos[unsafe_offset=batch]) + (
-                row - Int(row_offsets[unsafe_offset=batch])
+            var pos = Int(start_pos.unsafe_offset(batch)[]) + (
+                row - Int(row_offsets.unsafe_offset(batch)[])
             )
             var freq = freqs_cis.unsafe_offset(
                 pos * freqs_row_stride
@@ -266,6 +264,68 @@ def _indexer_q_head[
             col, quantized
         )
     return scale
+
+
+@inline(.always)
+def _indexer_q_unit[
+    num_heads: Int,
+    rope_dim: Int,
+    ssmax: Bool,
+    scale_dtype: DType,
+](
+    q_out: MutPointer[Scalar[.float8_e4m3fn], MutUntrackedOrigin],
+    scale_out: MutPointer[Scalar[scale_dtype], MutUntrackedOrigin],
+    q: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    positions: ImmPointer[UInt32, ImmUntrackedOrigin],
+    ssmax_s: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    ssmax_b: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    freqs_cis: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
+    start_pos: ImmPointer[UInt32, ImmUntrackedOrigin],
+    num_offsets: Int,
+    num_rows: Int,
+    q_row_stride: Int,
+    freqs_row_stride: Int,
+    unit: Int,
+):
+    """Scales, rotates and quantizes the (row, head) `unit`; one warp."""
+    var row = unit // num_heads
+    var head = unit % num_heads
+    var col = lane_id() * _LANE_WIDTH
+    # A row past the last offset belongs to no request: its rope batch
+    # search would answer with the last one and read its bytes out of
+    # bounds. Mirrors the key kernel's bound.
+    if row >= num_rows or row >= Int(
+        row_offsets.unsafe_offset(num_offsets - 1)[]
+    ):
+        return
+    var scale = _indexer_q_head[
+        num_heads,
+        1,
+        rope_dim,
+        rope_tail=False,
+        ssmax=ssmax,
+        freq_dtype=.bfloat16,
+    ](
+        q_out,
+        q,
+        positions,
+        ssmax_s,
+        ssmax_b,
+        freqs_cis,
+        row_offsets,
+        start_pos,
+        num_offsets,
+        q_row_stride,
+        freqs_row_stride,
+        row,
+        head,
+        col,
+    )
+    if lane_id() == 0:
+        scale_out.unsafe_offset(row * num_heads + head)[] = scale.cast[
+            scale_dtype
+        ]()
 
 
 @__llvm_metadata(
@@ -294,31 +354,10 @@ def _indexer_q_kernel[
     q_row_stride_arg: Int32,
     freqs_row_stride_arg: Int32,
 ):
-    var num_offsets = Int(num_offsets_arg)
-    var num_rows = Int(num_rows_arg)
-    var q_row_stride = Int(q_row_stride_arg)
-    var freqs_row_stride = Int(freqs_row_stride_arg)
-    var unit = block_idx.x * _WARPS_PER_BLOCK + warp_id()
-    var row = unit // num_heads
-    var head = unit % num_heads
-    var col = lane_id() * _LANE_WIDTH
     with PDL():
-        # A row past the last offset belongs to no request: its rope batch
-        # search would answer with the last one and read its bytes out of
-        # bounds. Mirrors the key kernel's bound.
-        if row >= num_rows or row >= Int(
-            row_offsets[unsafe_offset=num_offsets - 1]
-        ):
-            return
-        var scale = _indexer_q_head[
-            num_heads,
-            1,
-            rope_dim,
-            rope_tail=False,
-            ssmax=ssmax,
-            freq_dtype=.bfloat16,
-        ](
+        _indexer_q_unit[num_heads, rope_dim, ssmax, scale_dtype](
             q_out,
+            scale_out,
             q,
             positions,
             ssmax_s,
@@ -326,17 +365,12 @@ def _indexer_q_kernel[
             freqs_cis,
             row_offsets,
             start_pos,
-            num_offsets,
-            q_row_stride,
-            freqs_row_stride,
-            row,
-            head,
-            col,
+            Int(num_offsets_arg),
+            Int(num_rows_arg),
+            Int(q_row_stride_arg),
+            Int(freqs_row_stride_arg),
+            block_idx.x * _WARPS_PER_BLOCK + warp_id(),
         )
-        if lane_id() == 0:
-            scale_out[unsafe_offset=row * num_heads + head] = scale.cast[
-                scale_dtype
-            ]()
 
 
 def indexer_q_ssmax_rope_quantize[
@@ -454,23 +488,18 @@ def indexer_q_rope_quantize[
     )
 
 
-def _launch_indexer_q[
+def _check_indexer_q[
     scale_dtype: DType,
     //,
     rope_dim: Int,
-    ssmax: Bool,
 ](
     q_out: TileTensor[mut=True, .float8_e4m3fn, ...],
     scale_out: TileTensor[mut=True, scale_dtype, ...],
     q: TileTensor[.bfloat16, ...],
-    positions: TileTensor[.uint32, ...],
-    ssmax_s: TileTensor[.bfloat16, ...],
-    ssmax_b: TileTensor[.bfloat16, ...],
-    freqs_cis: TileTensor[.bfloat16, ...],
     input_row_offsets: TileTensor[.uint32, ...],
     start_pos: TileTensor[.uint32, ...],
-    ctx: DeviceContext,
 ) raises:
+    """Refuses the query operands the query kernel cannot address."""
     # The kernel's symbol tells float32 scales from E8M0 ones and no other
     # dtype, so another scale dtype would share the E8M0 kernel's symbol.
     comptime assert scale_dtype in (
@@ -483,7 +512,6 @@ def _launch_indexer_q[
         Int(q.static_shape[2]) == INDEX_HEAD_DIM
     ), "an index head is 128 channels"
     comptime assert rope_dim % _LANE_WIDTH == 0 and rope_dim <= INDEX_HEAD_DIM
-    var num_rows = Int(q.dim[0]())
     var num_offsets = Int(input_row_offsets.dim[0]())
     if num_offsets < 1:
         raise Error("input_row_offsets must hold at least one offset")
@@ -496,7 +524,6 @@ def _launch_indexer_q[
         or Int(q_out.dynamic_stride(0)) != Int(q_out.dim[1]()) * INDEX_HEAD_DIM
     ):
         raise Error("q_out must be a contiguous [rows, heads, 128] tensor")
-    comptime num_heads = Int(q.static_shape[1])
     if (
         Int(scale_out.dim[1]()) != num_heads
         or Int(scale_out.dynamic_stride(1)) != 1
@@ -515,6 +542,30 @@ def _launch_indexer_q[
             num_offsets - 1,
             " requests",
         )
+
+
+def _launch_indexer_q[
+    scale_dtype: DType,
+    //,
+    rope_dim: Int,
+    ssmax: Bool,
+](
+    q_out: TileTensor[mut=True, .float8_e4m3fn, ...],
+    scale_out: TileTensor[mut=True, scale_dtype, ...],
+    q: TileTensor[.bfloat16, ...],
+    positions: TileTensor[.uint32, ...],
+    ssmax_s: TileTensor[.bfloat16, ...],
+    ssmax_b: TileTensor[.bfloat16, ...],
+    freqs_cis: TileTensor[.bfloat16, ...],
+    input_row_offsets: TileTensor[.uint32, ...],
+    start_pos: TileTensor[.uint32, ...],
+    ctx: DeviceContext,
+) raises:
+    _check_indexer_q[rope_dim](
+        q_out, scale_out, q, input_row_offsets, start_pos
+    )
+    comptime num_heads = Int(q.static_shape[1])
+    var num_rows = Int(q.dim[0]())
     if num_rows == 0:
         return
     comptime kernel = _indexer_q_kernel[num_heads, rope_dim, ssmax, scale_dtype]
@@ -540,9 +591,11 @@ def _launch_indexer_q[
         Int32(num_rows),
         Int32(q.dynamic_stride(0)),
         Int32(freqs_cis.dynamic_stride(0)),
-        grid_dim=ceildiv(num_rows * num_heads, _WARPS_PER_BLOCK),
-        block_dim=_BLOCK_THREADS,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=ceildiv(num_rows * num_heads, _WARPS_PER_BLOCK),
+            block_dim=_BLOCK_THREADS,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -581,7 +634,7 @@ def _indexer_q_weights_kernel[
     var col = lane_id() * _LANE_WIDTH
     with PDL():
         if row >= num_rows or row >= Int(
-            row_offsets[unsafe_offset=num_offsets - 1]
+            row_offsets.unsafe_offset(num_offsets - 1)[]
         ):
             return
         var scale = _indexer_q_head[
@@ -615,15 +668,15 @@ def _indexer_q_weights_kernel[
             var weight = Float32(0)
             if copy == 0:
                 weight = (
-                    head_weights[
-                        unsafe_offset=row * Int(weights_row_stride_arg) + head
-                    ].cast[.float32]()
+                    head_weights.unsafe_offset(
+                        row * Int(weights_row_stride_arg) + head
+                    )[].cast[.float32]()
                     * weight_scale
                     * scale.cast[.float32]()
                 )
-            weights_out[
-                unsafe_offset=(row * copies + copy) * num_heads + head
-            ] = weight
+            weights_out.unsafe_offset(
+                (row * copies + copy) * num_heads + head
+            )[] = weight
 
 
 def indexer_q_rope_weights_quantize[
@@ -762,10 +815,138 @@ def indexer_q_rope_weights_quantize[
         Int32(q.dynamic_stride(0)),
         Int32(head_weights.dynamic_stride(0)),
         Int32(freqs_cis.dynamic_stride(0)),
-        grid_dim=ceildiv(num_rows * num_heads, _WARPS_PER_BLOCK),
-        block_dim=_BLOCK_THREADS,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=ceildiv(num_rows * num_heads, _WARPS_PER_BLOCK),
+            block_dim=_BLOCK_THREADS,
+            pdl_level=PDLLevel.ON,
+        ),
     )
+
+
+@inline(.always)
+def _indexer_k_row[
+    cache_t: KVCacheT,
+    gamma_dtype: DType,
+    beta_dtype: DType,
+    rope_dim: Int,
+    key_col_offset: Int,
+](
+    k_cache: cache_t,
+    k: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    gamma: ImmPointer[Scalar[gamma_dtype], ImmUntrackedOrigin],
+    beta: ImmPointer[Scalar[beta_dtype], ImmUntrackedOrigin],
+    freqs_cis: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
+    start_pos: ImmPointer[UInt32, ImmUntrackedOrigin],
+    epsilon: Float32,
+    num_offsets: Int,
+    num_rows: Int,
+    k_row_stride: Int,
+    freqs_row_stride: Int,
+    row: Int,
+):
+    """Normalizes, rotates, quantizes and stores one key row; one warp."""
+    # The tree below assumes the reference's lane-to-column map at a 32-lane
+    # warp: one four-wide fold per lane, then strides 16, 8, 4, 2, 1. Below 32
+    # lanes the reference keeps its four-wide state and grid-strides the row in
+    # chunk pairs, where `_LANE_WIDTH` would widen instead, so the two part; at
+    # 64 they coincide again for this row width. Refusing every other warp
+    # width is therefore conservative rather than required -- this model runs
+    # B200 only -- and it keeps the op off hardware nobody has measured it on.
+    comptime assert (
+        WARP_SIZE == 32
+    ), "the indexer key's LayerNorm assumes a 32-lane warp"
+    var col = lane_id() * _LANE_WIDTH
+    if row >= num_rows or row >= Int(
+        row_offsets.unsafe_offset(num_offsets - 1)[]
+    ):
+        return
+    # The key's 128 channels are contiguous from `key_col_offset` on: the
+    # merged projection puts the latent's columns first and the key's
+    # after them, so the op reads its slice where the GEMM wrote it.
+    var x = (
+        k.unsafe_offset(row * k_row_stride + key_col_offset)
+        .unsafe_load[width=_LANE_WIDTH](col)
+        .cast[.float32]()
+    )
+
+    # The graph's row reduction, at the same lane-to-column map: this
+    # lane's four channels folded into the wide state, the state's four
+    # lanes combined in order, then the warp's distance-halving tree.
+    var welford_count = SIMD[.float32, _LANE_WIDTH](0)
+    var welford_mean = SIMD[.float32, _LANE_WIDTH](0)
+    var welford_m2 = SIMD[.float32, _LANE_WIDTH](0)
+    _welford_fold[_LANE_WIDTH](welford_count, welford_mean, welford_m2, x)
+    var count = welford_count[0]
+    var mean = welford_mean[0]
+    var m2 = welford_m2[0]
+    comptime for j in range(1, _LANE_WIDTH):
+        _welford_join[1](
+            count,
+            mean,
+            m2,
+            welford_count[j],
+            welford_mean[j],
+            welford_m2[j],
+        )
+    comptime for level in range(_WARP_LEVELS):
+        var stride = UInt32(WARP_SIZE >> (level + 1))
+        _welford_join[1](
+            count,
+            mean,
+            m2,
+            warp.shuffle_xor(count, stride),
+            warp.shuffle_xor(mean, stride),
+            warp.shuffle_xor(m2, stride),
+        )
+    var inv = rsqrt(m2 / count + epsilon)
+
+    var gamma_val = (
+        gamma.unsafe_offset(col)
+        .unsafe_load[width=_LANE_WIDTH]()
+        .cast[.float32]()
+    )
+    var beta_val = (
+        beta.unsafe_offset(col)
+        .unsafe_load[width=_LANE_WIDTH]()
+        .cast[.float32]()
+    )
+    # The graph writes the normalized row in float32 and rounds it to the
+    # input dtype; that one rounding is the quantization's input.
+    var normed = (
+        (x - SIMD[.float32, _LANE_WIDTH](mean))
+        * SIMD[.float32, _LANE_WIDTH](inv)
+        * gamma_val
+        + beta_val
+    ).cast[.bfloat16]()
+
+    var batch = _batch_of(row_offsets, num_offsets, row)
+    comptime if rope_dim > 0:
+        if col < rope_dim:
+            var pos = Int(start_pos.unsafe_offset(batch)[]) + (
+                row - Int(row_offsets.unsafe_offset(batch)[])
+            )
+            var freq = freqs_cis.unsafe_offset(
+                pos * freqs_row_stride
+            ).unsafe_load[width=_LANE_WIDTH](col)
+            normed = _rope(normed, freq)
+
+    var values = normed.cast[.float32]()
+    var scale, recip = _e8m0_scale(values)
+    var token = (
+        row
+        - Int(row_offsets.unsafe_offset(batch)[])
+        + k_cache.cache_length(batch)
+    )
+    k_cache.store(
+        batch,
+        0,
+        token,
+        col,
+        fp8_quantize[cache_t.dtype](values, recip),
+    )
+    if lane_id() == 0:
+        k_cache.store_scale(batch, 0, token, 0, scale.cast[.float32]())
 
 
 @__llvm_metadata(
@@ -792,113 +973,72 @@ def _indexer_k_kernel[
     k_row_stride_arg: Int32,
     freqs_row_stride_arg: Int32,
 ):
-    var num_offsets = Int(num_offsets_arg)
-    var num_rows = Int(num_rows_arg)
-    var k_row_stride = Int(k_row_stride_arg)
-    var freqs_row_stride = Int(freqs_row_stride_arg)
-    # The tree below assumes the reference's lane-to-column map at a 32-lane
-    # warp: one four-wide fold per lane, then strides 16, 8, 4, 2, 1. Below 32
-    # lanes the reference keeps its four-wide state and grid-strides the row in
-    # chunk pairs, where `_LANE_WIDTH` would widen instead, so the two part; at
-    # 64 they coincide again for this row width. Refusing every other warp
-    # width is therefore conservative rather than required -- this model runs
-    # B200 only -- and it keeps the op off hardware nobody has measured it on.
-    comptime assert (
-        WARP_SIZE == 32
-    ), "the indexer key's LayerNorm assumes a 32-lane warp"
-    var row = block_idx.x * _WARPS_PER_BLOCK + warp_id()
-    var col = lane_id() * _LANE_WIDTH
     with PDL():
-        if row >= num_rows or row >= Int(
-            row_offsets[unsafe_offset=num_offsets - 1]
-        ):
-            return
-        # The key's 128 channels are contiguous from `key_col_offset` on: the
-        # merged projection puts the latent's columns first and the key's
-        # after them, so the op reads its slice where the GEMM wrote it.
-        var x = (
-            k.unsafe_offset(row * k_row_stride + key_col_offset)
-            .unsafe_load[width=_LANE_WIDTH](col)
-            .cast[.float32]()
+        _indexer_k_row[
+            cache_t, gamma_dtype, beta_dtype, rope_dim, key_col_offset
+        ](
+            k_cache,
+            k,
+            gamma,
+            beta,
+            freqs_cis,
+            row_offsets,
+            start_pos,
+            epsilon,
+            Int(num_offsets_arg),
+            Int(num_rows_arg),
+            Int(k_row_stride_arg),
+            Int(freqs_row_stride_arg),
+            block_idx.x * _WARPS_PER_BLOCK + warp_id(),
         )
 
-        # The graph's row reduction, at the same lane-to-column map: this
-        # lane's four channels folded into the wide state, the state's four
-        # lanes combined in order, then the warp's distance-halving tree.
-        var welford_count = SIMD[.float32, _LANE_WIDTH](0)
-        var welford_mean = SIMD[.float32, _LANE_WIDTH](0)
-        var welford_m2 = SIMD[.float32, _LANE_WIDTH](0)
-        _welford_fold[_LANE_WIDTH](welford_count, welford_mean, welford_m2, x)
-        var count = welford_count[0]
-        var mean = welford_mean[0]
-        var m2 = welford_m2[0]
-        comptime for j in range(1, _LANE_WIDTH):
-            _welford_join[1](
-                count,
-                mean,
-                m2,
-                welford_count[j],
-                welford_mean[j],
-                welford_m2[j],
-            )
-        comptime for level in range(_WARP_LEVELS):
-            var stride = UInt32(WARP_SIZE >> (level + 1))
-            _welford_join[1](
-                count,
-                mean,
-                m2,
-                warp.shuffle_xor(count, stride),
-                warp.shuffle_xor(mean, stride),
-                warp.shuffle_xor(m2, stride),
-            )
-        var inv = rsqrt(m2 / count + epsilon)
 
-        var gamma_val = (
-            gamma.unsafe_offset(col)
-            .unsafe_load[width=_LANE_WIDTH]()
-            .cast[.float32]()
+def _check_indexer_k[
+    gamma_dtype: DType,
+    beta_dtype: DType,
+    //,
+    cache_t: KVCacheT,
+    rope_dim: Int,
+    key_col_offset: Int,
+](
+    k: TileTensor[.bfloat16, ...],
+    gamma: TileTensor[gamma_dtype, ...],
+    beta: TileTensor[beta_dtype, ...],
+    freqs_cis: TileTensor[.bfloat16, ...],
+    input_row_offsets: TileTensor[.uint32, ...],
+    start_pos: TileTensor[.uint32, ...],
+) raises:
+    """Refuses the key operands the key kernel cannot address."""
+    comptime assert k.flat_rank == 2, "k must be [rows, key_col_offset + 128]"
+    comptime assert (
+        Int(k.static_shape[1]) == key_col_offset + INDEX_HEAD_DIM
+    ), "k ends at the key's last channel"
+    comptime assert cache_t.dtype == .float8_e4m3fn, "an FP8 key cache"
+    comptime assert gamma.flat_rank == 1 and beta.flat_rank == 1
+    comptime assert (
+        Int(gamma.static_shape[0]) == INDEX_HEAD_DIM
+    ), "the normalization spans an index key"
+    comptime assert (
+        Int(beta.static_shape[0]) == INDEX_HEAD_DIM
+    ), "the normalization shifts an index key"
+    comptime assert rope_dim % _LANE_WIDTH == 0 and rope_dim <= INDEX_HEAD_DIM
+    comptime assert freqs_cis.flat_rank == 2
+    comptime assert Int(freqs_cis.static_shape[1]) >= rope_dim
+    comptime assert start_pos.flat_rank == 1, "start_pos must be [batch]"
+    var num_offsets = Int(input_row_offsets.dim[0]())
+    if num_offsets < 1:
+        raise Error("input_row_offsets must hold at least one offset")
+    # A request's rope start is read by batch index, so the buffer has to cover
+    # every request the offsets describe. A lower bound rather than an equality:
+    # a step allocates it at the batch it was compiled for.
+    if Int(start_pos.dim[0]()) < num_offsets - 1:
+        raise Error(
+            "start_pos holds ",
+            Int(start_pos.dim[0]()),
+            " entries for ",
+            num_offsets - 1,
+            " requests",
         )
-        var beta_val = (
-            beta.unsafe_offset(col)
-            .unsafe_load[width=_LANE_WIDTH]()
-            .cast[.float32]()
-        )
-        # The graph writes the normalized row in float32 and rounds it to the
-        # input dtype; that one rounding is the quantization's input.
-        var normed = (
-            (x - SIMD[.float32, _LANE_WIDTH](mean))
-            * SIMD[.float32, _LANE_WIDTH](inv)
-            * gamma_val
-            + beta_val
-        ).cast[.bfloat16]()
-
-        var batch = _batch_of(row_offsets, num_offsets, row)
-        comptime if rope_dim > 0:
-            if col < rope_dim:
-                var pos = Int(start_pos[unsafe_offset=batch]) + (
-                    row - Int(row_offsets[unsafe_offset=batch])
-                )
-                var freq = freqs_cis.unsafe_offset(
-                    pos * freqs_row_stride
-                ).unsafe_load[width=_LANE_WIDTH](col)
-                normed = _rope(normed, freq)
-
-        var values = normed.cast[.float32]()
-        var scale, recip = _e8m0_scale(values)
-        var token = (
-            row
-            - Int(row_offsets[unsafe_offset=batch])
-            + k_cache.cache_length(batch)
-        )
-        k_cache.store(
-            batch,
-            0,
-            token,
-            col,
-            fp8_quantize[cache_t.dtype](values, recip),
-        )
-        if lane_id() == 0:
-            k_cache.store_scale(batch, 0, token, 0, scale.cast[.float32]())
 
 
 def indexer_k_quantize_store[
@@ -961,37 +1101,11 @@ def indexer_k_quantize_store[
         start_pos: `[batch]` cached tokens per request, the RoPE start.
         ctx: The device context.
     """
-    comptime assert k.flat_rank == 2, "k must be [rows, key_col_offset + 128]"
-    comptime assert (
-        Int(k.static_shape[1]) == key_col_offset + INDEX_HEAD_DIM
-    ), "k ends at the key's last channel"
-    comptime assert cache_t.dtype == .float8_e4m3fn, "an FP8 key cache"
-    comptime assert gamma.flat_rank == 1 and beta.flat_rank == 1
-    comptime assert (
-        Int(gamma.static_shape[0]) == INDEX_HEAD_DIM
-    ), "the normalization spans an index key"
-    comptime assert (
-        Int(beta.static_shape[0]) == INDEX_HEAD_DIM
-    ), "the normalization shifts an index key"
-    comptime assert rope_dim % _LANE_WIDTH == 0 and rope_dim <= INDEX_HEAD_DIM
-    comptime assert freqs_cis.flat_rank == 2
-    comptime assert Int(freqs_cis.static_shape[1]) >= rope_dim
-    comptime assert start_pos.flat_rank == 1, "start_pos must be [batch]"
+    _check_indexer_k[cache_t, rope_dim, key_col_offset](
+        k, gamma, beta, freqs_cis, input_row_offsets, start_pos
+    )
     var num_rows = Int(k.dim[0]())
     var num_offsets = Int(input_row_offsets.dim[0]())
-    if num_offsets < 1:
-        raise Error("input_row_offsets must hold at least one offset")
-    # A request's rope start is read by batch index, so the buffer has to cover
-    # every request the offsets describe. A lower bound rather than an equality:
-    # a step allocates it at the batch it was compiled for.
-    if Int(start_pos.dim[0]()) < num_offsets - 1:
-        raise Error(
-            "start_pos holds ",
-            Int(start_pos.dim[0]()),
-            " entries for ",
-            num_offsets - 1,
-            " requests",
-        )
     if num_rows == 0:
         return
     comptime kernel = _indexer_k_kernel[
@@ -1016,7 +1130,208 @@ def indexer_k_quantize_store[
         Int32(num_rows),
         Int32(k.dynamic_stride(0)),
         Int32(freqs_cis.dynamic_stride(0)),
-        grid_dim=ceildiv(num_rows, _WARPS_PER_BLOCK),
-        block_dim=_BLOCK_THREADS,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=ceildiv(num_rows, _WARPS_PER_BLOCK),
+            block_dim=_BLOCK_THREADS,
+            pdl_level=PDLLevel.ON,
+        ),
+    )
+
+
+@__llvm_metadata(
+    MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(_BLOCK_THREADS))
+)
+@__name(
+    t"indexer_qk_ssmax_rope_fp8_store_r{rope_dim}_h{num_heads}_o{key_col_offset}"
+)
+def _indexer_qk_kernel[
+    num_heads: Int,
+    rope_dim: Int,
+    cache_t: KVCacheT,
+    gamma_dtype: DType,
+    beta_dtype: DType,
+    key_col_offset: Int,
+](
+    q_out: MutPointer[Scalar[.float8_e4m3fn], MutUntrackedOrigin],
+    scale_out: MutPointer[Scalar[.float8_e8m0fnu], MutUntrackedOrigin],
+    q: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    positions: ImmPointer[UInt32, ImmUntrackedOrigin],
+    ssmax_s: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    ssmax_b: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    k_cache: cache_t,
+    k: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    gamma: ImmPointer[Scalar[gamma_dtype], ImmUntrackedOrigin],
+    beta: ImmPointer[Scalar[beta_dtype], ImmUntrackedOrigin],
+    freqs_cis: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
+    start_pos: ImmPointer[UInt32, ImmUntrackedOrigin],
+    epsilon: Float32,
+    num_offsets_arg: Int32,
+    num_rows_arg: Int32,
+    q_row_stride_arg: Int32,
+    k_row_stride_arg: Int32,
+    freqs_row_stride_arg: Int32,
+    k_blocks_arg: Int32,
+):
+    # The first `k_blocks` CTAs run the key kernel's rows and the rest the
+    # query kernel's units, each at its own kernel's warp-to-work map, so
+    # every value is computed by the same code at the same lanes and the
+    # outputs match the two launches bit for bit. The key rows go first:
+    # they are the longer per-warp work, so they do not form the tail.
+    var k_blocks = Int(k_blocks_arg)
+    with PDL():
+        if block_idx.x < k_blocks:
+            _indexer_k_row[
+                cache_t, gamma_dtype, beta_dtype, rope_dim, key_col_offset
+            ](
+                k_cache,
+                k,
+                gamma,
+                beta,
+                freqs_cis,
+                row_offsets,
+                start_pos,
+                epsilon,
+                Int(num_offsets_arg),
+                Int(num_rows_arg),
+                Int(k_row_stride_arg),
+                Int(freqs_row_stride_arg),
+                block_idx.x * _WARPS_PER_BLOCK + warp_id(),
+            )
+        else:
+            _indexer_q_unit[num_heads, rope_dim, True, .float8_e8m0fnu](
+                q_out,
+                scale_out,
+                q,
+                positions,
+                ssmax_s,
+                ssmax_b,
+                freqs_cis,
+                row_offsets,
+                start_pos,
+                Int(num_offsets_arg),
+                Int(num_rows_arg),
+                Int(q_row_stride_arg),
+                Int(freqs_row_stride_arg),
+                (block_idx.x - k_blocks) * _WARPS_PER_BLOCK + warp_id(),
+            )
+
+
+def indexer_qk_ssmax_rope_quantize_store[
+    cache_t: KVCacheT,
+    gamma_dtype: DType,
+    beta_dtype: DType,
+    rope_dim: Int,
+    key_col_offset: Int,
+](
+    q_out: TileTensor[mut=True, .float8_e4m3fn, ...],
+    scale_out: TileTensor[mut=True, .float8_e8m0fnu, ...],
+    q: TileTensor[.bfloat16, ...],
+    positions: TileTensor[.uint32, ...],
+    ssmax_s: TileTensor[.bfloat16, ...],
+    ssmax_b: TileTensor[.bfloat16, ...],
+    k_cache: cache_t,
+    k: TileTensor[.bfloat16, ...],
+    gamma: TileTensor[gamma_dtype, ...],
+    beta: TileTensor[beta_dtype, ...],
+    epsilon: Float32,
+    freqs_cis: TileTensor[.bfloat16, ...],
+    input_row_offsets: TileTensor[.uint32, ...],
+    start_pos: TileTensor[.uint32, ...],
+    ctx: DeviceContext,
+) raises:
+    """Runs `indexer_q_ssmax_rope_quantize` and `indexer_k_quantize_store` on
+    the same rows in one launch.
+
+    The outputs are bit-identical to the two launches: each CTA runs one of
+    the two kernels' bodies at that kernel's own warp-to-work map. A decode
+    step's two indexer epilogues are each a few microseconds of launch and
+    wait for a few hundred CTAs of work, so one launch removes one of them.
+
+    Parameters:
+        cache_t: The paged key cache type, with float32 scales (inferred).
+        gamma_dtype: Dtype of the key normalization's scale weight.
+        beta_dtype: Dtype of the key normalization's bias weight.
+        rope_dim: Leading columns of each query head and each key the RoPE
+            rotates; 0 rotates none.
+        key_col_offset: The column `k`'s key starts at; 0 for a packed key.
+
+    Args:
+        q_out: `[rows, heads, 128]` FP8 query.
+        scale_out: `[rows, heads]` E8M0 scale of each query head.
+        q: `[rows, heads, 128]` BF16 query projection, rows contiguous.
+        positions: `[rows]` absolute 0-based positions, for SSMax.
+        ssmax_s: `[heads]` SSMax scale.
+        ssmax_b: `[heads]` SSMax bias.
+        k_cache: The layer's key cache.
+        k: `[rows, key_col_offset + 128]` BF16 key projection.
+        gamma: `[128]` key LayerNorm scale weight.
+        beta: `[128]` key LayerNorm bias weight.
+        epsilon: The key LayerNorm epsilon.
+        freqs_cis: `[positions, rope_dim]` interleaved RoPE table, rows
+            contiguous; both halves read it.
+        input_row_offsets: `[batch + 1]` ragged row offsets.
+        start_pos: `[batch]` cached tokens per request, the RoPE start.
+        ctx: The device context.
+
+    Raises:
+        Error: If either half's operands are refused, as the separate ops
+            refuse them, if `q` and `k` hold different row counts, or if the
+            launch fails.
+    """
+    _check_indexer_q[rope_dim](
+        q_out, scale_out, q, input_row_offsets, start_pos
+    )
+    _check_indexer_k[cache_t, rope_dim, key_col_offset](
+        k, gamma, beta, freqs_cis, input_row_offsets, start_pos
+    )
+    comptime num_heads = Int(q.static_shape[1])
+    var num_rows = Int(q.dim[0]())
+    if Int(k.dim[0]()) != num_rows:
+        raise Error("q holds ", num_rows, " rows and k holds ", Int(k.dim[0]()))
+    if num_rows == 0:
+        return
+    var k_blocks = ceildiv(num_rows, _WARPS_PER_BLOCK)
+    comptime kernel = _indexer_qk_kernel[
+        num_heads,
+        rope_dim,
+        cache_t,
+        gamma_dtype,
+        beta_dtype,
+        key_col_offset,
+    ]
+    ctx.enqueue_function[kernel](
+        q_out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        scale_out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        q.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        positions.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        ssmax_s.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        ssmax_b.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        k_cache,
+        k.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        gamma.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        beta.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        freqs_cis.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        input_row_offsets.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        start_pos.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        epsilon,
+        Int32(input_row_offsets.dim[0]()),
+        Int32(num_rows),
+        Int32(q.dynamic_stride(0)),
+        Int32(k.dynamic_stride(0)),
+        Int32(freqs_cis.dynamic_stride(0)),
+        Int32(k_blocks),
+        execution_config=pdl_launch_config(
+            grid_dim=k_blocks + ceildiv(num_rows * num_heads, _WARPS_PER_BLOCK),
+            block_dim=_BLOCK_THREADS,
+            pdl_level=PDLLevel.ON,
+        ),
     )

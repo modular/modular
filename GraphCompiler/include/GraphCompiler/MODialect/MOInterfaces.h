@@ -138,10 +138,10 @@ using M::KGEN::ParamDefValue;
 constexpr StringRef kOperationDeviceRefAttrName = "device";
 
 namespace Impl {
-/// Verify that ranks are either all static and match or all dynamic.
+/// Verify that ranks match, unless a layout annotation changes them.
 LogicalResult verifyMatchingRanks(ArrayRef<TensorValue> values);
 /// Check compatibility of shapes for the expression AB = C, supporting leading
-/// batch axes and dynamic ranks/dynamic shapes.
+/// batch axes and dynamic shapes.
 LogicalResult checkMatmulCompatibility(Operation *op, TensorValue A,
                                        TensorValue B, TensorValue C);
 

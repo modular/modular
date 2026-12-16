@@ -180,7 +180,7 @@ struct PyObjectPtr(
 
     @inline(.always)
     def __init__(out self):
-        """Initialize a null PyObjectPtr."""
+        """Initializes a null PyObjectPtr."""
         self._unsized_obj_ptr = {}
 
     @inline(.always)
@@ -195,7 +195,7 @@ struct PyObjectPtr(
 
     @inline(.always)
     def __eq__(self, rhs: Self) -> Bool:
-        """Compare two PyObjectPtr for equality.
+        """Compares two PyObjectPtr for equality.
 
         Args:
             rhs: The right-hand side PyObjectPtr to compare.
@@ -267,7 +267,7 @@ struct PythonVersion(ImplicitlyCopyable, RegisterPassable):
     """The patch version number."""
 
     def __init__(out self, version: StringSpan):
-        """Initialize a PythonVersion object from a version string.
+        """Initializes a PythonVersion object from a version string.
 
         Args:
             version: A string representing the Python version (e.g., "3.9.5").
@@ -361,7 +361,7 @@ struct PyMethodDef(Defaultable, ImplicitlyCopyable):
         func_name: StaticString,
         docstring: StaticString = StaticString(),
     ) -> Self:
-        """Create a PyMethodDef for a function.
+        """Creates a PyMethodDef for a function.
 
         Parameters:
             static_method: Whether the function is a static method. Default is
@@ -401,7 +401,7 @@ struct PyMethodDef(Defaultable, ImplicitlyCopyable):
         func_name: StaticString,
         docstring: StaticString = StaticString(),
     ) -> Self:
-        """Create a PyMethodDef for a `PyCFunctionFast` registered with
+        """Creates a PyMethodDef for a `PyCFunctionFast` registered with
         `METH_FASTCALL`.
 
         Parameters:
@@ -887,9 +887,9 @@ comptime PyErr_Fetch = ExternalFunction[
     "PyErr_Fetch",
     # void PyErr_Fetch(PyObject **ptype, PyObject **pvalue, PyObject **ptraceback)
     def(
-        Optional[Pointer[PyObjectPtr, MutUntrackedOrigin]],
-        Optional[Pointer[PyObjectPtr, MutUntrackedOrigin]],
-        Optional[Pointer[PyObjectPtr, MutUntrackedOrigin]],
+        Optional[MutPointer[PyObjectPtr, _]],
+        Optional[MutPointer[PyObjectPtr, _]],
+        Optional[MutPointer[PyObjectPtr, _]],
     ) thin abi(.c) -> None,
 ]
 
@@ -1256,7 +1256,7 @@ comptime PyUnicode_AsUTF8AndSize = ExternalFunction[
     # const char *PyUnicode_AsUTF8AndSize(PyObject *unicode, Py_ssize_t *size)
     def(
         PyObjectPtr,
-        Optional[Pointer[Py_ssize_t, MutUntrackedOrigin]],
+        Optional[MutPointer[Py_ssize_t, _]],
     ) thin abi(.c) -> Optional[Pointer[c_char, ImmAnyOrigin]],
 ]
 
@@ -1457,11 +1457,11 @@ struct GILAcquired(Movable):
         self.gil_state = PyGILState_STATE(PyGILState_STATE.PyGILState_UNLOCKED)
 
     def __enter__(mut self):
-        """Acquire the GIL."""
+        """Acquires the GIL."""
         self.gil_state = self.python.cpython().PyGILState_Ensure()
 
     def __exit__(mut self):
-        """Release the GIL."""
+        """Releases the GIL."""
         self.python.cpython().PyGILState_Release(self.gil_state)
 
 
@@ -2002,7 +2002,7 @@ struct CPython(Defaultable, Movable):
             )
 
     def unsafe_get_error(self) -> Error:
-        """Get the `Error` object corresponding to the current CPython
+        """Gets the `Error` object corresponding to the current CPython
         interpreter error state.
 
         Safety:
@@ -2046,7 +2046,7 @@ struct CPython(Defaultable, Movable):
         return Error(error^)
 
     def get_error(self) -> Error:
-        """Return an `Error` object from the CPython interpreter if it's in an
+        """Returns an `Error` object from the CPython interpreter if it's in an
         error state, or an internal error if it's not.
 
         This should be used when you expect CPython to be in an error state,
@@ -2064,7 +2064,7 @@ struct CPython(Defaultable, Movable):
         self,
         global_name: StringSpan,
     ) -> PyObjectPtr:
-        """Get a Python read-only reference to the specified global exception
+        """Gets a Python read-only reference to the specified global exception
         object.
         """
 
@@ -2105,7 +2105,7 @@ struct CPython(Defaultable, Movable):
         globals: PyObjectPtr,
         locals: PyObjectPtr,
     ) -> PyObjectPtr:
-        """Execute Python source code from `str` in the context specified by
+        """Executes Python source code from `str` in the context specified by
         the objects `globals` and `locals`.
 
         Return value: New reference.
@@ -2146,7 +2146,7 @@ struct CPython(Defaultable, Movable):
         globals: PyObjectPtr,
         locals: PyObjectPtr,
     ) -> PyObjectPtr:
-        """Evaluate a precompiled code object, given a particular environment
+        """Evaluates a precompiled code object, given a particular environment
         for its evaluation.
 
         Return value: New reference.
@@ -2174,7 +2174,7 @@ struct CPython(Defaultable, Movable):
         return self._Py_NewRef(o)
 
     def Py_IncRef(self, ptr: PyObjectPtr):
-        """Indicate taking a new strong reference to the object `ptr` points to.
+        """Indicates taking a new strong reference to the object `ptr` points to.
 
         A function version of `Py_XINCREF()`, which is no-op if `ptr` is `NULL`.
 
@@ -2185,7 +2185,7 @@ struct CPython(Defaultable, Movable):
         self._Py_IncRef(ptr)
 
     def Py_DecRef(self, ptr: PyObjectPtr):
-        """Release a strong reference to the object `ptr` points to.
+        """Releases a strong reference to the object `ptr` points to.
 
         A function version of `Py_XDECREF()`, which is no-op if `ptr` is `NULL`.
 
@@ -2228,7 +2228,7 @@ struct CPython(Defaultable, Movable):
     # ===-------------------------------------------------------------------===#
 
     def PyErr_Clear(self):
-        """Clear the error indicator. If the error indicator is not set, there
+        """Clears the error indicator. If the error indicator is not set, there
         is no effect.
 
         References:
@@ -2270,9 +2270,10 @@ struct CPython(Defaultable, Movable):
 
     # TODO: fix the return type
     def PyErr_Occurred(self) -> Bool:
-        """Test whether the error indicator is set. If set, return the exception
-        type (the first argument to the last call to one of the `PyErr_Set*`
-        functions or to `PyErr_Restore()`). If not set, return `NULL`.
+        """Tests whether the error indicator is set. If set, returns the
+        exception type (the first argument to the last call to one of the
+        `PyErr_Set*` functions or to `PyErr_Restore()`). If not set, returns
+        `NULL`.
 
         References:
         - https://docs.python.org/3/c-api/exceptions.html#c.PyErr_Occurred
@@ -2280,8 +2281,8 @@ struct CPython(Defaultable, Movable):
         return Bool(self._PyErr_Occurred())
 
     def PyErr_GetRaisedException(self) -> PyObjectPtr:
-        """Return the exception currently being raised, clearing the error
-        indicator at the same time. Return `NULL` if the error indicator is not
+        """Returns the exception currently being raised, clearing the error
+        indicator at the same time. Returns `NULL` if the error indicator is not
         set.
 
         Return value: New reference. Part of the Stable ABI since version 3.12.
@@ -2293,7 +2294,7 @@ struct CPython(Defaultable, Movable):
 
     # TODO: fix the signature to take the type, value, and traceback as args
     def PyErr_Fetch(self) -> PyObjectPtr:
-        """Retrieve the error indicator into three variables whose addresses
+        """Retrieves the error indicator into three variables whose addresses
         are passed.
 
         Deprecated since version 3.12.
@@ -2305,10 +2306,9 @@ struct CPython(Defaultable, Movable):
         var value = PyObjectPtr()
         var traceback = PyObjectPtr()
 
+        # A tail call would discard the stack frame CPython writes into.
         self._PyErr_Fetch(
-            Pointer(to=type).unsafe_origin_cast[MutUntrackedOrigin](),
-            Pointer(to=value).unsafe_origin_cast[MutUntrackedOrigin](),
-            Pointer(to=traceback).unsafe_origin_cast[MutUntrackedOrigin](),
+            Pointer(to=type), Pointer(to=value), Pointer(to=traceback)
         )
 
         return value
@@ -2342,7 +2342,7 @@ struct CPython(Defaultable, Movable):
         self._PyEval_RestoreThread(state)
 
     def PyGILState_Ensure(self) -> PyGILState_STATE:
-        """Ensure that the current thread is ready to call the Python C API
+        """Ensures that the current thread is ready to call the Python C API
         regardless of the current state of Python, or of the global interpreter
         lock.
 
@@ -2352,7 +2352,7 @@ struct CPython(Defaultable, Movable):
         return self._PyGILState_Ensure()
 
     def PyGILState_Release(self, state: PyGILState_STATE):
-        """Release any resources previously acquired.
+        """Releases any resources previously acquired.
 
         References:
         - https://docs.python.org/3/c-api/init.html#c.PyGILState_Release
@@ -2360,7 +2360,7 @@ struct CPython(Defaultable, Movable):
         self._PyGILState_Release(state)
 
     def PyGILState_Check(self) -> Bool:
-        """Check whether the current thread holds the GIL.
+        """Checks whether the current thread holds the GIL.
 
         Returns:
             True if the current thread is holding the GIL, False otherwise.
@@ -2389,7 +2389,7 @@ struct CPython(Defaultable, Movable):
         )
 
     def PyImport_AddModule(self, var name: String) -> PyObjectPtr:
-        """Return the module object corresponding to a module name.
+        """Returns the module object corresponding to a module name.
 
         Return value: Borrowed reference.
 
@@ -2425,7 +2425,7 @@ struct CPython(Defaultable, Movable):
     def PyObject_GetAttrString(
         self, obj: PyObjectPtr, var name: String
     ) -> PyObjectPtr:
-        """Retrieve an attribute named `name` from object `obj`.
+        """Retrieves an attribute named `name` from object `obj`.
 
         Return value: New reference.
 
@@ -2439,7 +2439,7 @@ struct CPython(Defaultable, Movable):
     def PyObject_SetAttrString(
         self, obj: PyObjectPtr, var name: String, value: PyObjectPtr
     ) -> c_int:
-        """Set the value of the attribute named `name`, for object `obj`, to
+        """Sets the value of the attribute named `name`, for object `obj`, to
         `value`.
 
         References:
@@ -2452,7 +2452,7 @@ struct CPython(Defaultable, Movable):
         )
 
     def PyObject_Str(self, obj: PyObjectPtr) -> PyObjectPtr:
-        """Compute a string representation of object `obj`.
+        """Computes a string representation of object `obj`.
 
         Return value: New reference.
 
@@ -2492,7 +2492,7 @@ struct CPython(Defaultable, Movable):
     def PyObject_TypeCheck(
         self, obj: PyObjectPtr, type: PyTypeObjectPtr
     ) -> c_int:
-        """Return non-zero if the object `obj` is of type `type` or a subtype of type,
+        """Returns non-zero if the object `obj` is of type `type` or a subtype of type,
         and 0 otherwise. Both parameters must be non-NULL.
 
         Note: this is a static inline function in the Python C API.
@@ -2507,7 +2507,7 @@ struct CPython(Defaultable, Movable):
         )
 
     def PyObject_Length(self, obj: PyObjectPtr) -> Py_ssize_t:
-        """Return the length of object `obj`.
+        """Returns the length of object `obj`.
 
         References:
         - https://docs.python.org/3/c-api/object.html#c.PyObject_Length
@@ -2517,7 +2517,7 @@ struct CPython(Defaultable, Movable):
     def PyObject_GetItem(
         self, obj: PyObjectPtr, key: PyObjectPtr
     ) -> PyObjectPtr:
-        """Return element of `obj` corresponding to the object `key` or `NULL`
+        """Returns element of `obj` corresponding to the object `key` or `NULL`
         on failure.
 
         Return value: New reference.
@@ -2530,8 +2530,8 @@ struct CPython(Defaultable, Movable):
     def PyObject_SetItem(
         self, obj: PyObjectPtr, key: PyObjectPtr, value: PyObjectPtr
     ) -> c_int:
-        """Map the object `key` to `value`. Raise an exception and return `-1`
-        on failure; return `0` on success.
+        """Maps the object `key` to `value`. Raises an exception and returns
+        `-1` on failure; returns `0` on success.
 
         References:
         - https://docs.python.org/3/c-api/object.html#c.PyObject_SetItem
@@ -2561,7 +2561,7 @@ struct CPython(Defaultable, Movable):
         args: PyObjectPtr,
         kwargs: PyObjectPtr,
     ) -> PyObjectPtr:
-        """Call a callable Python object `callable`, with arguments given by the
+        """Calls a callable Python object `callable`, with arguments given by the
         tuple `args`, and named arguments given by the dictionary `kwargs`.
 
         Return value: New reference.
@@ -2576,7 +2576,7 @@ struct CPython(Defaultable, Movable):
         callable: PyObjectPtr,
         args: PyObjectPtr,
     ) -> PyObjectPtr:
-        """Call a callable Python object `callable`, with arguments given by the
+        """Calls a callable Python object `callable`, with arguments given by the
         tuple `args`.
 
         Return value: New reference.
@@ -2997,7 +2997,7 @@ struct CPython(Defaultable, Movable):
     # ===-------------------------------------------------------------------===#
 
     def PyIter_Check(self, obj: PyObjectPtr) -> c_int:
-        """Return non-zero if the object `obj` can be safely passed to `PyIter_Next()`,
+        """Returns non-zero if the object `obj` can be safely passed to `PyIter_Next()`,
         and `0` otherwise.
 
         References:
@@ -3006,7 +3006,7 @@ struct CPython(Defaultable, Movable):
         return self._PyIter_Check(obj)
 
     def PyIter_Next(self, obj: PyObjectPtr) -> PyObjectPtr:
-        """Return the next value from the iterator `obj`. The object must be an
+        """Returns the next value from the iterator `obj`. The object must be an
         iterator according to `PyIter_Check()`. If there are no remaining values,
         returns `NULL` with no exception set. If an error occurs while retrieving
         the item, returns `NULL` and passes along the exception.
@@ -3031,7 +3031,7 @@ struct CPython(Defaultable, Movable):
     def PyType_HasFeature(
         self, ptr: PyTypeObjectPtr, feature: c_ulong
     ) -> c_int:
-        """Return non-zero if the type object ptr sets the feature feature. Type features are denoted by single bit flags.
+        """Returns non-zero if the type object ptr sets the feature feature. Type features are denoted by single bit flags.
 
         Note: this is another static helper function in the C API.
 
@@ -3057,7 +3057,7 @@ struct CPython(Defaultable, Movable):
     def PyType_GetName(
         self, type: Optional[Pointer[PyTypeObject, MutUntrackedOrigin]]
     ) -> PyObjectPtr:
-        """Return the type's name.
+        """Returns the type's name.
 
         Return value: New reference. Part of the Stable ABI since version 3.11.
         This function is patched to work with Python 3.10 and earlier versions.
@@ -3117,7 +3117,7 @@ struct CPython(Defaultable, Movable):
         return self._PyLong_Type
 
     def PyLong_Check(self, obj: PyObjectPtr) -> c_int:
-        """Return true if its argument is a `PyLongObject` or a subtype of
+        """Returns true if its argument is a `PyLongObject` or a subtype of
         `PyLongObject`. This function always succeeds.
 
         Note: this a C macro in the Python C API.
@@ -3131,7 +3131,7 @@ struct CPython(Defaultable, Movable):
         )
 
     def PyLong_CheckExact(self, obj: PyObjectPtr) -> c_int:
-        """Return true if its argument is a `PyLongObject`, but not a subtype of
+        """Returns true if its argument is a `PyLongObject`, but not a subtype of
         `PyLongObject`. This function always succeeds.
 
         Note: this a C macro in the Python C API.
@@ -3143,7 +3143,7 @@ struct CPython(Defaultable, Movable):
         return c_int(self.Py_TYPE(obj) == self._PyLong_Type)
 
     def PyLong_FromSsize_t(self, value: Py_ssize_t) -> PyObjectPtr:
-        """Return a new `PyLongObject` object from a C `Py_ssize_t`, or `NULL`
+        """Returns a new `PyLongObject` object from a C `Py_ssize_t`, or `NULL`
         on failure.
 
         Return value: New reference.
@@ -3154,7 +3154,7 @@ struct CPython(Defaultable, Movable):
         return self._PyLong_FromSsize_t(value)
 
     def PyLong_FromSize_t(self, value: c_size_t) -> PyObjectPtr:
-        """Return a new `PyLongObject` object from a C `size_t`, or `NULL` on
+        """Returns a new `PyLongObject` object from a C `size_t`, or `NULL` on
         failure.
 
         Return value: New reference.
@@ -3165,9 +3165,9 @@ struct CPython(Defaultable, Movable):
         return self._PyLong_FromSize_t(value)
 
     def PyLong_AsSsize_t(self, pylong: PyObjectPtr) -> Py_ssize_t:
-        """Return a C `Py_ssize_t` representation of `pylong`.
+        """Returns a C `Py_ssize_t` representation of `pylong`.
 
-        Raise `OverflowError` if the value of `pylong` is out of range for
+        Raises `OverflowError` if the value of `pylong` is out of range for
         a `Py_ssize_t`.
 
         Returns `-1` on error. Use `PyErr_Occurred()` to disambiguate.
@@ -3178,7 +3178,7 @@ struct CPython(Defaultable, Movable):
         return self._PyLong_AsSsize_t(pylong)
 
     def PyLong_AsSize_t(self, pylong: PyObjectPtr) -> c_size_t:
-        """Return a C `size_t` representation of `pylong`.
+        """Returns a C `size_t` representation of `pylong`.
 
         Raise `OverflowError` if the value of `pylong` is out of range for
         a `size_t`, including when `pylong` is negative.
@@ -3207,7 +3207,7 @@ struct CPython(Defaultable, Movable):
         return self._PyBool_Type
 
     def PyBool_Check(self, obj: PyObjectPtr) -> c_int:
-        """Return true if `obj` is of type `PyBool_Type`. This function always
+        """Returns true if `obj` is of type `PyBool_Type`. This function always
         succeeds.
 
         Note: this a C macro in the Python C API.
@@ -3219,7 +3219,7 @@ struct CPython(Defaultable, Movable):
         return c_int(self.Py_TYPE(obj) == self._PyBool_Type)
 
     def PyBool_FromLong(self, value: c_long) -> PyObjectPtr:
-        """Return `Py_True` or `Py_False`, depending on the truth value
+        """Returns `Py_True` or `Py_False`, depending on the truth value
         of `value`.
 
         Return value: New reference.
@@ -3246,7 +3246,7 @@ struct CPython(Defaultable, Movable):
         return self._PyFloat_Type
 
     def PyFloat_Check(self, obj: PyObjectPtr) -> c_int:
-        """Return true if its argument is a `PyFloatObject` or a subtype of
+        """Returns true if its argument is a `PyFloatObject` or a subtype of
         `PyFloatObject`. This function always succeeds.
 
         Note: this a C macro in the Python C API.
@@ -3258,7 +3258,7 @@ struct CPython(Defaultable, Movable):
         return self.PyObject_TypeCheck(obj, self._PyFloat_Type)
 
     def PyFloat_CheckExact(self, obj: PyObjectPtr) -> c_int:
-        """Return true if its argument is a `PyFloatObject`, but not a subtype of
+        """Returns true if its argument is a `PyFloatObject`, but not a subtype of
         `PyFloatObject`. This function always succeeds.
 
         Note: this a C macro in the Python C API.
@@ -3270,7 +3270,7 @@ struct CPython(Defaultable, Movable):
         return c_int(self.Py_TYPE(obj) == self._PyFloat_Type)
 
     def PyFloat_FromDouble(self, value: c_double) -> PyObjectPtr:
-        """Create a PyFloatObject object from `value`, or `NULL` on failure.
+        """Creates a PyFloatObject object from `value`, or `NULL` on failure.
 
         Return value: New reference.
 
@@ -3280,7 +3280,7 @@ struct CPython(Defaultable, Movable):
         return self._PyFloat_FromDouble(value)
 
     def PyFloat_AsDouble(self, pyfloat: PyObjectPtr) -> c_double:
-        """Return a C double representation of the contents of `pyfloat`.
+        """Returns a C double representation of the contents of `pyfloat`.
 
         This method returns `-1.0` upon failure, so one should call
         `PyErr_Occurred()` to check for errors.
@@ -3297,8 +3297,9 @@ struct CPython(Defaultable, Movable):
 
     # TODO: fix the signature to take str, size, and errors as args
     def PyUnicode_DecodeUTF8(self, s: StringSpan) -> PyObjectPtr:
-        """Create a Unicode object by decoding size bytes of the UTF-8 encoded
-        string slice `s`. Return `NULL` if an exception was raised by the codec.
+        """Creates a Unicode object by decoding size bytes of the UTF-8 encoded
+        string slice `s`. Returns `NULL` if an exception was raised by the
+        codec.
 
         Return value: New reference.
 
@@ -3326,10 +3327,9 @@ struct CPython(Defaultable, Movable):
         - https://docs.python.org/3/c-api/unicode.html#c.PyUnicode_AsUTF8AndSize
         """
         var length = Py_ssize_t(0)
-        var ptr = self._PyUnicode_AsUTF8AndSize(
-            obj,
-            Pointer(to=length).unsafe_origin_cast[MutUntrackedOrigin](),
-        )
+        # CPython writes into this stack frame, so keep the pointer's origin
+        # visible to prevent the call from being marked tail.
+        var ptr = self._PyUnicode_AsUTF8AndSize(obj, Pointer(to=length))
         if length == Py_ssize_t(-1):
             return None
         return StringSpan[ImmAnyOrigin](
@@ -3345,7 +3345,7 @@ struct CPython(Defaultable, Movable):
     # ===-------------------------------------------------------------------===#
 
     def PyTuple_New(self, length: Py_ssize_t) -> PyObjectPtr:
-        """Return a new tuple object of size `length`, or `NULL` with an
+        """Returns a new tuple object of size `length`, or `NULL` with an
         exception set on failure.
 
         Return value: New reference.
@@ -3360,7 +3360,7 @@ struct CPython(Defaultable, Movable):
         tuple: PyObjectPtr,
         pos: Py_ssize_t,
     ) -> PyObjectPtr:
-        """Return the object at position `pos` in the tuple `tuple`.
+        """Returns the object at position `pos` in the tuple `tuple`.
 
         Return value: Borrowed reference.
 
@@ -3375,7 +3375,7 @@ struct CPython(Defaultable, Movable):
         pos: Py_ssize_t,
         value: PyObjectPtr,
     ) -> c_int:
-        """Insert a reference to object `value` at position `pos` of the tuple
+        """Inserts a reference to object `value` at position `pos` of the tuple
         `tuple`.
 
         This function "steals" a reference to `value` and discards a reference
@@ -3392,7 +3392,7 @@ struct CPython(Defaultable, Movable):
     # ===-------------------------------------------------------------------===#
 
     def PyList_New(self, length: Py_ssize_t) -> PyObjectPtr:
-        """Return a new list of length `length` on success, or `NULL` on
+        """Returns a new list of length `length` on success, or `NULL` on
         failure.
 
         Return value: New reference.
@@ -3407,7 +3407,7 @@ struct CPython(Defaultable, Movable):
         list: PyObjectPtr,
         index: Py_ssize_t,
     ) -> PyObjectPtr:
-        """Return the object at position `index` in the list `list`.
+        """Returns the object at position `index` in the list `list`.
 
         Return value: Borrowed reference.
 
@@ -3422,7 +3422,7 @@ struct CPython(Defaultable, Movable):
         index: Py_ssize_t,
         value: PyObjectPtr,
     ) -> c_int:
-        """Set the item at index `index` in `list` to `value`.
+        """Sets the item at index `index` in `list` to `value`.
 
         This function "steals" a reference to `value` and discards a reference
         to an item already in the list at the affected position.
@@ -3446,7 +3446,7 @@ struct CPython(Defaultable, Movable):
         return self._PyDict_Type
 
     def PyDict_New(self) -> PyObjectPtr:
-        """Return a new empty dictionary, or `NULL` on failure.
+        """Returns a new empty dictionary, or `NULL` on failure.
 
         Return value: New reference.
 
@@ -3461,7 +3461,7 @@ struct CPython(Defaultable, Movable):
         key: PyObjectPtr,
         value: PyObjectPtr,
     ) -> c_int:
-        """Insert `value` into the dictionary `dict` with a key of `key`.
+        """Inserts `value` into the dictionary `dict` with a key of `key`.
 
         This function *does not* steal a reference to `value`.
 
@@ -3475,7 +3475,7 @@ struct CPython(Defaultable, Movable):
         dict: PyObjectPtr,
         key: PyObjectPtr,
     ) -> PyObjectPtr:
-        """Return the object from dictionary `dict` which has a key `key`.
+        """Returns the object from dictionary `dict` which has a key `key`.
 
         Return value: Borrowed reference.
 
@@ -3509,7 +3509,7 @@ struct CPython(Defaultable, Movable):
     # ===-------------------------------------------------------------------===#
 
     def PySet_New(self, iterable: PyObjectPtr) -> PyObjectPtr:
-        """Return a new `set` containing objects returned by the `iterable`.
+        """Returns a new `set` containing objects returned by the `iterable`.
 
         Return value: New reference.
 
@@ -3519,7 +3519,7 @@ struct CPython(Defaultable, Movable):
         return self._PySet_New(iterable)
 
     def PySet_Add(self, set: PyObjectPtr, key: PyObjectPtr) -> c_int:
-        """Add `key` to a `set` instance.
+        """Adds `key` to a `set` instance.
 
         References:
         - https://docs.python.org/3/c-api/set.html#c.PySet_Add
@@ -3532,7 +3532,7 @@ struct CPython(Defaultable, Movable):
     # ===-------------------------------------------------------------------===#
 
     def PyModule_GetDict(self, module: PyObjectPtr) -> PyObjectPtr:
-        """Return the dictionary object that implements `module`'s namespace;
+        """Returns the dictionary object that implements `module`'s namespace;
         this object is the same as the `__dict__` attribute of the module
         object.
 
@@ -3544,7 +3544,7 @@ struct CPython(Defaultable, Movable):
         return self._PyModule_GetDict(module)
 
     def PyModule_Create(self, name: StaticString) -> PyObjectPtr:
-        """Create a new module object.
+        """Creates a new module object.
 
         Return value: New reference.
 
@@ -3573,7 +3573,7 @@ struct CPython(Defaultable, Movable):
         module: PyObjectPtr,
         functions: Optional[MutPointer[PyMethodDef, _]],
     ) -> c_int:
-        """Add the functions from the `NULL` terminated `functions` array to
+        """Adds the functions from the `NULL` terminated `functions` array to
         module.
 
         References:
@@ -3589,7 +3589,7 @@ struct CPython(Defaultable, Movable):
         name: Optional[ImmPointer[c_char, _]],
         value: PyObjectPtr,
     ) -> c_int:
-        """Add an object to `module` as `name`.
+        """Adds an object to `module` as `name`.
 
         References:
         - https://docs.python.org/3/c-api/module.html#c.PyModule_AddObjectRef
@@ -3609,7 +3609,7 @@ struct CPython(Defaultable, Movable):
         stop: PyObjectPtr,
         step: PyObjectPtr,
     ) -> PyObjectPtr:
-        """Return a new slice object with the given values.
+        """Returns a new slice object with the given values.
 
         Return value: New reference.
 
@@ -3629,7 +3629,7 @@ struct CPython(Defaultable, Movable):
         name: StaticString,
         destructor: PyCapsule_Destructor,
     ) -> PyObjectPtr:
-        """Create a `PyCapsule` encapsulating the pointer. The pointer argument
+        """Creates a `PyCapsule` encapsulating the pointer. The pointer argument
         may not be `NULL`.
 
         Return value: New reference.
@@ -3658,8 +3658,8 @@ struct CPython(Defaultable, Movable):
         capsule: PyObjectPtr,
         var name: String,
     ) raises -> OpaquePointer[MutUntrackedOrigin]:
-        """Retrieve the pointer stored in the capsule. On failure, set an
-        exception and return `NULL`.
+        """Retrieves the pointer stored in the capsule. On failure, sets an
+        exception and returns `NULL`.
 
         References:
         - https://docs.python.org/3/c-api/capsule.html#c.PyCapsule_GetPointer
@@ -3700,7 +3700,7 @@ struct CPython(Defaultable, Movable):
     # ===-------------------------------------------------------------------===#
 
     def Py_Is(self, x: PyObjectPtr, y: PyObjectPtr) -> c_int:
-        """Test if the `x` object is the `y` object, the same as `x is y` in
+        """Tests if the `x` object is the `y` object, the same as `x is y` in
         Python.
 
         Part of the Stable ABI since version 3.10.
@@ -3711,7 +3711,7 @@ struct CPython(Defaultable, Movable):
         return self._Py_Is(x, y)
 
     def Py_TYPE(self, obj: PyObjectPtr) -> PyTypeObjectPtr:
-        """Get the type of the Python object `obj`.
+        """Gets the type of the Python object `obj`.
 
         Return value: Borrowed reference.
 

@@ -22,7 +22,7 @@ from max.nn.kv_cache import KVCacheParams
 from max.pipelines.lib import KVCacheConfig, PipelineConfig
 from transformers import AutoConfig
 
-from ..deepseekV3.model_config import DeepseekV3Config
+from ..deepseekV3_common.model_config import DeepseekV3Config
 
 
 @dataclass(kw_only=True)

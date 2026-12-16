@@ -20,7 +20,7 @@ from std.python.bindings import PythonModuleBuilder
 
 @export
 def PyInit_mojo_module() abi(.c) -> PythonObject:
-    """Create a Python module with a function binding for `mojo_count_args`."""
+    """Creates a Python module with a function binding for `mojo_count_args`."""
 
     try:
         var b = PythonModuleBuilder("mojo_module")
@@ -72,7 +72,7 @@ def PyInit_mojo_module() abi(.c) -> PythonObject:
 def mojo_count_args(
     py_self: PyObjectPtr, args: PyObjectPtr
 ) abi(.c) -> PyObjectPtr:
-    """Count the provided arguments.
+    """Counts the provided arguments.
 
     Return value: New reference.
     """
@@ -83,7 +83,7 @@ def mojo_count_args(
 def mojo_count_args_with_kwargs(
     py_self: PyObjectPtr, args: PyObjectPtr, kwargs: PyObjectPtr
 ) abi(.c) -> PyObjectPtr:
-    """Count the provided arguments and keyword arguments.
+    """Counts the provided arguments and keyword arguments.
 
     Return value: New reference.
     """

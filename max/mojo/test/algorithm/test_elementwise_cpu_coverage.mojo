@@ -77,11 +77,11 @@ def _check_rows[
             or index[rank - 1] + width > dims[rank - 1]
             or width > simd_width
         ):
-            violations_span.unsafe_ptr()[unsafe_offset=0] = 1
+            violations_span.unsafe_ptr().unsafe_offset(0)[] = 1
             return
-        widths_span.unsafe_ptr()[unsafe_offset=flat] = Int32(width)
+        widths_span.unsafe_ptr().unsafe_offset(flat)[] = Int32(width)
         for lane in range(width):
-            counts_span.unsafe_ptr()[unsafe_offset=flat + lane] += 1
+            counts_span.unsafe_ptr().unsafe_offset(flat + lane)[] += 1
 
     var rows = total // inner if inner > 0 else 0
     var first = 0

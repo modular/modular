@@ -60,11 +60,7 @@ import max.gpu.primitives.block as block
 import max.gpu.primitives.warp as warp
 from max.gpu.primitives.warp import shuffle_idx
 from max.gpu.host import DeviceContext
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.sync import barrier
 from shmem.ep_comm import BLOCK_SCOPE
 
@@ -241,7 +237,7 @@ def _cp_merge_topk_kernel[
             var (lo, take) = _select_digit(hist, need)
             threshold = (hi << _DIGIT_BITS) | lo
             ties_needed = take
-            ties_total = hist[unsafe_offset=Int(lo)]
+            ties_total = hist.unsafe_offset(Int(lo))[]
 
         # Phase A: count the threshold ties in the lower ranks' columns and
         # this rank's own, leaving every warp's totals in `warp_tot`.
@@ -256,7 +252,7 @@ def _cp_merge_topk_kernel[
         comptime for e in range(PER):
             var j = base + e
             if j < top_k:
-                var key = keys[unsafe_offset=own_begin + j]
+                var key = keys.unsafe_offset(own_begin + j)[]
                 if key == threshold and key != 0:
                     tie_cnt += 1
         var incl_tie = warp.prefix_sum(tie_cnt)
@@ -264,17 +260,17 @@ def _cp_merge_topk_kernel[
         var incl_tb = warp.prefix_sum(tb_cnt)
         var w = warp_id()
         if lane_id() == WARP_SIZE - 1:
-            warp_tot[unsafe_offset=NW + w] = incl_tie
-            warp_tot[unsafe_offset=w] = incl_tb
+            warp_tot.unsafe_offset(NW + w)[] = incl_tie
+            warp_tot.unsafe_offset(w)[] = incl_tb
         barrier()
 
         # Phase B: rank each tie among all ties by column, and select.
         var ties_before = UInt32(0)
         var warp_tie = UInt32(0)
         for i in range(0, NW):
-            ties_before += warp_tot[unsafe_offset=i]
+            ties_before += warp_tot.unsafe_offset(i)[]
             if i < w:
-                warp_tie += warp_tot[unsafe_offset=NW + i]
+                warp_tie += warp_tot.unsafe_offset(NW + i)[]
         var row_sel = local_rows.unsafe_offset(row * W)
         var sel_cnt = UInt32(0)
         var tie_run = UInt32(0)
@@ -283,7 +279,7 @@ def _cp_merge_topk_kernel[
             var live = j < top_k
             var key = keys[own_begin + j] if live else UInt16(0)
             var tie = live and key == threshold and key != 0
-            var local_row = row_sel[unsafe_offset=j] if live else Int32(-1)
+            var local_row = row_sel.unsafe_offset(j)[] if live else Int32(-1)
             var keep = (
                 key != 0
                 and local_row >= 0
@@ -298,14 +294,14 @@ def _cp_merge_topk_kernel[
         var incl_sel = warp.prefix_sum(sel_cnt)
         var lane_sel = incl_sel - sel_cnt
         if lane_id() == WARP_SIZE - 1:
-            warp_tot[unsafe_offset=2 * NW + w] = incl_sel
+            warp_tot.unsafe_offset(2 * NW + w)[] = incl_sel
         barrier()
 
         # Phase C: compact the selected rows to the front, in column order.
         var n_sel = UInt32(0)
         var warp_sel = UInt32(0)
         for i in range(0, NW):
-            var sel_w = warp_tot[unsafe_offset=2 * NW + i]
+            var sel_w = warp_tot.unsafe_offset(2 * NW + i)[]
             n_sel += sel_w
             if i < w:
                 warp_sel += sel_w
@@ -315,9 +311,9 @@ def _cp_merge_topk_kernel[
         comptime for e in range(PER):
             var j = base + e
             var live = j < top_k
-            var key = keys[unsafe_offset=own_begin + j] if live else UInt16(0)
+            var key = keys.unsafe_offset(own_begin + j)[] if live else UInt16(0)
             var tie = live and key == threshold and key != 0
-            var local_row = row_sel[unsafe_offset=j] if live else Int32(-1)
+            var local_row = row_sel.unsafe_offset(j)[] if live else Int32(-1)
             var keep = (
                 key != 0
                 and local_row >= 0
@@ -330,17 +326,17 @@ def _cp_merge_topk_kernel[
                 tie_run += 1
             if keep:
                 var slot = warp_sel + lane_sel + sel_run
-                out_row[unsafe_offset=Int(slot)] = local_row
+                out_row.unsafe_offset(Int(slot))[] = local_row
                 comptime for h in range(1, halves):
-                    out_row[unsafe_offset=h * top_k + Int(slot)] = row_sel[
-                        unsafe_offset=h * top_k + j
-                    ]
+                    out_row.unsafe_offset(
+                        h * top_k + Int(slot)
+                    )[] = row_sel.unsafe_offset(h * top_k + j)[]
             sel_run += UInt32(Int(keep))
         for i in range(Int(n_sel) + tid, top_k, NT):
             comptime for h in range(halves):
-                out_row[unsafe_offset=h * top_k + i] = -1
+                out_row.unsafe_offset(h * top_k + i)[] = -1
         if tid == 0:
-            out_row[unsafe_offset=W] = Int32(n_sel)
+            out_row.unsafe_offset(W)[] = Int32(n_sel)
 
 
 def cp_merge_topk[
@@ -434,7 +430,9 @@ def cp_merge_topk[
         scores.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
         cp_rank.unsafe_origin_cast[ImmUntrackedOrigin](),
         out_selection.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        grid_dim=rows,
-        block_dim=_MERGE_THREADS,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=rows,
+            block_dim=_MERGE_THREADS,
+            pdl_level=PDLLevel.ON,
+        ),
     )

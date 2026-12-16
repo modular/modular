@@ -14,7 +14,6 @@
 """Checks and benchmarks the single-node NVIDIA P2P small EP path on 4xB200."""
 
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 from std.random import randn, random_si64, seed
 from std.sys import size_of
 from std.time import perf_counter_ns
@@ -156,14 +155,12 @@ struct Rank:
         ctx.enqueue_memset(self.c_count, UInt64.max_finite)
 
 
-def make_tables(
-    ranks: List[Rank], with_hdr: Bool
-) -> List[MutPointer[UInt64, MutUntrackedOrigin]]:
-    var out = List[MutPointer[UInt64, MutUntrackedOrigin]]()
+def make_tables(ranks: List[Rank], with_hdr: Bool) -> List[List[UInt64]]:
+    var out = List[List[UInt64]]()
     var d_hdr = D_HDR if with_hdr else 0
     var c_hdr = C_HDR if with_hdr else 0
     for which in range(6):
-        var t = unsafe_alloc[UInt64](WORLD)
+        var t = List(length=WORLD, fill=UInt64(0))
         for r in range(WORLD):
             var p: Int
             match which:
@@ -179,8 +176,8 @@ def make_tables(
                     p = Int(ranks[r].c_recv.unsafe_ptr()) + c_hdr
                 case _:
                     p = Int(ranks[r].c_count.unsafe_ptr())
-            t[unsafe_offset=r] = UInt64(p)
-        out.append(t)
+            t[r] = UInt64(p)
+        out.append(t^)
     return out^
 
 
@@ -222,7 +219,7 @@ def run_dispatch[
 ](
     ctx: DeviceContext,
     rank: Rank,
-    tables: List[MutPointer[UInt64, MutUntrackedOrigin]],
+    tables: List[List[UInt64]],
     in_buf: DeviceBuffer[.bfloat16],
     topk_buf: DeviceBuffer[.int32],
     n: Int,
@@ -273,9 +270,9 @@ def run_dispatch[
         TileTensor(rank.counters, row_major[COUNTER_WORDS]()),
         TileTensor(in_buf, row_major((n, Idx[HIDDEN]))).as_imm(),
         TileTensor(topk_buf, row_major((n, Idx[TOP_K]))).as_imm(),
-        TileTensor(tables[0], ptrs_layout),
-        TileTensor(tables[1], ptrs_layout),
-        TileTensor(tables[2], ptrs_layout),
+        TileTensor(Span(tables[0]), ptrs_layout),
+        TileTensor(Span(tables[1]), ptrs_layout),
+        TileTensor(Span(tables[2]), ptrs_layout),
         ctx,
         one_scale,
         p2p_small_nv_use=use_small_nv,
@@ -286,7 +283,7 @@ def run_dispatch[
 def run_combine(
     ctx: DeviceContext,
     rank: Rank,
-    tables: List[MutPointer[UInt64, MutUntrackedOrigin]],
+    tables: List[List[UInt64]],
     weights_buf: DeviceBuffer[.float32],
     n: Int,
 ) raises:
@@ -330,9 +327,9 @@ def run_combine(
             rank.expert_out, row_major((Idx[MAX_RECV], Idx[HIDDEN]))
         ).as_imm(),
         TileTensor(rank.src_info, row_major((Idx[MAX_RECV], Idx[2]))).as_imm(),
-        TileTensor(tables[3], ptrs_layout),
-        TileTensor(tables[4], ptrs_layout),
-        TileTensor(tables[5], ptrs_layout),
+        TileTensor(Span(tables[3]), ptrs_layout),
+        TileTensor(Span(tables[4]), ptrs_layout),
+        TileTensor(Span(tables[5]), ptrs_layout),
         ctx,
         store_fn,
         router_weights_fn,
@@ -342,7 +339,7 @@ def run_combine(
 def run_step(
     ctxs: List[DeviceContext[]],
     ranks: List[Rank],
-    tables: List[MutPointer[UInt64, MutUntrackedOrigin]],
+    tables: List[List[UInt64]],
     in_toks: List[DeviceBuffer[.bfloat16]],
     topks: List[DeviceBuffer[.int32]],
     weights: List[DeviceBuffer[.float32]],
@@ -372,12 +369,12 @@ def run_step(
 
     # Deterministic expert transform on host so combine tests routing + weighting.
     for r in range(WORLD):
-        var h_ro = unsafe_alloc[UInt32](N_LOCAL + 1)
+        var h_ro = List(length=N_LOCAL + 1, fill=UInt32(0))
         ctxs[r].enqueue_copy(h_ro, ranks[r].row_offsets)
         ctxs[r].synchronize()
-        var total = Int(h_ro[unsafe_offset=N_LOCAL])
+        var total = Int(h_ro[N_LOCAL])
         if total > 0:
-            var h_q = unsafe_alloc[UInt8](total * HIDDEN)
+            var h_q = List(length=total * HIDDEN, fill=UInt8(0))
             ctxs[r].enqueue_copy(
                 h_q,
                 _device_view[.uint8](
@@ -385,16 +382,16 @@ def run_step(
                 ),
             )
             ctxs[r].synchronize()
-            var h_out = unsafe_alloc[BFloat16](total * HIDDEN)
+            var h_out = List(length=total * HIDDEN, fill=BFloat16(0))
             for e in range(N_LOCAL):
-                var beg = Int(h_ro[unsafe_offset=e])
-                var end = Int(h_ro[unsafe_offset=e + 1])
+                var beg = Int(h_ro[e])
+                var end = Int(h_ro[e + 1])
                 var ebias = Float32(e + 1) * 0.0625
                 for row in range(beg, end):
                     var base = row * HIDDEN
                     for c in range(HIDDEN):
-                        h_out[unsafe_offset=base + c] = BFloat16(
-                            Float32(h_q[unsafe_offset=base + c]) * 0.01 + ebias
+                        h_out[base + c] = BFloat16(
+                            Float32(h_q[base + c]) * 0.01 + ebias
                         )
             ctxs[r].enqueue_copy(
                 _device_view[.bfloat16](
@@ -403,6 +400,8 @@ def run_step(
                 h_out,
             )
             ctxs[r].synchronize()
+            # Keep the host list alive until its async copy completes.
+            _ = h_out^
 
     @__allow_legacy_any_origin_fields
     def launch_c(r: Int) raises {imm}:
@@ -421,12 +420,12 @@ def verify_step(
     label: String,
 ) raises:
     for r in range(WORLD):
-        var h_ro_ref = unsafe_alloc[UInt32](N_LOCAL + 1)
-        var h_ro_nv = unsafe_alloc[UInt32](N_LOCAL + 1)
-        var h_eid_ref = unsafe_alloc[Int32](N_LOCAL)
-        var h_eid_nv = unsafe_alloc[Int32](N_LOCAL)
-        var h_so_ref = unsafe_alloc[UInt32](N_LOCAL)
-        var h_so_nv = unsafe_alloc[UInt32](N_LOCAL)
+        var h_ro_ref = List(length=N_LOCAL + 1, fill=UInt32(0))
+        var h_ro_nv = List(length=N_LOCAL + 1, fill=UInt32(0))
+        var h_eid_ref = List(length=N_LOCAL, fill=Int32(0))
+        var h_eid_nv = List(length=N_LOCAL, fill=Int32(0))
+        var h_so_ref = List(length=N_LOCAL, fill=UInt32(0))
+        var h_so_nv = List(length=N_LOCAL, fill=UInt32(0))
         ctxs[r].enqueue_copy(h_ro_ref, ref_ranks[r].row_offsets)
         ctxs[r].enqueue_copy(h_ro_nv, nv_ranks[r].row_offsets)
         ctxs[r].enqueue_copy(h_eid_ref, ref_ranks[r].expert_ids)
@@ -436,15 +435,15 @@ def verify_step(
         ctxs[r].synchronize()
 
         for i in range(N_LOCAL + 1):
-            assert_equal(h_ro_nv[unsafe_offset=i], h_ro_ref[unsafe_offset=i])
+            assert_equal(h_ro_nv[i], h_ro_ref[i])
         for i in range(N_LOCAL):
-            assert_equal(h_eid_nv[unsafe_offset=i], h_eid_ref[unsafe_offset=i])
-            assert_equal(h_so_nv[unsafe_offset=i], h_so_ref[unsafe_offset=i])
+            assert_equal(h_eid_nv[i], h_eid_ref[i])
+            assert_equal(h_so_nv[i], h_so_ref[i])
 
-        var total = Int(h_ro_ref[unsafe_offset=N_LOCAL])
+        var total = Int(h_ro_ref[N_LOCAL])
         if total > 0:
-            var h_tok_ref = unsafe_alloc[UInt8](total * HIDDEN)
-            var h_tok_nv = unsafe_alloc[UInt8](total * HIDDEN)
+            var h_tok_ref = List(length=total * HIDDEN, fill=UInt8(0))
+            var h_tok_nv = List(length=total * HIDDEN, fill=UInt8(0))
             ctxs[r].enqueue_copy(
                 h_tok_ref,
                 _device_view[.uint8](
@@ -457,8 +456,8 @@ def verify_step(
                     ctxs[r], nv_ranks[r].out_tokens, total * HIDDEN
                 ),
             )
-            var h_sc_ref = unsafe_alloc[UInt8](SCALE_ELEMS)
-            var h_sc_nv = unsafe_alloc[UInt8](SCALE_ELEMS)
+            var h_sc_ref = List(length=SCALE_ELEMS, fill=UInt8(0))
+            var h_sc_nv = List(length=SCALE_ELEMS, fill=UInt8(0))
             ctxs[r].enqueue_copy(
                 h_sc_ref,
                 _device_view[.uint8](
@@ -474,14 +473,12 @@ def verify_step(
             ctxs[r].synchronize()
 
             for e in range(N_LOCAL):
-                var beg = Int(h_ro_ref[unsafe_offset=e])
-                var end = Int(h_ro_ref[unsafe_offset=e + 1])
+                var beg = Int(h_ro_ref[e])
+                var end = Int(h_ro_ref[e + 1])
                 var cnt = end - beg
                 if cnt == 0:
                     continue
-                var sb = beg // SF_MN_GROUP_SIZE + Int(
-                    h_so_ref[unsafe_offset=e]
-                )
+                var sb = beg // SF_MN_GROUP_SIZE + Int(h_so_ref[e])
                 var srow_base = sb * SF_MN_GROUP_SIZE
                 var matched = List[Int](length=cnt, fill=0)
                 for i in range(cnt):
@@ -496,8 +493,8 @@ def verify_step(
                         var ok = True
                         for c in range(HIDDEN):
                             if (
-                                h_tok_ref[unsafe_offset=ref_row * HIDDEN + c]
-                                != h_tok_nv[unsafe_offset=nv_row * HIDDEN + c]
+                                h_tok_ref[ref_row * HIDDEN + c]
+                                != h_tok_nv[nv_row * HIDDEN + c]
                             ):
                                 ok = False
                                 break
@@ -506,10 +503,7 @@ def verify_step(
                                 var ro = _sf_offset_host(ref_srow, a)
                                 var no = _sf_offset_host(nv_srow, a)
                                 for b in range(SF_ATOM_K):
-                                    if (
-                                        h_sc_ref[unsafe_offset=ro + b]
-                                        != h_sc_nv[unsafe_offset=no + b]
-                                    ):
+                                    if h_sc_ref[ro + b] != h_sc_nv[no + b]:
                                         ok = False
                                         break
                                 if not ok:
@@ -528,14 +522,12 @@ def verify_step(
                     for a in range(N_SF_ATOMS_K):
                         var off = _sf_offset_host(srow, a)
                         for b in range(SF_ATOM_K):
-                            assert_equal(
-                                h_sc_nv[unsafe_offset=off + b], UInt8(0)
-                            )
+                            assert_equal(h_sc_nv[off + b], UInt8(0))
 
         if n_toks[r] > 0:
             var n_elems = n_toks[r] * HIDDEN
-            var h_c_ref = unsafe_alloc[UInt16](n_elems)
-            var h_c_nv = unsafe_alloc[UInt16](n_elems)
+            var h_c_ref = List(length=n_elems, fill=UInt16(0))
+            var h_c_nv = List(length=n_elems, fill=UInt16(0))
             ctxs[r].enqueue_copy(
                 h_c_ref,
                 _device_view[.uint16](ctxs[r], ref_ranks[r].combined, n_elems),
@@ -546,7 +538,7 @@ def verify_step(
             )
             ctxs[r].synchronize()
             for i in range(n_elems):
-                assert_equal(h_c_nv[unsafe_offset=i], h_c_ref[unsafe_offset=i])
+                assert_equal(h_c_nv[i], h_c_ref[i])
 
     print("PASS:", label)
 
@@ -564,10 +556,10 @@ def make_inputs(
     var wts = List[DeviceBuffer[.float32]]()
     for r in range(WORLD):
         var n = max(n_toks[r], 1)
-        var h_x = unsafe_alloc[BFloat16](n * HIDDEN)
-        var h_k = unsafe_alloc[Int32](n * TOP_K)
-        var h_w = unsafe_alloc[Float32](n * TOP_K)
-        randn(h_x, n * HIDDEN)
+        var h_x = List(length=n * HIDDEN, fill=BFloat16(0))
+        var h_k = List(length=n * TOP_K, fill=Int32(0))
+        var h_w = List(length=n * TOP_K, fill=Float32(0))
+        randn(h_x)
         for t in range(n):
             var used = List[Int32](length=TOP_K, fill=-1)
             var wsum = Float32(0)
@@ -588,12 +580,12 @@ def make_inputs(
                         break
                     e = (e + 1) % Int32(N_EXPERTS)
                 used[k] = e
-                h_k[unsafe_offset=t * TOP_K + k] = e
+                h_k[t * TOP_K + k] = e
                 var w = Float32(k + 1) * 0.1
-                h_w[unsafe_offset=t * TOP_K + k] = w
+                h_w[t * TOP_K + k] = w
                 wsum += w
             for k in range(TOP_K):
-                h_w[unsafe_offset=t * TOP_K + k] /= wsum
+                h_w[t * TOP_K + k] /= wsum
         var d_x = ctxs[r].enqueue_create_buffer[.bfloat16](n * HIDDEN)
         var d_k = ctxs[r].enqueue_create_buffer[.int32](n * TOP_K)
         var d_w = ctxs[r].enqueue_create_buffer[.float32](n * TOP_K)
@@ -601,6 +593,10 @@ def make_inputs(
         ctxs[r].enqueue_copy(d_k, h_k)
         ctxs[r].enqueue_copy(d_w, h_w)
         ctxs[r].synchronize()
+        # Keep the host lists alive until their async copies complete.
+        _ = h_x^
+        _ = h_k^
+        _ = h_w^
         toks.append(d_x^)
         topks.append(d_k^)
         wts.append(d_w^)
@@ -615,12 +611,14 @@ def skew_row_profile(
     """`(rows the hottest local expert of rank 0 owns, rows an average one
     does, that expert)`: how unbalanced this routing is for rank 0's scatter."""
     var counts = List[Int](length=N_LOCAL, fill=0)
-    var h_k = unsafe_alloc[Int32](n * TOP_K)
+    var h_k = List(length=n * TOP_K, fill=Int32(0))
     for r in range(WORLD):
-        ctxs[r].enqueue_copy(h_k, topks[r])
+        ctxs[r].enqueue_copy(
+            h_k, _device_view[.int32](ctxs[r], topks[r], n * TOP_K)
+        )
         ctxs[r].synchronize()
         for i in range(n * TOP_K):
-            var e = Int(h_k[unsafe_offset=i])
+            var e = Int(h_k[i])
             if e < N_LOCAL:
                 counts[e] += 1
     var peak = 0
@@ -637,7 +635,7 @@ def skew_row_profile(
 def time_dispatch(
     ctxs: List[DeviceContext[]],
     ranks: List[Rank],
-    tables: List[MutPointer[UInt64, MutUntrackedOrigin]],
+    tables: List[List[UInt64]],
     in_toks: List[DeviceBuffer[.bfloat16]],
     topks: List[DeviceBuffer[.int32]],
     n: Int,
@@ -670,7 +668,7 @@ def time_dispatch(
 def time_host_enqueue(
     ctxs: List[DeviceContext[]],
     ranks: List[Rank],
-    tables: List[MutPointer[UInt64, MutUntrackedOrigin]],
+    tables: List[List[UInt64]],
     in_toks: List[DeviceBuffer[.bfloat16]],
     topks: List[DeviceBuffer[.int32]],
     n: Int,
@@ -709,7 +707,7 @@ def time_host_enqueue(
 def time_combine(
     ctxs: List[DeviceContext[]],
     ranks: List[Rank],
-    tables: List[MutPointer[UInt64, MutUntrackedOrigin]],
+    tables: List[List[UInt64]],
     weights: List[DeviceBuffer[.float32]],
     n: Int,
     iters: Int,
@@ -741,7 +739,7 @@ def time_combine(
 def time_pair(
     ctxs: List[DeviceContext[]],
     ranks: List[Rank],
-    tables: List[MutPointer[UInt64, MutUntrackedOrigin]],
+    tables: List[List[UInt64]],
     in_toks: List[DeviceBuffer[.bfloat16]],
     topks: List[DeviceBuffer[.int32]],
     weights: List[DeviceBuffer[.float32]],
@@ -776,7 +774,7 @@ def time_pair(
 def run_pipeline_segment(
     ctxs: List[DeviceContext[]],
     ranks: List[Rank],
-    tables: List[MutPointer[UInt64, MutUntrackedOrigin]],
+    tables: List[List[UInt64]],
     in_toks: List[DeviceBuffer[.bfloat16]],
     topks: List[DeviceBuffer[.int32]],
     weights: List[DeviceBuffer[.float32]],
@@ -804,14 +802,14 @@ def run_pipeline_segment(
     sync_parallelize(per_rank, WORLD)
 
 
-def _print_timeline(label: String, h: ImmPointer[UInt64, _], cta: Int):
+def _print_timeline(label: String, h: ImmSpan[UInt64, _], cta: Int):
     var base = cta * TRACE_SLOTS
-    if h[unsafe_offset=base] == UInt64(0):
+    if h[base] == UInt64(0):
         print(label, " CTA=", cta, ": (no trace)")
         return
     var rel = List[Int](length=TRACE_SLOTS, fill=0)
     for s in range(TRACE_SLOTS):
-        rel[s] = Int(h[unsafe_offset=base + s]) - Int(h[unsafe_offset=base])
+        rel[s] = Int(h[base + s]) - Int(h[base])
     print(
         label,
         " CTA=",
@@ -847,7 +845,7 @@ def _print_timeline(label: String, h: ImmPointer[UInt64, _], cta: Int):
 def profile_dispatch_shape(
     ctxs: List[DeviceContext[]],
     ranks: List[Rank],
-    tables: List[MutPointer[UInt64, MutUntrackedOrigin]],
+    tables: List[List[UInt64]],
     in_toks: List[DeviceBuffer[.bfloat16]],
     topks: List[DeviceBuffer[.int32]],
     n: Int,
@@ -904,37 +902,36 @@ def profile_dispatch_shape(
     var best_span = -1
     var best_skew = 0
     var best_grid = 0
-    var h0 = unsafe_alloc[UInt64](trace_elems)
+    var h0 = List(length=trace_elems, fill=UInt64(0))
     var wc0 = 0
     for r in range(WORLD):
-        var h = unsafe_alloc[UInt64](trace_elems)
+        var h = List(length=trace_elems, fill=UInt64(0))
         ctxs[r].enqueue_copy(h, traces[r])
         ctxs[r].synchronize()
         var t0 = UInt64.max_finite
         var tlast = UInt64(0)
         var grid = 0
         for c in range(BLOCKS):
-            var v = h[unsafe_offset=c * TRACE_SLOTS]
+            var v = h[c * TRACE_SLOTS]
             if v != UInt64(0):
                 grid += 1
                 t0 = min(t0, v)
-                tlast = max(tlast, h[unsafe_offset=c * TRACE_SLOTS + exit_slot])
+                tlast = max(tlast, h[c * TRACE_SLOTS + exit_slot])
         if grid == 0:
             continue
         var wc = 0
         var wspan = -1
         for c in range(BLOCKS):
-            if h[unsafe_offset=c * TRACE_SLOTS] != UInt64(0):
-                var span = Int(
-                    h[unsafe_offset=c * TRACE_SLOTS + exit_slot]
-                ) - Int(h[unsafe_offset=c * TRACE_SLOTS])
+            if h[c * TRACE_SLOTS] != UInt64(0):
+                var span = Int(h[c * TRACE_SLOTS + exit_slot]) - Int(
+                    h[c * TRACE_SLOTS]
+                )
                 if span > wspan:
                     wspan = span
                     wc = c
         if r == 0:
             wc0 = wc
-            for i in range(trace_elems):
-                h0[unsafe_offset=i] = h[unsafe_offset=i]
+            h0 = h.copy()
         if wspan > best_span:
             best_span = wspan
             best_skew = Int(tlast - t0)
@@ -957,9 +954,9 @@ def profile_dispatch_shape(
 def check_against_stock(
     ctxs: List[DeviceContext[]],
     ref_ranks: List[Rank],
-    ref_tables: List[MutPointer[UInt64, MutUntrackedOrigin]],
+    ref_tables: List[List[UInt64]],
     nv_ranks: List[Rank],
-    nv_tables: List[MutPointer[UInt64, MutUntrackedOrigin]],
+    nv_tables: List[List[UInt64]],
     inputs: Inputs,
     n_toks: List[Int],
     label: String,
@@ -996,9 +993,9 @@ def check_against_stock(
 def check_tail_step(
     ctxs: List[DeviceContext[]],
     ref_ranks: List[Rank],
-    ref_tables: List[MutPointer[UInt64, MutUntrackedOrigin]],
+    ref_tables: List[List[UInt64]],
     nv_ranks: List[Rank],
-    nv_tables: List[MutPointer[UInt64, MutUntrackedOrigin]],
+    nv_tables: List[List[UInt64]],
     inputs: Inputs,
     n_toks: List[Int],
     label: String,
@@ -1024,9 +1021,9 @@ def check_tail_step(
 def bench_shape(
     ctxs: List[DeviceContext[]],
     ref_ranks: List[Rank],
-    ref_tables: List[MutPointer[UInt64, MutUntrackedOrigin]],
+    ref_tables: List[List[UInt64]],
     nv_ranks: List[Rank],
-    nv_tables: List[MutPointer[UInt64, MutUntrackedOrigin]],
+    nv_tables: List[List[UInt64]],
     inputs: Inputs,
     n: Int,
     tag: String,

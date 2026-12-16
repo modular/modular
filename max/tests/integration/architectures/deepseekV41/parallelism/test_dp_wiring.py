@@ -323,12 +323,6 @@ def test_batch_processor_binds_the_ep_tail() -> None:
     assert processor._ep_inputs() == ()
 
 
-def test_model_declares_p2p_dispatch_layout() -> None:
-    # gen_mef's EP backend check reads this: with DP attention each rank's
-    # dispatch tokens are its own rows, which only the P2P backend serves.
-    assert DeepseekV41Model.ep_dispatch_token_layout == "tp_sharded"
-
-
 def test_module_mesh_holds_at_most_one_device_a_replica() -> None:
     # The guards under test fire before any layer is built, so a simulated
     # mesh (one CPU device in every slot) is enough.

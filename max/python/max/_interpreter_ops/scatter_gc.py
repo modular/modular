@@ -160,10 +160,10 @@ def _spec_for(op_type: type[_core.Operation]) -> ScatterSpec | None:
 def _reduce_dtypes(device: Device) -> list[DType]:
     """Real dtypes the reduce variants (add/max/min/mul) sweep on *device*.
 
-    ``float_dtypes`` (f32/f64 on CPU: 16-bit floats don't compile on CPU;
-    f16/f32/bf16 on GPU) plus every signed/unsigned int width. Metal is 32-bit
-    only: the reductions share ``scatter_nd``'s atomic compare-exchange, which
-    has no other width there (KERN-3243).
+    ``float_dtypes`` (f32/f64 on CPU, f16/f32/bf16 on GPU) plus every
+    signed/unsigned int width. Metal is 32-bit only: the reductions share
+    ``scatter_nd``'s atomic compare-exchange, which has no other width there
+    (KERN-3243).
     """
     dtypes = (
         gc_compile.float_dtypes(device)

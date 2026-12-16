@@ -835,7 +835,7 @@ def filtered_topk_block_split[
                 )
                 _ = fallback
                 return
-    persistent_topk_block_split[RB=RB](
+    persistent_topk_block_split[deterministic=False, RB=RB](
         ctx, in_scores, out_idxs, N, K, rows, Optional(row_bounds)
     )
 

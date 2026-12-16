@@ -42,7 +42,6 @@ dflash_laguna_modulev3_draft_arch = SupportedArchitecture(
     task=PipelineTask.TEXT_GENERATION,
     config=DFlashLagunaDraftArchConfig,
     checkpoint_draft_width=dflash_laguna_draft_width,
-    per_row_sampling_acceptance=True,
     # Only Mach serves this draft, which keeps it out of the models table.
     # Serving never runs a draft alone, and the fused `+dflash` architecture
     # copies the target's mark.

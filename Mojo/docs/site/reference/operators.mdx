@@ -21,6 +21,9 @@ description: >-
      Identifiable defaults:
        Mojo/stdlib/std/builtin/identifiable.mojo
 
+     Optional is None / is not None (None operand only):
+       Mojo/stdlib/std/collections/optional.mojo (__is__, __isnot__)
+
      Dunder existence:
        grep stdlib for "def __<opname>__"
 
@@ -29,9 +32,11 @@ description: >-
        Mojo/stdlib/std/simd.mojo (SIMD __pow__ overloads)
        Mojo/stdlib/std/python/python_object.mojo (__pow__, no pow)
 
+     Compiler verified: 2026-12-11, Mojo 1.3.0.dev2026120317 (26e2f8b3)
+       (identity paragraphs only)
      Compiler verified: 2026-11-09, repo build at 0d196cf5
        (pow() vs ** paragraphs only)
-     Last updated: 2026-11-09 (pow() vs ** wording)
+     Last updated: 2026-12-11 (Optional is None isn't identity)
 -->
 
 Operator precedence and associativity. Higher-precedence operators bind
@@ -295,9 +300,13 @@ Implement the methods directly on your struct to use `a OP b`.
 the **container**, not the element. `not in` calls the same method and
 negates the result.
 
-`is` tests object identity, not equality. Stdlib types that implement
-it include `ArcPointer`, `PythonObject`, and `Optional` (for `is None`
-checks).
+`is` tests identity, not equality. `ArcPointer` and `PythonObject`
+conform to `Identifiable`.
+
+`Optional` doesn't conform to `Identifiable`. It defines `__is__()` and
+`__isnot__()` for a `None` operand only, so `opt is None` and
+`opt is not None` test whether the `Optional` holds a value. They don't
+compare identity, and `is` can't compare two `Optional` values.
 
 **Traits:**
 

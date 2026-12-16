@@ -369,6 +369,11 @@ private:
   ErrorTreeOrSuccess bundleCompileOffloadOp(CompileOffloadOp op,
                                             StringAttr name);
 
+  /// Return the location of `op` as called from one host call path that
+  /// reached it. The path ends at a node with no caller outside the path, or
+  /// at a prelude call site when prelude frames are excluded.
+  Location getOffloadLaunchLoc(CompileOffloadOp op);
+
   /// Process a deferred op by replacing it with an operation and attributes it
   /// stores.
   ElaborationState processDeferredOp(ImplNode *node, DeferredOp op);
@@ -487,6 +492,9 @@ private:
   Shared<llvm::MapVector<TargetInfoAttr, OffloadInfo>> targetOffloadInfos;
 
   Shared<llvm::SetVector<CompileOffloadOp>> compileOffloadOps;
+
+  /// The node whose instance holds each op in `compileOffloadOps`.
+  Shared<DenseMap<Operation *, ParamNode *>> compileOffloadNodes;
 
   /// call instantiation graph where
   /// the keys are each ParamNode

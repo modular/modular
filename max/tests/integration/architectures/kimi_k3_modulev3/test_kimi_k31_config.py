@@ -359,6 +359,7 @@ def _pipeline_configs(*, dsa: bool) -> tuple[Any, Any, Any]:
         decode_context_parallel_interleave=1,
         dcp_q_replicate=None,
         prefill_context_parallel=None,
+        deterministic=True,
         huggingface_config=huggingface_config,
         max_length=_TINY_MAX_LENGTH,
         model_path="kimi-k3-modulev3-tiny",

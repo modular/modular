@@ -336,9 +336,7 @@ def _get_global_comms(ngpus: Int) raises -> Communicators:
     for i in range(ngpus):
         devlist[i] = Int32(i)
 
-    _check_ccl_ok(
-        ncclCommInitAll(comms.unsafe_ptr(), ngpus, devlist.unsafe_ptr())
-    )
+    _check_ccl_ok(ncclCommInitAll(comms.ptr(), ngpus, devlist.ptr()))
 
     var c = Communicators(ngpus=ngpus, comms=comms.copy())
 

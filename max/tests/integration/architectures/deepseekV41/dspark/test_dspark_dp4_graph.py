@@ -38,7 +38,7 @@ from max.driver import (
     set_virtual_device_target_arch,
 )
 from max.dtype import DType
-from max.graph import BufferType, DeviceRef, TensorType, TensorValue
+from max.graph import BufferType, DeviceRef, Dim, TensorType, TensorValue
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import KVCacheInputsPerDevice, MultiKVCacheParams
@@ -74,6 +74,7 @@ from max.pipelines.speculative.block_driver import (
     SampledDraftSampler,
 )
 from max.tensor import Tensor, default_device, default_dtype
+from max.tensor.compilation import StagedGraph
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
 
 _DP = 4
@@ -174,100 +175,6 @@ def test_dp4_context_store_stages_per_rank() -> None:
     assert "window_kv_store" in str(staged)
 
 
-class _SampledHead(Module[..., tuple[Tensor, Tensor]]):
-    """The proposer's ``head`` with the driver's sampled-draft sampler."""
-
-    def __init__(self, drafter: DSparkDrafter, config: DeepseekV41Config):
-        super().__init__()
-        self.drafter = drafter
-        self.config = config
-
-    def forward(self, *inputs: Tensor) -> tuple[Tensor, Tensor]:
-        mesh = self.drafter.mesh
-        rows = DeviceMapping(mesh, (Sharded(0),))
-        block_hs = Tensor.from_shard_values(inputs[:_DP], rows)
-        head_weight = Tensor.from_shard_values(inputs[_DP : 2 * _DP], rows)
-        anchors, seed, temperature, top_k, top_p = inputs[2 * _DP :]
-        proposer = DSparkDeepseekV41Proposer(
-            self.drafter,
-            cast(
-                DeepseekV41,
-                SimpleNamespace(head=SimpleNamespace(weight=head_weight)),
-            ),
-            self.config,
-        )
-        sampler = SampledDraftSampler(
-            seed=TensorValue(seed),
-            temperature=TensorValue(temperature),
-            top_k=TensorValue(top_k),
-            top_p=TensorValue(top_p),
-            vocab_size=self.config.vocab_size,
-        )
-        drafts = proposer.head(
-            cast(BlockBatch, None),
-            block_hs,
-            cast(Accepted, SimpleNamespace(next_tokens=anchors)),
-            sampler,
-        )
-        # The sampled head returns the drafts alone; only the greedy arm
-        # ever carries the confidence tuple beside them.
-        return (
-            Tensor.from_graph_value(cast("TensorValue", drafts)),
-            Tensor.from_graph_value(sampler.distributions()),
-        )
-
-
-def test_dp4_sampled_head_samples_on_one_device() -> None:
-    """A sampled draft stages on a DP4 mesh, drawing on the first device.
-
-    The head's step logits are replicated on the mesh, but the driver's
-    sampler takes graph values and holds each row's sampling parameters on
-    device 0; handing it the mesh tensor fails the graph build.
-    """
-    # The target head shards by vocabulary over the replica axis.
-    config = dataclasses.replace(_small_config(), vocab_size=128)
-    text = _text()
-    with _virtual_devices(_DP):
-        devices = tuple(Accelerator(i) for i in range(_DP))
-        refs = [DeviceRef.from_device(d) for d in devices]
-        mesh = DeviceMesh(devices, (_DP,), ("dp",))
-        with F.lazy(), default_device(mesh), default_dtype(DType.bfloat16):
-            drafter = DSparkDrafter(
-                config,
-                mesh,
-                rope=RopeParams.from_text_config(text),
-                data_parallel_degree=_DP,
-            )
-            module = _SampledHead(drafter, config)
-        inputs: list[TensorType] = []
-        inputs += [
-            TensorType(
-                DType.bfloat16, [f"rows_{r}", config.hidden_size], refs[r]
-            )
-            for r in range(_DP)
-        ]
-        inputs += [
-            TensorType(
-                DType.bfloat16,
-                [config.vocab_size // _DP, config.hidden_size],
-                refs[r],
-            )
-            for r in range(_DP)
-        ]
-        inputs += [
-            TensorType(dtype, ["batch_size"], refs[0])
-            for dtype in (
-                DType.int64,
-                DType.uint64,
-                DType.float32,
-                DType.int64,
-                DType.float32,
-            )
-        ]
-        staged = module.trace(*inputs)
-    assert "sampler.gumbel_argmax_from_probs" in str(staged)
-
-
 class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
     """The per-replica draft ``head`` over a vocab-sharded LM head."""
 
@@ -277,13 +184,13 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
         config: DeepseekV41Config,
         *,
         sampled: bool,
-        replica_probs: bool,
+        scores: bool = False,
     ) -> None:
         super().__init__()
         self.drafter = drafter
         self.config = config
         self.sampled = sampled
-        self.replica_probs = replica_probs
+        self.scores = scores
 
     def forward(self, *inputs: Tensor) -> tuple[Tensor, ...]:
         mesh = self.drafter.mesh
@@ -302,8 +209,7 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
             self.drafter,
             cast(DeepseekV41, target),
             self.config,
-            per_replica_head=True,
-            per_replica_probs=self.replica_probs,
+            scores=self.scores,
         )
         sampler = (
             SampledDraftSampler(
@@ -316,11 +222,13 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
             if self.sampled
             else ArgmaxDraftSampler()
         )
-        drafts = proposer.head(
+        headed = proposer.head(
             cast(
                 BlockBatch,
                 SimpleNamespace(
-                    data_parallel_splits=splits, signal_buffers=signals
+                    devices=[DeviceRef.from_device(d) for d in mesh.devices],
+                    data_parallel_splits=splits,
+                    signal_buffers=signals,
                 ),
             ),
             block_hs,
@@ -329,32 +237,23 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
             ),
             sampler,
         )
+        drafts, *scores = headed if isinstance(headed, tuple) else (headed,)
         assert isinstance(drafts, TensorValue)
         # Drafts keep the drafter's dtype, as the vocab-sharded head's do.
         assert drafts.dtype == DType.int32
+        joined = [Tensor.from_graph_value(v) for v in (drafts, *scores)]
         if not isinstance(sampler, SampledDraftSampler):
-            return (Tensor.from_graph_value(drafts),)
-        if not self.replica_probs:
-            return (
-                Tensor.from_graph_value(drafts),
-                Tensor.from_graph_value(sampler.distributions()),
-            )
+            return tuple(joined)
         dists = sampler.replica_distributions
         assert dists is not None
         for replica, dist in enumerate(dists):
             assert dist.device == DeviceRef.from_device(mesh.devices[replica])
-        return (
-            Tensor.from_graph_value(drafts),
-            *(Tensor.from_graph_value(dist) for dist in dists),
-        )
+        return (*joined, *(Tensor.from_graph_value(dist) for dist in dists))
 
 
 def _staged_replica_head(
-    config: DeepseekV41Config,
-    *,
-    sampled: bool,
-    replica_probs: bool,
-) -> str:
+    config: DeepseekV41Config, *, sampled: bool, scores: bool = False
+) -> StagedGraph[..., object]:
     """The traced per-replica head's graph, on SM100 virtual devices."""
     text = _text()
     with _virtual_devices(_DP):
@@ -369,10 +268,7 @@ def _staged_replica_head(
                 data_parallel_degree=_DP,
             )
             module = _ReplicaHead(
-                drafter,
-                config,
-                sampled=sampled,
-                replica_probs=replica_probs,
+                drafter, config, sampled=sampled, scores=scores
             )
         head_rows = config.vocab_size // _DP
         inputs: list[TensorType | BufferType] = []
@@ -400,7 +296,7 @@ def _staged_replica_head(
             )
         ]
         inputs += Signals(refs).input_types()
-        return str(module.trace(*inputs))
+        return module.trace(*inputs)
 
 
 def _head_gemm_widths(staged: str) -> list[int]:
@@ -413,173 +309,46 @@ def _head_gemm_widths(staged: str) -> list[int]:
     ]
 
 
-@pytest.mark.parametrize(
-    ("sampled", "replica_probs"), [(True, False), (True, True), (False, False)]
-)
-def test_dp4_replica_head_drafts_on_every_device(
-    sampled: bool, replica_probs: bool
-) -> None:
+@pytest.mark.parametrize("sampled", [True, False])
+def test_dp4_replica_head_drafts_on_every_device(sampled: bool) -> None:
     """A per-replica draft stages one head per device.
 
     Every device scores every replica's rows against its own shard of the
     LM head, one all-to-all hands each device its replica's rows over the
     whole vocabulary, and each rank then drafts its own rows every
-    position, so a sampled graph holds a draw per device per position. With
-    per-replica distributions each one stays on the device that drew it.
+    position, so a sampled graph holds a draw per device per position. Each
+    replica's distributions stay on the device that drew them.
     The anchors and the sampling parameters reach the replicas in one
     broadcast per carrier dtype: int64 for the integers and float32 for the
     floats.
     """
     config = dataclasses.replace(_small_config(), vocab_size=128)
-    staged = _staged_replica_head(
-        config, sampled=sampled, replica_probs=replica_probs
-    )
+    staged = str(_staged_replica_head(config, sampled=sampled))
     draws = staged.count("sampler.gumbel_argmax_from_probs")
     assert draws == (_DP * config.dspark_block_size if sampled else 0)
-    # The block rows, the drafted tokens, and the distributions unless each
-    # replica keeps its own, cross the mesh.
-    assert staged.count("mo.distributed.allgather") == (
-        3 if sampled and not replica_probs else 2
-    )
+    # The block rows and the drafted tokens cross the mesh.
+    assert staged.count("mo.distributed.allgather") == 2
     assert staged.count("mo.distributed.all_to_all") == 1
     assert staged.count("mo.distributed.broadcast") == (2 if sampled else 1)
     assert _head_gemm_widths(staged) == [config.vocab_size // _DP] * _DP
 
 
-class _GreedyHead(Module[..., tuple[Tensor, ...]]):
-    """The proposer's greedy head, with scores off or on."""
-
-    def __init__(
-        self,
-        drafter: DSparkDrafter,
-        config: DeepseekV41Config,
-        *,
-        scores: bool = False,
-        head_scores: bool = False,
-    ):
-        super().__init__()
-        self.drafter = drafter
-        self.config = config
-        self.scores = scores
-        self.head_scores = head_scores
-
-    def forward(self, *inputs: Tensor) -> tuple[Tensor, ...]:
-        mesh = self.drafter.mesh
-        rows = DeviceMapping(mesh, (Sharded(0),))
-        block_hs = Tensor.from_shard_values(inputs[:_DP], rows)
-        head_weight = Tensor.from_shard_values(inputs[_DP : 2 * _DP], rows)
-        anchors = inputs[2 * _DP]
-        proposer = DSparkDeepseekV41Proposer(
-            self.drafter,
-            cast(
-                DeepseekV41,
-                SimpleNamespace(head=SimpleNamespace(weight=head_weight)),
-            ),
-            self.config,
-            scores=self.scores,
-            head_scores=self.head_scores,
-        )
-        headed = proposer.head(
-            cast(BlockBatch, None),
-            block_hs,
-            cast(Accepted, SimpleNamespace(next_tokens=anchors)),
-            ArgmaxDraftSampler(),
-        )
-        if isinstance(headed, tuple):
-            return tuple(
-                Tensor.from_graph_value(cast("TensorValue", t)) for t in headed
-            )
-        return (Tensor.from_graph_value(cast("TensorValue", headed)),)
-
-
-def _greedy_head_inputs(
-    config: DeepseekV41Config, refs: list[DeviceRef]
-) -> list[TensorType]:
-    """The greedy head's staged inputs: sharded hidden rows, the head's
-    vocab shards, and the batch's anchors."""
-    inputs: list[TensorType] = []
-    inputs += [
-        TensorType(DType.bfloat16, [f"rows_{r}", config.hidden_size], refs[r])
-        for r in range(_DP)
-    ]
-    inputs += [
-        TensorType(
-            DType.bfloat16,
-            [config.vocab_size // _DP, config.hidden_size],
-            refs[r],
-        )
-        for r in range(_DP)
-    ]
-    inputs += [TensorType(DType.int32, ["batch_size"], refs[0])]
-    return inputs
-
-
-def test_the_head_free_source_takes_the_vocab_parallel_route_under_dp() -> None:
-    """The head-free score rides the vocab-parallel draft: the same one
-    allgather per position carries the excluded-mass column beside the
-    ``(max, index)`` pair, and one combine over the whole block joins the
-    shards' pieces into the second output."""
+def test_dp4_replica_head_joins_head_free_scores_on_device_0() -> None:
+    """Each replica scores its own drafts head-free, and one more
+    all-gather joins the scores on device 0 beside the drafts: one float32
+    score per drafted position."""
     config = dataclasses.replace(_small_config(), vocab_size=128)
-    text = _text()
-    with _virtual_devices(_DP):
-        devices = tuple(Accelerator(i) for i in range(_DP))
-        refs = [DeviceRef.from_device(d) for d in devices]
-        mesh = DeviceMesh(devices, (_DP,), ("dp",))
-        inputs = _greedy_head_inputs(config, refs)
-        traces = []
-        for scores in (False, True):
-            with F.lazy(), default_device(mesh), default_dtype(DType.bfloat16):
-                drafter = DSparkDrafter(
-                    config,
-                    mesh,
-                    rope=RopeParams.from_text_config(text),
-                    data_parallel_degree=_DP,
-                )
-                module = _GreedyHead(drafter, config, scores=scores)
-            traces.append(str(module.trace(*inputs)))
-    # The scores ride the pair's own allgather: the count is unchanged.
-    assert traces[1].count("mo.distributed.allgather") == traces[0].count(
-        "mo.distributed.allgather"
-    )
-    # The fused per-shard pass emits no exp of its own; the combine adds
-    # one exp and one log for the whole block.
-    assert traces[1].count("mo.exp") - traces[0].count("mo.exp") == 1
-    assert traces[1].count("mo.log") - traces[0].count("mo.log") == 1
-
-
-def test_the_head_source_builds_no_head_free_score_op() -> None:
-    """On the head source the graph adds the confidence GEMM per rank and
-    none of the head-free work: no fused pieces launch, no combine exp or
-    log, and no extra allgather column."""
-    config = dataclasses.replace(_small_config(), vocab_size=128)
-    text = _text()
-    with _virtual_devices(_DP):
-        devices = tuple(Accelerator(i) for i in range(_DP))
-        refs = [DeviceRef.from_device(d) for d in devices]
-        mesh = DeviceMesh(devices, (_DP,), ("dp",))
-        inputs = _greedy_head_inputs(config, refs)
-        traces = []
-        for scores, mounted in ((False, False), (True, False), (True, True)):
-            with F.lazy(), default_device(mesh), default_dtype(DType.bfloat16):
-                drafter = DSparkDrafter(
-                    config,
-                    mesh,
-                    rope=RopeParams.from_text_config(text),
-                    data_parallel_degree=_DP,
-                    load_confidence_head=mounted,
-                )
-                module = _GreedyHead(
-                    drafter, config, scores=scores, head_scores=mounted
-                )
-            traces.append(module.trace(*inputs))
-    off, free, head_on = (str(t) for t in traces)
-    assert "top_token_pieces" in free
-    assert "top_token_pieces" not in head_on
-    assert head_on.count("mo.exp") == off.count("mo.exp")
-    assert head_on.count("mo.log") == off.count("mo.log")
-    assert head_on.count("matmul") - off.count("matmul") == _DP
-    # The head returns the drafts and one float32 score per position.
-    assert len(traces[2].out_layouts) == 2
+    staged = _staged_replica_head(config, sampled=False, scores=True)
+    drafts, scores = staged.out_layouts
+    assert drafts.device.id == scores.device.id == 0
+    assert scores.dtype == DType.float32
+    assert list(scores.shape) == list(drafts.shape)
+    assert list(scores.shape) == [
+        Dim("batch_size"),
+        Dim(config.dspark_block_size),
+    ]
+    # The block rows, the drafts and the scores cross the mesh.
+    assert str(staged).count("mo.distributed.allgather") == 3
 
 
 class _StageBlock(Module[..., Tensor]):

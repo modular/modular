@@ -273,11 +273,13 @@ modular_py_test(
     size = "medium",
     srcs = ["test_decode_capture_safe.py"],
     data = ["//max/tests/integration/architectures/mistral_large4/testdata"],
+    # The TP1 graphs stage add_normq.fp8_block, registered only by the
+    # closed-source kernels.
     target_compatible_with = select({
         # No NVPTX target for the staged sm_100a virtual devices.
         "@platforms//os:macos": ["@platforms//:incompatible"],
         "//conditions:default": [],
-    }),
+    }) + REQUIRES_INTERNAL_KERNELS,
     deps = [
         "//max/python/max:tensor",
         "//max/python/max/driver",

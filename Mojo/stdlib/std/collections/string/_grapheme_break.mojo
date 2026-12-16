@@ -44,7 +44,7 @@ from std.collections import Span
 
 @inline(.always)
 def _is_safe_ascii_for_grapheme(b: Byte) -> Bool:
-    """Return `True` if byte `b` is in the safe-ASCII range for grapheme
+    """Returns `True` if byte `b` is in the safe-ASCII range for grapheme
     iteration.
 
     Safe-ASCII bytes (U+0020..U+007E, printable ASCII excluding DEL) all
@@ -205,7 +205,7 @@ struct _GraphemeBreakState(ImplicitlyCopyable):
     """Whether we are in an InCB Consonant [{Extend|InCB_Linker}*] seq."""
 
     def __init__(out self):
-        """Initialize with start-of-text state."""
+        """Initializes with start-of-text state."""
         # GB4 breaks after Control, so using gbp_control here ensures the
         # first codepoint always starts a new grapheme cluster (SOT = break).
         self.prev_gbp = gbp_control
@@ -217,7 +217,7 @@ struct _GraphemeBreakState(ImplicitlyCopyable):
 
 @inline(.always)
 def _reset_grapheme_state_to_other(mut state: _GraphemeBreakState):
-    """Mutate `state` to the configuration after consuming an `Other`
+    """Mutates `state` to the configuration after consuming an `Other`
     codepoint.
 
     Shared by the ASCII fast paths. After consuming a safe-ASCII byte,
@@ -233,7 +233,7 @@ def _reset_grapheme_state_to_other(mut state: _GraphemeBreakState):
 
 @inline(.always)
 def _is_grapheme_break(mut state: _GraphemeBreakState, cp: UInt32) -> Bool:
-    """Determine if there is a grapheme cluster boundary before `cp`.
+    """Determines if there is a grapheme cluster boundary before `cp`.
 
     Implements the full set of UAX #29 grapheme cluster boundary rules.
     Updates `state` for the next call.
@@ -366,7 +366,7 @@ def _is_grapheme_break(mut state: _GraphemeBreakState, cp: UInt32) -> Bool:
 def _decode_previous_codepoint(
     span: ImmSpan[Byte, _], end: Int
 ) -> Tuple[UInt32, Int]:
-    """Decode the codepoint whose last byte is at `end - 1`.
+    """Decodes the codepoint whose last byte is at `end - 1`.
 
     Walks backward from `end - 1` over continuation bytes to find the
     codepoint's lead byte, then decodes it forward.
@@ -388,7 +388,7 @@ def _decode_previous_codepoint(
 
 
 def _find_safe_grapheme_start(span: ImmSpan[Byte, _], end: Int) -> Int:
-    """Find a byte offset `<= end` that is a guaranteed grapheme boundary.
+    """Finds a byte offset `<= end` that is a guaranteed grapheme boundary.
 
     Used by reverse grapheme iteration: given the end of a range, walk
     backward until we find a position where the UAX #29 state machine can
