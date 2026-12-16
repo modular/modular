@@ -22,10 +22,9 @@ from ..plugins import (
     PluginResultCode,
 )
 from ..status import HALError
-from .traits import DevicePrintV1
 
 
-struct RawPluginDevicePrint(DevicePrintV1, HALSymbolGroup):
+struct RawPluginDevicePrint(HALSymbolGroup):
     """Device-print entry points of `M_driver_device_print.h`."""
 
     comptime manifest_group = "device_print"
@@ -48,23 +47,64 @@ struct RawPluginDevicePrint(DevicePrintV1, HALSymbolGroup):
         required=True,
     ]
 
-    def set_enabled(
-        self, driver: RawDriver, context: ContextHandle, enabled: Bool
+    def set_enabled[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+        enabled: Bool,
     ) raises HALError:
+        """Turns kernel `print` output on or off for `context`.
+
+        Parameters:
+            context_origin: The origin of the context handle, which keeps the
+                context alive across the call.
+
+        Args:
+            driver: The driver, for status messages.
+            context: The context whose kernels print.
+            enabled: Whether kernel `print` output reaches the host.
+
+        Raises:
+            If the plugin fails the call.
+        """
         raise_on_error(
             driver,
-            self.device_print_set_enabled.get()(context, enabled),
+            self.device_print_set_enabled.get()(
+                rebind[ContextHandle](context), enabled
+            ),
             "set device print",
         )
 
-    def is_enabled(
-        self, driver: RawDriver, context: ContextHandle
+    def is_enabled[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
     ) raises HALError -> Bool:
+        """Reports whether kernel `print` output is on for `context`.
+
+        Parameters:
+            context_origin: The origin of the context handle, which keeps the
+                context alive across the call.
+
+        Args:
+            driver: The driver, for status messages.
+            context: The context to ask about.
+
+        Returns:
+            True if kernel `print` output reaches the host.
+
+        Raises:
+            If the plugin fails the call.
+        """
         var value = MaybeUninit[Bool]()
         raise_on_error(
             driver,
             self.device_print_is_enabled.get()(
-                context, OutParam[Bool](to=value)
+                rebind[ContextHandle](context), OutParam[Bool](to=value)
             ),
             "query device print",
         )

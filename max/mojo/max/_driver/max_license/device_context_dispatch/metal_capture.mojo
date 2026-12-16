@@ -17,11 +17,11 @@ extension, as `use_legacy_backend` selects.
 """
 
 from .device_context import DeviceContext, use_legacy_backend
+from max._driver.max_license.hal.extensions.device_print import (
+    RawPluginDevicePrint,
+)
 from max._driver.max_license.hal.extensions.trace_capture import (
     RawPluginTraceCapture,
-)
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsDevicePrintV1,
 )
 from max._driver.max_license.hal.status import STATUS_UNSUPPORTED
 from max.gpu.host._legacy._metal_capture import (
@@ -132,8 +132,10 @@ def _set_metal_gpu_print_enabled(ctx: DeviceContext, enabled: Bool) raises:
         if ctx.api() != "metal":
             raise Error("Metal GPU print control needs a Metal device context")
         comptime Ext = type_of(ctx._impl._context[].extensions())
-        comptime if conforms_to(Ext, SupportsDevicePrintV1):
-            ctx._impl._context[].extensions().set_device_print_enabled(
+        comptime if Ext.has[RawPluginDevicePrint]():
+            ctx._impl._context[].extensions().get[
+                RawPluginDevicePrint
+            ]().set_enabled(
                 ctx._impl._context[].raw_driver()[],
                 ctx._impl._context[].handle(),
                 enabled,

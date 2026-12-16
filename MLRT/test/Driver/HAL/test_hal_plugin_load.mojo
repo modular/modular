@@ -37,7 +37,6 @@ from max._driver.max_license.hal.status import (
     STATUS_INCOMPATIBLE,
     STATUS_INCOMPATIBLE_VERSION,
     STATUS_UNKNOWN_SYMBOL,
-    HALError,
 )
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
@@ -165,12 +164,6 @@ struct _MockExtensions(HALExtensions):
 
     var peer: OptionalGroup[RawPluginPeerAccess]
     var flag: OptionalGroup[RawPluginCompletionFlag]
-
-    def __init__(
-        out self, lib: OwnedDLHandle, so_path: StringSpan
-    ) raises HALError:
-        self.peer = OptionalGroup[RawPluginPeerAccess](lib, so_path)
-        self.flag = OptionalGroup[RawPluginCompletionFlag](lib, so_path)
 
 
 def test_extension_set_reports_the_groups_it_lists() raises:

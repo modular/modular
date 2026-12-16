@@ -58,8 +58,8 @@ from max._driver.max_license.device_context_dispatch.device_context import (
     _open_driver_and_device_core,
 )
 from max.gpu.host.info import try_default_accelerator_succeeds
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsHostRegisterV1,
+from max._driver.max_license.hal.extensions.host_register import (
+    RawPluginHostRegister,
 )
 from max._driver.max_license.hal.plugins import MemoryHandle
 from max.gpu.host import (
@@ -862,9 +862,11 @@ struct _HostRegisterBox(Movable):
         _ = self.view^
         var hal = self.ctx.unwrap_hal()
         comptime Ext = type_of(hal._context[].extensions())
-        comptime if conforms_to(Ext, SupportsHostRegisterV1):
+        comptime if Ext.has[RawPluginHostRegister]():
             ref hal_ctx = hal._context[]
-            if case .some(group) = hal_ctx.extensions().host_register():
+            if case .some(group) = hal_ctx.extensions().try_get[
+                RawPluginHostRegister
+            ]():
                 group.unregister(
                     hal_ctx._core[]._raw[], hal_ctx._core[]._handle, self.memory
                 )
@@ -886,9 +888,11 @@ def MojoHAL_DeviceContext_wrapHostMemory(
             var device_ctx = DeviceContext[](try_cast_target=ctx[])
             var hal = device_ctx.unwrap_hal()
             comptime Ext = type_of(hal._context[].extensions())
-            comptime if conforms_to(Ext, SupportsHostRegisterV1):
+            comptime if Ext.has[RawPluginHostRegister]():
                 ref hal_ctx = hal._context[]
-                if case .some(group) = hal_ctx.extensions().host_register():
+                if case .some(group) = hal_ctx.extensions().try_get[
+                    RawPluginHostRegister
+                ]():
                     var memory = group.register(
                         hal_ctx._core[]._raw[],
                         hal_ctx._core[]._handle,

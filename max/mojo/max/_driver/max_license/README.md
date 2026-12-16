@@ -18,7 +18,7 @@ The code lives in these places:
 | Client API                 | [`hal/`](hal/)                                         | `Driver`, `Device`, `Context`, `Queue`, `Stream`, `Event`, `Buffer`  |
 | `DeviceContext` dispatch   | [`device_context_dispatch/`](device_context_dispatch/) | The `DeviceContext` API, forwarding to the legacy or the HAL backend |
 | Execution configurations   | [`hal/execution_config/`](hal/execution_config/)       | Launch configuration traits and per-vendor implementations           |
-| Extensions                 | [`hal/extensions/`](hal/extensions/)                   | Capability traits and per-vendor extension sets                      |
+| Extensions                 | [`hal/extensions/`](hal/extensions/)                   | Capability groups and per-vendor extension sets                      |
 | Hardware abstraction layer | `SDK/include/HAL/`                                     | The `M_driver_*` C interface that every plugin implements            |
 
 > [!NOTE]
@@ -334,11 +334,43 @@ away. Instead, extensions give you a way to discover and use them, and
 compile-time evaluation folds away any overhead. This generalizes the technique
 behind unified kernel launch to other domains.
 
-A capability is a versioned `Supports<Name>V<N>` trait. Each device holds its
-backend's extension set behind `extensions()`, and you branch on a capability
-with `conforms_to()`. Inside the branch the type is refined, so the
-capability's methods are only visible where they're supported, and you can't
-call them by accident. For example, host access to a buffer:
+A capability is an optional group of entry points in the HAL symbol manifest
+(`SDK/include/HAL/M_driver_hal_symbols.inc`). In Mojo, each group is a struct,
+such as `RawPluginOccupancy`, with a field for each entry point. A device's
+`extensions()` returns its backend's extension set, which has an
+`OptionalGroup` field for each group the backend supports:
+
+```mojo
+struct HIPHALExtensions(HALExtensions, SupportsHostPointerV1):
+    var peer_access: OptionalGroup[RawPluginPeerAccess]
+    var occupancy: OptionalGroup[RawPluginOccupancy]
+```
+
+To check whether a set includes a group, use `has`, which is evaluated at
+compile time. To use the group, call `get`. Calling `get` for a group that the
+set doesn't include is a compile error, so you can't call a capability's
+methods on a target that doesn't support it. For example, to query occupancy:
+
+```mojo
+comptime Ext = type_of(context.extensions())
+comptime if Ext.has[RawPluginOccupancy]():
+    var blocks = context.extensions().get[RawPluginOccupancy]().max_active_blocks(
+        context.raw_driver()[], context.handle(), function, 256, 0
+    )
+```
+
+A plugin can also omit an optional group. If the loaded plugin doesn't export
+the group, `get` raises `STATUS_UNKNOWN_SYMBOL` with the group's name. If you
+have a fallback, call `try_get` instead, which returns `None` when the group is
+missing.
+
+To add a capability, add its group to the manifest, write a struct for its
+entry points, and add a field for it to the extension set of each vendor that
+exports it.
+
+Some capabilities come from a property that the plugin reports rather than
+from entry points. These are still `Supports<Name>V<N>` traits, and you check
+them with `conforms_to()`. Today, host access to a buffer is the only one:
 
 ```mojo
 comptime Ext = type_of(device.extensions())
@@ -366,7 +398,7 @@ comptime if Ext.has[RawPluginCompletionFlag]():
 
 Declaring an extension doesn't require changing the core driver. A backend
 defines and implements an interface, and the only requirement is that kernels
-that want to use it can import the trait.
+that want to use it can import the group's struct.
 
 Extensions are also a path for prototyping and promotion. Features such as
 `MTLTensor` on Metal and the Tensor Memory Accelerator (TMA) on CUDA don't map

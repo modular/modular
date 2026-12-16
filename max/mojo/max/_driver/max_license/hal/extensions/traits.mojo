@@ -14,7 +14,6 @@
 from std.builtin.rebind import downcast
 from std.sys.info import CompilationTarget
 from std.collections import OptionalReg
-from std.ffi import OwnedDLHandle
 
 from ..buffer import Buffer
 from ..plugin import RawDriver
@@ -28,7 +27,6 @@ from ..plugins import (
 )
 from ..status import STATUS_INVALID_ARG, STATUS_UNKNOWN_SYMBOL, HALError
 from .completion_flag import FlagConditionSet
-from .host_register import HostRegisterV1
 
 
 trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
@@ -53,8 +51,10 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
         )
     ```
 
-    The other capabilities are still `Supports<Name>V<N>` traits, which a
-    caller tests with `conforms_to`.
+    The set's fields are all it needs: the plugin loader builds it by
+    constructing each field from the loaded library. A capability that reads a
+    property instead of binding symbols, such as `SupportsHostPointerV1`, is a
+    trait the set conforms to, and a caller tests it with `conforms_to`.
     """
 
     comptime FlagConditions: FlagConditionSet = FlagConditionSet(mask=0)
@@ -289,81 +289,7 @@ def buffer_unsafe_host_ptr[
     return buffer._context[].memory_get_host_address[origin](buffer)
 
 
-trait SupportsHostRegisterV1(Deinitable, Movable):
-    """Capability: host memory registration (`M_driver_host_register.h`)."""
-
-    comptime HostRegisterGroup: HostRegisterV1
-
-    def host_register(self) -> OptionalReg[Self.HostRegisterGroup]:
-        """Returns the loaded symbols, or None when the plugin has none."""
-        ...
-
-
-trait SupportsDevicePrintV1(Deinitable, Movable):
-    """Capability: toggling kernel `print` output (`M_driver_device_print.h`).
-
-    Vendors set `DevicePrintGroup` and implement only `device_print_group()`,
-    as `MetalHALExtensions` does. It is None for a plugin without the group,
-    in which case toggling or querying print raises `STATUS_UNKNOWN_SYMBOL`.
-    """
-
-    comptime DevicePrintGroup: DevicePrintV1
-
-    def device_print_group(self) -> OptionalReg[Self.DevicePrintGroup]:
-        """Returns the loaded device-print symbols, or None when the plugin
-        has none."""
-        ...
-
-    def supports_device_print(self) -> Bool:
-        return Bool(self.device_print_group())
-
-    def set_device_print_enabled[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-        enabled: Bool,
-    ) raises HALError:
-        if case .some(group) = self.device_print_group():
-            group.set_enabled(driver, rebind[ContextHandle](context), enabled)
-        else:
-            raise HALError(
-                STATUS_UNKNOWN_SYMBOL,
-                message="plugin does not export device print",
-            )
-
-    def device_print_enabled[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-    ) raises HALError -> Bool:
-        if case .some(group) = self.device_print_group():
-            return group.is_enabled(driver, rebind[ContextHandle](context))
-        raise HALError(
-            STATUS_UNKNOWN_SYMBOL,
-            message="plugin does not export device print",
-        )
-
-
-trait DevicePrintV1(TrivialRegisterPassable):
-    def set_enabled(
-        self, driver: RawDriver, context: ContextHandle, enabled: Bool
-    ) raises HALError:
-        ...
-
-    def is_enabled(
-        self, driver: RawDriver, context: ContextHandle
-    ) raises HALError -> Bool:
-        ...
-
-
 struct DefaultHALExtensions(HALExtensions):
     """`HALExtensions` implementation for targets no plugin claims."""
 
-    def __init__(
-        out self, lib: OwnedDLHandle, so_path: StringSpan
-    ) raises HALError:
-        pass
+    pass

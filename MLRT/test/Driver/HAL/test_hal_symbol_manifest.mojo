@@ -50,9 +50,6 @@ from max._driver.max_license.hal.extensions.tensor_map import RawPluginTensorMap
 from max._driver.max_license.hal.extensions.trace_capture import (
     RawPluginTraceCapture,
 )
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsDevicePrintV1,
-)
 from max._driver.max_license.hal.extensions.vmm import RawPluginVmm
 from max._driver.max_license.hal.plugins import (
     M_DRIVER_INTERFACE_VERSION_MAJOR,
@@ -276,7 +273,7 @@ def test_extension_sets_load_their_plugins_optional_groups() raises:
     comptime assert HIPHALExtensions.has[RawPluginOccupancy]()
     comptime assert not MetalHALExtensions.has[RawPluginTensorMap]()
     comptime assert not MetalHALExtensions.has[RawPluginOccupancy]()
-    comptime assert conforms_to(MetalHALExtensions, SupportsDevicePrintV1)
+    comptime assert MetalHALExtensions.has[RawPluginDevicePrint]()
     comptime assert not CPUHALExtensions.has[RawPluginTensorMap]()
     comptime assert not CPUHALExtensions.has[RawPluginOccupancy]()
 

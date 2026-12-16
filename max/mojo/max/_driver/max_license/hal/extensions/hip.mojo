@@ -10,11 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-from std.collections import OptionalReg
-from std.ffi import OwnedDLHandle
-
-from ..plugins import OptionalGroup, load_optional
-from ..status import HALError
+from ..plugins import OptionalGroup
 from .completion_flag import (
     FlagCondition,
     FlagConditionSet,
@@ -22,51 +18,29 @@ from .completion_flag import (
     RawPluginCompletionFlagAddress,
     RawPluginCompletionFlagReset,
 )
-from .occupancy import RawPluginOccupancy
 from .host_register import RawPluginHostRegister
+from .occupancy import RawPluginOccupancy
 from .peer_access import RawPluginPeerAccess
 from .traits import (
     HALExtensions,
     SupportsHostPointerV1,
-    SupportsHostRegisterV1,
 )
 
 
 struct HIPHALExtensions(
     HALExtensions,
     SupportsHostPointerV1,
-    SupportsHostRegisterV1,
 ):
     """`HALExtensions` implementation for AMD HIP backends."""
 
-    comptime HostRegisterGroup = RawPluginHostRegister
     comptime FlagConditions = FlagConditionSet(
         FlagCondition.geq, FlagCondition.eq
     )
+    # TODO(DRIV-4): require peer access once a `Device`'s spec follows its
+    # loaded plugin.
     var peer_access: OptionalGroup[RawPluginPeerAccess]
     var completion_flag: OptionalGroup[RawPluginCompletionFlag]
     var completion_flag_reset: OptionalGroup[RawPluginCompletionFlagReset]
     var completion_flag_address: OptionalGroup[RawPluginCompletionFlagAddress]
     var occupancy: OptionalGroup[RawPluginOccupancy]
-    var _host_register: OptionalReg[RawPluginHostRegister]
-
-    def __init__(
-        out self, lib: OwnedDLHandle, so_path: StringSpan
-    ) raises HALError:
-        # TODO(DRIV-4): require peer access once a `Device`'s spec follows its
-        # loaded plugin.
-        self.peer_access = OptionalGroup[RawPluginPeerAccess](lib, so_path)
-        self.completion_flag = OptionalGroup[RawPluginCompletionFlag](
-            lib, so_path
-        )
-        self.completion_flag_reset = OptionalGroup[
-            RawPluginCompletionFlagReset
-        ](lib, so_path)
-        self.completion_flag_address = OptionalGroup[
-            RawPluginCompletionFlagAddress
-        ](lib, so_path)
-        self.occupancy = OptionalGroup[RawPluginOccupancy](lib, so_path)
-        self._host_register = load_optional[RawPluginHostRegister](lib, so_path)
-
-    def host_register(self) -> OptionalReg[Self.HostRegisterGroup]:
-        return self._host_register
+    var host_register: OptionalGroup[RawPluginHostRegister]
