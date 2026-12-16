@@ -223,6 +223,27 @@ dragonfly_py_test(
     ],
 )
 
+# Runs in presubmit: the only check of the op's workspace and operand order,
+# which the kernel tests bypass. Compiles its graph on a CPU executor and
+# replays it on the device.
+dragonfly_py_test(
+    name = "test_fused_token_sampling_with_dist_op",
+    srcs = ["test_fused_token_sampling_with_dist_op.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        requirement("numpy"),
+    ],
+)
+
 # Compiles its graphs on a CPU executor and replays them on the device.
 dragonfly_py_test(
     name = "test_cross_attention_ragged",
