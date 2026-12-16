@@ -373,7 +373,7 @@ well onto a shared API today. As extensions, they can ship without forcing a
 shared API on backends that don't fit it, and a common tensor type can
 graduate into the HAL later if enough backends converge. Backends come up
 quickly this way, while the shared API stays stable. TMA descriptor encoding
-(`SupportsTensorMapV1`) and occupancy queries (the `occupancy` group) are
+(the `tensor_map` group) and occupancy queries (the `occupancy` group) are
 extensions for this reason, so a plugin without them exports neither.
 
 #### Example: graph capture (proposed)

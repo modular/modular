@@ -32,7 +32,6 @@ from .traits import (
     SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
     SupportsHostRegisterV1,
-    SupportsTensorMapV1,
 )
 
 
@@ -42,11 +41,9 @@ struct CUDAHALExtensions(
     SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
     SupportsHostRegisterV1,
-    SupportsTensorMapV1,
 ):
     """`HALExtensions` implementation for NVIDIA CUDA backends."""
 
-    comptime TensorMapGroup = RawPluginTensorMap
     comptime FlagGroup = RawPluginCompletionFlag
     comptime ResetGroup = RawPluginCompletionFlagReset
     comptime AddressGroup = RawPluginCompletionFlagAddress
@@ -59,7 +56,7 @@ struct CUDAHALExtensions(
     var _flag_reset: OptionalReg[RawPluginCompletionFlagReset]
     var _flag_address: OptionalReg[RawPluginCompletionFlagAddress]
     var occupancy: OptionalGroup[RawPluginOccupancy]
-    var _tensor_map: OptionalReg[RawPluginTensorMap]
+    var tensor_map: OptionalGroup[RawPluginTensorMap]
     var _host_register: OptionalReg[RawPluginHostRegister]
 
     def __init__(
@@ -76,7 +73,7 @@ struct CUDAHALExtensions(
             lib, so_path
         )
         self.occupancy = OptionalGroup[RawPluginOccupancy](lib, so_path)
-        self._tensor_map = load_optional[RawPluginTensorMap](lib, so_path)
+        self.tensor_map = OptionalGroup[RawPluginTensorMap](lib, so_path)
         self._host_register = load_optional[RawPluginHostRegister](lib, so_path)
 
     def completion_flag(self) -> OptionalReg[Self.FlagGroup]:
@@ -87,9 +84,6 @@ struct CUDAHALExtensions(
 
     def completion_flag_address(self) -> OptionalReg[Self.AddressGroup]:
         return self._flag_address
-
-    def tensor_map(self) -> OptionalReg[Self.TensorMapGroup]:
-        return self._tensor_map
 
     def host_register(self) -> OptionalReg[Self.HostRegisterGroup]:
         return self._host_register

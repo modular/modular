@@ -30,7 +30,7 @@ from max._driver.max_license.hal.extensions.tensor_map import (
 from max._driver.max_license.hal.extensions.traits import (
     buffer_unsafe_host_ptr,
 )
-from max._driver.max_license.hal.plugins import ContextHandle, load_optional
+from max._driver.max_license.hal.plugins import load_optional
 from max.gpu.host._driver_handles import (
     _DeviceBufferPtr as _HALDeviceBufferPtr,
 )
@@ -805,7 +805,7 @@ struct DeviceBuffer[dtype: DType](
         # unsigned element types.
         self._tensor_map_group().encode_tiled(
             raw_driver[],
-            rebind[ContextHandle](ctx.handle()),
+            ctx.handle(),
             tensor_map,
             data_type,
             rank,
@@ -864,7 +864,7 @@ struct DeviceBuffer[dtype: DType](
         var raw_driver = ctx.raw_driver()
         self._tensor_map_group().encode_im2col(
             raw_driver[],
-            rebind[ContextHandle](ctx.handle()),
+            ctx.handle(),
             tensor_map,
             data_type,
             rank,
