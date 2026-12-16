@@ -1353,9 +1353,7 @@ def _residual_rmsnorm_call[
                 multiply_before_cast=multiply_before_cast,
             ](
                 i,
-                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
-                    in_dev[i].unsafe_ptr()
-                ),
+                in_tiles[i],
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                     out_dev[i].unsafe_ptr()
                 ),
