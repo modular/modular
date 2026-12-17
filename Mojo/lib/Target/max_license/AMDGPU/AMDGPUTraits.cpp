@@ -17,9 +17,9 @@
 
 namespace M::KGEN {
 
-const AMDGPUTraits &AMDGPUTraits::get() {
-  static const AMDGPUTraits instance;
-  return instance;
+const AMDGPUTraits &getAMDGPUTraits() {
+  static const AMDGPUTraits traits;
+  return traits;
 }
 
 std::optional<unsigned>

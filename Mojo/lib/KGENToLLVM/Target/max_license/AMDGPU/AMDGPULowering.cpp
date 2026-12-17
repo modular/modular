@@ -617,7 +617,7 @@ private:
 
 class AMDGPULowering final : public TargetLowering {
 public:
-  const TargetTraits *traits() const override { return &AMDGPUTraits::get(); }
+  const TargetTraits *traits() const override { return &getAMDGPUTraits(); }
 
   mlir::Type lowerKernelArgToMemory(mlir::Type type) const override {
     return lowerAggregateArgToMemory(type);
