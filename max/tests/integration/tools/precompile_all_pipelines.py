@@ -33,6 +33,7 @@ from multiprocessing.sharedctypes import Synchronized
 import click
 from create_pipelines import PIPELINE_ORACLES, GenericOracle, PipelineOracle
 from max.pipelines.modeling.config_enums import SupportedEncoding
+from max.support._host_cpu import process_cpu_count
 from max.tests.integration.accuracy.logit_verification.logit_verification_config import (
     LOGIT_VERIFICATION_CONFIG,
     DeviceKind,
@@ -85,17 +86,20 @@ def pin_worker_to_cpus(
     cpus_per_worker: int,
     num_workers: int,
 ) -> None:
-    """Pin this worker process to a dedicated CPU slice."""
+    """Pin this worker process to its slice of the CPUs the parent may use."""
     with counter.get_lock():
         wid = counter.value
         counter.value += 1
     # Modulo so recycled workers (max_tasks_per_child=1) reuse the same
     # CPU slots instead of going out of bounds.
     slot = wid % num_workers
-    start = slot * cpus_per_worker
-    end = start + cpus_per_worker
     try:
-        os.sched_setaffinity(0, range(start, end))
+        # A spawned worker inherits the parent's affinity, which a remote
+        # executor can set to any subset of the host's CPUs. With more workers
+        # than CPUs, the slices wrap and workers share CPUs.
+        allowed = sorted(os.sched_getaffinity(0))
+        start = slot * cpus_per_worker % len(allowed)
+        os.sched_setaffinity(0, allowed[start : start + cpus_per_worker])
     except (AttributeError, OSError) as e:
         logger.warning("CPU affinity pinning failed for worker %d: %s", wid, e)
 
@@ -265,7 +269,7 @@ def compile_models_in_parallel(
     Jobs that fail due to a BrokenProcessPool worker crash are retried
     individually to separate the root-cause failure from cascade victims.
     """
-    total_cpus = os.cpu_count() or 1
+    total_cpus = process_cpu_count()
     workers = min(num_concurrent, len(jobs)) if jobs else 1
     cpus_per_worker = max(1, total_cpus // workers)
     multiprocessing.set_start_method("spawn", force=True)
