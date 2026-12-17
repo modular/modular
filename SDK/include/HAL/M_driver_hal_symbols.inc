@@ -176,5 +176,9 @@ M_DRIVER_HAL_SYMBOL(vmm, memory_set_access)
 M_DRIVER_HAL_GROUP(allocation_range, 0)
 M_DRIVER_HAL_SYMBOL(allocation_range, memory_bytes_to_allocation_end)
 
+// M_driver_dmabuf.h
+M_DRIVER_HAL_GROUP(dmabuf_export, 0)
+M_DRIVER_HAL_SYMBOL(dmabuf_export, memory_export_dmabuf)
+
 #undef M_DRIVER_HAL_GROUP
 #undef M_DRIVER_HAL_SYMBOL

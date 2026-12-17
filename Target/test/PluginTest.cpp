@@ -2430,3 +2430,99 @@ TEST_F(DriverPluginVmmTest, BytesToAllocationEndStopsAtTheMapping) {
                                            &bytes),
             M_DRIVER_STATUS_INVALID_ARG);
 }
+
+TEST_F(DriverPluginDmaBufTest, ExportsAWholeAllocation) {
+  constexpr uint64_t size = 2 << 20;
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], size, &memory));
+  auto cleanup = llvm::scope_exit(
+      [&] { EXPECT_SUCCESS(memory_free_sync(contexts[0], memory)); });
+  int fd = -1;
+  ASSERT_SUCCESS(exportSpan(memory, 0, size, &fd));
+  expectDmaBufAndClose(fd, size);
+}
+
+TEST_F(DriverPluginDmaBufTest, ExportsAMappedSpanAcrossGranules) {
+  uint64_t granularity = 0;
+  M_driver_status_t queried =
+      vmm_group.present() ? memory_vmm_granularity(contexts[0], &granularity)
+                          : M_DRIVER_STATUS_UNSUPPORTED;
+  if (queried == M_DRIVER_STATUS_UNSUPPORTED)
+    GTEST_SKIP() << "plugin cannot map memory";
+  ASSERT_SUCCESS(queried);
+  M_driver_memory_t range = nullptr;
+  ASSERT_SUCCESS(memory_reserve(contexts[0], 2 * granularity, &range));
+  M_driver_physical_t granules[2] = {};
+  auto cleanup = llvm::scope_exit([&] {
+    for (uint64_t i = 0; i < 2; ++i) {
+      if (granules[i] == nullptr)
+        continue;
+      EXPECT_SUCCESS(
+          memory_unmap(contexts[0], range, i * granularity, granularity));
+      EXPECT_SUCCESS(memory_physical_release(contexts[0], granules[i]));
+    }
+    EXPECT_SUCCESS(memory_free_sync(contexts[0], range));
+  });
+  for (uint64_t i = 0; i < 2; ++i) {
+    ASSERT_SUCCESS(
+        memory_physical_create(contexts[0], granularity, &granules[i]));
+    ASSERT_SUCCESS(memory_map(contexts[0], range, i * granularity, granularity,
+                              granules[i]));
+  }
+  ASSERT_SUCCESS(memory_set_access(contexts[0], range, 0, 2 * granularity));
+
+  int fd = -1;
+  ASSERT_SUCCESS(exportSpan(range, granularity / 2, granularity, &fd));
+  expectDmaBufAndClose(fd, granularity);
+}
+
+TEST_F(DriverPluginDmaBufTest, RefusesSpansItCannotExport) {
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], 2 * page, &memory));
+  M_driver_memory_t pinned = nullptr;
+  ASSERT_SUCCESS(memory_alloc_pinned(contexts[0], page, &pinned));
+  auto cleanup = llvm::scope_exit([&] {
+    EXPECT_SUCCESS(memory_free_sync(contexts[0], memory));
+    EXPECT_SUCCESS(memory_free_pinned(contexts[0], pinned));
+  });
+  int fd = 7;
+  EXPECT_EQ(exportSpan(memory, 0, 0, &fd), M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(fd, -1);
+  EXPECT_EQ(exportSpan(memory, 256, page, &fd), M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(exportSpan(memory, 0, page + 256, &fd),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(exportSpan(memory, UINT64_MAX / page * page, page, &fd),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(exportSpan(pinned, 0, page, &fd), M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(fd, -1);
+
+  auto [host_register, host_unregister] = lookupHostRegister(soHandle);
+  if (host_register == nullptr)
+    return;
+  AlignedHostRange range;
+  ASSERT_NE(range.data, nullptr);
+  M_driver_memory_t registered = nullptr;
+  ASSERT_SUCCESS(
+      host_register(contexts[0], range.data, kHostRegisterBytes, &registered));
+  EXPECT_EQ(exportSpan(registered, 0, page, &fd), M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(fd, -1);
+  EXPECT_SUCCESS(host_unregister(contexts[0], registered));
+}
+
+TEST_F(DriverPluginDmaBufTest, NullArgs) {
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], page, &memory));
+  auto cleanup = llvm::scope_exit(
+      [&] { EXPECT_SUCCESS(memory_free_sync(contexts[0], memory)); });
+  M_driver_memory_view span{memory, 0, page};
+  M_driver_memory_view noMemory{nullptr, 0, page};
+  int fd = -1;
+  EXPECT_EQ(memory_export_dmabuf(nullptr, &span, &fd),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(memory_export_dmabuf(contexts[0], nullptr, &fd),
+            M_DRIVER_STATUS_BAD_MEMORY);
+  EXPECT_EQ(memory_export_dmabuf(contexts[0], &noMemory, &fd),
+            M_DRIVER_STATUS_BAD_MEMORY);
+  EXPECT_EQ(memory_export_dmabuf(contexts[0], &span, nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+}

@@ -816,6 +816,10 @@ public:
   ErrorOr<std::optional<size_t>>
   bytesToAllocationEnd(const DeviceBuffer &buffer, size_t offset);
 
+  /// Returns a dma-buf fd the caller owns, or nothing where the device cannot
+  /// export. `buffer` is page-aligned device memory that outlives every import.
+  ErrorOr<std::optional<int>> exportDmaBuf(const DeviceBuffer &buffer);
+
   /// Runs `handler` on a later poll, once the work enqueued so far completes.
   ErrorOrSuccess enqueueEventHandler(std::function<void()> handler);
   /// Runs the handlers whose work has completed, in enqueue order.

@@ -760,6 +760,22 @@ DeviceContext::bytesToAllocationEnd(const DeviceBuffer &buffer, size_t offset) {
   return static_cast<size_t>(bytes);
 }
 
+ErrorOr<std::optional<int>>
+DeviceContext::exportDmaBuf(const DeviceBuffer &buffer) {
+  if (device_->isVirtual())
+    return std::nullopt;
+  // Only a device box holds a plugin allocation the export can name.
+  if (buffer.isHost() || buffer.kind_ != DeviceBuffer::BoxKind::Device)
+    return Error("exportDmaBuf: the buffer must be device memory");
+  int32_t fd = -1;
+  if (const char *err =
+          MojoHAL_DeviceContext_exportDmaBuf(&fd, mojoCtx_, buffer.mojoBox_))
+    return takeError(err);
+  if (fd < 0)
+    return std::nullopt;
+  return fd;
+}
+
 ErrorOr<DeviceBufferRef>
 DeviceContext::memmapFile(const std::filesystem::path &filename) {
   if (device_->isVirtual())

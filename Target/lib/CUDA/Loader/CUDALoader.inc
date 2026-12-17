@@ -67,6 +67,7 @@ CUDA_FN(cuMemFree)
 CUDA_FN(cuMemHostRegister)
 CUDA_FN(cuMemHostUnregister)
 CUDA_FN(cuMemGetAddressRange)
+CUDA_FN(cuMemGetHandleForAddressRange)
 
 CUDA_FN(cuMemPoolSetAccess)
 

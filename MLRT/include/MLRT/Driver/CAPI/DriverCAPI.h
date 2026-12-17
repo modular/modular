@@ -911,7 +911,10 @@ M_DRIVER_API M_DriverStatus M_DriverBufferBytesToAllocationEnd(
 ///
 /// The buffer must be device memory that starts and ends on host page
 /// boundaries; anything else is `M_DRIVER_INVALID_ARGUMENT`. A device or
-/// platform that cannot export dma-bufs returns `M_DRIVER_NOT_SUPPORTED`.
+/// platform that cannot export dma-bufs returns `M_DRIVER_NOT_SUPPORTED`. HIP
+/// exports only whole allocations and fails part of one with
+/// `M_DRIVER_RUNTIME_ERROR`, since this layer cannot tell that from a driver
+/// failure.
 M_DRIVER_API M_DriverStatus
 M_DriverBufferExportDmaBuf(const M_DriverBuffer *buffer, int *fd);
 

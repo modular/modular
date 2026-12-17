@@ -19,6 +19,7 @@ from .completion_flag import (
     RawPluginCompletionFlagAddress,
     RawPluginCompletionFlagReset,
 )
+from .dmabuf_export import RawPluginDmabufExport
 from .host_register import RawPluginHostRegister
 from .occupancy import RawPluginOccupancy
 from .peer_access import RawPluginPeerAccess
@@ -43,6 +44,7 @@ struct CUDAHALExtensions(
     var completion_flag_reset: OptionalGroup[RawPluginCompletionFlagReset]
     var completion_flag_address: OptionalGroup[RawPluginCompletionFlagAddress]
     var occupancy: OptionalGroup[RawPluginOccupancy]
+    var dmabuf_export: OptionalGroup[RawPluginDmabufExport]
     var tensor_map: OptionalGroup[RawPluginTensorMap]
     var host_register: OptionalGroup[RawPluginHostRegister]
     var allocation_range: OptionalGroup[RawPluginAllocationRange]

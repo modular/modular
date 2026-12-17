@@ -99,6 +99,10 @@ const char *MojoHAL_DeviceContext_wrapHostMemory(MojoHALBufferBox **out_buf,
                                                  uint64_t byte_size);
 // Frees the box even when the unregister fails.
 const char *MojoHAL_HostRegisterBuffer_release(MojoHALBufferBox *buf);
+// Leaves `*out_fd` at -1, with no error, where the device cannot export.
+const char *MojoHAL_DeviceContext_exportDmaBuf(int32_t *out_fd,
+                                               MojoHALContextBox *ctx,
+                                               MojoHALBufferBox *buf);
 
 // ===-- Copies / memset -------------------------------------------------=== //
 

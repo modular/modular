@@ -1310,11 +1310,6 @@ M_DriverStatus M_DriverBufferExportDmaBuf(const M_DriverBuffer *buffer,
   if (buffer == nullptr || fd == nullptr || !buffer->buffer.getPointer())
     return fail(M_DRIVER_INVALID_ARGUMENT, "buffer or fd is null");
   *fd = -1;
-#if MODULAR_HAL_DEVICE_CONTEXT
-  return fail(M_DRIVER_NOT_SUPPORTED,
-              "M_DriverBufferExportDmaBuf is not available in a HAL device "
-              "context build");
-#else
   DeviceBuffer &memory = *buffer->buffer;
   const uintptr_t page = llvm::sys::Process::getPageSizeEstimate();
   if (memory.isHost() || reinterpret_cast<uintptr_t>(memory.ptr()) % page ||
@@ -1331,7 +1326,6 @@ M_DriverStatus M_DriverBufferExportDmaBuf(const M_DriverBuffer *buffer,
                 "dma-bufs");
   *fd = *exported.get();
   return succeed();
-#endif
 }
 
 //===----------------------------------------------------------------------===//

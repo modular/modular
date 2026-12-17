@@ -42,6 +42,7 @@ struct M_driver_device {
                              bool *out_can_access, const char **failedCall);
   M_driver_status_t peerProperty(const M_driver_device &peer,
                                  llvm::StringRef name, int64_t *value) const;
+  bool canExportDmaBuf();
 
   // A granularity of 0 means the device cannot map memory.
   struct Vmm {

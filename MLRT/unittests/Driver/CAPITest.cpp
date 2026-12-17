@@ -100,6 +100,30 @@ std::optional<unsigned> vendorStreamFlags(const M_DriverDevice *device,
   return flags;
 }
 
+bool hasApi(const M_DriverDevice *device, const char *name) {
+  char api[32] = {};
+  return M_DriverDeviceApi(device, api, sizeof(api)) != 0 &&
+         std::strcmp(api, name) == 0;
+}
+
+/// CI's CUDA devices, and its HIP devices in a HAL build, always export.
+bool mustExportDmaBufs(const M_DriverDevice *device) {
+  return hasApi(device, "cuda") ||
+         (MODULAR_HAL_DEVICE_CONTEXT && hasApi(device, "hip"));
+}
+
+void expectDmaBufAndClose(int fd, uint64_t size) {
+  ASSERT_GE(fd, 0);
+  char link[64];
+  std::snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+  char target[256] = {};
+  ASSERT_GT(readlink(link, target, sizeof(target) - 1), 0);
+  EXPECT_NE(std::strstr(target, "dmabuf"), nullptr) << target;
+  // A dma-buf reports its size through lseek(SEEK_END).
+  EXPECT_EQ(lseek(fd, 0, SEEK_END), static_cast<off_t>(size));
+  EXPECT_EQ(close(fd), 0);
+}
+
 } // namespace
 
 //===----------------------------------------------------------------------===//
@@ -766,14 +790,17 @@ TEST(DriverCApi, BufferExportsAPageAlignedRangeAsADmaBuf) {
       << lastError();
   int fd = -1;
   const M_DriverStatus status = M_DriverBufferExportDmaBuf(range.get(), &fd);
-  if (status == M_DRIVER_NOT_SUPPORTED)
-    GTEST_SKIP() << lastError();
-  ASSERT_EQ(status, M_DRIVER_OK) << lastError();
-  ASSERT_GE(fd, 0);
-  // A dma-buf reports its size through lseek(SEEK_END).
-  EXPECT_EQ(lseek(fd, 0, SEEK_END), static_cast<off_t>(page));
-  EXPECT_EQ(close(fd), 0);
+  if (MODULAR_HAL_DEVICE_CONTEXT && hasApi(device.get(), "hip")) {
+    // HIP exports only whole allocations.
+    EXPECT_EQ(status, M_DRIVER_RUNTIME_ERROR) << lastError();
+    EXPECT_EQ(fd, -1);
+  } else if (status != M_DRIVER_NOT_SUPPORTED ||
+             mustExportDmaBufs(device.get())) {
+    ASSERT_EQ(status, M_DRIVER_OK) << lastError();
+    ASSERT_NO_FATAL_FAILURE(expectDmaBufAndClose(fd, page));
+  }
 
+  fd = -1;
   BufferHandle misaligned;
   ASSERT_EQ(M_DriverBufferFromPointer(
                 device.get(), reinterpret_cast<void *>(aligned + 256), page,
@@ -812,14 +839,35 @@ TEST(DriverCApi, BufferExportRefusesWhatItCannotExport) {
                                    pinned.receive()),
             M_DRIVER_OK)
       << lastError();
-#if MODULAR_HAL_DEVICE_CONTEXT
-  EXPECT_EQ(M_DriverBufferExportDmaBuf(pinned.get(), &fd),
-            M_DRIVER_NOT_SUPPORTED);
-#else
   EXPECT_EQ(M_DriverBufferExportDmaBuf(pinned.get(), &fd),
             M_DRIVER_INVALID_ARGUMENT);
-#endif
   EXPECT_EQ(fd, -1);
+}
+
+TEST(DriverCApi, BufferExportsAWholeAllocationAsADmaBuf) {
+  if (M_DriverAcceleratorCount() == 0)
+    GTEST_SKIP() << "no accelerator on this host";
+  DeviceHandle device;
+  ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, device.receive()), M_DRIVER_OK)
+      << lastError();
+  constexpr uint64_t size = 2 << 20;
+  BufferHandle allocation;
+  ASSERT_EQ(M_DriverBufferAllocate(device.get(), size, /*pinned_host=*/false,
+                                   allocation.receive()),
+            M_DRIVER_OK)
+      << lastError();
+  void *address = nullptr;
+  ASSERT_EQ(M_DriverBufferPointer(allocation.get(), &address), M_DRIVER_OK);
+  if (reinterpret_cast<uintptr_t>(address) % sysconf(_SC_PAGESIZE))
+    GTEST_SKIP() << "the allocator placed the buffer off a page boundary";
+
+  int fd = -1;
+  const M_DriverStatus status =
+      M_DriverBufferExportDmaBuf(allocation.get(), &fd);
+  if (status == M_DRIVER_NOT_SUPPORTED && !mustExportDmaBufs(device.get()))
+    GTEST_SKIP() << lastError();
+  ASSERT_EQ(status, M_DRIVER_OK) << lastError();
+  ASSERT_NO_FATAL_FAILURE(expectDmaBufAndClose(fd, size));
 }
 
 TEST(DriverCApi, BorrowedBufferNeverFreesTheCallersMemory) {

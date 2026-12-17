@@ -35,6 +35,7 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_TRUE(completion_flag_address_group.present());
   EXPECT_TRUE(vmm_group.present());
   EXPECT_TRUE(allocation_range_group.present());
+  EXPECT_TRUE(dmabuf_export_group.present());
 }
 
 TEST_F(DriverPluginTest, CustomStatusMessage) {
@@ -432,4 +433,32 @@ TEST_F(DriverPluginContextTest, BytesToAllocationEndIsTheBuffersEnd) {
       EXPECT_EQ(bytes, size - offset) << "offset " << offset;
     }
   }
+}
+
+// CUDA only: HIP exports only whole allocations.
+TEST_F(DriverPluginDmaBufTest, ExportsASpanOfAnAllocation) {
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], 4 * page, &memory));
+  auto cleanup = llvm::scope_exit(
+      [&] { EXPECT_SUCCESS(memory_free_sync(contexts[0], memory)); });
+  int fd = -1;
+  ASSERT_SUCCESS(exportSpan(memory, page, 2 * page, &fd));
+  expectDmaBufAndClose(fd, 2 * page);
+}
+
+TEST_F(DriverPluginDmaBufTest, ExportsAQueueAllocationOnlyFromItsStart) {
+  constexpr uint64_t size = 2 << 20;
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_async(queues[0], size, &memory));
+  auto cleanup = llvm::scope_exit([&] {
+    EXPECT_SUCCESS(memory_free_async(queues[0], memory));
+    EXPECT_SUCCESS(queue_synchronize(queues[0]));
+  });
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  int fd = -1;
+  ASSERT_SUCCESS(exportSpan(memory, 0, size / 2, &fd));
+  expectDmaBufAndClose(fd, size / 2);
+  fd = 7;
+  EXPECT_NE(exportSpan(memory, page, page, &fd), M_DRIVER_STATUS_SUCCESS);
+  EXPECT_EQ(fd, -1);
 }

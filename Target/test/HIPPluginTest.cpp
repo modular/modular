@@ -39,6 +39,7 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_TRUE(completion_flag_address_group.present());
   EXPECT_FALSE(vmm_group.present());
   EXPECT_TRUE(allocation_range_group.present());
+  EXPECT_TRUE(dmabuf_export_group.present());
 }
 
 TEST_F(DriverPluginTest, CustomStatusMessage) {
@@ -391,4 +392,18 @@ TEST_F(DriverPluginContextTest, BytesToAllocationEndIsTheBuffersEnd) {
       EXPECT_EQ(bytes, size - offset) << "offset " << offset;
     }
   }
+}
+
+// ROCm exports the whole allocation, which shares more than the span.
+TEST_F(DriverPluginDmaBufTest, RefusesASpanOfAnAllocation) {
+  constexpr uint64_t size = 2 << 20;
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], size, &memory));
+  auto cleanup = llvm::scope_exit(
+      [&] { EXPECT_SUCCESS(memory_free_sync(contexts[0], memory)); });
+  int fd = 7;
+  EXPECT_EQ(exportSpan(memory, 0, size - page, &fd),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(exportSpan(memory, page, page, &fd), M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(fd, -1);
 }

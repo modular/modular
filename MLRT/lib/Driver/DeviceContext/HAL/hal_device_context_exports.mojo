@@ -62,10 +62,17 @@ from max._driver.max_license.hal.extensions.traits import try_extension
 from max._driver.max_license.hal.extensions.allocation_range import (
     RawPluginAllocationRange,
 )
+from max._driver.max_license.hal.extensions.dmabuf_export import (
+    RawPluginDmabufExport,
+)
 from max._driver.max_license.hal.extensions.host_register import (
     RawPluginHostRegister,
 )
-from max._driver.max_license.hal.plugins import MemoryHandle
+from max._driver.max_license.hal.plugins import (
+    M_driver_memory_view,
+    MemoryHandle,
+)
+from max._driver.max_license.hal.status import STATUS_UNSUPPORTED
 from max.gpu.host import (
     _CString,
     DeviceAttribute,
@@ -1003,6 +1010,45 @@ def MojoHAL_HostRegisterBuffer_release(
             return _err_cstr(String(e))
     else:
         return _unsupported_cstr("host_register_release")
+
+
+@export
+def MojoHAL_DeviceContext_exportDmaBuf(
+    out_fd: _OutPtr[Int32],
+    ctx: _DeviceContextBoxPtr,
+    buf: _DeviceBufferBoxPtr,
+) abi(.c) -> _CString[]:
+    comptime assert not use_legacy_backend(), "HAL backend only"
+    out_fd[] = -1
+    comptime if try_default_accelerator_succeeds():
+        # Another target's device, such as the host CPU, cannot export.
+        if ctx[].api() != DeviceContext[]._default_api():
+            return None
+        var hal: DeviceContext[]._HAL
+        try:
+            hal = DeviceContext[](try_cast_target=ctx[]).unwrap_hal()
+        except e:
+            return _err_cstr(String(e))
+        comptime Ext = type_of(hal._context[].extensions())
+        comptime if Ext.has[RawPluginDmabufExport]():
+            ref hal_ctx = hal._context[]
+            if case .some(group) = try_extension[RawPluginDmabufExport](
+                hal_ctx.extensions()
+            ):
+                var hal_buf = buf[].unwrap_hal()
+                ref memory = hal_buf._inner[]._buffer
+                try:
+                    out_fd[] = group.export_dmabuf(
+                        hal_ctx.raw_driver()[],
+                        hal_ctx.handle(),
+                        M_driver_memory_view(
+                            memory._core._handle, 0, memory._core.byte_size
+                        ),
+                    )
+                except e:
+                    if e.status != STATUS_UNSUPPORTED:
+                        return _err_cstr(String(e))
+    return None
 
 
 # ===---------------------------------------------------------------------=== #

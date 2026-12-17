@@ -20,6 +20,7 @@
 #include "M_driver_context.h"
 #include "M_driver_device.h"
 #include "M_driver_device_print.h"
+#include "M_driver_dmabuf.h"
 #include "M_driver_driver.h"
 #include "M_driver_event.h"
 #include "M_driver_flag.h"

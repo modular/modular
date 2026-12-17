@@ -99,6 +99,14 @@ M_driver_status_t M_driver_device::peerProperty(const M_driver_device &peer,
   return M_DRIVER_STATUS_SUCCESS;
 }
 
+bool M_driver_device::canExportDmaBuf() {
+  int supported = 0;
+  return driver.rawCuda.cuDeviceGetAttribute(
+             &supported, CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED, deviceId) ==
+             CUDA_SUCCESS &&
+         supported != 0;
+}
+
 M_driver_status_t M_driver_device::property(llvm::StringRef name, void *value) {
   if (name.empty() || value == nullptr)
     return M_DRIVER_STATUS_INVALID_ARG;

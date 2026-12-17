@@ -100,6 +100,10 @@ struct HIPApi {
   // fall back to the older version.
   hipError_t (*getDeviceProperties)(hipDeviceProp_t *, int) = nullptr;
 
+  // Null before ROCm 7.0, which added dma-buf export; only export degrades.
+  decltype(&::hipMemGetHandleForAddressRange) memGetHandleForAddressRange =
+      nullptr;
+
   // HIPApi owns the dlopen handle; copying would produce two owners that both
   // call dlclose on destruction.
   HIPApi(const HIPApi &) = delete;
@@ -140,6 +144,9 @@ struct HIPApi {
       api.getDeviceProperties =
           reinterpret_cast<decltype(api.getDeviceProperties)>(
               dlsym(lib, "hipGetDeviceProperties"));
+    api.memGetHandleForAddressRange =
+        reinterpret_cast<decltype(api.memGetHandleForAddressRange)>(
+            dlsym(lib, "hipMemGetHandleForAddressRange"));
 
     return api;
   }

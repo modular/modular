@@ -37,6 +37,9 @@ from max._driver.max_license.hal.extensions.cuda import CUDAHALExtensions
 from max._driver.max_license.hal.extensions.device_print import (
     RawPluginDevicePrint,
 )
+from max._driver.max_license.hal.extensions.dmabuf_export import (
+    RawPluginDmabufExport,
+)
 from max._driver.max_license.hal.extensions.hip import HIPHALExtensions
 from max._driver.max_license.hal.extensions.host_register import (
     RawPluginHostRegister,
@@ -105,6 +108,7 @@ def _bound_entries() -> Set[String]:
     _add_bindings[RawPluginDevicePrint](entries)
     _add_bindings[RawPluginVmm](entries)
     _add_bindings[RawPluginAllocationRange](entries)
+    _add_bindings[RawPluginDmabufExport](entries)
     return entries^
 
 
@@ -280,6 +284,10 @@ def test_extension_sets_load_their_plugins_optional_groups() raises:
     comptime assert MetalHALExtensions.has[RawPluginDevicePrint]()
     comptime assert not CPUHALExtensions.has[RawPluginTensorMap]()
     comptime assert not CPUHALExtensions.has[RawPluginOccupancy]()
+    comptime assert CUDAHALExtensions.has[RawPluginDmabufExport]()
+    comptime assert HIPHALExtensions.has[RawPluginDmabufExport]()
+    comptime assert not MetalHALExtensions.has[RawPluginDmabufExport]()
+    comptime assert not CPUHALExtensions.has[RawPluginDmabufExport]()
 
 
 def main() raises:
