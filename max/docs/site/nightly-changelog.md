@@ -10,6 +10,12 @@ This version is still a work in progress.
 
 ## Models
 
+- DeepSeek-V4.1 now accepts every `reasoning_effort` name, mapped onto its
+  three levels the way DeepSeek's API maps them: `minimal` to `low`, `medium`
+  and `xhigh` to `high`, and `ultra` to `max`. Before, `medium` and `minimal`
+  were refused. A value the model does not accept now gets a 400 that names
+  `reasoning_effort` and lists the accepted values.
+
 - GPT-OSS is now served by the ModuleV3 `gpt_oss_modulev3` architecture. It
   supports bfloat16 and float16; the MXFP4 (`float4_e2m1fnx2`) encoding of the
   `openai/gpt-oss-20b` and `openai/gpt-oss-120b` checkpoints is no longer

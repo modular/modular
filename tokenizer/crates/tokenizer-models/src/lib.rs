@@ -107,14 +107,22 @@ impl EncoderError {
     /// would hide behind a client error.
     ///
     /// A rejection also records the template's message for
-    /// [`take_template_rejection`], since the error code cannot carry it.
+    /// [`take_request_rejection`], since the error code cannot carry it.
     pub(crate) fn from_render(err: &minijinja::Error) -> Self {
         if err.kind() == minijinja::ErrorKind::InvalidOperation {
-            TEMPLATE_REJECTION.set(err.detail().map(str::to_owned));
+            REQUEST_REJECTION.set(err.detail().map(str::to_owned));
             EncoderError::InvalidRequest
         } else {
             EncoderError::EncodeFailed
         }
+    }
+
+    /// Refuses a request from a hand-written renderer and records `reason`
+    /// for [`take_request_rejection`], as [`Self::from_render`] does for a
+    /// template's own `raise_exception`.
+    pub(crate) fn reject(reason: impl std::fmt::Display) -> i32 {
+        REQUEST_REJECTION.set(Some(reason.to_string()));
+        EncoderError::InvalidRequest.to_code()
     }
 
     /// Error codes consumed by native request adapters.
@@ -127,13 +135,14 @@ impl EncoderError {
 }
 
 thread_local! {
-    static TEMPLATE_REJECTION: Cell<Option<String>> = const { Cell::new(None) };
+    static REQUEST_REJECTION: Cell<Option<String>> = const { Cell::new(None) };
 }
 
-/// Takes the message of the last chat template rejection on this thread, so a
-/// caller holding code 5 from an encode it just ran can tell the client why.
-pub fn take_template_rejection() -> Option<String> {
-    TEMPLATE_REJECTION.take()
+/// Takes the message of the last request rejection on this thread, from a chat
+/// template or a hand-written renderer, so a caller holding code 5 from an
+/// encode it just ran can tell the client why.
+pub fn take_request_rejection() -> Option<String> {
+    REQUEST_REJECTION.take()
 }
 
 #[cfg(test)]

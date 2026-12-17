@@ -346,8 +346,8 @@ impl FamilyTokenizer {
 pub enum ChatEncodeError {
     /// A message the encoder cannot read: the request's fault.
     Malformed(String),
-    /// An encode error code: 5 when the chat template refused the request
-    /// (see [`crate::take_template_rejection`]), 3 for a failure of ours.
+    /// An encode error code: 5 when the request was refused (see
+    /// [`crate::take_request_rejection`]), 3 for a failure of ours.
     Code(i32),
 }
 

@@ -34,7 +34,7 @@ OUT = Path(__file__).resolve().parents[2] / "crates/tokenizer-models/testdata"
 ABSENT = object()
 THINKING = [ABSENT, True, False, None, 0, "x"]
 ENABLE_THINKING = [ABSENT, True, False]
-EFFORT = [ABSENT, "none", "low", "high", "max", 50]
+EFFORT = [ABSENT, "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "brutal", 50]
 THINKING_MODE = [ABSENT, "thinking", "chat", "enabled", "disabled"]
 
 

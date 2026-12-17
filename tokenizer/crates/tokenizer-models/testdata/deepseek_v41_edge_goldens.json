@@ -3273,7 +3273,46 @@
       "kwargs": {
         "reasoning_effort": "medium"
       },
-      "ref_error": "AssertionError"
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>First<｜Assistant｜></think>Answer<｜end▁of▁sentence｜><｜User｜>Second<｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        2402,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        10318,
+        128804,
+        128822,
+        7805,
+        1,
+        128803,
+        18653,
+        128804,
+        128821
+      ]
     },
     {
       "name": "effort_thinking_'minimal'",
@@ -3298,7 +3337,46 @@
       "kwargs": {
         "reasoning_effort": "minimal"
       },
-      "ref_error": "AssertionError"
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 50 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>First<｜Assistant｜></think>Answer<｜end▁of▁sentence｜><｜User｜>Second<｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        1328,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        10318,
+        128804,
+        128822,
+        7805,
+        1,
+        128803,
+        18653,
+        128804,
+        128821
+      ]
     },
     {
       "name": "effort_thinking_'xhigh'",
@@ -3363,6 +3441,95 @@
         128804,
         128821
       ]
+    },
+    {
+      "name": "effort_thinking_'ultra'",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "First"
+        },
+        {
+          "role": "assistant",
+          "content": "Answer",
+          "reasoning_content": "Earlier thought"
+        },
+        {
+          "role": "user",
+          "content": "Second"
+        }
+      ],
+      "tools": null,
+      "add_generation_prompt": true,
+      "kwargs": {
+        "reasoning_effort": "ultra"
+      },
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 100 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>First<｜Assistant｜></think>Answer<｜end▁of▁sentence｜><｜User｜>Second<｜Assistant｜><think>",
+      "ref_ids": [
+        0,
+        128799,
+        77666,
+        288,
+        9504,
+        482,
+        28,
+        223,
+        1457,
+        343,
+        16801,
+        223,
+        19,
+        15,
+        1457,
+        14,
+        270,
+        4077,
+        270,
+        1990,
+        14,
+        270,
+        850,
+        15146,
+        270,
+        22805,
+        868,
+        128803,
+        10318,
+        128804,
+        128822,
+        7805,
+        1,
+        128803,
+        18653,
+        128804,
+        128821
+      ]
+    },
+    {
+      "name": "effort_thinking_'brutal'",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "First"
+        },
+        {
+          "role": "assistant",
+          "content": "Answer",
+          "reasoning_content": "Earlier thought"
+        },
+        {
+          "role": "user",
+          "content": "Second"
+        }
+      ],
+      "tools": null,
+      "add_generation_prompt": true,
+      "kwargs": {
+        "reasoning_effort": "brutal"
+      },
+      "ref_error": "AssertionError"
     },
     {
       "name": "effort_thinking_'HIGH'",
@@ -5203,7 +5370,20 @@
         "thinking": false,
         "reasoning_effort": "medium"
       },
-      "ref_error": "AssertionError"
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜User｜>First<｜Assistant｜></think>Answer<｜end▁of▁sentence｜><｜User｜>Second<｜Assistant｜></think>",
+      "ref_ids": [
+        0,
+        128803,
+        10318,
+        128804,
+        128822,
+        7805,
+        1,
+        128803,
+        18653,
+        128804,
+        128822
+      ]
     },
     {
       "name": "effort_chat_'minimal'",
@@ -5229,7 +5409,20 @@
         "thinking": false,
         "reasoning_effort": "minimal"
       },
-      "ref_error": "AssertionError"
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜User｜>First<｜Assistant｜></think>Answer<｜end▁of▁sentence｜><｜User｜>Second<｜Assistant｜></think>",
+      "ref_ids": [
+        0,
+        128803,
+        10318,
+        128804,
+        128822,
+        7805,
+        1,
+        128803,
+        18653,
+        128804,
+        128822
+      ]
     },
     {
       "name": "effort_chat_'xhigh'",
@@ -5269,6 +5462,71 @@
         128804,
         128822
       ]
+    },
+    {
+      "name": "effort_chat_'ultra'",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "First"
+        },
+        {
+          "role": "assistant",
+          "content": "Answer",
+          "reasoning_content": "Earlier thought"
+        },
+        {
+          "role": "user",
+          "content": "Second"
+        }
+      ],
+      "tools": null,
+      "add_generation_prompt": true,
+      "kwargs": {
+        "thinking": false,
+        "reasoning_effort": "ultra"
+      },
+      "ref_prompt": "<｜begin▁of▁sentence｜><｜User｜>First<｜Assistant｜></think>Answer<｜end▁of▁sentence｜><｜User｜>Second<｜Assistant｜></think>",
+      "ref_ids": [
+        0,
+        128803,
+        10318,
+        128804,
+        128822,
+        7805,
+        1,
+        128803,
+        18653,
+        128804,
+        128822
+      ]
+    },
+    {
+      "name": "effort_chat_'brutal'",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "First"
+        },
+        {
+          "role": "assistant",
+          "content": "Answer",
+          "reasoning_content": "Earlier thought"
+        },
+        {
+          "role": "user",
+          "content": "Second"
+        }
+      ],
+      "tools": null,
+      "add_generation_prompt": true,
+      "kwargs": {
+        "thinking": false,
+        "reasoning_effort": "brutal"
+      },
+      "ref_error": "AssertionError"
     },
     {
       "name": "effort_chat_'HIGH'",

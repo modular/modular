@@ -29,7 +29,7 @@ use serde_json::{Map, Value};
 use tokenizer_models::cache::Config;
 use tokenizer_models::dispatch::{ChatEncodeError, FamilyTokenizer};
 use tokenizer_models::incremental::{IncrementalDecoder, StreamDecode};
-use tokenizer_models::take_template_rejection;
+use tokenizer_models::take_request_rejection;
 
 use crate::workers::stream_metadata::StreamMetadata;
 use crate::workers::{artifact_tokenizer, constraint_policy};
@@ -189,7 +189,7 @@ impl RustTokenizer {
                 ChatEncodeError::Malformed(message) => invalid_request(message),
                 // Read here, on the thread the template ran on.
                 ChatEncodeError::Code(5) => invalid_request(
-                    take_template_rejection()
+                    take_request_rejection()
                         .unwrap_or_else(|| "the chat template refused the request".to_owned()),
                 ),
                 ChatEncodeError::Code(code) => {
