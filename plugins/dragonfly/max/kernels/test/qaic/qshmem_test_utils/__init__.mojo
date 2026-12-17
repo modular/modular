@@ -22,9 +22,9 @@ test.
 
 from std.math import align_down
 
-from max.gpu.host import DeviceBuffer, DeviceContext, DeviceContextArray
+from max.gpu.host import DeviceBuffer, DeviceContextArray
 
-from qaic_max import NPUExecutionConfiguration
+from qaic_max import NPUExecutionConfiguration, DeviceContext
 from qaic_max._qaic_target_info import default_qaic_accelerator
 
 from qaic_max.target import npu_thread_idx
