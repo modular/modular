@@ -70,7 +70,7 @@ from nn.attention.gpu.mha import (
     MHADecodeDispatchMetadata,
     flash_attention as gpu_flash_attention,
 )
-from nn.attention.gpu.nvidia.common import (
+from nn.attention.mha_utils import (
     ImmutTileTensor1D,
     immut_tile_tensor_1d,
 )

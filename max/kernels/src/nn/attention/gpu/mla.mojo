@@ -33,7 +33,7 @@ from std.sys import (
     is_amd_gpu,
 )
 
-from nn.attention.gpu.nvidia.common import ImmutTileTensor1D
+from nn.attention.mha_utils import ImmutTileTensor1D
 from nn.attention.gpu.mha import mha_splitk_reduce
 from nn.attention.gpu.mha_decode_partition_heuristic import (
     AMD_MLA_BF16_DECODE_BLOCK_M,

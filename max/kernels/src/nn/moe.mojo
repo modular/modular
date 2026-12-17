@@ -17,7 +17,7 @@ from std.math.uutils import udivmod, umod
 from std.memory import unsafe_stack_allocation
 
 from std.atomic import Atomic, Ordering
-from shmem.ep_comm import BLOCK_SCOPE
+from max.gpu.sync import BLOCK_SCOPE
 from std.sys import simd_width_of
 from std.sys._assembly import inlined_assembly
 from std.sys.info import align_of, is_amd_gpu, is_nvidia_gpu, size_of

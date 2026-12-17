@@ -35,7 +35,7 @@ from std.sys import align_of, is_nvidia_gpu, size_of
 from std.bit import count_trailing_zeros, pop_count
 
 from std.atomic import Atomic, Ordering
-from shmem.ep_comm import BLOCK_SCOPE
+from max.gpu.sync import BLOCK_SCOPE
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
     WARP_SIZE,

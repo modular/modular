@@ -46,7 +46,7 @@ from linalg.utils import (
 )
 
 from nn.conv.gpu.amd.amd_4wave_conv import amd_4wave_conv
-from nn.conv.gpu.nvidia.sm100.conv_config import Conv2dProblemShape
+from nn.conv.conv_utils import Conv2dProblemShape
 
 
 # ----------------------------------------------------------------------

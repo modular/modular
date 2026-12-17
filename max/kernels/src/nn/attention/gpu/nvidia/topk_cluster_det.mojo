@@ -80,7 +80,7 @@ from std.math import ceildiv
 from std.memory import bitcast, unsafe_stack_allocation
 from std.utils.static_tuple import StaticTuple
 
-from shmem.ep_comm import BLOCK_SCOPE
+from max.gpu.sync import BLOCK_SCOPE
 
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,

@@ -76,7 +76,7 @@ from nn.kv_cache_ragged import (
     generic_fused_qkv_matmul_kv_cache_paged_ragged_scale_float4,
 )
 from nn.attention.gpu.mha import flash_attention, flash_attention_ragged
-from nn.attention.gpu.nvidia.common import (
+from nn.attention.mha_utils import (
     ImmutTileTensor1D,
     immut_tile_tensor_1d,
 )
