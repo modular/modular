@@ -13,13 +13,15 @@
 
 from layout.atoms import (
     INDEX_LANE,
-    INDEX_VALUE,
-    INDEX_WARP,
+    INDEX_MODES,
+    MODE_LANE,
+    MODE_WARP,
     TMEM_LANE,
     AddressEncoding,
     registers_map,
     vector_map,
 )
+from layout.coord import DynamicCoord
 from layout.bit_layout import BitLayout, bit, bits
 from layout.atoms.tmem import TMemLoad, TMemStore, tmem_32x32b_map
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
@@ -68,6 +70,16 @@ def test_equality_and_write() raises:
     assert_equal(String(m), "{0: 0x2, 1: 0x4, 5: x}")
 
 
+def _point(
+    value: Int, lane: Int = 0, warp: Int = 0
+) -> DynamicCoord[.int64, INDEX_MODES]:
+    var c = Array[Int64, INDEX_MODES](fill=0)
+    c[0] = Int64(value)
+    c[MODE_LANE] = Int64(lane)
+    c[MODE_WARP] = Int64(warp)
+    return {c}
+
+
 def test_tmem_32x32b_map() raises:
     # Thread l of warp w, value v is TMEM lane 32 (w % 4) + l, column v.
     comptime m = tmem_32x32b_map(16)
@@ -75,15 +87,10 @@ def test_tmem_32x32b_map() raises:
     for warp in range(4):
         for lane in range(32):
             for v in range(16):
-                var index = (
-                    (UInt64(warp) << UInt64(INDEX_WARP))
-                    | (UInt64(lane) << UInt64(INDEX_LANE))
-                    | UInt64(v)
-                )
-                var tmem_lane = UInt64(32 * warp + lane)
+                var tmem_lane = 32 * warp + lane
                 assert_equal(
-                    m.fixed(index),
-                    (tmem_lane << UInt64(TMEM_LANE)) | UInt64(v),
+                    Int(m.index(_point(v, lane, warp))),
+                    (tmem_lane << TMEM_LANE) | v,
                 )
     assert_equal(m.avoid, bits(TMEM_LANE + 5, 2))
     comptime load_reads_it = TMemLoad[.float32, 16].mem_map == m
@@ -95,8 +102,12 @@ def test_tmem_32x32b_map() raises:
 def test_registers_map_fixes_lanes() raises:
     comptime m = registers_map(16, 32)
     assert_true(m.encoding == AddressEncoding.REGISTERS)
-    assert_equal(m.fixed.dom, bits(INDEX_VALUE, 4) | bits(INDEX_LANE, 5))
-    assert_equal(m.free(m.fixed.dom), UInt64(0))
+    assert_equal(m.extent(0), 16)
+    assert_equal(m.stride(0), 1)
+    assert_equal(m.extent(1), 1)
+    assert_equal(m.extent(MODE_LANE), 32)
+    assert_equal(m.stride(MODE_LANE), 1 << INDEX_LANE)
+    assert_equal(m.extent(MODE_WARP), 1)
     comptime load_writes_it = TMemLoad[.float32, 16].reg_map == m
     assert_true(load_writes_it)
 
@@ -104,17 +115,20 @@ def test_registers_map_fixes_lanes() raises:
 def test_vector_map_frees_lanes() raises:
     comptime m = vector_map(4, 2)
     assert_true(m.encoding == AddressEncoding.BYTES)
-    assert_equal(m.fixed(UInt64(3)), UInt64(6))
-    assert_equal(m.free(bits(INDEX_LANE, 5) | 3), bits(INDEX_LANE, 5))
+    assert_equal(m.extent(0), 4)
+    assert_equal(m.stride(0), 2)
+    assert_equal(m.extent(MODE_LANE), 1)
+    assert_equal(m.extent(MODE_WARP), 1)
     assert_equal(m.avoid, UInt64(7))
 
 
-def test_large_transfer_keeps_clear_of_lanes() raises:
-    # A 4 MiB transfer of bytes needs 22 value bits, below the lane field.
+def test_large_transfer_is_one_value_mode() raises:
+    # A 4 MiB transfer of bytes is one value mode; the lanes stay free.
     comptime m = vector_map(1 << 22, 1)
-    assert_equal(m.fixed.dom, bits(INDEX_VALUE, 22))
-    assert_equal(m.fixed.dom & bits(INDEX_LANE, 5), UInt64(0))
-    assert_equal(m.fixed(UInt64((1 << 22) - 1)), UInt64((1 << 22) - 1))
+    assert_equal(m.extent(0), 1 << 22)
+    assert_equal(m.stride(0), 1)
+    assert_equal(m.extent(MODE_LANE), 1)
+    assert_equal(Int(m.index(_point((1 << 22) - 1))), (1 << 22) - 1)
 
 
 def test_tmem_atom_shape() raises:

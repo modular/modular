@@ -17,18 +17,18 @@ An atom issues one instruction. A data atom moves or computes elements and
 describes its operands so that code above it can check and arrange them.
 Each operand has an engine, the kind of storage it lives in, and an
 `OperandMap`: the part of the instruction's index map that the hardware
-fixes, from index bits to address bits in the operand's `AddressEncoding`.
-The index bits encode one element of one issue as the threads that issue it
-see it: bits from `INDEX_VALUE` pick the element within one thread's part,
-bits from `INDEX_LANE` the thread within its warp, and bits from
-`INDEX_WARP` the warp.
+fixes, an integer `Layout` from an index coordinate to an address in the
+operand's `AddressEncoding`. The index coordinate names one element of one
+issue as the threads that issue it see it: `VALUE_MODES` value modes pick the
+element within one thread's part, `MODE_LANE` the thread within its warp, and
+`MODE_WARP` the warp.
 
 An operand map says nothing about the tensor in that storage. A tensor's
 layout places logical coordinates at addresses; combining that placement
 with an atom's maps gives the fragment each thread holds, and is the work of
-the libraries built on top. Index bits a map leaves out are free: the
-caller's addresses decide where they go, as long as they keep clear of the
-map's `avoid` bits.
+the libraries built on top. A lane or warp mode a map leaves at extent 1 is
+free: the caller's addresses decide where those threads go, as long as they
+keep clear of the map's `avoid` bits.
 
 Orchestration is not an atom's job: tiling operands into issues, choosing
 which threads issue, partitioning tiles among them, and completing
@@ -92,28 +92,30 @@ from layout.atoms import Arrives, Counted, Grouped, Handled, SealsToBarrier
 from layout.atoms import BarrierPhase
 from layout.atoms import commit_batch, wait_batches, wait_issues
 from layout.atoms import OperandMap, Synchronous, same_engine
-from layout.atoms import AddressEncoding, registers_map, vector_map
+from layout.atoms import AddressEncoding, IndexLayout, index_layout
+from layout.atoms import registers_map, run_map, vector_map
 ```
 """
 
 from layout import ImmTileTensor, MutTileTensor
 from layout.atoms.engine_ids import ENGINE_SYNCHRONOUS
-from layout.bit_layout import BitLayout
-from layout.layout import TensorLayout
+from layout.coord import DynamicCoord
+from layout.layout import Layout, TensorLayout
 from layout.tensor_engine import TensorEngine
 
-from std.bit import count_trailing_zeros
+from std.bit import next_power_of_two
 from std.builtin.variadics import _MLIR
 
 comptime INDEX_VALUE = 0
-"""The lowest index bit that picks an element within one thread's part."""
+"""The lowest `REGISTERS` address bit that picks a register."""
 
 comptime INDEX_LANE = 32
-"""The lowest index bit that picks the thread within its warp."""
+"""The lowest `REGISTERS` address bit that picks the thread within its
+warp."""
 
 comptime INDEX_WARP = 38
-"""The lowest index bit that picks the warp, leaving room for 64-lane AMD
-wavefronts."""
+"""The lowest bit above the lanes that picks the warp, leaving room for
+64-lane AMD wavefronts."""
 
 comptime TMEM_COLUMN = 0
 """The lowest TMEM address bit that picks a column."""
@@ -130,7 +132,7 @@ struct AddressEncoding(Equatable, TrivialRegisterPassable, Writable):
 
     comptime REGISTERS = Self(0)
     """Registers: the register number from bit `INDEX_VALUE` and the thread
-    from `INDEX_LANE`, as in the index space."""
+    from `INDEX_LANE`."""
 
     comptime BYTES = Self(1)
     """Memory: the byte address, such as a shared or global offset."""
@@ -164,19 +166,90 @@ struct AddressEncoding(Equatable, TrivialRegisterPassable, Writable):
             writer.write("tmem")
 
 
+comptime VALUE_MODES = 5
+"""The value modes of an operand's index layout: as many as a TMA box has.
+They list the outermost first, as an atom's `shape` and a tile's modes do,
+so value mode `j` pairs with the atom's mode `j`. The modes after the last
+used one have extent 1."""
+
+comptime MODE_LANE = VALUE_MODES
+"""The index mode that picks the thread within its warp."""
+
+comptime MODE_WARP = VALUE_MODES + 1
+"""The index mode that picks the warp."""
+
+comptime INDEX_MODES = VALUE_MODES + 2
+"""The modes of an operand's index layout: the value modes, then
+`MODE_LANE` and `MODE_WARP`."""
+
+# TODO(HWABS-551): Replace with a static, nested layout that the layout
+# algebra can take.
+comptime IndexLayout = Layout[
+    DynamicCoord[.int64, INDEX_MODES].Ts, DynamicCoord[.int64, INDEX_MODES].Ts
+]
+"""The layout from an operand's index coordinate to its address."""
+
+
+def index_layout(
+    *values: Tuple[Int, Int],
+    lanes: Tuple[Int, Int] = (1, 0),
+    warps: Tuple[Int, Int] = (1, 0),
+) -> IndexLayout:
+    """Returns an index layout from each mode's `(extent, stride)`, strides
+    in address units.
+
+    Args:
+        values: The value modes, outermost first, at most `VALUE_MODES`.
+            The rest have extent 1.
+        lanes: The lane mode, of extent 1 when the lanes are free.
+        warps: The warp mode, of extent 1 when the warps are free.
+
+    Returns:
+        The layout of the `INDEX_MODES` modes.
+    """
+    debug_assert[assert_mode="safe"](
+        len(values) <= VALUE_MODES, "index_layout: too many value modes"
+    )
+    var shape = Array[Int64, INDEX_MODES](fill=1)
+    var stride = Array[Int64, INDEX_MODES](fill=0)
+    for i in range(len(values)):
+        debug_assert[assert_mode="safe"](
+            values[i][0] > 0, "index_layout: a mode's extent must be positive"
+        )
+        shape[i] = Int64(values[i][0])
+        stride[i] = Int64(values[i][1])
+    shape[MODE_LANE] = Int64(lanes[0])
+    stride[MODE_LANE] = Int64(lanes[1])
+    shape[MODE_WARP] = Int64(warps[0])
+    stride[MODE_WARP] = Int64(warps[1])
+    return {
+        DynamicCoord[.int64, INDEX_MODES](shape),
+        DynamicCoord[.int64, INDEX_MODES](stride),
+    }
+
+
 struct OperandMap(Equatable, TrivialRegisterPassable, Writable):
     """The part of an instruction's index map the hardware fixes for one
-    operand."""
+    operand.
+
+    An index point is a coordinate in each of the `INDEX_MODES` modes of
+    `index`: `VALUE_MODES` value modes, outermost first, that pick the
+    element within one thread's part, `MODE_LANE` that picks the thread
+    within its warp, and `MODE_WARP` that picks the warp. Its address is `index` of the
+    coordinate, the dot product with the strides, plus the address the
+    issuer supplies. A mode of extent 1 is free: the caller's addresses
+    decide where its coordinates go, such as each lane's own address for a
+    per-lane access.
+    """
 
     var encoding: AddressEncoding
-    """How `fixed` and `avoid` encode the operand's addresses."""
+    """How `index` and `avoid` encode the operand's addresses."""
 
-    var fixed: BitLayout
-    """The index bits the hardware fixes, each to the address bits it
-    reaches. Every other index bit is free."""
+    var index: IndexLayout
+    """The layout from the index coordinate to the address."""
 
     var avoid: UInt64
-    """The address bits no free index bit may reach, such as the bytes
+    """The address bits no free lane or warp may reach, such as the bytes
     within one vector access."""
 
     var align: Int
@@ -190,17 +263,16 @@ struct OperandMap(Equatable, TrivialRegisterPassable, Writable):
     def __init__(
         out self,
         encoding: AddressEncoding,
-        fixed: BitLayout,
+        index: IndexLayout,
         avoid: UInt64,
         align: Int,
     ):
         """Builds an operand map.
 
         Args:
-            encoding: How `fixed` and `avoid` encode the addresses.
-            fixed: The index bits the hardware fixes, each to the address
-                bits it reaches.
-            avoid: The address bits no free index bit may reach.
+            encoding: How the operand's addresses are encoded.
+            index: The layout from the index coordinate to the address.
+            avoid: The address bits no free lane or warp may reach.
             align: The alignment the instruction requires of each address,
                 a power of two: 1 when it requires none.
         """
@@ -209,21 +281,39 @@ struct OperandMap(Equatable, TrivialRegisterPassable, Writable):
             "OperandMap: align must be a power of two",
         )
         self.encoding = encoding
-        self.fixed = fixed
+        self.index = index
         self.avoid = avoid
         self.align = align
 
-    def free(self, index: UInt64) -> UInt64:
-        """Returns the index bits among `index` the hardware leaves to the
-        caller's addresses.
+    def extent(self, mode: Int) -> Int:
+        """Returns the extent of an index mode.
 
         Args:
-            index: The index bits an issue uses.
+            mode: The mode, in `[0, INDEX_MODES)`.
 
         Returns:
-            `index` without the fixed bits.
+            The coordinates the mode takes.
         """
-        return index & ~self.fixed.dom
+        var e = 1
+        comptime for i in range(INDEX_MODES):
+            if i == mode:
+                e = Int(self.index.shape[i]())
+        return e
+
+    def stride(self, mode: Int) -> Int:
+        """Returns the stride of an index mode.
+
+        Args:
+            mode: The mode, in `[0, INDEX_MODES)`.
+
+        Returns:
+            The address units one step of the mode moves.
+        """
+        var s = 0
+        comptime for i in range(INDEX_MODES):
+            if i == mode:
+                s = Int(self.index.stride[i]())
+        return s
 
     def __eq__(self, other: Self) -> Bool:
         """Returns whether two operand maps are the same.
@@ -232,18 +322,24 @@ struct OperandMap(Equatable, TrivialRegisterPassable, Writable):
             other: The map to compare with.
 
         Returns:
-            True when encoding, fixed bits, avoided bits and alignment
+            True when encoding, index layout, avoided bits and alignment
             agree.
         """
-        return (
-            self.encoding == other.encoding
-            and self.fixed == other.fixed
-            and self.avoid == other.avoid
-            and self.align == other.align
-        )
+        if (
+            self.encoding != other.encoding
+            or self.avoid != other.avoid
+            or self.align != other.align
+        ):
+            return False
+        for i in range(INDEX_MODES):
+            if self.extent(i) != other.extent(i) or self.stride(
+                i
+            ) != other.stride(i):
+                return False
+        return True
 
     def write_to(self, mut writer: Some[Writer]):
-        """Writes the map as `encoding fixed avoid=mask align=n`.
+        """Writes the map as `encoding (shape:stride) avoid=mask align=n`.
 
         Args:
             writer: The writer to write to.
@@ -251,7 +347,7 @@ struct OperandMap(Equatable, TrivialRegisterPassable, Writable):
         writer.write(
             self.encoding,
             " ",
-            self.fixed,
+            self.index,
             " avoid=",
             hex(self.avoid),
             " align=",
@@ -259,30 +355,57 @@ struct OperandMap(Equatable, TrivialRegisterPassable, Writable):
         )
 
 
-def _log2(n: Int) -> Int:
-    return Int(count_trailing_zeros(UInt64(n)))
-
-
 def registers_map(values: Int, lanes: Int = 1) -> OperandMap:
     """Returns a register operand: value `v` of lane `l` is register `v` of
     thread `l`.
 
     Args:
-        values: The registers each thread holds, a power of two.
-        lanes: The threads that issue the instruction together, a power of
-            two: 1 for a per-thread instruction, 32 for a warp-collective
-            one.
+        values: The registers each thread holds.
+        lanes: The threads that issue the instruction together: 1 for a
+            per-thread instruction, 32 for a warp-collective one.
 
     Returns:
-        A map that fixes every value and lane bit.
+        A map that fixes every value and lane.
     """
     return {
         AddressEncoding.REGISTERS,
-        BitLayout()
-        .run(INDEX_VALUE, _log2(values), INDEX_VALUE)
-        .run(INDEX_LANE, _log2(lanes), INDEX_LANE),
+        index_layout(
+            (values, 1 << INDEX_VALUE), lanes=(lanes, 1 << INDEX_LANE)
+        ),
         0,
         1,
+    }
+
+
+def run_map(
+    elements: Int, element_bytes: Int, align: Optional[Int] = None
+) -> OperandMap:
+    """Returns a memory operand of one contiguous run: element `e` is
+    `e * element_bytes` bytes past the address the issuer supplies.
+
+    The run is one value mode, so its length need not be a power of two, as
+    a bulk copy's or a DMA descriptor's is not. Free lanes keep clear of
+    the bits below the run's length rounded up to a power of two, so no
+    lane's address lands inside it.
+
+    Args:
+        elements: The elements the run covers.
+        element_bytes: The bytes per element.
+        align: The alignment the instruction requires of the address, in
+            bytes, a power of two; by default one element's.
+
+    Returns:
+        A map with one value mode and free lanes and warps.
+    """
+    debug_assert[assert_mode="safe"](
+        elements > 0, "run_map: a run must cover at least one element"
+    )
+    var bytes = elements * element_bytes
+    return {
+        AddressEncoding.BYTES,
+        index_layout((elements, element_bytes)),
+        UInt64(next_power_of_two(bytes) - 1),
+        align.or_else(element_bytes),
     }
 
 
@@ -292,8 +415,8 @@ def vector_map(
     """Returns a memory operand of a per-lane vector access: value `v` is
     `v * element_bytes` bytes past the address the lane supplies.
 
-    Every lane supplies its own address, so lane bits are free; they must
-    keep clear of the bytes one access covers.
+    Every lane supplies its own address, so lanes are free; they must keep
+    clear of the bytes one access covers.
 
     Args:
         values: The elements one access moves, a power of two.
@@ -303,14 +426,14 @@ def vector_map(
             vector load or store requires.
 
     Returns:
-        A map that fixes the value bits.
+        A map with one value mode and free lanes and warps.
     """
-    var unit = _log2(values) + _log2(element_bytes)
+    var access = values * element_bytes
     return {
         AddressEncoding.BYTES,
-        BitLayout().run(INDEX_VALUE, _log2(values), _log2(element_bytes)),
-        (UInt64(1) << UInt64(unit)) - 1,
-        align.or_else(values * element_bytes),
+        index_layout((values, element_bytes)),
+        UInt64(access - 1),
+        align.or_else(access),
     }
 
 

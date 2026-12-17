@@ -24,17 +24,16 @@ from layout import (
     row_major,
 )
 from layout.atoms import (
-    INDEX_LANE,
-    INDEX_VALUE,
+    MODE_LANE,
     CastAtom,
     AddressEncoding,
     MmaAtom,
     OperandMap,
     Synchronous,
+    index_layout,
     registers_map,
     vector_map,
 )
-from layout.bit_layout import BitLayout, bits
 from layout.owned_tensor import OwnedGPUTensor
 from layout.atoms.pointer import PointerLoad, PointerStore
 from layout.layout import TensorLayout
@@ -86,14 +85,9 @@ struct Cvt[src_dt: DType, dst_dt: DType, width: Int](CastAtom):
 
 def _broadcast(values: Int, element_bytes: Int) -> OperandMap:
     """Every value reads the one element at the lane's address."""
-    var fixed = BitLayout()
-    var n = 0
-    while (1 << n) < values:
-        fixed = fixed.put(INDEX_VALUE + n, 0)
-        n += 1
     return {
         AddressEncoding.BYTES,
-        fixed,
+        index_layout((values, 0)),
         UInt64(element_bytes - 1),
         element_bytes,
     }
@@ -237,16 +231,17 @@ def test_maps() raises:
     comptime load = PointerLoad[DType.float32, 4].mem_map
     # Value v is 4 v bytes past the lane's address; the lane is free but
     # must keep clear of the 16 bytes one access covers.
-    assert_equal(load.fixed(UInt64(3)), UInt64(12))
-    assert_equal(load.free(bits(INDEX_LANE, 5) | 3), bits(INDEX_LANE, 5))
+    assert_equal(load.extent(0), 4)
+    assert_equal(load.stride(0), 4)
+    assert_equal(load.extent(MODE_LANE), 1)
     assert_equal(load.avoid, UInt64(15))
     comptime pair = Cvt[DType.float32, DType.bfloat16, 2]
-    assert_equal(pair.dst_map.fixed(UInt64(1)), UInt64(2))
+    assert_equal(pair.dst_map.stride(0), 2)
     comptime fma = Fma[DType.float32, 4]
     # A broadcasts: every value reads the same element, while C steps.
-    assert_equal(fma.a_map.fixed(UInt64(3)), UInt64(0))
-    assert_equal(fma.a_map.fixed.live(), UInt64(3))
-    assert_equal(fma.c_map.fixed(UInt64(2)), UInt64(8))
+    assert_equal(fma.a_map.extent(0), 4)
+    assert_equal(fma.a_map.stride(0), 0)
+    assert_equal(fma.c_map.stride(0), 4)
 
 
 def main() raises:
