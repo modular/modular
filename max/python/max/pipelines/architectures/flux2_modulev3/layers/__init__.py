@@ -17,6 +17,7 @@ from .attention import (
     Flux2FeedForward,
     Flux2Modulation,
     Flux2ParallelSelfAttention,
+    Flux2SwiGLU,
 )
 from .embeddings import (
     Flux2PosEmbed,
@@ -36,6 +37,7 @@ __all__ = [
     "Flux2Modulation",
     "Flux2ParallelSelfAttention",
     "Flux2PosEmbed",
+    "Flux2SwiGLU",
     "Flux2TimestepGuidanceEmbeddings",
     "TimestepEmbedding",
     "Timesteps",

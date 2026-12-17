@@ -46,20 +46,6 @@ modular_py_test(
 )
 
 modular_py_test(
-    name = "test_modulev3_weight_split",
-    srcs = ["test_modulev3_weight_split.py"],
-    deps = [
-        "//max/python/max:tensor",
-        "//max/python/max/driver",
-        "//max/python/max/dtype",
-        "//max/python/max/graph",
-        "//max/python/max/pipelines/architectures/flux2_modulev3",
-        "//max/python/max/pipelines/lib",
-        requirement("numpy"),
-    ],
-)
-
-modular_py_test(
     name = "test_repeat_per_image_gpu",
     srcs = ["test_repeat_per_image_gpu.py"],
     gpu_constraints = ["//:has_gpu"] + select({

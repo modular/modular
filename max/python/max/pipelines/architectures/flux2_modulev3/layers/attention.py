@@ -21,7 +21,6 @@ from __future__ import annotations
 
 from max import functional as F
 from max.dtype import DType
-from max.graph import DimLike
 from max.nn import Module
 from max.nn.attention_mask import MHAMaskVariant
 from max.nn.common_layers.quant_linear import QuantizedLinear
@@ -166,17 +165,25 @@ def _linear(
     )
 
 
-class Flux2FeedForward(Module[[Tensor], Tensor]):
-    """Feed-forward block with a SwiGLU activation.
+class Flux2SwiGLU(Module[[Tensor], Tensor]):
+    """SwiGLU activation: chunks input in half and gates with ``silu``.
 
-    Computes the same function as the legacy
+    Stateless; no parameters.
+    """
+
+    def forward(self, x: Tensor) -> Tensor:
+        """Return ``silu(x1) * x2`` where ``x1, x2 = chunk(x, 2, -1)``."""
+        x1, x2 = F.chunk(x, chunks=2, axis=-1)
+        return F.silu(x1) * x2
+
+
+class Flux2FeedForward(Module[[Tensor], Tensor]):
+    """Two-Linear feed-forward block with SwiGLU activation.
+
+    Matches the legacy
     :class:`max.pipelines.architectures.flux2.layers.flux2_attention.Flux2FeedForward`
-    single-device path. The checkpoint's fused ``linear_in`` is held as
-    separate ``linear_gate`` and ``linear_up`` projections, so that tensor
-    parallelism can shard each one evenly by its output features.
-    :meth:`~max.pipelines.architectures.flux2_modulev3.components.Denoiser.adapt_loader`
-    splits the checkpoint weight to match. When ``quant_config`` is set,
-    every Linear is a
+    single-device path, including the per-Linear NVFP4 quantization plan:
+    when ``quant_config`` is set both Linears are
     :class:`~max.nn.common_layers.quant_linear.QuantizedLinear`.
     """
 
@@ -198,19 +205,22 @@ class Flux2FeedForward(Module[[Tensor], Tensor]):
         self.inner_dim = inner_dim
         self.has_bias = bias
 
-        self.linear_gate = _linear(
-            dim, inner_dim, bias=bias, quant_config=quant_config
+        # ``inner_dim * 2`` because the SwiGLU activation chunks the
+        # output in half along the channel axis.
+        self.linear_in = _linear(
+            dim, inner_dim * 2, bias=bias, quant_config=quant_config
         )
-        self.linear_up = _linear(
-            dim, inner_dim, bias=bias, quant_config=quant_config
-        )
+        self.act_fn = Flux2SwiGLU()
         self.linear_out = _linear(
             inner_dim, dim_out, bias=bias, quant_config=quant_config
         )
 
     def forward(self, x: Tensor) -> Tensor:
-        """Returns ``linear_out(silu(linear_gate(x)) * linear_up(x))``."""
-        return self.linear_out(F.silu(self.linear_gate(x)) * self.linear_up(x))
+        """Apply ``linear_in -> SwiGLU -> linear_out``."""
+        x = self.linear_in(x)
+        x = self.act_fn(x)
+        x = self.linear_out(x)
+        return x
 
 
 class Flux2Modulation(
@@ -457,19 +467,12 @@ class Flux2Attention(Module[..., Tensor | tuple[Tensor, Tensor]]):
 class Flux2ParallelSelfAttention(Module[..., Tensor]):
     """Single-stream parallel self-attention + MLP block.
 
-    Computes the same function as the legacy
-    :class:`max.pipelines.architectures.flux2.layers.flux2_attention.Flux2ParallelSelfAttention`:
-    the attention and a SwiGLU MLP read the same input, and the sum of
-    their output projections is the residual.
-
-    The checkpoint fuses the input projections as one
-    ``[Q | K | V | gate | up]`` weight. This layer holds each part as its
-    own :class:`~max.nn.linear.Linear`, so that tensor parallelism can
-    shard each one evenly, and
-    :meth:`~max.pipelines.architectures.flux2_modulev3.components.Denoiser.adapt_loader`
-    splits the checkpoint weight to match. The output projection stays one
-    ``[attn | mlp]`` Linear, so that the two parts are summed in one
-    matmul with a single rounding.
+    Mirrors the legacy
+    :class:`max.pipelines.architectures.flux2.layers.flux2_attention.Flux2ParallelSelfAttention`
+    single-device path: a single fused ``[Q | K | V | gate | up]``
+    input projection feeds both the attention head and the SwiGLU MLP
+    in parallel, and a single fused ``[attn_out | mlp_out]`` output
+    projection produces the residual.
     """
 
     def __init__(
@@ -497,23 +500,20 @@ class Flux2ParallelSelfAttention(Module[..., Tensor]):
         out_dim = out_dim if out_dim is not None else query_dim
 
         self.mlp_hidden_dim = int(query_dim * mlp_ratio)
+        self.mlp_mult_factor = mlp_mult_factor
 
-        def linear(
-            in_dim: int, out_dim: int, bias: bool
-        ) -> Linear | QuantizedLinear:
-            return _linear(
-                in_dim, out_dim, bias=bias, quant_config=quant_config
-            )
-
-        self.to_q = linear(query_dim, self.inner_dim, bias)
-        self.to_k = linear(query_dim, self.inner_dim, bias)
-        self.to_v = linear(query_dim, self.inner_dim, bias)
-        self.to_mlp_gate = linear(query_dim, self.mlp_hidden_dim, bias)
-        self.to_mlp_up = linear(query_dim, self.mlp_hidden_dim, bias)
+        fused_dim = self.inner_dim * 3 + self.mlp_hidden_dim * mlp_mult_factor
+        self.to_qkv_mlp_proj = _linear(
+            query_dim, fused_dim, bias=bias, quant_config=quant_config
+        )
+        self.mlp_act_fn = Flux2SwiGLU()
         self.norm_q = _QKNorm(dim_head, eps=eps)
         self.norm_k = _QKNorm(dim_head, eps=eps)
-        self.to_out = linear(
-            self.inner_dim + self.mlp_hidden_dim, out_dim, out_bias
+        self.to_out = _linear(
+            self.inner_dim + self.mlp_hidden_dim,
+            out_dim,
+            bias=out_bias,
+            quant_config=quant_config,
         )
 
     def forward(
@@ -525,17 +525,21 @@ class Flux2ParallelSelfAttention(Module[..., Tensor]):
         """Apply parallel self-attention and MLP, return fused residual."""
         del attention_mask  # not supported; kept to match legacy signature.
 
-        batch_size = hidden_states.shape[0]
-        seq_len = hidden_states.shape[1]
-        heads_shape: list[DimLike] = [
-            batch_size,
-            seq_len,
-            self.heads,
-            self.head_dim,
-        ]
-        query = self.to_q(hidden_states).reshape(heads_shape)
-        key = self.to_k(hidden_states).reshape(heads_shape)
-        value = self.to_v(hidden_states).reshape(heads_shape)
+        fused = self.to_qkv_mlp_proj(hidden_states)
+        qkv_dim = self.inner_dim * 3
+        mlp_dim = self.mlp_hidden_dim * self.mlp_mult_factor
+        qkv, mlp_hidden_states = fused.split([qkv_dim, mlp_dim], axis=-1)
+
+        query, key, value = F.chunk(qkv, 3, axis=-1)
+        query = query.reshape(
+            [query.shape[0], query.shape[1], self.heads, self.head_dim]
+        )
+        key = key.reshape(
+            [key.shape[0], key.shape[1], self.heads, self.head_dim]
+        )
+        value = value.reshape(
+            [value.shape[0], value.shape[1], self.heads, self.head_dim]
+        )
 
         query = self.norm_q(query)
         key = self.norm_k(key)
@@ -544,13 +548,17 @@ class Flux2ParallelSelfAttention(Module[..., Tensor]):
             cos, sin = image_rotary_emb
             query, key = _apply_flux2_qk_rope(query, key, cos, sin)
 
-        attn_out = _flash_attention(
+        hidden_states = _flash_attention(
             query, key, value, scale=1.0 / (self.head_dim**0.5)
         )
-        attn_out = attn_out.reshape([batch_size, seq_len, self.inner_dim])
-        attn_out = attn_out.cast(query.dtype)
 
-        mlp_out = F.silu(self.to_mlp_gate(hidden_states)) * self.to_mlp_up(
-            hidden_states
+        batch_size = hidden_states.shape[0]
+        seq_len = hidden_states.shape[1]
+        hidden_states = hidden_states.reshape(
+            [batch_size, seq_len, self.inner_dim]
         )
-        return self.to_out(F.concat([attn_out, mlp_out], axis=-1))
+        hidden_states = hidden_states.cast(query.dtype)
+
+        mlp_hidden_states = self.mlp_act_fn(mlp_hidden_states)
+        hidden_states = F.concat([hidden_states, mlp_hidden_states], axis=-1)
+        return self.to_out(hidden_states)
