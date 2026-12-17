@@ -4893,6 +4893,7 @@ class MO_DistributedOp<string name, list<Trait> traits = []> :
 }
 
 def MO_AllReduceSumOp : MO_DistributedOp<"distributed.allreduce.sum", [
+  MO_TakesSignalBuffers,
   AllTypesMatch<["inputs", "outputs"]>,
   MO_MultiDevice,
   MO_DistributedExpansion,
@@ -4927,6 +4928,7 @@ def MO_PureAllReduceSumOp : MO_TensorOp<"distributed.pure.allreduce.sum", [
   Pure,
   AllTypesMatch<["inputs", "outputs"]>,
   MO_MultiDevice,
+  DeclareOpInterfaceMethods<MO_SignalBufferOpInterface>,
 ]> {
   let summary = "Allreduce sum across N devices with compiler-managed signal "
                 "buffers.";
@@ -4951,6 +4953,31 @@ def MO_PureAllReduceSumOp : MO_TensorOp<"distributed.pure.allreduce.sum", [
     `(` operands `)` (` ` `[` `group_size` `=` $group_size^ `]`)? attr-dict `:`
     functional-type(operands, results)
   }];
+}
+
+def MO_SignalBuffersCreateOp : MO_Op<"signal_buffers.create", [
+  MO_PreservedDuringKernelLowering,
+]> {
+  let summary = "Creates the signal buffers collectives use, one per device.";
+  let description = [{
+    Creates one signal buffer on each device named by the result types.
+    Collective kernels coordinate through these buffers, which hold barrier
+    counters, a Lamport small-message region and scratch space that peer
+    devices read and write directly.
+
+    Only the compiler creates this op, when it supplies signal buffers to
+    collectives that take only tensors.
+
+    Example:
+    ```mlir
+    %sig:2 = mo.signal_buffers.create : !mo.buffer<[294387728], ui8, gpu:0>, !mo.buffer<[294387728], ui8, gpu:1>
+    ```
+  }];
+  let hasVerifier = 1;
+  let results = (outs
+    Res<Variadic<MO_Buffer>, "signal buffers", [MemAlloc]>:$buffers
+  );
+  let assemblyFormat = "attr-dict `:` qualified(type($buffers))";
 }
 
 def MO_BundledExpandOp : Op<MODialect, "bundled.expand", [
@@ -4987,6 +5014,7 @@ def MO_BundledExpandOp : Op<MODialect, "bundled.expand", [
 }
 
 def MO_BundledAllReduceSumOp : MO_TensorOp<"bundled.allreduce.sum", [
+  MO_TakesSignalBuffers,
   DeclareOpInterfaceMethods<MO_MutableOpInterface>,
   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
   MO_BundledCollective,
@@ -5048,6 +5076,7 @@ def MO_BundledAllReduceSumOp : MO_TensorOp<"bundled.allreduce.sum", [
 //===----------------------------------------------------------------------===//
 
 def MO_BundledBroadcastOp : MO_TensorOp<"bundled.broadcast", [
+  MO_TakesSignalBuffers,
   DeclareOpInterfaceMethods<MO_MutableOpInterface>,
   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
   MO_BundledCollective,
@@ -5088,6 +5117,7 @@ def MO_BundledBroadcastOp : MO_TensorOp<"bundled.broadcast", [
 //===----------------------------------------------------------------------===//
 
 def MO_BundledAllGatherOp : MO_TensorOp<"bundled.allgather", [
+  MO_TakesSignalBuffers,
   DeclareOpInterfaceMethods<MO_MutableOpInterface>,
   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
   MO_BundledCollective,
@@ -5127,6 +5157,7 @@ def MO_BundledAllGatherOp : MO_TensorOp<"bundled.allgather", [
 }
 
 def MO_ReduceScatterSumOp : MO_DistributedOp<"distributed.reducescatter.sum", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
 ]> {
   let summary = "ReduceScatter sum across N devices.";
@@ -5155,6 +5186,7 @@ def MO_ReduceScatterSumOp : MO_DistributedOp<"distributed.reducescatter.sum", [
 
 
 def MO_AllToAllOp : MO_DistributedOp<"distributed.all_to_all", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
 ]> {
   let summary = "All-to-all across N devices.";
@@ -5193,6 +5225,7 @@ def MO_AllToAllOp : MO_DistributedOp<"distributed.all_to_all", [
 }
 
 def MO_DistributedScatterOp : MO_DistributedOp<"distributed.scatter", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
 ]> {
   let summary = "Scatter different chunks from root GPU to device groups.";
@@ -5219,6 +5252,7 @@ def MO_DistributedScatterOp : MO_DistributedOp<"distributed.scatter", [
 }
 
 def MO_AllGatherOp : MO_DistributedOp<"distributed.allgather", [
+  MO_TakesSignalBuffers,
   MO_HasDeviceInterface,
   MO_MultiDevice,
   MO_DistributedExpansion,
@@ -5249,6 +5283,7 @@ def MO_AllGatherOp : MO_DistributedOp<"distributed.allgather", [
 }
 
 def MO_AllGatherConcatOp : MO_DistributedOp<"distributed.allgather.concat", [
+  MO_TakesSignalBuffers,
   MO_HasDeviceInterface,
   MO_MultiDevice,
 ]> {
@@ -5566,6 +5601,7 @@ def MO_EPCombineOp : MO_DistributedOp<"distributed.ep.combine", [
 // Not an MO_DistributedOp: it has a single root input rather than one per
 // device, so execution devices come from the outputs.
 def MO_DistributedBroadcastOp : MO_Op<"distributed.broadcast", [
+  MO_TakesSignalBuffers,
   DeclareOpInterfaceMethods<MO_MutableOpInterface>,
   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
   MO_HasDeviceInterface,

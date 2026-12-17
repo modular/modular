@@ -686,3 +686,35 @@ mo.graph @pure_allreduce_group_size_does_not_divide(
     -> (!mo.tensor<[6, 3], f32, gpu:0>, !mo.tensor<[6, 3], f32, gpu:1>, !mo.tensor<[6, 3], f32, gpu:2>)
   mo.output %0#0, %0#1, %0#2 : !mo.tensor<[6, 3], f32, gpu:0>, !mo.tensor<[6, 3], f32, gpu:1>, !mo.tensor<[6, 3], f32, gpu:2>
 }
+
+// -----
+
+mo.graph @signal_buffers_none() {
+  // expected-error@+1 {{must create at least one signal buffer}}
+  "mo.signal_buffers.create"() : () -> ()
+  mo.output
+}
+
+// -----
+
+mo.graph @signal_buffers_wrong_dtype() {
+  // expected-error@+1 {{signal buffers must be static rank-1 ui8 buffers}}
+  %0 = mo.signal_buffers.create : !mo.buffer<[16], f32, gpu:0>
+  mo.output
+}
+
+// -----
+
+mo.graph @signal_buffers_mismatched_sizes() {
+  // expected-error@+1 {{all signal buffers must have the same size}}
+  %0:2 = mo.signal_buffers.create : !mo.buffer<[16], ui8, gpu:0>, !mo.buffer<[32], ui8, gpu:1>
+  mo.output
+}
+
+// -----
+
+mo.graph @signal_buffers_same_device() {
+  // expected-error@+1 {{creates more than one signal buffer on}}
+  %0:2 = mo.signal_buffers.create : !mo.buffer<[16], ui8, gpu:0>, !mo.buffer<[16], ui8, gpu:0>
+  mo.output
+}

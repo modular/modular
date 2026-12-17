@@ -1574,6 +1574,36 @@ LogicalResult PureAllReduceSumOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// SignalBuffersCreateOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult SignalBuffersCreateOp::verify() {
+  auto buffers = getBuffers();
+  if (buffers.empty())
+    return emitOpError("must create at least one signal buffer");
+
+  std::optional<int64_t> numBytes;
+  llvm::SmallDenseSet<DeviceRefAttr> devices;
+  for (Value buffer : buffers) {
+    TensorType type = castFromTensorLike(buffer.getType());
+    std::optional<int64_t> size = type.getNumElements();
+    if (type.getDtype() != DType::ui8 || type.getRank() != 1 || !size)
+      return emitOpError("signal buffers must be static rank-1 ui8 buffers");
+    if (numBytes && *size != *numBytes)
+      return emitOpError("all signal buffers must have the same size");
+    numBytes = size;
+
+    DeviceRefAttr device = type.getDeviceRef();
+    if (!device)
+      return emitOpError("signal buffers must be on a known device");
+    if (!devices.insert(device).second)
+      return emitOpError() << "creates more than one signal buffer on "
+                           << device;
+  }
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // BundledExpandOp
 //===----------------------------------------------------------------------===//
 
