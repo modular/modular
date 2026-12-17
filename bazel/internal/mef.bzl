@@ -67,7 +67,11 @@ def mef(name, src, args = [], target_compatible_with = [], mojo_deps = MOJO_DEPS
             "//:asan": ["@platforms//:incompatible"],  # TODO: SDLC-4011
             "//conditions:default": [],
         }),
-        cmd = " ".join([
+        # A HAL libmax creates even its CPU device from a plugin.
+        cmd = select({
+            "//:hal_device_context_enabled": "MODULAR_DRIVER_PLUGINS=CPU@$$PWD/$(execpath //Target:CPUPlugin.so) ",
+            "//conditions:default": "",
+        }) + " ".join([
             "MODULAR_HOME=.",
             "MODULAR_MOJO_MAX_IMPORT_PATH=" + ",".join([
                 "$$(dirname $(execpath {}))".format(dep)
@@ -83,5 +87,8 @@ def mef(name, src, args = [], target_compatible_with = [], mojo_deps = MOJO_DEPS
             "$(execpath :" + py_binary_name + ")",
             "$(execpath :" + mef_name + ")",
         ] + args),
-        tools = [":" + py_binary_name] + mojo_deps + BUILTIN_KERNEL_MOJOPKGS,
+        tools = [":" + py_binary_name] + mojo_deps + BUILTIN_KERNEL_MOJOPKGS + select({
+            "//:hal_device_context_enabled": ["//Target:CPUPlugin.so"],
+            "//conditions:default": [],
+        }),
     )
