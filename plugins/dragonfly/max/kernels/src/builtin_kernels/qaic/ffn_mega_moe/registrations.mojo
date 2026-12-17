@@ -56,7 +56,7 @@ from qaic_std.qshim import LOG_MASK_FATAL, qshim_log
 
 from .._device import DRAGONFLY
 from ..declarative import LaunchConfig
-from .ffn_activation import get_ffn_activation
+from .ffn_activation import ffn_act_type, get_ffn_activation
 from .ffn_gemv_arm import ffn_gemv_arm_applies, ffn_gemv_combine_dispatch
 from .ffn_io import FFN_A_LOAD_GATHER_BATCH, FFN_A_LOAD_PERMUTED
 from .ffn_mega import (
@@ -700,6 +700,157 @@ struct FFNMegaMoEMxfp6Op:
             )
 
 
+def _expert_ffn_configuration(
+    output: Some[Tensor],
+    a: Some[Tensor],
+    w_gate_up: Some[Tensor],
+    w_down: Some[Tensor],
+    expert_start_indices: Some[Tensor],
+    expert_ids: Some[Tensor],
+) raises -> LaunchConfig:
+    """Checks the `moe.expert.ffn` operand shapes and that a tile point fits,
+    and returns a launch on every thread of every core.
+
+    Raises:
+        If the operand shapes disagree, or no tile point fits the VTCM
+        budget at this shape.
+    """
+    var hidden = Int(w_down.shape()[1].value())
+    var moe_dim = Int(w_down.shape()[2].value())
+    var num_total_experts = Int(expert_ids.shape()[0].value())
+    var total_tokens = Int(a.shape()[0].value())
+
+    if (
+        Int(w_gate_up.shape()[1].value()) != 2 * moe_dim
+        or Int(w_gate_up.shape()[2].value()) != hidden
+    ):
+        raise Error("moe.expert.ffn: w_gate_up must be [E, 2*moe_dim, hidden]")
+    if Int(w_gate_up.shape()[0].value()) != Int(w_down.shape()[0].value()):
+        raise Error("moe.expert.ffn: w_gate_up and w_down expert counts differ")
+    if Int(expert_start_indices.shape()[0].value()) != num_total_experts + 1:
+        raise Error(
+            "moe.expert.ffn: expert_start_indices must have E + 1 entries"
+        )
+    if Int(a.shape()[1].value()) != hidden:
+        raise Error("moe.expert.ffn: a must be [T, hidden]")
+    if (
+        Int(output.shape()[0].value()) != total_tokens
+        or Int(output.shape()[1].value()) != hidden
+    ):
+        raise Error("moe.expert.ffn: output must be [T, hidden]")
+
+    if total_tokens > 0:
+        var cfg = ffn_select_tile(hidden, moe_dim, total_tokens, False)
+        ffn_mega_check[B_MXFP6=False](
+            hidden,
+            moe_dim,
+            cfg.kc1,
+            cfg.ncg,
+            cfg.ncgu,
+            num_total_experts,
+            total_tokens,
+        )
+    return LaunchConfig(num_cores=FFN_NUM_CORES)
+
+
+def _run_expert_ffn[
+    act: ffn_act_type,
+    INTERLEAVED: Bool,
+    GATE_UP_BIAS: Bool,
+](
+    output: Some[Output & TileTensorable],
+    a: Some[Input & TileTensorable],
+    w_gate_up: Some[Input & TileTensorable],
+    w_down: Some[Input & TileTensorable],
+    expert_start_indices: Some[Input & TileTensorable],
+    expert_ids: Some[Input & TileTensorable],
+    gu_bias: Optional[Pointer[Float16, MutUnsafeAnyOrigin]],
+):
+    """Runs `moe.ffn.mega`'s fp16 body for one `moe.expert.ffn` variant."""
+    var hidden = Int(w_down.shape()[1].value())
+    var moe_dim = Int(w_down.shape()[2].value())
+    var total_tokens = Int(a.shape()[0].value())
+    if total_tokens == 0:
+        return
+    # `execute_configuration` found a tile point at this shape with the
+    # same search.
+    # TODO(HWB-1301): Every thread runs the whole search. Replace it with
+    # a cheaper device-side tile choice.
+    var found = ffn_find_tile(hidden, moe_dim, total_tokens, False)
+    if not found:
+        # Unreachable while the host and the device run the same search;
+        # fail the launch rather than leave `output` unwritten.
+        comptime msg: StaticString = "moe.expert.ffn: no tile point"
+        qshim_log(LOG_MASK_FATAL, msg.unsafe_ptr())
+        abort()
+    if case .some(cfg) = found:
+        comptime F16 = Pointer[Float16, MutUnsafeAnyOrigin]
+        # TODO(HWB-505): Drop the mutable casts of the inputs and the
+        # unsafe origins once `ffn_mega_device` takes untracked-origin
+        # pointers, immutable for its inputs.
+        #
+        # `remap_roles` keeps the vector lanes on threads 0-3, where a
+        # neighbor call in a graph blob runs its vector code; see
+        # `FFNMegaMoEMxfp6Op`.
+        ffn_mega_device[
+            loss_scale_recip=1,
+            B_MXFP6=False,
+            act=act,
+            INTERLEAVED=INTERLEAVED,
+            GATE_UP_BIAS=GATE_UP_BIAS,
+        ](
+            rebind[F16](
+                a.to_tile_tensor()
+                .unsafe_ptr()
+                .unsafe_mut_cast[True]()
+                .as_unsafe_any_origin()
+            ),
+            rebind[F16](
+                w_gate_up.to_tile_tensor()
+                .unsafe_ptr()
+                .unsafe_mut_cast[True]()
+                .as_unsafe_any_origin()
+            ),
+            rebind[F16](
+                w_down.to_tile_tensor()
+                .unsafe_ptr()
+                .unsafe_mut_cast[True]()
+                .as_unsafe_any_origin()
+            ),
+            rebind[F16](
+                output.to_tile_tensor().unsafe_ptr().as_unsafe_any_origin()
+            ),
+            rebind[Pointer[UInt32, MutUnsafeAnyOrigin]](
+                expert_start_indices.to_tile_tensor()
+                .unsafe_ptr()
+                .unsafe_mut_cast[True]()
+                .as_unsafe_any_origin()
+            ),
+            rebind[Pointer[Int32, MutUnsafeAnyOrigin]](
+                expert_ids.to_tile_tensor()
+                .unsafe_ptr()
+                .unsafe_mut_cast[True]()
+                .as_unsafe_any_origin()
+            ),
+            Int(expert_ids.shape()[0].value()),
+            hidden,
+            moe_dim,
+            cfg.mc,
+            cfg.kc1,
+            cfg.nc2,
+            cfg.ncg,
+            cfg.ncgu,
+            cfg.nc1,
+            cfg.arb,
+            cfg.a_stages,
+            cfg.bd_slots,
+            cfg.hmx_strips,
+            FFN_NUM_CORES,
+            remap_roles=True,
+            gu_bias=gu_bias,
+        )
+
+
 @extensibility.register("moe.expert.ffn", DRAGONFLY)
 struct MoEExpertFFNOp:
     """The builtin `moe.expert.ffn` on dragonfly, as a declarative op, so it
@@ -737,49 +888,10 @@ struct MoEExpertFFNOp:
             If the operand shapes disagree, or no tile point fits the VTCM
             budget at this shape.
         """
-        var hidden = Int(w_down.shape()[1].value())
-        var moe_dim = Int(w_down.shape()[2].value())
-        var num_total_experts = Int(expert_ids.shape()[0].value())
-        var total_tokens = Int(a.shape()[0].value())
-
-        if (
-            Int(w_gate_up.shape()[1].value()) != 2 * moe_dim
-            or Int(w_gate_up.shape()[2].value()) != hidden
-        ):
-            raise Error(
-                "moe.expert.ffn: w_gate_up must be [E, 2*moe_dim, hidden]"
-            )
-        if Int(w_gate_up.shape()[0].value()) != Int(w_down.shape()[0].value()):
-            raise Error(
-                "moe.expert.ffn: w_gate_up and w_down expert counts differ"
-            )
-        if (
-            Int(expert_start_indices.shape()[0].value())
-            != num_total_experts + 1
-        ):
-            raise Error(
-                "moe.expert.ffn: expert_start_indices must have E + 1 entries"
-            )
-        if Int(a.shape()[1].value()) != hidden:
-            raise Error("moe.expert.ffn: a must be [T, hidden]")
-        if (
-            Int(output.shape()[0].value()) != total_tokens
-            or Int(output.shape()[1].value()) != hidden
-        ):
-            raise Error("moe.expert.ffn: output must be [T, hidden]")
-
-        if total_tokens > 0:
-            var cfg = ffn_select_tile(hidden, moe_dim, total_tokens, False)
-            ffn_mega_check[B_MXFP6=False](
-                hidden,
-                moe_dim,
-                cfg.kc1,
-                cfg.ncg,
-                cfg.ncgu,
-                num_total_experts,
-                total_tokens,
-            )
-        return LaunchConfig(num_cores=FFN_NUM_CORES)
+        _ = expert_usage_stats
+        return _expert_ffn_configuration(
+            output, a, w_gate_up, w_down, expert_start_indices, expert_ids
+        )
 
     @staticmethod
     def execute_device[
@@ -826,86 +938,131 @@ struct MoEExpertFFNOp:
             and type_of(expert_usage_stats).dtype == .uint32
         ), "moe.expert.ffn: index dtype mismatch"
         _ = expert_usage_stats
+        _run_expert_ffn[
+            get_ffn_activation[activation],
+            INTERLEAVED=False,
+            GATE_UP_BIAS=False,
+        ](output, a, w_gate_up, w_down, expert_start_indices, expert_ids, None)
 
-        var hidden = Int(w_down.shape()[1].value())
-        var moe_dim = Int(w_down.shape()[2].value())
-        var total_tokens = Int(a.shape()[0].value())
-        if total_tokens == 0:
-            return
-        # `execute_configuration` found a tile point at this shape with the
-        # same search.
-        # TODO(HWB-1301): Every thread runs the whole search. Replace it with
-        # a cheaper device-side tile choice.
-        var found = ffn_find_tile(hidden, moe_dim, total_tokens, False)
-        if not found:
-            # Unreachable while the host and the device run the same search;
-            # fail the launch rather than leave `output` unwritten.
-            comptime msg: StaticString = "moe.expert.ffn: no tile point"
-            qshim_log(LOG_MASK_FATAL, msg.unsafe_ptr())
-            abort()
-        if case .some(cfg) = found:
-            comptime F16 = Pointer[Float16, MutUnsafeAnyOrigin]
-            # TODO(HWB-505): Drop the mutable casts of the inputs and the
-            # unsafe origins once `ffn_mega_device` takes untracked-origin
-            # pointers, immutable for its inputs.
-            #
-            # `remap_roles` keeps the vector lanes on threads 0-3, where a
-            # neighbor call in a graph blob runs its vector code; see
-            # `FFNMegaMoEMxfp6Op`.
-            ffn_mega_device[
-                loss_scale_recip=1,
-                B_MXFP6=False,
-                act=get_ffn_activation[activation],
-            ](
-                rebind[F16](
-                    a.to_tile_tensor()
-                    .unsafe_ptr()
-                    .unsafe_mut_cast[True]()
-                    .as_unsafe_any_origin()
-                ),
-                rebind[F16](
-                    w_gate_up.to_tile_tensor()
-                    .unsafe_ptr()
-                    .unsafe_mut_cast[True]()
-                    .as_unsafe_any_origin()
-                ),
-                rebind[F16](
-                    w_down.to_tile_tensor()
-                    .unsafe_ptr()
-                    .unsafe_mut_cast[True]()
-                    .as_unsafe_any_origin()
-                ),
-                rebind[F16](
-                    output.to_tile_tensor().unsafe_ptr().as_unsafe_any_origin()
-                ),
-                rebind[Pointer[UInt32, MutUnsafeAnyOrigin]](
-                    expert_start_indices.to_tile_tensor()
-                    .unsafe_ptr()
-                    .unsafe_mut_cast[True]()
-                    .as_unsafe_any_origin()
-                ),
-                rebind[Pointer[Int32, MutUnsafeAnyOrigin]](
-                    expert_ids.to_tile_tensor()
-                    .unsafe_ptr()
-                    .unsafe_mut_cast[True]()
-                    .as_unsafe_any_origin()
-                ),
-                Int(expert_ids.shape()[0].value()),
-                hidden,
-                moe_dim,
-                cfg.mc,
-                cfg.kc1,
-                cfg.nc2,
-                cfg.ncg,
-                cfg.ncgu,
-                cfg.nc1,
-                cfg.arb,
-                cfg.a_stages,
-                cfg.bd_slots,
-                cfg.hmx_strips,
-                FFN_NUM_CORES,
-                remap_roles=True,
+
+@extensibility.register("moe.expert.ffn.bias", DRAGONFLY)
+struct MoEExpertFFNBiasOp:
+    """The builtin `moe.expert.ffn.bias` on dragonfly, as a declarative op.
+
+    It runs `MoEExpertFFNOp`'s body with the gate/up bias added to gate and
+    up before the activation. `w_gate_up` and `gate_up_bias` are `[gate |
+    up]`, or with `interleaved` each expert's gate and up rows in pairs, as
+    gpt-oss stores them. The down bias is not supported: the op must be
+    staged without it (`has_down_bias = false`), and `down_bias` is a
+    stand-in that is not read.
+
+    It accepts fp16, and `gelu_tanh`, `silu` or `swigluoai` with the constants
+    `moe.ffn.mega` supports. Other parameters fail to compile.
+    """
+
+    @staticmethod
+    def execute_configuration(
+        output: Some[Tensor],
+        a: Some[Tensor],
+        w_gate_up: Some[Tensor],
+        w_down: Some[Tensor],
+        gate_up_bias: Some[Tensor],
+        down_bias: Some[Tensor],
+        expert_start_indices: Some[Tensor],
+        expert_ids: Some[Tensor],
+        expert_usage_stats: Some[Tensor],
+    ) raises -> LaunchConfig:
+        """Returns a launch on every thread of every core.
+
+        Raises:
+            If the operand shapes disagree, or no tile point fits the VTCM
+            budget at this shape.
+        """
+        _ = down_bias
+        _ = expert_usage_stats
+        if Int(gate_up_bias.shape()[0].value()) != Int(
+            w_gate_up.shape()[0].value()
+        ) or Int(gate_up_bias.shape()[1].value()) != Int(
+            w_gate_up.shape()[1].value()
+        ):
+            raise Error(
+                "moe.expert.ffn.bias: gate_up_bias must be [E, 2*moe_dim]"
             )
+        return _expert_ffn_configuration(
+            output, a, w_gate_up, w_down, expert_start_indices, expert_ids
+        )
+
+    @staticmethod
+    def execute_device[
+        activation: StaticString = "silu",
+        swiglu_alpha: Float32 = 0.0,
+        swiglu_limit: Float32 = 0.0,
+        interleaved: Bool = False,
+        has_down_bias: Bool = True,
+    ](
+        output: Some[Output & TileTensorable],
+        a: Some[Input & TileTensorable],
+        w_gate_up: Some[Input & TileTensorable],
+        w_down: Some[Input & TileTensorable],
+        gate_up_bias: Some[Input & TileTensorable],
+        down_bias: Some[Input & TileTensorable],
+        expert_start_indices: Some[Input & TileTensorable],
+        expert_ids: Some[Input & TileTensorable],
+        expert_usage_stats: Some[Input & TileTensorable],
+    ):
+        comptime assert (
+            not has_down_bias
+        ), "moe.expert.ffn.bias: no down bias on dragonfly"
+        comptime assert (
+            activation == "gelu_tanh"
+            or activation == "silu"
+            or activation == "swigluoai"
+        ), "moe.expert.ffn.bias: gelu_tanh, silu and swigluoai only"
+        comptime assert (
+            type_of(output).rank == 2
+            and type_of(a).rank == 2
+            and type_of(w_gate_up).rank == 3
+            and type_of(w_down).rank == 3
+            and type_of(gate_up_bias).rank == 2
+            and type_of(expert_start_indices).rank == 1
+            and type_of(expert_ids).rank == 1
+            and type_of(expert_usage_stats).rank == 1
+        ), "moe.expert.ffn.bias: operand rank mismatch"
+        comptime assert (
+            type_of(output).dtype == .float16
+            and type_of(a).dtype == .float16
+            and type_of(w_gate_up).dtype == .float16
+            and type_of(w_down).dtype == .float16
+            and type_of(gate_up_bias).dtype == .float16
+        ), "moe.expert.ffn.bias: fp16 only"
+        comptime assert (
+            type_of(expert_start_indices).dtype == .uint32
+            and type_of(expert_ids).dtype == .int32
+            and type_of(expert_usage_stats).dtype == .uint32
+        ), "moe.expert.ffn.bias: index dtype mismatch"
+        _ = down_bias
+        _ = expert_usage_stats
+        # TODO(HWB-505): Drop the mutable cast and the unsafe origin once
+        # `ffn_mega_device` takes untracked-origin pointers.
+        var bias = rebind[Pointer[Float16, MutUnsafeAnyOrigin]](
+            gate_up_bias.to_tile_tensor()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True]()
+            .as_unsafe_any_origin()
+        )
+        _run_expert_ffn[
+            get_ffn_activation[activation, swiglu_alpha, swiglu_limit],
+            INTERLEAVED=interleaved,
+            GATE_UP_BIAS=True,
+        ](
+            output,
+            a,
+            w_gate_up,
+            w_down,
+            expert_start_indices,
+            expert_ids,
+            Optional(bias),
+        )
 
 
 @extensibility.register("moe.ffn.mega.combine.mxfp6", DRAGONFLY)

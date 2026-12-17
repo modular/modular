@@ -182,3 +182,30 @@ def test_router_runs_as_one_topk_router_op_per_device(
         assert "n_experts_per_tok = 2" in parameters
         assert "norm_weights = true" in parameters
         assert 'scoring = "softmax"' in parameters
+
+
+@pytest.mark.parametrize("num_devices", [1, 2])
+def test_experts_run_as_expert_ffn_ops_without_the_down_bias(
+    num_devices: int,
+) -> None:
+    """Each device runs its slice of the experts as one ``.bias`` op.
+
+    The down bias stays out of the op, so tensor parallelism adds it once,
+    after the all-reduce.
+    """
+    ir = str(_decoder_graph(num_devices, ReturnLogits.LAST_TOKEN)._mlir_op)
+    ffn = re.findall(
+        r'mo\.custom \[symbol = "(moe\.expert\.ffn[^"]*)", device = .*?, '
+        r"parameters = \{([^}]*)\}\]\([^)]*\) : ([^\n]*)",
+        ir,
+    )
+    num_layers = 2
+    assert len(ffn) == num_layers * num_devices
+    moe_dim = 128 // num_devices
+    for symbol, parameters, operands in ffn:
+        assert symbol == "moe.expert.ffn.bias"
+        assert 'activation = "swigluoai"' in parameters
+        assert "interleaved = true" in parameters
+        assert "has_down_bias = false" in parameters
+        assert f"[4, {2 * moe_dim}, 128], bf16" in operands
+        assert f"[4, 128, {moe_dim}], bf16" in operands

@@ -725,6 +725,24 @@ def test_expert_ffn_emits_one_op(bias: bool, finalize: bool, name: str) -> None:
     assert out_type.dtype == DType.bfloat16
 
 
+@pytest.mark.parametrize("finalize", [False, True])
+def test_expert_ffn_takes_a_gate_up_bias_alone(finalize: bool) -> None:
+    """Under tensor parallelism the caller adds the down bias itself."""
+    types = _without(_ffn_types(bias=True, finalize=finalize), "down_bias")
+    custom, _ = _expert_ffn_custom_call(types)
+    name = "moe.expert.ffn.bias" + (".finalize" if finalize else "")
+    assert custom.call_args.args == (name,)
+    assert custom.call_args.kwargs["parameters"]["has_down_bias"] is False
+    # The gate-up bias stands in, unread, for the down bias.
+    values = custom.call_args.kwargs["values"]
+    assert values[3].type == values[4].type == types["gate_up_bias"]
+
+
+def test_expert_ffn_adds_a_given_down_bias() -> None:
+    custom, _ = _expert_ffn_custom_call(_ffn_types(bias=True))
+    assert custom.call_args.kwargs["parameters"]["has_down_bias"] is True
+
+
 def test_expert_ffn_passes_the_activation() -> None:
     """gpt-oss's swigluoai on interleaved gate and up rows."""
     custom, _ = _expert_ffn_custom_call(
@@ -764,9 +782,9 @@ def _without(
     "types, kwargs, reason",
     [
         (
-            _without(_ffn_types(bias=True), "down_bias"),
+            _without(_ffn_types(bias=True), "gate_up_bias"),
             {},
-            "gate_up_bias and down_bias together",
+            "down_bias needs gate_up_bias",
         ),
         (
             _without(_ffn_types(finalize=True), "router_weight"),
@@ -874,7 +892,7 @@ def _without(
         ),
     ],
     ids=[
-        "one_bias",
+        "down_bias_alone",
         "half_a_combine",
         "out_dtype_without_combine",
         "mismatched_moe_dim",

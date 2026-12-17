@@ -283,6 +283,8 @@ def ffn_mega_kernel[
     act: ffn_act_type = ffn_gelu_tanh,
     B_MXFP4: Bool = False,
     B_MXFP8: Bool = False,
+    INTERLEAVED: Bool = False,
+    GATE_UP_BIAS: Bool = False,
 ](
     A_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
     W_gu_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -316,10 +318,15 @@ def ffn_mega_kernel[
     partials_rows: Int,
     pb_n_chan: Int,
     remap_roles: Bool = False,
+    gu_bias_dev: Optional[Pointer[Scalar[dtype], MutUnsafeAnyOrigin]] = None,
 ):
     """Persistent device entry point (see the module docstring). `remap_roles`:
     HVX workers on threads 0-3, HMX/DMA on 4. `@inline(.never)` is load-bearing:
-    fusing the chain hangs the JIT."""
+    fusing the chain hangs the JIT.
+
+    `INTERLEAVED` reads `W_gu_dev` with each expert's gate and up rows in
+    pairs. `GATE_UP_BIAS` adds `gu_bias_dev`, `[E_w, 2 * moe_dim]` in the
+    same row order, to gate and up before `act`."""
     comptime assert dtype == .float16, "ffn_mega_kernel: fp16 only"
     comptime assert B_MXFP6 or not (
         B_MXFP4 or B_MXFP8
@@ -333,6 +340,9 @@ def ffn_mega_kernel[
     comptime assert (
         NUM_SPLIT == 1 or FUSE_COMBINE
     ), "ffn_mega_kernel: a moe_dim split needs the fused combine's partials"
+    comptime assert not (INTERLEAVED or GATE_UP_BIAS) or (
+        NUM_SPLIT == 1 and not FUSE_COMBINE and not B_MXFP6
+    ), "ffn_mega_kernel: interleaved rows and a bias are fp16, unsplit only"
     comptime GATHER: Bool = A_LOAD != FFN_A_LOAD_PERMUTED
     comptime NUM_LANES: Int = FFN_NUM_LANES
     comptime VEC_4LANE: Bool = NUM_LANES == 4
@@ -421,6 +431,10 @@ def ffn_mega_kernel[
     while not work.is_done():
         var Wgu = W_gu_dev.unsafe_offset(work.expert_id * gu_stride_bytes)
         var Wd = W_dn_dev.unsafe_offset(work.expert_id * dn_stride_bytes)
+        var gu_bias = gu_bias_dev
+        comptime if GATE_UP_BIAS:
+            if case .some(b) = gu_bias_dev:
+                gu_bias = b.unsafe_offset(work.expert_id * 2 * moe_dim)
         var row_base = work.a_row_start
         var mc_real = work.m_count
         comptime if FFN_STAMP:
@@ -579,7 +593,7 @@ def ffn_mega_kernel[
                     h_u[0],
                 )
             else:
-                _ffn_issue_bgu[B_MXFP6, B_MXFP4, B_MXFP8](
+                _ffn_issue_bgu[B_MXFP6, B_MXFP4, B_MXFP8, INTERLEAVED](
                     thread_id,
                     Wgu,
                     vt.bgu_raw(0),
@@ -670,7 +684,7 @@ def ffn_mega_kernel[
                             h_u[1 - bs],
                         )
                     else:
-                        _ffn_issue_bgu[B_MXFP6, B_MXFP4, B_MXFP8](
+                        _ffn_issue_bgu[B_MXFP6, B_MXFP4, B_MXFP8, INTERLEAVED](
                             thread_id,
                             Wgu,
                             vt.bgu_raw(1 - bs),
@@ -722,7 +736,12 @@ def ffn_mega_kernel[
                         sync_threads(thread_id)
             if is_lane:
                 _ffn_activation_gu_crouton[
-                    dtype, NUM_LANES, loss_scale_recip, act
+                    dtype,
+                    NUM_LANES,
+                    loss_scale_recip,
+                    act,
+                    GATE_UP_BIAS,
+                    INTERLEAVED,
                 ](
                     vt.cc_gu(),
                     vt.act().unsafe_offset(n1 * nc1 * 32 * 2),
@@ -732,6 +751,9 @@ def ffn_mega_kernel[
                     out_w,
                     kpad,
                     lane,
+                    gu_bias,
+                    col0 + n1 * nc1,
+                    moe_dim,
                 )
             comptime if FFN_STAMP:
                 tr.sync(thread_id, FFN_EV_ACT)
@@ -1097,6 +1119,8 @@ def ffn_mega_device[
     act: ffn_act_type = ffn_gelu_tanh,
     B_MXFP4: Bool = False,
     B_MXFP8: Bool = False,
+    INTERLEAVED: Bool = False,
+    GATE_UP_BIAS: Bool = False,
 ](
     A: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     W_gate_up: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
@@ -1119,6 +1143,7 @@ def ffn_mega_device[
     HMX_STRIPS: Int,
     num_cores: Int,
     remap_roles: Bool = False,
+    gu_bias: Optional[Pointer[Scalar[dtype], MutUnsafeAnyOrigin]] = None,
 ):
     """Runs `ffn_mega_kernel` without the fused combine, on this core's
     threads. `ffn_mega_dispatch`'s launch and the `moe.ffn.mega.mxfp6`
@@ -1142,6 +1167,8 @@ def ffn_mega_device[
         act=act,
         B_MXFP4=B_MXFP4,
         B_MXFP8=B_MXFP8,
+        INTERLEAVED=INTERLEAVED,
+        GATE_UP_BIAS=GATE_UP_BIAS,
     ](
         A.unsafe_bitcast[UInt8](),
         W_gate_up.unsafe_bitcast[UInt8](),
@@ -1175,6 +1202,7 @@ def ffn_mega_device[
         0,
         0,
         remap_roles,
+        gu_bias,
     )
 
 

@@ -120,7 +120,8 @@ def moe_expert_ffn[
     *,
     activation: swiglu_activation_type,
     interleaved: Bool,
-    has_bias: Bool,
+    has_gate_up_bias: Bool,
+    has_down_bias: Bool,
     finalize: Bool,
 ](
     output: MutTileTensor[out_dtype, address_space=.generic, ...],
@@ -148,7 +149,10 @@ def moe_expert_ffn[
         activation: The gated activation applied to each `(gate, up)` pair.
         interleaved: Whether the gate-up rows interleave the pairs,
             `[gate_0, up_0, ...]`, rather than `[gate | up]`.
-        has_bias: Whether to add `gate_up_bias` and `down_bias`.
+        has_gate_up_bias: Whether to add `gate_up_bias`.
+        has_down_bias: Whether to add `down_bias`. Leave it out when each
+            device computes a partial sum of the down projection, and add
+            the bias after the all-reduce.
         finalize: Whether to combine the expert rows per token.
 
     Args:
@@ -157,8 +161,9 @@ def moe_expert_ffn[
         a: The activations in expert order, `[total_rows, hidden]`.
         w_gate_up: The gate-up weights, `[num_experts, 2 * moe_dim, hidden]`.
         w_down: The down weights, `[num_experts, hidden, moe_dim]`.
-        gate_up_bias: `[num_experts, 2 * moe_dim]`. Read only with `has_bias`.
-        down_bias: `[num_experts, hidden]`. Read only with `has_bias`.
+        gate_up_bias: `[num_experts, 2 * moe_dim]`. Read only with
+            `has_gate_up_bias`.
+        down_bias: `[num_experts, hidden]`. Read only with `has_down_bias`.
         expert_start_indices: The start row of each group, `[groups + 1]`,
             with a static length. Its last entry is `total_rows`, as
             `moe_create_indices` writes it. Every row must belong to an
@@ -219,7 +224,7 @@ def moe_expert_ffn[
         expert_usage_stats,
         context,
     )
-    comptime if has_bias:
+    comptime if has_gate_up_bias:
         moe_expert_bias_add(
             gate_up,
             gate_up_bias,
@@ -292,7 +297,7 @@ def moe_expert_ffn[
             expert_usage_stats,
             context,
         )
-        comptime if has_bias:
+        comptime if has_down_bias:
             moe_expert_bias_add(
                 down,
                 down_bias,
@@ -315,7 +320,7 @@ def moe_expert_ffn[
             expert_usage_stats,
             context,
         )
-        comptime if has_bias:
+        comptime if has_down_bias:
             moe_expert_bias_add(
                 output,
                 down_bias,

@@ -11129,12 +11129,12 @@ def moe_expert_ffn(
             ``[gate | up]``. Defaults to ``False``.
         gate_up_bias: The per-expert bias added before the activation,
             ``[num_experts, 2 * moe_dim]``, in the layout of ``w_gate_up``'s
-            rows. Pass it together with ``down_bias``.
+            rows.
         down_bias: The per-expert bias of the down projection,
-            ``[num_experts, hidden]``. The op adds it to every expert row.
-            When each device computes a partial sum of the down projection,
-            as under tensor parallelism, pass the bias on one device and
-            zeros on the others, so that the all-reduce adds it once.
+            ``[num_experts, hidden]``, which needs ``gate_up_bias``. The op
+            adds it to every expert row. When each device computes a partial
+            sum of the down projection, as under tensor parallelism, leave it
+            out and add it after the all-reduce, so that it is added once.
         restore_token_order: As in :func:`moe_finalize`. Pass it together
             with ``router_weight`` to combine the expert rows per token.
         router_weight: As in :func:`moe_finalize`,
@@ -11153,8 +11153,9 @@ def moe_expert_ffn(
         ValueError: If the weights' dtypes differ from ``hidden_states``'s.
         ValueError: If, on an NVIDIA or AMD GPU, ``moe_dim`` doesn't fill
             whole 16-byte vectors.
-        ValueError: If only one of the biases, or only one of
-            ``restore_token_order`` and ``router_weight``, is given.
+        ValueError: If ``down_bias`` is given without ``gate_up_bias``, or
+            only one of ``restore_token_order`` and ``router_weight`` is
+            given.
         ValueError: If a bias's shape differs from the one given above, or
             its dtype isn't floating point.
         ValueError: If ``restore_token_order`` isn't rank-1 uint32, or
@@ -11229,15 +11230,16 @@ def moe_expert_ffn(
     name = "moe.expert.ffn"
     out_rows = hidden_states.shape[0]
 
-    if (gate_up_bias is None) != (down_bias is None):
-        raise ValueError("pass gate_up_bias and down_bias together")
-    if gate_up_bias is not None and down_bias is not None:
+    if down_bias is not None and gate_up_bias is None:
+        raise ValueError("down_bias needs gate_up_bias")
+    bias_parameters: dict[str, bool] = {}
+    if gate_up_bias is not None:
+        biases = [("gate_up_bias", gate_up_bias, w_gate_up.shape[1])]
+        if down_bias is not None:
+            biases.append(("down_bias", down_bias, hidden))
         # The default kernel reads each bias row by expert and column without
         # a bounds check, so a bias of another shape would read out of bounds.
-        for bias_name, bias, width in (
-            ("gate_up_bias", gate_up_bias, w_gate_up.shape[1]),
-            ("down_bias", down_bias, hidden),
-        ):
+        for bias_name, bias, width in biases:
             if bias.rank != 2 or list(bias.shape) != [num_experts, width]:
                 raise ValueError(
                     f"expected {bias_name} of shape [{num_experts}, {width}]"
@@ -11248,7 +11250,12 @@ def moe_expert_ffn(
                     f"expected floating point {bias_name}, was {bias.dtype}"
                 )
             on_device[bias_name] = bias
-        values += [gate_up_bias, down_bias]
+        # Without a down bias, the gate-up bias stands in for it unread.
+        values += [
+            gate_up_bias,
+            gate_up_bias if down_bias is None else down_bias,
+        ]
+        bias_parameters["has_down_bias"] = down_bias is not None
         name += ".bias"
 
     if (restore_token_order is None) != (router_weight is None):
@@ -11277,6 +11284,7 @@ def moe_expert_ffn(
     parameters: dict[str, bool | int | float | str] = {
         "interleaved": interleaved,
         **(activation or GatedActivation()).kernel_parameters(),
+        **bias_parameters,
     }
     expert_usage_stats = _usage_stats_on(
         expert_usage_stats, hidden_states.device, "moe_expert_ffn"

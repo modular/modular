@@ -179,7 +179,57 @@ def moe_finalize_rule(
 
 
 moe_finalize = F.functional(_moe_finalize, rule=moe_finalize_rule)
-moe_expert_ffn = F.functional(_moe_expert_ffn)
+
+
+def _moe_expert_ffn_rule(
+    hidden_states: TensorLayout,
+    w_gate_up: TensorLayout,
+    w_down: TensorLayout,
+    expert_start_indices: TensorLayout,
+    expert_ids: TensorLayout,
+    expert_usage_stats: TensorLayout,
+    *,
+    activation: GatedActivation | None = None,
+    interleaved: bool = False,
+    gate_up_bias: TensorLayout | None = None,
+    down_bias: TensorLayout | None = None,
+    restore_token_order: TensorLayout | None = None,
+    router_weight: TensorLayout | None = None,
+    out_dtype: DType | None = None,
+) -> list[AxisAssignment]:
+    """Strategies for ``moe_expert_ffn``: replicated, or split over ``moe_dim``.
+
+    Under tensor parallelism each device holds a slice of every expert's
+    gate-up rows and their bias, and the matching columns of ``w_down``, and
+    computes a partial sum of the down projection. A combine is linear, so
+    it passes the partial sum through. Only interleaved gate-up rows split
+    this way: an even split of ``[gate | up]`` rows would give one device
+    every gate row. Each device would add a down bias, so the split takes
+    none, and the caller adds it after the all-reduce. The routing operands
+    are always ``Replicated``.
+    """
+    routing = (R, R, R)
+    # Each combine operand is placed on its own, so a call that passes only
+    # one reaches the op's pairing error instead of a rule-shape error.
+    combine = tuple(
+        R for t in (restore_token_order, router_weight) if t is not None
+    )
+    gate_up_b = () if gate_up_bias is None else (R,)
+    down_b = () if down_bias is None else (R,)
+    rows = [
+        AxisAssignment((R, R, R, *routing, *gate_up_b, *down_b, *combine), (R,))
+    ]
+    if interleaved and down_bias is None:
+        split_b = () if gate_up_bias is None else (Sharded(1),)
+        rows.append(
+            AxisAssignment(
+                (R, Sharded(1), Sharded(2), *routing, *split_b, *combine), (P,)
+            )
+        )
+    return rows
+
+
+moe_expert_ffn = F.functional(_moe_expert_ffn, rule=_moe_expert_ffn_rule)
 
 
 def fused_silu_rule(

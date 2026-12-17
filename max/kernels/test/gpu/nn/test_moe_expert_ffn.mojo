@@ -65,7 +65,8 @@ def check[
     limit: Float32 = 0.0,
     *,
     interleaved: Bool = False,
-    has_bias: Bool = False,
+    has_gate_up_bias: Bool = False,
+    has_down_bias: Bool = False,
     finalize: Bool = False,
     hidden: Int = 64,
     moe_dim: Int = 32,
@@ -132,7 +133,7 @@ def check[
                 )
             gate = _bf16(gate)
             up = _bf16(up)
-            comptime if has_bias:
+            comptime if has_gate_up_bias:
                 gate = _bf16(
                     gate
                     + gate_up_bias[e * 2 * moe_dim + gate_row].cast[.float32]()
@@ -149,7 +150,7 @@ def check[
                     * w_down[(e * hidden + h) * moe_dim + j].cast[.float32]()
                 )
             var out = _bf16(acc)
-            comptime if has_bias:
+            comptime if has_down_bias:
                 out = _bf16(out + down_bias[e * hidden + h].cast[.float32]())
             expert_out[r * hidden + h] = out
 
@@ -196,7 +197,8 @@ def check[
     moe_expert_ffn[
         activation=get_swiglu_activation[name, alpha, limit],
         interleaved=interleaved,
-        has_bias=has_bias,
+        has_gate_up_bias=has_gate_up_bias,
+        has_down_bias=has_down_bias,
         finalize=finalize,
     ](
         TileTensor(out_d, row_major(out_rows, Idx[hidden])),
@@ -333,7 +335,30 @@ def test_swigluoai_interleaved_with_bias() raises:
     """For gpt-oss: swigluoai on interleaved gate and up rows, with biases."""
     seed(2)
     with DeviceContext() as ctx:
-        check["swigluoai", 1.702, 7.0, interleaved=True, has_bias=True](
+        check[
+            "swigluoai",
+            1.702,
+            7.0,
+            interleaved=True,
+            has_gate_up_bias=True,
+            has_down_bias=True,
+        ](_group_rows(), _group_experts(), ctx)
+
+
+def test_swigluoai_interleaved_with_gate_up_bias_only() raises:
+    """For gpt-oss under tensor parallelism, which adds the down bias after
+    the all-reduce."""
+    seed(8)
+    with DeviceContext() as ctx:
+        check["swigluoai", 1.702, 7.0, interleaved=True, has_gate_up_bias=True](
+            _group_rows(), _group_experts(), ctx
+        )
+
+
+def test_gate_up_bias_only_finalize() raises:
+    seed(9)
+    with DeviceContext() as ctx:
+        check["silu", has_gate_up_bias=True, finalize=True](
             _group_rows(), _group_experts(), ctx
         )
 
@@ -348,7 +373,7 @@ def test_gelu_tanh_finalize() raises:
 def test_bias_finalize() raises:
     seed(4)
     with DeviceContext() as ctx:
-        check["silu", has_bias=True, finalize=True](
+        check["silu", has_gate_up_bias=True, has_down_bias=True, finalize=True](
             _group_rows(), _group_experts(), ctx
         )
 
@@ -357,9 +382,14 @@ def test_bias_finalize_large_contractions() raises:
     """Contractions of 128 take the tiled AMD matmul, not its naive fallback."""
     seed(7)
     with DeviceContext() as ctx:
-        check["silu", has_bias=True, finalize=True, hidden=128, moe_dim=128](
-            _group_rows(), _group_experts(), ctx
-        )
+        check[
+            "silu",
+            has_gate_up_bias=True,
+            has_down_bias=True,
+            finalize=True,
+            hidden=128,
+            moe_dim=128,
+        ](_group_rows(), _group_experts(), ctx)
 
 
 def test_bias_add_scalar_width() raises:

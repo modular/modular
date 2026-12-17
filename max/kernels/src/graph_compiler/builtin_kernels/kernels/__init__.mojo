@@ -2194,7 +2194,8 @@ struct Struct_moe_expert_ffn:
                 activation, swiglu_alpha, swiglu_limit
             ],
             interleaved=interleaved,
-            has_bias=False,
+            has_gate_up_bias=False,
+            has_down_bias=False,
             finalize=False,
         ](
             output.to_tile_tensor(),
@@ -2223,6 +2224,7 @@ struct Struct_moe_expert_ffn_bias:
         swiglu_alpha: Float32 = 0.0,
         swiglu_limit: Float32 = 0.0,
         interleaved: Bool = False,
+        has_down_bias: Bool = True,
     ](
         output: Some[Output & Tensor],
         a: Some[Input & Tensor],
@@ -2257,12 +2259,14 @@ struct Struct_moe_expert_ffn_bias:
         comptime assert type_of(expert_usage_stats).rank == 1
         # The finalize operands are not read, so other operands
         # stand in for them.
+        # Without has_down_bias, down_bias is a stand-in that is not read.
         moe_expert_ffn[
             activation=get_swiglu_activation[
                 activation, swiglu_alpha, swiglu_limit
             ],
             interleaved=interleaved,
-            has_bias=True,
+            has_gate_up_bias=True,
+            has_down_bias=has_down_bias,
             finalize=False,
         ](
             output.to_tile_tensor(),
@@ -2333,7 +2337,8 @@ struct Struct_moe_expert_ffn_finalize:
                 activation, swiglu_alpha, swiglu_limit
             ],
             interleaved=interleaved,
-            has_bias=False,
+            has_gate_up_bias=False,
+            has_down_bias=False,
             finalize=True,
         ](
             output.to_tile_tensor(),
@@ -2363,6 +2368,7 @@ struct Struct_moe_expert_ffn_bias_finalize:
         swiglu_alpha: Float32 = 0.0,
         swiglu_limit: Float32 = 0.0,
         interleaved: Bool = False,
+        has_down_bias: Bool = True,
     ](
         output: Some[Output & Tensor],
         a: Some[Input & Tensor],
@@ -2403,12 +2409,14 @@ struct Struct_moe_expert_ffn_bias_finalize:
         comptime assert type_of(expert_usage_stats).rank == 1
         comptime assert type_of(restore_token_order).rank == 1
         comptime assert type_of(router_weight).rank == 2
+        # Without has_down_bias, down_bias is a stand-in that is not read.
         moe_expert_ffn[
             activation=get_swiglu_activation[
                 activation, swiglu_alpha, swiglu_limit
             ],
             interleaved=interleaved,
-            has_bias=True,
+            has_gate_up_bias=True,
+            has_down_bias=has_down_bias,
             finalize=True,
         ](
             output.to_tile_tensor(),

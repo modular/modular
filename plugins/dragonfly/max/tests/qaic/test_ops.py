@@ -3609,10 +3609,16 @@ def _ffn_mega_reference(
     gate_up: np.ndarray,
     down: np.ndarray,
     activation: str = "gelu_tanh",
+    gate_up_bias: np.ndarray | None = None,
+    interleaved: bool = False,
+    alpha: float = 0.0,
+    limit: float = 0.0,
 ) -> np.ndarray:
-    """Runs each slot's rows of ``a`` through its expert's gate-up, gated
-    ``activation`` (``gelu_tanh`` or ``silu``) and down projection, holding the
-    activation in fp16 as the kernel does."""
+    """Runs each slot's rows of ``a`` through its expert's gate-up, plus
+    ``gate_up_bias``, the gated ``activation`` (``gelu_tanh``, ``silu`` or
+    ``swigluoai``) and the down projection, holding the activation in fp16 as
+    the kernel does. With ``interleaved``, each expert's gate and up rows
+    come in pairs."""
     moe_dim = down.shape[2]
     leg = gate_up.shape[1] // 2
     out = np.zeros((a.shape[0], down.shape[1]), dtype=np.float32)
@@ -3624,8 +3630,17 @@ def _ffn_mega_reference(
             assert rows.start == rows.stop, "an idle slot must have no rows"
             continue
         h = a[rows].astype(np.float32) @ gate_up[expert].T
-        gate = h[:, :moe_dim]
-        if activation == "silu":
+        if gate_up_bias is not None:
+            h = h + gate_up_bias[expert].astype(np.float32)
+        if interleaved:
+            gate, up = h[:, 0::2], h[:, 1::2]
+        else:
+            gate, up = h[:, :moe_dim], h[:, leg : leg + moe_dim]
+        if activation == "swigluoai":
+            gate = np.minimum(gate, limit)
+            up = np.clip(up, -limit, limit) + 1
+            act = gate / (1 + np.exp(-alpha * gate))
+        elif activation == "silu":
             act = gate / (1 + np.exp(-gate))
         else:
             act = (
@@ -3633,7 +3648,7 @@ def _ffn_mega_reference(
                 * gate
                 * (1 + np.tanh(0.7978845608 * (gate + 0.044715 * gate**3)))
             )
-        mid = (act * h[:, leg : leg + moe_dim]).astype(np.float16)
+        mid = (act * up).astype(np.float16)
         out[rows] = mid.astype(np.float32) @ down[expert].T
     return out
 
@@ -3974,6 +3989,115 @@ def test_qaic_moe_expert_ffn(moe_dim: int, activation: str) -> None:
                 w_gate_up.astype(np.float32),
                 w_down.astype(np.float32),
                 activation,
+            ),
+            rtol=2e-2,
+            atol=2e-2,
+            err_msg=f"{rows} rows",
+        )
+        launches = launches_for_one_execute(model.execute, args, [dev])
+        assert launches == 1, f"{rows} rows: expected 1 launch, got {launches}"
+
+
+@pytest.mark.parametrize(
+    "hidden, moe_dim, activation, interleaved",
+    [
+        (2880, 720, "swigluoai", True),
+        (2880, 2880, "swigluoai", True),
+        (2816, 176, "silu", False),
+    ],
+)
+def test_qaic_moe_expert_ffn_bias(
+    hidden: int, moe_dim: int, activation: str, interleaved: bool
+) -> None:
+    """The builtin ``moe.expert.ffn.bias``, staged without a down bias, adds
+    each expert's gate/up bias before the activation, in one launch.
+
+    The ``swigluoai`` cases are gpt-oss's experts at TP4 and TP1: gate and up
+    rows interleaved, alpha 1.702 and limit 7. Its TP4 width, 720, is not a
+    multiple of the 32-column tile. The ``silu`` case has ``[gate | up]``
+    rows. As in ``test_qaic_moe_expert_ffn``, the graph runs 8 and 1024 rows,
+    slot 1 is idle and the slots map to the weight stack out of order."""
+    num_weight_experts = 4
+    alpha, limit = (1.702, 7.0) if activation == "swigluoai" else (0.0, 0.0)
+    expert_ids = np.array([2, -1, 0, 3, 1], dtype=np.int32)
+    rng = np.random.default_rng(seed=moe_dim + hidden)
+    w_gate_up, w_down = _fp16_ffn_weights(
+        rng, num_weight_experts, hidden, moe_dim
+    )
+    bias = (
+        rng.standard_normal((num_weight_experts, 2 * moe_dim)) * 0.5
+    ).astype(np.float16)
+
+    dev = Accelerator(0)
+    dev_ref = DeviceRef.from_device(dev)
+    num_slots = len(expert_ids)
+    with Graph(
+        f"qaic_moe_expert_ffn_bias_{hidden}_{moe_dim}_{activation}",
+        input_types=[
+            TensorType(DType.float16, ("rows", hidden), device=dev_ref),
+            TensorType(DType.float16, w_gate_up.shape, device=dev_ref),
+            TensorType(DType.float16, w_down.shape, device=dev_ref),
+            TensorType(DType.float16, bias.shape, device=dev_ref),
+            TensorType(DType.uint32, (num_slots + 1,), device=dev_ref),
+            TensorType(DType.int32, (num_slots,), device=dev_ref),
+            TensorType(DType.uint32, (2,), device=dev_ref),
+        ],
+    ) as graph:
+        a, w_gu, w_dn, b_gu, starts, ids, stats = (
+            inp.tensor for inp in graph.inputs
+        )
+        graph.output(
+            kernels.moe_expert_ffn(
+                a,
+                w_gu,
+                w_dn,
+                starts,
+                ids,
+                stats,
+                activation=GatedActivation(
+                    fused_activation=activation, alpha=alpha, limit=limit
+                ),
+                interleaved=interleaved,
+                gate_up_bias=b_gu,
+            )
+        )
+    model = InferenceSession(devices=[dev]).load(graph)
+
+    weights = [
+        Buffer.from_numpy(w_gate_up).to(dev),
+        Buffer.from_numpy(w_down).to(dev),
+        Buffer.from_numpy(bias).to(dev),
+    ]
+    active_slots = np.flatnonzero(expert_ids >= 0)
+    for rows in (8, 1024):
+        counts = np.bincount(
+            rng.choice(active_slots, size=rows), minlength=num_slots
+        )
+        starts_np = np.concatenate([[0], np.cumsum(counts)]).astype(np.uint32)
+        a_np = (rng.standard_normal((rows, hidden)) * 0.5).astype(np.float16)
+        args = [
+            Buffer.from_numpy(a_np).to(dev),
+            *weights,
+            Buffer.from_numpy(starts_np).to(dev),
+            Buffer.from_numpy(expert_ids).to(dev),
+            Buffer.from_numpy(
+                np.array([counts.max(), len(active_slots)], dtype=np.uint32)
+            ).to(dev),
+        ]
+        (out,) = model.execute(*args)
+        np.testing.assert_allclose(
+            out.to_numpy().astype(np.float32),
+            _ffn_mega_reference(
+                a_np,
+                starts_np,
+                expert_ids,
+                w_gate_up.astype(np.float32),
+                w_down.astype(np.float32),
+                activation,
+                gate_up_bias=bias,
+                interleaved=interleaved,
+                alpha=alpha,
+                limit=limit,
             ),
             rtol=2e-2,
             atol=2e-2,
