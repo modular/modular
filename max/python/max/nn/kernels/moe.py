@@ -216,7 +216,32 @@ moe_router_group_limited = F.functional(_moe_router_group_limited)
 moe_router_softmax_single_group = F.functional(_moe_router_softmax_single_group)
 moe_single_group_router_packed = F.functional(_moe_single_group_router_packed)
 moe_create_indices_packed = F.functional(_moe_create_indices_packed)
-moe_topk_router = F.functional(_moe_topk_router)
+
+
+def _moe_topk_router_rule(
+    logits: TensorLayout,
+    n_experts_per_tok: int,
+    scoring: str = "softmax",
+    norm_weights: bool = True,
+    expert_bias: TensorLayout | None = None,
+    expert_scale: TensorLayout | None = None,
+    routed_scaling_factor: float = 1.0,
+) -> list[AxisAssignment]:
+    """Strategies for ``moe_topk_router``: routing follows the rows.
+
+    Each row's top-k needs all of its expert logits, so the expert axis is
+    never split, and the per-expert bias and scale are replicated. A
+    replicated ``logits`` gives replicated expert ids and weights, and a
+    row-sharded one gives each device the routing of its own rows.
+    """
+    per_expert = (R,) * sum(t is not None for t in (expert_bias, expert_scale))
+    return [
+        AxisAssignment((R, *per_expert), (R, R)),
+        AxisAssignment((Sharded(0), *per_expert), (Sharded(0), Sharded(0))),
+    ]
+
+
+moe_topk_router = F.functional(_moe_topk_router, rule=_moe_topk_router_rule)
 
 
 def _moe_sigmoid_gemv_router_rule(

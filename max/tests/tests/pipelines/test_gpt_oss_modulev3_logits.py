@@ -11,10 +11,11 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests the logit outputs the GPT-OSS ModuleV3 decoder graph returns."""
+"""Tests the GPT-OSS ModuleV3 decoder graph: its logit outputs and MoE ops."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 
 import pytest
@@ -161,3 +162,23 @@ def test_returns_full_vocab_logits_and_offsets_on_the_first_device(
         assert t.device == first_device
     assert offsets.rank == 1
     assert offsets.device == first_device
+
+
+@pytest.mark.parametrize("num_devices", [1, 2])
+def test_router_runs_as_one_topk_router_op_per_device(
+    num_devices: int,
+) -> None:
+    """Each layer routes through ``moe.topk.router`` on every device."""
+    ir = str(_decoder_graph(num_devices, ReturnLogits.LAST_TOKEN)._mlir_op)
+    routers = re.findall(
+        r'mo\.custom \[symbol = "(moe\.topk\.router[^"]*)", device = .*?, '
+        r"parameters = \{([^}]*)\}\]",
+        ir,
+    )
+    num_layers = 2
+    assert len(routers) == num_layers * num_devices
+    for symbol, parameters in routers:
+        assert symbol == "moe.topk.router"
+        assert "n_experts_per_tok = 2" in parameters
+        assert "norm_weights = true" in parameters
+        assert 'scoring = "softmax"' in parameters

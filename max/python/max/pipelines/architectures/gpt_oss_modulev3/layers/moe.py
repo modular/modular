@@ -24,6 +24,7 @@ from max.nn.kernels import (
     grouped_matmul_ragged,
     moe_create_indices,
     moe_finalize,
+    moe_topk_router,
 )
 from max.nn.module import Module
 from max.nn.sequential import ModuleList
@@ -34,7 +35,11 @@ from ..model_config import GptOssConfig
 
 
 class GptOssMoEGate(MoEGate):
-    """GptOss-style Gate module for MoE with bias support."""
+    """GptOss-style Gate module for MoE with bias support.
+
+    Routing runs in the ``moe.topk.router`` op, which a backend can replace
+    with its own kernel.
+    """
 
     def __init__(
         self,
@@ -70,17 +75,17 @@ class GptOssMoEGate(MoEGate):
             hidden_state: The hidden state of the model.
 
         Returns:
-            A tuple of the topk indices and scores with softmax applied.
+            A tuple of the top-k expert indices and their weights, a softmax
+            over the top-k logits.
         """
-        scores = self.gate_score(hidden_state)
-        topk_scores, topk_indices = F.top_k(
-            scores, k=self.num_experts_per_token, axis=-1
+        # A softmax over all experts, renormalized over the top k, equals
+        # GptOss's softmax over the top-k logits.
+        return moe_topk_router(
+            self.gate_score(hidden_state),
+            self.num_experts_per_token,
+            scoring="softmax",
+            norm_weights=True,
         )
-
-        # Apply softmax to top-k scores (matching GptOss behavior)
-        topk_scores = F.softmax(topk_scores)
-
-        return topk_indices, topk_scores
 
 
 class GptOssMoE(Module[[Tensor], Tensor]):
@@ -185,9 +190,7 @@ class GptOssMoE(Module[[Tensor], Tensor]):
             restore_token_order,
             expert_ids,
             expert_usage_stats,
-        ) = moe_create_indices(
-            F.cast(router_idx, DType.int32), self.num_experts
-        )
+        ) = moe_create_indices(router_idx, self.num_experts)
 
         permutated_states = F.gather(
             x,
