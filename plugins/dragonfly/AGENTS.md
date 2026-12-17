@@ -7,9 +7,13 @@
 > accelerator generation. The plugin was code-named Skye before it was
 > renamed for publication; see [Naming history](#naming-history).
 >
-> Keep everything Dragonfly-specific in this directory. Nothing may leak into
-> the rest of the monorepo, which feeds the public OSS mirror. The root
-> `CLAUDE.md` forbids the partner words everywhere **outside** this directory.
+> Dragonfly code for a model MAX already has goes into that stock model under
+> `max/python/max/pipelines/architectures/`, gated on the Dragonfly device
+> and marked with a `TODO(<issue>)` naming the issue that tracks it and the
+> gap in shared code that keeps it. Keep everything else Dragonfly-specific
+> in this directory. Outside it, the monorepo feeds the public OSS mirror, so
+> call the plugin Dragonfly or QAIC and don't use the vendor name or the
+> former code name there.
 >
 
 This is a subdirectory CLAUDE.md. The monorepo root `CLAUDE.md` already covers
