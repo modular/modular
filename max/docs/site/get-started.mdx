@@ -37,6 +37,9 @@ create a project.
    curl -fsSL https://pixi.sh/install.sh | sh
    ```
 
+   MAX requires `pixi` 0.68 or later. To update an existing installation, run
+   `pixi self-update`.
+
 2. Create a project:
 
    ```sh
@@ -233,7 +236,8 @@ max benchmark \
 
 When the benchmark finishes, MAX prints the results in your terminal.
 
-To save the results as a JSON file, pass a path to `--result-filename`:
+To save the results as a JSON file, pass an existing path to
+`--result-filename`:
 
 ```bash
 max benchmark \
