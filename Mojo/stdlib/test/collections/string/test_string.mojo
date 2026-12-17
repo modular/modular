@@ -782,8 +782,9 @@ def test_find() raises:
 def test_replace() raises:
     # Replace empty
     var s1 = "abc"
-    assert_equal("xaxbxc", s1.replace("", "x"))
-    assert_equal("->a->b->c", s1.replace("", "->"))
+    assert_equal("xaxbxcx", s1.replace("", "x"))
+    assert_equal("->a->b->c->", s1.replace("", "->"))
+    assert_equal("-", String("").replace("", "-"))
 
     var s2 = "Hello Python"
     assert_equal("Hello Mojo", s2.replace("Python", "Mojo"))
