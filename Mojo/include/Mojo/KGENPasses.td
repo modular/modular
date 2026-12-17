@@ -520,8 +520,9 @@ def ElaborateGenerators : Pass<"elaborate-generators", "ModuleOp"> {
 
   let options = [
     Option<"maxDepth", "max-depth", "unsigned",
-           "std::numeric_limits<unsigned>::max()",
-           "The maximum elaborator instantiation depth.">,
+           "100'000",
+           "The maximum depth of elaborator instantiations and of nested calls "
+           "at compile time. 0 means no limit.">,
     Option<"elaborateDebugInfo", "elaborate-debuginfo", "bool", "false",
            "If true, parameter references in debuginfo will be concretized.">,
     Option<"optimizeInterpreter", "optimize-interpret", "bool", "false",

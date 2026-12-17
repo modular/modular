@@ -704,8 +704,8 @@ Elaborator::instantiateGeneratorReference(
     // If we already have a binding for this, we're done.
     gen = cast<GeneratorOpInterface>(calleeOp);
 
-    // Check for excessive instantiation depth.
-    if (parent->parent->depth > config.maxDepth) {
+    // Check for excessive instantiation depth. maxDepth == 0 means no limit.
+    if (config.maxDepth != 0 && parent->parent->depth > config.maxDepth) {
       parent->setToError(ErrorTree(parent->parent->gen.getLoc(),
                                    "elaborator expansion is " +
                                        Twine(config.maxDepth + 1) +

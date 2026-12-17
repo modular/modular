@@ -148,9 +148,9 @@ defm elaboration_max_depth: CommandOptionHidden<["--", "-"],
   "elaboration-max-depth",
   CompilationOptionGroup, MetaVarName<"ELABMAXDEPTH">,
   HelpText<
-      "The maximum elaborator instantiation depth. Default is "
-      "std::numeric_limits<unsigned>::max(). Elaborator errors out if "
-      "the depth of compile time recursion exceeds this value.">>,
+      "The maximum depth of elaborator instantiations and of nested calls "
+      "at compile time. The compiler errors out if the depth exceeds this "
+      "value. The default is 100000. Set to 0 for no limit.">>,
   MarshallingInfoInt<CompilationOpts<"elaborationMaxDepth">>;
 
 defm fp_mode : CommandOption<["--", "-"], "fp-mode",

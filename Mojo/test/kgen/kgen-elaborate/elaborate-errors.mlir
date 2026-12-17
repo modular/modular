@@ -600,3 +600,28 @@ kgen.generator @get_source_name_of_concrete_func() {
   %0 = kgen.param.constant: string = <#kgen.get_source_name<#kgen.gen<#kgen.func.symbol<@concrete>> : !kgen.generator<() -> ()>>>
   hlcf.return
 }
+
+// -----
+
+// A concrete function that calls itself without end at compile time must fail
+// instead of exhausting the machine's memory.
+
+// kgen.func (not generator) so the elaborator doesn't catch this as a
+// parametric cycle — the recursion is handled by the BytecodeInterpreter.
+// expected-note @below @times(2) {{failed to interpret function @recurse_interpret}}
+// expected-note-re @below {{error recurses {{[0-9]+}} times}}
+// expected-note @below {{remaining errors after}}
+// expected-note-re @below {{interpreter is {{[0-9]+}} levels deep - infinite recursion?}}
+kgen.func @recurse_interpret() -> index {
+  // expected-note @below {{failed to evaluate call}}
+  // expected-note @below {{failed to interpret operation}}
+  %0 = kgen.call @recurse_interpret() : () -> index
+  hlcf.return %0 : index
+}
+
+// expected-error @below {{function instantiation failed}}
+kgen.generator export @use_recurse_interpret() {
+  // expected-note @below {{failed to compile-time evaluate function call}}
+  %0 = kgen.param.constant = <apply(:() -> index @recurse_interpret)>
+  hlcf.return
+}
