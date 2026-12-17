@@ -116,6 +116,7 @@ from max.gpu.host._driver_common import _DumpPath
 from max.gpu.host._dump import _KernelDumps, _requests_any
 from max.gpu.host._launch_args import _IdentityWrapper
 from max.gpu.host._driver_common import (
+    HostRegisterFlags,
     StreamPriorityRange as _OverlayStreamPriorityRange,
     _check_dim_in_range,
 )
@@ -1875,6 +1876,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         self,
         host_ptr: Pointer[Scalar[dtype], origin],
         size: Int,
+        *,
+        flags: HostRegisterFlags = HostRegisterFlags.NONE,
     ) raises -> DeviceBuffer[dtype]:
         """Makes a range of the caller's host memory accessible to this device.
 
@@ -1885,6 +1888,11 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Address the range through the returned buffer, not through `host_ptr`:
         only on CUDA are the two the same address.
 
+        For I/O memory, use the device address only for kernel loads and
+        stores. Copies are undefined and the driver does not check for them.
+        Finish all kernel accesses, drop the buffer and its views, then call
+        `synchronize()` on this context before unmapping the pages.
+
         Parameters:
             origin: The origin of `host_ptr`.
             dtype: The element dtype of the range.
@@ -1892,6 +1900,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Args:
             host_ptr: The host memory to make accessible.
             size: Number of elements in the range.
+            flags: Use `HostRegisterFlags.IO_MEMORY` for a peer device's PCIe
+                BAR on CUDA or HIP with platform support for peer mappings.
 
         Returns:
             A device buffer addressing the same memory.
@@ -1903,7 +1913,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             use_legacy_backend()
         ), "wrap_host_memory is only available on the legacy DeviceContext"
         return DeviceBuffer[dtype](
-            _impl=self._impl.wrap_host_memory(host_ptr, size)
+            _impl=self._impl.wrap_host_memory(host_ptr, size, flags=flags)
         )
 
     # ===-------------------------------------------------------------------===#

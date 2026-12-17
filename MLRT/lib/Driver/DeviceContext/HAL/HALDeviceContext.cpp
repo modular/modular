@@ -681,12 +681,15 @@ DeviceContext::createHostBufferOwning(void *ptr, size_t byteSize, bool owning) {
       DeviceContextRef::copy(this)));
 }
 
-ErrorOr<DeviceBufferRef> DeviceContext::wrapHostMemory(void *ptr,
-                                                       size_t byteSize) {
+ErrorOr<DeviceBufferRef>
+DeviceContext::wrapHostMemory(void *ptr, size_t byteSize,
+                              HostRegisterFlags flags) {
   if (ptr == nullptr)
     return Error("wrapHostMemory: pointer is null");
   if (byteSize == 0)
     return Error("wrapHostMemory: byteSize is zero");
+  if (flags != HostRegisterFlags::None)
+    return Error("wrapHostMemory: registration flags are not supported by HAL");
   if (device_->isVirtual())
     return virtualDeviceError("host memory registration");
   MojoHALBufferBox *buf = nullptr;

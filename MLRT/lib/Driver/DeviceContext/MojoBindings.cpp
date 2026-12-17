@@ -207,17 +207,26 @@ AsyncRT_DeviceContext_createHostBuffer(DeviceBuffer **result, void **devicePtr,
   return errMsg;
 }
 
-MODULAR_EXPORT const char *
-AsyncRT_DeviceContext_wrapHostMemory(DeviceBuffer **result, void **devicePtr,
-                                     DeviceContext *ctx, void *hostPtr,
-                                     size_t len, size_t elemSize) {
+MODULAR_EXPORT const char *AsyncRT_DeviceContext_wrapHostMemory_v2(
+    DeviceBuffer **result, void **devicePtr, DeviceContext *ctx, void *hostPtr,
+    size_t len, size_t elemSize, uint32_t flags) {
   M_PROFILE_SPAN("AsyncRT_DeviceContext_wrapHostMemory", M_PROFILE_COLOR_GRAY);
-  const char *errMsg =
-      checkRef(result, ctx->wrapHostMemory(hostPtr, len * elemSize));
+  const char *errMsg = checkRef(
+      result, ctx->wrapHostMemory(hostPtr, len * elemSize,
+                                  static_cast<HostRegisterFlags>(flags)));
   if (errMsg == nullptr) {
     *devicePtr = (*result)->ptr();
   }
   return errMsg;
+}
+
+// Previously compiled Mojo callers pass no registration mode.
+MODULAR_EXPORT const char *
+AsyncRT_DeviceContext_wrapHostMemory(DeviceBuffer **result, void **devicePtr,
+                                     DeviceContext *ctx, void *hostPtr,
+                                     size_t len, size_t elemSize) {
+  return AsyncRT_DeviceContext_wrapHostMemory_v2(
+      result, devicePtr, ctx, hostPtr, len, elemSize, /*flags=*/0);
 }
 
 // TODO: Remove the V1 compatibility.

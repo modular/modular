@@ -37,6 +37,7 @@
 #include "AsyncRT/Runtime/Globals/VirtualDeviceGlobals.h"
 #include "CompilationDevice.h"
 #include "ErrorMacros.h"
+#include "HostRegisterFlags.h"
 #include "LaunchTraceEntry.h"
 #include "Support/Buffer.h"
 #include "Support/Configuration.h"
@@ -1045,7 +1046,12 @@ public:
   /// Ex: Metal aliases whole VM pages, so base and size must be page-multiples.
   ///
   /// CUDA, HIP and Metal only. Rejected while recording a device graph.
-  ErrorOr<DeviceBufferRef> wrapHostMemory(void *ptr, size_t byteSize);
+  /// Pass `IoMemory` for a peer device's mapped BAR pages (CUDA and HIP
+  /// only). These mappings support kernel loads and stores only. Copies
+  /// through them are unsupported.
+  ErrorOr<DeviceBufferRef>
+  wrapHostMemory(void *ptr, size_t byteSize,
+                 HostRegisterFlags flags = HostRegisterFlags::None);
 
   /// Exports `buffer`, device memory that starts and ends on host page
   /// boundaries, as a dma-buf for another driver to import, for example with
@@ -1395,8 +1401,8 @@ protected:
 
   // Writes the address the device must use to `*devPtr`, which need not be
   // `hostPtr`. Undone by `memFree(*devPtr, WRAPPED)`.
-  virtual ErrorOrSuccess memWrap(void **devPtr, void *hostPtr,
-                                 size_t byteSize) {
+  virtual ErrorOrSuccess memWrap(void **devPtr, void *hostPtr, size_t byteSize,
+                                 HostRegisterFlags flags) {
     return Error("memWrap is not supported on this device");
   }
 

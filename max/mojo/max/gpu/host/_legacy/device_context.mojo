@@ -118,6 +118,7 @@ from max.gpu.host._driver_common import (
     _string_from_owned_charptr,
     _DumpPath,
     _checked,
+    HostRegisterFlags,
     StreamPriorityRange,
 )
 
@@ -3847,6 +3848,8 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         self,
         host_ptr: Pointer[Scalar[dtype], origin],
         size: Int,
+        *,
+        flags: HostRegisterFlags = HostRegisterFlags.NONE,
     ) raises -> LegacyDeviceBuffer[dtype]:
         """Makes a range of the caller's host memory accessible to this device.
 
@@ -3857,7 +3860,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         Address the range through the returned buffer, not through `host_ptr`:
         only on CUDA are the two the same address.
 
-        On CUDA and HIP the wrap page-locks (pins) the range
+        On CUDA and HIP the default wrap page-locks (pins) ordinary RAM
         (`cuMemHostRegister` / `hipHostRegister`), which is what makes
         transfers DMA-capable: they run on the copy engine and can overlap
         compute, instead of being staged through a driver-owned pinned buffer.
@@ -3867,9 +3870,10 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         and kernel that touches the range, or its pages can be freed under
         in-flight DMA.
 
-        Dropping the buffer queues the release rather than performing it, so
-        call `synchronize()` on every context that copied the range before
-        unmapping it.
+        I/O memory supports kernel loads and stores only. Copies through
+        these mappings are undefined and the driver does not check for them.
+        Dropping the last buffer view queues the release. Synchronize this
+        context and any other context that used the range before unmapping it.
 
         Parameters:
             origin: The origin of `host_ptr`, inferred at the call site.
@@ -3878,6 +3882,8 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         Args:
             host_ptr: Base of the caller's host range.
             size: The number of elements of `dtype` in the range.
+            flags: Use `HostRegisterFlags.IO_MEMORY` for a peer device's PCIe
+                BAR on CUDA or HIP with platform support for peer mappings.
 
         Returns:
             A `DeviceBuffer` addressing the wrapped range.
@@ -3902,10 +3908,9 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         var cpp_handle: _DeviceBufferPtr[mut=True] = {}
         var device_ptr: Optional[LegacyDeviceBuffer[dtype]._DevicePtr] = {}
 
-        # const char *AsyncRT_DeviceContext_wrapHostMemory(const DeviceBuffer **result, void **device_ptr, const DeviceContext *ctx, void *host_ptr, size_t len, size_t elem_size)
         _checked(
             external_call[
-                "AsyncRT_DeviceContext_wrapHostMemory",
+                "AsyncRT_DeviceContext_wrapHostMemory_v2",
                 _CString[],
             ](
                 Pointer(to=cpp_handle),
@@ -3914,6 +3919,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
                 host_ptr,
                 c_size_t(size),
                 c_size_t(elem_size),
+                flags._value,
             ),
             location=call_location(),
         )

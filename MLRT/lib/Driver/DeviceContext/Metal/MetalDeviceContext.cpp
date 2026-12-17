@@ -1556,8 +1556,11 @@ ErrorOrSuccess MetalDeviceContext::memAlloc(void **ptr, size_t byteSize,
 }
 
 ErrorOrSuccess MetalDeviceContext::memWrap(void **devPtr, void *hostPtr,
-                                           size_t byteSize) {
+                                           size_t byteSize,
+                                           HostRegisterFlags flags) {
   M_PROFILE_SPAN("MetalDeviceContext::memWrap", M_PROFILE_COLOR_PURPLE);
+  if (flags != HostRegisterFlags::None)
+    return Error("memWrap: registration flags are not supported on Metal");
 
   NS::SharedPtr<NS::AutoreleasePool> autoreleasePool =
       NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
