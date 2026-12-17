@@ -367,6 +367,26 @@ dragonfly_py_test(
     ],
 )
 
+# On a Dragonfly device `ops.vocab_shard_lookup` stages the custom op that runs
+# the dragonfly registration, which maps only the rows it reads, rather than a
+# gather and a mask.
+dragonfly_py_test(
+    name = "test_vocab_shard_lookup_registration",
+    srcs = ["test_vocab_shard_lookup_registration.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
 # Module V3's one-op eager interpreter path and the compiled graph must both
 # resolve softmax to the Dragonfly kernel overlay.
 dragonfly_py_test(
