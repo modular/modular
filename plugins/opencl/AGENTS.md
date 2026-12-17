@@ -114,12 +114,12 @@ apply here. This plugin adds the following:
   (`M_driver_queue_execute` in `Target/lib/OpenCLDriver/M_driver_queue.cpp`).
 - SPIR-V is an optional LLVM target: `libLLVM` and `llc` do not carry it. The
   compiler plugin links the backend and registers it when it is loaded
-  (`KGEN/lib/Target/OpenCL/SPIRVInit.cpp`); see
+  (`Mojo/lib/Target/OpenCL/SPIRVInit.cpp`); see
   [LLVM target registration](#llvm-target-registration).
 - Every collective OpenCL builtin is `convergent` on both the call and the
   declaration, so the optimizer cannot move it across control flow. The set is
   `kConvergentBuiltins` in
-  `KGEN/lib/KGENToLLVM/Target/OpenCL/OpenCLLowering.cpp`: the barrier
+  `Mojo/lib/KGENToLLVM/Target/OpenCL/OpenCLLowering.cpp`: the barrier
   `_Z7barrierj(3)` (`_barrier` in `max/mojo/max/_plugin/opencl/__init__.mojo`)
   and `_Z19sub_group_broadcastjj`. A new collective builtin joins the set, or
   the optimizer may split a sub-group across it.
@@ -135,7 +135,7 @@ apply here. This plugin adds the following:
 - A vector kernel argument has 2, 3, 4, 8 or 16 components, and a
   3-component vector takes the size and alignment of a 4-component one
   (`isOpenCLVectorLength` and `unsupportedKernelArgReason` in
-  `KGEN/lib/KGENToLLVM/Target/OpenCL/OpenCLLowering.cpp`, the `kOpTypeVector`
+  `Mojo/lib/KGENToLLVM/Target/OpenCL/OpenCLLowering.cpp`, the `kOpTypeVector`
   case of `parseSpirv` in `Target/lib/OpenCLDriver/SpirvReflect.cpp`).
 - A struct argument uses the natural layout: each member at the next
   multiple of its own alignment, the size rounded up to the largest member
@@ -161,17 +161,17 @@ This plugin uses the pattern in
 `oss/modular/bazel/public-patches/llvm.MODULE.bazel`: its LLVM libraries
 exist, but they stay out of `libLLVM`, `llc`, the `AllTargets*` aggregates
 and `Targets.def`, so only targets that depend on them link them. The
-compiler plugin links them statically through `KGEN:spirv_backend` and
+compiler plugin links them statically through `Mojo:spirv_backend` and
 registers the SPIR-V targets with the host's `TargetRegistry`, which lives in
 `libLLVM`, when `mojo` loads it, by calling the four initializers declared in
-`KGEN/lib/Target/OpenCL/SPIRVTargets.h`. The `spirv_fixture` targets use
-`//plugins/opencl/KGEN:spirv-llc`, which is `llc` with SPIR-V
+`Mojo/lib/Target/OpenCL/SPIRVTargets.h`. The `spirv_fixture` targets use
+`//plugins/opencl/Mojo:spirv-llc`, which is `llc` with SPIR-V
 registered. The rule passes `-enable-new-pm=0`, so the fixtures use the same
 legacy codegen pass manager as the plugin's `runLlc` path, even when LLVM's
 SPIR-V target defaults to the new pass manager.
 
 - Registration happens once, in the static constructor
-  (`KGEN/lib/Target/OpenCL/OpenCLTraits.cpp`), behind the gate in `InitGate.h`.
+  (`Mojo/lib/Target/OpenCL/OpenCLTraits.cpp`), behind the gate in `InitGate.h`.
 - Supported load timing: the plugin must load before concurrent compiler work
   starts, which `mojo build`, `mojo run` and `kgen-llvm-opt` guarantee. LLVM
   target registration must not race with registry readers, so a host that
@@ -183,7 +183,7 @@ SPIR-V target defaults to the new pass manager.
   the host queries LLVM before loading plugins); `--print-supported-targets`
   does not list `spirv*`; `-mllvm` cannot set SPIR-V backend options, which
   register after the command line is parsed.
-- `KGEN:spirv_backend` is private to its package; `spirv-llc` also links it,
+- `Mojo:spirv_backend` is private to its package; `spirv-llc` also links it,
   but runs as its own process.
 - Minimum host: a `mojo` built with the optional-SPIR-V change, now on main,
   because the plugin needs `libLLVM` to export `GICombinerOptionCategory` (see
@@ -274,7 +274,7 @@ monorepo root; elsewhere in this file, paths are relative to
   argument the OpenCL kernel ABI cannot pass, such as a `Bool`, a packed struct
   or a 5-component vector
   (`unsupportedKernelArgReason` and `OpenCLLowering::verifyOp` in
-  `plugins/opencl/KGEN/lib/KGENToLLVM/Target/OpenCL/OpenCLLowering.cpp`).
+  `plugins/opencl/Mojo/lib/KGENToLLVM/Target/OpenCL/OpenCLLowering.cpp`).
 - `clCreateProgramWithIL` fails with -59 (`CL_INVALID_OPERATION`) on macOS: the
   PoCL build has no SPIR-V input and its `CL_DEVICE_IL_VERSION` is empty.
   Rebuild it with `ENABLE_SPIRV=ON` (see

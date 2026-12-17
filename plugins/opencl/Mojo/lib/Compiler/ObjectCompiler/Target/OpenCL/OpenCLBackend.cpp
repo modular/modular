@@ -20,7 +20,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "KGEN/Compiler/Compiler.h"
+#include "Mojo/Compiler/Compiler.h"
 #include "LLVM/Transforms/SPIRVAddressSpacePass.h"
 
 #include "Mojo/Compiler/Target/TargetBackend.h"

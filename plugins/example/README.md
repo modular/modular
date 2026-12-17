@@ -16,7 +16,7 @@ and macOS; neither needs a GPU or a vendor SDK.
 
 | Piece                                      | Template file                                                         | Status                                                         |
 |--------------------------------------------|-----------------------------------------------------------------------|----------------------------------------------------------------|
-| Compiler plugin                            | `KGEN/lib/Compiler/TemplateCompilerPlugin.cpp`                        | Stub. It announces that it loaded and implements no `M_KGEN_*` |
+| Compiler plugin                            | `Mojo/lib/Compiler/TemplateCompilerPlugin.cpp`                        | Stub. It announces that it loaded and implements no `M_KGEN_*` |
 | Target and standard library hooks          | `max/mojo/max/_plugin/template_accel/targets.mojo`, `std_plugin.mojo` | Minimal. The target triple is fictional                        |
 | MAX hooks                                  | `max/mojo/max/_plugin/template_accel/max_plugin.mojo`                 | Minimal. Sets `warp_size` and the raw MLIR target              |
 | Layout hooks (optional, part of MAX hooks) | None                                                                  | Not shipped. No layout overlay is wired                        |
@@ -49,7 +49,7 @@ conformance `build_test` and the compiler plugin's lit test.
 AGENTS.md, CLAUDE.md          agent entry point (CLAUDE.md symlinks to it)
 BUILD.bazel                   device constraint, hal_enabled_setting, platform
 bazel/toolchain/BUILD.bazel   this plugin's toolchains, gated on the constraint
-KGEN/  Target/                compiler plugin stub; driver plugin and its tests
+Mojo/  Target/                compiler plugin stub; driver plugin and its tests
 max/mojo/max/, max_hal/       Mojo overlay layers, and the `max` that `max_mojo` selects
 max/test/                     Mojo tests
 ```

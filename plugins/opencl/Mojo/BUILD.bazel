@@ -18,7 +18,7 @@ modular_shared_library(
     name = "mojo-compiler-plugin",
     srcs = glob(["lib/**/*.cpp"]),
     hdrs = glob([
-        "include/KGEN/**/*.h",
+        "include/Mojo/**/*.h",
         "lib/Compiler/**/*.h",
     ]),
     copts = [

@@ -36,7 +36,7 @@ spirv_fixture = rule(
         ),
         # llc with LLVM's optional SPIR-V target registered.
         "_llc": attr.label(
-            default = "//plugins/opencl/KGEN:spirv-llc",
+            default = "//plugins/opencl/Mojo:spirv-llc",
             executable = True,
             cfg = "exec",
         ),

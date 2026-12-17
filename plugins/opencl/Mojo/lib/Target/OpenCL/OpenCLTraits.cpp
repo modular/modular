@@ -18,7 +18,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "KGEN/Compiler/Compiler.h"
+#include "Mojo/Compiler/Compiler.h"
 
 #include "SPIRVInit.h"
 
@@ -51,7 +51,7 @@ struct OpenCLTraits final : TargetTraits {
 /// Runs when the compiler `dlopen`s the plugin, whichever entry point the host
 /// asks for first. It registers LLVM's SPIR-V targets, which are optional and
 /// not in libLLVM, before any entry point can return, and writes a banner that
-/// `KGEN/test/plugin_enabled.mojo` checks to prove the plugin loaded. LLVM
+/// `Mojo/test/plugin_enabled.mojo` checks to prove the plugin loaded. LLVM
 /// style forbids static constructors; this is the one deliberate exception,
 /// which is why the target compiles with `-Wno-global-constructors`.
 struct PluginAnnouncer {

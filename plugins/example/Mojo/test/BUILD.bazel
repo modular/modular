@@ -9,7 +9,7 @@ lit_tests(
     name = "kgen",
     srcs = ["plugin_enabled.mojo"],
     env = {
-        "MODULAR_COMPILER_PLUGINS": "$(rootpath //plugins/example/KGEN:mojo-compiler-plugin)",
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //plugins/example/Mojo:mojo-compiler-plugin)",
     },
     # Non-empty `mojo_deps` is what makes the macro export the
     # MODULAR_MOJO_MAX_* driver environment the `%mojo-build` substitution
@@ -17,6 +17,6 @@ lit_tests(
     mojo_deps = ["@mojo//:std"],
     tools = [
         "//Mojo/tools/mojo",
-        "//plugins/example/KGEN:mojo-compiler-plugin",
+        "//plugins/example/Mojo:mojo-compiler-plugin",
     ],
 )

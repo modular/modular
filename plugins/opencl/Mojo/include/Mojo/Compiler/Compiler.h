@@ -17,8 +17,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef OPENCL_KGEN_COMPILER_COMPILER_H
-#define OPENCL_KGEN_COMPILER_COMPILER_H
+#ifndef OPENCL_MOJO_COMPILER_COMPILER_H
+#define OPENCL_MOJO_COMPILER_COMPILER_H
 
 #include "Support/SymbolExport.h"
 
@@ -45,4 +45,4 @@ MODULAR_EXPORT const M::KGEN::TargetLowering *M_KGEN_getTargetLowering();
 
 #pragma GCC diagnostic pop
 
-#endif // OPENCL_KGEN_COMPILER_COMPILER_H
+#endif // OPENCL_MOJO_COMPILER_COMPILER_H

@@ -20,11 +20,15 @@ This file lists every edit made outside `plugins/opencl/` and why.
   because `//:lint` fails on any file no CODEOWNERS line covers.
 - `oss/modular/bazel/public-patches/llvm-llc-driver.patch`, registered in
   `llvm.MODULE.bazel`: restores `@llvm-project//llvm:llc-driver`, whose
-  `extern "C" llcMain` `KGEN:spirv-llc` calls after it registers SPIR-V.
+  `extern "C" llcMain` `Mojo:spirv-llc` calls after it registers SPIR-V.
   Upstream removed that library in llvm/llvm-project#244971. The patch is
   temporary: drop it once upstream has an embeddable llc driver again, or
   once `spirv-llc` no longer runs llc. `.github/CODEOWNERS` assigns the
   patch to `@modularml/hwenablement`.
+- `plugins/docs/MAINTAINING.md`, `plugins/docs/bring-up.md` and
+  `plugins/docs/compiler-backends.md`: point at `plugins/opencl/Mojo/`,
+  because the compiler plugin's directory is `Mojo/`, as in the other
+  plugins, not `KGEN/`.
 
 The plugin also relies on `[bazel] Make SPIR-V an optional LLVM backend`,
 which is already on main and is not an edit of this change:

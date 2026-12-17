@@ -21,7 +21,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "KGEN/Compiler/Compiler.h"
+#include "Mojo/Compiler/Compiler.h"
 
 #include "KGENToLLVM/LLVMLoweringUtils.h"
 #include "Mojo/POPDialect/POPOps.h"

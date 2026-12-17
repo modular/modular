@@ -20,7 +20,7 @@ lit_tests(
         "spirv-addrspace/*.ll",
     ]),
     env = {
-        "MODULAR_COMPILER_PLUGINS": "$(rootpath //plugins/opencl/KGEN:mojo-compiler-plugin)",
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //plugins/opencl/Mojo:mojo-compiler-plugin)",
     },
     # Non-empty `mojo_deps` is what makes the macro export the
     # MODULAR_MOJO_MAX_* driver environment the `%mojo-build` substitution
@@ -29,7 +29,7 @@ lit_tests(
     tools = [
         "//Mojo/tools/kgen-llvm-opt",
         "//Mojo/tools/mojo",
-        "//plugins/opencl/KGEN:mojo-compiler-plugin",
+        "//plugins/opencl/Mojo:mojo-compiler-plugin",
     ],
 )
 
@@ -40,7 +40,7 @@ modular_cc_test(
     size = "small",
     srcs = ["InitGateTest.cpp"],
     deps = [
-        "//plugins/opencl/KGEN:init_gate",
+        "//plugins/opencl/Mojo:init_gate",
     ],
 )
 
@@ -51,10 +51,10 @@ modular_cc_test(
     name = "PluginLifecycleTest",
     size = "small",
     srcs = ["PluginLifecycleTest.cpp"],
-    data = ["//plugins/opencl/KGEN:mojo-compiler-plugin"],
+    data = ["//plugins/opencl/Mojo:mojo-compiler-plugin"],
     dynamic_deps = llvm_dylib_deps(),
     env = {
-        "OPENCL_COMPILER_PLUGIN": "$(rootpath //plugins/opencl/KGEN:mojo-compiler-plugin)",
+        "OPENCL_COMPILER_PLUGIN": "$(rootpath //plugins/opencl/Mojo:mojo-compiler-plugin)",
     },
     deps = [
         "@llvm-project//llvm:Core",

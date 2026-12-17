@@ -105,10 +105,10 @@ Done check: as in the template, plus toolchain resolution per device. With
 
 ## Step 3: compiler plugin
 
-The template's stub is replaced by a SPIR-V backend in `KGEN/lib/`: traits,
+The template's stub is replaced by a SPIR-V backend in `Mojo/lib/`: traits,
 lowering and backend objects behind the three `M_KGEN_*` entry points, and an
 LLVM module pass that maps Mojo's address spaces to SPIR-V's. It still prints
-`Plugin enabled` when it loads, which `KGEN/test/plugin_enabled.mojo` checks.
+`Plugin enabled` when it loads, which `Mojo/test/plugin_enabled.mojo` checks.
 The [compiler plugin section in the SPIR-V doc](spirv.md#compiler-plugin)
 describes it.
 
