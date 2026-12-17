@@ -575,7 +575,8 @@ writes the bundle:
 ```
 
 The CI serving bring-up (`utils/benchmarking/mach/serving_launch.py`) exports a
-bundle for text-to-image cells that set `mach_args.diffusion_image_size`.
+bundle for text-to-image cells whose adapted record sets
+`backend.mach_args.diffusion_image_size`.
 The bf16 Klein 4B and 9B cells serve their original 1024×1024, four-step
 workload through the orchestrator's opt-in `/v1/responses` image route. CI
 builds that frontend from the measured commit and checks readiness with a
