@@ -20,6 +20,7 @@ from std._gpu.host.info import (
     TargetAccelerator,
     TargetAcceleratorCollection,
     TargetAcceleratorType,
+    TargetInfo,
     _k,
     _kb,
 )
@@ -27,8 +28,15 @@ from std._plugin.cuda import CUDAPlugin
 
 from . import CudaMaxPlugin
 
-comptime CUDA_PLUGINS = TypeList.Of[CUDAPlugin, CudaMaxPlugin]().values
+comptime CUDA_PLUGINS = TypeList.Of[
+    Trait=AnyType, CUDAPlugin, CudaMaxPlugin
+]().values
 """The `opaque_plugin` payload of every NVIDIA target."""
+
+comptime _cuda_plugins_with[info: GPUInfo] = TypeList._Concat[
+    CUDA_PLUGINS, TypeList.Of[TargetInfo[info]]().values
+]().values
+"""The `opaque_plugin` payload of a target that carries `info`."""
 
 
 struct CudaTargets(TargetAcceleratorCollection):
@@ -221,15 +229,24 @@ comptime _a100_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_80", `,
         `features = "+ptx81,+sm_80", `,
         `tune_cpu = "sm_80", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaAmpereDatacenterFamily,
+                name="A100",
+                api="cuda",
+                arch_name="ampere",
+                compute=8.0,
+                version="sm_80",
+                sm_count=108,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -237,15 +254,7 @@ comptime _a100_target = CompilationTarget[
 
 
 comptime A100 = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaAmpereDatacenterFamily,
-        name="A100",
-        api="cuda",
-        arch_name="ampere",
-        compute=8.0,
-        version="sm_80",
-        sm_count=108,
-    ),
+    _a100_target.gpu_info(),
     _a100_target,
 ]()
 """NVIDIA A100 GPU configuration."""

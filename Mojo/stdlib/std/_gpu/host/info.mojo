@@ -227,6 +227,26 @@ def _supported_archs_line[C: TargetAcceleratorCollection]() -> String:
     return string^
 
 
+trait HasGPUInfo:
+    """A target plugin that carries the `GPUInfo` of the target's devices."""
+
+    comptime gpu_info: GPUInfo
+
+
+struct TargetInfo[info: GPUInfo](HasGPUInfo):
+    """The target plugin that gives a target its `GPUInfo`."""
+
+    comptime gpu_info = Self.info
+
+
+def _no_gpu_info() -> GPUInfo:
+    comptime assert False, "this target has no `GPUInfo`"
+
+
+struct _NoGPUInfo(HasGPUInfo):
+    comptime gpu_info = _no_gpu_info()
+
+
 # ===-----------------------------------------------------------------------===#
 # AcceleratorArchitectureFamily
 # ===-----------------------------------------------------------------------===#

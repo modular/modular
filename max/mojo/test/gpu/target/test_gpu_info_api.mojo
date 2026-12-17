@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host.info import get_gpu_info
+from max.gpu.host.info import get_gpu_info, get_gpu_target
 from std.testing import TestSuite, assert_equal
 
 
@@ -52,6 +52,10 @@ def test_amd_spellings_resolve() raises:
     # MI300A shares the gfx942 ISA with MI300X, so this alias is the only way to
     # reach its distinct record.
     assert_equal(get_gpu_info["amdgpu:mi300a"]().name, "MI300A")
+
+
+def test_target_gpu_info_reads_the_targets_info() raises:
+    assert_equal(get_gpu_target["sm_80"]().gpu_info(), get_gpu_info["sm_80"]())
 
 
 def main() raises:
