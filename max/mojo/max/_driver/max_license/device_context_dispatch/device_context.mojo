@@ -3778,12 +3778,14 @@ struct _DeviceContextScope[target: CompilationTarget]:
         comptime if use_legacy_backend():
             return DeviceContext[Self.target](_impl=self._impl.__enter__())
         else:
-            self._impl._prev_driver_ctx = (
-                self._impl._device_context._impl._context[].get_current_driver_context()
-            )
-            self._impl._device_context._impl._context[].set_current()
-            self._impl._active = True
-            return self._impl._device_context.copy()
+            # TODO(https://github.com/modular/modular/issues/7978): Use `ref`;
+            # a plain `=` to a field of `self._impl` destroys its old value.
+            ref impl = self._impl
+            ref context = impl._device_context._impl._context
+            impl._prev_driver_ctx = context.get_current_driver_context()
+            context.set_current()
+            impl._active = True
+            return impl._device_context.copy()
 
     def __exit__(mut self) raises:
         """Restores the previous driver context.
@@ -3794,19 +3796,22 @@ struct _DeviceContextScope[target: CompilationTarget]:
         comptime if use_legacy_backend():
             self._impl.__exit__()
         else:
-            if self._impl._active:
-                self._impl._device_context._impl._context[].set_current_driver_context(
-                    self._impl._prev_driver_ctx
+            # See the TODO in `__enter__`.
+            ref impl = self._impl
+            if impl._active:
+                impl._device_context._impl._context.set_current_driver_context(
+                    impl._prev_driver_ctx
                 )
-                self._impl._active = False
+                impl._active = False
 
     def __deinit__(deinit self):
         # Ensure restoration in all cases.
         comptime if not use_legacy_backend():
-            if self._impl._active:
+            ref impl = self._impl
+            if impl._active:
                 try:
-                    self._impl._device_context._impl._context[].set_current_driver_context(
-                        self._impl._prev_driver_ctx
+                    impl._device_context._impl._context.set_current_driver_context(
+                        impl._prev_driver_ctx
                     )
                 except e:
                     print("warning: restoring driver context failed:", e)
