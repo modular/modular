@@ -2398,6 +2398,20 @@ def test_from_bytes_as_bytes() raises:
     assert_equal(reconstructed_be, int32_vals)
 
 
+@fieldwise_init
+struct _OffsetBytes:
+    var pad: Byte
+    var bytes: Array[Byte, size_of[SIMD[DType.uint8, 16]]()]
+
+
+def test_from_bytes_unaligned() raises:
+    # `bytes` is at offset 1, so it is not aligned for a 16-byte vector.
+    comptime V = SIMD[DType.uint8, 16]
+    var expected = V(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+    var s = _OffsetBytes(0, expected.as_bytes())
+    assert_equal(V.from_bytes(s.bytes), expected)
+
+
 def test_vector_from_bytes_as_bytes() raises:
     # Test various SIMD vector types with comprehensive byte conversions
     var v8_u8 = SIMD[.uint8, 8](1, 2, 3, 4, 5, 6, 7, 8)

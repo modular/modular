@@ -2834,7 +2834,15 @@ struct SIMD[dtype: DType, length: SIMDLength](
         """
         comptime assert bytes.length == size_of[Self]()
 
-        var value = Pointer(to=bytes).unsafe_bitcast[Self]()[]
+        # SAFETY: An unsafe_bitcast on the pointer directly would take on the
+        # alignment assumptions of the vector type, which are higher than we
+        # know the byte array to be. Bitcast to the scalar type and use an
+        # explicitly under-aligned load to the final type.
+        var value = (
+            Pointer(to=bytes)
+            .unsafe_bitcast[Scalar[Self.dtype]]()
+            .unsafe_load[width=Self.length, alignment=1]()
+        )
 
         comptime if endian != .native():
             return byte_swap(value)
