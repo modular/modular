@@ -2477,6 +2477,26 @@ LogicalResult DistributedBroadcastOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// BundledAllReduceAddRMSNormQuantFP8Op
+//===----------------------------------------------------------------------===//
+
+LogicalResult Composite::BundledAllReduceAddRMSNormQuantFP8Op::verify() {
+  auto outputType = cast<TensorType>(getOutput().getType());
+  if (failed(verifyPeerRank(getOperation(), getPeerRank(), getSignalBuffers(),
+                            outputType.getDeviceRef())))
+    return failure();
+  if (std::optional<int64_t> peerRank = getPeerRank()) {
+    auto peerType = cast<TensorType>(getInputs()[*peerRank].getType());
+    if (outputType.getShape() != peerType.getShape())
+      return emitOpError(llvm::formatv(
+          "the output must have the same shape as input {0}, this device's "
+          "own input",
+          *peerRank));
+  }
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // ReduceRMSNormOp
 //===----------------------------------------------------------------------===//
 

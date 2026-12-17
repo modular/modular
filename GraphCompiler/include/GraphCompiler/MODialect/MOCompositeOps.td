@@ -409,7 +409,8 @@ def MOComposite_MatmulSwiGLUBiasOp : MO_CompositeOp<"matmul_swiglu_bias", [
 
 def MOComposite_AllReduceAddRMSNormQuantFP8Op : MO_DistributedOp<"composite.distributed.allreduce_add_rms_norm_quant_fp8", [
   MO_MultiDevice,
-  MO_CompositeOpTrait
+  MO_CompositeOpTrait,
+  MO_DistributedExpansion
 ]> {
   string cppNamespace = MODialect.cppNamespace # "::Composite";
   let summary = "Fused AllreduceSum + Add + RMSNorm + Quant across N devices for a single device.";
@@ -558,12 +559,18 @@ def MOComposite_BundledAllReduceAddRMSNormQuantFP8Op : MO_CompositeOp<
   MO_BundledCollective
 ]> {
   let summary = "Per-device fused allreduce.sum + add + rms_norm + fp8 "
-                "quantize, for use inside mo.parallel.";
+                "quantize, for use inside mo.parallel or a device graph.";
   let description = [{
     Bundled analog of
     `mo.composite.distributed.allreduce_add_rms_norm_quant_fp8`, used inside
-    an `mo.parallel` region. Takes N peer inputs (from `mo.bundled.expand`)
-    and N signal buffers (captured from graph scope).
+    an `mo.parallel` region or a device graph. Takes N peer inputs (from
+    `mo.bundled.expand`, or through stable slots in a device graph) and N
+    signal buffers (captured from graph scope).
+
+    `multiply_before_cast` is the distributed composite's cast order.
+    `peer_rank` is this device's index in the world, so in `inputs` and
+    `signalBuffers`; without it the kernel takes the rank from the physical
+    device id, which is right only when the devices are 0..N-1 in order.
   }];
   let arguments = (ins
     Variadic<MO_Tensor>:$inputs,
@@ -573,7 +580,9 @@ def MOComposite_BundledAllReduceAddRMSNormQuantFP8Op : MO_CompositeOp<
     MO_RankedScalarFloatTensor:$scaleUb,
     MO_Chain:$inChain,
     MO_F32ScalarAttr:$epsilon,
-    MO_F32ScalarAttr:$weight_offset
+    MO_F32ScalarAttr:$weight_offset,
+    BoolAttr:$multiply_before_cast,
+    OptionalAttr<I64Attr>:$peer_rank
   );
   let results = (outs
     MO_Tensor:$output,
@@ -581,9 +590,12 @@ def MOComposite_BundledAllReduceAddRMSNormQuantFP8Op : MO_CompositeOp<
     MO_Tensor:$outResidual,
     MO_Chain:$outChain
   );
+  let hasVerifier = 1;
   let assemblyFormat = [{
     `(` operands `)`
-    `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `}`
+    `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
+    `multiply_before_cast` `=` $multiply_before_cast
+    (`,` `peer_rank` `=` $peer_rank^)? `}`
     attr-dict `:` functional-type(operands, results)
   }];
 }

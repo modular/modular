@@ -2124,7 +2124,11 @@ private:
         /*scaleUb=*/scaleUbValue,
         /*inChain=*/fusedChain,
         /*epsilon=*/rmsNormOps[0].getEpsilonAttr(),
-        /*weight_offset=*/rmsNormOps[0].getWeightOffsetAttr());
+        /*weight_offset=*/rmsNormOps[0].getWeightOffsetAttr(),
+        /*multiply_before_cast=*/rmsNormOps[0].getMultiplyBeforeCastAttr(),
+        // The parallel body has no rank of its own, so the kernel reads it
+        // from the device id.
+        /*peer_rank=*/nullptr);
 
     // The body yields the seed's out-chain (chained parallels); route it to the
     // fused op, which subsumes the seed.
