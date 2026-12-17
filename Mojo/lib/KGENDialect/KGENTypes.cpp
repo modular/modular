@@ -2616,9 +2616,16 @@ std::optional<int64_t> SIMDType::getTypeSize(TargetInfoAttr target) const {
 }
 
 std::optional<int64_t> SIMDType::getTypeAlign(TargetInfoAttr target) const {
-  // The alignment is the size rounded up to a power of two, on all targets.
-  // It can be larger than the LLVM ABI alignment of the lowered type: a
-  // 256-bit integer has 32-byte alignment, but LLVM can give i256 16 bytes.
+  // The alignment of SIMD is the size rounded up to a power of two, on all
+  // targets. Note that depending on the underlying LLVM target, this could end
+  // up more than the required LLVM ABI alignment of the lowered type:
+  //
+  //   !kgen.simd<si64> has size_of = 8, align_of = 8
+  //
+  // When lowered to LLVM that type would end up as i64. The LLVM data layout
+  // *may* only require i64 to align to 4 bytes (e.g., if it were the default
+  // data layout of i64:32:64). We must carry the KGEN alignment through the IR
+  // regardless to preserve semantics.
   if (std::optional<int64_t> size = getTypeSize(target))
     return std::max((int64_t)llvm::PowerOf2Ceil(*size), (int64_t)1);
   return {};
