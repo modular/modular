@@ -14,9 +14,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import TypeVar, cast
+from typing import Any, TypeVar, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -37,19 +38,24 @@ from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import (
+    BufferType,
     DeviceRef,
+    DimLike,
     Graph,
     TensorType,
     TensorValue,
+    Value,
     ops,
 )
-from max.nn.kv_cache import PagedCacheValues
+from max.nn._graph_ops.sampling import AcceptanceSampler, SampledStep
+from max.nn.kv_cache import MHAKVCacheParams, PagedCacheValues
+from max.nn.legacy.graph_groups import Watermark
 from max.nn.legacy.identity import Identity
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     extra_output_count,
 )
-from max.pipelines.speculative import block_driver
+from max.pipelines.speculative import block_driver, spec_adapters
 from max.pipelines.speculative.block_driver import (
     Accepted,
     BlockBatch,
@@ -68,6 +74,7 @@ from max.pipelines.speculative.driver import DraftCache
 from max.pipelines.speculative.ragged_token_merger import RaggedTokenMerger
 from max.pipelines.speculative.spec_input_types import SpecDecodeInputTypeSpec
 from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.unified_graph_ops import DraftRowParameters
 from max.pipelines.speculative.verify_budget import SCORE_LIMIT
 from spec_step_stubs import stub_kv_leaf
 
@@ -180,7 +187,7 @@ class _AcceptOnlyProposer:
         raise NotImplementedError
 
 
-def _unused_verify(batch: BlockBatch) -> Verified[None]:
+def _unused_verify(batch: object) -> Verified[None]:
     raise NotImplementedError
 
 
@@ -201,6 +208,37 @@ def accept(request: pytest.FixtureRequest) -> Model:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(block_driver, "_is_amd_gpu", lambda: request.param)
         return _compile_accept()
+
+
+def _accept_batch(
+    tokens: TensorValue, offsets: TensorValue, drafts: TensorValue
+) -> BlockBatch:
+    return BlockBatch(
+        tokens=tokens,
+        input_row_offsets=offsets,
+        draft_tokens=drafts,
+        kv_collections=[],
+        draft_kv_collections=[],
+        passthrough_kv={},
+        return_n_logits=ops.constant(
+            NUM_DRAFTS + 1, DType.int64, device=tokens.device
+        ),
+        devices=[tokens.device],
+        signal_buffers=[],
+        ep_inputs=None,
+        merged_tokens=tokens,
+        merged_offsets=offsets,
+        merged_offsets_per_dev=[offsets],
+        host_merged_offsets=None,
+        data_parallel_splits=None,
+        data_parallel_degree=1,
+        batch_context_lengths=[],
+        vision_embeddings=[],
+        vision_scatter_indices=[],
+        extra={},
+        num_accepted=None,
+        block_size=BLOCK,
+    )
 
 
 def _compile_accept() -> Model:
@@ -224,32 +262,7 @@ def _compile_accept() -> Model:
     ]
     with Graph("block_accept", input_types=input_types) as graph:
         tokens, offsets, drafts, logits = (v.tensor for v in graph.inputs)
-        batch = BlockBatch(
-            tokens=tokens,
-            input_row_offsets=offsets,
-            draft_tokens=drafts,
-            kv_collections=[],
-            draft_kv_collections=[],
-            passthrough_kv={},
-            return_n_logits=ops.constant(
-                NUM_DRAFTS + 1, DType.int64, device=cpu
-            ),
-            devices=[cpu],
-            signal_buffers=[],
-            ep_inputs=None,
-            merged_tokens=tokens,
-            merged_offsets=offsets,
-            merged_offsets_per_dev=[offsets],
-            host_merged_offsets=None,
-            data_parallel_splits=None,
-            data_parallel_degree=1,
-            batch_context_lengths=[],
-            vision_embeddings=[],
-            vision_scatter_indices=[],
-            extra={},
-            num_accepted=None,
-            block_size=BLOCK,
-        )
+        batch = _accept_batch(tokens, offsets, drafts)
         unused = ops.constant(0, DType.float32, device=cpu)
         accepted = driver._accept(
             batch,
@@ -408,6 +421,250 @@ def test_block_driver_rechecks_per_row_acceptance() -> None:
                 devices=[DeviceRef.CPU()], distributed=False
             ),
             speculative_config=config,
+        )
+
+
+@pytest.mark.parametrize("method", [None, "eagle", "mtp"])
+def test_watermark_requires_a_block_draft(method: str | None) -> None:
+    with pytest.raises(ValueError, match="watermark needs a block draft"):
+        SpeculativeConfig.model_validate(
+            dict(
+                speculative_method=method,
+                draft_proposal="sampled",
+                watermark=True,
+            )
+        )
+
+
+def test_watermark_requires_stochastic_acceptance() -> None:
+    with pytest.raises(ValueError, match="watermark requires stochastic"):
+        SpeculativeConfig(
+            speculative_method="dspark",
+            draft_proposal="sampled",
+            use_greedy_acceptance=True,
+            watermark=True,
+        )
+
+
+class _Replica:
+    def __init__(self, slots: TensorValue) -> None:
+        self.slots = slots
+        self.draws: list[TensorValue] = []
+        self.step: SampledStep | None = None
+
+    def limits(
+        self, top_k: TensorValue, drafts: TensorValue
+    ) -> tuple[TensorValue, TensorValue]:
+        return top_k, ops.equal(drafts, ops.unsqueeze(self.slots, axis=1))
+
+    def emit(self, step: SampledStep) -> TensorValue:
+        self.step = step
+        return step.next_tokens + self.slots
+
+    def draw(
+        self,
+        position: int,
+        dist: TensorValue,
+        token: TensorValue,
+        earlier: Sequence[TensorValue],
+        seed: TensorValue,
+    ) -> tuple[TensorValue, TensorValue]:
+        assert dist.device == token.device == seed.device == self.slots.device
+        assert position == len(earlier) == len(self.draws)
+        assert all(a is b for a, b in zip(earlier, self.draws, strict=True))
+        marked = token + self.slots
+        self.draws.append(marked)
+        return marked, dist
+
+    def next_state(self) -> TensorValue:
+        return ops.unsqueeze(self.slots, axis=1)
+
+
+class _Watermark:
+    profile = "test"
+    custom_extensions = ()
+
+    def input_types(
+        self, devices: Sequence[DeviceRef], rows: Sequence[DimLike]
+    ) -> Watermark[TensorType | BufferType]:
+        return Watermark(
+            slots=tuple(
+                TensorType(DType.int64, [n], device)
+                for device, n in zip(devices, rows, strict=True)
+            )
+        )
+
+    def bind(self, inputs: Watermark[Value[Any]]) -> list[_Replica]:
+        return [_Replica(slots.tensor) for slots in inputs["slots"]]
+
+
+@pytest.mark.parametrize(
+    "synthetic_rate", [None, 0.5], ids=["greedy", "synthetic"]
+)
+def test_verdict_cannot_drop_a_watermark(synthetic_rate: float | None) -> None:
+    sampler = AcceptanceSampler(
+        use_stochastic=synthetic_rate is not None,
+        synthetic_acceptance_rate=synthetic_rate,
+        draft_proposal="sampled",
+        vocab_size=VOCAB,
+    )
+    with Graph("unsupported_watermark") as graph:
+        unused = ops.constant(0, DType.int64, DeviceRef.CPU())
+        with pytest.raises(ValueError, match="watermark requires stochastic"):
+            sampler(unused, unused, watermark=_Replica(unused))
+        graph.output()
+
+
+def test_watermarked_block_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Builds the adapter's sampled verdict with symbolic GPU inputs."""
+    profile = _Watermark()
+    adapter = spec_adapters.TargetAdapter(
+        verify=lambda *_: _unused_verify,
+        by_method={
+            "dspark": spec_adapters.TargetAdapter(
+                verify=lambda *_: _unused_verify, watermark=profile
+            )
+        },
+    )
+    monkeypatch.setattr(spec_adapters, "_target_adapter", lambda _: adapter)
+    arch = "LlamaForCausalLM"
+    assert spec_adapters.watermark(arch, "eagle") is None
+    watermark = spec_adapters.watermark(arch, "dspark")
+    assert watermark is profile
+    device = DeviceRef.GPU(0)
+    driver: BlockDriver[None, None] = BlockDriver(
+        _unused_verify,
+        _AcceptOnlyProposer(),
+        target_model=Identity(),
+        draft_model=Identity(),
+        input_spec=SpecDecodeInputTypeSpec(devices=[device], distributed=False),
+        speculative_config=SpeculativeConfig(
+            speculative_method="dspark",
+            num_speculative_tokens=NUM_DRAFTS,
+            draft_proposal="sampled",
+            watermark=True,
+        ),
+        vocab_size=VOCAB,
+        watermark=watermark,
+    )
+    kv = MHAKVCacheParams(
+        dtype=DType.bfloat16,
+        head_dim=64,
+        num_layers=2,
+        devices=[device],
+        n_kv_heads=8,
+    )
+    logits = TensorType(
+        DType.float32, ["total_output_len", "vocab_size"], device
+    )
+    with Graph(
+        "watermarked_block", input_types=(*driver.input_types(kv), logits)
+    ) as graph:
+        inputs = driver.decode_inputs(graph.inputs[:-1], kv)
+        assert inputs.watermark is not None
+        replicas = profile.bind(inputs.watermark)
+        assert len(replicas) == 1
+        assert driver.watermark_states == 1
+        accepted = driver._accept(
+            _accept_batch(
+                inputs.tokens, inputs.input_row_offsets, inputs.draft_tokens
+            ),
+            graph.inputs[-1].tensor,
+            seed=inputs.seed,
+            temperature=inputs.temperature,
+            top_k=inputs.top_k,
+            max_k=inputs.max_k,
+            top_p=inputs.top_p,
+            min_top_p=inputs.min_top_p,
+            in_thinking_phase=None,
+            token_bitmasks=None,
+            draft_probs_full=inputs.draft_probs_full,
+            watermarks=replicas,
+        )
+        step = replicas[0].step
+        assert step is not None
+        assert step.verified.type == TensorType(
+            DType.int32, ["batch_size"], device
+        )
+        assert (
+            step.proposal.type
+            == step.target.type
+            == TensorType(
+                DType.float32, ["batch_size", "num_steps", VOCAB], device
+            )
+        )
+        assert step.fallback.type == inputs.draft_tokens.type
+        assert step.bonus.type == TensorType(
+            DType.float32, ["batch_size", "vocab_size"], device
+        )
+        assert accepted.next_tokens.type == step.next_tokens.type
+        graph.output(accepted.num_accepted, accepted.next_tokens)
+
+
+def test_watermarked_drafts_split_by_replica() -> None:
+    devices = [DeviceRef.GPU(0), DeviceRef.GPU(1)]
+    with Graph("watermarked_drafts") as graph:
+        subsets = [
+            DraftRowParameters(
+                seed=ops.constant(0, DType.uint64, device).broadcast_to([1]),
+                temperature=ops.constant(
+                    1.0, DType.float32, device
+                ).broadcast_to([1]),
+                top_k=ops.constant(1, DType.int64, device).broadcast_to([1]),
+                top_p=ops.constant(1.0, DType.float32, device).broadcast_to(
+                    [1]
+                ),
+            )
+            for device in devices
+        ]
+        replicas = [_Replica(params.top_k) for params in subsets]
+        first = subsets[0]
+        sampler = SampledDraftSampler(
+            seed=first.seed,
+            temperature=first.temperature,
+            top_k=first.top_k,
+            top_p=first.top_p,
+            vocab_size=VOCAB,
+            rows=1,
+            watermarks=replicas,
+        )
+        logits = [
+            ops.constant(0.0, DType.float32, device).broadcast_to(
+                [1, NUM_DRAFTS, VOCAB]
+            )
+            for device in devices
+        ]
+        with pytest.raises(ValueError, match="split_placed"):
+            sampler.sample_all(logits[0])
+        local = sampler.split_placed(subsets, [1, 1])
+        outputs = []
+        for head, values, replica in zip(local, logits, replicas, strict=True):
+            outputs.append(head.sample_all(values))
+            assert len(replica.draws) == NUM_DRAFTS
+            assert head.distributions().type == values.type
+        graph.output(*outputs)
+
+
+def test_block_driver_rechecks_watermark_acceptance() -> None:
+    config = SpeculativeConfig(
+        speculative_method="dspark",
+        num_speculative_tokens=NUM_DRAFTS,
+        draft_proposal="sampled",
+        watermark=True,
+    ).model_copy(update={"synthetic_acceptance_rate": 1.0})
+    with pytest.raises(
+        ValueError, match=r"watermark.*synthetic_acceptance_rate"
+    ):
+        BlockDriver(
+            _unused_verify,
+            _AcceptOnlyProposer(),
+            target_model=Identity(),
+            draft_model=Identity(),
+            input_spec=SpecDecodeInputTypeSpec(
+                devices=[DeviceRef.CPU()], distributed=False
+            ),
+            speculative_config=config,
+            vocab_size=VOCAB,
         )
 
 
@@ -682,6 +939,7 @@ def _scored_driver(
         ),
         _bitmask_side_stream=False,
         _skips_draft_rows=False,
+        _watermark=None,
         _sampled=sampled,
         _replica_verify=False,
         _replica_probs=False,

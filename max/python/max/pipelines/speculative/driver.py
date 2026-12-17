@@ -1109,7 +1109,7 @@ class SequentialDriver(
             else False
         )
         if speculative_config is not None:
-            speculative_config.check_per_row_acceptance()
+            speculative_config.check_acceptance()
             if speculative_config.per_row_verify and not (
                 _reads_verify_lengths(proposer)
             ):

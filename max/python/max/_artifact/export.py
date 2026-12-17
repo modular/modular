@@ -131,6 +131,7 @@ from .engine_config import (
     EngineSamplingConfig,
     EngineSpeculativeConfig,
     EngineStepLimits,
+    EngineWatermarkConfig,
     SpecGraphFacts,
 )
 from .format_spec import FormatSpec
@@ -667,6 +668,7 @@ def _verify_facts(
         draft_query_len=draft_query_len,
         drafter_checkpoint=method_has_separate_checkpoint_drafter(method),
         synthetic_acceptance_length=model.export_synthetic_acceptance_length,
+        watermark_profile=model.watermark_profile,
     )
 
 
@@ -974,6 +976,9 @@ def pipeline_engine_config(
         step_limits=None
         if step_limits is None
         else engine_step_limits(step_limits),
+        watermark=None
+        if verify_facts is None or verify_facts.watermark_profile is None
+        else EngineWatermarkConfig(profile=verify_facts.watermark_profile),
     )
 
 

@@ -49,6 +49,7 @@ from max._artifact.engine_config import (
     EngineSamplingConfig,
     EngineSpeculativeConfig,
     EngineStepLimits,
+    EngineWatermarkConfig,
     SpecGraphFacts,
 )
 from max._artifact.export import (
@@ -127,7 +128,7 @@ from max.nn.kv_cache import (
 from max.nn.legacy import Module
 from max.nn.legacy.graph_groups import Logits, MRoPEPositions, RaggedBatch
 from max.nn.legacy.transformer import DecoderOutputs
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines import lib as pipelines_lib
 from max.pipelines.architectures.gemma4.arch import gemma4_arch
 from max.pipelines.architectures.llama3.arch import llama_arch
@@ -163,6 +164,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _BatchProcessor,
     _DriverCall,
     _Inputs,
+    _Modules,
     _SpecDecodeModuleV3PipelineModel,
 )
 from max.pipelines.lib.pipeline_variants.text_generation import (
@@ -2494,15 +2496,16 @@ def test_engine_config_records_the_verify_facts() -> None:
         verify_takes_prefill_rows=True,
         verify_commits_long_rows=False,
         successor_replay=True,
+        watermark_profile="synthid_dual_key",
     )
-    speculative = pipeline_engine_config(
-        config, _PLAN, verify_facts=facts
-    ).speculative
+    engine = pipeline_engine_config(config, _PLAN, verify_facts=facts)
+    speculative = engine.speculative
     assert speculative is not None
     assert speculative.verify_takes_prefill_rows
     assert not speculative.verify_commits_long_rows
     assert speculative.successor_replay
     assert speculative.per_row_verify
+    assert engine.watermark == EngineWatermarkConfig(profile="synthid_dual_key")
 
 
 def test_engine_config_records_the_reversed_verify_facts() -> None:
@@ -2708,11 +2711,11 @@ def test_verify_facts_read_the_spec_pipeline_model() -> None:
     class _SpecModel(SpecDecodePipelineModel):
         export_synthetic_acceptance_length = 3.0
 
-        def __init__(self) -> None:
+        def __init__(self, watermark: bool = False) -> None:
             self.pipeline_config = _pipeline_config(
                 sampling=SamplingConfig.model_construct(),
                 speculative=SpeculativeConfig.model_construct(
-                    speculative_method="dspine"
+                    speculative_method="dspine", watermark=watermark
                 ),
             )
 
@@ -2791,6 +2794,14 @@ def test_verify_facts_read_the_spec_pipeline_model() -> None:
             synthetic_acceptance_length=3.0,
         )
     separate.assert_called_once_with("dspine")
+    # A watermarked export records the profile its target's adapter names.
+    watermarked = _SpecModel(watermark=True)
+    watermarked.__dict__["pairing"] = _fake(adapter_arch="target")
+    with patch.object(
+        spec_adapters, "watermark", return_value=_fake(profile="test")
+    ) as lookup:
+        assert watermarked.watermark_profile == "test"
+    lookup.assert_called_once_with("target", "dspine")
     # A pipeline whose model is not a fused spec-decode one has no facts.
     assert _verify_facts(_PlainPipeline()) is None
 
@@ -3440,6 +3451,17 @@ def _traced_driver_call(
     return call
 
 
+def _traced_modules() -> _Modules:
+    return _Modules(
+        target=_fake(),
+        target_config=None,
+        draft=_fake(),
+        draft_config=None,
+        hidden_states=ReturnHiddenStates.NONE,
+        weights={},
+    )
+
+
 def _traced_spec_model(
     monkeypatch: pytest.MonkeyPatch, config: object
 ) -> _SpecDecodeModuleV3PipelineModel:
@@ -3495,7 +3517,7 @@ def test_a_traced_spec_graph_records_what_an_export_reads(
     model._batch_processor = batching
     module = _fake(driver_call=Mock(return_value=call))
 
-    modules = _fake(weights={}, target=_fake(), draft=_fake())
+    modules = _traced_modules()
     assert model._load_traced(Mock(), modules, module, trace) is engine_model
     assert options == [
         {"tile_based_fusion": True, "k_major_matmul_weights": False}
@@ -3519,7 +3541,7 @@ def test_a_traced_spec_graph_needs_named_inputs(
     model = _traced_spec_model(monkeypatch, _fake(input_spec=None))
     call = _traced_driver_call(None, signal_index=0)
     module = _fake(driver_call=Mock(return_value=call))
-    modules = _fake(weights={}, target=_fake(), draft=_fake())
+    modules = _traced_modules()
     with pytest.raises(ValueError, match="every input named by group"):
         model._load_traced(Mock(), modules, module, trace)
 

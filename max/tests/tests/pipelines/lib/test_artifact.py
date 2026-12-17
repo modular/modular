@@ -47,6 +47,7 @@ from max._artifact.engine_config import (
     EngineSamplingConfig,
     EngineSpeculativeConfig,
     EngineStepLimits,
+    EngineWatermarkConfig,
 )
 from max._artifact.format_spec import FormatSpec
 from max._artifact.kv_cache import (
@@ -1238,9 +1239,14 @@ def test_block_spec_facts_round_trip(tmp_path: Path) -> None:
         mixed_verify_width=None,
         verify_takes_prefill_rows=False,
     )
-    config = dataclasses.replace(ENGINE_CONFIG, speculative=speculative)
+    config = dataclasses.replace(
+        ENGINE_CONFIG,
+        speculative=speculative,
+        watermark=EngineWatermarkConfig(profile="synthid_dual_key"),
+    )
     dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
     section = json.loads((dest / "artifact.json").read_text())["engine_config"]
+    assert section["watermark"] == {"profile": "synthid_dual_key"}
     assert section["speculative"]["proposer"] == "block"
     assert section["speculative"]["draft_query_len"] == 15
     # A schedule that skips the drafter verifies 0 drafts.
@@ -1259,6 +1265,7 @@ def test_a_plain_pipeline_records_no_speculative_facts(tmp_path: Path) -> None:
     dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
     section = json.loads((dest / "artifact.json").read_text())["engine_config"]
     assert section["speculative"] is None
+    assert "watermark" not in section
     assert section["capture"] == {
         "prefill_max_tokens": 0,
         "host_inputs": {},

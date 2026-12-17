@@ -274,7 +274,12 @@ fn collective_regions_are_persistent_per_device_bytes() {
 
 /// Group kinds MAX declares that the engine deliberately does not serve; a
 /// graph holding one fails its load.
-const UNSERVED_KINDS: [&str; 3] = ["collective_regions", "eplb_profile", "hisparse"];
+const UNSERVED_KINDS: [&str; 4] = [
+    "collective_regions",
+    "eplb_profile",
+    "hisparse",
+    "watermark",
+];
 
 /// Kinds that only wrap a graph's whole tree, whose children the planner
 /// reads by their own kinds.

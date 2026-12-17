@@ -34,6 +34,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
+from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -2035,6 +2036,24 @@ class SpecDecodePipelineModel(
             self.pairing.adapter_arch, speculative.speculative_method
         )
 
+    @property
+    def watermark_profile(self) -> str | None:
+        """The watermark profile the fused graph applies, or ``None``.
+
+        An export's ``engine_config`` records it, and an engine serving the
+        artifact runs that profile.
+        """
+        speculative = self.pipeline_config.speculative
+        assert speculative is not None
+        assert speculative.speculative_method is not None
+        if not speculative.watermark:
+            return None
+        watermark = spec_adapters.watermark(
+            self.pairing.adapter_arch, speculative.speculative_method
+        )
+        assert watermark is not None, "the block driver refuses this export"
+        return watermark.profile
+
     @cached_property
     def takes_signal_buffers(self) -> bool:
         """Returns whether the graph takes signal buffers.
@@ -2375,6 +2394,16 @@ class _Modules:
     """What ModuleV3 modules compile with, under ``target.`` and ``draft.``.
     Empty for graph modules, which hold their weights."""
 
+    def custom_extensions(
+        self, driver: SequentialDriver[Any] | BlockDriver[Any, Any]
+    ) -> list[Path]:
+        """Loads the same kernel packages for traced and direct compilation."""
+        return [
+            *getattr(self.target, "custom_extensions", ()),
+            *getattr(self.draft, "custom_extensions", ()),
+            *getattr(driver, "custom_extensions", ()),
+        ]
+
 
 def _forget_traced_weights(*modules: Any) -> None:
     """Drops each weight's value in the graph that was just traced.
@@ -2600,11 +2629,16 @@ class _DriverCall:
         """Names the driver's outputs in one ``spec`` group.
 
         A per-row verify's driver emits the drafts' scores and each row's
-        verify length after the drafts.
+        verify length after the drafts, and a watermark its state last.
         """
         per_row = self.driver.input_spec.include_per_row_verify
         return spec_decode_outputs(
-            outputs, scores=per_row, verify_lengths=per_row
+            outputs,
+            scores=per_row,
+            verify_lengths=per_row,
+            watermark_states=self.driver.watermark_states
+            if isinstance(self.driver, BlockDriver)
+            else 0,
         )
 
     def __call__(
@@ -3008,6 +3042,7 @@ def _driver_call(
             merged_rows_marker=spec_adapters.merged_rows_marker(
                 target_arch, method
             ),
+            watermark=spec_adapters.watermark(target_arch, method),
             **driver_kwargs,
         )
     else:
@@ -3249,12 +3284,7 @@ class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
             name=_graph_name(self.pairing, call.method),
             signal_buffer_index=call.driver.input_spec.signal_buffer_index,
             signals_group=tp_signals,
-            # The modules' own kernel packages, as a registered decoder's
-            # graph loads them.
-            custom_extensions=[
-                *getattr(modules.target, "custom_extensions", ()),
-                *getattr(modules.draft, "custom_extensions", ()),
-            ],
+            custom_extensions=modules.custom_extensions(call.driver),
         )
         if call.input_tree is not None:
             self._batching.bind_input_tree(call.input_tree)
@@ -3302,10 +3332,7 @@ class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
                 _graph_name(self.pairing, call.method),
                 arguments,
                 weights=_cast_to_parameter_dtypes(module, modules.weights),
-                custom_extensions=[
-                    *getattr(modules.target, "custom_extensions", ()),
-                    *getattr(modules.draft, "custom_extensions", ()),
-                ],
+                custom_extensions=modules.custom_extensions(call.driver),
                 signal_buffer_index=call.driver.input_spec.signal_buffer_index,
             )
             compiled = compile_and_init_graphs(

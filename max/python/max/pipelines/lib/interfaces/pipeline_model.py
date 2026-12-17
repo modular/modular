@@ -560,11 +560,16 @@ class UnifiedSpecDecodeInputs(ModelInputs):
         and passes over any group :attr:`spec` leaves out.
 
         Raises:
-            ValueError: If :attr:`spec` declares the per-row verify inputs,
-                which this pipeline never feeds.
+            ValueError: If :attr:`spec` declares watermark or per-row verify
+                inputs, which this pipeline never feeds.
         """
         spec = self.spec
         assert spec is not None, "the batch processor sets the graph's spec"
+        if spec.watermark is not None:
+            raise ValueError(
+                "speculative.watermark is not served by MAX Serve's speculative"
+                " pipeline because it does not supply the watermark inputs"
+            )
         if spec.include_per_row_verify:
             raise ValueError(
                 "per_row_verify is not served by MAX Serve's speculative"

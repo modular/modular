@@ -52,6 +52,7 @@ from max.nn.legacy.graph_groups import (
     VisionRows,
     VisionSegments,
     VisionSelfIndex,
+    Watermark,
 )
 from max.nn.legacy.transformer import logits_outputs
 from max.nn.outputs import ReturnHiddenStates
@@ -99,6 +100,7 @@ def _examples() -> list[GraphGroup[Any, Any]]:
             pinned_bitmask=t, wait_payload=buf, device_bitmask_scratch=buf
         ),
         SpecDecodeOutputs(num_accepted=a, next_tokens=b, next_draft_tokens=a),
+        Watermark(keys=(t,), state=(buf,), rows=(t,), preset=(t,)),
     ]
 
 

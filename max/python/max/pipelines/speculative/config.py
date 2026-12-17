@@ -506,6 +506,16 @@ class SpeculativeConfig(ConfigModel):
         ),
     )
 
+    watermark: bool = Field(
+        default=False,
+        description=(
+            "Builds the fused graph with the architecture's text watermark. "
+            "Requires a block draft with ``draft_proposal='sampled'``, an "
+            "architecture that provides a watermark and an engine that "
+            "supplies its inputs. MAX Serve does not supply these inputs."
+        ),
+    )
+
     draft_score_source: Literal["head", "head_free"] | None = Field(
         default=None,
         description=(
@@ -520,7 +530,15 @@ class SpeculativeConfig(ConfigModel):
     )
 
     @model_validator(mode="after")
-    def _validate_draft_proposal(self) -> Self:
+    def _validate_acceptance(self) -> Self:
+        self.check_acceptance()
+        return self
+
+    def check_acceptance(self) -> None:
+        """Validates the proposal and acceptance options together.
+
+        Drivers recheck copied configs because ``model_copy`` skips validators.
+        """
         if (
             self.draft_proposal == "sampled"
             and self.use_relaxed_acceptance_for_thinking
@@ -531,17 +549,25 @@ class SpeculativeConfig(ConfigModel):
                 " takes the drafted token to be the draft's argmax, which a"
                 " sampled proposal does not guarantee"
             )
-        return self
-
-    @model_validator(mode="after")
-    def _validate_per_row_verify_proposal(self) -> Self:
+        if self.watermark:
+            if not self.is_block_draft():
+                raise ValueError("speculative.watermark needs a block draft")
+            if self.draft_proposal != "sampled":
+                raise ValueError("watermark needs draft_proposal='sampled'")
+            if self.use_greedy_acceptance:
+                raise ValueError("watermark requires stochastic acceptance")
+            if (
+                self.per_row_verify
+                or self.synthetic_acceptance_rate is not None
+            ):
+                raise ValueError(
+                    "watermark cannot be combined with per_row_verify or"
+                    " synthetic_acceptance_rate"
+                )
         self.check_per_row_acceptance()
-        return self
 
     def check_per_row_acceptance(self) -> None:
         """Checks that the per-row verify's config is self-consistent.
-
-        Drivers call this again because ``model_copy`` skips validators.
 
         Raises:
             ValueError: If per-row verification conflicts with another
@@ -570,11 +596,6 @@ class SpeculativeConfig(ConfigModel):
         # source without it would mount a head whose output nothing reads.
         if self.draft_score_source is not None and not self.per_row_verify:
             raise ValueError("draft_score_source needs per_row_verify")
-
-    @model_validator(mode="after")
-    def _validate_draft_score_source_needs_per_row_verify(self) -> Self:
-        self.check_per_row_acceptance()
-        return self
 
     @field_validator("relaxed_topk")
     @classmethod
