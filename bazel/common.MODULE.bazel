@@ -20,7 +20,7 @@ bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "protobuf", version = "33.5", repo_name = "com_google_protobuf")
 bazel_dep(name = "rules_cc", version = "0.2.26")
 bazel_dep(name = "rules_nodejs", version = "6.7.3")
-bazel_dep(name = "rules_mojo")
+bazel_dep(name = "rules_mojo", version = "0.10.0")
 bazel_dep(name = "rules_multirun", version = "0.13.0")
 bazel_dep(name = "rules_pkg", version = "1.0.1")
 bazel_dep(name = "rules_proto", version = "7.1.0")
@@ -43,15 +43,6 @@ bazel_dep(name = "zstd", version = "1.5.7.bcr.1", repo_name = "llvm_zstd")
 bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.1")
 
 bazel_dep(name = "buildifier_prebuilt", version = "10.3.0.2", dev_dependency = True)
-
-archive_override(
-    module_name = "rules_mojo",
-    integrity = "sha256-PgHPfxfE/zlhZcmQcod8nI0Xj6OcMGqLoPleZBzbhXM=",
-    strip_prefix = "rules_mojo-8bb21c5dd583c653d145e089dfec351168370596",
-    urls = [
-        "https://github.com/modular/rules_mojo/archive/8bb21c5dd583c653d145e089dfec351168370596.tar.gz",
-    ],
-)
 
 toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
 toolchains.toolchain(
