@@ -1,0 +1,83 @@
+load("//bazel:api.bzl", "mef")
+load("//bazel:internal_deps.bzl", "internal_only")
+
+package(default_visibility = ["//max/mach:__subpackages__"])
+
+# Each family's vision_preprocess graph, and its vision_preprocess_video
+# graph when it has one, as a CPU MEF, for engine-rt's tests. Built with the
+# native deps (//max/mach:test_mefs), so cargo finds them under bazel-bin/.
+[
+    mef(
+        name = graph,
+        src = "gen_vision_preprocess_mef.py",
+        args = [graph],
+        deps = [
+            "//max/python/max/driver",
+            "//max/python/max/dtype",
+            "//max/python/max/engine",
+            "//max/python/max/pipelines/architectures/gemma4",
+            "//max/python/max/pipelines/architectures/glm5_next",
+            "//max/python/max/pipelines/architectures/qwen3_5",
+            "//max/python/max/pipelines/lib",
+        ],
+    )
+    for graph in [
+        "gemma4_vision_preprocess",
+        "glm5_next_vision_preprocess",
+        "glm5_next_vision_preprocess_video",
+        "qwen3_5_vision_preprocess",
+        "qwen3_5_vision_preprocess_video",
+    ]
+]
+
+# MiniMax-M3's model builds only on Linux, which its deps declare, so these
+# are incompatible elsewhere. Its model is closed source.
+[
+    mef(
+        name = graph,
+        src = "gen_minimax_m3_vision_preprocess_mef.py",
+        args = [graph],
+        deps = [
+            "//max/python/max/driver",
+            "//max/python/max/engine",
+            "//max/python/max/pipelines/lib",
+            "//max_private/minimax_m3",
+        ],
+    )
+    for graph in internal_only([
+        "minimax_m3_vision_preprocess",
+        "minimax_m3_vision_preprocess_video",
+    ])
+]
+
+# TODO(pprovins): compile on CPU against a virtual device
+# (docs/internal/CompileOnCpuRunOnGpu.md) and move driver_gpu_test back to
+# presubmit; compiling here holds a B200 for about a minute.
+mef(
+    name = "ordering_matmul_gpu",
+    testonly = True,
+    src = "gen_ordering_matmul_mef.py",
+    target_compatible_with = ["//:has_gpu"],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+    ],
+)
+
+# A host-flag gate a captured graph replays, for the gated host task tests.
+# Compiled on the GPU executor like ordering_matmul_gpu, so its consumers are
+# postsubmit.
+mef(
+    name = "gated_wait_gpu",
+    testonly = True,
+    src = "gen_gated_wait_mef.py",
+    target_compatible_with = ["//:has_gpu"],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+    ],
+)

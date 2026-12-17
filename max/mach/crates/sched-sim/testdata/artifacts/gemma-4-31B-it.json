@@ -1,0 +1,95 @@
+{
+  "_comment": "The engine_config and kv_cache sections of a max export of google/gemma-4-31B-it on one B200 (bf16 KV, page size 128), written by hand from the checkpoint's geometry: 50 sliding-window layers of 16 KV heads x 256 with a 1024-token window, and 10 full-attention layers of 4 KV heads x 512. sched-sim reads only these sections. Tests patch engine_config for other batch sizes and data-parallel degrees.",
+  "engine_config": {
+    "max_batch_size": 32,
+    "max_length": 262144,
+    "max_batch_input_tokens": 8192,
+    "prefill_token_budget": 8192,
+    "max_batch_total_tokens": null,
+    "devices": [
+      {
+        "type": "gpu",
+        "id": 0
+      }
+    ],
+    "parallel": {
+      "dp": 1,
+      "tp": 1,
+      "ep": 1,
+      "dcp": 1,
+      "pcp": 1,
+      "dcp_interleave": 1
+    },
+    "capture": {
+      "prefill_max_tokens": 0,
+      "host_inputs": {}
+    },
+    "prefix_caching": true,
+    "sampling": {
+      "needs_bitmask_constraints": false,
+      "enable_variable_logits": false,
+      "enable_penalties": false,
+      "enable_min_tokens": false
+    },
+    "speculative": null
+  },
+  "kv_cache": {
+    "page_size": 128,
+    "caches": [
+      {
+        "name": "sliding_attention",
+        "kind": "mha",
+        "dtype": "bfloat16",
+        "num_layers": 50,
+        "n_kv_heads": 16,
+        "head_dim": 256,
+        "v_head_dim": null,
+        "window_size": 1024,
+        "allow_kv_head_replication": false,
+        "slots_per_page": 128,
+        "stride_alignment": null,
+        "scratch": false,
+        "kvcache_quant_config": null,
+        "speculative_method": null,
+        "num_draft_tokens": 0,
+        "leaves": [
+          {
+            "leaf_id": "sliding_attention.sliding_window_group(1024)",
+            "group": "sliding_window",
+            "window_size": 1024,
+            "bytes_per_page": 104857600,
+            "stride_alignment": null
+          }
+        ],
+        "context_parallel": null
+      },
+      {
+        "name": "full_attention",
+        "kind": "mha",
+        "dtype": "bfloat16",
+        "num_layers": 10,
+        "n_kv_heads": 4,
+        "head_dim": 512,
+        "v_head_dim": null,
+        "window_size": null,
+        "allow_kv_head_replication": false,
+        "slots_per_page": 128,
+        "stride_alignment": null,
+        "scratch": false,
+        "kvcache_quant_config": null,
+        "speculative_method": null,
+        "num_draft_tokens": 0,
+        "leaves": [
+          {
+            "leaf_id": "full_attention.full_group",
+            "group": "full",
+            "window_size": null,
+            "bytes_per_page": 10485760,
+            "stride_alignment": null
+          }
+        ],
+        "context_parallel": null
+      }
+    ]
+  }
+}

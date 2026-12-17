@@ -1,0 +1,4940 @@
+{
+ "source": {
+  "path": "max/python/max/pipelines/architectures/deepseekV41/reasoning_effort.py",
+  "commit": "12e6ecb0b89917d1a352b83f37b669206b1e9092",
+  "sha256": "fb2dd61f93f4f2328e8079031ac019d9372ccb55af9148875ec7a31888519d5a"
+ },
+ "rows": [
+  {
+   "kwargs": {},
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "low"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "high"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "max"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": 50
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "low"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "high"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "max"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": 50
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "low"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "high"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "max"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": 50
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "low"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "high"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "max"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": 50
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "low"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "high"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "max"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": 50
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "low"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "high"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "max"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": 50
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": true,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": false
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "low"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "high"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "max"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": 50
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "low"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "high"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "max"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": 50
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "low"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "high"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "max"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": 50
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": false,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "low"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "high"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "max"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": 50
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "low"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "high"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "max"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": 50
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "low"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "high"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "max"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": 50
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": null,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "low"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "high"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "max"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": 50
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "low"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "high"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "max"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": 50
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "low"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "high"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "max"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": 50
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": 0,
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "low"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "high"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "max"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": 50
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "low"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "high"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "max"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": 50
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": true,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "none"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "thinking"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "chat"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "enabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "none",
+    "thinking_mode": "disabled"
+   },
+   "mode": "chat",
+   "budget": null
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "low"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "low",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "high"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "high",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 75
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "max"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": "max",
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 100
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": 50
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "thinking"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "chat"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "enabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  },
+  {
+   "kwargs": {
+    "thinking": "x",
+    "enable_thinking": false,
+    "reasoning_effort": 50,
+    "thinking_mode": "disabled"
+   },
+   "mode": "thinking",
+   "budget": 50
+  }
+ ]
+}

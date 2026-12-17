@@ -1,0 +1,72 @@
+{
+ "_comment": "A synthetic MiniMax-M3.1 EP8/DP2 artifact for sched-sim: one attention replica a device and a 1 MiB page of 128 tokens, so the pool holds kv_pool_gib * 1024 * 128 tokens a replica.",
+ "engine_config": {
+  "max_batch_size": 64,
+  "max_length": 262144,
+  "max_batch_input_tokens": 8192,
+  "prefill_token_budget": 8192,
+  "max_batch_total_tokens": null,
+  "devices": [
+   {
+    "type": "gpu",
+    "id": 0
+   },
+   {
+    "type": "gpu",
+    "id": 1
+   }
+  ],
+  "parallel": {
+   "dp": 2,
+   "tp": 1,
+   "ep": 1,
+   "dcp": 1,
+   "pcp": 1,
+   "dcp_interleave": 1
+  },
+  "capture": {
+   "prefill_max_tokens": 0,
+   "host_inputs": {}
+  },
+  "prefix_caching": true,
+  "sampling": {
+   "needs_bitmask_constraints": false,
+   "enable_variable_logits": false,
+   "enable_penalties": false,
+   "enable_min_tokens": false
+  },
+  "speculative": null
+ },
+ "kv_cache": {
+  "page_size": 128,
+  "caches": [
+   {
+    "name": "full_attention",
+    "kind": "mha",
+    "dtype": "bfloat16",
+    "num_layers": 8,
+    "n_kv_heads": 1,
+    "head_dim": 256,
+    "v_head_dim": null,
+    "window_size": null,
+    "allow_kv_head_replication": false,
+    "slots_per_page": 128,
+    "stride_alignment": null,
+    "scratch": false,
+    "kvcache_quant_config": null,
+    "speculative_method": null,
+    "num_draft_tokens": 0,
+    "leaves": [
+     {
+      "leaf_id": "full_attention.full_group",
+      "group": "full",
+      "window_size": null,
+      "bytes_per_page": 1048576,
+      "stride_alignment": null
+     }
+    ],
+    "context_parallel": null
+   }
+  ]
+ }
+}

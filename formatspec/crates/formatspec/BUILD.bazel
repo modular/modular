@@ -1,0 +1,740 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel/rust:defs.bzl", "modular_rust_test", "rust_library")
+
+# gazelle:default_visibility //formatspec:__subpackages__
+
+package(default_visibility = ["//formatspec:__subpackages__"])
+
+rust_library(
+    name = "formatspec",
+    srcs = glob(["src/**/*.rs"]),
+    compile_data = [
+        "//max/python/max/pipelines/architectures/beam_modulev3:formatspec.json",
+        "//max/python/max/pipelines/architectures/deepseekV41:formatspec.json",
+        "//max/python/max/pipelines/architectures/deepseekV4_modulev3:formatspec.json",
+        "//max/python/max/pipelines/architectures/ergo_modulev3:formatspec.json",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3:formatspec.json",
+        "//max/python/max/pipelines/architectures/glm5_1_modulev3:formatspec.json",
+        "//max/python/max/pipelines/architectures/glm5_next:formatspec.json",
+        "//max/python/max/pipelines/architectures/hy_v4:formatspec.json",
+        "//max/python/max/pipelines/architectures/inkling:formatspec.json",
+        "//max/python/max/pipelines/architectures/laguna_modulev3:formatspec.json",
+        "//max/python/max/pipelines/architectures/lfm3:formatspec.json",
+        "//max/python/max/pipelines/architectures/mimo_v2_modulev3:formatspec.json",
+        "//max/python/max/pipelines/architectures/mistral_large4_modulev3:formatspec.json",
+        "//max/python/max/pipelines/architectures/muse_glimmer:formatspec.json",
+        "//max/python/max/pipelines/architectures/nemotron_h_modulev3:formatspec.json",
+        "//max/python/max/pipelines/architectures/qwen3_5:formatspec.json",
+        "//max/python/max/pipelines/architectures/qwen3vl_moe:formatspec.json",
+        "specs/minimax_m3.json",
+    ],
+    edition = "2024",
+    tags = ["maybe-unused"],
+    visibility = [
+        "//formatspec:__subpackages__",
+        "//max/mach:__subpackages__",
+        "//max/python/max/experimental/cascade/rust_runtime:__pkg__",
+        "//orchestrator:__subpackages__",
+    ],
+    deps = [
+        "//formatspec/crates/formatspec-wire",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "formatspec_test",
+    compile_data = ["testdata/nemotron_double_close.json"],
+    crate = ":formatspec",
+)
+
+modular_rust_test(
+    name = "design_invariants_test",
+    srcs = ["tests/design_invariants.rs"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-wire",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# Without `crate_features` the gated file compiles zero tests and still reports
+# success.
+modular_rust_test(
+    name = "e2e_core_test",
+    srcs = ["tests/e2e_core.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "e2e_styles_test",
+    srcs = ["tests/e2e_styles.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "escape_bounds_test",
+    srcs = ["tests/escape_bounds.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "e2e_gemma4_keys_test",
+    srcs = ["tests/e2e_gemma4_keys.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "parameter_values_test",
+    srcs = ["tests/parameter_values.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "bare_function_block_test",
+    srcs = ["tests/bare_function_block.rs"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "schema_fallback_test",
+    srcs = ["tests/schema_fallback.rs"],
+    compile_data = [":shipped_spec_goldens"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "pattern_properties_test",
+    srcs = ["tests/pattern_properties.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "pattern_strings_test",
+    srcs = ["tests/pattern_strings.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "e2e_text_envelope_test",
+    srcs = ["tests/e2e_text_envelope.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "e2e_text_envelope_tokens_test",
+    srcs = ["tests/e2e_text_envelope_tokens.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# What vLLM's and SGLang's GLM parsers make of the canned generations, which
+# the GLM-5.3 parse suite reads.
+filegroup(
+    name = "glm5_3_parse_oracle",
+    testonly = True,
+    srcs = ["testdata/glm5_3_parse_oracle.json"],
+)
+
+# The scripts that regenerate `:glm5_3_parse_oracle`. They import vLLM and
+# SGLang from their own checkouts, so no build target runs them.
+filegroup(
+    name = "glm5_3_parse_oracle_generators",
+    testonly = True,
+    srcs = [
+        "testdata/gen_glm5_3_parse_oracle_sglang.py",
+        "testdata/gen_glm5_3_parse_oracle_vllm.py",
+        "testdata/glm5_3_parse_cases.py",
+    ] + [":parse_oracle_shared_scripts"],
+    tags = ["maybe-unused"],
+)
+
+# What vLLM's and SGLang's MiMo parsers make of the canned generations, which
+# both MiMo-V2 suites read.
+filegroup(
+    name = "mimo_v2_parse_oracle",
+    testonly = True,
+    srcs = ["testdata/mimo_v2_parse_oracle.json"],
+)
+
+# The helpers every parse-oracle script imports, whatever model it records.
+filegroup(
+    name = "parse_oracle_shared_scripts",
+    testonly = True,
+    srcs = [
+        "testdata/parse_oracle_common.py",
+        "testdata/parse_oracle_sglang.py",
+    ],
+    tags = ["maybe-unused"],
+)
+
+# The scripts that regenerate `testdata/beam_parse_oracle.json`. They import
+# vLLM from its own checkout, so no build target runs them.
+filegroup(
+    name = "beam_parse_oracle_generators",
+    testonly = True,
+    srcs = glob(["testdata/*beam_parse*.py"]),
+    tags = ["maybe-unused"],
+)
+
+modular_rust_test(
+    name = "beam_test",
+    srcs = ["tests/beam.rs"],
+    compile_data = ["testdata/beam_parse_oracle.json"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-wire",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# The Beam grammar against the real grammar engine: what the template writes
+# is admitted, and the calls Beam mangles unconstrained are masked.
+modular_rust_test(
+    name = "beam_grammar_test",
+    srcs = ["tests/beam_grammar.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# The scripts that regenerate `:mimo_v2_parse_oracle`. They import vLLM and
+# SGLang from their own checkouts, so no build target runs them.
+filegroup(
+    name = "mimo_v2_parse_oracle_generators",
+    testonly = True,
+    srcs = glob(["testdata/*mimo_v2*.py"]) + [":parse_oracle_shared_scripts"],
+    tags = ["maybe-unused"],
+)
+
+modular_rust_test(
+    name = "e2e_mimo_v2_test",
+    srcs = ["tests/e2e_mimo_v2.rs"],
+    compile_data = [":mimo_v2_parse_oracle"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "mimo_v2_parse_test",
+    srcs = ["tests/mimo_v2_parse.rs"],
+    compile_data = [":mimo_v2_parse_oracle"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-wire",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# Hy4 generations from MAX Serve's and vLLM's hy_v4 parser tests, streamed one
+# token at a time.
+modular_rust_test(
+    name = "hy4_test",
+    srcs = ["tests/hy4.rs"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-wire",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# The Hy4 argument frames against the real grammar engine: a tool MAX Serve
+# holds to no schema takes free pairs after its name.
+modular_rust_test(
+    name = "hy4_grammar_test",
+    srcs = ["tests/hy4_grammar.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "@crates//:serde_json",
+    ],
+)
+
+# The CG4 battery: the folded grammar compiled by the backend that serves it,
+# the schema constructs the golden battery sends, and the 100-tool compile
+# bound.
+modular_rust_test(
+    name = "glm5_3_grammar_test",
+    srcs = ["tests/glm5_3_grammar.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# What the shipped `glm5_3` document's parser makes of the canned GLM-5.3
+# generations: the spec-level CG3 battery. The `gen_glm5_3_parse_oracle_*.py`
+# scripts record the vLLM and SGLang sections; the live-server and MAX runs
+# the fixture's `pending` object names stay to record.
+modular_rust_test(
+    name = "glm5_3_parse_test",
+    srcs = ["tests/glm5_3_parse.rs"],
+    compile_data = [":glm5_3_parse_oracle"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-wire",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "reasoning_region_desync_test",
+    srcs = ["tests/reasoning_region_desync.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "e2e_minimax_m3_tokens_test",
+    srcs = ["tests/e2e_minimax_m3_tokens.rs"] + glob(["tests/common/*.rs"]),
+    crate_features = ["xgrammar-e2e"],
+    crate_root = "tests/e2e_minimax_m3_tokens.rs",
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# The Muse grammars' value folds and auto framing, compiled by the real backend.
+modular_rust_test(
+    name = "e2e_muse_tokens_test",
+    srcs = ["tests/e2e_muse_tokens.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "minimax_m3_value_fill_test",
+    srcs = ["tests/minimax_m3_value_fill.rs"] + glob(["tests/common/*.rs"]),
+    crate_features = ["xgrammar-e2e"],
+    crate_root = "tests/minimax_m3_value_fill.rs",
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# The MiniMax-M3 generations, their token pieces, and what vLLM's and
+# SGLang's M3 parsers make of them.
+filegroup(
+    name = "minimax_m3_parse_oracle",
+    testonly = True,
+    srcs = ["testdata/minimax_m3_parse_oracle.json"],
+)
+
+# The scripts that regenerate `:minimax_m3_parse_oracle`. They need vLLM and
+# SGLang checkouts, so no build target runs them.
+filegroup(
+    name = "minimax_m3_parse_oracle_generators",
+    testonly = True,
+    srcs = glob(["testdata/*minimax_m3_parse*.py"]) + [
+        "testdata/vllm_minimax_m3_parse_oracle.rs",
+        ":parse_oracle_shared_scripts",
+    ],
+    tags = ["maybe-unused"],
+)
+
+# DeepSeek-V4-Flash-0731's official encoding vectors, byte-identical to
+# //max/tests/integration/architectures/deepseekV4/testdata at revision
+# 7872f01b, which both DeepSeek-V4 suites read.
+filegroup(
+    name = "deepseek_v4_vectors",
+    testonly = True,
+    srcs = glob(["testdata/deepseek_v4/*"]),
+)
+
+# The V4.1 grammar's foreign tool-call markers, compiled by the real backend.
+modular_rust_test(
+    name = "e2e_deepseek_v41_foreign_markers_test",
+    srcs = ["tests/e2e_deepseek_v41_foreign_markers.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# The 0731 grammar against the official vectors' calls blocks, compiled by the
+# real backend.
+modular_rust_test(
+    name = "e2e_deepseek_v4_test",
+    srcs = ["tests/e2e_deepseek_v4.rs"],
+    compile_data = [":deepseek_v4_vectors"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "@crates//:serde_json",
+    ],
+)
+
+modular_rust_test(
+    name = "minimax_m3_parse_oracle_test",
+    srcs = ["tests/minimax_m3_parse_oracle.rs"] + glob(["tests/common/*.rs"]),
+    compile_data = [":minimax_m3_parse_oracle"],
+    crate_root = "tests/minimax_m3_parse_oracle.rs",
+    edition = "2024",
+    deps = [
+        ":formatspec",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "minimax_m3_parse_test",
+    srcs = ["tests/minimax_m3_parse.rs"] + glob(["tests/common/*.rs"]),
+    crate_root = "tests/minimax_m3_parse.rs",
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-wire",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# The Muse Glimmer generations, against the shipped `muse` document.
+modular_rust_test(
+    name = "muse_test",
+    srcs = ["tests/muse.rs"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-wire",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+filegroup(
+    name = "shipped_spec_goldens",
+    testonly = True,
+    srcs = ["testdata/shipped_spec_goldens.json"],
+)
+
+# A deliberate change regenerates the golden, from formatspec/:
+# FORMATSPEC_BLESS_GOLDENS=1 cargo test -p formatspec --test shipped_spec_goldens
+modular_rust_test(
+    name = "shipped_spec_goldens_test",
+    srcs = ["tests/shipped_spec_goldens.rs"],
+    compile_data = [":shipped_spec_goldens"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-wire",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "deepseek_v41_test",
+    srcs = ["tests/deepseek_v41.rs"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-wire",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# The 0731 checkpoint's official encoding vectors, against the shipped
+# `deepseek_v4` document.
+modular_rust_test(
+    name = "deepseek_v4_test",
+    srcs = ["tests/deepseek_v4.rs"],
+    compile_data = [":deepseek_v4_vectors"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-wire",
+        "@crates//:serde_json",
+    ],
+)
+
+modular_rust_test(
+    name = "fold_parser_containment_test",
+    srcs = ["tests/fold_parser_containment.rs"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# A Laguna call frame against the real grammar engine: the bare-value escape
+# route, which its vocabulary's byte-spelled argument markers make load
+# bearing.
+modular_rust_test(
+    name = "laguna_grammar_test",
+    srcs = ["tests/laguna_grammar.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# Forced requests that resume inside reasoning, on every shipped spec whose
+# forced grammar takes that reasoning in, against the real grammar engine.
+modular_rust_test(
+    name = "forced_through_open_reasoning_test",
+    srcs = ["tests/forced_through_open_reasoning.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# Mistral Large 4's call run against the real grammar engine: its end marker is
+# also the turn terminator, so the grammar has to admit the parallel calls the
+# parser reads back.
+modular_rust_test(
+    name = "mistral_large4_grammar_test",
+    srcs = ["tests/mistral_large4_grammar.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# The Inkling call frame against the real grammar engine: the cases MAX holds
+# its own Inkling grammar to, over the shipped document.
+modular_rust_test(
+    name = "inkling_grammar_test",
+    srcs = ["tests/inkling_grammar.rs"],
+    crate_features = ["xgrammar-e2e"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-wire",
+        "//formatspec/crates/formatspec-xgrammar",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# Ergo generations, read whole and cut at every boundary.
+modular_rust_test(
+    name = "ergo_test",
+    srcs = ["tests/ergo.rs"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-wire",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# Inkling generations, read whole and cut at every boundary.
+modular_rust_test(
+    name = "inkling_test",
+    srcs = ["tests/inkling.rs"],
+    edition = "2024",
+    deps = [
+        ":formatspec",
+        "//formatspec/crates/formatspec-wire",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)

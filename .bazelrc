@@ -11,11 +11,6 @@ import %workspace%/build/wrapper.bazelrc
 
 build --remote_instance_name=modular-public
 
-# The Mach engine crates are not yet exported, so the open-source
-# `max serve` keeps the Python engine. Flip this default when the export
-# carries them.
-build --//max/python/max/experimental/cascade:with_mach=false
-
 # Hardware plugins, each enabled by its own --config.
 import %workspace%/plugins/dragonfly/bazel/dragonfly.bazelrc
 import %workspace%/plugins/example/bazel/example.bazelrc

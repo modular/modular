@@ -1,0 +1,26 @@
+[package]
+name = "page-hash"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "The KV-cache page hash (chained aHash), shared by the engine's KV cache and the encoder's cache-aware routing so both compute byte-identical hashes. A leaf crate with no engine/libmax dependency."
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[dev-dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dependencies]
+block-hash = { path = "../block-hash" }

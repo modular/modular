@@ -1,0 +1,214 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:api.bzl", "modular_py_library", "modular_pyo3_extension", "requirement")
+load("//bazel/rust:defs.bzl", "NO_SANITIZER_COMPATIBLE_WITH", "modular_rust_test")
+load("//tokenizer:build_defs.bzl", "TEST_TABLES", "TEST_TABLES_ENV")
+
+package(default_visibility = ["//max:consumers"])
+
+_WITH_MACH = "//max/python/max/experimental/cascade:with_mach_enabled"
+
+# modular_rust_test already excludes asan and ubsan.
+_TSAN_INCOMPATIBLE = select({
+    "//:modular_config_tsan": ["@platforms//:incompatible"],
+    "//conditions:default": [],
+})
+
+# Linking a test binary needs the macOS Python-extension flags too.
+_MACOS_TEST_RUSTC_FLAGS = select({
+    "@platforms//os:macos": [
+        "-C",
+        "link-arg=-undefined",
+        "-C",
+        "link-arg=dynamic_lookup",
+        "--codegen=link-arg=-Wl,-no_fixup_chains",
+    ],
+    "//conditions:default": [],
+})
+
+# pyo3 comes from the toolchain `modular_pyo3_extension` injects, so the crate's
+# own pyo3 dep is left out.
+_CRATE_DEPS = [
+    dep
+    for dep in all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    )
+    if dep.removeprefix("@crates//:").rpartition("-")[0] != "pyo3"
+]
+
+# The extension builds as `local_rust_runtime_core.so` beside this package's
+# Python files, so it imports as
+# `max.experimental.cascade.rust_runtime.local_rust_runtime_core`.
+# `compilation_mode = "current"` keeps the engine crates, and the libmax they
+# link, in the build's own configuration: an opt transition would put a second
+# libmax in the runfiles next to the one `_core` loads.
+modular_pyo3_extension(
+    name = "local_rust_runtime_core.bindings",
+    srcs = glob(["src/**/*.rs"]),
+    compilation_mode = "current",
+    crate_features = select({
+        _WITH_MACH: ["mach"],
+        "//conditions:default": [],
+    }),
+    crate_name = "local_rust_runtime",
+    edition = "2021",
+    module_name = "local_rust_runtime_core",
+    # The wheel puts libmax and the Mach shims in site-packages/modular/lib,
+    # and the conda packages put them in $PREFIX/lib.
+    rustc_flags = select({
+        "@platforms//os:linux": [
+            "-C",
+            "link-arg=-Wl,-rpath,$$ORIGIN/../../../../modular/lib",
+            "-C",
+            "link-arg=-Wl,-rpath,$$ORIGIN/../../../../../..",
+        ],
+        "@platforms//os:macos": [
+            "-C",
+            "link-arg=-Wl,-rpath,@loader_path/../../../../modular/lib",
+        ],
+        "//conditions:default": [],
+    }),
+    deps = _CRATE_DEPS + [
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-serve",
+        "//tokenizer/crates/tokenizer-models",
+    ] + select({
+        _WITH_MACH: [
+            "//max/mach/crates/engine-cli",
+            "//max/mach/crates/engine-core",
+            "//max/mach/crates/engine-server",
+            "//max/mach/crates/engine-telemetry",
+            "//max/mach/crates/multimodal",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# Runs the crate's tests without the `mach` feature.
+modular_rust_test(
+    name = "tokenizer_worker_test",
+    crate = ":local_rust_runtime_core.bindings_shared",
+    data = [TEST_TABLES],
+    env = TEST_TABLES_ENV,
+    rustc_flags = _MACOS_TEST_RUSTC_FLAGS,
+    target_compatible_with = _TSAN_INCOMPATIBLE,
+)
+
+modular_rust_test(
+    name = "mach_worker_test",
+    args = ["workers::mach_worker::"],
+    crate = ":local_rust_runtime_core.bindings_shared",
+    crate_features = ["mach"],
+    data = [TEST_TABLES],
+    env = TEST_TABLES_ENV,
+    target_compatible_with = _TSAN_INCOMPATIBLE + select({
+        _WITH_MACH: [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)
+
+modular_rust_test(
+    name = "format_spec_parser_test",
+    args = ["workers::format_spec_parser::"],
+    crate = ":local_rust_runtime_core.bindings_shared",
+    crate_features = ["mach"],
+    data = [TEST_TABLES],
+    env = TEST_TABLES_ENV,
+    target_compatible_with = _TSAN_INCOMPATIBLE + select({
+        _WITH_MACH: [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)
+
+modular_py_library(
+    name = "local_rust_runtime_core",
+    srcs = ["__init__.py"],
+    data = [":local_rust_runtime_core.bindings"],
+    pyi_srcs = ["local_rust_runtime_core.pyi"],
+    tags = ["no-pydeps"],
+    deps = ["//max/python/max/experimental/cascade/core"],
+)
+
+# Cascade `RustRuntime` over the `RustRuntimeBinding` extension.
+modular_py_library(
+    name = "local_rust_runtime",
+    srcs = ["local_rust_runtime.py"],
+    tags = ["no-pydeps"],
+    deps = [
+        requirement("numpy"),
+        requirement("pydantic"),
+        requirement("typing-extensions"),
+        ":local_rust_runtime_core",
+        "//max/python/max/experimental/cascade/core",
+        "//max/python/max/support:taskgroups",
+    ],
+)
+
+# Typed Cascade `Worker` interface for the built-in Rust `Adder` worker.
+modular_py_library(
+    name = "adder",
+    srcs = ["adder.py"],
+    tags = ["no-pydeps"],
+    deps = [
+        ":local_rust_runtime_core",
+        "//max/python/max/experimental/cascade/core",
+    ],
+)
+
+# Typed Cascade `TokenizerWorker` interface for the Rust `RustTokenizer`.
+# Imported by module name from make_tokenizer_worker.
+modular_py_library(
+    name = "tokenizer",
+    srcs = ["tokenizer.py"],
+    tags = ["no-pydeps"],
+    deps = [
+        ":local_rust_runtime_core",
+        "//max/python/max/_artifact",
+        "//max/python/max/experimental/cascade/core",
+        "//max/python/max/experimental/cascade/interfaces",
+        "//max/python/max/experimental/cascade/workers",
+        "//max/python/max/pipelines/sampling",
+    ],
+)
+
+# Scanned by the loader test for paths that exist only in a Bazel build.
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = ["//max/tests/tests/cascade/mach:__pkg__"],
+)
+
+config_setting(
+    name = "opt",
+    # Read only by the size tests' target_compatible_with, which the
+    # unused-target query does not follow.
+    tags = ["maybe-unused"],
+    values = {"compilation_mode": "opt"},
+)
+
+# Keeps the tokenizer tables out of both libraries that link the tokenizer:
+# each links its own copy of tokenizer-core, and serving maps the tables from a
+# file. Each limit sits less than the smallest family's tables (11 MB) above
+# the library's optimized size, so tables linked back in fail the test. Only
+# optimized builds, which CI and releases use, are held to it: an unoptimized
+# or sanitized library is larger without any tables.
+[
+    sh_test(
+        name = name,
+        srcs = ["library_size_test.sh"],
+        args = ["$(rootpaths %s)" % library],
+        data = [library],
+        env = {"LIMIT_MB": limit_mb},
+        target_compatible_with = select({
+            ":opt": [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        }) + NO_SANITIZER_COMPATIBLE_WITH + _TSAN_INCOMPATIBLE,
+    )
+    for name, library, limit_mb in [
+        # 15.4 MB on Linux x86-64.
+        ("fast_tokenizer_size_test", "//tokenizer/crates/tokenizer-pyo3:_fast_tokenizer_so", "20"),
+        # 44.9 MB on Linux x86-64, nearly all of it the engine's code.
+        ("local_rust_runtime_core_size_test", ":local_rust_runtime_core.bindings", "50"),
+    ]
+]

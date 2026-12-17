@@ -1,0 +1,60 @@
+[package]
+name = "tokenizer-models"
+version.workspace = true
+edition.workspace = true
+license-file = "../../../Licenses/MAX_LICENSE"
+
+[lib]
+crate-type = ["lib"]
+
+[dependencies]
+tokenizer-core = { path = "../tokenizer-core" }
+lru = { workspace = true }
+rayon = { workspace = true }
+xxhash-rust = { workspace = true }
+serde = { workspace = true }
+sha2 = { workspace = true }
+serde_json = { workspace = true, features = ["arbitrary_precision", "float_roundtrip", "preserve_order"] }
+minijinja = { workspace = true }
+minijinja-contrib = { workspace = true }
+icu_properties = { workspace = true }
+tokenizers = { workspace = true }
+hf-hub = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+tokenizer-testdata = { path = "../tokenizer-testdata" }
+unicode-normalization = { workspace = true }
+
+[[bench]]
+name = "cache"
+harness = false
+
+[[bench]]
+name = "encoders"
+harness = false
+
+[[bench]]
+name = "gemma4"
+harness = false
+
+[[bench]]
+name = "k3_turns"
+harness = false
+
+[[bench]]
+name = "universal"
+harness = false
+
+[[bench]]
+name = "decode"
+harness = false
+
+[[bench]]
+name = "tools"
+harness = false
+
+[[bench]]
+name = "native_vs_reference"
+harness = false

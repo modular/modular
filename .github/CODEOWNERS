@@ -8,6 +8,8 @@
 *REPO.bazel @modular/sdlc
 /Cargo.toml @modular/sdlc
 /Cargo.lock @modular/sdlc
+/rust-toolchain.toml @modular/sdlc
+/.cargo/ @modular/sdlc
 /dkv/ @modular/sdlc
 /tools/** @modular/sdlc
 /.bazel* @modular/sdlc
@@ -53,6 +55,7 @@
 /bazel/public-patches/rules_python_wheel.patch @modular/sdlc
 /bazel/public-patches/rules_rust_link_interface_libraries.patch @modular/sdlc
 /bazel/public-patches/rules_rust_pyo3_no_rustfmt_aspect.patch @modular/sdlc
+/bazel/public-patches/rules_rs-path-package-workspace.patch @modular/sdlc
 /bazel/public-patches/jemalloc-no-debug.patch @modular/sdlc
 /bazel/public-patches/jemalloc-no-private-namespace.patch @modular/sdlc
 /bazel/public-patches/tomlplusplus-visibility.patch @modular/sdlc

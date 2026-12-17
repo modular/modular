@@ -1,0 +1,59 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel/rust:defs.bzl", "rust_library")
+load("//tokenizer:build_defs.bzl", "rust_binary")
+
+package(default_visibility = ["//tokenizer:__subpackages__"])
+
+# Shared test fixtures (HF-parity corpus + bench workloads) for the tokenizer
+# crates. The Rust API exposes Path/PathBuf locators that resolve through the
+# runfiles tree under Bazel and fall back to a CARGO_MANIFEST_DIR-relative
+# walk under cargo, so the testdata directory is attached as `data` here and
+# reaches every rust_test that consumes this crate.
+rust_library(
+    name = "tokenizer-testdata",
+    testonly = True,
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/bin/**"],
+    ),
+    data = ["//tokenizer/testdata"],
+    edition = "2021",
+    # No Bazel test target of its own today: the in-crate tests are exercised
+    # via cargo. Tag silences the unused-target linter without losing the
+    # Bazel-aware library declaration, which real rust_test deps (e.g.
+    # //tokenizer/crates/tokenizer-core:tokenizer_test) do consume.
+    tags = ["maybe-unused"],
+    visibility = [
+        "//orchestrator:__subpackages__",
+        "//tokenizer:__subpackages__",
+    ],
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# tokenizer-testdata's path locators resolve fixtures through the runfiles
+# tree at run time (RUNFILES_DIR/TEST_SRCDIR or RUNFILES_MANIFEST_FILE),
+# falling back to a CARGO_MANIFEST_DIR-relative walk when neither is set, so
+# `cargo test` still works standalone.
+
+# Compiles the vendored vocabularies into the tables tests read; see
+# //tokenizer/crates/tokenizer-core:test_tables.
+rust_binary(
+    name = "compile_test_tables",
+    testonly = True,
+    srcs = ["src/bin/compile_test_tables.rs"],
+    crate_root = "src/bin/compile_test_tables.rs",
+    edition = "2024",
+    visibility = [
+        "//max_private/minimax_m3/tokenizer_family:__pkg__",
+        "//tokenizer:__subpackages__",
+    ],
+    deps = [
+        "//tokenizer/crates/bpe",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)

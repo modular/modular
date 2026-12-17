@@ -1,0 +1,159 @@
+load("//bazel:api.bzl", "modular_py_binary", "modular_py_library", "modular_py_test", "requirement")
+
+package(default_visibility = ["//visibility:public"])
+
+# Diffusion bundle manifest (writer dataclasses, schema v1/v2, validator).
+# Stdlib only, so its tests run without MAX.
+modular_py_library(
+    name = "diffusion_manifest",
+    srcs = ["diffusion_manifest.py"],
+    imports = ["."],
+)
+
+modular_py_test(
+    name = "test_diffusion_manifest",
+    srcs = ["test_diffusion_manifest.py"],
+    imports = ["."],
+    deps = [":diffusion_manifest"],
+)
+
+# Stage-graph capture for diffusion exports: hooks the compile/init chokepoint
+# that both graph API and ModuleV3 components reach. Its tests run without MAX.
+modular_py_library(
+    name = "diffusion_capture",
+    srcs = ["diffusion_capture.py"],
+    imports = ["."],
+    deps = [
+        ":diffusion_manifest",
+        requirement("typing-extensions"),
+    ],
+)
+
+modular_py_test(
+    name = "test_diffusion_capture",
+    srcs = ["test_diffusion_capture.py"],
+    imports = ["."],
+    deps = [
+        ":diffusion_capture",
+        ":diffusion_manifest",
+    ],
+)
+
+# Diffusion bundle building blocks (seeded latents generator, export
+# self-validation, tiny fixture bundles), shared by the gen_mef_diffusion
+# binary and its CPU test so the test does not depend on the GPU-only binary
+# (and so the same source isn't owned by two targets).
+modular_py_library(
+    name = "diffusion_bundle",
+    srcs = ["diffusion_bundle.py"],
+    imports = ["."],
+    deps = [
+        ":diffusion_capture",
+        ":diffusion_manifest",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/support",
+        requirement("numpy"),
+    ],
+)
+
+# CPU tests: the cross-language latents-generator golden vectors, the
+# export-time checks, and full --tiny export (compile, MEF export, fixture
+# golden image) on the CPU device. The tiny-AV bundle export lives in
+# test_gen_mef_diffusion_av so both setUpClass exports run in parallel without
+# duplicating setup across pytest shards.
+modular_py_test(
+    name = "test_gen_mef_diffusion",
+    srcs = ["test_gen_mef_diffusion.py"],
+    # The writer output engine-rt's loader test serves; the test pins it.
+    data = [
+        "//max/mach/crates/engine-rt:tests/testdata/replicated_externals/audio_vae_decode.weights.safetensors",
+        "//max/mach/crates/engine-rt:tests/testdata/replicated_externals/bundle.json",
+        "//max/mach/crates/engine-rt:tests/testdata/replicated_externals/denoise_compute.weights.safetensors",
+        "//max/mach/crates/engine-rt:tests/testdata/replicated_externals/denoise_predict.weights.safetensors",
+        "//max/mach/crates/engine-rt:tests/testdata/replicated_externals/h3_keyframe_vae_encoder.weights.safetensors",
+        "//max/mach/crates/engine-rt:tests/testdata/replicated_externals/h3_text_encoder.weights.safetensors",
+        "//max/mach/crates/engine-rt:tests/testdata/replicated_externals/h3_vision_encoder.weights.safetensors",
+        "//max/mach/crates/engine-rt:tests/testdata/replicated_externals/vae_decode.weights.safetensors",
+    ],
+    imports = ["."],
+    deps = [
+        ":diffusion_bundle",
+        ":diffusion_capture",
+        ":diffusion_manifest",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "test_gen_mef_diffusion_av",
+    srcs = ["test_gen_mef_diffusion_av.py"],
+    imports = ["."],
+    deps = [
+        ":diffusion_bundle",
+        ":diffusion_manifest",
+        "//max/python/max/driver",
+        "//max/python/max/engine",
+    ],
+)
+
+# Export a FLUX.2-Klein diffusion bundle (per-stage MEFs + weights +
+# bundle.json) using in-tree MAX. GPU-only: stages compile for the
+# accelerator the engine will serve on.
+modular_py_binary(
+    name = "gen_mef_diffusion",
+    srcs = ["gen_mef_diffusion.py"],
+    # transformers renders the flux2 chat template through jinja2 at encode
+    # time (--reference); the dep is optional upstream, so static pydeps
+    # analysis sees no import edge and flags it as unused. It is required at
+    # runtime, so keep it in deps and exempt it here.
+    ignore_extra_deps = [
+        requirement("jinja2"),
+    ],
+    imports = ["."],
+    main = "gen_mef_diffusion.py",
+    tags = [
+        "gpu",
+        "manual",
+    ],
+    target_compatible_with = ["//:has_gpu"],
+    deps = [
+        ":diffusion_bundle",
+        ":diffusion_capture",
+        ":diffusion_manifest",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines",
+        "//max/python/max/pipelines/architectures/flux2",
+        "//max/python/max/pipelines/architectures/qwen3_common",
+        "//max/python/max/pipelines/diffusion",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
+        requirement("jinja2"),
+        requirement("numpy"),
+    ],
+)
+
+modular_py_binary(
+    name = "precompile_tiny_av_bundle",
+    srcs = ["precompile_tiny_av_bundle.py"],
+    imports = ["."],
+    main = "precompile_tiny_av_bundle.py",
+    tags = ["manual"],
+    visibility = ["//max/mach/crates/engine-rt:__pkg__"],
+    deps = [
+        ":diffusion_bundle",
+        "//max/python/max/driver",
+        "//max/python/max/engine",
+    ],
+)

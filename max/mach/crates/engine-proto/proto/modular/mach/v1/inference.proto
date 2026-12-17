@@ -1,0 +1,949 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026, Modular Inc. All rights reserved.
+//
+// Licensed under the MAX License:
+// https://modular.com/legal/max-license
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//===----------------------------------------------------------------------===//
+// Mach Inference Engine API.
+//
+// This is the only copy of this schema. It is published to the Buf Schema
+// Registry as buf.build/modular/mach, and consumers -- the mammoth
+// orchestrator among them -- fetch generated bindings from there rather than
+// keeping a .proto of their own.
+//
+// Editing this file therefore changes what every client compiles against. CI
+// runs buf lint and buf breaking against the published :main before pushing a
+// new commit, so a wire-incompatible change is refused unless the PR carries
+// the proto-breaking-ok label. See max/mach/docs/engine-proto-bsr.md.
+
+syntax = "proto3";
+
+package modular.mach.v1;
+
+// Why a generation stream terminated.
+enum FinishReason {
+  // Should not appear in well-formed responses.
+  FINISH_REASON_UNSPECIFIED = 0;
+
+  // Model emitted an EOS token, or a grammar constraint reached an
+  // accepting dead state (grammar completion).
+  FINISH_REASON_STOP = 1;
+
+  // Reached max_new_tokens or the context length.
+  FINISH_REASON_LENGTH = 2;
+}
+
+// Token-streaming text generation service. A replica booted with a diffusion
+// bundle serves image generation (GenerateImage) instead of text; clients
+// route by the GetModelInfo capability booleans.
+service InferenceEngine {
+  // Stream one token per response until generation is complete.
+  rpc Generate(GenerateRequest) returns (stream GenerateResponse);
+
+  // Stream denoise progress, then exactly one finished image. Only served by
+  // replicas whose GetModelInfo reports supports_image_generation; others
+  // reject with FAILED_PRECONDITION.
+  rpc GenerateImage(GenerateImageRequest) returns (stream GenerateImageResponse);
+
+  // Stream denoise progress, then exactly one finished audio+video clip. Only
+  // served by replicas whose GetModelInfo reports
+  // supports_audio_video_generation; others reject with FAILED_PRECONDITION.
+  rpc GenerateAudioVideo(GenerateAudioVideoRequest)
+      returns (stream GenerateAudioVideoResponse);
+
+  // Report the served model's identity and grammar-enforcement capability.
+  // Clients must call this before sending grammar-constrained requests and
+  // verify supports_grammar and vocab_fingerprint match their expectations.
+  rpc GetModelInfo(GetModelInfoRequest) returns (GetModelInfoResponse);
+
+  // Drop every cached KV page no request is holding, so a measurement run can
+  // start from a cold prefix cache. Safe to call under traffic: pages held by
+  // in-flight requests keep their content keys, so it simply drops less.
+  rpc ResetPrefixCache(ResetPrefixCacheRequest)
+      returns (ResetPrefixCacheResponse);
+
+  // Release the KV pages a KvExport is holding for a reader, before its lease
+  // runs out. Idempotent, and a backstop only: the reader's own release
+  // normally arrives first. Callers send it once the decode leg produced its
+  // first token, ended, or was never dispatched.
+  rpc ReleaseKvExport(ReleaseKvExportRequest) returns (ReleaseKvExportResponse);
+  // Reserve decoder admission before dispatching a schema-2 prefill export.
+  rpc ReserveKvImport(ReserveKvImportRequest) returns (ReserveKvImportResponse);
+  // Return capacity held by an unused grant; consumed grants belong to requests.
+  rpc ReleaseKvImport(ReleaseKvImportRequest) returns (ReleaseKvImportResponse);
+}
+
+// A request's part in a prefill/decode disaggregated hand-off. Absent for a
+// colocated request, which stays byte-identical on the wire.
+message DisaggregationParams {
+  // Which side of the hand-off this request is.
+  oneof role {
+    // Prefill side: compute the prompt's KV and hold it for a reader.
+    KvExport kv_export = 1;
+
+    // Decode side: read the prompt's KV through a handle, then decode.
+    KvImport kv_import = 2;
+  }
+}
+
+// Compute the prompt's KV, hold the pages for a reader, and report a handle on
+// the terminal response. The engine streams no token for an export request:
+// the token it samples is discarded, so the decode engine samples the first
+// token the client sees.
+message KvExport {
+  // How long to hold the pages for a reader, in milliseconds. 0 takes the
+  // engine default; the engine caps larger values.
+  uint32 lease_ms = 1;
+  // 24-byte token a PP exporter stamps into the handle, so ReleaseKvExport can
+  // name an export whose handle the router never received. It may be the
+  // decoder's grant or a token the router minted. Decoders on handle schema 3
+  // or later do not match it against their grant.
+  bytes reservation = 2;
+}
+
+// Read the prompt's KV through a handle a KvExport returned, then decode. The
+// request carries the whole prompt; the handle covers every token but the
+// last, which the decode engine runs itself.
+message KvImport {
+  // The export's terminal kv_handle, verbatim. Opaque to clients: the engine
+  // owns its schema and validates it against the request's tokens.
+  bytes kv_handle = 1;
+  // The decoder's grant from ReserveKvImport; required for schema 2 or later.
+  bytes reservation = 2;
+}
+
+// Reserves one decode seat and KV pages for the prompt and output allowance.
+message ReserveKvImportRequest {
+  // Exact prompt the eventual import must submit.
+  repeated int64 token_ids = 1;
+  // Maximum output allowance this grant funds.
+  uint32 max_new_tokens = 2;
+  // Requested lifetime in milliseconds, bounded by the engine's lease policy.
+  uint32 lease_ms = 3;
+  // The grammar the import will carry, when it has one. The decoder refuses
+  // a grant for a grammar it knows does not compile, with the status the
+  // import would end with, before any prefill leg runs; a grant for any other
+  // grammar starts its compile, so it overlaps the prefill.
+  StructuredOutput structured_output = 4;
+}
+
+// Single-use grant bound to the requested prompt and output allowance.
+message ReserveKvImportResponse {
+  // Opaque grant, forwarded unchanged on the import leg. The export leg may
+  // carry it or another token: a decoder admits the import under this grant
+  // whatever token the handle carries.
+  bytes reservation = 1;
+  // Server deadline in milliseconds since the Unix epoch.
+  uint64 expires_unix_ms = 2;
+}
+
+// Returns capacity held by an unused decoder grant.
+message ReleaseKvImportRequest {
+  // The grant from ReserveKvImportResponse, verbatim.
+  bytes reservation = 1;
+}
+
+// Acknowledges an idempotent unused-grant release.
+message ReleaseKvImportResponse {}
+
+// The handle of the export to release.
+message ReleaseKvExportRequest {
+  // The export's terminal kv_handle, verbatim.
+  bytes kv_handle = 1;
+  // Trusted router proof that the single-use handoff was never sent to decode.
+  bool no_import_sent = 2;
+  // The 24-byte token the export stamped into its handle
+  // (KvExport.reservation), when the router never received kv_handle.
+  bytes reservation = 3;
+}
+
+// Whether this call released anything.
+message ReleaseKvExportResponse {
+  // True when this call dropped a held lease. False when the lease was
+  // already released or expired, or the handle names another engine.
+  bool released = 1;
+}
+
+// What a replica supports in a disaggregated hand-off, and the facts a router
+// needs to pair a prefill replica with a decode replica.
+message DisaggregationCapabilities {
+  // True when the replica accepts KvExport requests.
+  bool kv_export = 1;
+
+  // True when the replica accepts KvImport requests.
+  bool kv_import = 2;
+
+  // Version of the engine's KV handle schema. A pair must agree on it.
+  uint32 schema_version = 3;
+
+  // The KV transport the replica activated, such as the NIXL plugin name.
+  // A pair must agree on it.
+  string transport = 4;
+
+  // Digest over the model id, the scheduler page and the per-device KV
+  // layout. A pair whose digests match hands off rank to rank. A
+  // page-aligned DCP decode, where dcp_interleave equals page_size /
+  // dcp_size, may instead import an unsharded prefill (dcp_size 1 and
+  // page_size equal to one device page) when page_geometry matches. The
+  // engine re-checks the same rule per request. Zero dcp fields and an
+  // empty page_geometry are an older engine, which only this digest can
+  // pair.
+  bytes compat_digest = 5;
+
+  // Tensor-parallel degree of the replica.
+  uint32 tp_degree = 6;
+
+  // KV page size in tokens. On a DCP engine this is the scheduler page,
+  // which covers dcp_size device pages.
+  uint32 page_size = 7;
+
+  // True when the replica accepts media on its advertised handoff roles.
+  bool media = 10;
+
+  // Decode context parallel degree. 0 means the engine did not report one.
+  uint32 dcp_size = 11;
+
+  // Consecutive positions one rank owns. 0 means the engine did not report
+  // one.
+  uint32 dcp_interleave = 12;
+
+  // Digest of one device page's bytes, ignoring which engine owns the page
+  // and what the scheduler calls a page. Empty when the engine did not
+  // report one.
+  bytes page_geometry = 13;
+
+  // Were `dkv_over_window_restore` and `dkv_offload_stride_windows`, which
+  // described the old per-class windowed restore.
+  reserved 8, 9;
+  reserved "dkv_over_window_restore", "dkv_offload_stride_windows";
+}
+
+// Structured output grammar for constrained decoding.
+// The grammar field is a FormatSpec wire frame: the client folds its request
+// (tools, tool_choice, response_format) against the model's spec document and
+// sends the result verbatim. The engine reads the frame, never the request, so
+// the two cannot disagree about what the model's output may look like.
+message StructuredOutput {
+  // The FormatSpec wire frame described above. Empty means unconstrained.
+  string grammar = 1;
+
+  // Tag 2 held an Enforcement message naming the gating token IDs. The frame
+  // carries those now. Do not reuse.
+  reserved 2;
+}
+
+// Media modality of a MediaItem.
+enum MediaModality {
+  // Should not appear in well-formed requests.
+  MEDIA_MODALITY_UNSPECIFIED = 0;
+
+  // A single still image.
+  MEDIA_MODALITY_IMAGE = 1;
+
+  // A video: one item carrying the whole container's encoded bytes, which
+  // the engine demuxes and samples into frame_count frames.
+  MEDIA_MODALITY_VIDEO = 2;
+}
+
+// One media item accompanying a tokenized prompt.
+//
+// The prompt's token_ids already contain the model's placeholder run for
+// this item (begin marker, N soft tokens, end marker), so the token stream
+// is a valid prefill input on its own. The engine locates each item's soft
+// tokens by scanning the prompt for the model's placeholder id, in document
+// order; nothing position-like travels on the wire.
+message MediaItem {
+  // Which modality this item carries. The engine rejects an item whose
+  // modality the served model does not accept.
+  MediaModality modality = 1;
+
+  // The media payload: raw encoded bytes (e.g. the original JPEG/PNG), or
+  // a URL the engine may fetch. Encoded bytes are roughly 8x smaller on the
+  // wire than patch tensors, which is why the engine does its own decode.
+  oneof payload {
+    // The encoded media bytes, exactly as the client received them.
+    bytes data = 2;
+
+    // A URL for the engine to fetch instead of inlining the bytes.
+    string url = 3;
+  }
+
+  // Soft-token count the router computed from the item's header dimensions.
+  // A checked assertion, not an input to layout: the engine independently
+  // computes the count from its own header read and rejects the request on
+  // mismatch. This catches router and engine drifting apart on layout math
+  // or format support, not header-versus-pixel lies (resize normalizes
+  // those), which is exactly the drift that would otherwise produce
+  // garbled embeddings.
+  //
+  // For a video this is the PER-FRAME soft-token count, which is uniform
+  // across the sampled frames because every frame is resized to a target
+  // derived from the first.
+  uint32 token_count = 4;
+
+  // Content key (xxh3 over the raw encoded bytes, tier-mixed) shared with
+  // the router. The engine recomputes it from the bytes and rejects a
+  // mismatch, then keys its vision embedding cache on it, so a repeated
+  // image is encoded once, and folds it into the KV page hash at the item's
+  // first placeholder slot, so two different images' identical placeholder
+  // runs never share prefix-cache pages. The tier is 0 without a
+  // layout_hint, and with one it is the hint's tier
+  // (multimodal::minimax_m3::LayoutHint::content_key_tier), so one image at
+  // two layouts keys twice.
+  int64 content_key = 5;
+
+  // Number of placeholder runs this item owns in the prompt. 0 or 1 for an
+  // image. For a video it is the number of runs the clip expands to, which
+  // is NOT always the sampled frame count: the name predates a second video
+  // layout and now under-describes the field.
+  //
+  // A per-FRAME family (gemma4) gives every sampled frame its own run, so the
+  // two coincide. A per-CLIP family (qwen3_5) resizes the clip as a unit and
+  // gives every TEMPORAL PATCH a run, so with two frames per patch the run
+  // count is half the sampled count — four sampled frames are two runs. The
+  // field is the run count in both cases; only the relationship to frames
+  // differs, and it is the model's layout that decides which applies.
+  //
+  // token_count is likewise PER RUN, not per item.
+  //
+  // A video travels as a SINGLE item rather than one item per frame for two
+  // reasons: the container bytes would otherwise be duplicated per frame on
+  // the wire, and the per-request media-count caps, which count a clip as one
+  // video, would count each frame instead. So the engine's run-mapping
+  // invariant generalizes from "one run per item" to "sum of frame_count over
+  // all items equals the run count" rather than being relaxed.
+  //
+  // Like token_count this is a checked assertion: the engine samples frames
+  // itself and rejects a mismatch against the runs it scanned.
+  uint32 frame_count = 6;
+
+  // How the router sized this item, when the request asked for something
+  // other than the default layout. Absent, or present with no field set,
+  // means the default layout. The engine lays the item out with it, so
+  // token_count and frame_count are checked against the hinted layout.
+  //
+  // Only a family whose layout profile takes hints (MiniMax-M3) accepts one.
+  // Any other family refuses a set field with INVALID_ARGUMENT, as does an
+  // out-of-range value or an fps on an image.
+  LayoutHint layout_hint = 7;
+
+  // `host:port` of a disaggregated vision encoder that is encoding (or has
+  // encoded) this item under content_key. Empty means the engine encodes
+  // locally, exactly as before the field existed; an engine without
+  // disaggregated-encoder support ignores it. When set, the engine may pull
+  // the item's embedding rows from that encoder instead of running its own
+  // tower, and encodes locally if the pull fails, so the payload above must
+  // still carry the media, except to an engine reporting
+  // accepts_pulled_images (see width). An image, or a video that carries
+  // encoder_parts, which name each part's handle themselves.
+  //
+  // Trust boundary: the engine dials whatever address the router names, over
+  // an unauthenticated data plane that serves any embedding by key to anyone
+  // who can reach it. The engine uses pulled rows only when the encoder's
+  // compatibility digest (model, tower and checkpoint) matches its own, so
+  // restrict both planes to the serving network (e.g. a NetworkPolicy).
+  string encoder_endpoint = 8;
+
+  // An encoder's lease on this item's embedding rows, opaque to everything
+  // but the engine: the engine reads the rows with a one-sided read through
+  // its own transport instead of pulling them from encoder_endpoint. Set
+  // only beside encoder_endpoint, only for an engine whose GetModelInfo
+  // reports encoder_import, and only on the first request of a hand-off that
+  // carries the media. Anything wrong with it (another backend, a lease about
+  // to end, an encoder the engine has not met) falls back to
+  // encoder_endpoint. An engine without the support ignores it. Images only.
+  bytes encoder_handle = 9;
+
+  // The image's or video frame's pixel width and height, read from its
+  // header, with which the router lays the item out. 0 when unset. An engine
+  // that reads the payload ignores them and reads its own; a video sent
+  // without its payload (beside encoder_parts) must carry both.
+  //
+  // An image may omit its payload only for an engine whose GetModelInfo
+  // reports accepts_pulled_images, and only beside an encoder_endpoint. That
+  // engine sizes the pull and lays the rows out from these two fields, and
+  // does not recompute content_key, which it cannot do without the bytes:
+  // the encoder computed the key from the bytes it holds, and the rows carry
+  // its compatibility digest. An engine refuses a payload-less item it
+  // cannot pull, or one without both fields, with INVALID_ARGUMENT or
+  // FAILED_PRECONDITION. An engine that would otherwise encode the image
+  // itself (ENCODER_PULLS_PREFERRED) refuses it too, with
+  // FAILED_PRECONDITION and the `mach-media-unpulled` metadata, and the
+  // router makes it ready again at the encoder and sends it without its
+  // payload again.
+  uint32 width = 10;
+
+  // The image's pixel height; see width.
+  uint32 height = 11;
+
+  // A video an encoder encoded, one part per engine item the clip lays out
+  // to, in run order: one per sampled frame (gemma4) or per encoder segment
+  // of four temporal groups (MiniMax-M3). Set only on a video without its
+  // payload, beside encoder_endpoint, and only for an engine whose
+  // GetModelInfo reports pulled_video_contract. That video carries the
+  // clip's content_key, frame_count, token_count, layout_hint, and the
+  // source frame's width and height, which the engine lays the parts out
+  // with; it pulls each part's rows and refuses the request as unpulled,
+  // naming the clip's content_key, when any part cannot be read.
+  repeated MediaPart encoder_parts = 12;
+}
+
+// One engine item of a video an encoder encoded: see
+// MediaItem.encoder_parts.
+message MediaPart {
+  // The part's index in its clip: the sampled frame's index in the
+  // container (gemma4), or the segment's ordinal (MiniMax-M3). The engine
+  // checks content_key against it.
+  uint32 part_id = 1;
+
+  // multimodal::frame_content_key of the clip's content_key and part_id,
+  // the key the encoder holds the part's rows under.
+  int64 content_key = 2;
+
+  // Embedding rows the encoder holds for the part. The engine sizes the
+  // pull from its own layout of the clip and refuses rows that disagree.
+  uint32 rows = 3;
+
+  // An encoder's lease on the part's rows, as MediaItem.encoder_handle is
+  // for an image: only on the first request of a hand-off.
+  bytes encoder_handle = 4;
+}
+
+// A per-item size hint, already resolved by the router. The router applies
+// the model's rules to the request's own fields (for MiniMax-M3, MAX Serve's
+// `detail`, `max_long_side_pixel` and `fps`) and sends the resulting values,
+// never the raw strings; a field equal to the modality's default may be left
+// unset, and the engine treats the two forms alike.
+message LayoutHint {
+  // The long-side limit in pixels, a multiple of 28 in [150, 3584]. Unset
+  // means the modality default (2016 for an image, 672 for a video frame).
+  optional uint32 max_long_side = 1;
+
+  // Video only: the sampling rate in frames per second, in [0.2, 5]. Unset
+  // means 1.
+  optional float fps = 2;
+}
+
+// Request for GetModelInfo. Empty today; fields may be added later.
+message GetModelInfoRequest {}
+
+// Identity and grammar-capability report for the served model.
+message GetModelInfoResponse {
+  // Model identifier the engine was started with (e.g. HuggingFace ID).
+  string model_id = 1;
+
+  // SHA-256 digest over the tokenizer invariants grammar enforcement
+  // depends on, computed from the model's vocabulary. The canonical
+  // serialization hashed, in order:
+  //   1. For each token ID 0..vocab_size in ascending order: token ID
+  //      (u32 little-endian), token byte length (u32 little-endian), token
+  //      bytes. Token bytes are the decoded byte representation of the
+  //      token (ByteFallback "<0xNN>" entries resolved to the raw byte,
+  //      byte-level encodings mapped back to raw bytes, the metaspace
+  //      character replaced with " "), with special tokens prefixed by the
+  //      marker byte 0xFF.
+  //   2. For each added token with special=true, in ascending ID order:
+  //      token ID (u32 little-endian), content byte length
+  //      (u32 little-endian), content UTF-8 bytes.
+  // Termination config (EOS/stop ids) is deliberately not hashed: the digest
+  // guards the silent id-meaning mismatch, whose inputs the vocabulary owns,
+  // and a stop-list disagreement fails visibly instead.
+  // Empty when the tokenizer could not be loaded.
+  // Clients must compute the identical hash over their own copy of the
+  // vocabulary and refuse to send grammar-constrained requests on mismatch.
+  bytes vocab_fingerprint = 2;
+
+  // True only when the engine can enforce grammars: the grammar parser
+  // factory loaded successfully AND the active sampler applies token masks.
+  bool supports_grammar = 3;
+
+  // True only when the engine can embed media: a vision model is loaded and
+  // the served model declares vision input slots. Clients must verify this
+  // before sending requests with media and fail loud on mismatch, since an
+  // engine that ignores the field would silently drop the images.
+  bool supports_multimodal = 4;
+
+  // True only when the engine can generate images: the replica was booted
+  // with a diffusion bundle rather than a text model. Clients must verify
+  // this before sending GenerateImage and fail loud on mismatch.
+  bool supports_image_generation = 5;
+
+  // The replica's disaggregation support. Absent when it supports neither
+  // export nor import.
+  DisaggregationCapabilities disaggregation = 6;
+
+  // The longest sequence the replica serves, prompt plus generated tokens.
+  // Generate refuses a prompt of this many tokens or more with
+  // INVALID_ARGUMENT, since it leaves no position to generate into, so a
+  // client can refuse it first. 0 when the replica sets no limit.
+  uint32 max_seq_len = 7;
+
+  // The vision_config.json of the pipeline artifact the replica serves media
+  // from, verbatim: how it lays media out and splices it into the prompt. A
+  // router builds media prompts and routing spans from exactly these bytes.
+  // Empty when the replica serves no media from an artifact, such as a bare
+  // vision MEF, whose router falls back to its own tables.
+  bytes vision_config = 8;
+
+  // The hex sha256 of vision_config, as the artifact's metadata binds it.
+  // Empty when vision_config is.
+  string vision_config_sha256 = 9;
+
+  // The transport backend (such as LIBFABRIC) this replica reads an
+  // encoder's rows through when a MediaItem carries encoder_handle. Empty
+  // when it does not read them, and a router then sends no handle.
+  string encoder_import = 10;
+
+  // How the replica uses MediaItem.encoder_endpoint. A router may skip asking
+  // an encoder for the media of a request it sends only to a replica that
+  // reports ENCODER_PULLS_NONE.
+  EncoderPulls encoder_pulls = 11;
+
+  // The vision compat digest (32 bytes) pulled rows must carry for this
+  // replica to use them: a router pairs it only with encoders reporting the
+  // same digest. Empty when the replica does not pull.
+  bytes vision_compat_digest = 12;
+
+  // True only when the replica scores label tokens: it accepts
+  // GenerateRequest.score_labels and answers on the terminal response. Clients
+  // must check this before sending one, since an engine that ignores the
+  // field would stream a generated token instead of scores.
+  bool supports_label_scoring = 13;
+
+  // True only when the replica accepts an image MediaItem without a payload
+  // that carries an encoder_endpoint, a width and a height: it pulls the
+  // item's rows and lays them out from width and height, and refuses one it
+  // cannot pull as unpulled (see EncoderPulls) rather than encoding it. Only
+  // a replica that reports ENCODER_PULLS_REQUIRED or ENCODER_PULLS_PREFERRED
+  // sets it. A router sends the payload to any other replica.
+  bool accepts_pulled_images = 14;
+
+  // The video contract version the replica pulls videos under, 0 when it
+  // takes none without their payload. A replica that reports one accepts a
+  // video MediaItem without a payload carrying encoder_parts (see there).
+  // The version names the frame sampling, layout, preprocessing and part
+  // keys the encoder and the engine share; a router sends a video to the
+  // encoder only when it, every encoder replica and every candidate engine
+  // name the same version.
+  uint32 pulled_video_contract = 15;
+
+  // True only when the engine can generate audio+video clips. Clients must
+  // verify this before sending GenerateAudioVideo and fail loud on mismatch.
+  bool supports_audio_video_generation = 16;
+}
+
+// How a replica uses the disaggregated encoder MediaItem.encoder_endpoint
+// names.
+enum EncoderPulls {
+  // The replica predates this field. Routers treat it as one that may pull.
+  ENCODER_PULLS_UNSPECIFIED = 0;
+  // Ignores encoder endpoints and encodes every media item itself.
+  ENCODER_PULLS_NONE = 1;
+  // Pulls an image's rows from the named encoder, and encodes the image
+  // itself when its pull fails.
+  ENCODER_PULLS_PREFERRED = 2;
+  // Pulls every image, on every leg, imports included, and never encodes
+  // one. Refuses, with FAILED_PRECONDITION and the `mach-media-unpulled`
+  // metadata, an image it cannot pull.
+  ENCODER_PULLS_REQUIRED = 3;
+}
+
+// Drops the prefix cache engine-wide; there is nothing to scope it by.
+message ResetPrefixCacheRequest {}
+
+// What the reset dropped, so a caller can tell a cold cache from a no-op.
+message ResetPrefixCacheResponse {
+  // Cached pages dropped, summed across allocation classes. Zero is a normal
+  // answer: the cache may be cold, prefix caching off, or every page still held.
+  uint64 pages_dropped = 1;
+}
+
+// Prompt and generation constraints for a single inference call.
+message GenerateRequest {
+  // Tokenized prompt.
+  repeated int64 token_ids = 1;
+
+  // Tag 2 is reserved for wire compatibility with the C++ prototype
+  // (tools/grpc-server/proto/inference.proto), which historically used it
+  // for a removed field. Do not reuse.
+  reserved 2;
+
+  // Maximum tokens to generate. 0 means no explicit limit.
+  int64 max_new_tokens = 3;
+
+  // If true, continue generating past EOS tokens.
+  bool ignore_eos = 4;
+
+  // When set, generation is constrained to tokens that conform to the grammar.
+  StructuredOutput structured_output = 5;
+
+  // Per-request temperature override. When absent, use the engine default.
+  // 0 selects greedy sampling.
+  optional float temperature = 6;
+
+  // Per-request top-k override. When absent, use the engine default.
+  optional int64 top_k = 7;
+
+  // Per-request nucleus-sampling threshold override. When absent, use the
+  // engine default.
+  optional float top_p = 8;
+
+  // Per-request base RNG seed override. When absent, use the engine default.
+  // An explicit 0 is distinct from omission.
+  optional uint64 seed = 9;
+
+  // Media items referenced by the prompt, in document order. The k-th item
+  // corresponds to the k-th placeholder run in token_ids. Absent for
+  // text-only requests, which stay byte-identical on the wire.
+  repeated MediaItem media = 10;
+
+  // The request's dKV cache hint, naming the instances that already hold
+  // parts of its KV prefix so the engine can lease from one of them instead
+  // of its co-located dKV. Opaque to Mach, which never parses it: the dKV
+  // connector owns the schema, so a hint version change reaches no engine
+  // code. Absent for a request the orchestrator built no hint for, and for
+  // every request while dKV is off, which stay byte-identical on the wire.
+  bytes dkv_cache_hint = 11;
+
+  // The request's part in a prefill/decode disaggregated hand-off. Absent for
+  // a colocated request. The engine refuses a role its replica does not
+  // support (GetModelInfo.disaggregation) with FAILED_PRECONDITION.
+  DisaggregationParams disaggregation = 12;
+
+  // OpenAI presence penalty over the generated tokens, in [-2, 2]. Absent or
+  // 0 leaves the logits untouched.
+  optional float presence_penalty = 13;
+  // OpenAI frequency penalty over the generated tokens, in [-2, 2]. Absent or
+  // 0 leaves the logits untouched.
+  optional float frequency_penalty = 14;
+
+  // An unmerged branch's cache_salt was published to the schema registry's
+  // main label under this tag, so a client built against it may still send
+  // it. Do not reuse.
+  reserved 15;
+  reserved "cache_salt";
+
+  // Score candidate tokens instead of generating: the engine prefills the
+  // prompt and returns the full-vocabulary log-probability of each token at
+  // the last prompt position on the terminal response. No token is streamed.
+  // Absent for a generation request.
+  ScoreLabels score_labels = 16;
+
+  // Repetition penalty over the prompt and the generated tokens: divides a
+  // positive logit and multiplies a non-positive one for every token the
+  // request has already seen. Must be finite and > 0. Absent applies the
+  // engine's default (the pipeline artifact's `sampling_defaults`, else 1);
+  // an explicit 1 disables it.
+  optional float repetition_penalty = 17;
+
+  // Min-p threshold, in [0, 1]: drops every token whose probability is below
+  // min_p times the most likely token's. Absent applies the engine's default
+  // (--min-p, else 0); 0 disables it.
+  optional float min_p = 18;
+  // The fewest tokens to generate before an EOS token may be sampled. Absent
+  // takes the engine's default (the pipeline artifact's `sampling_defaults`,
+  // else 0); an explicit 0 sets no minimum. The engine refuses a nonzero value
+  // with INVALID_ARGUMENT when it cannot apply it: a pipeline artifact exported
+  // without sampling.enable_min_tokens, a speculative graph, block diffusion,
+  // or a pipeline-parallel engine.
+  optional uint32 min_new_tokens = 19;
+  // Temperature inside a reasoning span, which opens and closes on the
+  // reasoning tokens the model's pipeline artifact names. Must be finite and
+  // >= 0. Absent applies the engine default; with no default, the span
+  // samples at temperature. The engine refuses the field with
+  // INVALID_ARGUMENT on a model that names no reasoning tokens.
+  optional float thinking_temperature = 20;
+}
+
+// The candidate tokens whose next-token log-probabilities a request wants.
+message ScoreLabels {
+  // Candidate token ids, each inside the sampleable vocabulary.
+  repeated int64 token_ids = 1;
+}
+
+// Log-probabilities of a ScoreLabels request's tokens.
+message LabelScores {
+  // One log-probability per ScoreLabels.token_ids entry, in that order,
+  // normalized over the whole sampleable vocabulary.
+  repeated float log_probs = 1;
+}
+
+// A single generated token. Streamed once per step.
+message GenerateResponse {
+  // Generated token ID. Only meaningful when done is false.
+  //
+  // The terminal message carries no token, so readers MUST NOT detokenize
+  // this field when done is true. Its zero value is a real token id in most
+  // vocabularies, and decoding it appends a stray token to every response --
+  // silent where id 0 is a special token (Gemma 4's is `<pad>`), a visible
+  // character where it is not (Qwen's is `!`).
+  int64 token = 1;
+
+  // True on the final message in the stream. The engine always sends this
+  // message on its own, after the last token-bearing message.
+  bool done = 2;
+
+  // Why generation stopped. Only set when done is true.
+  FinishReason finish_reason = 3;
+
+  // Prompt tokens served from the KV prefix cache (local plus external),
+  // measured when the request was admitted for prefill. Set on the terminal
+  // message only, like finish_reason.
+  //
+  // Explicit presence, because absent and 0 are different answers to a reader
+  // that must decide whether to report a cached-token count at all. An engine
+  // build predating this field sends nothing; this engine always sends a
+  // number on the terminal message, 0 when the request genuinely reused
+  // nothing. A reader may therefore omit its own cached-token field entirely
+  // while the value is absent, rather than publish a 0 it invented -- the
+  // state that a separately-pinned reader and engine image make reachable
+  // during a rollout.
+  optional uint32 cached_prompt_tokens = 4;
+
+  // The KV handle of a KvExport request: what a decode replica's KvImport
+  // reads the prompt's KV through. Set on the terminal message of a
+  // successful export only. Opaque to clients.
+  bytes kv_handle = 5;
+
+  // Prompt tokens whose KV arrived through a KvImport rather than being
+  // computed or found locally. Set on the terminal message of an import
+  // request only. Kept apart from cached_prompt_tokens so usage accounting
+  // never reports transferred KV as a cache hit.
+  optional uint32 imported_prompt_tokens = 6;
+
+  // The scores of a score_labels request. Set on the terminal message only.
+  LabelScores label_scores = 7;
+}
+
+// Prompt and geometry for a single text-to-image generation call.
+//
+// The prompt arrives pre-tokenized because Mach does not own tokenization:
+// the client renders the model's chat template and tokenizes, exactly as
+// for Generate.
+message GenerateImageRequest {
+  // Tokenized prompt.
+  repeated int64 token_ids = 1;
+
+  // Output width in pixels. Must equal the served bundle's compiled width:
+  // diffusion graph geometry is fixed at export, so a mismatch is rejected
+  // rather than resized.
+  uint32 width = 2;
+
+  // Output height in pixels. Same contract as width.
+  uint32 height = 3;
+
+  // Denoise steps to run. 0 means the served bundle's default; nonzero
+  // values must lie within the bundle's step bounds.
+  uint32 num_steps = 4;
+
+  // Base RNG seed for the initial latents. When absent, the engine picks one
+  // (reported back on GeneratedImage.seed). The RNG is engine-owned: the
+  // same seed against the same bundle and device reproduces the image.
+  optional uint64 seed = 5;
+
+  // Distilled-guidance scalar. When absent, use the served bundle's default.
+  optional float guidance = 6;
+}
+
+// One message of the GenerateImage stream: progress reports while the
+// engine denoises, then exactly one terminal image.
+message GenerateImageResponse {
+  // Which of the two stream messages this is.
+  oneof msg {
+    // Denoise progress; streamed once per completed step.
+    ImageProgress progress = 1;
+
+    // The finished image. Terminal: the stream ends after this message.
+    GeneratedImage image = 2;
+  }
+}
+
+// Denoise progress report.
+message ImageProgress {
+  // Steps completed so far, starting at 1.
+  uint32 steps_completed = 1;
+
+  // Total steps this request will run (the resolved num_steps).
+  uint32 total_steps = 2;
+}
+
+// The finished image.
+message GeneratedImage {
+  // Raw row-major RGB8 pixels: width * height * 3 bytes, no encoding.
+  // Raw keeps the engine free of image codecs; encoding (PNG etc.) is the
+  // orchestrator's job. The image arrives as one message: above roughly
+  // 1180x1180 that exceeds gRPC clients' common 4 MiB default receive
+  // cap, so clients raise their decode limit to the bundle geometry.
+  bytes rgb8 = 1;
+
+  // Image width in pixels; equals the request's width.
+  uint32 width = 2;
+
+  // Image height in pixels; equals the request's height.
+  uint32 height = 3;
+
+  // RNG seed the initial latents were drawn with — the request's seed when
+  // given, else the engine's choice — so any image can be reproduced.
+  uint64 seed = 4;
+}
+
+// Prompt and fixed bundle geometry for a single audio+video generation call.
+//
+// The prompt arrives pre-tokenized for the same reason as GenerateImageRequest:
+// Mach does not own tokenization.
+message GenerateAudioVideoRequest {
+  // Tokenized prompt, plain: with keyframe conditions, the engine adds their
+  // image blocks itself, and the prompt cap applies to the result.
+  repeated int64 token_ids = 1;
+
+  // Output width in pixels. Must equal the served bundle's compiled width:
+  // diffusion graph geometry is fixed at export, so a mismatch is rejected
+  // rather than resized.
+  uint32 width = 2;
+
+  // Output height in pixels. Must equal the served bundle's compiled height.
+  uint32 height = 3;
+
+  // Clip length in seconds. Required: 0 (including an unset field) is rejected
+  // with INVALID_ARGUMENT, not replaced with a default. The service checks
+  // the served bundle's inclusive bounds at ingress; the engine checks again.
+  // This published field uses float precision: its f32 value is widened to f64
+  // for the check, so a rounded value outside either bound is rejected.
+  float duration_seconds = 4;
+
+  // Denoise steps to run. 0 means the served model's default; nonzero values
+  // must lie within the model's step bounds.
+  uint32 num_steps = 5;
+
+  // Base RNG seed. When absent, the engine picks one (reported back on
+  // GeneratedAudioVideo.seed).
+  optional uint64 seed = 6;
+
+  // Media the clip is conditioned on, such as first and last keyframe
+  // images. Empty for text-to-audio+video. The served model's rules decide
+  // which conditions it accepts; a request that breaks them is refused with
+  // INVALID_ARGUMENT before it is queued, and one sent to a replica that
+  // serves no keyframes with FAILED_PRECONDITION.
+  repeated Condition conditions = 9;
+
+  // Tags 7 and 8 held the first_frame and last_frame media items, which
+  // `conditions` replaces. Do not reuse.
+  reserved 7, 8;
+  reserved "first_frame", "last_frame";
+}
+
+// The media type a Condition carries.
+enum ConditionKind {
+  // Should not appear in well-formed requests.
+  CONDITION_KIND_UNSPECIFIED = 0;
+
+  // A still image.
+  CONDITION_KIND_IMAGE = 1;
+
+  // A video without its audio track.
+  CONDITION_KIND_VIDEO = 2;
+
+  // A video with its audio track.
+  CONDITION_KIND_VIDEO_AUDIO = 3;
+
+  // An audio clip.
+  CONDITION_KIND_AUDIO = 4;
+}
+
+// What a Condition is used for in the output.
+enum ConditionRole {
+  // Should not appear in well-formed requests.
+  CONDITION_ROLE_UNSPECIFIED = 0;
+
+  // Pins the output at `frame_index` to the condition's content.
+  CONDITION_ROLE_KEYFRAME = 1;
+
+  // Guides the output's content without pinning a frame.
+  CONDITION_ROLE_REFERENCE = 2;
+}
+
+// One media input a generated clip is conditioned on.
+//
+// The bytes travel encoded, exactly as the client received them; the engine
+// decodes them itself. A keyframe's image block is not in token_ids: the
+// engine adds it from the served bundle's image presentation, ahead of the
+// prompt, in keyframe order (first, then last).
+message Condition {
+  // The media type `data` holds.
+  ConditionKind kind = 1;
+
+  // The container's MIME type, such as "image/png" or "image/jpeg". The
+  // engine refuses one its decoder does not read, and bytes whose header
+  // names another format.
+  string media_type = 2;
+
+  // What the condition is used for.
+  ConditionRole role = 3;
+
+  // For a keyframe: the output frame it pins. 0 is the first frame and -1
+  // the last.
+  optional sint32 frame_index = 4;
+
+  // The encoded media bytes.
+  bytes data = 5;
+
+  // Per-condition model parameters, such as a conditioning strength. A model
+  // refuses a key it does not define.
+  map<string, string> params = 6;
+}
+
+// One message of the GenerateAudioVideo stream: progress reports while the
+// engine denoises, then exactly one terminal clip.
+message GenerateAudioVideoResponse {
+  // Which of the two stream messages this is.
+  oneof msg {
+    // Denoise progress; streamed once per completed step.
+    ImageProgress progress = 1;
+
+    // The finished clip. Terminal: the stream ends after this message.
+    GeneratedAudioVideo media = 2;
+  }
+}
+
+// The finished clip arrives as one encoded media-container message. Raw RGB8
+// at 1344x768, 24 fps, 15 s is about 1.04 GiB, exceeding both the server's
+// 576 MiB decode cap and the orchestrator client's default 65 MiB response cap.
+// MP4 size is content-dependent at the encoder's fixed QP; no maximum encoded
+// size is guaranteed. Clients must configure max_decoding_message_size for
+// their supported clip sizes; the default response cap may be insufficient.
+message GeneratedAudioVideo {
+  // The media container (mp4: H.264 video + AAC audio), encoded in the engine
+  // process.
+  bytes container = 1;
+
+  // MIME type of container.
+  string container_mime_type = 2;
+
+  // Video width in pixels.
+  uint32 width = 3;
+
+  // Video height in pixels.
+  uint32 height = 4;
+
+  // Video frame rate in frames per second.
+  uint32 fps = 5;
+
+  // Clip length in seconds.
+  float duration_seconds = 6;
+
+  // Audio sample rate in Hz.
+  uint32 audio_sample_rate = 7;
+
+  // Audio channel count.
+  uint32 audio_channels = 8;
+
+  // RNG seed the clip was generated with -- the request's seed when given,
+  // else the engine's choice -- so any clip can be reproduced.
+  uint64 seed = 9;
+}
