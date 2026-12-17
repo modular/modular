@@ -404,7 +404,7 @@ Common cases include:
 The following example permutes the rows of each attention head in the query and
 key projection weights, the transformation a partial-RoPE layout needs. It
 follows
-[`convert_step3p5_state_dict`](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/step3p5/weight_adapters.py).
+[`convert_step3p5_state_dict`](https://github.com/modular/modular/blob/max/v26.8.0/max/python/max/pipelines/architectures/step3p5/weight_adapters.py).
 NumPy has no `bfloat16` type, so the adapter views each `bfloat16`
 [`Buffer`](/api/python/generated/max.driver.Buffer/) as `uint16` while it
 reorders rows, then views the result as `bfloat16` again:
@@ -532,7 +532,7 @@ To wire the weight adapter function into the pipeline, add it to the
 definition in `arch.py`, keyed by the corresponding
 [`WeightsFormat`](/api/python/generated/max.graph.weights.WeightsFormat/). The
 Qwen2 ModuleV3 architecture
-([`qwen2_modulev3_arch`](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/qwen2_modulev3/arch.py))
+([`qwen2_modulev3_arch`](https://github.com/modular/modular/blob/max/v26.8.0/max/python/max/pipelines/architectures/qwen2_modulev3/arch.py))
 registers its safetensors adapter:
 
 <!-- invisible-code-block: python
@@ -556,7 +556,7 @@ When a safetensors checkpoint only needs regex key renames (no splits,
 transposes, or dtype casts), declare a `weight_rules` function that returns a
 sequence of `WeightRenaming` rules instead of writing a Python adapter function.
 The
-[OLMo 3 architecture](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/olmo3/weight_adapters.py)
+[OLMo 3 architecture](https://github.com/modular/modular/blob/max/v26.8.0/max/python/max/pipelines/architectures/olmo3/weight_adapters.py)
 defines its rules in `weight_adapters.py`:
 
 ```python title="weight_adapters.py"

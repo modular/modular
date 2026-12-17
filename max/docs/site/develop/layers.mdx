@@ -33,7 +33,7 @@ When a built-in layer does almost what you need, subclass it and override only
 the method that differs. OLMo 2 keeps Llama's RMSNorm scale but multiplies by
 the weight before casting back to the input dtype, and no `RMSNorm` constructor
 argument selects that order.
-[`Olmo2RMSNorm`](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/olmo2_modulev3/layers/rms_norm.py)
+[`Olmo2RMSNorm`](https://github.com/modular/modular/blob/max/v26.8.0/max/python/max/pipelines/architectures/olmo2_modulev3/layers/rms_norm.py)
 changes the `forward()` call and nothing else:
 
 ```python
@@ -121,7 +121,7 @@ with `.to(device)`.
 When your component combines several existing layers, build a new `Module` from
 them: declare the children in `__init__()`, then call them in `forward()`. Real
 layers do this at scale.
-[Gemma 4's attention](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/gemma4_modulev3/layers/attention.py)
+[Gemma 4's attention](https://github.com/modular/modular/blob/max/v26.8.0/max/python/max/pipelines/architectures/gemma4_modulev3/layers/attention.py)
 normalizes the query and key projections per head with `RMSNorm` modules it
 declares beside its projections.
 
@@ -264,7 +264,7 @@ These snippets show the wrapper pattern, not a runnable program: they run only
 once the `fused_activation` kernel exists in the `kernels` package. For a
 complete, runnable custom op, including the Mojo kernel, see the [Build custom
 ops for GPUs](/develop/build-custom-ops/) tutorial or the [custom op
-examples](https://github.com/modular/modular/tree/main/max/examples/custom_ops)
+examples](https://github.com/modular/modular/tree/max/v26.8.0/max/examples/custom_ops)
 on GitHub.
 
 To call an op without declaring it, use

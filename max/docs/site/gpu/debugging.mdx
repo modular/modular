@@ -1,7 +1,7 @@
 ---
 title: Debug a kernel
 description: Find out why a Mojo GPU kernel won't compile, crashes, or writes where it shouldn't, with compiler errors, memory checkers, CUDA-GDB, and ROCgdb.
-github_url: https://github.com/modular/modular/tree/main/max/examples/gpu-debugging
+github_url: https://github.com/modular/modular/tree/max/v26.8.0/max/examples/gpu-debugging
 ---
 
 This page shows how to debug a Mojo GPU kernel that fails to compile, crashes
@@ -155,7 +155,7 @@ Kernel Name: kernel_assert_check_Bool_P6A6AcB6A6AeBoA6A6A_94a33ec151d71ace
   message with the block and thread that failed.
 
 The kernel in
-[`kernel_assert.mojo`](https://github.com/modular/modular/blob/main/max/examples/gpu-debugging/kernel_assert.mojo)
+[`kernel_assert.mojo`](https://github.com/modular/modular/blob/max/v26.8.0/max/examples/gpu-debugging/kernel_assert.mojo)
 stops thread 3 with a failed `debug_assert()`, or with `abort()` when
 `use_abort` is `True`:
 
@@ -194,7 +194,7 @@ passes it to your program instead.
 A kernel that writes past the end of a buffer doesn't always fault. MAX
 allocates device buffers from a memory pool, so the memory just past your buffer
 usually belongs to the pool, and the write silently corrupts it. The
-[`out_of_bounds_write.mojo`](https://github.com/modular/modular/blob/main/max/examples/gpu-debugging/out_of_bounds_write.mojo)
+[`out_of_bounds_write.mojo`](https://github.com/modular/modular/blob/max/v26.8.0/max/examples/gpu-debugging/out_of_bounds_write.mojo)
 example launches one thread per element and checks each index against the
 requested count instead of the buffer size:
 
@@ -307,7 +307,7 @@ inside a MAX [custom operation](/develop/custom-ops/).
 ### Debug from the command line
 
 The following session debugs the vector addition kernel in
-[`vector_addition.mojo`](https://github.com/modular/modular/blob/main/max/examples/gpu-functions/vector_addition.mojo).
+[`vector_addition.mojo`](https://github.com/modular/modular/blob/max/v26.8.0/max/examples/gpu-functions/vector_addition.mojo).
 The kernel is:
 
 ```mojo title="vector_addition.mojo" showLineNumbers=71
@@ -501,7 +501,7 @@ On AMD GPUs, use [ROCgdb](https://rocm.docs.amd.com/projects/ROCgdb/en/latest/),
 the debugger that comes with ROCm. `mojo debug` doesn't start ROCgdb, so build
 the program with debug information and run ROCgdb on the binary. The following
 session ran ROCgdb 16.3 from ROCm 7.2 on
-[`out_of_bounds_write.mojo`](https://github.com/modular/modular/blob/main/max/examples/gpu-debugging/out_of_bounds_write.mojo),
+[`out_of_bounds_write.mojo`](https://github.com/modular/modular/blob/max/v26.8.0/max/examples/gpu-debugging/out_of_bounds_write.mojo),
 and stopped at the store on line 37:
 
 ```bash

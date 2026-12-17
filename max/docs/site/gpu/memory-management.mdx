@@ -47,7 +47,7 @@ To wait for the device, call
 It returns once every queued operation has finished. Call it before the host
 reads anything the device wrote, and before the host changes or gives up
 anything that queued work still uses. This code from
-[`host_device_movement.mojo`](https://github.com/modular/modular/blob/main/max/docs/site/code/gpu/memory/host_device_movement.mojo)
+[`host_device_movement.mojo`](https://github.com/modular/modular/blob/max/v26.8.0/max/docs/site/code/gpu/memory/host_device_movement.mojo)
 copies an input to the device, runs a kernel on it, and copies the result back:
 
 ```mojo title="host_device_movement.mojo"
@@ -117,7 +117,7 @@ to one value, call its
 method, or pass the buffer and the value to
 [`enqueue_memset()`](/api/mojo/max/gpu/host/device_context/DeviceContext/#enqueue_memset).
 The fill is a queued operation too. This line from
-[`buffer_management.mojo`](https://github.com/modular/modular/blob/main/max/docs/site/code/gpu/memory/buffer_management.mojo),
+[`buffer_management.mojo`](https://github.com/modular/modular/blob/max/v26.8.0/max/docs/site/code/gpu/memory/buffer_management.mojo),
 a program that computes `a * x + y` with its inputs and output packed into one
 device allocation, fills the `y` input:
 

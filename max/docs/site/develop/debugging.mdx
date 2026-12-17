@@ -137,7 +137,7 @@ op by op, so pdb, `print()` and [`Tensor.to_numpy()`][to-numpy] work inside
 it stops only on the steps.
 
 For example, add `breakpoint()` to
-[`Llama3TextModel.forward()`](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/llama3_modulev3)
+[`Llama3TextModel.forward()`](https://github.com/modular/modular/tree/max/v26.8.0/max/python/max/pipelines/architectures/llama3_modulev3)
 (find the installed source with `python -c "import max; print(max.__path__)"`),
 then pass `eager=True` to `AutoModel`:
 

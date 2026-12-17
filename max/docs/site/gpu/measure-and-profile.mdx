@@ -1,7 +1,7 @@
 ---
 title: Measure and profile a kernel
 description: Time a Mojo GPU kernel on the device, find where its time goes with Nsight Systems, Nsight Compute, or rocprofv3, and avoid a loop that keeps accumulators out of registers.
-github_url: https://github.com/modular/modular/tree/main/max/examples/gpu-profiling
+github_url: https://github.com/modular/modular/tree/max/v26.8.0/max/examples/gpu-profiling
 ---
 
 This page shows how to measure how long a Mojo GPU kernel takes to run and find
@@ -20,7 +20,7 @@ Nsight Systems and Nsight Compute are NVIDIA tools, and rocprofv3 is an AMD
 tool, so the sections that use them apply only to that vendor's GPUs.
 
 This page uses
-[`register_tile_loops.mojo`](https://github.com/modular/modular/blob/main/max/examples/gpu-profiling/register_tile_loops.mojo)
+[`register_tile_loops.mojo`](https://github.com/modular/modular/blob/max/v26.8.0/max/examples/gpu-profiling/register_tile_loops.mojo)
 to show how to time two versions of a matrix multiplication kernel on the GPU
 and use profiling tools to find out why one runs faster. The kernel's `unrolled`
 parameter picks the version. One loops over each thread's output tile with

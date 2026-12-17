@@ -479,7 +479,7 @@ decoder. Granite, Qwen 2, and Phi-3 need no processor of their own: they
 register the Llama 3 decoder and batch through that default.
 `Llama3BatchProcessor` is the graph-API processor for Llama 3, and Step 3.5
 calls its `prepare_initial_token_inputs()`; see the
-[`llama3` architecture](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/llama3)
+[`llama3` architecture](https://github.com/modular/modular/tree/max/v26.8.0/max/python/max/pipelines/architectures/llama3)
 for a reference implementation. Create a `batch_processor.py` with your own
 `BatchProcessor` subclass only when your model needs batching logic that no
 existing processor covers.

@@ -2,7 +2,7 @@
 title: Tensor cores and matrix engines
 sidebar_label: Tensor cores
 description: Use a GPU's matrix units from a Mojo kernel with the portable TensorCore API, from choosing an instruction shape to a weight-only int4 matmul.
-github_url: https://github.com/modular/modular/tree/main/max/examples/gpu-tensor-cores
+github_url: https://github.com/modular/modular/tree/max/v26.8.0/max/examples/gpu-tensor-cores
 ---
 
 A kernel whose inner loop is multiply-adds over tiles, such as a matmul, an
@@ -102,7 +102,7 @@ block computes one output tile, copies the matching tiles of `A` and `B` into
 shared memory, and splits the output tile into warp tiles. Each warp then walks
 its warp tile in instruction-sized steps on the matrix unit. The code is from
 the tensor-core stage of the
-[matrix multiplication example](https://github.com/modular/modular/tree/main/max/examples/custom_ops/kernels/matrix_multiplication.mojo).
+[matrix multiplication example](https://github.com/modular/modular/tree/max/v26.8.0/max/examples/custom_ops/kernels/matrix_multiplication.mojo).
 
 First, create the operation and allocate the accumulator in registers. The
 accumulator holds one fragment for each instruction tile in the warp tile, and
@@ -175,7 +175,7 @@ never exist as bfloat16 in global or shared memory.
 `TensorCore` has a `load_b()` overload that does the dequantizing. It supports
 only NVIDIA GPUs from Ampere (`sm_80`) on, with bfloat16 inputs and the 16 × 8 ×
 16 shape. The complete program is
-[`int4_matmul.mojo`](https://github.com/modular/modular/tree/main/max/examples/gpu-tensor-cores/int4_matmul.mojo).
+[`int4_matmul.mojo`](https://github.com/modular/modular/tree/max/v26.8.0/max/examples/gpu-tensor-cores/int4_matmul.mojo).
 A weight `q` decodes as `(q - 8) × scale`.
 
 ### Pack the weights
@@ -309,7 +309,7 @@ The example uses one warp per block and no pipelining so the steps stay visible.
 For a production kernel built from the same loader, with several warps and
 multi-stage copies, see
 [`matmul_gpu_qint4()`](/api/mojo/quantization/qmatmul_gpu/matmul_gpu_qint4/) in
-[`qmatmul_gpu.mojo`](https://github.com/modular/modular/tree/main/max/kernels/src/quantization/qmatmul_gpu.mojo).
+[`qmatmul_gpu.mojo`](https://github.com/modular/modular/tree/max/v26.8.0/max/kernels/src/quantization/qmatmul_gpu.mojo).
 Its
 [`gpu_qint4_repack_Q4_0()`](/api/mojo/quantization/qmatmul_gpu/gpu_qint4_repack_Q4_0/)
 and
@@ -326,9 +326,9 @@ and MFMA on AMD CDNA GPUs. Some matrix-unit features are outside it:
 - **Hopper and Blackwell instructions**: Hopper's warpgroup MMA (`wgmma`) and
   Blackwell's `tcgen05` instructions, which use tensor memory, aren't part of
   `TensorCore`. The library's matmuls for these GPUs are in
-  [`linalg/matmul/gpu/sm90`](https://github.com/modular/modular/tree/main/max/kernels/src/linalg/matmul/gpu/sm90)
+  [`linalg/matmul/gpu/sm90`](https://github.com/modular/modular/tree/max/v26.8.0/max/kernels/src/linalg/matmul/gpu/sm90)
   and
-  [`linalg/matmul/gpu/sm100`](https://github.com/modular/modular/tree/main/max/kernels/src/linalg/matmul/gpu/sm100).
+  [`linalg/matmul/gpu/sm100`](https://github.com/modular/modular/tree/max/v26.8.0/max/kernels/src/linalg/matmul/gpu/sm100).
 - **AMD RDNA and Apple silicon GPUs**: the `load_a()` and `load_b()` methods
   this page uses support only NVIDIA GPUs and AMD CDNA GPUs.
 - **Block-scaled formats**: `TensorCore` multiplies unscaled inputs. Formats
@@ -346,5 +346,5 @@ in [GPU hardware compatibility](/gpu/hardware-compatibility/).
   of the matrix multiplication tutorial: the float32 kernel as a MAX custom
   operation, with benchmarks against SIMT kernels.
 - The [`TensorCore`](/api/mojo/layout/tensor_core/TensorCore/) API reference.
-- [`gpu-tensor-cores`](https://github.com/modular/modular/tree/main/max/examples/gpu-tensor-cores):
+- [`gpu-tensor-cores`](https://github.com/modular/modular/tree/max/v26.8.0/max/examples/gpu-tensor-cores):
   the int4 matmul example.

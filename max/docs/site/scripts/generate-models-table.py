@@ -46,7 +46,7 @@ INIT_FILE = ARCH_BASE / "__init__.py"
 OUTPUT_FILE = REPO_ROOT / "max" / "docs" / "site" / "models.mdx"
 
 GITHUB_ARCH_URL = (
-    "https://github.com/modular/modular/tree/main/"
+    "https://github.com/modular/modular/tree/max/v26.8.0/"
     "max/python/max/pipelines/architectures"
 )
 

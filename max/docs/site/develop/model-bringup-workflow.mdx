@@ -44,7 +44,7 @@ stays in the package.
 
 Most text-generation model architectures follow this standard directory layout,
 which the
-[OLMo 3 reference architecture](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/olmo3)
+[OLMo 3 reference architecture](https://github.com/modular/modular/tree/max/v26.8.0/max/python/max/pipelines/architectures/olmo3)
 uses:
 
 ```text
@@ -196,7 +196,7 @@ the `Tensor` and `F` APIs on a small forward pass, see
 The reference architectures in MAX's codebase are complete implementations of
 this package structure. Each one is a working implementation that `max serve`
 can load. Browse the
-[reference architectures](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures)
+[reference architectures](https://github.com/modular/modular/tree/max/v26.8.0/max/python/max/pipelines/architectures)
 alongside this guide to see how the files fit together in a finished
 implementation.
 
@@ -216,28 +216,28 @@ all you need.
 
 Choose a reference by its structural features:
 
-- [Llama 3](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/llama3_modulev3):
+- [Llama 3](https://github.com/modular/modular/tree/max/v26.8.0/max/python/max/pipelines/architectures/llama3_modulev3):
   Use for a standard dense transformer with GQA, RoPE, pre-RMSNorm, and SwiGLU.
   Its config also reads MuP scalars. It's the starting point for most models.
-- [OLMo 3](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/olmo3):
+- [OLMo 3](https://github.com/modular/modular/tree/max/v26.8.0/max/python/max/pipelines/architectures/olmo3):
   Use when your model applies QK-norm across the full projection width and mixes
   sliding-window and full attention layers, with YaRN RoPE scaling.
-- [Gemma 4](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/gemma4_modulev3):
+- [Gemma 4](https://github.com/modular/modular/tree/max/v26.8.0/max/python/max/pipelines/architectures/gemma4_modulev3):
   Use when your model applies QK-norm per head, places RMSNorm both before and
   after each sublayer, and alternates local and global attention.
-- [Phi-3](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/phi3_modulev3):
+- [Phi-3](https://github.com/modular/modular/tree/max/v26.8.0/max/python/max/pipelines/architectures/phi3_modulev3):
   Use when your checkpoint stores fused `qkv_proj` and `gate_up_proj` weights.
   It registers `Llama3Decoder` through `modules={GraphRole.DECODER: ...}` and
   adds its own weight adapter and tokenizer.
-- [GPT-OSS](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/gpt_oss_modulev3):
+- [GPT-OSS](https://github.com/modular/modular/tree/max/v26.8.0/max/python/max/pipelines/architectures/gpt_oss_modulev3):
   Use when your model routes tokens to sparse Mixture-of-Experts (MoE) layers.
-- [DeepSeek-V2](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/deepseekV2_modulev3):
+- [DeepSeek-V2](https://github.com/modular/modular/tree/max/v26.8.0/max/python/max/pipelines/architectures/deepseekV2_modulev3):
   Use when your model uses Multi-Head Latent Attention (MLA), which compresses
   the KV cache using low-rank projections, on a single GPU.
-- [DeepSeek-V3](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/deepseekV3_modulev3):
+- [DeepSeek-V3](https://github.com/modular/modular/tree/max/v26.8.0/max/python/max/pipelines/architectures/deepseekV3_modulev3):
   Use when your model combines MLA with MoE routing and runs across GPUs with
   tensor, data, or expert parallelism.
-- [Nemotron-H](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/nemotron_h_modulev3):
+- [Nemotron-H](https://github.com/modular/modular/tree/max/v26.8.0/max/python/max/pipelines/architectures/nemotron_h_modulev3):
   Use when your model interleaves Mamba state-space layers with attention
   layers.
 

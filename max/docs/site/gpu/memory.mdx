@@ -87,7 +87,7 @@ fails.
 To size a block's shared memory at launch, pass the size in bytes as the
 `shared_mem_bytes` argument of `enqueue_function()`. Mojo raises the limit for
 that kernel as needed. This code from
-[`dynamic_shared_memory.mojo`](https://github.com/modular/modular/blob/main/max/docs/site/code/gpu/memory/dynamic_shared_memory.mojo)
+[`dynamic_shared_memory.mojo`](https://github.com/modular/modular/blob/max/v26.8.0/max/docs/site/code/gpu/memory/dynamic_shared_memory.mojo)
 asks for 128 KiB, or the device's maximum if that's smaller:
 
 ```mojo title="dynamic_shared_memory.mojo"
@@ -155,7 +155,7 @@ kind of memory each one refers to, and you pass one as the `address_space`
 parameter when you allocate memory inside a kernel. Most of the time you don't
 write one, because the default is right for most data. The one you choose
 explicitly is `shared`, as in this allocation from
-[`shared_tile_transpose.mojo`](https://github.com/modular/modular/blob/main/max/docs/site/code/gpu/memory/shared_tile_transpose.mojo):
+[`shared_tile_transpose.mojo`](https://github.com/modular/modular/blob/max/v26.8.0/max/docs/site/code/gpu/memory/shared_tile_transpose.mojo):
 
 ```mojo title="shared_tile_transpose.mojo"
     var tile = stack_allocation[dtype, address_space=.shared](
@@ -183,7 +183,7 @@ The other values cover the rest of the hierarchy:
 A kernel's ordinary local variables live in registers, with no address space to
 choose. For a small array that each thread keeps to itself, such as a set of
 accumulators, allocate it in `local`. The `column_sums()` kernel in
-[`local_accumulators.mojo`](https://github.com/modular/modular/blob/main/max/docs/site/code/gpu/memory/local_accumulators.mojo)
+[`local_accumulators.mojo`](https://github.com/modular/modular/blob/max/v26.8.0/max/docs/site/code/gpu/memory/local_accumulators.mojo)
 has each thread sum four columns of a matrix, with one accumulator per column:
 
 ```mojo title="local_accumulators.mojo"
@@ -324,7 +324,7 @@ The data type you store determines how many bytes every copy and every global
 load moves. A common technique is to keep data in a narrow type such as
 `bfloat16` in memory and widen it to `float32` in registers for the arithmetic.
 The `scale()` kernel in
-[`host_device_movement.mojo`](https://github.com/modular/modular/blob/main/max/docs/site/code/gpu/memory/host_device_movement.mojo)
+[`host_device_movement.mojo`](https://github.com/modular/modular/blob/max/v26.8.0/max/docs/site/code/gpu/memory/host_device_movement.mojo)
 does this:
 
 ```mojo title="host_device_movement.mojo"
