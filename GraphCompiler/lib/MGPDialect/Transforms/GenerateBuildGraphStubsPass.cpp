@@ -15,6 +15,7 @@
 #include "GraphCompiler/MGPDialect/Transforms/MGPTransforms.h"
 #include "GraphCompiler/MOGGDialect/Analysis/KernelDeclAdaptor.h"
 #include "GraphCompiler/MOGGDialect/MOGGOps.h"
+#include "Support/DeviceSpecs.h"
 #include "mlir/Analysis/SymbolTableAnalysis.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/SymbolTable.h"
@@ -308,13 +309,18 @@ LogicalResult generateBuildGraphStubs(SymbolTable &symtab,
   for (M::MOGG::CallOp call : calls) {
     StringAttr callee = call.getNameAttr().getRootReference();
 
+    auto original = symtab.lookup<FuncOp>(callee.getValue());
+    if (!original)
+      return call.emitError("device-graph recording stub call: '")
+             << callee.getValue() << "' does not name a kernel stub";
+
+    // Host work (a shape function, say) has no recording form: it runs while
+    // the body is built.
+    if (M::isHostPlaced(original.getDevice()))
+      continue;
+
     RecordingStub &sibling = calleeToSibling[callee];
     if (!sibling.name) {
-      auto original = symtab.lookup<FuncOp>(callee.getValue());
-      if (!original)
-        return call.emitError("device-graph recording stub call: '")
-               << callee.getValue() << "' does not name a kernel stub";
-
       FailureOr<RecordingStub> recording =
           createRecordingStub(symtab, original);
       if (failed(recording))
