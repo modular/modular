@@ -98,7 +98,6 @@ mojo_package_group(
 _OVERLAID_MODULES = [
     "_tile_fusion",
     "elementwise",
-    "linalg_ops",
 ]
 
 [
