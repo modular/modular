@@ -47,6 +47,7 @@ rust_binary(
     crate_root = "src/bin/compile_test_tables.rs",
     edition = "2024",
     visibility = [
+        "//max_private:__subpackages__",
         "//max_private/minimax_m3/tokenizer_family:__pkg__",
         "//tokenizer:__subpackages__",
     ],
