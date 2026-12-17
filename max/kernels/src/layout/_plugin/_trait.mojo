@@ -65,7 +65,11 @@ trait LayoutPluginHooks(Plugin):
     ]() -> Tuple[Int, Int]:
         """The `(rows, cols)` of one tile, for an output of layout `OutLayout`
         whose widest tile element has `elem_bytes` bytes. The tile must divide
-        the output's extents."""
+        the output's extents.
+
+        For a rank-1 output of `N` elements, `foreach_fusion_tile` also asks
+        for the tile of the column `[N, 1]` and uses only its `rows`. It reads
+        the output as `[rows, N / rows]`, so `rows` must divide `N`."""
         return (16, 16)
 
     @staticmethod
