@@ -2650,7 +2650,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -2751,7 +2751,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -2912,7 +2912,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -3090,7 +3090,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 " ClusterAttributeLaunchConfig"
             )
 
-            var cluster_dim = OptionalReg[Dim](None)
+            var cluster_dim = Optional[Dim](None)
             comptime if conforms_to(ConfigType, ClusterExecutionConfig):
                 comptime assert conforms_to(
                     Self.ContextExecutionConfigType, ClusterExecutionConfig
@@ -3202,7 +3202,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         func: FuncType,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -3323,7 +3323,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         func: FuncType,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -3405,7 +3405,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         *,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim],
+        cluster_dim: Optional[Dim],
         shared_mem_bytes: OptionalReg[Int],
         var attributes: List[LaunchAttribute],
         var constant_memory: List[ConstantMemoryMapping],

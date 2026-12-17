@@ -60,7 +60,6 @@ from std.bit import (
     count_trailing_zeros,
     pop_count,
 )
-from std.collections.optional import OptionalReg
 from std.math import align_down, align_up, ceildiv
 from std.memory import bitcast
 from std.sys import size_of
@@ -2737,7 +2736,7 @@ def topk_cluster_split[
         # the block needs only that path's shared memory. Outside a cluster
         # launch every CTA is rank 0 of its own.
         var ranks = CS
-        var cluster = OptionalReg[Dim](Dim(1, CS, 1))
+        var cluster = Optional[Dim](Dim(1, CS, 1))
         var smem_bytes = _ctopk_smem_bytes[in_dtype, CS]()
         if N <= _ctopk_solo_cap[in_dtype, CS]():
             ranks = 1

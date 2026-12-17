@@ -41,7 +41,6 @@ from std.math import align_down, rsqrt
 from std.sys import align_of, size_of
 
 from std.collections import Array
-from std.collections.optional import OptionalReg
 
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
@@ -607,7 +606,7 @@ def _lamport_allreduce_rmsnorm_launch[
             mix,
             grid_dim=num_clusters * cluster_size,
             block_dim=block_size,
-            cluster_dim=OptionalReg(Dim(cluster_size, 1, 1)) if cluster_size
+            cluster_dim=Optional(Dim(cluster_size, 1, 1)) if cluster_size
             > 1 else None,
             attributes=pdl_launch_attributes(PDLLevel.ON),
         )
