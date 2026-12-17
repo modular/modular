@@ -142,3 +142,9 @@ This version is still a work in progress.
   `Float8_e4m3fnuz` or `Float8_e5m2fnuz` literal that rounds away to zero, such
   as `Float8_e4m3fnuz(-1e-10)`, is now `0.0` instead of NaN. These formats have
   no negative zero, and the sign bit alone is their NaN.
+
+- [#8010](https://github.com/modular/modular/issues/8010) - A `List` of
+  `SIMD[DType.bool, N]` vectors now returns the correct elements from index 1
+  on. A bool vector packs one bit per element in memory, so
+  `size_of[SIMD[DType.bool, 8]]()` and its `align_of` are 1 byte rather than 8
+  bytes. A scalar `Bool` still takes 1 byte.

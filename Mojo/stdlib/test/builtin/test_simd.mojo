@@ -2455,6 +2455,98 @@ def test_vector_from_bytes_as_bytes() raises:
     )
     assert_equal(v8_bool, SIMD[.bool, 8].from_bytes(v8_bool.as_bytes()))
 
+    var v16_bool = SIMD[.bool, 16](
+        True,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        True,
+        True,
+        False,
+        False,
+        False,
+        False,
+        True,
+    )
+    var v16_bytes = v16_bool.as_bytes()
+    assert_equal(SIMD[.bool, 16].from_bytes(v16_bytes), v16_bool)
+
+    # A bool element has no byte order, so `endian` does not change the bytes.
+    var v16_big = v16_bool.as_bytes[endian=.big]()
+    var v16_little = v16_bool.as_bytes[endian=.little]()
+    for i in range(len(v16_bytes)):
+        assert_equal(v16_big[i], v16_bytes[i])
+        assert_equal(v16_little[i], v16_bytes[i])
+    assert_equal(SIMD[.bool, 16].from_bytes[endian=.big](v16_big), v16_bool)
+    assert_equal(
+        SIMD[.bool, 16].from_bytes[endian=.little](v16_little), v16_bool
+    )
+    assert_equal(
+        SIMD[.bool, 4].from_bytes[endian=.big](
+            SIMD[.bool, 4](True, False, False, True).as_bytes[endian=.big]()
+        ),
+        SIMD[.bool, 4](True, False, False, True),
+    )
+
+    # The expected values put element 0 in the lowest bit, which is the layout
+    # on a little-endian target. Mojo supports no big-endian target, so the
+    # test has no big-endian values to check.
+    comptime if Endian.native() == .little:
+        assert_equal(v8_bool.as_bytes()[0], 0b1110_1011)
+        assert_equal(v16_bytes[0], 0b0000_0001)
+        assert_equal(v16_bytes[1], 0b1000_0110)
+
+        # as_bytes clears the padding bits of a vector smaller than a byte.
+        var v4_bool = SIMD[.bool, 4](True, False, False, True)
+        assert_equal(v4_bool.as_bytes()[0], 0b0000_1001)
+        assert_equal(v4_bool.as_bytes[endian=.big]()[0], 0b0000_1001)
+        assert_equal(SIMD[.bool, 2](False, True).as_bytes()[0], 0b0000_0010)
+        assert_equal(Scalar[.bool](True).as_bytes()[0], 0b0000_0001)
+        comptime v4_comptime_byte = SIMD[.bool, 4](
+            True, False, False, True
+        ).as_bytes()[0]
+        assert_equal(v4_comptime_byte, 0b0000_1001)
+
+        # from_bytes ignores the padding bits of a vector smaller than a byte.
+        var padded = v8_bool.as_bytes()
+        padded[0] = 0b1111_0101
+        assert_equal(
+            SIMD[.bool, 4].from_bytes(padded),
+            SIMD[.bool, 4](True, False, True, False),
+        )
+        padded[0] = 0b1111_1110
+        assert_equal(Scalar[.bool].from_bytes(padded), False)
+
+
+def _list_of_bool_vectors_matches() -> Bool:
+    comptime Mask = SIMD[.bool, 4]
+    var expected = [
+        Mask(False, True, True, True),
+        Mask(False, False, True, True),
+        Mask(True, False, True, False),
+    ]
+    var masks = List[Mask]()
+    for mask in expected:
+        masks.append(mask)
+    for i in range(len(expected)):
+        if masks[i] != expected[i]:
+            return False
+    for i, mask in enumerate(masks):
+        if mask != expected[i]:
+            return False
+    return True
+
+
+def test_list_of_bool_vectors() raises:
+    assert_true(_list_of_bool_vectors_matches())
+    comptime matches = _list_of_bool_vectors_matches()
+    assert_true(matches)
+
 
 def test_to_endian() raises:
     # Literal expected bytes, so the checks hold on a target of either order.

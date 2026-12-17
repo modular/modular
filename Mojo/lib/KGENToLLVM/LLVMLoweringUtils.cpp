@@ -216,8 +216,8 @@ static bool fillsLeafStorage(const LLVMDataLayout &dl, Type type) {
 /// scalar can, because dropConflictingLeafTypes() removes the type of a leaf
 /// that another member overlaps, so only values of `type` write its bytes. An
 /// array or a vector can if its elements can and fill their storage. LLVM can
-/// pack the elements in fewer bytes than KGEN gives them, such as
-/// `vector<8 x i1>` in one byte.
+/// pack the elements of a vector in fewer bytes than the elements use as
+/// scalars, such as `vector<8 x i1>` in one byte.
 static bool isUsableLeafType(const LLVMDataLayout &dl, Type type) {
   if (auto arrayType = dyn_cast<LLVM::LLVMArrayType>(type)) {
     return isUsableLeafType(dl, arrayType.getElementType()) &&
@@ -247,11 +247,9 @@ static void appendLeaves(const LLVMDataLayout &dl, Type type,
                  });
 }
 
-/// Bytes the union's payload must span: the widest member, measured in KGEN's
-/// data layout where it knows the type and LLVM's otherwise (MOCO-4689). A
-/// simd<N, bool> is N bytes to KGEN but converts to vector<N x i1>, which LLVM
-/// allocates in ceil(N/8). Types outside KGEN's layout interface, such as f80,
-/// are sized by LLVM alone.
+/// Returns the number of bytes the union's payload spans: the widest member,
+/// measured in KGEN's data layout where it knows the type and in LLVM's
+/// otherwise, such as for f80.
 static int64_t getPayloadSize(const LLVMDataLayout &dl, TargetInfoAttr target,
                               ArrayRef<Member> members) {
   int64_t payloadSize = 0;

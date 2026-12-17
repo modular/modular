@@ -2605,6 +2605,10 @@ std::optional<int64_t> SIMDType::getTypeSize(TargetInfoAttr target) const {
   case KGENDType::index:
   case KGENDType::uindex:
     return llvm::divideCeil(target.resolveIndexBitWidth() * *size, CHAR_BIT);
+  case KGENDType::kBool:
+    // A bool vector is packed one bit per element, as LLVM lays out
+    // `vector<N x i1>` in memory. A scalar bool takes one byte.
+    return llvm::divideCeil(*size, CHAR_BIT);
   default:
     break;
   }
@@ -2648,15 +2652,15 @@ ErrorOrSuccess SIMDType::writeTo(TypedAttr value, int64_t addr,
 
   ArrayRef<DTypeValue> values = sv.getValues();
 
-  // Integer dtypes s/ui1/2/4 are densely packed. Handle them here.
-  if (dtype.isInt()) {
-    unsigned bitWidth = dtype.getIntegerWidthInBits();
+  // Bool and integer dtypes s/ui1/2/4 are densely packed. Handle them here.
+  if (dtype.isInt() || dtype.isBool()) {
+    unsigned bitWidth = dtype.isBool() ? 1 : dtype.getIntegerWidthInBits();
     if (bitWidth < CHAR_BIT) {
       assert(CHAR_BIT % bitWidth == 0);
       for (unsigned i = 0, e = values.size(); i != e;) {
         APInt value(CHAR_BIT, 0);
         for (unsigned j = 0; j != CHAR_BIT && i != e; j += bitWidth, ++i)
-          value |= values[i].getIntVal().zext(CHAR_BIT).shl(j);
+          value |= values[i].getIntVal().trunc(bitWidth).zext(CHAR_BIT).shl(j);
         llvm::StoreIntToMemory(value, data++, 1);
       }
       return success();
@@ -2682,17 +2686,22 @@ ErrorOr<TypedAttr> SIMDType::readFrom(int64_t addr,
   auto *data = reinterpret_cast<const uint8_t *>(*mem);
   int64_t count = *getResolvedSize();
 
-  // Integer dtypes s/ui1/2/4 are densely packed. Handle them here.
-  if (dtype.isInt()) {
-    unsigned bitWidth = dtype.getIntegerWidthInBits();
+  // Bool and integer dtypes s/ui1/2/4 are densely packed. Handle them here.
+  if (dtype.isInt() || dtype.isBool()) {
+    unsigned bitWidth = dtype.isBool() ? 1 : dtype.getIntegerWidthInBits();
     if (bitWidth < CHAR_BIT) {
       assert(CHAR_BIT % bitWidth == 0);
       SmallVector<DTypeValue> values;
       for (unsigned i = 0; i != count;) {
         APInt value(CHAR_BIT, 0);
         llvm::LoadIntFromMemory(value, data++, 1);
-        for (unsigned j = 0; j != CHAR_BIT && i != count; j += bitWidth, ++i)
-          values.emplace_back(value.lshr(j).trunc(bitWidth), dtype);
+        for (unsigned j = 0; j != CHAR_BIT && i != count; j += bitWidth, ++i) {
+          APInt elt = value.lshr(j).trunc(bitWidth);
+          if (dtype.isBool())
+            values.emplace_back(!elt.isZero(), dtype);
+          else
+            values.emplace_back(elt, dtype);
+        }
       }
       return SIMDAttr::get(values, *this);
     }
