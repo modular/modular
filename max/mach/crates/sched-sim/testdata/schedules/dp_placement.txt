@@ -1,0 +1,31 @@
+# dp_placement
+# gemma-4-31B-it dp4: 8 prompts at t=0: one of 6,000, four of 500, three of 3,000; 16 out each
+
+## (defaults)
+
+   step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done  bs/replica  in_toks/replica      stall_ms/replica
+      1     0.0   300.2  prefill        8/0   17000       0       8      0    8    0  1/3/2/2     6000/4000/3500/3500  0.0/103.1/126.7/126.7
+   2-15   300.2    12.2  decode x14     0/8       8       0       8      0    8    0  1/3/2/2     1/3/2/2              0.4/0.0/0.2/0.2
+     16   470.9    12.2  decode         0/8       8       0       8      0    8    8  1/3/2/2     1/3/2/2              0.4/0.0/0.2/0.2
+
+## totals
+
+steps pf_steps  in_tok hit_tok out_tok  queue_mean queue_max  ttft_mean ttft_max  tpot_mean  e2e_mean e2e_max  end_ms  pf_stall_ms pf_stall%  dec_stall_ms dec_stall%  flags
+   16        1   17120       0     128           0         0        300      300       12.2       483     483     483          357      29.7          12.2        1.7  (defaults)
+
+step: the step's number, or a range of consecutive steps that ran the same rows (xN in kind).
+t_ms: when the (first) step started. dur_ms: how long it ran (the mean over a folded range).
+kind: prefill, decode, or mixed (prompt and decode rows in one step). pf/dec: prompt rows /
+decode rows. in_tok: tokens computed, the prompt tokens and one a decode row. hit_tok: prompt
+tokens the prefix cache held for requests scheduled for the first time. out_tok: output tokens
+delivered. queued: requests waiting for their first step. run: requests running. done: requests
+finished.
+bs/replica, in_toks/replica, stall_ms/replica (DP only): each replica's rows, in_tok, and time
+stalled, idle on the slowest replica to end the step, replica 0 first.
+totals: pf_steps are steps with prompt tokens; queue (arrival to first step), ttft, tpot and e2e
+(arrival to last token) in ms over the requests; end_ms is when the last step finished. pf_stall_ms, dec_stall_ms (DP only):
+replica stalls summed over steps with prompt tokens and over decode-only steps; pf_stall%,
+dec_stall%: those over the same steps' replica time (step time times replicas). A `!` line
+reports KV preemptions. peer copies: the batches of prefix pages copied from a peer replica, one
+per destination device a step, the MiB they moved, and the mean time from a batch's submit to
+its completion.

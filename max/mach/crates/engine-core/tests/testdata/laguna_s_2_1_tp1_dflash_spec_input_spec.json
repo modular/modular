@@ -1,0 +1,606 @@
+{
+  "model": "poolside/Laguna-S-2.1-NVFP4",
+  "acceptance_mode": "stochastic",
+  "bitmask_acceptance": true,
+  "per_row_sampling_acceptance": true,
+  "page_stride_honored": true,
+  "kv_mixed_step_split": true,
+  "module_api": "v3",
+  "mef_sha256": "b2bd60a1c8201b0cc8a13e0b68a19d36abcef62ee53f3fc606759124c5ef2468",
+  "runtime_shapes": {
+    "data_parallel_degree": 1,
+    "attention_tp_degree": 1,
+    "ep_size": 1,
+    "max_batch_size": 128,
+    "max_batch_size_per_replica": 128,
+    "max_length": 262144,
+    "kv_cache_page_size": 128,
+    "kv_cache_dtype": "bfloat16",
+    "state_pool_dtype": null,
+    "max_batch_input_tokens": 9216,
+    "max_batch_input_tokens_per_replica": 9216,
+    "draft_proposal": "argmax",
+    "num_speculative_tokens": 7,
+    "spec_block_size": 8,
+    "draft_kv_cache_dtype": "bfloat16"
+  },
+  "num_inputs": 40,
+  "inputs": [
+    {
+      "index": 0,
+      "name": "input0",
+      "dtype": "DType.int64",
+      "shape": [
+        null
+      ],
+      "symbolic_shape": [
+        "total_seq_len"
+      ],
+      "device": "gpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 1,
+      "name": "input1",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ],
+      "symbolic_shape": [
+        "input_row_offsets_len"
+      ],
+      "device": "gpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 2,
+      "name": "input2",
+      "dtype": "DType.int64",
+      "shape": [
+        null
+      ],
+      "symbolic_shape": [
+        "return_n_logits"
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 3,
+      "name": "input3",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        2,
+        36,
+        128,
+        8,
+        128
+      ],
+      "symbolic_shape": [
+        "target_sliding_attention_total_num_pages",
+        2,
+        36,
+        128,
+        8,
+        128
+      ],
+      "device": "gpu:0",
+      "kind": "buffer"
+    },
+    {
+      "index": 4,
+      "name": "input4",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ],
+      "symbolic_shape": [
+        "replica_0_batch_size"
+      ],
+      "device": "gpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 5,
+      "name": "input5",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ],
+      "symbolic_shape": [
+        "replica_0_batch_size",
+        "replica_0_target_sliding_attention_max_num_pages"
+      ],
+      "device": "gpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 6,
+      "name": "input6",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ],
+      "symbolic_shape": [
+        1
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 7,
+      "name": "input7",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ],
+      "symbolic_shape": [
+        1
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 8,
+      "name": "input8",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ],
+      "symbolic_shape": [
+        1
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 9,
+      "name": "input9",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ],
+      "symbolic_shape": [
+        4
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 10,
+      "name": "input10",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ],
+      "symbolic_shape": [
+        4
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 11,
+      "name": "input11",
+      "dtype": "DType.uint32",
+      "shape": [
+        7
+      ],
+      "symbolic_shape": [
+        7
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 12,
+      "name": "input12",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        2,
+        12,
+        128,
+        8,
+        128
+      ],
+      "symbolic_shape": [
+        "target_full_attention_total_num_pages",
+        2,
+        12,
+        128,
+        8,
+        128
+      ],
+      "device": "gpu:0",
+      "kind": "buffer"
+    },
+    {
+      "index": 13,
+      "name": "input13",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ],
+      "symbolic_shape": [
+        "replica_0_batch_size"
+      ],
+      "device": "gpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 14,
+      "name": "input14",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ],
+      "symbolic_shape": [
+        "replica_0_batch_size",
+        "replica_0_target_full_attention_max_num_pages"
+      ],
+      "device": "gpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 15,
+      "name": "input15",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ],
+      "symbolic_shape": [
+        1
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 16,
+      "name": "input16",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ],
+      "symbolic_shape": [
+        1
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 17,
+      "name": "input17",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ],
+      "symbolic_shape": [
+        1
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 18,
+      "name": "input18",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ],
+      "symbolic_shape": [
+        4
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 19,
+      "name": "input19",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ],
+      "symbolic_shape": [
+        4
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 20,
+      "name": "input20",
+      "dtype": "DType.uint32",
+      "shape": [
+        7
+      ],
+      "symbolic_shape": [
+        7
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 21,
+      "name": "input21",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        2,
+        6,
+        128,
+        8,
+        128
+      ],
+      "symbolic_shape": [
+        "draft_total_num_pages",
+        2,
+        6,
+        128,
+        8,
+        128
+      ],
+      "device": "gpu:0",
+      "kind": "buffer"
+    },
+    {
+      "index": 22,
+      "name": "input22",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ],
+      "symbolic_shape": [
+        "replica_0_batch_size"
+      ],
+      "device": "gpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 23,
+      "name": "input23",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ],
+      "symbolic_shape": [
+        "replica_0_batch_size",
+        "replica_0_draft_max_num_pages"
+      ],
+      "device": "gpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 24,
+      "name": "input24",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ],
+      "symbolic_shape": [
+        1
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 25,
+      "name": "input25",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ],
+      "symbolic_shape": [
+        1
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 26,
+      "name": "input26",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ],
+      "symbolic_shape": [
+        1
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 27,
+      "name": "input27",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ],
+      "symbolic_shape": [
+        4
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 28,
+      "name": "input28",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ],
+      "symbolic_shape": [
+        4
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 29,
+      "name": "input29",
+      "dtype": "DType.uint32",
+      "shape": [
+        7
+      ],
+      "symbolic_shape": [
+        7
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 30,
+      "name": "input30",
+      "dtype": "DType.int64",
+      "shape": [
+        null,
+        null
+      ],
+      "symbolic_shape": [
+        "batch_size",
+        "num_steps"
+      ],
+      "device": "gpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 31,
+      "name": "input31",
+      "dtype": "DType.uint64",
+      "shape": [
+        null
+      ],
+      "symbolic_shape": [
+        "batch_size"
+      ],
+      "device": "gpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 32,
+      "name": "input32",
+      "dtype": "DType.float32",
+      "shape": [
+        null
+      ],
+      "symbolic_shape": [
+        "batch_size"
+      ],
+      "device": "gpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 33,
+      "name": "input33",
+      "dtype": "DType.int64",
+      "shape": [
+        null
+      ],
+      "symbolic_shape": [
+        "batch_size"
+      ],
+      "device": "gpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 34,
+      "name": "input34",
+      "dtype": "DType.int64",
+      "shape": [],
+      "symbolic_shape": [],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 35,
+      "name": "input35",
+      "dtype": "DType.float32",
+      "shape": [
+        null
+      ],
+      "symbolic_shape": [
+        "batch_size"
+      ],
+      "device": "gpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 36,
+      "name": "input36",
+      "dtype": "DType.float32",
+      "shape": [],
+      "symbolic_shape": [],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 37,
+      "name": "input37",
+      "dtype": "DType.int32",
+      "shape": [
+        null,
+        null,
+        null
+      ],
+      "symbolic_shape": [
+        "batch_size",
+        "num_bitmask_positions",
+        "packed_vocab_size"
+      ],
+      "device": "cpu:0",
+      "kind": "tensor"
+    },
+    {
+      "index": 38,
+      "name": "input38",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ],
+      "symbolic_shape": [
+        2
+      ],
+      "device": "cpu:0",
+      "kind": "buffer"
+    },
+    {
+      "index": 39,
+      "name": "input39",
+      "dtype": "DType.int32",
+      "shape": [
+        null,
+        null,
+        null
+      ],
+      "symbolic_shape": [
+        "batch_size",
+        "num_bitmask_positions",
+        "packed_vocab_size"
+      ],
+      "device": "gpu:0",
+      "kind": "buffer"
+    }
+  ],
+  "module_impl": "modulev3",
+  "architecture": "LagunaForCausalLM_ModuleV3+dflash",
+  "speculative_method": "dflash",
+  "drafter": {
+    "files": {
+      "config.json": "6195643943c01daa06379a5ee7fce70d9535463bcc02e60733bcd9a9cd2ccda6",
+      "model.safetensors": "9616083d2a7ae33a41173232e345d3d3f634d688ae6858dc39f95ef73809040f"
+    },
+    "target_layer_ids": [
+      1,
+      10,
+      19,
+      29,
+      38,
+      47
+    ]
+  },
+  "submodel": "unified_dflash_laguna"
+}

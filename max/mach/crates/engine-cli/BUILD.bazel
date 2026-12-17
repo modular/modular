@@ -1,0 +1,159 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel:internal_deps.bzl", "MACH_PRIVATE_RECIPES", "on_dkv_platform")
+load("//bazel/rust:defs.bzl", "NO_SANITIZER_COMPATIBLE_WITH", "rust_binary", "rust_library", "rust_test_per_process")
+
+package(default_visibility = [
+    "//max/mach:__subpackages__",
+    # The cascade Rust runtime links the engine for its Mach model worker.
+    "//max/python/max/experimental/cascade/rust_runtime:__pkg__",
+])
+
+# Re-export non-bazel sources (Cargo.toml, testdata, ...) so the
+# find_unreferenced_files lint still sees them; this subpackage hides them
+# from the parent workspace's exports_files glob.
+exports_files(glob(["**/*"]))
+
+_DATA = []
+
+# Every file in the crate: the fixtures and data its code and tests embed
+# or read, and the sources some tests inspect.
+filegroup(
+    name = "crate_files",
+    srcs = glob(
+        ["**/*"],
+        exclude = ["BUILD.bazel"],
+    ),
+)
+
+rust_library(
+    name = "engine-cli",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = [
+            "src/main.rs",
+            "src/bin/**",
+        ],
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "otel",
+    ] + on_dkv_platform([
+        "dkv",
+    ]),
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    version = "0.1.0",
+    deps = [
+        "//formatspec/crates/formatspec",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-driver",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-pp",
+        "//max/mach/crates/engine-proto",
+        "//max/mach/crates/engine-rt",
+        "//max/mach/crates/engine-sched",
+        "//max/mach/crates/engine-server",
+        "//max/mach/crates/engine-telemetry",
+        "//max/mach/crates/multimodal",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+rust_binary(
+    name = "engine-cli_bin",
+    srcs = ["src/bin/engine-cli.rs"],
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "otel",
+    ] + on_dkv_platform([
+        "dkv",
+    ]),
+    crate_name = "engine_cli",
+    crate_root = "src/bin/engine-cli.rs",
+    edition = "2024",
+    target_compatible_with = NO_SANITIZER_COMPATIBLE_WITH,
+    version = "0.1.0",
+    deps = [
+        ":engine-cli",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-driver",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-pp",
+        "//max/mach/crates/engine-proto",
+        "//max/mach/crates/engine-rt",
+        "//max/mach/crates/engine-sched",
+        "//max/mach/crates/engine-server",
+        "//max/mach/crates/engine-telemetry",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# The tests run as cargo-nextest runs them in CI: a process per test. Their
+# CARGO_MANIFEST_DIR is /proc/self/cwd/<package>, which resolves to the
+# execroot while rustc runs and to the runfiles root while the test runs, so
+# a fixture path works both for include_bytes! and for a run-time read; that
+# is Linux-only.
+rust_test_per_process(
+    name = "engine-cli_test",
+    compile_data = [":crate_files"] + _DATA,
+    crate = ":engine-cli",
+    crate_features = [
+        "otel",
+    ] + on_dkv_platform([
+        "dkv",
+    ]),
+    # The artifact vision test reads the vision_config.json MAX exports, and
+    # the recipe test the recipes.
+    data = [
+        ":crate_files",
+        "//max/tests/tests/pipelines:testdata/minimax_m3_vision_metadata.json",
+    ] + _DATA + MACH_PRIVATE_RECIPES,
+    # Tells the recipe test the recipes are in its data, so it fails rather
+    # than skips if they go missing.
+    rustc_env = {"CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name()} | (
+        {"MACH_PRIVATE_RECIPES": "1"} if MACH_PRIVATE_RECIPES else {}
+    ),
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//max/mach/crates/sched-sim",
+        "@crates//:nix",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test_per_process(
+    name = "engine-cli_bin_test",
+    srcs = ["src/bin/engine-cli.rs"],
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "otel",
+    ] + on_dkv_platform([
+        "dkv",
+    ]),
+    crate_name = "engine_cli",
+    crate_root = "src/bin/engine-cli.rs",
+    data = [":crate_files"] + _DATA,
+    edition = "2024",
+    rustc_env = {"CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name()},
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-cli",
+        "//formatspec/crates/formatspec",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-driver",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-pp",
+        "//max/mach/crates/engine-proto",
+        "//max/mach/crates/engine-rt",
+        "//max/mach/crates/engine-sched",
+        "//max/mach/crates/engine-server",
+        "//max/mach/crates/engine-telemetry",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)

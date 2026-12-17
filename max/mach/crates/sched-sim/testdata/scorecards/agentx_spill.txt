@@ -1,0 +1,168 @@
+# agentx_spill: AgentX-shaped agent sessions at 1/8 scale (opening ~2,600 tokens, ~6 turns) up to 30,000 tokens; closed loop at 16 sessions a replica for 60 s, over a 24 GiB pool a device, which holds under half their prefixes
+# gemma-4-31B-it, 32 rows and 8,192 prompt tokens a step a replica
+#
+# default  (defaults)
+# dp-hold  --dp-prefill-max-hold-us 20000
+# p2p      --enable-dp-cross-replica-prefix-copy
+# offload  --host-offload-max-gb 512 --disk-offload-max-gb 0
+# off+disk --host-offload-max-gb 16 --disk-offload-max-gb 1024
+# p2p+off  --enable-dp-cross-replica-prefix-copy --host-offload-max-gb 512 --disk-offload-max-gb 0
+
+## throughput
+
+deploy arm       sent  tok/s/gpu   hit%  tier%  p2p_gib  pf_stall_s  pf_stall%  dec_stall_s  dec_stall%
+dp1    default     81        636   18.1      -        -           -          -            -           -
+dp1    offload     86        713   65.1   18.7        -           -          -            -           -
+dp1    off+disk    86        713   65.1   17.7        -           -          -            -           -
+dp4    default    282        554   17.7      -        0        36.2       43.4         8.39         3.2
+dp4    dp-hold    251        481   17.4      -        0        71.7       59.7         6.02         2.8
+dp4    p2p        274        543   15.8      -     9.40        40.4       46.1         7.79         3.4
+dp4    offload    318        639   61.8   36.0        0        20.2       41.9         9.30         3.3
+dp4    off+disk   320        630   61.8   39.7        0        23.7       44.8         9.22         3.3
+dp4    p2p+off    320        637   61.8   19.4     51.4        21.0       41.7         12.0         4.3
+dp8    default    495        460   22.2      -        0         145       63.0         17.4         3.8
+dp8    dp-hold    426        363   23.7      -        0         230       72.0         13.3         3.5
+dp8    p2p        511        475   23.0      -     17.6         137       61.2         18.5         4.0
+dp8    offload    616        602   63.5   36.8        0        66.9       54.8         21.1         3.8
+dp8    off+disk   594        576   54.4   28.9        0        81.6       56.5         23.7         4.3
+dp8    p2p+off    622        605   63.4   17.2      118        64.3       53.6         20.4         3.5
+! dp1 default: 0 lost, 1 preemptions
+! dp1 offload: 0 lost, 1 preemptions
+! dp1 off+disk: 0 lost, 1 preemptions
+
+## onload (ms)
+
+deploy arm        reqs    mean     p50     p90     p99     max  onload_gib  offload_gib  disk_gib
+dp1    offload     41    21.6    15.4    30.0    30.4    30.4        26.1         92.0         0
+dp1    off+disk    41    36.3    30.4    58.3    71.7    71.7        25.1         92.0      20.0
+dp4    offload    154     125     116     232     422     422         142          345         0
+dp4    off+disk   162     145     132     247     423     423         156          346       154
+dp4    p2p+off    151     103    75.1     219     422     422        98.1          346         0
+dp8    offload    280     143     132     251     306     315         270          644         0
+dp8    off+disk   200     242     237     390     473     473         197          600       196
+dp8    p2p+off    274     155     139     279     383     383         173          653         0
+
+## queue (ms)
+
+deploy arm          mean     p50     p90     p99     max
+dp1    default      287    11.4    1210    2410    2410
+dp1    offload      265    24.5    1210    2410    2410
+dp1    off+disk     273    24.9    1210    2410    2410
+dp4    default      749     511    1510    3910    4900
+dp4    dp-hold      391    57.5    1230    3530    9040
+dp4    p2p          783     562    1510    3530    7160
+dp4    offload      923     922    1510    2320    3660
+dp4    off+disk     880     819    1510    2730    3660
+dp4    p2p+off      844     760    1510    2730    3660
+dp8    default      663     402    1510    2720    7330
+dp8    dp-hold      414    62.4    1240    2850    9640
+dp8    p2p          661     475    1500    2720    4480
+dp8    offload      828     811    1510    2350    4480
+dp8    off+disk     805     754    1510    2350    4480
+dp8    p2p+off      823     811    1510    2350    4480
+
+## ttft (ms)
+
+deploy arm          mean     p50     p90     p99     max
+dp1    default      540     255    1570    2780    2780
+dp1    offload      412    78.7    1570    2780    2780
+dp1    off+disk     421    93.3    1570    2780    2780
+dp4    default     1120     842    2060    4580    5310
+dp4    dp-hold      705     297    2060    3760   10500
+dp4    p2p         1180     984    2060    3760    7490
+dp4    offload     1140    1130    1710    2830    3760
+dp4    off+disk    1100    1060    1830    3280    3760
+dp4    p2p+off     1050     943    1740    2920    3760
+dp8    default     1050     811    1920    3570   13900
+dp8    dp-hold      726     330    2080    4820   10000
+dp8    p2p         1050     854    1900    3530   11500
+dp8    offload     1060    1010    1730    2720    4710
+dp8    off+disk    1080     986    1800    2720    4710
+dp8    p2p+off     1050     997    1730    2720    4710
+
+## itl (ms)
+
+deploy arm          mean     p50     p90     p99     max
+dp1    default     18.1    14.9    15.4     167    1190
+dp1    offload     16.1    14.8    15.3    51.3    1190
+dp1    off+disk    16.1    14.8    15.3    50.3    1190
+dp4    default     20.8    15.3    15.8     264     435
+dp4    dp-hold     25.0    15.4    16.0     262     428
+dp4    p2p         21.5    15.3    16.0     283     428
+dp4    offload     17.4    15.1    15.8     114     428
+dp4    off+disk    17.7    15.1    15.9     116     428
+dp4    p2p+off     17.6    15.2    16.0     109     428
+dp8    default     24.9    15.4    15.7     310     436
+dp8    dp-hold     31.3    15.4    31.4     313     436
+dp8    p2p         24.1    15.3    15.8     320     436
+dp8    offload     18.5    15.2    15.6     144     436
+dp8    off+disk    19.6    15.2    15.7     203     436
+dp8    p2p+off     18.3    15.1    15.5     141     436
+
+## tpot (ms)
+
+deploy arm          mean     p50     p90     p99     max
+dp1    default     18.4    18.5    20.1    29.4    29.4
+dp1    offload     16.2    16.0    17.5    29.4    29.4
+dp1    off+disk    16.2    16.0    17.4    29.4    29.4
+dp4    default     21.4    20.6    25.6    39.4    42.2
+dp4    dp-hold     26.0    26.2    31.2    41.1    51.8
+dp4    p2p         22.0    21.2    27.3    39.4    42.2
+dp4    offload     18.2    17.5    20.7    34.5    42.2
+dp4    off+disk    18.5    17.6    20.8    34.5    42.2
+dp4    p2p+off     18.4    17.7    20.8    34.5    42.2
+dp8    default     26.9    24.3    38.6    59.7    70.0
+dp8    dp-hold     33.6    31.6    46.6    59.7    70.0
+dp8    p2p         25.9    24.4    36.8    55.8    71.3
+dp8    offload     19.5    18.8    22.6    43.6    70.0
+dp8    off+disk    20.6    20.0    23.7    44.7    70.0
+dp8    p2p+off     19.4    18.3    22.5    43.6    70.0
+
+## e2e (ms)
+
+deploy arm          mean     p50     p90     p99     max
+dp1    default    10500    7540   23900   39900   39900
+dp1    offload     9270    6800   20400   35500   35500
+dp1    off+disk    9270    6810   20400   35500   35500
+dp4    default    12800    9020   30500   45900   46100
+dp4    dp-hold    14800   10300   34500   56300   58300
+dp4    p2p        13000    8570   32700   46300   49000
+dp4    offload    10900    7700   23800   37400   38200
+dp4    off+disk   10900    7580   24400   38300   38400
+dp4    p2p+off    10900    7620   24400   37700   38300
+dp8    default    14800   10700   32700   54000   55600
+dp8    dp-hold    18300   12900   41000   62600   67700
+dp8    p2p        14500   10300   32000   53400   55000
+dp8    offload    11200    7980   26200   39200   40600
+dp8    off+disk   11800    8320   27700   42300   43200
+dp8    p2p+off    11200    7870   25300   39100   40400
+
+latency (ms; mean and nearest-rank percentiles over the requests sent)
+- queue: from a request's arrival to the first step that carries it; ttft includes it.
+- ttft: from a request's arrival to its first output token.
+- itl: every gap between a request's output tokens, pooled.
+- tpot: each request's mean gap between its output tokens, for one with more than one.
+- e2e: from a request's arrival to its last output token.
+
+throughput and cache
+- tok/s/gpu: output tokens a second a device.
+- hit%: prompt tokens the prefix cache held at first scheduling, a peer replica's copied pages
+  included.
+- tier%: prompt tokens loaded from the host or disk tier at admission; part of hit% (- without a
+  tier).
+- p2p_gib (DP only): GiB of prefix pages copied from a peer replica.
+
+data-parallel stall (DP only)
+- pf_stall_s, dec_stall_s: replica-seconds replicas stalled, idle on the slowest replica to end a
+  step, in steps with prompt tokens / in decode-only steps.
+- pf_stall%, dec_stall%: those stalls over the same steps' replica time (step time times
+  replicas): the share of device time wasted.
+
+tier (runs with a host tier)
+- onload reqs: the requests that waited on a load from the tier.
+- onload mean and percentiles: each such request's wait, from a load's start to the poll that saw
+  it land, its loads summed.
+- onload_gib, offload_gib: GiB moved host to device and device to host over every device.
+- disk_gib: GiB the disk level read.
+
+! lines: lost requests and KV preemptions.

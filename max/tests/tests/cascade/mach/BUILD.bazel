@@ -1,0 +1,132 @@
+load("//bazel:api.bzl", "modular_py_test", "requirement")
+load("//max/mach:native_libs.bzl", "NATIVE_LIBS")
+load("//tokenizer:build_defs.bzl", "TEST_TABLES", "TEST_TABLES_ENV")
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+# Deps of conftest.py, which every target below includes.
+_CONFTEST_DEPS = [
+    "//max/python/max/experimental/cascade",
+    "//max/python/max/experimental/cascade/core",
+    "//max/python/max/experimental/cascade/rust_runtime:adder",
+    "//max/python/max/experimental/cascade/rust_runtime:local_rust_runtime",
+    requirement("pytest-asyncio"),
+]
+
+modular_py_test(
+    name = "test_rust_runtime",
+    size = "small",
+    srcs = [
+        "conftest.py",
+        "test_rust_runtime.py",
+    ],
+    data = [TEST_TABLES],
+    env = TEST_TABLES_ENV,
+    deps = _CONFTEST_DEPS + [
+        "//max/python/max/experimental/cascade/workers",
+        "//max/python/max/pipelines/sampling",
+    ],
+)
+
+modular_py_test(
+    name = "test_rust_runtime_streams",
+    size = "small",
+    srcs = [
+        "conftest.py",
+        "test_rust_runtime_streams.py",
+    ],
+    data = [TEST_TABLES],
+    env = TEST_TABLES_ENV,
+    deps = _CONFTEST_DEPS,
+)
+
+modular_py_test(
+    name = "test_rust_tokenizer",
+    size = "small",
+    srcs = [
+        "conftest.py",
+        "test_rust_tokenizer.py",
+    ],
+    data = [TEST_TABLES],
+    env = TEST_TABLES_ENV,
+    deps = _CONFTEST_DEPS + [
+        "//max/python/max/_artifact",
+        "//max/python/max/experimental/cascade/interfaces",
+        "//max/python/max/experimental/cascade/rust_runtime:tokenizer",
+        "//max/python/max/experimental/cascade/workers",
+        "//max/python/max/pipelines/sampling",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "test_availability",
+    size = "small",
+    srcs = ["test_availability.py"],
+    data = [TEST_TABLES],
+    env = TEST_TABLES_ENV,
+    deps = ["//max/python/max/experimental/cascade/mach:availability"],
+)
+
+modular_py_test(
+    name = "test_mach_model_worker",
+    size = "small",
+    srcs = ["test_mach_model_worker.py"],
+    data = [TEST_TABLES],
+    env = TEST_TABLES_ENV,
+    deps = [
+        "//max/python/max/experimental/cascade/core",
+        "//max/python/max/experimental/cascade/interfaces",
+        "//max/python/max/experimental/cascade/mach:mach_model_worker",
+        "//max/python/max/experimental/cascade/workers",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/kv_cache",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        "//max/python/max/serve:config",
+        requirement("numpy"),
+        requirement("pytest-asyncio"),
+    ],
+)
+
+_RUST_SRCS = "//max/python/max/experimental/cascade/rust_runtime:rust_srcs"
+
+# Loads the runtime from a wheel-shaped tree. Only a build with the Mach engine
+# links libmax, and a plain interpreter cannot load an extension built with a
+# sanitizer. The test reads ELF headers and /proc/self/maps, so it runs only on
+# Linux.
+modular_py_test(
+    name = "test_runtime_loader",
+    size = "medium",
+    srcs = ["test_runtime_loader.py"],
+    data = [TEST_TABLES] + NATIVE_LIBS + [_RUST_SRCS],
+    env = TEST_TABLES_ENV | {
+        "NATIVE_LIB_RLOCATIONS": " ".join([
+            "$(rlocationpaths %s)" % lib
+            for lib in NATIVE_LIBS
+        ]),
+        "RUNTIME_SRC_RLOCATIONS": "$(rlocationpaths %s)" % _RUST_SRCS,
+    },
+    # The test finds the extension by module name, which imports these.
+    ignore_extra_deps = [
+        "//max/python/max/experimental/cascade",
+        "//max/python/max/experimental/cascade/rust_runtime:local_rust_runtime_core",
+    ],
+    target_compatible_with = select({
+        "//max/python/max/experimental/cascade:with_mach_enabled": ["@platforms//os:linux"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }) + select({
+        "//:modular_config_asan": ["@platforms//:incompatible"],
+        "//:modular_config_tsan": ["@platforms//:incompatible"],
+        "//:modular_config_ubsan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//max/python/max/experimental/cascade",
+        "//max/python/max/experimental/cascade/rust_runtime:local_rust_runtime_core",
+    ],
+)

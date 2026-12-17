@@ -1,0 +1,96 @@
+# dp_prefill_hold
+# gemma-4-31B-it dp4: 8 decoders (512 in, 40 out) at t=0; a prompt of 2,000 at t=0.08 s, whose step the hold measures; 4 prompts of 2,000 arriving 40 ms apart from t=0.2 s
+
+## (defaults)
+
+   step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done  bs/replica  in_toks/replica      stall_ms/replica
+      1     0.0    56.2  prefill        8/0    4096       0       8      0    8    0  2/2/2/2     1024/1024/1024/1024  0.0/0.0/0.0/0.0
+    2-3    56.2    12.0  decode x2      0/8       8       0       8      0    8    0  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+   4-14    80.1    12.0  decode x11     0/8       8       0       8      1    8    0  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+  15-17   211.6    12.0  decode x3      0/8       8       0       8      2    8    0  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+     18   247.5   103.2  mixed          3/8    6008       0      11      0   11    0  3/3/3/2     2002/2002/2002/2     0.0/0.0/0.0/93.8
+  19-24   350.7    12.2  decode x6     0/11      11       0      11      2   11    0  3/3/3/2     3/3/3/2              0.0/0.0/0.0/0.2
+     25   423.8    12.2  decode        0/11      11       0      11      2   11    3  3/3/3/2     3/3/3/2              0.0/0.0/0.0/0.2
+  26-39   436.0    12.0  decode x14     0/8       8       0       8      2    8    0  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+     40   603.3    12.0  decode         0/8       8       0       8      2    8    8  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+     41   615.2   101.8  prefill        2/0    4000       0       2      0    2    0  1/0/0/1     2000/0/0/2000        0.0/93.8/93.8/0.0
+  42-47   717.0    11.8  decode x6      0/2       2       0       2      0    2    0  1/0/0/1     1/0/0/1              0.0/0.2/0.2/0.0
+     48   787.6    11.8  decode         0/2       2       0       2      0    2    2  1/0/0/1     1/0/0/1              0.0/0.2/0.2/0.0
+
+## --dp-prefill-max-hold-us 20000
+
+   step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done  bs/replica  in_toks/replica      stall_ms/replica
+      1     0.0    56.2  prefill        8/0    4096       0       8      0    8    0  2/2/2/2     1024/1024/1024/1024  0.0/0.0/0.0/0.0
+    2-3    56.2    12.0  decode x2      0/8       8       0       8      0    8    0  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+    4-5    80.1    12.0  decode x2      0/8       8       0       8      1    8    0  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+      6   104.0   103.2  mixed          1/8    2008       0       9      0    9    0  3/2/2/2     2002/2/2/2           0.0/93.8/93.8/93.8
+    7-8   207.3    12.2  decode x2      0/9       9       0       9      1    9    0  3/2/2/2     3/2/2/2              0.0/0.2/0.2/0.2
+      9   231.6   103.2  mixed          1/9    2009       0      10      0   10    0  3/3/2/2     3/2002/2/2           93.1/0.0/93.8/93.8
+     10   334.8   103.9  mixed         3/10    6010       0      13      0   13    0  4/3/3/3     2003/3/2002/2002     0.0/93.8/0.7/0.7
+  11-12   438.7    12.4  decode x2     0/13      13       0      13      0   13    0  4/3/3/3     4/3/3/3              0.0/0.2/0.2/0.2
+     13   463.6    12.4  decode        0/13      13       0      13      0   13    1  4/3/3/3     4/3/3/3              0.0/0.2/0.2/0.2
+  14-15   476.0    12.2  decode x2     0/12      12       0      12      0   12    0  3/3/3/3     3/3/3/3              0.0/0.0/0.0/0.0
+     16   500.4    12.2  decode        0/12      12       0      12      0   12    1  3/3/3/3     3/3/3/3              0.0/0.0/0.0/0.0
+     17   512.5    12.2  decode        0/11      11       0      11      0   11    3  3/2/3/3     3/2/3/3              0.0/0.2/0.0/0.0
+  18-39   524.7    12.0  decode x22     0/8       8       0       8      0    8    0  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+     40   787.7    12.0  decode         0/8       8       0       8      0    8    8  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+
+## --no-enable-in-flight-batching
+
+   step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done  bs/replica  in_toks/replica      stall_ms/replica
+      1     0.0    56.2  prefill        8/0    4096       0       8      0    8    0  2/2/2/2     1024/1024/1024/1024  0.0/0.0/0.0/0.0
+    2-3    56.2    12.0  decode x2      0/8       8       0       8      0    8    0  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+   4-14    80.1    12.0  decode x11     0/8       8       0       8      1    8    0  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+  15-17   211.6    12.0  decode x3      0/8       8       0       8      2    8    0  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+     18   247.5   103.2  mixed          3/8    6008       0      11      0   11    0  3/3/3/2     2002/2002/2002/2     0.0/0.0/0.0/93.8
+  19-24   350.7    12.2  decode x6     0/11      11       0      11      2   11    0  3/3/3/2     3/3/3/2              0.0/0.0/0.0/0.2
+     25   423.8    12.2  decode        0/11      11       0      11      2   11    3  3/3/3/2     3/3/3/2              0.0/0.0/0.0/0.2
+  26-39   436.0    12.0  decode x14     0/8       8       0       8      2    8    0  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+     40   603.3    12.0  decode         0/8       8       0       8      2    8    8  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+     41   615.2   101.8  prefill        2/0    4000       0       2      0    2    0  1/0/0/1     2000/0/0/2000        0.0/93.8/93.8/0.0
+  42-47   717.0    11.8  decode x6      0/2       2       0       2      0    2    0  1/0/0/1     1/0/0/1              0.0/0.2/0.2/0.0
+     48   787.6    11.8  decode         0/2       2       0       2      0    2    2  1/0/0/1     1/0/0/1              0.0/0.2/0.2/0.0
+
+## --no-enable-in-flight-batching --dp-prefill-max-hold-us 0
+
+   step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done  bs/replica  in_toks/replica      stall_ms/replica
+      1     0.0    56.2  prefill        8/0    4096       0       8      0    8    0  2/2/2/2     1024/1024/1024/1024  0.0/0.0/0.0/0.0
+    2-3    56.2    12.0  decode x2      0/8       8       0       8      0    8    0  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+      4    80.1   103.2  mixed          1/8    2008       0       9      0    9    0  3/2/2/2     2002/2/2/2           0.0/93.8/93.8/93.8
+    5-6   183.4    12.2  decode x2      0/9       9       0       9      0    9    0  3/2/2/2     3/2/2/2              0.0/0.2/0.2/0.2
+      7   207.7   103.2  mixed          1/9    2009       0      10      0   10    0  3/3/2/2     3/2002/2/2           93.1/0.0/93.8/93.8
+      8   310.9   103.2  mixed         2/10    4010       0      12      0   12    0  3/3/3/3     3/3/2002/2002        93.1/93.1/0.0/0.0
+      9   414.1   103.9  mixed         1/12    2012       0      13      0   13    0  4/3/3/3     2003/3/3/3           0.0/93.8/93.8/93.8
+     10   518.1    12.4  decode        0/13      13       0      13      0   13    0  4/3/3/3     4/3/3/3              0.0/0.2/0.2/0.2
+     11   530.5    12.4  decode        0/13      13       0      13      0   13    1  4/3/3/3     4/3/3/3              0.0/0.2/0.2/0.2
+  12-13   542.9    12.2  decode x2     0/12      12       0      12      0   12    0  3/3/3/3     3/3/3/3              0.0/0.0/0.0/0.0
+     14   567.3    12.2  decode        0/12      12       0      12      0   12    1  3/3/3/3     3/3/3/3              0.0/0.0/0.0/0.0
+     15   579.4    12.2  decode        0/11      11       0      11      0   11    2  3/2/3/3     3/2/3/3              0.0/0.2/0.0/0.0
+     16   591.6    12.2  decode         0/9       9       0       9      0    9    1  3/2/2/2     3/2/2/2              0.0/0.2/0.2/0.2
+  17-39   603.8    12.0  decode x23     0/8       8       0       8      0    8    0  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+     40   878.7    12.0  decode         0/8       8       0       8      0    8    8  2/2/2/2     2/2/2/2              0.0/0.0/0.0/0.0
+
+## totals
+
+steps pf_steps  in_tok hit_tok out_tok  queue_mean queue_max  ttft_mean ttft_max  tpot_mean  e2e_mean e2e_max  end_ms  pf_stall_ms pf_stall%  dec_stall_ms dec_stall%  flags
+   48        3   14443       0     360        65.6       335        140      437       13.4       516     615     799          281      26.9          4.87        0.2  (defaults)
+   40        4   14443       0     360        16.9      94.8       91.4      199       19.5       603     800     800          657      44.8          3.71        0.2  --dp-prefill-max-hold-us 20000
+   48        3   14443       0     360        65.6       335        140      437       13.4       516     615     799          281      26.9          4.87        0.2  --no-enable-in-flight-batching
+   40        5   14443       0     360        15.7      94.1       90.0      198       24.9       686     891     891         1030      54.8          3.71        0.2  --no-enable-in-flight-batching --dp-prefill-max-hold-us 0
+
+step: the step's number, or a range of consecutive steps that ran the same rows (xN in kind).
+t_ms: when the (first) step started. dur_ms: how long it ran (the mean over a folded range).
+kind: prefill, decode, or mixed (prompt and decode rows in one step). pf/dec: prompt rows /
+decode rows. in_tok: tokens computed, the prompt tokens and one a decode row. hit_tok: prompt
+tokens the prefix cache held for requests scheduled for the first time. out_tok: output tokens
+delivered. queued: requests waiting for their first step. run: requests running. done: requests
+finished.
+bs/replica, in_toks/replica, stall_ms/replica (DP only): each replica's rows, in_tok, and time
+stalled, idle on the slowest replica to end the step, replica 0 first.
+totals: pf_steps are steps with prompt tokens; queue (arrival to first step), ttft, tpot and e2e
+(arrival to last token) in ms over the requests; end_ms is when the last step finished. pf_stall_ms, dec_stall_ms (DP only):
+replica stalls summed over steps with prompt tokens and over decode-only steps; pf_stall%,
+dec_stall%: those over the same steps' replica time (step time times replicas). A `!` line
+reports KV preemptions. peer copies: the batches of prefix pages copied from a peer replica, one
+per destination device a step, the MiB they moved, and the mean time from a batch's submit to
+its completion.

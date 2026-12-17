@@ -103,6 +103,22 @@ register_toolchains(
     "@rules_rust//extensions/pyo3/toolchains:toolchain",
 )
 
+rules_rust_bindgen = use_extension("@rules_rs//rs:rules_rust_bindgen.bzl", "rules_rust_bindgen")
+use_repo(rules_rust_bindgen, "rules_rust_bindgen")
+
+register_toolchains("@rules_rust_bindgen//:all")
+
+single_version_override(
+    module_name = "rules_rs",
+    patch_strip = 1,
+    patches = [
+        # A path dependency outside the root workspace inherits from its own
+        # workspace's manifest, as rust_kv's crates do, which crate.from_cargo
+        # otherwise reads as having none.
+        "//bazel/public-patches:rules_rs-path-package-workspace.patch",
+    ],
+)
+
 bazel_dep(name = "rules_mypy", version = "0.41.0", dev_dependency = True)
 
 # TODO: Move back to BCR dep when 0.41.0 is published
@@ -271,6 +287,41 @@ use_repo(compat, "cc_compatibility_proxy")
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+# Vendored Gemma 4 tokenizer artifact (5.2 MB) — too large to track in git.
+# Hosted via `utils/upload-public-bazel-artifact.sh gemma4-tokenizer 2 …`,
+# which wraps the input file in a `gemma4-tokenizer.tar.gz` tarball. The
+# tarball contains just `gemma4_tokenizer.json.gz` at its root (upload was
+# run from inside the `data/` directory). `http_archive` extracts it; the
+# `genrule` in `tokenizer/crates/tokenizer-core/BUILD.bazel` copies the
+# extracted file to the crate-relative path `data/gemma4_tokenizer.json.gz`
+# so `include_bytes!` in `gemma4.rs` resolves the same way as if the file
+# were in-tree. The `tokenizer/Makefile` `data` target downloads + extracts
+# the same tarball for cargo-only builds (mammoth's Docker multistage).
+http_archive(
+    name = "gemma4_tokenizer_blob",
+    build_file_content = """exports_files(["gemma4_tokenizer.json.gz"])""",
+    sha256 = "1d63b46f96a91f190dd86d633791016f5168b59abcea324b0bbeb2776cb446f3",
+    url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/gemma4-tokenizer/2/1d63b46f96a91f190dd86d633791016f5168b59abcea324b0bbeb2776cb446f3/gemma4-tokenizer.tar.gz",
+)
+
+# Qwen3.5-9B's `tokenizer.json` (3.4 MB), hosted because `utils/lint_file_paths.py`
+# caps in-git files at 2 MB. 3.6 and 3.8 share it but for their `<model>_special.json`.
+http_archive(
+    name = "qwen35_tokenizer_blob",
+    build_file_content = """exports_files(["qwen35_tokenizer.json.gz"])""",
+    sha256 = "cbeb10a1d2f0a873a47e137c0a3d4bf95d2308b8621b57480814f2f81bf10d2e",
+    url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/qwen35-tokenizer/1/cbeb10a1d2f0a873a47e137c0a3d4bf95d2308b8621b57480814f2f81bf10d2e/qwen35-tokenizer.tar.gz",
+)
+
+# Nemotron-3.5-Lightning's `tokenizer.json` (2.7 MB), hosted because
+# `utils/lint_file_paths.py` caps in-git files at 2 MB.
+http_archive(
+    name = "nemotron_35_lightning_tokenizer_blob",
+    build_file_content = """exports_files(["nemotron_35_lightning_tokenizer.json.gz"])""",
+    sha256 = "9649a6d383b5c2ea07257f83e954485d04b4e677455037acbe1ae4ce41cf0d9d",
+    url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/nemotron-35-lightning-tokenizer/1/9649a6d383b5c2ea07257f83e954485d04b4e677455037acbe1ae4ce41cf0d9d/nemotron-35-lightning-tokenizer.tar.gz",
+)
 
 libkineto_repository = use_repo_rule("//bazel/public-patches:libkineto.bzl", "libkineto_repository")
 

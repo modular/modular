@@ -1,0 +1,40 @@
+[package]
+name = "engine-safetensors"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "Memory-mapped safetensors parser + WeightLoader."
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+hashbrown = "0.17"
+nix = { workspace = true, features = ["feature", "fs"] }
+memmap2 = "0.9"
+rayon = { workspace = true }
+serde = "1"
+serde_json = "1"
+# SHA-256 for `WeightContract::checkpoint_identity_digest` (the dKV store
+# hash's target term); already in the lock via engine-core/engine-dkv.
+sha2 = "0.10"
+smallvec = "1.13"
+thiserror = "2"
+
+[dev-dependencies]
+# Decodes the DSpark weight oracle's byte payloads.
+base64 = "0.22.1"
+
+[build-dependencies]
+engine-build-helper = { path = "../engine-build-helper" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"

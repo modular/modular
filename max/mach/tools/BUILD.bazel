@@ -1,0 +1,144 @@
+load("//bazel:api.bzl", "modular_py_binary", "modular_py_library", "modular_py_test", "requirement")
+load("//bazel:config.bzl", "TOP_LEVEL_TAG")
+load("//bazel:internal_deps.bzl", "internal_only")
+
+package(default_visibility = ["//visibility:public"])
+
+# Overlap decode-feedback helper graph builders (realize_future_tokens_inplace and the
+# spec-path helpers) — producer side of DISTINF-146. Kept as a library so the CPU smoke test
+# can import the builders without the source being owned by two targets (the
+# files-in-multiple-targets lint); `gen_overlap_helpers_bin` runs them.
+modular_py_library(
+    name = "gen_overlap_helpers_lib",
+    srcs = ["GenOverlapHelpers.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max/_artifact:overlap_helpers",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+    ],
+)
+
+# The runnable generator the docs point operators at
+# (`./bazelw run //max/mach/tools:gen_overlap_helpers -- --mefs-dir ~/mefs`).
+# GPU-only: the helper graphs compile for the accelerator the engine runs on.
+modular_py_binary(
+    name = "gen_overlap_helpers_bin",
+    srcs = ["gen_overlap_helpers_main.py"],
+    imports = ["."],
+    main = "gen_overlap_helpers_main.py",
+    tags = [
+        "gpu",
+        "manual",
+    ],
+    target_compatible_with = ["//:has_gpu"],
+    deps = [":gen_overlap_helpers_lib"],
+)
+
+# CPU smoke test for the helper graph builders: compile + export both graphs.
+modular_py_test(
+    name = "test_gen_overlap_helpers",
+    srcs = ["test_gen_overlap_helpers.py"],
+    imports = ["."],
+    shard_count = 3,
+    deps = [
+        ":gen_overlap_helpers_lib",
+        "//max/python/max/_artifact:overlap_helpers",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        requirement("numpy"),
+    ],
+)
+
+# Convenience alias matching `:gen_mef`, so the documented
+# `./bazelw run //max/mach/tools:gen_overlap_helpers -- …` resolves to the binary.
+alias(
+    name = "gen_overlap_helpers",
+    actual = ":gen_overlap_helpers_bin",
+    tags = [
+        "manual",
+        TOP_LEVEL_TAG,
+    ],
+)
+
+# Convenience aliases so gen-mef's exporters run from the tools/ package root
+# (`./bazelw run //max/mach/tools:gen_mef -- …`) without typing the per-tool
+# subpackage path. The canonical targets live in the subpackage, which the
+# open-source tree does not have.
+# `manual` keeps them out of wildcard builds; TOP_LEVEL_TAG marks them as
+# runnable entry points so the unused-target lint does not flag them.
+[
+    alias(
+        name = name,
+        actual = "//max/mach/tools/gen-mef:" + name,
+        tags = [
+            "manual",
+            TOP_LEVEL_TAG,
+        ],
+    )
+    for name in internal_only([
+        "gen_mef",
+        "gen_mef_diffusion",
+        "gen_mef_diffusion_h3",
+    ])
+]
+
+# Aggregate the tools' unit tests: `./bazelw test //max/mach/tools:tools_tests`.
+test_suite(
+    name = "tools_tests",
+    tests = [
+        ":test_gen_overlap_helpers",
+    ] + internal_only([
+        "//max/mach/tools/cluster-sim:cluster_sim_test",
+        "//max/mach/tools/decode-sim-benchmark:decode_sim_test",
+        "//max/mach/tools/deepseek-v41-weights:test_token_map",
+        "//max/mach/tools/kv-bench-compare:aggregate_test",
+        "//max/mach/tools/kv-canary-prober:exact_tests_test",
+        "//max/mach/tools/kv-canary-prober:families_test",
+        "//max/mach/tools/kv-canary-prober:gate_test",
+        "//max/mach/tools/kv-canary-prober:logs_test",
+        "//max/mach/tools/kv-profile-export:export_test",
+        "//max/mach/tools/kv-profile-export:freshness_test",
+        "//max/mach/tools/kv-safety-guards:kv_safety_guards_test",
+        "//max/mach/tools/kv-safety-guards:test_plan_smoke",
+        "//max/mach/tools/logit-dump-compare:compare_test",
+        "//max/mach/tools/serving-benchmark:benchmark_test",
+        "//max/mach/tools/gen-mef:gen_mef_cli_test",
+        "//max/mach/tools/gen-mef:gen_mef_test",
+        "//max/mach/tools/gen-mef:modulev3_export_tp1_test",
+        "//max/mach/tools/gen-mef:modulev3_export_tp2_test",
+        "//max/mach/tools/gen-mef:modulev3_export_tp8_test",
+        "//max/mach/tools/gen-mef:test_diffusion_capture",
+        "//max/mach/tools/gen-mef:test_diffusion_manifest",
+        "//max/mach/tools/gen-mef:test_gen_mef_diffusion",
+        "//max/mach/tools/gen-mef:test_random_checkpoint",
+    ]),
+)
+
+# Convenience aliases into tool packages the open-source tree does not have.
+[
+    alias(
+        name = name,
+        actual = actual,
+        tags = [
+            "manual",
+            TOP_LEVEL_TAG,
+        ],
+    )
+    for name, actual in internal_only([
+        ("generate_workload", "//max/mach/tools/offline-benchmark:generate_workload"),
+        ("benchmark_m3", "//max/mach/tools/serving-benchmark:benchmark_m3"),
+        ("cluster_sim", "//max/mach/tools/cluster-sim:cluster_sim_cli"),
+        ("decode_sim", "//max/mach/tools/decode-sim-benchmark:decode_sim"),
+        ("kv_bench_compare", "//max/mach/tools/kv-bench-compare:kv_bench_compare"),
+        ("logit_dump_compare", "//max/mach/tools/logit-dump-compare:logit_dump_compare"),
+        ("kv_canary_prober", "//max/mach/tools/kv-canary-prober:kv_canary_prober"),
+        ("kv_profile_export", "//max/mach/tools/kv-profile-export:kv_profile_export_bin"),
+    ])
+]

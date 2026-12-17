@@ -1,0 +1,21 @@
+{
+  "format": "mach-eplb-spec",
+  "version": 1,
+  "mef_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "export": {
+    "redundant_experts_per_gpu": 0
+  },
+  "ep_size": 8,
+  "redundant_experts_per_gpu": 0,
+  "slots_per_gpu": 32,
+  "max_replicas": 1,
+  "counters": true,
+  "num_layers": 4,
+  "moe_layer_indices": [
+    1,
+    2,
+    3
+  ],
+  "num_logical_experts": 256,
+  "num_experts_per_token": 8
+}

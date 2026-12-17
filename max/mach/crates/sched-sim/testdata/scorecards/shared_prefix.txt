@@ -1,0 +1,109 @@
+# shared_prefix: sessions opening with one 6,000-token system prompt, then 3 turns of 300 new and 128 out; closed loop at 8 sessions a replica
+# gemma-4-31B-it, 32 rows and 8,192 prompt tokens a step a replica
+#
+# default  (defaults)
+# ifb      --enable-in-flight-batching
+# dp-hold  --dp-prefill-max-hold-us 20000
+# p2p      --enable-dp-cross-replica-prefix-copy
+
+## throughput
+
+deploy arm       sent  tok/s/gpu   hit%  tier%  p2p_gib  pf_stall_s  pf_stall%  dec_stall_s  dec_stall%
+dp4    default    288        305   90.6      -        0        2.67       18.4         1.60         1.6
+dp4    ifb        288        305   90.6      -        0        2.67       18.4         1.60         1.6
+dp4    dp-hold    288        358   90.8      -        0        10.7       39.5         1.02         1.4
+dp4    p2p        288        329   90.8      -     15.5        1.65       12.7         1.38         1.4
+dp8    default    576        311   90.6      -        0        8.24       26.0         4.90         2.4
+dp8    ifb        576        311   90.6      -        0        8.24       26.0         4.90         2.4
+dp8    dp-hold    576        351   90.8      -        0        33.5       48.2        0.919         0.7
+dp8    p2p        576        317   90.8      -     36.1        4.82       17.7         3.95         2.0
+
+## queue (ms)
+
+deploy arm          mean     p50     p90     p99     max
+dp4    default      184    71.0     404    1500    1510
+dp4    ifb          184    71.0     404    1500    1510
+dp4    dp-hold     56.3    27.4    56.8     404     404
+dp4    p2p          203    90.9     418    1490    1510
+dp8    default      215    89.5     513    1480    1510
+dp8    ifb          215    89.5     513    1480    1510
+dp8    dp-hold     57.1    27.9    60.6     404     404
+dp8    p2p          239     130     633    1400    1510
+
+## ttft (ms)
+
+deploy arm          mean     p50     p90     p99     max
+dp4    default      284     137     764    1530    1550
+dp4    ifb          284     137     764    1530    1550
+dp4    dp-hold      139    66.1     404     764     764
+dp4    p2p          304     175     764    1540    1550
+dp8    default      323     167     764    1550    1590
+dp8    ifb          323     167     764    1550    1590
+dp8    dp-hold      144    69.8     404     764     764
+dp8    p2p          346     213     764    1460    1570
+
+## itl (ms)
+
+deploy arm          mean     p50     p90     p99     max
+dp4    default     14.5    13.9    13.9    56.1     360
+dp4    ifb         14.5    13.9    13.9    56.1     360
+dp4    dp-hold     15.8    13.9    14.2    39.8     360
+dp4    p2p         14.3    13.8    14.1    55.4     360
+dp8    default     14.7    13.8    14.2    61.0     360
+dp8    ifb         14.7    13.8    14.2    61.0     360
+dp8    dp-hold     16.5    13.9    13.9    60.3     360
+dp8    p2p         14.5    13.8    14.2    59.6     360
+
+## tpot (ms)
+
+deploy arm          mean     p50     p90     p99     max
+dp4    default     14.5    14.6    15.3    16.6    16.6
+dp4    ifb         14.5    14.6    15.3    16.6    16.6
+dp4    dp-hold     15.8    16.0    17.4    17.9    18.1
+dp4    p2p         14.3    14.3    15.3    16.6    16.6
+dp8    default     14.7    14.8    15.6    16.6    16.6
+dp8    ifb         14.7    14.8    15.6    16.6    16.6
+dp8    dp-hold     16.5    16.6    19.0    19.7    19.8
+dp8    p2p         14.5    14.4    15.3    16.6    16.6
+
+## e2e (ms)
+
+deploy arm          mean     p50     p90     p99     max
+dp4    default     2130    2010    2520    3440    3530
+dp4    ifb         2130    2010    2520    3440    3530
+dp4    dp-hold     2140    2150    2510    2520    2520
+dp4    p2p         2120    2020    2520    3220    3470
+dp8    default     2200    2080    2520    3490    3540
+dp8    ifb         2200    2080    2520    3490    3540
+dp8    dp-hold     2240    2270    2520    2550    2570
+dp8    p2p         2180    2070    2520    3280    3400
+
+latency (ms; mean and nearest-rank percentiles over the requests sent)
+- queue: from a request's arrival to the first step that carries it; ttft includes it.
+- ttft: from a request's arrival to its first output token.
+- itl: every gap between a request's output tokens, pooled.
+- tpot: each request's mean gap between its output tokens, for one with more than one.
+- e2e: from a request's arrival to its last output token.
+
+throughput and cache
+- tok/s/gpu: output tokens a second a device.
+- hit%: prompt tokens the prefix cache held at first scheduling, a peer replica's copied pages
+  included.
+- tier%: prompt tokens loaded from the host or disk tier at admission; part of hit% (- without a
+  tier).
+- p2p_gib (DP only): GiB of prefix pages copied from a peer replica.
+
+data-parallel stall (DP only)
+- pf_stall_s, dec_stall_s: replica-seconds replicas stalled, idle on the slowest replica to end a
+  step, in steps with prompt tokens / in decode-only steps.
+- pf_stall%, dec_stall%: those stalls over the same steps' replica time (step time times
+  replicas): the share of device time wasted.
+
+tier (runs with a host tier)
+- onload reqs: the requests that waited on a load from the tier.
+- onload mean and percentiles: each such request's wait, from a load's start to the poll that saw
+  it land, its loads summed.
+- onload_gib, offload_gib: GiB moved host to device and device to host over every device.
+- disk_gib: GiB the disk level read.
+
+! lines: lost requests and KV preemptions.

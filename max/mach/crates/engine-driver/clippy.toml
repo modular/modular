@@ -1,0 +1,14 @@
+# The artifact path (`src/artifact`) reads every fact from the artifact and
+# the checkpoint. The legacy boot's types stay in the shared crates until it
+# is deleted, so the artifact module refuses them by name; the registry boot
+# allows `disallowed_types` and calls `params_for_id` under a local allow.
+disallowed-types = [
+    { path = "engine_core::config::Config", reason = "the legacy boot's settings; take the shared modules' own small configs" },
+    { path = "engine_core::config::ModelParams", reason = "the registry's model; read the fact from the artifact or the checkpoint" },
+    { path = "engine_core::config::InputSlotMap", reason = "the registry's slot map; bind inputs from the decoder plan" },
+    { path = "engine_rt::executor::Executor", reason = "the legacy executor; run the graphs through ModelExecutor" },
+]
+disallowed-methods = [
+    { path = "std::process::exit", reason = "runs atexit handlers and C++ static destructors while other threads hold the GPU; call engine_core::exit_now" },
+    { path = "engine_core::model_registry::params_for_id", reason = "the model registry serves only the legacy boot" },
+]

@@ -1,0 +1,3464 @@
+{
+  "submodel": "minimax_m3_with_mtp",
+  "inputs": [
+    {
+      "index": 0,
+      "name": "input0",
+      "dtype": "DType.float32",
+      "shape": [
+        1,
+        160,
+        1501
+      ]
+    },
+    {
+      "index": 1,
+      "name": "input1",
+      "dtype": "DType.float32",
+      "shape": [
+        1,
+        160,
+        1501
+      ]
+    },
+    {
+      "index": 2,
+      "name": "input2",
+      "dtype": "DType.float32",
+      "shape": [
+        1,
+        160,
+        1501
+      ]
+    },
+    {
+      "index": 3,
+      "name": "input3",
+      "dtype": "DType.float32",
+      "shape": [
+        1,
+        160,
+        1501
+      ]
+    },
+    {
+      "index": 4,
+      "name": "input4",
+      "dtype": "DType.float32",
+      "shape": [
+        1,
+        160,
+        1501
+      ]
+    },
+    {
+      "index": 5,
+      "name": "input5",
+      "dtype": "DType.float32",
+      "shape": [
+        1,
+        160,
+        1501
+      ]
+    },
+    {
+      "index": 6,
+      "name": "input6",
+      "dtype": "DType.float32",
+      "shape": [
+        1,
+        160,
+        1501
+      ]
+    },
+    {
+      "index": 7,
+      "name": "input7",
+      "dtype": "DType.float32",
+      "shape": [
+        1,
+        160,
+        1501
+      ]
+    },
+    {
+      "index": 8,
+      "name": "input8",
+      "dtype": "DType.int64",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 9,
+      "name": "input9",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        6144
+      ]
+    },
+    {
+      "index": 10,
+      "name": "input10",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        6144
+      ]
+    },
+    {
+      "index": 11,
+      "name": "input11",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        6144
+      ]
+    },
+    {
+      "index": 12,
+      "name": "input12",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        6144
+      ]
+    },
+    {
+      "index": 13,
+      "name": "input13",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        6144
+      ]
+    },
+    {
+      "index": 14,
+      "name": "input14",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        6144
+      ]
+    },
+    {
+      "index": 15,
+      "name": "input15",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        6144
+      ]
+    },
+    {
+      "index": 16,
+      "name": "input16",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        6144
+      ]
+    },
+    {
+      "index": 17,
+      "name": "input17",
+      "dtype": "DType.int32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 18,
+      "name": "input18",
+      "dtype": "DType.int32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 19,
+      "name": "input19",
+      "dtype": "DType.int32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 20,
+      "name": "input20",
+      "dtype": "DType.int32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 21,
+      "name": "input21",
+      "dtype": "DType.int32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 22,
+      "name": "input22",
+      "dtype": "DType.int32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 23,
+      "name": "input23",
+      "dtype": "DType.int32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 24,
+      "name": "input24",
+      "dtype": "DType.int32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 25,
+      "name": "input25",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 26,
+      "name": "input26",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 27,
+      "name": "input27",
+      "dtype": "DType.int64",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 28,
+      "name": "input28",
+      "dtype": "DType.int64",
+      "shape": [
+        3
+      ]
+    },
+    {
+      "index": 29,
+      "name": "input29",
+      "dtype": "DType.uint8",
+      "shape": [
+        294387728
+      ]
+    },
+    {
+      "index": 30,
+      "name": "input30",
+      "dtype": "DType.uint8",
+      "shape": [
+        294387728
+      ]
+    },
+    {
+      "index": 31,
+      "name": "input31",
+      "dtype": "DType.uint8",
+      "shape": [
+        294387728
+      ]
+    },
+    {
+      "index": 32,
+      "name": "input32",
+      "dtype": "DType.uint8",
+      "shape": [
+        294387728
+      ]
+    },
+    {
+      "index": 33,
+      "name": "input33",
+      "dtype": "DType.uint8",
+      "shape": [
+        294387728
+      ]
+    },
+    {
+      "index": 34,
+      "name": "input34",
+      "dtype": "DType.uint8",
+      "shape": [
+        294387728
+      ]
+    },
+    {
+      "index": 35,
+      "name": "input35",
+      "dtype": "DType.uint8",
+      "shape": [
+        294387728
+      ]
+    },
+    {
+      "index": 36,
+      "name": "input36",
+      "dtype": "DType.uint8",
+      "shape": [
+        294387728
+      ]
+    },
+    {
+      "index": 37,
+      "name": "input37",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        3,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 38,
+      "name": "input38",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 39,
+      "name": "input39",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 40,
+      "name": "input40",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 41,
+      "name": "input41",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 42,
+      "name": "input42",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 43,
+      "name": "input43",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 44,
+      "name": "input44",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 45,
+      "name": "input45",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        3,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 46,
+      "name": "input46",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 47,
+      "name": "input47",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 48,
+      "name": "input48",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 49,
+      "name": "input49",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 50,
+      "name": "input50",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 51,
+      "name": "input51",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 52,
+      "name": "input52",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 53,
+      "name": "input53",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        3,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 54,
+      "name": "input54",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 55,
+      "name": "input55",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 56,
+      "name": "input56",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 57,
+      "name": "input57",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 58,
+      "name": "input58",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 59,
+      "name": "input59",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 60,
+      "name": "input60",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 61,
+      "name": "input61",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        3,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 62,
+      "name": "input62",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 63,
+      "name": "input63",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 64,
+      "name": "input64",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 65,
+      "name": "input65",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 66,
+      "name": "input66",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 67,
+      "name": "input67",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 68,
+      "name": "input68",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 69,
+      "name": "input69",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        3,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 70,
+      "name": "input70",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 71,
+      "name": "input71",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 72,
+      "name": "input72",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 73,
+      "name": "input73",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 74,
+      "name": "input74",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 75,
+      "name": "input75",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 76,
+      "name": "input76",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 77,
+      "name": "input77",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        3,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 78,
+      "name": "input78",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 79,
+      "name": "input79",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 80,
+      "name": "input80",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 81,
+      "name": "input81",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 82,
+      "name": "input82",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 83,
+      "name": "input83",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 84,
+      "name": "input84",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 85,
+      "name": "input85",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        3,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 86,
+      "name": "input86",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 87,
+      "name": "input87",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 88,
+      "name": "input88",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 89,
+      "name": "input89",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 90,
+      "name": "input90",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 91,
+      "name": "input91",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 92,
+      "name": "input92",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 93,
+      "name": "input93",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        3,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 94,
+      "name": "input94",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 95,
+      "name": "input95",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 96,
+      "name": "input96",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 97,
+      "name": "input97",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 98,
+      "name": "input98",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 99,
+      "name": "input99",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 100,
+      "name": "input100",
+      "dtype": "DType.int64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "index": 101,
+      "name": "input101",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 102,
+      "name": "input102",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 103,
+      "name": "input103",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 104,
+      "name": "input104",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 105,
+      "name": "input105",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 106,
+      "name": "input106",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 107,
+      "name": "input107",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 108,
+      "name": "input108",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 109,
+      "name": "input109",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 110,
+      "name": "input110",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 111,
+      "name": "input111",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 112,
+      "name": "input112",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 113,
+      "name": "input113",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 114,
+      "name": "input114",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 115,
+      "name": "input115",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 116,
+      "name": "input116",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 117,
+      "name": "input117",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 118,
+      "name": "input118",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 119,
+      "name": "input119",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 120,
+      "name": "input120",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 121,
+      "name": "input121",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 122,
+      "name": "input122",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 123,
+      "name": "input123",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 124,
+      "name": "input124",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 125,
+      "name": "input125",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 126,
+      "name": "input126",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 127,
+      "name": "input127",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 128,
+      "name": "input128",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 129,
+      "name": "input129",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 130,
+      "name": "input130",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 131,
+      "name": "input131",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 132,
+      "name": "input132",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 133,
+      "name": "input133",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 134,
+      "name": "input134",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 135,
+      "name": "input135",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 136,
+      "name": "input136",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 137,
+      "name": "input137",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 138,
+      "name": "input138",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 139,
+      "name": "input139",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 140,
+      "name": "input140",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 141,
+      "name": "input141",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 142,
+      "name": "input142",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 143,
+      "name": "input143",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 144,
+      "name": "input144",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 145,
+      "name": "input145",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 146,
+      "name": "input146",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 147,
+      "name": "input147",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 148,
+      "name": "input148",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 149,
+      "name": "input149",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 150,
+      "name": "input150",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 151,
+      "name": "input151",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 152,
+      "name": "input152",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 153,
+      "name": "input153",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 154,
+      "name": "input154",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 155,
+      "name": "input155",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 156,
+      "name": "input156",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 157,
+      "name": "input157",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 158,
+      "name": "input158",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 159,
+      "name": "input159",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 160,
+      "name": "input160",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 161,
+      "name": "input161",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 162,
+      "name": "input162",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 163,
+      "name": "input163",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 164,
+      "name": "input164",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 165,
+      "name": "input165",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 166,
+      "name": "input166",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 167,
+      "name": "input167",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 168,
+      "name": "input168",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 169,
+      "name": "input169",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 170,
+      "name": "input170",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 171,
+      "name": "input171",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 172,
+      "name": "input172",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 173,
+      "name": "input173",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 174,
+      "name": "input174",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 175,
+      "name": "input175",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 176,
+      "name": "input176",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 177,
+      "name": "input177",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 178,
+      "name": "input178",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 179,
+      "name": "input179",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 180,
+      "name": "input180",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 181,
+      "name": "input181",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 182,
+      "name": "input182",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 183,
+      "name": "input183",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 184,
+      "name": "input184",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 185,
+      "name": "input185",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 186,
+      "name": "input186",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 187,
+      "name": "input187",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 188,
+      "name": "input188",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 189,
+      "name": "input189",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 190,
+      "name": "input190",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 191,
+      "name": "input191",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 192,
+      "name": "input192",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 193,
+      "name": "input193",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 194,
+      "name": "input194",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 195,
+      "name": "input195",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 196,
+      "name": "input196",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 197,
+      "name": "input197",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 198,
+      "name": "input198",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 199,
+      "name": "input199",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 200,
+      "name": "input200",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 201,
+      "name": "input201",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 202,
+      "name": "input202",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 203,
+      "name": "input203",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 204,
+      "name": "input204",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 205,
+      "name": "input205",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 206,
+      "name": "input206",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 207,
+      "name": "input207",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 208,
+      "name": "input208",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 209,
+      "name": "input209",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 210,
+      "name": "input210",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 211,
+      "name": "input211",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 212,
+      "name": "input212",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 213,
+      "name": "input213",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 214,
+      "name": "input214",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 215,
+      "name": "input215",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 216,
+      "name": "input216",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 217,
+      "name": "input217",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 218,
+      "name": "input218",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 219,
+      "name": "input219",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 220,
+      "name": "input220",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 221,
+      "name": "input221",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        57,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 222,
+      "name": "input222",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 223,
+      "name": "input223",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 224,
+      "name": "input224",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 225,
+      "name": "input225",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 226,
+      "name": "input226",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 227,
+      "name": "input227",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 228,
+      "name": "input228",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 229,
+      "name": "input229",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 230,
+      "name": "input230",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 231,
+      "name": "input231",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 232,
+      "name": "input232",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 233,
+      "name": "input233",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 234,
+      "name": "input234",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 235,
+      "name": "input235",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 236,
+      "name": "input236",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 237,
+      "name": "input237",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 238,
+      "name": "input238",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 239,
+      "name": "input239",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 240,
+      "name": "input240",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 241,
+      "name": "input241",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 242,
+      "name": "input242",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 243,
+      "name": "input243",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 244,
+      "name": "input244",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 245,
+      "name": "input245",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 246,
+      "name": "input246",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 247,
+      "name": "input247",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 248,
+      "name": "input248",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 249,
+      "name": "input249",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 250,
+      "name": "input250",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 251,
+      "name": "input251",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 252,
+      "name": "input252",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 253,
+      "name": "input253",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 254,
+      "name": "input254",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 255,
+      "name": "input255",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 256,
+      "name": "input256",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 257,
+      "name": "input257",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 258,
+      "name": "input258",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 259,
+      "name": "input259",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 260,
+      "name": "input260",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 261,
+      "name": "input261",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 262,
+      "name": "input262",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 263,
+      "name": "input263",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 264,
+      "name": "input264",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 265,
+      "name": "input265",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 266,
+      "name": "input266",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 267,
+      "name": "input267",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 268,
+      "name": "input268",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 269,
+      "name": "input269",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 270,
+      "name": "input270",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 271,
+      "name": "input271",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 272,
+      "name": "input272",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 273,
+      "name": "input273",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 274,
+      "name": "input274",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 275,
+      "name": "input275",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 276,
+      "name": "input276",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 277,
+      "name": "input277",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 278,
+      "name": "input278",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 279,
+      "name": "input279",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 280,
+      "name": "input280",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 281,
+      "name": "input281",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 282,
+      "name": "input282",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 283,
+      "name": "input283",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 284,
+      "name": "input284",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 285,
+      "name": "input285",
+      "dtype": "DType.float8_e4m3fn",
+      "shape": [
+        null,
+        2,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 286,
+      "name": "input286",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 287,
+      "name": "input287",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 288,
+      "name": "input288",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 289,
+      "name": "input289",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 290,
+      "name": "input290",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 291,
+      "name": "input291",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 292,
+      "name": "input292",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 293,
+      "name": "input293",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 294,
+      "name": "input294",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 295,
+      "name": "input295",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 296,
+      "name": "input296",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 297,
+      "name": "input297",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 298,
+      "name": "input298",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 299,
+      "name": "input299",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 300,
+      "name": "input300",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 301,
+      "name": "input301",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 302,
+      "name": "input302",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 303,
+      "name": "input303",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 304,
+      "name": "input304",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 305,
+      "name": "input305",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 306,
+      "name": "input306",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 307,
+      "name": "input307",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 308,
+      "name": "input308",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 309,
+      "name": "input309",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 310,
+      "name": "input310",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 311,
+      "name": "input311",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 312,
+      "name": "input312",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 313,
+      "name": "input313",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 314,
+      "name": "input314",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 315,
+      "name": "input315",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 316,
+      "name": "input316",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 317,
+      "name": "input317",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 318,
+      "name": "input318",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 319,
+      "name": "input319",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 320,
+      "name": "input320",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 321,
+      "name": "input321",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 322,
+      "name": "input322",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 323,
+      "name": "input323",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 324,
+      "name": "input324",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 325,
+      "name": "input325",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 326,
+      "name": "input326",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 327,
+      "name": "input327",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 328,
+      "name": "input328",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 329,
+      "name": "input329",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 330,
+      "name": "input330",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 331,
+      "name": "input331",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 332,
+      "name": "input332",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 333,
+      "name": "input333",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 334,
+      "name": "input334",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 335,
+      "name": "input335",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 336,
+      "name": "input336",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 337,
+      "name": "input337",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 338,
+      "name": "input338",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 339,
+      "name": "input339",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 340,
+      "name": "input340",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 341,
+      "name": "input341",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 342,
+      "name": "input342",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 343,
+      "name": "input343",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 344,
+      "name": "input344",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 345,
+      "name": "input345",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 346,
+      "name": "input346",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 347,
+      "name": "input347",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 348,
+      "name": "input348",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 349,
+      "name": "input349",
+      "dtype": "DType.bfloat16",
+      "shape": [
+        null,
+        1,
+        1,
+        128,
+        1,
+        128
+      ]
+    },
+    {
+      "index": 350,
+      "name": "input350",
+      "dtype": "DType.uint32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 351,
+      "name": "input351",
+      "dtype": "DType.uint32",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 352,
+      "name": "input352",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 353,
+      "name": "input353",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 354,
+      "name": "input354",
+      "dtype": "DType.int64",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 355,
+      "name": "input355",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 356,
+      "name": "input356",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 357,
+      "name": "input357",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 358,
+      "name": "input358",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 359,
+      "name": "input359",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 360,
+      "name": "input360",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 361,
+      "name": "input361",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 362,
+      "name": "input362",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 363,
+      "name": "input363",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 364,
+      "name": "input364",
+      "dtype": "DType.uint32",
+      "shape": [
+        1
+      ]
+    },
+    {
+      "index": 365,
+      "name": "input365",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 366,
+      "name": "input366",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 367,
+      "name": "input367",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 368,
+      "name": "input368",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 369,
+      "name": "input369",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 370,
+      "name": "input370",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 371,
+      "name": "input371",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 372,
+      "name": "input372",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 373,
+      "name": "input373",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 374,
+      "name": "input374",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 375,
+      "name": "input375",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 376,
+      "name": "input376",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 377,
+      "name": "input377",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 378,
+      "name": "input378",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 379,
+      "name": "input379",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 380,
+      "name": "input380",
+      "dtype": "DType.int32",
+      "shape": [
+        1600
+      ]
+    },
+    {
+      "index": 381,
+      "name": "input381",
+      "dtype": "DType.uint64",
+      "shape": [
+        8
+      ]
+    },
+    {
+      "index": 382,
+      "name": "input382",
+      "dtype": "DType.uint64",
+      "shape": [
+        8
+      ]
+    },
+    {
+      "index": 383,
+      "name": "input383",
+      "dtype": "DType.uint64",
+      "shape": [
+        8
+      ]
+    },
+    {
+      "index": 384,
+      "name": "input384",
+      "dtype": "DType.uint64",
+      "shape": [
+        8
+      ]
+    },
+    {
+      "index": 385,
+      "name": "input385",
+      "dtype": "DType.uint64",
+      "shape": [
+        8
+      ]
+    },
+    {
+      "index": 386,
+      "name": "input386",
+      "dtype": "DType.uint64",
+      "shape": [
+        8
+      ]
+    },
+    {
+      "index": 387,
+      "name": "input387",
+      "dtype": "DType.int64",
+      "shape": [
+        null,
+        null
+      ]
+    },
+    {
+      "index": 388,
+      "name": "input388",
+      "dtype": "DType.float32",
+      "shape": [
+        null,
+        null,
+        200064
+      ]
+    },
+    {
+      "index": 389,
+      "name": "input389",
+      "dtype": "DType.uint64",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 390,
+      "name": "input390",
+      "dtype": "DType.float32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 391,
+      "name": "input391",
+      "dtype": "DType.int64",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 392,
+      "name": "input392",
+      "dtype": "DType.int64",
+      "shape": []
+    },
+    {
+      "index": 393,
+      "name": "input393",
+      "dtype": "DType.float32",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 394,
+      "name": "input394",
+      "dtype": "DType.float32",
+      "shape": []
+    },
+    {
+      "index": 395,
+      "name": "input395",
+      "dtype": "DType.bool",
+      "shape": [
+        null
+      ]
+    },
+    {
+      "index": 396,
+      "name": "input396",
+      "dtype": "DType.int32",
+      "shape": [
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "index": 397,
+      "name": "input397",
+      "dtype": "DType.int64",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "index": 398,
+      "name": "input398",
+      "dtype": "DType.int32",
+      "shape": [
+        null,
+        null,
+        null
+      ]
+    }
+  ]
+}

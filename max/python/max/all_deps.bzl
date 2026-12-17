@@ -1,6 +1,5 @@
 """Lists all of the MAX Python API subtargets"""
 
-load("//bazel:internal_deps.bzl", "internal_only")
 load("//max/python/max/pipelines/architectures:all_arches.bzl", "ALL_ARCHITECTURES")
 
 ALL_MAX_PYTHON_DEPS = ALL_ARCHITECTURES + [
@@ -37,8 +36,6 @@ ALL_MAX_PYTHON_DEPS = ALL_ARCHITECTURES + [
     "//max/python/max/serve",
     "//max/python/max/serve/mocks",
     "//max/python/max/serve/telemetry:serve_run",
-    "//max/python/max/support",
-] + internal_only([
-    # Public once the export carries //tokenizer.
     "//max/python/max/serve/fast_tokenizer",
-])
+    "//max/python/max/support",
+]

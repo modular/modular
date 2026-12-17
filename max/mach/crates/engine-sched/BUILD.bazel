@@ -1,0 +1,1211 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel:internal_deps.bzl", "MINIMAX_M3_TEST_DATA", "MINIMAX_M3_TEST_ENV")
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test_per_process")
+
+package(default_visibility = ["//max/mach:__subpackages__"])
+
+# Re-export non-bazel sources (Cargo.toml, testdata, ...) so the
+# find_unreferenced_files lint still sees them; this subpackage hides them
+# from the parent workspace's exports_files glob.
+exports_files(glob(["**/*"]))
+
+_DATA = []
+
+# Every file in the crate: the fixtures and data its code and tests embed
+# or read, and the sources some tests inspect.
+filegroup(
+    name = "crate_files",
+    srcs = glob(
+        ["**/*"],
+        exclude = ["BUILD.bazel"],
+    ),
+)
+
+rust_library(
+    name = "engine-sched",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = [
+            "src/main.rs",
+            "src/bin/**",
+        ],
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    version = "0.1.0",
+    deps = [
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# The tests run as cargo-nextest runs them in CI: a process per test. Their
+# CARGO_MANIFEST_DIR is /proc/self/cwd/<package>, which resolves to the
+# execroot while rustc runs and to the runfiles root while the test runs, so
+# a fixture path works both for include_bytes! and for a run-time read; that
+# is Linux-only.
+rust_test_per_process(
+    name = "engine-sched_test",
+    compile_data = [":crate_files"] + _DATA,
+    crate = ":engine-sched",
+    crate_features = [
+        "test-util",
+    ],
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {"CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name()},
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//formatspec/crates/formatspec",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "activate_bench",
+    srcs = ["tests/activate_bench.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/activate_bench.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "clock_seam_test",
+    srcs = ["tests/clock_seam_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/clock_seam_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "cold_warm_prefix_step_parity_test",
+    srcs = ["tests/cold_warm_prefix_step_parity_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/cold_warm_prefix_step_parity_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "construct_count_test",
+    srcs = ["tests/construct_count_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/construct_count_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "construct_phases_test",
+    srcs = ["tests/construct_phases_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/construct_phases_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "decode_step_bench",
+    srcs = ["tests/decode_step_bench.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/decode_step_bench.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "default_scheduling_policy_test",
+    srcs = ["tests/default_scheduling_policy_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/default_scheduling_policy_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "dkv_peer_writeback_metrics_test",
+    srcs = ["tests/dkv_peer_writeback_metrics_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/dkv_peer_writeback_metrics_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "extend_oom_unified_test",
+    srcs = ["tests/extend_oom_unified_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/extend_oom_unified_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "formatspec_seam_test",
+    srcs = ["tests/formatspec_seam_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/formatspec_seam_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "formatspec_xgrammar_test",
+    srcs = ["tests/formatspec_xgrammar_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/formatspec_xgrammar_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "grammar_memory_accounting",
+    srcs = ["tests/grammar_memory_accounting.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/grammar_memory_accounting.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "grammar_step_bench",
+    srcs = ["tests/grammar_step_bench.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/grammar_step_bench.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "grammar_value_entry_masks",
+    srcs = ["tests/grammar_value_entry_masks.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/grammar_value_entry_masks.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "import_reservation_grammar_test",
+    srcs = ["tests/import_reservation_grammar_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/import_reservation_grammar_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "incremental_output_reserve_test",
+    srcs = ["tests/incremental_output_reserve_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/incremental_output_reserve_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "long_chat_step_bench",
+    srcs = ["tests/long_chat_step_bench.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/long_chat_step_bench.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "kv_reserve_metrics_test",
+    srcs = ["tests/kv_reserve_metrics_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/kv_reserve_metrics_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "launch_handoff_bench",
+    srcs = ["tests/launch_handoff_bench.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/launch_handoff_bench.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "prefix_cache_load_metrics_test",
+    srcs = ["tests/prefix_cache_load_metrics_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/prefix_cache_load_metrics_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "prefix_hit_reporting_test",
+    srcs = ["tests/prefix_hit_reporting_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/prefix_hit_reporting_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "request_prefix_coverage_test",
+    srcs = ["tests/request_prefix_coverage_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/request_prefix_coverage_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "requests_test",
+    srcs = ["tests/requests_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/requests_test.rs",
+    data = [":crate_files"] + _DATA,
+    edition = "2024",
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "scheduler_test",
+    srcs = ["tests/scheduler_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/scheduler_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "sim_prefix_tail_decode_test",
+    srcs = ["tests/sim_prefix_tail_decode_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/sim_prefix_tail_decode_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "spec_plan_metrics_test",
+    srcs = ["tests/spec_plan_metrics_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/spec_plan_metrics_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "spec_width_metrics_test",
+    srcs = ["tests/spec_width_metrics_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/spec_width_metrics_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "@crates//:prometheus",
+        "@crates//:smallvec",
+        "@crates//:tokio",
+    ],
+)
+
+rust_test_per_process(
+    name = "spec_executed_width_metrics_test",
+    srcs = ["tests/spec_executed_width_metrics_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/spec_executed_width_metrics_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "@crates//:prometheus",
+        "@crates//:smallvec",
+        "@crates//:tokio",
+    ],
+)
+
+rust_test_per_process(
+    name = "unified_kv_metrics_test",
+    srcs = ["tests/unified_kv_metrics_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/unified_kv_metrics_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "unified_kv_sched_test",
+    srcs = ["tests/unified_kv_sched_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/unified_kv_sched_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "vocab_fingerprint_test",
+    srcs = ["tests/vocab_fingerprint_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "test-util",
+    ],
+    crate_root = "tests/vocab_fingerprint_test.rs",
+    data = [
+        ":crate_files",
+    ] + MINIMAX_M3_TEST_DATA + _DATA,
+    edition = "2024",
+    env = MINIMAX_M3_TEST_ENV,
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-sched",
+        "//formatspec/crates/formatspec",
+        "//formatspec/crates/formatspec-engine",
+        "//formatspec/crates/formatspec-xgrammar",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        "//tokenizer/crates/tokenizer-models",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)

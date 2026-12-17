@@ -1,0 +1,165 @@
+{
+  "max_revision": "502e1373ab5e4aab01174f0fddef6fe63e93d77f",
+  "adjacent_uint8_bf16_bound": 0.01953125,
+  "numpy": "2.3.5",
+  "raw_atol": 0.0005,
+  "image_atol": 0.01953125,
+  "video_atol": 0.015625,
+  "normalized_gate_enforced": true,
+  "rtol": 0,
+  "torch": "2.10.0+cu128",
+  "cases": [
+    {
+      "name": "image",
+      "image": true,
+      "source_thwc": [
+        1,
+        35,
+        42,
+        3
+      ],
+      "target_hw": [
+        28,
+        28
+      ],
+      "grid_thw": [
+        1,
+        2,
+        2
+      ],
+      "raw": {
+        "count": 2352,
+        "different": 774,
+        "max_abs": 3.0517578125e-05,
+        "worst_pair": [
+          132.52621459960938,
+          132.52618408203125
+        ],
+        "nonzero_quantiles": [
+          7.62939453125e-06,
+          3.0517578125e-05,
+          3.0517578125e-05,
+          3.0517578125e-05
+        ],
+        "quantiles": [
+          0.0,
+          1.52587890625e-05,
+          3.0517578125e-05,
+          3.0517578125e-05
+        ]
+      },
+      "normalized": {
+        "count": 4704,
+        "different": 0,
+        "max_abs": 0.0,
+        "worst_pair": [
+          -0.98828125,
+          -0.98828125
+        ],
+        "nonzero_quantiles": [],
+        "quantiles": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "uint8": {
+        "count": 2352,
+        "different": 0,
+        "max_abs": 0.0,
+        "worst_pair": [
+          55.0,
+          55.0
+        ],
+        "nonzero_quantiles": [],
+        "quantiles": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "input.u8": {
+        "file": "image.input.u8",
+        "sha256": "f5a3e8471df2fcc5b6f7295401ed52dd8bf7765ebde548de9a43751eb6ddd7f3"
+      },
+      "resize.f32": {
+        "file": "image.resize.f32",
+        "sha256": "c2d9364473c8443db83c1408ce0081b94582b048cf43cdf80ee6b7e1d51055bf"
+      },
+      "pixels.f32": {
+        "file": "image.pixels.f32",
+        "sha256": "e668b8d97d9afd8b4a39e3506cd7b90f831de1b738068275085bc85c5b1a6a03"
+      }
+    },
+    {
+      "name": "video",
+      "image": false,
+      "source_thwc": [
+        2,
+        35,
+        42,
+        3
+      ],
+      "target_hw": [
+        28,
+        28
+      ],
+      "grid_thw": [
+        1,
+        2,
+        2
+      ],
+      "raw": {
+        "count": 4704,
+        "different": 1563,
+        "max_abs": 3.0517578125e-05,
+        "worst_pair": [
+          132.52621459960938,
+          132.52618408203125
+        ],
+        "nonzero_quantiles": [
+          7.62939453125e-06,
+          3.0517578125e-05,
+          3.0517578125e-05,
+          3.0517578125e-05
+        ],
+        "quantiles": [
+          0.0,
+          1.52587890625e-05,
+          3.0517578125e-05,
+          3.0517578125e-05
+        ]
+      },
+      "normalized": {
+        "count": 4704,
+        "different": 0,
+        "max_abs": 0.0,
+        "worst_pair": [
+          -0.984375,
+          -0.984375
+        ],
+        "nonzero_quantiles": [],
+        "quantiles": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "input.u8": {
+        "file": "video.input.u8",
+        "sha256": "2a294dc2ed1a1c34ea3db514e8c75cb6728509ac8d544aa7c80e5bd6a2b78d6d"
+      },
+      "resize.f32": {
+        "file": "video.resize.f32",
+        "sha256": "ca5175a9502d8780528c60cd9dd1e082f1a0df075f18f8acddfad2d5d81c9d00"
+      },
+      "pixels.f32": {
+        "file": "video.pixels.f32",
+        "sha256": "03968a39bdb8c644940edca82d56171674e3af320ea05f5ca9a5ba9b51b34c4c"
+      }
+    }
+  ]
+}
