@@ -19,8 +19,10 @@
 
 #include "llvm/ADT/ScopeExit.h"
 
+#include <chrono>
 #include <cstring>
 #include <dlfcn.h>
+#include <thread>
 #include <vector>
 
 // Extend test-cases per-plugin beyond the common ones in PluginTest.cpp
@@ -226,6 +228,96 @@ TEST_F(DriverPluginQueueTest, VecAdd) {
 
   for (size_t i = 0; i < length; i++)
     EXPECT_EQ(outHost[i], static_cast<float>(i) + 2.0f);
+}
+
+// A kernel's writes to pinned memory are visible to the host once it loads the
+// value of a queue signal enqueued after the kernel, without a sync. A gate
+// holds the kernel back so the case also shows the signal waits for it.
+TEST_F(DriverPluginQueueTest, QueueSignalPublishesKernelWrites) {
+  M_driver_runtime_bundle_t bundle = nullptr;
+  M_driver_function_t func = nullptr;
+  ASSERT_NO_FATAL_FAILURE(loadTestKernel(contexts[0], &bundle, &func));
+  auto unload = llvm::scope_exit([&]() {
+    function_unload(contexts[0], func);
+    bundle_unload(contexts[0], bundle);
+  });
+
+  constexpr size_t length = 1024;
+  constexpr size_t bufSize = length * sizeof(float);
+  std::vector<float> inHostA(length), inHostB(length, 2.0f);
+  for (size_t i = 0; i < length; i++)
+    inHostA[i] = static_cast<float>(i);
+
+  M_driver_memory_t inDevA = nullptr, inDevB = nullptr, outPinned = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], bufSize, &inDevA));
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], bufSize, &inDevB));
+  ASSERT_SUCCESS(memory_alloc_pinned(contexts[0], bufSize, &outPinned));
+  auto memCleanup = llvm::scope_exit([&]() {
+    memory_free_pinned(contexts[0], outPinned);
+    memory_free_sync(contexts[0], inDevB);
+    memory_free_sync(contexts[0], inDevA);
+  });
+  void *outHostAddress = nullptr;
+  ASSERT_SUCCESS(memory_property(
+      outPinned, M_DRIVER_MEMORY_PROPERTY_HOST_ADDRESS, &outHostAddress));
+  // The device writes it while the host polls, so the host must reread it.
+  auto *outHost = static_cast<volatile float *>(outHostAddress);
+  for (size_t i = 0; i < length; i++)
+    outHost[i] = 0.0f;
+
+  M_driver_memory_view toViewA{inDevA, /*offset=*/0, bufSize};
+  ASSERT_SUCCESS(queue_copy_to_device(queues[0], &toViewA, inHostA.data()));
+  M_driver_memory_view toViewB{inDevB, /*offset=*/0, bufSize};
+  ASSERT_SUCCESS(queue_copy_to_device(queues[0], &toViewB, inHostB.data()));
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+
+  M_driver_flag_t gate = nullptr, timeline = nullptr;
+  ASSERT_SUCCESS(flag_create(contexts[0], &gate));
+  ASSERT_SUCCESS(flag_create(contexts[0], &timeline));
+  auto flagCleanup = llvm::scope_exit([&]() {
+    (void)flag_signal(gate, 1);
+    EXPECT_SUCCESS(queue_synchronize(queues[0]));
+    EXPECT_SUCCESS(flag_destroy(contexts[0], timeline));
+    EXPECT_SUCCESS(flag_destroy(contexts[0], gate));
+  });
+  ASSERT_SUCCESS(
+      queue_wait_flag(queues[0], gate, 1, M_DRIVER_FLAG_CONDITION_GEQ));
+
+  void *outPtr = nullptr, *inPtrA = nullptr, *inPtrB = nullptr;
+  ASSERT_SUCCESS(
+      memory_property(outPinned, M_DRIVER_MEMORY_PROPERTY_ADDRESS, &outPtr));
+  ASSERT_SUCCESS(
+      memory_property(inDevA, M_DRIVER_MEMORY_PROPERTY_ADDRESS, &inPtrA));
+  ASSERT_SUCCESS(
+      memory_property(inDevB, M_DRIVER_MEMORY_PROPERTY_ADDRESS, &inPtrB));
+  void *args[] = {&inPtrA, &inPtrB, &outPtr, (void *)&length};
+  uint64_t argSizes[] = {sizeof(void *), sizeof(void *), sizeof(void *),
+                         sizeof(length)};
+  constexpr uint32_t blockDim = 32;
+  M_driver_queue_execute_config_t config{};
+  config.mode = M_DRIVER_QUEUE_EXECUTE_MODE_GPU;
+  config.config.gpu = {.grid = {length / blockDim, 1, 1},
+                       .block = {blockDim, 1, 1},
+                       .shared_mem_bytes = 0,
+                       .attributes = nullptr,
+                       .num_attributes = 0};
+  ASSERT_SUCCESS(queue_execute(queues[0], func, &config, args, argSizes, 4));
+  ASSERT_SUCCESS(queue_signal_flag(queues[0], timeline, 1));
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  uint64_t value = 1;
+  ASSERT_SUCCESS(flag_load(timeline, &value));
+  EXPECT_EQ(value, 0u) << "the signal landed before the gated kernel ran";
+  EXPECT_EQ(outHost[0], 0.0f) << "the kernel ran before the gate opened";
+
+  ASSERT_SUCCESS(flag_signal(gate, 1));
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  do {
+    ASSERT_SUCCESS(flag_load(timeline, &value));
+  } while (value < 1 && std::chrono::steady_clock::now() < deadline);
+  ASSERT_EQ(value, 1u) << "the signal did not land";
+  for (size_t i = 0; i < length; i++)
+    ASSERT_EQ(outHost[i], static_cast<float>(i) + 2.0f) << "index " << i;
 }
 
 TEST_F(DriverPluginDeviceTest, ReportsFlagConditions) {

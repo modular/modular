@@ -60,6 +60,7 @@
   HIP_FN(hipStreamDestroy)                                                     \
   HIP_FN(hipStreamSynchronize)                                                 \
   HIP_FN(hipStreamWaitValue64)                                                 \
+  HIP_FN(hipStreamWriteValue64)                                                \
   HIP_FN(hipLaunchHostFunc)                                                    \
   HIP_FN(hipMemcpyAsync)                                                       \
   HIP_FN(hipMemcpyPeerAsync)                                                   \

@@ -14,7 +14,7 @@
 // The completion-flag entry points shared by the CUDA and HIP plugins. The
 // including file first includes its plugin's Context.h, Memory.h and Queue.h,
 // which supply M_driver_context::allocPinned/freePinned, M_driver_memory and
-// M_driver_queue::{kFlagConditions,waitFlag}.
+// M_driver_queue::{kFlagConditions,waitFlag,signalFlag}.
 
 #include "HAL/M_driver_api.h"
 #include "Target/lib/Support/PinnedSlotFlag.h"
@@ -85,6 +85,14 @@ M_driver_queue_wait_flag(M_driver_queue_t queue, M_driver_flag_t flag,
   if (condition == 0 || (condition & (condition - 1)) != 0)
     return M_DRIVER_STATUS_INVALID_ARG;
   return queue->waitFlag(flag, value, condition);
+}
+
+M_driver_status_t M_driver_queue_signal_flag(M_driver_queue_t queue,
+                                             M_driver_flag_t flag,
+                                             uint64_t value) {
+  if (M_driver_status_t status = checkArgs(queue, flag))
+    return status;
+  return queue->signalFlag(flag, value);
 }
 
 M_driver_status_t M_driver_flag_reset(M_driver_flag_t flag) {

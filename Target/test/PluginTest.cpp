@@ -1581,14 +1581,17 @@ struct FlagApi {
   M_driver_flag_load_func_ptr_t load;
   M_driver_flag_conditions_func_ptr_t conditions;
   M_driver_queue_wait_flag_func_ptr_t wait;
+  M_driver_queue_signal_flag_func_ptr_t queueSignal;
   M_driver_flag_reset_func_ptr_t reset;
   M_driver_flag_device_address_func_ptr_t device_address;
 
   bool hasCore() const {
-    return create && destroy && signal && load && conditions && wait;
+    return create && destroy && signal && load && conditions && wait &&
+           queueSignal;
   }
   bool hasAnyCore() const {
-    return create || destroy || signal || load || conditions || wait;
+    return create || destroy || signal || load || conditions || wait ||
+           queueSignal;
   }
   bool hasReset() const { return reset != nullptr; }
   bool hasAddress() const { return device_address != nullptr; }
@@ -1605,6 +1608,8 @@ FlagApi loadFlagApi(void *soHandle) {
                                                  "M_driver_flag_conditions"),
       (M_driver_queue_wait_flag_func_ptr_t)dlsym(soHandle,
                                                  "M_driver_queue_wait_flag"),
+      (M_driver_queue_signal_flag_func_ptr_t)dlsym(
+          soHandle, "M_driver_queue_signal_flag"),
       (M_driver_flag_reset_func_ptr_t)dlsym(soHandle, "M_driver_flag_reset"),
       (M_driver_flag_device_address_func_ptr_t)dlsym(
           soHandle, "M_driver_flag_device_address")};
@@ -1656,6 +1661,107 @@ struct DriverPluginFlagTest : DriverPluginQueueTest {
     ASSERT_TRUE(completesWithin(contexts[0], gated))
         << "the signal did not release the wait";
     ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  }
+
+  // Whether `flag` reaches at least `value` within `timeout`. Polls so that a
+  // signal that never lands fails the case instead of hanging the suite.
+  bool loadReachesWithin(
+      M_driver_flag_t flag, uint64_t value,
+      std::chrono::milliseconds timeout = std::chrono::seconds(10)) {
+    auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (true) {
+      uint64_t current = 0;
+      if (M_driver_status_t loadStatus = flags.load(flag, &current)) {
+        EXPECT_SUCCESS(loadStatus);
+        return false;
+      }
+      if (current >= value)
+        return true;
+      if (std::chrono::steady_clock::now() >= deadline)
+        return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+
+  // Holds `signaler`, a queue of `signalerContext`, at a host-signaled gate,
+  // queues a signal of `timeline` to 1 behind it, and expects `waiter`, a
+  // queue of `waiterContext`, to run work behind its wait on `timeline` only
+  // once the gate opens. `contexts[0]` owns `timeline`.
+  void expectQueueSignalReleasesQueueWait(M_driver_context_t signalerContext,
+                                          M_driver_queue_t signaler,
+                                          M_driver_context_t waiterContext,
+                                          M_driver_queue_t waiter) {
+    M_driver_flag_t gate = nullptr, timeline = nullptr;
+    ASSERT_SUCCESS(flags.create(signalerContext, &gate));
+    ASSERT_SUCCESS(flags.create(contexts[0], &timeline));
+    auto destroyFlags = llvm::scope_exit([&] {
+      EXPECT_SUCCESS(flags.destroy(contexts[0], timeline));
+      EXPECT_SUCCESS(flags.destroy(signalerContext, gate));
+    });
+    M_driver_event_t reached = nullptr, gated = nullptr;
+    ASSERT_SUCCESS(
+        event_create(waiterContext, M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &reached));
+    ASSERT_SUCCESS(
+        event_create(waiterContext, M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &gated));
+    auto destroyEvents = llvm::scope_exit([&] {
+      EXPECT_SUCCESS(event_destroy(waiterContext, gated));
+      EXPECT_SUCCESS(event_destroy(waiterContext, reached));
+    });
+
+    ASSERT_SUCCESS(flags.wait(signaler, gate, 1, M_DRIVER_FLAG_CONDITION_GEQ));
+    // On an early ASSERT, open the gate and drain the signal before the flags
+    // go, so the test fails instead of hangs.
+    auto release = llvm::scope_exit([&] {
+      (void)flags.signal(gate, 1);
+      (void)queue_synchronize(signaler);
+    });
+    M_driver_status_t signalStatus = flags.queueSignal(signaler, timeline, 1);
+    if (signalStatus == M_DRIVER_STATUS_UNSUPPORTED &&
+        signalerContext != contexts[0])
+      GTEST_SKIP() << "plugin does not support signals from another context";
+    ASSERT_SUCCESS(signalStatus);
+
+    ASSERT_SUCCESS(queue_record_event(waiter, reached));
+    M_driver_status_t waitStatus =
+        flags.wait(waiter, timeline, 1, M_DRIVER_FLAG_CONDITION_GEQ);
+    if (waitStatus == M_DRIVER_STATUS_UNSUPPORTED &&
+        waiterContext != contexts[0])
+      GTEST_SKIP() << "plugin does not support waits from another context";
+    ASSERT_SUCCESS(waitStatus);
+    ASSERT_SUCCESS(queue_record_event(waiter, gated));
+
+    ASSERT_TRUE(completesWithin(waiterContext, reached))
+        << "the waiting queue did not reach the wait";
+    EXPECT_TRUE(stillPendingAfter(waiterContext, gated));
+    uint64_t value = 1;
+    ASSERT_SUCCESS(flags.load(timeline, &value));
+    EXPECT_EQ(value, 0u) << "the queue signaled before its earlier work";
+
+    ASSERT_SUCCESS(flags.signal(gate, 1));
+    ASSERT_TRUE(completesWithin(waiterContext, gated))
+        << "the queue signal did not release the other queue's wait";
+    ASSERT_SUCCESS(queue_synchronize(waiter));
+    ASSERT_SUCCESS(queue_synchronize(signaler));
+  }
+
+  // A queue of another context: on the second device when there is one, and
+  // otherwise on a second context of the first device. When `ownsContext` is
+  // set, the caller destroys the queue and the context.
+  void otherContextQueue(M_driver_context_t *other, M_driver_queue_t *queue,
+                         bool *ownsContext) {
+    *ownsContext = contexts.size() < 2;
+    if (!*ownsContext) {
+      *other = contexts[1];
+      *queue = queues[1];
+      return;
+    }
+    ASSERT_SUCCESS(context_create(devices[0], other));
+    M_driver_status_t queueStatus = queue_create(*other, queue);
+    if (queueStatus != M_DRIVER_STATUS_SUCCESS) {
+      EXPECT_SUCCESS(context_destroy(*other));
+      *other = nullptr;
+      ASSERT_SUCCESS(queueStatus);
+    }
   }
 
   FlagApi flags;
@@ -1830,6 +1936,101 @@ TEST_F(DriverPluginFlagTest, SetMemoryAndFillDoNotBlockOnPendingWait) {
   EXPECT_SUCCESS(flags.destroy(contexts[0], flag));
 }
 
+// A queue signal waits for the work enqueued before it: here a wait on a
+// host-signaled gate.
+TEST_F(DriverPluginFlagTest, QueueSignalWaitsForEarlierWork) {
+  M_driver_flag_t gate = nullptr, timeline = nullptr;
+  ASSERT_SUCCESS(flags.create(contexts[0], &gate));
+  ASSERT_SUCCESS(flags.create(contexts[0], &timeline));
+  M_driver_event_t reached = nullptr;
+  ASSERT_SUCCESS(
+      event_create(contexts[0], M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &reached));
+  auto cleanup = llvm::scope_exit([&] {
+    EXPECT_SUCCESS(event_destroy(contexts[0], reached));
+    EXPECT_SUCCESS(flags.destroy(contexts[0], timeline));
+    EXPECT_SUCCESS(flags.destroy(contexts[0], gate));
+  });
+
+  ASSERT_SUCCESS(queue_record_event(queues[0], reached));
+  ASSERT_SUCCESS(flags.wait(queues[0], gate, 1, M_DRIVER_FLAG_CONDITION_GEQ));
+  auto release = llvm::scope_exit([&] {
+    (void)flags.signal(gate, 1);
+    (void)queue_synchronize(queues[0]);
+  });
+  ASSERT_SUCCESS(flags.queueSignal(queues[0], timeline, 1));
+  ASSERT_TRUE(completesWithin(contexts[0], reached))
+      << "the queue did not reach the wait";
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  uint64_t value = 1;
+  ASSERT_SUCCESS(flags.load(timeline, &value));
+  EXPECT_EQ(value, 0u) << "the queue signaled before its earlier work";
+
+  ASSERT_SUCCESS(flags.signal(gate, 1));
+  EXPECT_TRUE(loadReachesWithin(timeline, 1))
+      << "the queue signal did not land";
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  ASSERT_SUCCESS(flags.load(timeline, &value));
+  EXPECT_EQ(value, 1u);
+}
+
+// One flag per queue works as a timeline: each signal raises it.
+TEST_F(DriverPluginFlagTest, QueueSignalAdvancesTimeline) {
+  M_driver_flag_t timeline = nullptr;
+  ASSERT_SUCCESS(flags.create(contexts[0], &timeline));
+  for (uint64_t step = 1; step <= 3; ++step)
+    ASSERT_SUCCESS(flags.queueSignal(queues[0], timeline, step));
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  uint64_t value = 0;
+  ASSERT_SUCCESS(flags.load(timeline, &value));
+  EXPECT_EQ(value, 3u);
+  // A satisfied wait passes on a flag that a queue signaled.
+  ASSERT_SUCCESS(
+      flags.wait(queues[0], timeline, 3, M_DRIVER_FLAG_CONDITION_GEQ));
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  EXPECT_SUCCESS(flags.destroy(contexts[0], timeline));
+}
+
+TEST_F(DriverPluginFlagTest, QueueSignalReleasesWaitInSameContext) {
+  if (maxQueuesPerContext(devices[0]) < 2)
+    GTEST_SKIP() << "plugin allows one queue per context";
+  M_driver_queue_t waiter = nullptr;
+  ASSERT_SUCCESS(queue_create(contexts[0], &waiter));
+  auto destroyQueue = llvm::scope_exit(
+      [&] { EXPECT_SUCCESS(queue_destroy(contexts[0], waiter)); });
+  expectQueueSignalReleasesQueueWait(contexts[0], queues[0], contexts[0],
+                                     waiter);
+}
+
+// The flag's own context signals and another context waits.
+TEST_F(DriverPluginFlagTest, QueueSignalReleasesWaitInOtherContext) {
+  M_driver_context_t other = nullptr;
+  M_driver_queue_t waiter = nullptr;
+  bool ownsContext = false;
+  ASSERT_NO_FATAL_FAILURE(otherContextQueue(&other, &waiter, &ownsContext));
+  auto cleanup = llvm::scope_exit([&] {
+    if (!ownsContext)
+      return;
+    EXPECT_SUCCESS(queue_destroy(other, waiter));
+    EXPECT_SUCCESS(context_destroy(other));
+  });
+  expectQueueSignalReleasesQueueWait(contexts[0], queues[0], other, waiter);
+}
+
+// Another context signals the flag and the flag's own context waits.
+TEST_F(DriverPluginFlagTest, QueueSignalFromOtherContextReleasesWait) {
+  M_driver_context_t other = nullptr;
+  M_driver_queue_t signaler = nullptr;
+  bool ownsContext = false;
+  ASSERT_NO_FATAL_FAILURE(otherContextQueue(&other, &signaler, &ownsContext));
+  auto cleanup = llvm::scope_exit([&] {
+    if (!ownsContext)
+      return;
+    EXPECT_SUCCESS(queue_destroy(other, signaler));
+    EXPECT_SUCCESS(context_destroy(other));
+  });
+  expectQueueSignalReleasesQueueWait(other, signaler, contexts[0], queues[0]);
+}
+
 TEST_F(DriverPluginFlagTest, FlagNullArgs) {
   M_driver_flag_t flag = nullptr;
   EXPECT_EQ(flags.create(contexts[0], nullptr), M_DRIVER_STATUS_INVALID_ARG);
@@ -1846,6 +2047,9 @@ TEST_F(DriverPluginFlagTest, FlagNullArgs) {
   EXPECT_EQ(flags.wait(nullptr, flag, 1, M_DRIVER_FLAG_CONDITION_GEQ),
             M_DRIVER_STATUS_BAD_QUEUE);
   EXPECT_EQ(flags.wait(queues[0], nullptr, 1, M_DRIVER_FLAG_CONDITION_GEQ),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(flags.queueSignal(nullptr, flag, 1), M_DRIVER_STATUS_BAD_QUEUE);
+  EXPECT_EQ(flags.queueSignal(queues[0], nullptr, 1),
             M_DRIVER_STATUS_INVALID_ARG);
   if (flags.hasReset())
     EXPECT_EQ(flags.reset(nullptr), M_DRIVER_STATUS_INVALID_ARG);

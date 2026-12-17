@@ -726,6 +726,38 @@ M_driver_queue::waitFlag(M_driver_flag_t flag, uint64_t value,
   return M_DRIVER_STATUS_SUCCESS;
 }
 
+M_driver_status_t M_driver_queue::signalFlag(M_driver_flag_t flag,
+                                             uint64_t value) {
+  // The command buffer retains the event, so a later reset or destroy cannot
+  // free it. A reset after this call leaves the signal on the old event.
+  NS::SharedPtr<MTL::SharedEvent> event = flag->currentEvent();
+  if (value < event->signaledValue())
+    return M_DRIVER_STATUS_INVALID_ARG;
+
+  NS::SharedPtr<NS::AutoreleasePool> autoreleasePool =
+      NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+
+  std::lock_guard<std::mutex> lock(mMutex);
+
+  MTL::CommandBuffer *cmdBuffer = mCommandQueue->commandBuffer();
+  if (cmdBuffer == nullptr)
+    return context->device->driver->status.create(
+        "Failed to create command buffer for queue_signal_flag");
+
+  // Donated waits + the fence wait gather everything committed before us.
+  encodeDonatedWaits(cmdBuffer);
+  MTL::BlitCommandEncoder *blit = cmdBuffer->blitCommandEncoder();
+  if (blit == nullptr)
+    return context->device->driver->status.create(
+        "Failed to create blit encoder for queue_signal_flag");
+  blit->waitForFence(mOrderingFence.get());
+  blit->endEncoding();
+  cmdBuffer->encodeSignalEvent(event.get(), value);
+  commitWithTimeline(cmdBuffer);
+  mCommitSeq += 1;
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
 M_driver_status_t M_driver_queue_create(M_driver_context_t context,
                                         M_driver_queue_t *queue) {
   if (M_driver_status_t status = checkArgs(context, queue))
@@ -848,6 +880,14 @@ M_driver_queue_wait_flag(M_driver_queue_t queue, M_driver_flag_t flag,
   if (condition == 0 || (condition & (condition - 1)) != 0)
     return M_DRIVER_STATUS_INVALID_ARG;
   return queue->waitFlag(flag, value, condition);
+}
+
+M_driver_status_t M_driver_queue_signal_flag(M_driver_queue_t queue,
+                                             M_driver_flag_t flag,
+                                             uint64_t value) {
+  if (M_driver_status_t status = checkArgs(queue, flag))
+    return status;
+  return queue->signalFlag(flag, value);
 }
 
 M_driver_status_t M_driver_queue_synchronize(M_driver_queue_t queue) {

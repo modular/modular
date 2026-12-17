@@ -426,6 +426,37 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             message="plugin does not export completion flags",
         )
 
+    def signal_flag(mut self, flag: FlagHandle, value: UInt64) raises HALError:
+        """Enqueues a write of `value` to `flag`. Runs after all previous
+        Stream ops, and a host load or a wait that sees `value` also sees
+        their writes.
+
+        Args:
+            flag: The flag to set, created by this stream's plugin. Only this
+                stream signals it.
+            value: The new value, not lower than an earlier one. Keep it below
+                2^63: HIP compares flag values as signed.
+
+        Raises:
+            `STATUS_UNKNOWN_SYMBOL` if the stream's plugin has no completion
+            flags, or the plugin's error if it refuses the signal.
+        """
+        _comptime_assert_known_static_target[Self.target]()
+        comptime if Self.HALExtensions.has[RawPluginCompletionFlag]():
+            if case .some(flags) = try_extension[RawPluginCompletionFlag](
+                self.extensions()
+            ):
+                self._chain_wait()
+                flags.queue_signal(
+                    self._queue._raw[], self._queue._handle, flag, value
+                )
+                self._chain_signal()
+                return
+        raise HALError(
+            STATUS_UNKNOWN_SYMBOL,
+            message="plugin does not export completion flags",
+        )
+
     def record_event[
         flags: EventFlags = EVENT_FLAG_NONE,
     ](mut self) raises HALError -> Event[flags]:
