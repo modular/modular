@@ -107,6 +107,8 @@
 /Mojo/python/ @modular/mojo-tooling
 /Mojo/stdlib/ @modular/stdlib
 /Mojo/stdlib/std/runtime @modular/mojo-compiler
+/Mojo/stdlib/std/utils/coord.mojo @modular/hardware-abstractions
+/Mojo/stdlib/test/utils/test_coord.mojo @modular/hardware-abstractions
 /Mojo/test/ @modular/mojo-compiler
 /Mojo/test/mojo-debug/ @modular/mojo-tooling @modular/mojo-compiler
 /Mojo/test/mojo-jupyter/ @modular/mojo-tooling
@@ -139,26 +141,26 @@
 /Mojo/**/ToolCommon @modular/mojo-compiler @modular/mojo-tooling
 /max/BUILD.bazel @modular/sdlc
 /max/contrib/ @modular/max-sdk
-/max/mojo/max/__init__.mojo @modular/stdlib @modular/kernels @copilot-pull-request-reviewer @modular/driver
+/max/mojo/max/__init__.mojo @modular/hardware-abstractions @modular/kernels @copilot-pull-request-reviewer @modular/driver
 /max/mojo/max/_category_.json @modular/mojo-docs
-/max/mojo/max/BUILD.bazel @modular/stdlib
-/max/mojo/max/REVIEW.md @modular/stdlib
-/max/mojo/max/DESIGN_PRINCIPLES.md @modular/stdlib
-/max/mojo/max/algorithm/ @modular/stdlib @modular/hardware-abstractions @copilot-pull-request-reviewer
-/max/mojo/max/benchmark/ @modular/stdlib @copilot-pull-request-reviewer
-/max/mojo/max/gpu/ @modular/stdlib @modular/hardware-abstractions @copilot-pull-request-reviewer
-/max/mojo/max/gpu/host @modular/stdlib @modular/kernels @modular/driver @copilot-pull-request-reviewer
-/max/mojo/max/runtime @modular/stdlib @modular/mojo-compiler @copilot-pull-request-reviewer
-/max/mojo/max/_plugin/ @modular/stdlib @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/max/BUILD.bazel @modular/hardware-abstractions
+/max/mojo/max/REVIEW.md @modular/hardware-abstractions
+/max/mojo/max/DESIGN_PRINCIPLES.md @modular/hardware-abstractions
+/max/mojo/max/algorithm/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/max/benchmark/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/max/gpu/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/max/gpu/host @modular/hardware-abstractions @modular/kernels @modular/driver @copilot-pull-request-reviewer
+/max/mojo/max/runtime @modular/hardware-abstractions @modular/mojo-compiler @copilot-pull-request-reviewer
+/max/mojo/max/_plugin/ @modular/hardware-abstractions @copilot-pull-request-reviewer
 /max/mojo/max/_driver/ @modular/driver
-/max/mojo/test/atomic/ @modular/stdlib @copilot-pull-request-reviewer
-/max/mojo/test/algorithm/ @modular/stdlib @modular/hardware-abstractions @copilot-pull-request-reviewer
-/max/mojo/test/asyncrt/ @modular/stdlib @modular/kernels @modular/runtime @copilot-pull-request-reviewer
-/max/mojo/test/benchmark/ @modular/stdlib @copilot-pull-request-reviewer
-/max/mojo/test/compile/ @modular/stdlib @copilot-pull-request-reviewer
-/max/mojo/test/gpu/ @modular/stdlib @modular/hardware-abstractions @copilot-pull-request-reviewer
-/max/mojo/test/math/ @modular/stdlib @copilot-pull-request-reviewer
-/max/mojo/test/runtime/ @modular/stdlib @copilot-pull-request-reviewer
+/max/mojo/test/atomic/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/test/algorithm/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/test/asyncrt/ @modular/hardware-abstractions @modular/kernels @modular/runtime @copilot-pull-request-reviewer
+/max/mojo/test/benchmark/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/test/compile/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/test/gpu/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/test/math/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/test/runtime/ @modular/hardware-abstractions @copilot-pull-request-reviewer
 /max/include/ @modular/GraphExecution
 /max/kernels @modular/kernels @copilot-pull-request-reviewer
 /max/kernels/benchmarks/autotune @modular/max-sdk @modular/kernels @copilot-pull-request-reviewer
