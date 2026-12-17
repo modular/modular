@@ -470,6 +470,24 @@ async def test_the_mach_worker_gets_the_capture_flag_as_given(
 
 
 @pytest.mark.asyncio
+async def test_the_mach_worker_does_not_capture_a_synthesized_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_llama_arch(monkeypatch)
+    _install_mach(monkeypatch)
+    args = PipelineArgs(
+        model_path="some-org/some-llm",
+        runtime=PipelineRuntimeConfig(experimental_device_graph_synthesis=True),
+    )
+    pipeline = await all_pipelines.build_pipeline(
+        args, mach_artifact=Path("/exported/model.m"), engine="mach"
+    )
+    assert isinstance(pipeline, CommonTextGenPipeline)
+    assert isinstance(pipeline.model, _StubModelWorker)
+    assert pipeline.model.config.runtime.device_graph_capture is False
+
+
+@pytest.mark.asyncio
 async def test_build_pipeline_boots_the_artifact_max_serve_exported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
