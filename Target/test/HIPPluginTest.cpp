@@ -63,6 +63,22 @@ TEST_F(DriverPluginDeviceTest, HostUnifiedPropertyIsImplemented) {
   }
 }
 
+// HALDeviceContext builds the PCI bus id from these codes.
+TEST_F(DriverPluginDeviceTest, PciLocationAttributesAreMapped) {
+  constexpr int32_t kPciBusId = 33;
+  constexpr int32_t kPciDeviceId = 34;
+  constexpr int32_t kPciDomainId = 50;
+  for (M_driver_device_t device : devices) {
+    int32_t domain = -1, bus = -1, slot = -1;
+    ASSERT_SUCCESS(device_attribute(device, kPciDomainId, &domain));
+    ASSERT_SUCCESS(device_attribute(device, kPciBusId, &bus));
+    ASSERT_SUCCESS(device_attribute(device, kPciDeviceId, &slot));
+    EXPECT_GE(domain, 0);
+    EXPECT_TRUE(bus >= 0 && bus <= 0xff) << "bus " << bus;
+    EXPECT_TRUE(slot >= 0 && slot <= 0x1f) << "device " << slot;
+  }
+}
+
 TEST_F(DriverPluginContextTest, BundleLoadIncompatibleFileType) {
   std::string fileType("ptx");
   M_driver_static_bundle badBundle{.mapped_data = {.data = "fake", .size = 4},

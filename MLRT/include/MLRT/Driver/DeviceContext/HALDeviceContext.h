@@ -160,6 +160,8 @@ public:
   /// Queries a numeric device attribute. `attr` is forwarded to the plugin as
   /// a CUDA-style `CUdevice_attribute` code; non-CUDA plugins translate it.
   ErrorOr<int> getAttribute(Attribute attr) const;
+  /// Returns the PCI address in the legacy backend's form. CUDA and HIP only.
+  ErrorOr<std::string> getPciBusId() const;
   /// Memory held by device-graph pools. The HAL backend does not support
   /// device graphs, so no graph pool ever exists and both counters are zero.
   ErrorOr<GraphMemInfo> getGraphMemoryInfo() const { return GraphMemInfo(); }

@@ -424,15 +424,6 @@ size_t M_DriverDevicePciBusId(const M_DriverDevice *device, char *buffer,
     fail(M_DRIVER_INVALID_ARGUMENT, "device is null");
     return 0;
   }
-#if MODULAR_HAL_DEVICE_CONTEXT
-  // The HAL shim has no PCI bus id query, so the caller reads the reason and
-  // falls back to another placement hint.
-  (void)buffer;
-  (void)capacity;
-  fail(M_DRIVER_NOT_SUPPORTED, "M_DriverDevicePciBusId is not available in a "
-                               "HAL device context build");
-  return 0;
-#else
   ErrorOr<std::string> busId = contextOf(*device).device().getPciBusId();
   if (busId.isError()) {
     fail(busId, "M_DriverDevicePciBusId");
@@ -440,7 +431,6 @@ size_t M_DriverDevicePciBusId(const M_DriverDevice *device, char *buffer,
   }
   return copyOutDeviceString("M_DriverDevicePciBusId", busId.get(), buffer,
                              capacity);
-#endif
 }
 
 M_DriverStatus M_DriverDeviceUuid(const M_DriverDevice *device,

@@ -291,12 +291,12 @@ M_DRIVER_API size_t M_DriverDeviceModelName(const M_DriverDevice *device,
 /// Writes the device's PCI bus ID to `buffer` (e.g. `"0000:65:00.0"`), the
 /// identity a caller uses to look the device up in the host's topology -- for
 /// example to read its NUMA node from sysfs before pinning host memory. The
-/// spelling is the vendor's: HIP writes a four digit lowercase domain, while
-/// NVIDIA's comes from NVML, so normalize before comparing across vendors.
+/// spelling is the vendor's: HIP writes a four digit lowercase domain, NVIDIA
+/// an eight digit uppercase one, so normalize before comparing across vendors.
 ///
 /// Returns the size the identity needs including the NUL terminator, or 0 when
-/// the backend cannot report it (the query needs NVML on NVIDIA): read
-/// `M_DriverLastErrorMessage` to tell the two apart.
+/// the device has no PCI address (such as the CPU device) or the legacy NVIDIA
+/// build lacks NVML; `M_DriverLastErrorMessage` then says which.
 M_DRIVER_API size_t M_DriverDevicePciBusId(const M_DriverDevice *device,
                                            char *buffer, size_t capacity);
 

@@ -35,6 +35,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <atomic>
+#include <cstdio>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -312,6 +313,40 @@ ErrorOr<int> Device::getAttribute(Attribute attr) const {
           &value, mojoCtx_, static_cast<int32_t>(attr)))
     return takeError(err);
   return static_cast<int>(value);
+}
+
+ErrorOr<std::string> Device::getPciBusId() const {
+  if (isVirtual())
+    return virtualDeviceError("getPciBusId");
+  if (api_ != cudaAPI && api_ != hipAPI)
+    return Error(llvm::Twine("PCI bus address not available for ") + api_ +
+                 " devices");
+
+  // CUDA codes kept out of `Device::Attribute`, which mirrors the legacy enum.
+  constexpr int32_t kPciDomainId = 50;
+  constexpr int32_t kPciBusId = 33;
+  constexpr int32_t kPciDeviceId = 34;
+  int32_t domain = 0;
+  int32_t bus = 0;
+  int32_t slot = 0;
+  for (auto [code, out] :
+       {std::pair{kPciDomainId, &domain}, std::pair{kPciBusId, &bus},
+        std::pair{kPciDeviceId, &slot}})
+    if (const char *err =
+            MojoHAL_DeviceContext_getAttribute(out, mojoCtx_, code))
+      return takeError(err);
+
+  // Callers compare the string exactly, so keep each legacy backend's form.
+  char busId[32];
+  if (api_ == cudaAPI)
+    snprintf(busId, sizeof(busId), "%08X:%02X:%02X.0",
+             static_cast<unsigned>(domain), static_cast<unsigned>(bus),
+             static_cast<unsigned>(slot));
+  else
+    snprintf(busId, sizeof(busId), "%04x:%02x:%02x.0",
+             static_cast<unsigned>(domain), static_cast<unsigned>(bus),
+             static_cast<unsigned>(slot));
+  return std::string(busId);
 }
 
 ErrorOr<Device::AllocationRange> Device::allocationRange(void *) const {

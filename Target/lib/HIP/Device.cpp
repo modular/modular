@@ -133,6 +133,12 @@ static hipDeviceAttribute_t cudaToHipAttribute(int32_t cudaAttr) {
     return hipDeviceAttributeMaxSharedMemoryPerBlock;
   case 16: // CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT
     return hipDeviceAttributeMultiprocessorCount;
+  case 33: // CU_DEVICE_ATTRIBUTE_PCI_BUS_ID
+    return hipDeviceAttributePciBusId;
+  case 34: // CU_DEVICE_ATTRIBUTE_PCI_DEVICE_ID
+    return hipDeviceAttributePciDeviceId;
+  case 50: // CU_DEVICE_ATTRIBUTE_PCI_DOMAIN_ID
+    return hipDeviceAttributePciDomainID;
   case 75: // CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR
     return hipDeviceAttributeComputeCapabilityMajor;
   case 76: // CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR

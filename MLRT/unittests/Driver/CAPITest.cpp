@@ -38,6 +38,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <optional>
+#include <regex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -264,14 +265,40 @@ TEST(DriverCApi, PciBusIdIsEitherReportedOrExplained) {
   DeviceHandle accelerator;
   ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, accelerator.receive()),
             M_DRIVER_OK);
+  char api[32] = {};
+  ASSERT_GT(M_DriverDeviceApi(accelerator.get(), api, sizeof(api)), 1u);
+  const bool isCuda = std::strcmp(api, "cuda") == 0;
+  const bool isHip = std::strcmp(api, "hip") == 0;
+
   needed = M_DriverDevicePciBusId(accelerator.get(), busId, sizeof(busId));
-  if (needed == 0) {
-    // A backend without NVML cannot answer; that must come with a reason.
+  if (!isCuda && !isHip) {
+    EXPECT_EQ(needed, 0u) << api << " reported " << busId;
     EXPECT_FALSE(lastError().empty());
-    GTEST_SKIP() << "this backend cannot report a PCI bus id: " << lastError();
+    return;
   }
-  EXPECT_GT(needed, 1u);
+  const std::string reason = lastError();
+  if (!MODULAR_HAL_DEVICE_CONTEXT && isCuda && needed == 0 &&
+      (reason.find("NVML") != std::string::npos ||
+       reason.find("nvidia-ml") != std::string::npos))
+    GTEST_SKIP() << "the legacy CUDA build needs NVML: " << reason;
+  ASSERT_GT(needed, 1u) << api << ": " << reason;
   EXPECT_EQ(std::strlen(busId) + 1, needed);
+
+  // Callers compare the string exactly, so each vendor keeps its legacy form.
+  const std::regex spelling(isCuda ? "[0-9A-F]{8}:[0-9A-F]{2}:[0-9A-F]{2}\\.0"
+                                   : "[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\\.0");
+  EXPECT_TRUE(std::regex_match(busId, spelling)) << api << ": " << busId;
+
+  // The regex cannot catch a swapped bus and device number; sysfs can.
+  unsigned domain = 0, bus = 0, slot = 0;
+  ASSERT_EQ(std::sscanf(busId, "%x:%x:%x.0", &domain, &bus, &slot), 3) << busId;
+  if (access("/sys/bus/pci/devices", F_OK) == 0) {
+    char sysfsPath[64];
+    std::snprintf(sysfsPath, sizeof(sysfsPath),
+                  "/sys/bus/pci/devices/%04x:%02x:%02x.0", domain, bus, slot);
+    EXPECT_EQ(access(sysfsPath, F_OK), 0)
+        << busId << " is not a PCI device on this host";
+  }
 }
 
 TEST(DriverCApi, CpuDeviceHasNoUuid) {
