@@ -27,6 +27,7 @@ from max.nn.common_layers.moe import MoEGate
 from max.nn.common_layers.quant_linear import QuantizedMLP
 from max.nn.common_layers.quant_moe import TensorParallelMoE
 from max.nn.common_layers.quant_tensor import NVFP4Tensor, QuantAwareTensor
+from max.nn.kernels import moe_create_indices, moe_expert_ffn
 from max.nn.quant_config import QuantConfig
 from max.nn.sequential import ModuleList
 from max.tensor import Tensor, default_device, default_dtype, defaults
@@ -175,6 +176,54 @@ class Gemma4MoE(TensorParallelMoE):
         if self.mesh.num_devices == 1:
             return [down]
         return [*down.shard(-1, self.mesh).local_shards]
+
+    def _routed_experts(
+        self,
+        x: Tensor,
+        router_idx: Tensor,
+        router_weight: Tensor,
+        gate_up: QuantAwareTensor,
+        down: QuantAwareTensor,
+    ) -> Tensor:
+        """Routes one device's tokens through its expert weights.
+
+        The BF16 checkpoint's experts run as one ``moe.expert.ffn`` op, which
+        a backend can replace with its own kernel. Quantized experts take the
+        grouped-matmul path.
+        """
+        if not isinstance(self.experts, Gemma4StackedExperts):
+            return super()._routed_experts(
+                x, router_idx, router_weight, gate_up, down
+            )
+        assert isinstance(gate_up, Tensor) and isinstance(down, Tensor)
+        (
+            token_expert_order,
+            expert_start_indices,
+            restore_token_order,
+            expert_ids,
+            expert_usage_stats,
+        ) = moe_create_indices(
+            F.cast(F.reshape(router_idx, [-1]), DType.int32), self.num_experts
+        )
+        permuted_states = F.gather(
+            x,
+            F.cast(
+                token_expert_order // self.num_experts_per_token, DType.int32
+            ),
+            axis=0,
+        )
+        expert_out = moe_expert_ffn(
+            permuted_states,
+            gate_up,
+            down,
+            expert_start_indices,
+            expert_ids,
+            expert_usage_stats,
+            activation=self.activation,
+        )
+        return self._combine_expert_outputs(
+            expert_out, restore_token_order, router_weight, x.dtype
+        )
 
     def forward(self, x: Tensor) -> Tensor:
         """Routes ``x`` and runs the experts over its pre-expert norm.

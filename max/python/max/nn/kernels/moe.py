@@ -28,6 +28,7 @@ from max.nn._graph_ops import moe_create_indices as _moe_create_indices
 from max.nn._graph_ops import (
     moe_create_indices_packed as _moe_create_indices_packed,
 )
+from max.nn._graph_ops import moe_expert_ffn as _moe_expert_ffn
 from max.nn._graph_ops import moe_finalize as _moe_finalize
 from max.nn._graph_ops import (
     moe_router_group_limited as _moe_router_group_limited,
@@ -178,6 +179,7 @@ def moe_finalize_rule(
 
 
 moe_finalize = F.functional(_moe_finalize, rule=moe_finalize_rule)
+moe_expert_ffn = F.functional(_moe_expert_ffn)
 
 
 def fused_silu_rule(
@@ -319,6 +321,7 @@ __all__ = [
     "mixed_gemv_epilogue",
     "moe_create_indices",
     "moe_create_indices_packed",
+    "moe_expert_ffn",
     "moe_finalize",
     "moe_router_group_limited",
     "moe_router_softmax_single_group",

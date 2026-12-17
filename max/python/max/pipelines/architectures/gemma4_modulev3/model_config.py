@@ -953,6 +953,42 @@ class Gemma4ForConditionalGenerationConfig(
         return (text_config.hidden_size, DType.bfloat16)
 
 
+def check_moe_tensor_parallel_split(
+    text: Gemma4TextConfig, n_devices: int
+) -> None:
+    """Raises if the routed experts can't split evenly over ``n_devices``.
+
+    Each device takes a whole number of every expert's NVFP4 scale blocks.
+    BF16 experts run as ``moe.expert.ffn``, whose stock GPU kernel reads each
+    device's ``moe_dim`` in 8-element vectors.
+
+    Args:
+        text: The text model's configuration.
+        n_devices: The number of tensor-parallel devices.
+
+    Raises:
+        ValueError: If ``moe_intermediate_size`` doesn't split into whole
+            blocks per device.
+    """
+    if not text.enable_moe_block:
+        return
+    block = 1
+    quant_config = text.quant_config
+    if quant_config is None:
+        block = 8
+    elif quant_config.is_nvfp4:
+        block_size = quant_config.weight_scale.block_size
+        assert block_size is not None
+        block = block_size[1]
+    if text.moe_intermediate_size % (n_devices * block):
+        raise ValueError(
+            f"Gemma4 ModuleV3 tensor parallelism over {n_devices} devices"
+            f" requires moe_intermediate_size"
+            f" ({text.moe_intermediate_size}) to split into multiples of"
+            f" {block} per device"
+        )
+
+
 @dataclass(kw_only=True)
 class Gemma4Config(Gemma4ForConditionalGenerationConfig, DeploymentConfig):
     """Keeps raw keys for quantization, then assigns weights to their roles."""
@@ -997,23 +1033,7 @@ class Gemma4Config(Gemma4ForConditionalGenerationConfig, DeploymentConfig):
                 "to divide, or be a multiple of, both local and global KV "
                 "head counts"
             )
-        if not text.enable_moe_block:
-            return
-        # Each device takes a whole number of every expert's NVFP4 scale
-        # blocks.
-        block = 1
-        quant_config = text.quant_config
-        if quant_config is not None and quant_config.is_nvfp4:
-            block_size = quant_config.weight_scale.block_size
-            assert block_size is not None
-            block = block_size[1]
-        if text.moe_intermediate_size % (n_devices * block):
-            raise ValueError(
-                f"Gemma4 ModuleV3 tensor parallelism over {n_devices} devices"
-                f" requires moe_intermediate_size"
-                f" ({text.moe_intermediate_size}) to split into multiples of"
-                f" {block} per device"
-            )
+        check_moe_tensor_parallel_split(text, n_devices)
 
     def apply_runtime(self, runtime: ModuleRuntime) -> Self:
         """Binds the deployment mesh used to construct the decoder."""

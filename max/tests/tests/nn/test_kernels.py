@@ -26,15 +26,17 @@ from unittest import mock
 
 import pytest
 from max.dtype import DType
-from max.graph import DeviceRef, Graph, TensorType, ops
+from max.graph import DeviceRef, Graph, TensorType, TensorValue, ops
 from max.nn._graph_ops import (
     _fp6_format_code,
     _moe_sigmoid_gemv_group_limited_router_unsupported,
     block_scaled_preshuffle_grouped_scale_4d,
     grouped_dynamic_block_scaled_matmul_amd,
     learnable_2d_interp_pos_emb,
+    moe_expert_ffn,
     moe_topk_router,
 )
+from max.nn.activation import GatedActivation
 
 
 @pytest.mark.parametrize(
@@ -615,3 +617,324 @@ def test_topk_router_leaves_other_backends_limits_to_their_kernels(
 ) -> None:
     """A shape past the stock GPU kernel's limits builds for another backend."""
     _topk_router_on(api, "", 1024, 8)
+
+
+_FFN_GPU = DeviceRef.GPU(0)
+# Every operand gets a distinct type, so a test can tell swapped operands apart
+# by type alone.
+_FFN_EXPERTS, _FFN_HIDDEN, _FFN_MOE_DIM = 8, 64, 16
+
+
+def _ffn_types(
+    *, bias: bool = False, finalize: bool = False
+) -> dict[str, TensorType]:
+    types = {
+        "hidden_states": TensorType(
+            DType.bfloat16, ("rows", _FFN_HIDDEN), device=_FFN_GPU
+        ),
+        "w_gate_up": TensorType(
+            DType.bfloat16,
+            (_FFN_EXPERTS, 2 * _FFN_MOE_DIM, _FFN_HIDDEN),
+            device=_FFN_GPU,
+        ),
+        "w_down": TensorType(
+            DType.bfloat16,
+            (_FFN_EXPERTS, _FFN_HIDDEN, _FFN_MOE_DIM),
+            device=_FFN_GPU,
+        ),
+        "expert_start_indices": TensorType(
+            DType.uint32, (_FFN_EXPERTS + 1,), device=_FFN_GPU
+        ),
+        "expert_ids": TensorType(DType.int32, (_FFN_EXPERTS,), device=_FFN_GPU),
+        "expert_usage_stats": TensorType(
+            DType.uint32, (2,), device=DeviceRef.CPU()
+        ),
+    }
+    if bias:
+        types["gate_up_bias"] = TensorType(
+            DType.bfloat16, (_FFN_EXPERTS, 2 * _FFN_MOE_DIM), device=_FFN_GPU
+        )
+        types["down_bias"] = TensorType(
+            DType.bfloat16, (_FFN_EXPERTS, _FFN_HIDDEN), device=_FFN_GPU
+        )
+    if finalize:
+        types["restore_token_order"] = TensorType(
+            DType.uint32, ("rows",), device=_FFN_GPU
+        )
+        types["router_weight"] = TensorType(
+            DType.float32, ("tokens", 4), device=_FFN_GPU
+        )
+    return types
+
+
+def _expert_ffn_custom_call(
+    types: dict[str, TensorType], **kwargs: Any
+) -> tuple[mock.MagicMock, TensorType]:
+    """Builds ``moe_expert_ffn`` from graph inputs of ``types`` and returns
+    its ``ops.custom`` call and output type."""
+    with (
+        mock.patch.object(ops, "custom", wraps=ops.custom) as custom,
+        Graph("moe_expert_ffn", input_types=list(types.values())) as graph,
+    ):
+        values = dict(zip(types, (v.tensor for v in graph.inputs), strict=True))
+        out = moe_expert_ffn(
+            values["hidden_states"],
+            values["w_gate_up"],
+            values["w_down"],
+            values["expert_start_indices"],
+            values["expert_ids"],
+            values["expert_usage_stats"],
+            gate_up_bias=values.get("gate_up_bias"),
+            down_bias=values.get("down_bias"),
+            restore_token_order=values.get("restore_token_order"),
+            router_weight=values.get("router_weight"),
+            **kwargs,
+        )
+        return custom, out.type
+
+
+@pytest.mark.parametrize(
+    "bias, finalize, name",
+    [
+        (False, False, "moe.expert.ffn"),
+        (True, False, "moe.expert.ffn.bias"),
+        (False, True, "moe.expert.ffn.finalize"),
+        (True, True, "moe.expert.ffn.bias.finalize"),
+    ],
+)
+def test_expert_ffn_emits_one_op(bias: bool, finalize: bool, name: str) -> None:
+    types = _ffn_types(bias=bias, finalize=finalize)
+    custom, out_type = _expert_ffn_custom_call(types)
+    custom.assert_called_once()
+    assert custom.call_args.args == (name,)
+    # The kernel reads the usage stats on the device.
+    expected = {
+        **types,
+        "expert_usage_stats": TensorType(DType.uint32, (2,), device=_FFN_GPU),
+    }
+    order = ["hidden_states", "w_gate_up", "w_down"]
+    if bias:
+        order += ["gate_up_bias", "down_bias"]
+    order += ["expert_start_indices", "expert_ids", "expert_usage_stats"]
+    if finalize:
+        order += ["restore_token_order", "router_weight"]
+    values = custom.call_args.kwargs["values"]
+    assert [v.type for v in values] == [expected[operand] for operand in order]
+    rows = "tokens" if finalize else "rows"
+    assert [str(dim) for dim in out_type.shape] == [rows, str(_FFN_HIDDEN)]
+    assert out_type.dtype == DType.bfloat16
+
+
+def test_expert_ffn_passes_the_activation() -> None:
+    """gpt-oss's swigluoai on interleaved gate and up rows."""
+    custom, _ = _expert_ffn_custom_call(
+        _ffn_types(),
+        activation=GatedActivation("swigluoai", alpha=1.702, limit=7.0),
+        interleaved=True,
+    )
+    assert custom.call_args.kwargs["parameters"] == {
+        "interleaved": True,
+        "activation": "swigluoai",
+        "swiglu_alpha": 1.702,
+        "swiglu_limit": 7.0,
+    }
+
+
+def test_expert_ffn_defaults_to_silu() -> None:
+    custom, _ = _expert_ffn_custom_call(_ffn_types())
+    parameters = custom.call_args.kwargs["parameters"]
+    assert parameters["activation"] == "silu"
+    assert parameters["interleaved"] is False
+
+
+def test_expert_ffn_combines_in_out_dtype() -> None:
+    _, out_type = _expert_ffn_custom_call(
+        _ffn_types(finalize=True), out_dtype=DType.float32
+    )
+    assert out_type.dtype == DType.float32
+
+
+def _without(
+    types: dict[str, TensorType], *names: str
+) -> dict[str, TensorType]:
+    return {k: v for k, v in types.items() if k not in names}
+
+
+@pytest.mark.parametrize(
+    "types, kwargs, reason",
+    [
+        (
+            _without(_ffn_types(bias=True), "down_bias"),
+            {},
+            "gate_up_bias and down_bias together",
+        ),
+        (
+            _without(_ffn_types(finalize=True), "router_weight"),
+            {},
+            "restore_token_order and router_weight together",
+        ),
+        (_ffn_types(), {"out_dtype": DType.float32}, "out_dtype needs"),
+        (
+            {
+                **_ffn_types(),
+                "w_down": TensorType(
+                    DType.bfloat16,
+                    (_FFN_EXPERTS, _FFN_HIDDEN, _FFN_MOE_DIM + 1),
+                    device=_FFN_GPU,
+                ),
+            },
+            {},
+            "2 \\* moe_dim",
+        ),
+        (
+            {
+                **_ffn_types(),
+                "w_down": TensorType(
+                    DType.float16,
+                    (_FFN_EXPERTS, _FFN_HIDDEN, _FFN_MOE_DIM),
+                    device=_FFN_GPU,
+                ),
+            },
+            {},
+            "dtype of hidden_states",
+        ),
+        (
+            {
+                **_ffn_types(),
+                "expert_usage_stats": TensorType(
+                    DType.uint32, (2,), device=DeviceRef.GPU(1)
+                ),
+            },
+            {},
+            r"host-resident \(CPU\) or already on the compute device",
+        ),
+        (
+            {
+                **_ffn_types(bias=True),
+                "down_bias": TensorType(
+                    DType.bfloat16, (_FFN_EXPERTS, 1), device=_FFN_GPU
+                ),
+            },
+            {},
+            "down_bias of shape",
+        ),
+        (
+            {
+                **_ffn_types(bias=True),
+                "gate_up_bias": TensorType(
+                    DType.bfloat16,
+                    (_FFN_EXPERTS * 2 * _FFN_MOE_DIM,),
+                    device=_FFN_GPU,
+                ),
+            },
+            {},
+            "gate_up_bias of shape",
+        ),
+        (
+            {
+                **_ffn_types(bias=True),
+                "down_bias": TensorType(
+                    DType.int32, (_FFN_EXPERTS, _FFN_HIDDEN), device=_FFN_GPU
+                ),
+            },
+            {},
+            "floating point down_bias",
+        ),
+        (
+            {
+                **_ffn_types(bias=True),
+                "down_bias": TensorType(
+                    DType.bfloat16,
+                    (_FFN_EXPERTS, _FFN_HIDDEN),
+                    device=DeviceRef.CPU(),
+                ),
+            },
+            {},
+            "same device",
+        ),
+        (
+            {
+                **_ffn_types(finalize=True),
+                "restore_token_order": TensorType(
+                    DType.int32, ("rows",), device=_FFN_GPU
+                ),
+            },
+            {},
+            "restore_token_order to have dtype uint32",
+        ),
+        (
+            {
+                **_ffn_types(finalize=True),
+                "router_weight": TensorType(
+                    DType.float32, ("rows",), device=_FFN_GPU
+                ),
+            },
+            {},
+            "router_weight to have rank 2",
+        ),
+    ],
+    ids=[
+        "one_bias",
+        "half_a_combine",
+        "out_dtype_without_combine",
+        "mismatched_moe_dim",
+        "weights_of_another_dtype",
+        "stats_on_another_gpu",
+        "down_bias_one_column",
+        "flat_gate_up_bias",
+        "integer_bias",
+        "bias_on_the_cpu",
+        "signed_restore_order",
+        "flat_router_weight",
+    ],
+)
+def test_expert_ffn_rejects_bad_operands(
+    types: dict[str, TensorType], kwargs: dict[str, Any], reason: str
+) -> None:
+    with pytest.raises(ValueError, match=reason):
+        _expert_ffn_custom_call(types, **kwargs)
+
+
+def _expert_ffn_with_moe_dim_on(api: str, moe_dim: int) -> None:
+    """Builds the expert FFN as if the host accelerator API were ``api``."""
+    types = {
+        **_ffn_types(),
+        "w_gate_up": TensorType(
+            DType.bfloat16,
+            (_FFN_EXPERTS, 2 * moe_dim, _FFN_HIDDEN),
+            device=_FFN_GPU,
+        ),
+        "w_down": TensorType(
+            DType.bfloat16,
+            (_FFN_EXPERTS, _FFN_HIDDEN, moe_dim),
+            device=_FFN_GPU,
+        ),
+    }
+    with mock.patch("max.nn._graph_ops.accelerator_api", return_value=api):
+        _expert_ffn_custom_call(types)
+
+
+@pytest.mark.parametrize("api", ["cuda", "hip"])
+def test_expert_ffn_rejects_a_moe_dim_off_the_gpu_vector_width(
+    api: str,
+) -> None:
+    with pytest.raises(ValueError, match="moe_dim must be a multiple of 8"):
+        _expert_ffn_with_moe_dim_on(api, 20)
+
+
+def test_expert_ffn_leaves_moe_dim_to_other_backends() -> None:
+    """Another backend's kernel checks its own limits when the op compiles."""
+    _expert_ffn_with_moe_dim_on("cpu", 20)
+
+
+def test_expert_ffn_rejects_before_staging() -> None:
+    """A rejected activation leaves the CPU usage stats untransferred."""
+    with (
+        mock.patch.object(TensorValue, "to", autospec=True) as to,
+        pytest.raises(ValueError, match="cannot be fused"),
+    ):
+        _expert_ffn_custom_call(
+            _ffn_types(),
+            activation=GatedActivation(gated_activation_fn=lambda x, _: x),
+        )
+    to.assert_not_called()

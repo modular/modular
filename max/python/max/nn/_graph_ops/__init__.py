@@ -11041,6 +11041,263 @@ def moe_finalize(
     return result[0].tensor
 
 
+def _usage_stats_on(
+    expert_usage_stats: TensorValue, device: DeviceRef, op_name: str
+) -> TensorValue:
+    """Returns ``expert_usage_stats`` on ``device``, moving it from the CPU.
+
+    Raises:
+        ValueError: If ``expert_usage_stats`` is on a device other than the CPU
+            and ``device``.
+    """
+    if expert_usage_stats.device == device:
+        return expert_usage_stats
+    # This is a graph DeviceRef (``is_cpu()`` method) when building a Graph
+    # and a driver Device (``is_host`` property) on the experimental-tensor
+    # path.
+    src_device = expert_usage_stats.device
+    src_is_cpu = (
+        src_device.is_cpu()
+        if isinstance(src_device, DeviceRef)
+        else src_device.is_host
+    )
+    if not src_is_cpu:
+        raise ValueError(
+            f"{op_name} expected expert_usage_stats to be host-resident (CPU)"
+            f" or already on the compute device, but got {src_device} with"
+            f" hidden_states on {device}; a device-to-device transfer of the"
+            " expert-usage metadata is not supported."
+        )
+    return expert_usage_stats.to(device)
+
+
+def moe_expert_ffn(
+    hidden_states: TensorValue,
+    w_gate_up: TensorValue,
+    w_down: TensorValue,
+    expert_start_indices: TensorValue,
+    expert_ids: TensorValue,
+    expert_usage_stats: TensorValue,
+    *,
+    activation: GatedActivation | None = None,
+    interleaved: bool = False,
+    gate_up_bias: TensorValue | None = None,
+    down_bias: TensorValue | None = None,
+    restore_token_order: TensorValue | None = None,
+    router_weight: TensorValue | None = None,
+    out_dtype: DType | None = None,
+) -> TensorValue:
+    """Runs the routed experts' gated FFN as one op.
+
+    For each group of rows that :func:`moe_create_indices` assigns to expert
+    ``e``, computes ``act(x @ w_gate_up[e].T + gate_up_bias[e]) @
+    w_down[e].T + down_bias[e]``, where ``act`` is the gated activation of
+    each ``(gate, up)`` pair. With ``restore_token_order`` and
+    ``router_weight``, the op also combines each token's expert rows as
+    :func:`moe_finalize` does. A backend with a fused expert FFN implements
+    this op directly; the default kernel composes the grouped matmuls, the
+    activation and the combine. The default kernel requires a GPU.
+
+    Args:
+        hidden_states: The activations in expert order,
+            ``[total_rows, hidden]``.
+        w_gate_up: The gate and up weights of each expert,
+            ``[num_experts, 2 * moe_dim, hidden]``, with static feature
+            dimensions.
+        w_down: The down weights of each expert,
+            ``[num_experts, hidden, moe_dim]``, with static feature
+            dimensions. On an NVIDIA or AMD GPU, ``moe_dim`` must fill
+            whole 16-byte vectors, since the stock activation kernel reads
+            it in vectors: a multiple of 8 for bfloat16, or of 4 for
+            float32. Another backend registers its own kernel for the op and
+            checks its own limits when the op compiles.
+        expert_start_indices: The uint32 start row of each group in
+            ``hidden_states``, with one more entry than there are groups and
+            a static length. Its last entry is the row count of
+            ``hidden_states``, as :func:`moe_create_indices` writes it.
+            Every row must belong to an active group: the op leaves the
+            other rows' intermediate values unset, and with a combine it
+            adds them to their tokens like any other row.
+        expert_ids: The int32 expert of each group, ``-1`` for an idle group.
+        expert_usage_stats: The uint32 pair of the largest group's row count
+            and the number of active groups, ``[2]``, on the CPU or on the
+            device of ``hidden_states``.
+        activation: The gated activation, from its ``fused_activation`` and
+            constants. Defaults to ``None``, which applies SiLU.
+        interleaved: Whether each gate-up row interleaves the pairs,
+            ``[gate_0, up_0, gate_1, up_1, ...]``, rather than
+            ``[gate | up]``. Defaults to ``False``.
+        gate_up_bias: The per-expert bias added before the activation,
+            ``[num_experts, 2 * moe_dim]``, in the layout of ``w_gate_up``'s
+            rows. Pass it together with ``down_bias``.
+        down_bias: The per-expert bias of the down projection,
+            ``[num_experts, hidden]``. The op adds it to every expert row.
+            When each device computes a partial sum of the down projection,
+            as under tensor parallelism, pass the bias on one device and
+            zeros on the others, so that the all-reduce adds it once.
+        restore_token_order: As in :func:`moe_finalize`. Pass it together
+            with ``router_weight`` to combine the expert rows per token.
+        router_weight: As in :func:`moe_finalize`,
+            ``[num_tokens, num_experts_per_token]``.
+        out_dtype: The dtype of the combined output. Defaults to ``None``,
+            which takes the dtype of ``hidden_states``. Without a combine,
+            the output always takes that dtype.
+
+    Returns:
+        The expert outputs in expert order, ``[total_rows, hidden]``, or with
+        a combine, one row per token, ``[num_tokens, hidden]``.
+
+    Raises:
+        ValueError: If an operand has the wrong rank, or the weights' shapes
+            disagree with each other or with ``hidden_states``.
+        ValueError: If the weights' dtypes differ from ``hidden_states``'s.
+        ValueError: If, on an NVIDIA or AMD GPU, ``moe_dim`` doesn't fill
+            whole 16-byte vectors.
+        ValueError: If only one of the biases, or only one of
+            ``restore_token_order`` and ``router_weight``, is given.
+        ValueError: If a bias's shape differs from the one given above, or
+            its dtype isn't floating point.
+        ValueError: If ``restore_token_order`` isn't rank-1 uint32, or
+            ``router_weight`` isn't rank-2 floating point.
+        ValueError: If ``out_dtype`` is set without a combine.
+        ValueError: If ``activation`` sets ``gated_activation_fn``.
+        ValueError: If an operand other than ``expert_usage_stats`` is on a
+            device other than that of ``hidden_states``.
+        ValueError: If ``expert_usage_stats`` is on a device other than the
+            CPU and the device of ``hidden_states``.
+    """
+    if hidden_states.rank != 2:
+        raise ValueError(
+            f"hidden_states must be rank 2, got shape {hidden_states.shape}"
+        )
+    if w_gate_up.rank != 3 or w_down.rank != 3:
+        raise ValueError(
+            "w_gate_up and w_down must be rank 3, got shapes"
+            f" {w_gate_up.shape} and {w_down.shape}"
+        )
+    if w_gate_up.dtype != hidden_states.dtype or (
+        w_down.dtype != hidden_states.dtype
+    ):
+        raise ValueError(
+            "w_gate_up and w_down must take the dtype of hidden_states"
+            f" ({hidden_states.dtype}), got {w_gate_up.dtype} and"
+            f" {w_down.dtype}"
+        )
+    hidden = w_down.shape[1]
+    moe_dim = w_down.shape[2]
+    if w_gate_up.shape[2] != hidden_states.shape[1] or (
+        hidden != hidden_states.shape[1]
+    ):
+        raise ValueError(
+            "the weights' hidden dimension must match hidden_states's,"
+            f" {hidden_states.shape[1]}; got w_gate_up {w_gate_up.shape} and"
+            f" w_down {w_down.shape}"
+        )
+    if w_gate_up.shape[1] != 2 * moe_dim or (
+        w_gate_up.shape[0] != w_down.shape[0]
+    ):
+        raise ValueError(
+            "w_gate_up must be [num_experts, 2 * moe_dim, hidden] for w_down"
+            f" [num_experts, hidden, moe_dim]; got {w_gate_up.shape} and"
+            f" {w_down.shape}"
+        )
+    # This mirrors the stock kernel's comptime assert on moe_dim, to raise a
+    # readable error when the graph is built. NVIDIA and AMD GPUs have 128-bit
+    # vectors; if that changes, change both checks.
+    lanes = 16 // hidden_states.dtype.size_in_bytes
+    if (
+        accelerator_api() in ("cuda", "hip")
+        and isinstance(moe_dim, StaticDim)
+        and int(moe_dim) % lanes
+    ):
+        raise ValueError(
+            f"moe_dim must be a multiple of {lanes} for {hidden_states.dtype},"
+            f" the activation kernel's vector width; got {int(moe_dim)}"
+        )
+    num_experts = w_down.shape[0]
+    on_device = {
+        "hidden_states": hidden_states,
+        "w_gate_up": w_gate_up,
+        "w_down": w_down,
+        "expert_start_indices": expert_start_indices,
+        "expert_ids": expert_ids,
+    }
+    # The operands go in the order the registrations read them: the weights,
+    # then the biases, then the routing, then the combine operands.
+    values = [hidden_states, w_gate_up, w_down]
+    combine: list[TensorValue] = []
+    name = "moe.expert.ffn"
+    out_rows = hidden_states.shape[0]
+
+    if (gate_up_bias is None) != (down_bias is None):
+        raise ValueError("pass gate_up_bias and down_bias together")
+    if gate_up_bias is not None and down_bias is not None:
+        # The default kernel reads each bias row by expert and column without
+        # a bounds check, so a bias of another shape would read out of bounds.
+        for bias_name, bias, width in (
+            ("gate_up_bias", gate_up_bias, w_gate_up.shape[1]),
+            ("down_bias", down_bias, hidden),
+        ):
+            if bias.rank != 2 or list(bias.shape) != [num_experts, width]:
+                raise ValueError(
+                    f"expected {bias_name} of shape [{num_experts}, {width}]"
+                    f" but got {bias.shape}"
+                )
+            if not bias.dtype.is_float():
+                raise ValueError(
+                    f"expected floating point {bias_name}, was {bias.dtype}"
+                )
+            on_device[bias_name] = bias
+        values += [gate_up_bias, down_bias]
+        name += ".bias"
+
+    if (restore_token_order is None) != (router_weight is None):
+        raise ValueError("pass restore_token_order and router_weight together")
+    if restore_token_order is not None and router_weight is not None:
+        _check_rank(1, restore_token_order=restore_token_order)
+        _check_rank(2, router_weight=router_weight)
+        _check_dtype(DType.uint32, restore_token_order=restore_token_order)
+        if not router_weight.dtype.is_float():
+            raise ValueError(
+                "expected floating point router_weight, was"
+                f" {router_weight.dtype}"
+            )
+        on_device["restore_token_order"] = restore_token_order
+        on_device["router_weight"] = router_weight
+        combine = [restore_token_order, router_weight]
+        name += ".finalize"
+        out_rows = router_weight.shape[0]
+    elif out_dtype is not None:
+        raise ValueError(
+            "out_dtype needs restore_token_order and router_weight; without a"
+            " combine the output takes the dtype of hidden_states"
+        )
+
+    assert_same_device(**on_device)
+    parameters: dict[str, bool | int | float | str] = {
+        "interleaved": interleaved,
+        **(activation or GatedActivation()).kernel_parameters(),
+    }
+    expert_usage_stats = _usage_stats_on(
+        expert_usage_stats, hidden_states.device, "moe_expert_ffn"
+    )
+    values += [expert_start_indices, expert_ids, expert_usage_stats, *combine]
+
+    return ops.custom(
+        name,
+        device=hidden_states.device,
+        values=values,
+        out_types=[
+            TensorType(
+                dtype=out_dtype or hidden_states.dtype,
+                shape=[out_rows, hidden],
+                device=hidden_states.device,
+            )
+        ],
+        parameters=parameters,
+    )[0].tensor
+
+
 def moe_create_indices_with_slots(
     topk_ids: TensorValue,
     slot_weights: TensorValue,
@@ -13345,25 +13602,9 @@ def grouped_matmul_ragged(
             f" {hidden_states.shape[1]}] but got {weight.shape}"
         )
 
-    if expert_usage_stats.device != hidden_states.device:
-        # This is a graph DeviceRef (``is_cpu()`` method) when building a Graph
-        # and a driver Device (``is_host`` property) on the experimental-tensor
-        # path.
-        src_device = expert_usage_stats.device
-        src_is_cpu = (
-            src_device.is_cpu()
-            if isinstance(src_device, DeviceRef)
-            else src_device.is_host
-        )
-        if not src_is_cpu:
-            raise ValueError(
-                "grouped_matmul_ragged expected expert_usage_stats to be"
-                " host-resident (CPU) or already on the compute device, but got"
-                f" {src_device} with hidden_states on {hidden_states.device}; a"
-                " device-to-device transfer of the expert-usage metadata is not"
-                " supported."
-            )
-        expert_usage_stats = expert_usage_stats.to(hidden_states.device)
+    expert_usage_stats = _usage_stats_on(
+        expert_usage_stats, hidden_states.device, "grouped_matmul_ragged"
+    )
 
     output = ops.custom(
         "matmul.grouped.ragged",

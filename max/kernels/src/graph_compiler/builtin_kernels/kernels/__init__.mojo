@@ -105,6 +105,8 @@ from nn.moe_routed_experts_tp import (
     RoutedTpWorkspace,
     routed_experts_tp,
 )
+from linalg.swiglu_activation import get_swiglu_activation
+from nn.moe_expert_ffn import moe_expert_ffn
 from nn.moe import (
     eplb_remap,
     moe_create_indices,
@@ -2142,6 +2144,282 @@ struct Struct_moe_finalize:
         moe_finalize(
             output.to_tile_tensor(),
             down.to_tile_tensor[mut=False](),
+            restore_token_order.to_tile_tensor[.uint32, mut=False](),
+            router_weight.to_tile_tensor[mut=False](),
+            context,
+        )
+
+
+@extensibility.register("moe.expert.ffn")
+struct Struct_moe_expert_ffn:
+    """Registers the `moe.expert.ffn` graph op with the graph compiler."""
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        activation: StaticString = "silu",
+        swiglu_alpha: Float32 = 0.0,
+        swiglu_limit: Float32 = 0.0,
+        interleaved: Bool = False,
+    ](
+        output: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        w_gate_up: Some[Input & Tensor],
+        w_down: Some[Input & Tensor],
+        expert_start_indices: Some[Input & Tensor],
+        expert_ids: Some[Input & Tensor],
+        expert_usage_stats: Some[Input & Tensor],
+        context: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(w_gate_up), TileTensorable)
+        comptime assert conforms_to(type_of(w_down), TileTensorable)
+        comptime assert conforms_to(
+            type_of(expert_start_indices), TileTensorable
+        )
+        comptime assert conforms_to(type_of(expert_ids), TileTensorable)
+        comptime assert conforms_to(type_of(expert_usage_stats), TileTensorable)
+        comptime assert type_of(output).rank == 2
+        comptime assert type_of(a).rank == 2
+        comptime assert type_of(w_gate_up).rank == 3
+        comptime assert type_of(w_down).rank == 3
+        comptime assert type_of(expert_start_indices).rank == 1
+        comptime assert type_of(expert_ids).rank == 1
+        comptime assert type_of(expert_usage_stats).rank == 1
+        # The biases and the finalize operands are not read, so other operands
+        # stand in for them.
+        moe_expert_ffn[
+            activation=get_swiglu_activation[
+                activation, swiglu_alpha, swiglu_limit
+            ],
+            interleaved=interleaved,
+            has_bias=False,
+            finalize=False,
+        ](
+            output.to_tile_tensor(),
+            a.to_tile_tensor[mut=False](),
+            w_gate_up.to_tile_tensor[mut=False](),
+            w_down.to_tile_tensor[mut=False](),
+            w_gate_up.to_tile_tensor[mut=False](),
+            w_down.to_tile_tensor[mut=False](),
+            expert_start_indices.to_tile_tensor[.uint32, mut=False](),
+            expert_ids.to_tile_tensor[.int32, mut=False](),
+            expert_usage_stats.to_tile_tensor[.uint32, mut=False](),
+            expert_start_indices.to_tile_tensor[.uint32, mut=False](),
+            a.to_tile_tensor[mut=False](),
+            context,
+        )
+
+
+@extensibility.register("moe.expert.ffn.bias")
+struct Struct_moe_expert_ffn_bias:
+    """Registers the `moe.expert.ffn.bias` graph op with the graph compiler."""
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        activation: StaticString = "silu",
+        swiglu_alpha: Float32 = 0.0,
+        swiglu_limit: Float32 = 0.0,
+        interleaved: Bool = False,
+    ](
+        output: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        w_gate_up: Some[Input & Tensor],
+        w_down: Some[Input & Tensor],
+        gate_up_bias: Some[Input & Tensor],
+        down_bias: Some[Input & Tensor],
+        expert_start_indices: Some[Input & Tensor],
+        expert_ids: Some[Input & Tensor],
+        expert_usage_stats: Some[Input & Tensor],
+        context: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(w_gate_up), TileTensorable)
+        comptime assert conforms_to(type_of(w_down), TileTensorable)
+        comptime assert conforms_to(type_of(gate_up_bias), TileTensorable)
+        comptime assert conforms_to(type_of(down_bias), TileTensorable)
+        comptime assert conforms_to(
+            type_of(expert_start_indices), TileTensorable
+        )
+        comptime assert conforms_to(type_of(expert_ids), TileTensorable)
+        comptime assert conforms_to(type_of(expert_usage_stats), TileTensorable)
+        comptime assert type_of(output).rank == 2
+        comptime assert type_of(a).rank == 2
+        comptime assert type_of(w_gate_up).rank == 3
+        comptime assert type_of(w_down).rank == 3
+        comptime assert type_of(gate_up_bias).rank == 2
+        comptime assert type_of(down_bias).rank == 2
+        comptime assert type_of(expert_start_indices).rank == 1
+        comptime assert type_of(expert_ids).rank == 1
+        comptime assert type_of(expert_usage_stats).rank == 1
+        # The finalize operands are not read, so other operands
+        # stand in for them.
+        moe_expert_ffn[
+            activation=get_swiglu_activation[
+                activation, swiglu_alpha, swiglu_limit
+            ],
+            interleaved=interleaved,
+            has_bias=True,
+            finalize=False,
+        ](
+            output.to_tile_tensor(),
+            a.to_tile_tensor[mut=False](),
+            w_gate_up.to_tile_tensor[mut=False](),
+            w_down.to_tile_tensor[mut=False](),
+            gate_up_bias.to_tile_tensor[mut=False](),
+            down_bias.to_tile_tensor[mut=False](),
+            expert_start_indices.to_tile_tensor[.uint32, mut=False](),
+            expert_ids.to_tile_tensor[.int32, mut=False](),
+            expert_usage_stats.to_tile_tensor[.uint32, mut=False](),
+            expert_start_indices.to_tile_tensor[.uint32, mut=False](),
+            a.to_tile_tensor[mut=False](),
+            context,
+        )
+
+
+@extensibility.register("moe.expert.ffn.finalize")
+struct Struct_moe_expert_ffn_finalize:
+    """Registers the `moe.expert.ffn.finalize` graph op with the graph compiler.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        activation: StaticString = "silu",
+        swiglu_alpha: Float32 = 0.0,
+        swiglu_limit: Float32 = 0.0,
+        interleaved: Bool = False,
+    ](
+        output: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        w_gate_up: Some[Input & Tensor],
+        w_down: Some[Input & Tensor],
+        expert_start_indices: Some[Input & Tensor],
+        expert_ids: Some[Input & Tensor],
+        expert_usage_stats: Some[Input & Tensor],
+        restore_token_order: Some[Input & Tensor],
+        router_weight: Some[Input & Tensor],
+        context: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(w_gate_up), TileTensorable)
+        comptime assert conforms_to(type_of(w_down), TileTensorable)
+        comptime assert conforms_to(
+            type_of(expert_start_indices), TileTensorable
+        )
+        comptime assert conforms_to(type_of(expert_ids), TileTensorable)
+        comptime assert conforms_to(type_of(expert_usage_stats), TileTensorable)
+        comptime assert conforms_to(
+            type_of(restore_token_order), TileTensorable
+        )
+        comptime assert conforms_to(type_of(router_weight), TileTensorable)
+        comptime assert type_of(output).rank == 2
+        comptime assert type_of(a).rank == 2
+        comptime assert type_of(w_gate_up).rank == 3
+        comptime assert type_of(w_down).rank == 3
+        comptime assert type_of(expert_start_indices).rank == 1
+        comptime assert type_of(expert_ids).rank == 1
+        comptime assert type_of(expert_usage_stats).rank == 1
+        comptime assert type_of(restore_token_order).rank == 1
+        comptime assert type_of(router_weight).rank == 2
+        # The biases are not read, so other operands
+        # stand in for them.
+        moe_expert_ffn[
+            activation=get_swiglu_activation[
+                activation, swiglu_alpha, swiglu_limit
+            ],
+            interleaved=interleaved,
+            has_bias=False,
+            finalize=True,
+        ](
+            output.to_tile_tensor(),
+            a.to_tile_tensor[mut=False](),
+            w_gate_up.to_tile_tensor[mut=False](),
+            w_down.to_tile_tensor[mut=False](),
+            w_gate_up.to_tile_tensor[mut=False](),
+            w_down.to_tile_tensor[mut=False](),
+            expert_start_indices.to_tile_tensor[.uint32, mut=False](),
+            expert_ids.to_tile_tensor[.int32, mut=False](),
+            expert_usage_stats.to_tile_tensor[.uint32, mut=False](),
+            restore_token_order.to_tile_tensor[.uint32, mut=False](),
+            router_weight.to_tile_tensor[mut=False](),
+            context,
+        )
+
+
+@extensibility.register("moe.expert.ffn.bias.finalize")
+struct Struct_moe_expert_ffn_bias_finalize:
+    """Registers the `moe.expert.ffn.bias.finalize` graph op with the graph compiler.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        activation: StaticString = "silu",
+        swiglu_alpha: Float32 = 0.0,
+        swiglu_limit: Float32 = 0.0,
+        interleaved: Bool = False,
+    ](
+        output: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        w_gate_up: Some[Input & Tensor],
+        w_down: Some[Input & Tensor],
+        gate_up_bias: Some[Input & Tensor],
+        down_bias: Some[Input & Tensor],
+        expert_start_indices: Some[Input & Tensor],
+        expert_ids: Some[Input & Tensor],
+        expert_usage_stats: Some[Input & Tensor],
+        restore_token_order: Some[Input & Tensor],
+        router_weight: Some[Input & Tensor],
+        context: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(w_gate_up), TileTensorable)
+        comptime assert conforms_to(type_of(w_down), TileTensorable)
+        comptime assert conforms_to(type_of(gate_up_bias), TileTensorable)
+        comptime assert conforms_to(type_of(down_bias), TileTensorable)
+        comptime assert conforms_to(
+            type_of(expert_start_indices), TileTensorable
+        )
+        comptime assert conforms_to(type_of(expert_ids), TileTensorable)
+        comptime assert conforms_to(type_of(expert_usage_stats), TileTensorable)
+        comptime assert conforms_to(
+            type_of(restore_token_order), TileTensorable
+        )
+        comptime assert conforms_to(type_of(router_weight), TileTensorable)
+        comptime assert type_of(output).rank == 2
+        comptime assert type_of(a).rank == 2
+        comptime assert type_of(w_gate_up).rank == 3
+        comptime assert type_of(w_down).rank == 3
+        comptime assert type_of(gate_up_bias).rank == 2
+        comptime assert type_of(down_bias).rank == 2
+        comptime assert type_of(expert_start_indices).rank == 1
+        comptime assert type_of(expert_ids).rank == 1
+        comptime assert type_of(expert_usage_stats).rank == 1
+        comptime assert type_of(restore_token_order).rank == 1
+        comptime assert type_of(router_weight).rank == 2
+        moe_expert_ffn[
+            activation=get_swiglu_activation[
+                activation, swiglu_alpha, swiglu_limit
+            ],
+            interleaved=interleaved,
+            has_bias=True,
+            finalize=True,
+        ](
+            output.to_tile_tensor(),
+            a.to_tile_tensor[mut=False](),
+            w_gate_up.to_tile_tensor[mut=False](),
+            w_down.to_tile_tensor[mut=False](),
+            gate_up_bias.to_tile_tensor[mut=False](),
+            down_bias.to_tile_tensor[mut=False](),
+            expert_start_indices.to_tile_tensor[.uint32, mut=False](),
+            expert_ids.to_tile_tensor[.int32, mut=False](),
+            expert_usage_stats.to_tile_tensor[.uint32, mut=False](),
             restore_token_order.to_tile_tensor[.uint32, mut=False](),
             router_weight.to_tile_tensor[mut=False](),
             context,
