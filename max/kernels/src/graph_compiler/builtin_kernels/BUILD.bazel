@@ -99,7 +99,6 @@ _OVERLAID_MODULES = [
     "_tile_fusion",
     "elementwise",
     "gather_scatter",
-    "kernels",
     "linalg_ops",
 ]
 
