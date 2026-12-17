@@ -1,105 +1,523 @@
 ---
-title: Intro to value ownership
+title: Introduction to ownership
 sidebar_position: 1
-description: Introduction to Mojo value ownership.
+description: "How Mojo's ownership system works: value semantics, ownership, copies and transfers, references, and argument exclusivity."
 ---
 
-A program is nothing without data, and all modern programming languages store
-data in one of two places: the call stack and the heap (also sometimes in CPU
-registers, but we won't get into that here). However, each language reads and
-writes data a bit differently—sometimes very differently. So in the following
-sections, we'll explain how Mojo manages memory in your programs and how this
-affects the way you write Mojo code.
+Mojo's ownership system helps prevent memory errors. Just as the compiler checks
+types to catch type errors, it analyzes ownership to catch memory errors before
+the program runs.
 
-## Stack and heap overview
+A *variable* is a named memory location with a known type. A variable stores a
+*value*, an instance of a type. Mojo's ownership system is based on the idea
+that the variable *owns* the stored value. Each variable holds a *unique* value.
+For example, two variables `a` and `b` might each hold an `Int` with the integer
+value `7`, but each variable holds a separate instance of the type.
 
-In general, all modern programming languages divide a running program's memory
-into four segments:
+Mojo also supports *references*. A reference is like an alias to a value owned
+elsewhere. A reference has either mutable access or immutable
+access to that value.
 
-- Text. The compiled program.
-- Data. Global data, either initialized or uninitialized.
-- Stack. Local data, automatically managed during the program's runtime.
-- Heap. Dynamically-allocated data, managed by the programmer.
+Most references are created when you call a function: function arguments can be
+passed as mutable or immutable references, and a function can also return a
+reference instead of returning a value. Since Mojo implements most operators as
+struct methods, operations can return references, too. For example, when you
+write `list[0]` you invoke `list.__getitem__(0)`, which returns a reference to a
+list item.
 
-The text and data segments are statically sized, but the stack and heap change
-size as the program runs.
+The single ownership of values means that Mojo defaults to *value semantics*. A
+variable stores a value, not a reference to a value, so updating that value
+doesn't affect the values owned by other variables. But functions that take and
+return mutable references provide much of the convenience of reference semantics
+in a more controlled fashion.
 
-The *stack* stores data local to the current function. When a function is
-called, the program allocates a block of memory—a *stack frame*—that is exactly
-the size required to store the function's data, including any *fixed-size*
-local variables. When another function is called, a new stack frame is pushed
-onto the top of the stack. When a function is done, its stack frame is popped
-off the stack.
+Most Mojo values are instances of structs. A struct instance can contain fields,
+which are named memory locations owned by the struct instance. A value stored in
+a field may have its own fields, and so on, so a variable may indirectly own
+many values.
 
-Notice that we said only "*fixed-size* local values" are stored in the stack.
-Dynamically-sized values that can change in size at runtime are instead stored
-in the heap, which is a much larger region of memory that allows for dynamic
-memory allocation. Technically, a local variable for such a value is still
-stored in the call stack, but its value is a fixed-size pointer to the real
-value on the heap. Consider a Mojo string: it can be any length, and its length
-can change at runtime. So the Mojo `String` struct includes some
-statically-sized fields, plus a pointer to a dynamically-allocated buffer
-holding the actual string data.
+:::note Safe and unsafe Mojo
 
-Another important difference between the heap and the stack is that the stack is
-managed automatically—the code to push and pop stack frames is added by the
-compiler. Heap memory, on the other hand, is managed by the programmer
-explicitly allocating and deallocating memory. You may do this indirectly—by
-using standard library types like `List` and `String`—or directly, using the
-[`alloc()`](/docs/std/memory/alloc/alloc/) and
-[`Pointer`](/docs/std/memory/pointer/Pointer/) APIs.
+The ownership system prevents memory issues when you use *safe* Mojo code. Mojo
+also provides *unsafe* methods that you may need for low-level programming. When
+using unsafe code, you're responsible for enforcing memory safety. The section
+on [using pointers](/docs/manual/pointers/using-pointers/) discusses unsafe APIs
+and memory safety.
 
-Values that need to outlive the lifetime of a function (such as
-an array that's passed between functions and should not be copied) are stored
-in the heap, because heap memory is accessible from anywhere in the call stack,
-even after the function that created it is removed from the stack. This sort of
-situation—in which a heap-allocated value is used by multiple functions—is where
-most memory errors occur, and it's where memory management strategies vary the
-most between programming languages.
+:::
 
-## Memory management strategies
+## Ownership and lifetimes
 
-Because memory is limited, it's important that programs remove unused data from
-the heap ("free" the memory) as quickly as possible. Figuring out when to free
-that memory is pretty complicated.
+The ownership system manages each value's *lifetime*: the span from its
+initialization to its last use.
 
-Some programming languages try to hide the complexities of memory management
-from you by utilizing a "garbage collector" process that tracks all memory
-usage and deallocates unused heap memory periodically (also known as automatic
-memory management). A significant benefit of this method is that it relieves
-developers from the burden of manual memory management, generally avoiding more
-errors and making developers more productive. However, it incurs a performance
-cost because the garbage collector interrupts the program's execution, and it
-might not reclaim memory very quickly.
+The fundamental rules that make Mojo's ownership model work are the following:
 
-Other languages require that you manually free data that's allocated on the
-heap. When done properly, this makes programs execute quickly, because there's
-no processing time consumed by a garbage collector. However, the challenge with
-this approach is that programmers make mistakes, especially when multiple parts
-of the program need access to the same memory—it becomes difficult to know
-which part of the program "owns" the data and must deallocate it. Programmers
-might accidentally deallocate data before the program is done with it (causing
-"use-after-free" errors), or they might deallocate it twice ("double free"
-errors), or they might never deallocate it ("leaked memory" errors). Mistakes
-like these and others can have catastrophic results for the program, and these
-bugs are often hard to track down, making it especially important that they
-don't occur in the first place.
+- **Unique ownership**: Every value has only one owner at a time.
+- **ASAP destruction**: The lifetime of a value ends at its last use, so Mojo
+  can destroy it as soon as it's no longer needed.
+- **Lifetime extension**: If references to a value still exist, Mojo extends
+  the value's lifetime until the last use of those references.
 
-Mojo uses a third approach called "ownership" that relies on a collection of
-rules that programmers must follow when passing values. The rules ensure there
-is only one "owner" for a given value at a time. When a value's lifetime ends,
-Mojo calls its deinitializer, which is responsible for deallocating any
-heap memory that needs to be deallocated.
+Here's an example illustrating lifetimes:
 
-In this way, Mojo helps ensure memory is freed, but it does so in a way
-that's deterministic and safe from errors such as use-after-free,
-double-deallocation and memory leaks. Plus, it does so with a very low
-performance overhead.
+```mojo
+def consume(var list: List[Int]):
+    pass
 
-Mojo's value ownership model provides an excellent balance of programming
-productivity and strong memory safety. It only requires that you learn some new
-syntax and a few rules about how to share access to memory within your program.
+def lifetimes():
+    var list: List[Int]  # list is uninitialized
+    list = [1, 2, 3]  # value initialized
+    print(list)  # last use of value
+    # compiler destroys list's value here
+    list = [4, 5, 6]  # list is re-initialized with new value
+    consume(list^)  # value is explicitly transferred out
+    # print(list)  # error: use of uninitialized value 'list'
+```
 
-But before we explain the rules and syntax for Mojo's value ownership model,
-you first need to understand [value
-semantics](/docs/manual/values/value-semantics).
+In the course of the `lifetimes()` function, the `list` variable holds two
+values, each with its own lifetime. Mojo analyzes the function and enforces the
+rules by tracking when values are initialized and used. It inserts a call to
+destroy the initial value after its last use, and produces an error if you try
+to use a value that's uninitialized.
+
+In addition to the main ownership rules, there is one corollary rule related to
+mutable references. *Mutable argument exclusivity* says that if a function takes
+a mutable reference to a value, it can't accept any *other* references to that
+value, mutable or immutable. The section on
+[mutable argument exclusivity](#mutable-argument-exclusivity) discusses this
+rule.
+
+## Local variables and assignments
+
+When you assign a value to a variable, you often need to choose whether you
+want to copy or transfer the value. The unique ownership rule requires this
+choice, because a variable needs a value of its own. There are four ways to
+ensure the variable gets a separate instance of a value:
+
+- Assign a transferable value (one that doesn't have an owner, such as a
+  newly created value).
+- Assign a copy of an existing value.
+- Assign an
+  [`ImplicitlyCopyable`](/docs/std/traits/copyable/ImplicitlyCopyable/) value.
+- Explicitly transfer an existing value from another owner using the transfer
+  sigil (`^`).
+
+### Transferable values
+
+A value is *transferable* when no variable owns it, directly or
+indirectly. This includes newly created values and any value returned by a
+function.
+
+```mojo
+# a function that returns a value
+def get_list() -> List[Int]:
+    return [2, 3, 5, 7]
+
+var list1: List = [1, 2, 3, 4]
+var list2 = get_list()
+# list1 = list2  # error: value cannot be implicitly copied
+```
+
+Some functions return *references*, as noted above. A reference **isn't** a
+transferable value; it's an alias for an owned value.
+
+Transferring a value that's already owned requires an explicit signal from you:
+the transfer sigil. If a value isn't transferable, Mojo tries to copy the value.
+If the value isn't implicitly copyable either, Mojo produces an error, as shown
+above.
+
+### Explicit and implicit copies
+
+Creating and passing a copy of a value is another way to assign a separate
+instance of a value. By default, Mojo requires you to call a type's
+[`copy()`](/docs/std/traits/copyable/Copyable/#copy) method to create a copy.
+Implicitly copyable types (like [`Int`](/docs/std/simd/#int) and
+[`Bool`](/docs/std/builtin/bool/Bool/)) don't require an explicit signal to
+copy.
+
+```mojo
+def show_copy():
+    var list1: List = [1, 2, 3]
+    var list2 = list1.copy()  # explicit copy
+    list2.append(4)
+    print(list1)  # [1, 2, 3]
+    print(list2)  # [1, 2, 3, 4]
+
+    var x = 10
+    var y = x  # implicit copy
+    print(x, y)  # 10 10 -- both x and y are still initialized
+```
+
+The [`copy()`](/docs/std/traits/copyable/Copyable/#copy) method returns a newly
+created, transferable copy of the original value.
+
+For implicitly copyable types, the compiler inserts the code to copy the value.
+Implicitly copyable types are typically simple values, so copying them isn't
+expensive.
+
+#### Copy semantics
+
+In Mojo, a copy usually means a *deep copy*: it copies all of a value's fields,
+as well as any dynamically allocated memory. The `List.copy()` method returns a
+deep copy of the original list, including a separate copy of each of the list
+items. A deep copy can be expensive for large data structures, but it ensures
+that each variable holds a completely independent copy of the value, with no
+shared references. A type that requires an expensive copy should never be
+implicitly copyable. Having to call `copy()` by hand signals that the copy may
+be costly or have side effects.
+
+Some types don't perform a full deep copy of their data. *Non-owning types* like
+[`Pointer`](/docs/std/memory/pointer/Pointer/) and
+[`Span`](/docs/std/collections/span/Span/) refer to data they don't own. Copying
+one copies its fields, such as the pointer, but not the data it points to,
+resulting in a *shallow copy* that shares data with the original.
+
+The `String` type maintains a dynamically allocated buffer to hold its data, but
+it employs a copy-on-write strategy. Strings are implicitly copyable, but the
+copy is shallow: the new string points to the same buffer. The `String` only
+copies its backing data if you try to modify one of the copies while the other
+one still exists. This defers the cost of copying the data until it's actually
+needed.
+
+#### Trivial register-passable types
+
+Many of Mojo's implicitly copyable types are *trivial register-passable types*,
+which are simple data types that require no custom logic to copy, move, or
+destroy. Without those hooks, Mojo doesn't need to track when to destroy a
+trivial value. It also copies one by copying bits from one location to
+another.
+
+### Transferring values
+
+The final way to assign a value is to transfer an existing value. This can be
+more efficient than a copy, because it doesn't duplicate the value. For example:
+
+```mojo
+def show_transfer():
+    var list: List = [1, 2, 3]
+    var list2 = list^
+    print(list2)  # [1, 2, 3]
+    # print(list)  # error: use of uninitialized value 'list'
+```
+
+The *transfer sigil* (`^`) tells the compiler to treat the `list` value as
+*transferable*. The assignment transfers the ownership of the value from `list`
+to `list2`. `list2` gets the value from `list`, and `list` ends up
+uninitialized.
+
+Because `list` and `list2` are variables, they each have their own logical
+storage location. Transferring a value from one owner to another *usually*
+results in calling a lifecycle method to *move* the value from one location
+to another.
+
+Because trivial register-passable values have no move lifecycle method,
+the transfer sigil doesn't do anything for these values. Mojo emits a warning
+if you include a transfer sigil when assigning a trivial value.
+
+## Argument conventions and ownership
+
+Argument conventions determine whether a function gets a reference to an
+argument or takes ownership of it. The following table lists the argument
+conventions.
+
+<!-- markdownlint-disable MD033 -->
+
+<figure>
+
+| Convention | Description                                                                                      |
+|------------|--------------------------------------------------------------------------------------------------|
+| `imm`      | Argument passed as an immutable reference (default if no convention is specified).               |
+| `mut`      | Argument passed as a mutable reference.                                                          |
+| `var`      | Function takes ownership of the argument (requires a transferable or implicitly copyable value). |
+| `ref`      | Argument passed as a mutable or immutable reference, depending on the caller.                    |
+| `out`      | Special convention for a value initialized by the function.                                      |
+| `deinit`   | Special convention for a value deinitialized by the function.                                    |
+
+<figcaption><b>Table 1.</b> Argument conventions</figcaption>
+
+</figure>
+
+<!-- markdownlint-enable MD033 -->
+
+The following sections discuss the default (`imm`), `mut`, and `var`
+conventions. For the `ref` convention, see
+[Lifetimes, origins, and references](/docs/manual/values/lifetimes/); for the
+`out` and `deinit` conventions, see [Value lifecycles](/docs/manual/lifecycle/).
+
+### Functions taking immutable references
+
+Copying or transferring data every time you call a function can be inefficient.
+To avoid moving values around, Mojo uses references. When you pass an argument
+into a function, the called function gets an *immutable reference* by default:
+
+```mojo
+def callee(list_view: List[Int]):
+    print(list_view)
+    # list_view.append(0)  # error: invalid use of mutating method ...
+
+def caller():
+    var list: List = [1, 2, 3]
+    callee(list)
+```
+
+The callee's `list_view` is an immutable reference to the caller's `list`
+variable. There's no `imm` in front of `list_view`; because the `imm`
+convention is the default, you never need to write it explicitly.
+
+Passing the value as an immutable reference is efficient, while preserving
+Mojo's default value semantics. The callee can't modify the original value.
+
+### Functions taking mutable references
+
+Sometimes a function needs to mutate the value that the caller passes in. The
+`mut` argument convention gives the callee a *mutable reference* to the
+argument, which lets you modify the value as if it were a local variable:
+
+```mojo
+def add_one(mut values: List[Int]):
+    for i in range(len(values)):
+        values[i] += 1
+
+def call_add_one():
+    var list: List = [1, 2, 3]
+    add_one(list)
+    print(list)  # [2, 3, 4]
+```
+
+The `add_one()` function's `values` argument is a mutable reference to the list
+that the caller passes in.
+
+If you have a mutable reference to a value, you can pass it to a function that
+takes an immutable reference. But you can't pass an immutable reference to a
+function that takes a mutable reference:
+
+```mojo
+def mutate_values(mut values: List[Int]):
+    values.append(1)
+
+def forward_values(values: List[Int]):
+    mutate_values(values)
+```
+
+The compiler reports:
+
+```output
+error: invalid call to 'mutate_values': value passed to mutable argument
+'values' must be mutable
+```
+
+:::note Parametric mutability
+
+The `ref` argument convention lets the caller pass in either a mutable or
+immutable reference.
+[Lifetimes, origins, and references](/docs/manual/values/lifetimes/) discusses
+the `ref` convention.
+
+:::
+
+### Mutable argument exclusivity
+
+Passing mutable references can be more efficient than copying or moving large
+values. However, they introduce a hazard if two arguments can reference the same
+value. Mutating one argument would have the unexpected side effect of mutating
+the other.
+
+Mojo prevents this by enforcing *mutable argument exclusivity*: a function that
+receives a mutable reference to a value can't receive any other reference to the
+same value. (There's a notable exception to this rule for trivial
+register-passable types, discussed below in
+[Trivial register-passable arguments and exclusivity](#trivial-register-passable-arguments-and-exclusivity).)
+
+To illustrate the problems that could occur without this rule, consider
+a function that copies each element one slot to the right:
+
+```mojo
+def shift_right(mut dst: List[Int], src: List[Int]):
+    for i in range(len(src) - 1):
+        dst[i + 1] = src[i]
+```
+
+Reading from one list and writing to another works as expected:
+
+```mojo
+def two_lists():
+    var values: List = [1, 2, 3, 4]
+    var shifted: List = [0, 0, 0, 0]
+    shift_right(shifted, values)
+    print(shifted)  # [0, 1, 2, 3]
+```
+
+But suppose you pass the same list as both `src` and `dst`, to shift it in
+place. Each write would destroy the element that the next iteration still
+needs to read.
+
+Mojo rejects this code at compile time:
+
+```mojo
+def in_place():
+    var values: List = [1, 2, 3, 4]
+    shift_right(values, values)
+```
+
+The compiler reports:
+
+```output
+error: aliasing values passed mutably to 'dst' argument and passed
+immutably to 'src' argument in 'shift_right' call
+```
+
+If you need to pass the same value twice, pass a copy:
+
+```mojo
+def in_place_copy():
+    var values: List = [1, 2, 3, 4]
+    shift_right(values, values.copy())
+    print(values)  # [1, 1, 2, 3]
+```
+
+#### Trivial register-passable arguments and exclusivity
+
+When a function takes an immutable reference to a type that conforms to the
+[`TrivialRegisterPassable`](/docs/std/builtin/value/TrivialRegisterPassable/)
+trait (like `Int` and `Bool`), Mojo doesn't actually create a reference.
+Instead, Mojo passes an immutable *copy* of the original value.
+
+Because of this optimization, an immutable reference to a
+`TrivialRegisterPassable` type doesn't count as a reference for the sake of
+determining mutable argument exclusivity. For example:
+
+```mojo
+def clamp(mut values: List[Int], lower_bound: Int):
+    for i in range(len(values)):
+        values[i] = max(values[i], lower_bound)
+
+def call_clamp():
+    var values: List = [2, 3, 0, 1, 4]
+    clamp(values, values[0])
+    print(values)  # [2, 3, 2, 2, 4]
+```
+
+Passing both `values` and `values[0]` would violate mutable argument
+exclusivity (because the function can access `values[0]` mutably through the
+`values` argument). But because Mojo passes `values[0]` by copy, there's no
+error.
+
+### Functions taking ownership
+
+Sometimes you want a function to assume ownership of a value. Common cases
+include:
+
+- A struct method (such as an initializer or a setter) that takes a value
+  and stores it into a struct field.
+- A function that needs its own copy of a value that it can mutate.
+- A function that needs to pass an owned value on to another function.
+
+For example, you could define a type like this:
+
+```mojo
+struct ScoreCard:
+    var name: String
+    var scores: List[Float64]
+
+    def __init__(out self, var name: String, var scores: List[Float64]):
+        self.name = name^
+        self.scores = scores^
+```
+
+And use it like this:
+
+```mojo
+var scores: List = [4.0, 3.5, 4.0, 4.0]
+var card = ScoreCard("Ada", scores^)
+```
+
+Like assigning to a variable, when you pass a value to a `var` argument,
+you must provide a unique value. You have the same four choices:
+
+- Pass a transferable value.
+- Pass a copy of an existing value.
+- Pass an `ImplicitlyCopyable` value.
+- Transfer ownership of an existing value.
+
+The example above transfers the `scores` value to the new `ScoreCard`.
+
+Like a local variable, the `var` argument value's lifetime ends after its last
+use (unless you transfer it out before the end of the function).
+
+## Lifetimes and lifecycle methods
+
+Lifetimes are separate from (but related to) the value *lifecycle*. A
+*lifecycle* defines how a type transitions from uninitialized to initialized
+and back to uninitialized. A Mojo struct can define *lifecycle methods*, which
+run at the beginning and end of a value's lifetime.
+
+You can think of the ownership system as controlling *when* values transition
+between states. The lifecycle methods determine *how* values transition.
+Ownership changes usually involve invoking lifecycle methods (for example, to
+move or deinitialize a value).
+
+For more information, see [Value lifecycles](/docs/manual/lifecycle/).
+
+## Returning values and references
+
+Returning a *value* from a function is also a transfer of ownership. So the
+usual rules apply: unless the value is newly created or implicitly copyable, you
+must either `copy()` or transfer the value out of the function. The following
+example shows a transfer.
+
+```mojo
+def generate_card() -> ScoreCard:
+    var scores: List = [4.0, 3.5, 4.0, 4.0]
+    var card = ScoreCard("Ada", scores^)
+    return card^
+```
+
+Returning a *reference* doesn't transfer ownership; it gives the caller access
+to an existing value, such as data owned by a struct. For example, when you
+access a list item with subscript syntax (like `list[0]`), the list returns a
+reference. If you need to keep the reference for later use, you can bind it
+to a local name with the `ref` keyword:
+
+```mojo
+var list: List = [1, 2, 3]
+ref item = list[0]
+# var item = list[0]  # this would copy the item instead
+item += 1  # updates the original list
+```
+
+Using `var item = list[0]` would not have the same effect. Instead of a
+reference to the list item, `item` would hold a *copy* of the list item.
+
+This example also shows lifetime extension: the `list[0]`
+expression is the last use of the `list` variable. But `item` now holds a
+reference into `list`, so Mojo keeps `list` alive until after the last use
+of the `item` reference.
+
+## Origins
+
+Mojo's *origins* are special values used at compile time to track ownership of
+values and references.
+
+In its simplest form, an *origin* is a symbolic identifier for a named, logical
+storage location. When you compile a program, Mojo uses data-flow analysis to
+follow the origins of values as they pass through a function. This lets the
+compiler trace each reference back to its owning variable.
+
+Non-owning types like `Pointer` and `Span` provide a view of data that may be
+owned elsewhere. For example, a `Pointer` may point to a local variable or a
+block of dynamically allocated memory. These types carry an origin value as a
+compile-time parameter, explicitly identifying the ownership of the data.
+
+For the most part, origin values are invisible when you're using Mojo.
+The notable exceptions are:
+
+- Functions that return a reference.
+- Some functions that take a `ref` argument.
+- Functions that take or return a non-owning type like `Pointer` or `Span`.
+- Structs that hold a non-owning type like `Pointer` or `Span` in a field.
+
+## Next steps
+
+- [Lifetimes, origins, and references](/docs/manual/values/lifetimes/) goes
+  deeper on origins, `ref` arguments, and returning references.

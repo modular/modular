@@ -11,13 +11,20 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+# RUN: not %mojo %s 2>&1 | FileCheck %s
 
-def update_simd(var t: SIMD[DType.int32, 4]):
-    t[0] = 9
-    print("t:", t)
+
+# The manual quotes this diagnostic in an `output` block; keep the two in sync.
+# CHECK: error: invalid call to 'mutate_values': value passed to mutable argument 'values' must be mutable
+# start-forward-values
+def mutate_values(mut values: List[Int]):
+    values.append(1)
+
+
+def forward_values(values: List[Int]):
+    mutate_values(values)
+    # end-forward-values
 
 
 def main():
-    var v = SIMD[.int32, 4](1, 2, 3, 4)
-    update_simd(v)
-    print("v:", v)
+    pass

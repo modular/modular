@@ -11,16 +11,24 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+# RUN: not %mojo %s 2>&1 | FileCheck %s
 
-def add_two(y: Int):
-    # y += 2  # This would cause a compiler error because `y` is immutable
-    # We can instead make an explicit copy:
-    var z = y
-    z += 2
-    print("z:", z)
+
+# `shift_right()` is defined once in references.mojo, for the examples that
+# compile. This file can't import it, because it has to fail to build.
+def shift_right(mut dst: List[Int], src: List[Int]):
+    for i in range(len(src) - 1):
+        dst[i + 1] = src[i]
+
+
+# The manual quotes this diagnostic in an `output` block; keep the two in sync.
+# CHECK: error: aliasing values passed mutably to 'dst' argument and passed immutably to 'src' argument in 'shift_right' call
+# start-in-place
+def in_place():
+    var values: List = [1, 2, 3, 4]
+    shift_right(values, values)
+    # end-in-place
 
 
 def main():
-    var x = 1
-    add_two(x)
-    print("x:", x)
+    pass
