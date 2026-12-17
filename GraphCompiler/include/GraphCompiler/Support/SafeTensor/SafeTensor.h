@@ -106,10 +106,10 @@ private:
   getWithoutMapping(const std::filesystem::path &path,
                     M::Driver::DeviceContextRef device);
 
-  /// Reads every tensor's bytes into a device buffer of its own, ahead of the
-  /// model that will read them, through a bounded set of bounce buffers: the
-  /// reads on worker threads fill a bounce buffer, a copy on the device stream
-  /// drains it, and the buffer is reused once that copy completed.
+  /// Reads every tensor's bytes onto the device ahead of the model: each
+  /// contiguous run of tensors shares a device allocation and a copy, and a
+  /// small set of bounce buffers overlaps the file reads with the copies.
+  /// The reads bypass the page cache where the platform allows it.
   ErrorOrSuccess loadTensorsOntoDevice();
 
   /// Constructs a SafeTensor from parsed metadata and tensor information.
