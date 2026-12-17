@@ -83,7 +83,7 @@ from std.utils.static_tuple import StaticTuple
 from ..info import _encoder_target_for
 from max._plugin import MaxPluginForTarget
 
-from ..info import get_gpu_info, default_accelerator
+from ..info import default_accelerator
 
 from ..compile import _compile_code, _cross_compilation
 from .._dump import _dump_forms, _KernelDumps

@@ -125,7 +125,7 @@ from max.gpu.host._driver_common import (
     _check_dim_in_range,
 )
 from max.gpu.host._driver_handles import _DeviceContextPtr
-from max.gpu.host.info import default_accelerator, get_gpu_info
+from max.gpu.host.info import default_accelerator
 from max.gpu.host.launch_config import (
     ExecutionConfig,
     GridBlockExecutionConfig,
@@ -666,7 +666,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     ```
     """
 
-    comptime default_device_info = get_gpu_info[Self.target._arch()]()
+    comptime default_device_info = Self.target.gpu_info()
     """`GPUInfo` object for the default accelerator."""
 
     comptime _PluginExecutionConfigType: ExecutionConfig = (

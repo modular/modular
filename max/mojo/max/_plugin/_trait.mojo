@@ -35,7 +35,7 @@ from max.gpu.host import (
 )
 
 from max.gpu.host._launch_args import DeviceFunctionWrapper, _IdentityWrapper
-from max.gpu.host.info import get_gpu_info
+from max.gpu.host.info import default_accelerator
 from max.gpu.memory.memory import (
     _AsyncCopyGroupPluginHookFnType,
     _AsyncCopyWaitGroupPluginHookFnType,
@@ -756,4 +756,4 @@ def _accelerator_warp_size() -> Int:
     comptime if _accelerator_arch() == "":
         return 0
     else:
-        return get_gpu_info().warp_size
+        return default_accelerator().gpu_info().warp_size
