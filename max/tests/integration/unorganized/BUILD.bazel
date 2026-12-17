@@ -535,7 +535,6 @@ modular_py_test(
     },
     gpu_constraints = _SAMPLING_GPU_CONSTRAINTS,
     precompile_mefs = True,
-    precompile_shards = 8,
     tags = [
         "gpu",
         "no-sandbox",

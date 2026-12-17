@@ -55,7 +55,7 @@ modular_py_test(
     srcs = glob(
         ["*_rotary_embedding.py"],
     ) + ["conftest.py"],
-    shard_count = 11,
+    shard_count = 3,
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
         "//:asan": ["@platforms//:incompatible"],
