@@ -142,10 +142,11 @@ from structured_kernels.pipeline import (
     ProducerConsumerPipeline,
     SM100_PIPELINE_WAIT_TICKS,
 )
+from structured_kernels.pipeline_backend import MbarPtr
 from .tmem import TmemAllocation, TmemStage
 
-# SMemArray for barriers (non-tile arrays), SMemPtr for pointers
-from linalg.structuring import SMemPtr, SMemArray
+# SMemArray for barriers (non-tile arrays)
+from structured_kernels.smem_types import SMemArray
 
 # TileTensor-based tile arrays for most tile storage (A, B)
 from structured_kernels.tile_types import (
@@ -155,8 +156,6 @@ from structured_kernels.tile_types import (
     TilePayload,
     internal_sf_k_major,
 )
-
-comptime MbarPtr = SMemPtr[SharedMemBarrier]
 
 
 # ============================================================================

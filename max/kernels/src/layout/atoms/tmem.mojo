@@ -52,6 +52,7 @@ from layout.atoms import (
     registers_map,
     StoreAtom,
     same_engine,
+    _log2,
 )
 from layout.atoms.engine_ids import ENGINE_TCGEN05_LD, ENGINE_TCGEN05_ST
 from layout.bit_layout import BitLayout, bits
@@ -61,14 +62,8 @@ from layout.tmem_engine import TMemEngine
 
 from max.gpu.compute.arch.tcgen05 import tcgen05_load_wait, tcgen05_store_wait
 
-from std.bit import count_trailing_zeros
-
 comptime _WARP_LANE_BITS = 5
 comptime _MAX_ASYNC_COLS = 64
-
-
-def _log2(n: Int) -> Int:
-    return Int(count_trailing_zeros(UInt64(n)))
 
 
 def tmem_32x32b_map(cols: Int) -> OperandMap:
