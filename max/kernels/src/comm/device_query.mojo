@@ -24,8 +24,8 @@ comptime GB = 1 << 30
 trait CommTuningConfig(TuningConfig):
     """Tuning-table entry for a multi-GPU communication collective.
 
-    Extends `TuningConfig` with the four dimensions that drive kernel-launch
-    selection: SM version, GPU count, total data size, and thread-block count.
+    An entry carries the four dimensions that drive kernel-launch selection:
+    SM version, GPU count, total data size, and thread-block count.
     Implement this trait to supply custom tuning tables to
     `dispatch_select_comm_config`.
     """

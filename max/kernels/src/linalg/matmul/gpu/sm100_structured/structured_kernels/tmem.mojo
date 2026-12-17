@@ -342,17 +342,20 @@ struct TmemTensor[
         cta_group: CTA cooperation level (1 or 2).
 
     Example:
-        # Create typed TMEM view with (64, 128) accumulator layout
-        comptime layout = tt_row_major[64, 128]()
-        var tmem = TmemTensor[.float32, type_of(layout), layout](col_offset)
 
-        # Use with MMA operations (returns raw UInt32 offset)
-        mma_op.mma(a_tile, b_tile, tmem.offset(), init_c=True)
+    ```mojo
+    # Create typed TMEM view with (64, 128) accumulator layout
+    comptime layout = tt_row_major[64, 128]()
+    var tmem = TmemTensor[.float32, type_of(layout), layout](col_offset)
 
-        # Load fragments for epilogue
-        var upper = tmem.load_upper[repeat=4]()
-        var lower = tmem.load_lower[repeat=4]()
-        TmemTensor.wait_load()
+    # Use with MMA operations (returns raw UInt32 offset)
+    mma_op.mma(a_tile, b_tile, tmem.offset(), init_c=True)
+
+    # Load fragments for epilogue
+    var upper = tmem.load_upper[repeat=4]()
+    var lower = tmem.load_lower[repeat=4]()
+    TmemTensor.wait_load()
+    ```
     """
 
     # SM100 tcgen05 fragment parameters

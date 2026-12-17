@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """SM100 (B200) warp-specialized PREFILL variant of the FP8 MLA indexer scorer.
 
-Computes the identical per-(query token, key) logit as the shipped scorer
-(`sparse_index_fp8_sm100.fp8_index_score_sm100`) and the scalar
+Computes the identical per-(query token, key) logit as the shipped scorer,
+`fp8_index_score_sm100` in `sparse_index_fp8_sm100`, and the scalar
 `nn.index_fp8.fp8_index_kernel`:
 
     score[token, key] = k_scale[key]
