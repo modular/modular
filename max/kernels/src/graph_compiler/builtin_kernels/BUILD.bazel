@@ -97,12 +97,10 @@ mojo_package_group(
 # one: an unused filegroup trips the unused-targets lint.
 _OVERLAID_MODULES = [
     "_tile_fusion",
-    "distributed",
     "elementwise",
     "gather_scatter",
     "kernels",
     "linalg_ops",
-    "reductions",
 ]
 
 [
