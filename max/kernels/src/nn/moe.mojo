@@ -193,10 +193,18 @@ def moe_create_indices_kernel[
     `expert_usage_stats` holds the largest per-expert token count and
     `num_experts`.
 
-    Slot order is ascending expert id; token order within a slot follows the
-    shared cursor. Neither is load-bearing: consumers pair
-    `expert_start_indices[g]` and `[g + 1]` with `expert_ids[g]`, and invert
-    through `restore_token_order`.
+    Groups come in ascending expert id, except as described below. Token
+    order within a group follows the shared cursor. Neither order is
+    load-bearing. Consumers pair `expert_start_indices[g]` and `[g + 1]` with
+    `expert_ids[g]`, and invert through `restore_token_order`.
+
+    Without `slot_layout`, and with fewer token slots than groups before the
+    last one, the experts with tokens come first, in ascending id. The
+    experts without tokens come
+    next, in any order. These empty groups start where the last group
+    starts, so a grouped GEMM can skip from the first of them to the last
+    group. The last group keeps its index, so a caller can use it to collect
+    the slots it does not compute. Token positions do not change.
 
     With `slot_layout`, the kernel also writes what a grouped GEMM over the
     sorted slots reads besides the CSR (see `moe_create_indices_with_slots`):
@@ -214,6 +222,9 @@ def moe_create_indices_kernel[
     # Per-chunk group starts (and, past the chunk, the aligned grand total)
     # for the scale-row pass; one entry when that pass is compiled out.
     comptime slot_smem = block_threads + 1 if slot_layout else 1
+    # The count of non-empty groups before the last one, then the last
+    # group's token start and scale offset. The empty groups use them.
+    comptime total_smem = 1 if slot_layout else 3
 
     var total_tokens = Int(topk_ids.dim(0))
     var num_experts = Int(expert_ids.dim(0))
@@ -228,6 +239,12 @@ def moe_create_indices_kernel[
     var group_aligned = tensor_alloc[.uint32, address_space=.shared](
         row_major[slot_smem]()
     )
+    var totals = tensor_alloc[.uint32, address_space=.shared](
+        row_major[total_smem]()
+    )
+    var sorted_groups = num_experts - 1
+    var compact = total_tokens < sorted_groups
+    var nonempty_carry = UInt32(0)
 
     # Tokens, and aligned scale slots, placed by the preceding expert chunks.
     var token_carry = UInt32(0)
@@ -289,14 +306,49 @@ def moe_create_indices_kernel[
                 block.max[block_size=block_threads, broadcast=False](count_val),
             )
 
+            var nonempty = UInt32(0)
+            var nonempty_rank = UInt32(0)
+            comptime if not slot_layout:
+                if compact:
+                    if count_val > 0 and expert < sorted_groups:
+                        nonempty = 1
+                    nonempty_rank = nonempty_carry + block.prefix_sum[
+                        block_size=block_threads, exclusive=True
+                    ](nonempty)
+                    if tid == block_threads - 1:
+                        totals[0] = nonempty_rank + nonempty
+                    if expert == sorted_groups:
+                        totals[1] = g_offset
+                        totals[2] = (
+                            aligned_g_offset // _scale_alignment
+                            - g_offset // _scale_alignment
+                        )
+
             if expert < num_experts:
-                expert_ids[expert] = Int32(expert)
-                expert_start_indices[expert] = g_offset
-                if case .some(scales_offset) = scales_offset_p:
-                    scales_offset[expert] = (
-                        aligned_g_offset // _scale_alignment
-                        - g_offset // _scale_alignment
-                    )
+                var group = expert
+                var write_start = True
+                comptime if not slot_layout:
+                    if compact and expert < sorted_groups:
+                        if nonempty == 1:
+                            group = Int(nonempty_rank)
+                        else:
+                            # Empty groups fill from the back, so they need no
+                            # count from a later chunk. Their starts are
+                            # written after the last chunk.
+                            group = (
+                                sorted_groups
+                                - 1
+                                - (expert - Int(nonempty_rank))
+                            )
+                            write_start = False
+                expert_ids[group] = Int32(expert)
+                if write_start:
+                    expert_start_indices[group] = g_offset
+                    if case .some(scales_offset) = scales_offset_p:
+                        scales_offset[group] = (
+                            aligned_g_offset // _scale_alignment
+                            - g_offset // _scale_alignment
+                        )
 
             if expert == num_experts - 1:
                 # Last expert's exclusive prefix plus its own count is the grand
@@ -314,6 +366,9 @@ def moe_create_indices_kernel[
             # barrier between. That is what the three here are for.
             if base + block_threads < num_experts:
                 barrier()
+                comptime if not slot_layout:
+                    if compact:
+                        nonempty_carry = totals[0]
                 token_carry = block.broadcast[block_size=block_threads](
                     g_offset + count_val, src_thread=block_threads - 1
                 )
@@ -389,6 +444,17 @@ def moe_create_indices_kernel[
                 block_threads,
             ):
                 scale_slot_p.unsafe_value()[r] = 0
+
+        comptime if not slot_layout:
+            if compact:
+                # The empty groups follow the non-empty ones and start where the
+                # last group starts.
+                for g in range(
+                    Int(totals[0]) + tid, sorted_groups, block_threads
+                ):
+                    expert_start_indices[g] = totals[1]
+                    if case .some(scales_offset) = scales_offset_p:
+                        scales_offset[g] = totals[2]
 
         if tid == 0:
             expert_usage_stats[0] = max_count
@@ -634,7 +700,9 @@ def moe_create_indices[
         restore_token_order: Output 1D tensor mapping each token to its new
             position in token_expert_order.
         expert_ids: Output 1D tensor of the expert IDs in output order, one
-            slot per expert in ascending ID order.
+            slot per expert, in ascending ID. With fewer tokens than experts
+            before the last one, the experts with tokens come first. See
+            `moe_create_indices_kernel`.
         expert_usage_stats: Output 1D tensor holding the maximum tokens
             assigned to any expert and the expert count.
         topk_ids: Input 1D tensor of expert IDs, one per token.

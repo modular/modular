@@ -1543,11 +1543,16 @@ struct Grouped1D1DMatmulKernel[
         var sched_expert_ids = smem.sched_expert_ids()
         var sched_expert_scales = smem.sched_expert_scales()
 
+        # Offsets do not decrease, so a skipped group that ends where the
+        # last group starts has only empty groups after it.
         var si: UInt32 = 0
+        var last_start: UInt32 = 0
         if use_group_cache:
             si = sched_group_offsets[Int(grp)]
+            last_start = sched_group_offsets[num_active_experts - 1]
         else:
             si = a_offsets[Int(grp)][0]
+            last_start = a_offsets[num_active_experts - 1][0]
 
         var found = False
         var s_m: UInt32 = 0
@@ -1570,6 +1575,8 @@ struct Grouped1D1DMatmulKernel[
             var gs = ei - si
             if eid < 0 or gs <= 0:
                 grp += 1
+                if ei == last_start:
+                    grp = max(grp, UInt32(num_active_experts - 1))
                 si = ei
                 continue
             var mb = ceildiv(gs, _cta_m)

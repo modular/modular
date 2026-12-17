@@ -5681,9 +5681,10 @@ def _moe_sort_gather_quantize_mx_amd_kernel[
     the ids in LDS and writes the usage stats. Phase B gathers source row
     `i // topk` and MX-quants it exactly like
     `_moe_gather_quantize_mx_amd_kernel`, writing at sorted position
-    `pos_i`. The `moe_create_indices` contract holds:
-    `expert_start_indices`, `expert_ids` and `expert_usage_stats` are
-    byte-equal to its, and `token_expert_order`/`restore_token_order` are
+    `pos_i`. Each expert's group has the same slots as in
+    `moe_create_indices`'s output, but the groups can come in another
+    order. `expert_usage_stats` is byte-equal to its.
+    `token_expert_order`/`restore_token_order` are
     a stable-order grouping whose intra-expert positions -- a
     relaxed-atomic cursor in `moe_create_indices` -- were never
     load-bearing. A pair whose id falls outside `[0, num_experts)` files
@@ -5989,9 +5990,10 @@ def moe_sort_gather_quantize_mx_amd[
     between the router and the first grouped GEMM: one CTA per source pair
     ranks the pair among all P `(expert, slot)` keys, writes its share of
     the CSR index outputs, and quants its source row at the sorted
-    position. `expert_start_indices`, `expert_ids` and
-    `expert_usage_stats` come out byte-equal to `moe_create_indices`'s;
-    the order is a valid stable grouping rather than byte-equal.
+    position. Each expert's group has the same slots as in
+    `moe_create_indices`'s output, but the groups can come in another
+    order. `expert_usage_stats` is byte-equal to its. The token order is a
+    valid stable grouping, which can differ from its.
 
     Parameters:
         num_experts: Expert count `E`; sizes the histogram and the key

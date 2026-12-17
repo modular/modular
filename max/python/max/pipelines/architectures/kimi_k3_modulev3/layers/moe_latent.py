@@ -226,9 +226,8 @@ def _moe_sort_gather_quantize_mxfp8(
     once over a dynamic token count, so the op picks its arm at execution
     by the real slot count: decode-sized launches run everything in one
     kernel, larger ones fall back to ``moe_create_indices`` plus the
-    source-major scatter+quantize. ``expert_start_indices``,
-    ``expert_ids`` and the usage stats stay byte-identical to
-    ``moe_create_indices``'s; the order is a valid grouping whose
+    source-major scatter+quantize. Each expert keeps the same slots as in
+    ``moe_create_indices``'s output. The order is a valid grouping whose
     intra-expert positions were never load-bearing.
 
     ``activations`` may be wider than ``cols``: the merged entry GEMM writes
