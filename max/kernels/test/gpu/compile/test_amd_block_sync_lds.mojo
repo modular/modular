@@ -33,7 +33,7 @@ def test_barrier() raises:
     # CHECK-BLOCK-SYNC: tail call void @llvm.amdgcn.s.barrier()
     print(
         _compile_code[
-            barrier_kernel, target=MI355X.target, emission_kind="llvm-opt"
+            barrier_kernel, target=MI355X.target, emission_kind=.llvm_opt
         ]()
     )
 

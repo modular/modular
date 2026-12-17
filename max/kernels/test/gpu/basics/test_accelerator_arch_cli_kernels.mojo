@@ -38,7 +38,7 @@ def main() raises:
     print(
         _compile_code[
             check_sm9x,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=get_gpu_target(),
         ]()
     )
@@ -49,7 +49,7 @@ def main() raises:
     print(
         _compile_code[
             check_sm9x_or_newer,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=get_gpu_target(),
         ]()
     )

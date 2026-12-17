@@ -822,7 +822,7 @@ def qaic_load_jit_function(
         ```mojo
 
         # Compile kernel to ELF
-        var elf = compile_info[my_kernel, emission_kind="object", target=default_qaic_accelerator()]()
+        var elf = compile_info[my_kernel, emission_kind=.object, target=default_qaic_accelerator()]()
 
         # Load into device
         var func = qaic_load_jit_function(

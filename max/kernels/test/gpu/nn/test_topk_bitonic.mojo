@@ -3585,7 +3585,7 @@ def test_topk_cluster_sm90_assembles() raises:
         comptime for cs in [2, 8]:
             var obj = _compile_code[
                 _topk_cluster_kernel[dt, cs, False],
-                emission_kind="object",
+                emission_kind=.object,
                 target=get_gpu_target["sm_90a"](),
             ]().asm
             assert_true(obj.byte_length() > 0)

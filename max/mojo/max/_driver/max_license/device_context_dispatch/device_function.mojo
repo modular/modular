@@ -571,7 +571,7 @@ struct DeviceFunction[
                     # kernel to PTX to look for the wait.
                     var ptx = _compile_code[
                         Self._HAL._wrapped_func,
-                        emission_kind="asm",
+                        emission_kind=.asm,
                         target=Self.target,
                     ]().asm
                     if "griddepcontrol.wait" not in ptx:

@@ -33,14 +33,14 @@ def main() raises:
     print(
         compile_info[
             sin_func,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=_h100_target,
         ]()
     )
     print(
         compile_info[
             cos_func,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=_h100_target,
         ]()
     )

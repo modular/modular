@@ -32,7 +32,7 @@ def main() raises:
     print(
         compile_info[
             sqrt_func,
-            emission_kind="asm",
+            emission_kind=.asm,
             target=_h100_target,
         ]()
     )

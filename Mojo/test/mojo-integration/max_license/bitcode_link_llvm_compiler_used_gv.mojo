@@ -60,7 +60,7 @@ def main():
     print(
         compile_info[
             test_inc,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=_a100_target,
         ]()
     )
@@ -70,7 +70,7 @@ def main():
     print(
         compile_info[
             test_dec,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=_a100_target,
         ]()
     )
@@ -80,7 +80,7 @@ def main():
     print(
         compile_info[
             test_no_extern_usage,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=_a100_target,
         ]()
     )

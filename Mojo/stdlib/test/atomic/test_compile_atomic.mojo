@@ -36,7 +36,7 @@ def test_compile_atomic() raises:
     ](mut x: Atomic[Scalar[dtype], scope="agent"]) -> Scalar[dtype]:
         return x.fetch_add(1)
 
-    var asm = compile_info[my_add_function[.float32], emission_kind="llvm"]()
+    var asm = compile_info[my_add_function[.float32], emission_kind=.llvm]()
 
     assert_true(
         'atomicrmw fadd ptr %2, float 1.000000e+00 syncscope("agent") seq_cst'
@@ -48,7 +48,7 @@ def test_compile_fence() raises:
     def my_fence_function():
         fence[scope="agent"]()
 
-    var asm = compile_info[my_fence_function, emission_kind="llvm"]()
+    var asm = compile_info[my_fence_function, emission_kind=.llvm]()
 
     assert_true('fence syncscope("agent") seq_cst' in asm)
 
@@ -58,7 +58,7 @@ def test_compile_compare_exchange() raises:
         var expected = Int32(0)
         return atm.compare_exchange(expected, 42)
 
-    var asm = compile_info[my_cmpxchg_function, emission_kind="llvm"]()
+    var asm = compile_info[my_cmpxchg_function, emission_kind=.llvm]()
 
     # Assert on the semantic bits without pinning SSA register numbers or
     # whether `expected` is kept as a load or folded to an `i32 0` immediate
@@ -75,7 +75,7 @@ def test_compile_store() raises:
             Pointer(to=atm._value), v
         )
 
-    var asm = compile_info[my_store_function, emission_kind="llvm"]()
+    var asm = compile_info[my_store_function, emission_kind=.llvm]()
 
     assert_true('store atomic i32 %1, ptr %3 syncscope("agent") release' in asm)
     assert_false("atomicrmw xchg" in asm)
@@ -85,7 +85,7 @@ def test_compile_store_default_scope() raises:
     def my_store_function(mut atm: Atomic[Int64], v: Int64):
         Atomic[Int64].store[ordering=.release](Pointer(to=atm._value), v)
 
-    var asm = compile_info[my_store_function, emission_kind="llvm"]()
+    var asm = compile_info[my_store_function, emission_kind=.llvm]()
 
     assert_true("store atomic i64 %1, ptr %3 release" in asm)
     assert_false("syncscope" in asm)
@@ -100,7 +100,7 @@ def test_compile_xchg() raises:
             Pointer(to=atm._value), v
         )
 
-    var asm = compile_info[my_xchg_function, emission_kind="llvm"]()
+    var asm = compile_info[my_xchg_function, emission_kind=.llvm]()
 
     assert_true(
         'atomicrmw xchg ptr %3, i32 %1 syncscope("agent") seq_cst' in asm

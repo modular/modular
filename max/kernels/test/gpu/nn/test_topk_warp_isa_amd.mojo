@@ -78,7 +78,7 @@ def test_warp_kernel_stays_warp_scoped() raises:
     var asm = String(
         _compile_code[
             _topk_warp[DType.float32, DType.int64, True],
-            emission_kind="asm",
+            emission_kind=.asm,
             target=GFX950,
         ]()
     )
@@ -121,7 +121,7 @@ def test_two_stage_kernels_do_not_spill() raises:
         String(
             _compile_code[
                 _topk_stage1[DType.float32, DType.int64, True],
-                emission_kind="asm",
+                emission_kind=.asm,
                 target=GFX950,
             ]()
         ),
@@ -131,7 +131,7 @@ def test_two_stage_kernels_do_not_spill() raises:
         String(
             _compile_code[
                 _topk_stage2[DType.float32, DType.int64, False, True],
-                emission_kind="asm",
+                emission_kind=.asm,
                 target=GFX950,
             ]()
         ),
@@ -141,7 +141,7 @@ def test_two_stage_kernels_do_not_spill() raises:
         String(
             _compile_code[
                 _topk_stage2[DType.float32, DType.int64, True, True],
-                emission_kind="asm",
+                emission_kind=.asm,
                 target=GFX950,
             ]()
         ),

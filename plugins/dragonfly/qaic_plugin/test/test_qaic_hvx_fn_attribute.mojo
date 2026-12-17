@@ -112,7 +112,7 @@ def entry_unmarked_calls_plain(
 def test_hvx_callee_is_not_inlined_into_unmarked_caller() raises:
     var ir = String(
         compile_info_npu[
-            entry_unmarked_calls_hvx, emission_kind="llvm-opt"
+            entry_unmarked_calls_hvx, emission_kind=.llvm_opt
         ]().asm
     )
     assert_true(HVX_FN_ATTR in ir)
@@ -125,7 +125,7 @@ def test_unmarked_callee_is_inlined_into_unmarked_caller() raises:
     # something else blocking every inline at this optimization level.
     var ir = String(
         compile_info_npu[
-            entry_unmarked_calls_plain, emission_kind="llvm-opt"
+            entry_unmarked_calls_plain, emission_kind=.llvm_opt
         ]().asm
     )
     assert_false(HVX_FN_ATTR in ir)
@@ -135,7 +135,7 @@ def test_unmarked_callee_is_inlined_into_unmarked_caller() raises:
 def test_hvx_callee_is_inlined_into_hvx_caller() raises:
     # Both sides hold a context, so merging them moves no HVX across a boundary.
     var ir = String(
-        compile_info_npu[entry_hvx_calls_hvx, emission_kind="llvm-opt"]().asm
+        compile_info_npu[entry_hvx_calls_hvx, emission_kind=.llvm_opt]().asm
     )
     assert_true(HVX_FN_ATTR in ir)
     assert_false(HVX_HELPER_REF in ir)
@@ -144,7 +144,7 @@ def test_hvx_callee_is_inlined_into_hvx_caller() raises:
 def test_unmarked_callee_is_inlined_into_hvx_caller() raises:
     # The other direction of the same pair, which stays legal.
     var ir = String(
-        compile_info_npu[entry_hvx_calls_plain, emission_kind="llvm-opt"]().asm
+        compile_info_npu[entry_hvx_calls_plain, emission_kind=.llvm_opt]().asm
     )
     assert_true(HVX_FN_ATTR in ir)
     assert_false(PLAIN_HELPER_REF in ir)

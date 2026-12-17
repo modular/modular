@@ -41,7 +41,7 @@ def main():
     print(
         compile_info[
             my_add_two,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=_mi355x_target,
         ]()
     )

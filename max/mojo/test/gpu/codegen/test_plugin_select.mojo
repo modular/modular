@@ -161,7 +161,7 @@ def _compile_barrier_kernel[target: CompilationTarget]() raises -> String:
     def kernel():
         barrier()
 
-    return String(compile_info[kernel, emission_kind="llvm", target=target]())
+    return String(compile_info[kernel, emission_kind=.llvm, target=target]())
 
 
 def test_payload_names_the_plugin() raises:

@@ -23,7 +23,7 @@ def my_add_one(x: Pointer[Int32, MutAnyOrigin]) abi(.c):
 def main():
     var llvm_text = compile_info[
         my_add_one,
-        emission_kind="llvm",
+        emission_kind=.llvm,
         target=_mi355x_target,
     ]()
     print(llvm_text)

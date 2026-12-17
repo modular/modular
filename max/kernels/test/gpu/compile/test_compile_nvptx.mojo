@@ -43,7 +43,7 @@ def test_compile_code() raises:
     print(_compile_code[parametric[kernel]]())
     # CHECK: ; ModuleID =
     # CHECK: lvm.nvvm.read.ptx.sreg.tid.x()
-    print(_compile_code[parametric[kernel], emission_kind="llvm"]())
+    print(_compile_code[parametric[kernel], emission_kind=.llvm]())
 
 
 # CHECK-LABEL: test_compile_function
@@ -144,13 +144,13 @@ def test_exp2_compile() raises:
         _compile_code[
             exp_op[MutUntrackedOrigin],
             target=A100.target,
-            emission_kind="llvm-opt",
+            emission_kind=.llvm_opt,
         ]()
     )
     # CHECK: fma.rn.f32
     print(
         _compile_code[
-            exp_op[MutUntrackedOrigin], target=A100.target, emission_kind="asm"
+            exp_op[MutUntrackedOrigin], target=A100.target, emission_kind=.asm
         ]()
     )
 
@@ -159,7 +159,7 @@ def test_exp2_compile() raises:
         _compile_code[
             exp_op[MutUntrackedOrigin],
             target=A100.target,
-            emission_kind="asm",
+            emission_kind=.asm,
             compile_options="target-abi=shortptr,denormal-fp-math-f32=preserve-sign",
         ]()
     )

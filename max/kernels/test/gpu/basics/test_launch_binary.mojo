@@ -54,7 +54,7 @@ def test_vec_add(ctx: DeviceContext) raises:
                 ImmOrigin(origin_of(in1_device)),
                 origin_of(out_device),
             ],
-            emission_kind="object",
+            emission_kind=.object,
         ](),
     )
     ctx.enqueue_function(

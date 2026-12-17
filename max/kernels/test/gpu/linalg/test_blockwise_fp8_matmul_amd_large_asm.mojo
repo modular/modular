@@ -131,7 +131,7 @@ def dispatch_m2048(
 
 
 def main() raises:
-    var host_ir = compile_info[dispatch_m2048, emission_kind="llvm"]().asm
+    var host_ir = compile_info[dispatch_m2048, emission_kind=.llvm]().asm
     assert_true(
         "blockwise_scaled_fp8_matmul_amd_large_N2048_K2048" in host_ir,
         "the default dispatch at M = 2048 does not launch the large-M kernel",

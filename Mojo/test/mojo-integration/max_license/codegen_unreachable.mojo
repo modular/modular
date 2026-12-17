@@ -52,7 +52,7 @@ def test_malloc(i: Int):
 def test_gpu_malloc():
     _ = compile_info[
         test_malloc_no_recursing_parent,
-        emission_kind="llvm",
+        emission_kind=.llvm,
         target=_a100_target,
     ]()
 

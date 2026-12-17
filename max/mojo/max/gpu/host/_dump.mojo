@@ -332,7 +332,7 @@ def _dump_forms[
         # to dump a kernel names its files the same.
         var compiled = _compile_code[
             func,
-            emission_kind="asm",
+            emission_kind=.asm,
             target=target,
             compile_options=compile_options,
             link_options=link_options,
@@ -361,7 +361,7 @@ def _dump_forms[
         comptime if do_llvm:
             var llvm_text = _compile_code[
                 func,
-                emission_kind="llvm-opt",
+                emission_kind=.llvm_opt,
                 target=target,
                 compile_options=compile_options,
                 link_options=link_options,

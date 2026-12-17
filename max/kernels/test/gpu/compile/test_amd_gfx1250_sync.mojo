@@ -169,7 +169,7 @@ def _assert_wrapper[
     the width and value of the immediate and not just the intrinsic's name.
     """
     var ir = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind="llvm"
+        kernel, target=MI455X_TARGET, emission_kind=.llvm
     ]().asm
     assert_true(
         String(t"call void @llvm.amdgcn.{call}") in ir,
@@ -177,7 +177,7 @@ def _assert_wrapper[
     )
 
     var asm = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind="asm"
+        kernel, target=MI455X_TARGET, emission_kind=.asm
     ]().asm
     assert_true(
         String(t"\t{text}") in asm,

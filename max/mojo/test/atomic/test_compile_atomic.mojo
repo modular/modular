@@ -137,7 +137,7 @@ def test_compile_store_load_amdgpu_llvm_ir() raises:
 
     var ir = String(
         compile_info[
-            my_kernel, target=_MI300X_TARGET, emission_kind="llvm-opt"
+            my_kernel, target=_MI300X_TARGET, emission_kind=.llvm_opt
         ]()
     )
 

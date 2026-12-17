@@ -36,7 +36,7 @@ def _compile_sync_kernel[target: CompilationTarget]() raises -> String:
         async_copy_wait_group(1)
         async_copy_wait_all()
 
-    return String(compile_info[kernel, emission_kind="llvm", target=target]())
+    return String(compile_info[kernel, emission_kind=.llvm, target=target]())
 
 
 def test_nvidia() raises:
