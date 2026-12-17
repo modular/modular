@@ -3360,7 +3360,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         target: The accelerator targeted by this device context.
 
     The device context can be used as a
-    [context manager](https://mojolang.org/docs/manual/errors/#use-a-context-manager).
+    [context manager](https://mojolang.org/docs/manual/errors/context-managers/).
     For example:
 
     ```mojo

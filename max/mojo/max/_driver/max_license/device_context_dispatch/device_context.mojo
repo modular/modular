@@ -585,7 +585,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         target: The accelerator targeted by this device context.
 
     The device context can be used as a
-    [context manager](/docs/manual/errors/#use-a-context-manager). For example:
+    [context manager](/docs/manual/errors/context-managers/). For example:
 
     ```mojo
     from max.gpu.host import DeviceContext
