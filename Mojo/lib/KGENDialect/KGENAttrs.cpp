@@ -37,6 +37,7 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Support/DebugStringHelper.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetOperations.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
@@ -93,11 +94,12 @@ void KGENDialect::registerAttributes() {
       UpcastAttr, DowncastAttr, ExtensionAttr, QuoteAttr, GeneratorAttr,
       FuncPtrBitcastAttr, GetWitnessAttr, ParamListReduceAttr,
       ParamListTabulateAttr, ParamListSizeAttr, ParamListGetAttr,
-      ParamListConcatAttr, GetTypeNameAttr, GetBaseTypeNameAttr,
-      StructFieldTypesAttr, StructFieldNamesAttr, StructFieldIndexByNameAttr,
-      StructFieldTypeByNameAttr, StructFieldOffsetByIndexAttr,
-      StructFieldOffsetByNameAttr, GetNumAnnotationsAttr,
-      GetAnnotationValueAttr, GetAnnotationTypeAttr, StructAttr, VariantAttr>();
+      ParamListConcatAttr, TypeTreeRecAttr, GetTypeNameAttr,
+      GetBaseTypeNameAttr, StructFieldTypesAttr, StructFieldNamesAttr,
+      StructFieldIndexByNameAttr, StructFieldTypeByNameAttr,
+      StructFieldOffsetByIndexAttr, StructFieldOffsetByNameAttr,
+      GetNumAnnotationsAttr, GetAnnotationValueAttr, GetAnnotationTypeAttr,
+      StructAttr, VariantAttr>();
 }
 
 //===----------------------------------------------------------------------===//
@@ -244,6 +246,7 @@ bool ParamListSizeAttr::isConstant() const { return false; }
 bool ParamListGetAttr::isConstant() const { return false; }
 bool ParamListTabulateAttr::isConstant() const { return false; }
 bool ParamListConcatAttr::isConstant() const { return false; }
+bool TypeTreeRecAttr::isConstant() const { return false; }
 
 LogicalResult
 ParamListReduceAttr::verify(function_ref<InFlightDiagnostic()> emitError,
@@ -312,6 +315,41 @@ ParamListTabulateAttr::verify(function_ref<InFlightDiagnostic()> emitError,
     return emitError()
            << "expected generator body type to match variadic element type: "
            << type.getElementType() << ", got: " << genType.getBody();
+
+  return success();
+}
+
+LogicalResult
+TypeTreeRecAttr::verify(function_ref<InFlightDiagnostic()> emitError, Type type,
+                        TypedAttr trait, TypedAttr step, TypedAttr node) {
+  auto genType = dyn_cast<GeneratorType>(step.getType());
+  if (!genType)
+    return emitError() << "expected step to have GeneratorType, got: "
+                       << step.getType();
+
+  IndexDepthAdjuster raise(1);
+  ArrayRef<Type> inputTps = genType.getInputParamTypes();
+  auto resultsType = ParamListType::get(type);
+  if (inputTps.size() != 2 || inputTps[1] != raise.replace(resultsType) ||
+      genType.getBody() != raise.replace(type))
+    return emitError() << "expected a step of type [N, " << resultsType << "] "
+                       << type << ", got: " << step.getType();
+
+  // Trait types are only known before LIT lowering, where each composition
+  // already lists every trait it inherits.
+  // TODO: Respect `where` constraints.
+  auto traitParam = sugarDynCast<TypeParamAttr>(trait);
+  auto have = traitParam ? sugarDynCast<TraitSymbolInterface>(
+                               raise.replace(traitParam.getTypeValue()))
+                         : TraitSymbolInterface();
+  auto need = sugarDynCast<TraitSymbolInterface>(inputTps[0]);
+  if (have && need) {
+    DenseSet<TraitSymbolAttr> haveSet(have.getTraitSymbols().begin(),
+                                      have.getTraitSymbols().end());
+    if (!llvm::set_is_subset(need.getTraitSymbols(), haveSet))
+      return emitError() << "expected step to accept " << traitParam
+                         << ", got: " << inputTps[0];
+  }
 
   return success();
 }

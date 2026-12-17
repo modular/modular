@@ -198,6 +198,13 @@ def ParamListTabulateAttr : DialectAttribute<(attr
   TypedAttr:$generator
 )>;
 
+def TypeTreeRecAttr : DialectAttribute<(attr
+  Type:$type,
+  TypedAttr:$trait,
+  TypedAttr:$step,
+  TypedAttr:$node
+)>;
+
 def ParamListSizeAttr : DialectAttribute<(attr
   ConcreteType<"IndexType">:$type,
   TypedAttr:$paramList
@@ -697,7 +704,8 @@ def KGENDialectAttributes : DialectAttributes<"kgen"> {
     GetAnnotationValueAttr,
     GetAnnotationTypeAttr,
     UntaggedUnionAttr,
-    ParamsBindingArrayAttr
+    ParamsBindingArrayAttr,
+    TypeTreeRecAttr
   ];
 }
 

@@ -198,6 +198,57 @@ def KGEN_ParamListTabulateAttr : KGEN_ExprAttr<"ParamListTabulate", "param_list.
   let skipDefaultBuilders = 1;
 }
 
+def KGEN_TypeTreeRecAttr : KGEN_ExprAttr<"TypeTreeRec", "type_tree.rec",
+  [DeclareAttrInterfaceMethods<ContextuallyEvaluatedAttrInterface,
+                               ["evaluateWithContext"]>]> {
+  let summary = "Recurse over a type-level tree of struct types";
+  let description = [{
+    #kgen.type_tree.rec<trait, step, node> : R
+
+    The `#kgen.type_tree.rec` attribute performs a bottom-up fold over a
+    type-level tree of trait-conforming types. Since type trees are always
+    finite, the recursive fold always terminates.
+
+    A type-level tree over trait `trait` is defined as a tree composed of
+    struct types, where nodes of the tree are the parameters of a struct type
+    that conform to `trait`. A parameter holding a `param_list` of `trait`
+    elements contributes each element as a node too.
+
+    - `trait` defines the structure of the type tree as described above.
+    - `node` is the root Type to fold over.
+    - `step` is the step function that is applied to each node. It has type
+        `!kgen.generator<<node: N, results: param_list<R>> R>`
+      where
+      - `N` is the node being recursed on,
+      - `results` are the recursive results already computed for the children of
+        `N`, in parameter order.
+
+    The attribute stays unevaluated until `node` and every parameter that can
+    be a child are concrete.
+
+    Example:
+
+    ```mlir
+    #kgen.type_tree.rec<:!lit.trait<@CoordLike> !CoordLike,
+                        #kgen.gen<...> : !kgen.generator<<N, param_list<R>>R>,
+                        :!lit.trait<@CoordLike> @Coord<...>> : R
+    ```
+  }];
+
+  let parameters = (ins
+    AttributeSelfTypeParameter<"">:$type,
+    "TypedAttr":$trait,
+    "TypedAttr":$step,
+    "TypedAttr":$node
+  );
+
+  let assemblyFormat = [{
+    `<` custom<TypeParamValue>($trait) `,` $step `,`
+    custom<TypeParamValue>($node) `>`
+  }];
+  let genVerifyDecl = 1;
+}
+
 def KGEN_ParamListSizeAttr : KGEN_ExprAttr<"ParamListSize", "param_list.size",
     [ContextuallyEvaluatedAttrInterface]> {
   let summary = "return the size of a !kgen.param_list";
