@@ -1509,6 +1509,63 @@ TEST_F(DriverPluginContextTest, PeerAccessNullArgs) {
             M_DRIVER_STATUS_BAD_CONTEXT);
 }
 
+TEST_F(DriverPluginDeviceTest, PeerPropertyArgumentChecks) {
+  if (!peer_access_group.present())
+    GTEST_SKIP() << "plugin does not export peer access";
+  int64_t value = -1;
+  EXPECT_EQ(device_peer_property(nullptr, devices[0],
+                                 M_DRIVER_PEER_PROPERTY_ACCESS, &value),
+            M_DRIVER_STATUS_BAD_DEVICE);
+  EXPECT_EQ(device_peer_property(devices[0], nullptr,
+                                 M_DRIVER_PEER_PROPERTY_ACCESS, &value),
+            M_DRIVER_STATUS_BAD_DEVICE);
+  EXPECT_EQ(device_peer_property(devices[0], devices[0], nullptr, &value),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(device_peer_property(devices[0], devices[0],
+                                 M_DRIVER_PEER_PROPERTY_ACCESS, nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+  for (const char *name :
+       {M_DRIVER_PEER_PROPERTY_ACCESS, M_DRIVER_PEER_PROPERTY_NATIVE_ATOMICS})
+    EXPECT_EQ(device_peer_property(devices[0], devices[0], name, &value),
+              M_DRIVER_STATUS_INVALID_ARG)
+        << name;
+  EXPECT_EQ(value, -1);
+
+  if (devices.size() < 2)
+    return;
+  EXPECT_EQ(
+      device_peer_property(devices[0], devices[1], "no_such_property", &value),
+      M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME);
+  EXPECT_EQ(value, -1);
+}
+
+TEST_F(DriverPluginDeviceTest, PeerPropertyReportsEachPair) {
+  if (!peer_access_group.present())
+    GTEST_SKIP() << "plugin does not export peer access";
+  if (devices.size() < 2)
+    GTEST_SKIP() << "peer properties require at least two devices";
+
+  for (auto [from, to] : {std::pair{0, 1}, std::pair{1, 0}}) {
+    int64_t access = -1, atomics = -1;
+    ASSERT_SUCCESS(device_peer_property(
+        devices[from], devices[to], M_DRIVER_PEER_PROPERTY_ACCESS, &access));
+    ASSERT_SUCCESS(device_peer_property(devices[from], devices[to],
+                                        M_DRIVER_PEER_PROPERTY_NATIVE_ATOMICS,
+                                        &atomics));
+    std::cout << "peer " << from << "->" << to << ": access=" << access
+              << " native_atomics=" << atomics << "\n";
+    EXPECT_TRUE(access == 0 || access == 1) << access;
+    EXPECT_TRUE(atomics == 0 || atomics == 1) << atomics;
+
+    // Every plugin's `can_access_peer` needs at least load/store access.
+    bool canAccess = false;
+    ASSERT_SUCCESS(
+        device_can_access_peer(devices[from], devices[to], &canAccess));
+    if (canAccess)
+      EXPECT_EQ(access, 1);
+  }
+}
+
 namespace {
 struct HostRegisterSymbols {
   M_driver_memory_host_register_func_ptr_t host_register;

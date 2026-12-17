@@ -60,7 +60,8 @@ the rest:
   including a queue wait in another context on a queue signal.
   `M_driver_queue_wait_flag()` must return `M_DRIVER_STATUS_UNSUPPORTED` for a
   condition outside the mask `M_driver_flag_conditions()` reports.
-- `peer_access`: peer queries and enabling peer access.
+- `peer_access`: peer queries, enabling peer access, and the per-pair
+  properties against `M_driver_device_can_access_peer()`.
 - `trace_capture`: argument checks and a start and stop round trip.
 - `allocation_range`: the bytes from an offset to the end of its allocation,
   and, with `vmm`, to the end of the mapping that holds the offset.

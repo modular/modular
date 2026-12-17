@@ -40,6 +40,8 @@ struct M_driver_device {
   // The same rule, for raw device ids.
   static CUresult peerAccess(CUDALoader &cuda, CUdevice from, CUdevice to,
                              bool *out_can_access, const char **failedCall);
+  M_driver_status_t peerProperty(const M_driver_device &peer,
+                                 llvm::StringRef name, int64_t *value) const;
 
   // A granularity of 0 means the device cannot map memory.
   struct Vmm {

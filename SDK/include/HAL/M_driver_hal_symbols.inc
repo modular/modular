@@ -131,6 +131,7 @@ M_DRIVER_HAL_SYMBOL(tensor_map, tensor_map_encode_im2col)
 M_DRIVER_HAL_GROUP(peer_access, 0)
 M_DRIVER_HAL_SYMBOL(peer_access, device_can_access_peer)
 M_DRIVER_HAL_SYMBOL(peer_access, context_enable_peer_access)
+M_DRIVER_HAL_SYMBOL(peer_access, device_peer_property)
 
 // M_driver_flag.h. The reset and address groups each need `completion_flag`.
 M_DRIVER_HAL_GROUP(completion_flag, 0)

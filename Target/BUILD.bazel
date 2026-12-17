@@ -231,6 +231,7 @@ modular_cc_test(
     name = "CUDAPeerCopyTest",
     size = "large",
     srcs = [
+        "test/CUDAPeerPropertyTest.cpp",
         "test/CUDAVmmPeerTest.cpp",
         "test/Fixture.h",
     ],
@@ -372,7 +373,10 @@ modular_cc_test(
 modular_cc_test(
     name = "HIPPeerCopyTest",
     size = "small",
-    srcs = ["test/Fixture.h"],
+    srcs = [
+        "test/Fixture.h",
+        "test/HIPPeerPropertyTest.cpp",
+    ],
     data = [
         ":HIPPlugin.so",
         ":vec_add_hsaco",

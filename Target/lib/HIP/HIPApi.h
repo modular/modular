@@ -68,6 +68,7 @@
   HIP_FN(hipMemcpy)                                                            \
   HIP_FN(hipMemcpyPeer)                                                        \
   HIP_FN(hipDeviceCanAccessPeer)                                               \
+  HIP_FN(hipDeviceGetP2PAttribute)                                             \
   HIP_FN(hipDeviceEnablePeerAccess)                                            \
   HIP_FN(hipDeviceGetDefaultMemPool)                                           \
   HIP_FN(hipMemPoolSetAccess)                                                  \
