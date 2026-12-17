@@ -3464,12 +3464,6 @@ LoopResult StmtParser::emitForStmt(SMLoc forLoc, ExprNode *targetExpr,
   //           except:
   //               break
   //       <BODY>
-  //
-  // or:
-  //   var $ITER = iterable.__iter__()
-  //   while $ITER.__has_next__():
-  //       ref e = $ITER.__next__()
-  //       <BODY>
   auto prefixEmitter = getEmitter();
 
   // Emit the expression for the iterable.
