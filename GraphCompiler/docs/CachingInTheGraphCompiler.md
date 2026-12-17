@@ -154,3 +154,17 @@ input graph:
    perform a lookup in the MOGG cache.
 4. If the IR has not been cached previously, perform elaboration and LLVM
    compilation.
+
+### Partial MOGG cache hits
+
+MOGG indexes kernels individually, but the referenced Mojo cache entries
+are archives containing multiple kernels and supporting code. A partial
+MOGG cache hit occurs when some kernels hit the cache and others miss.
+`JitCompileKernels` embeds the complete cached archives for the hit kernels
+and compiles the missed kernels into a new archive.
+
+The MEF serializer emits each referenced archive resource once, even when
+several kernels share it. It does not deduplicate symbols across distinct
+archives. Consequently, reused archives can retain kernels that the graph
+does not call, and shared supporting code and constants can appear in both
+the reused and newly compiled archives, increasing the MEF payload.
