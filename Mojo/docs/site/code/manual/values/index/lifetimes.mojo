@@ -12,12 +12,21 @@
 # ===----------------------------------------------------------------------=== #
 
 
-def add_one(var y: Int):
-    y += 1
-    print("y:", y)
+# start-lifetimes
+def consume(var list: List[Int]):
+    pass
+
+
+def lifetimes():
+    var list: List[Int]  # list is uninitialized
+    list = [1, 2, 3]  # value initialized
+    print(list)  # last use of value
+    # compiler destroys list's value here
+    list = [4, 5, 6]  # list is re-initialized with new value
+    consume(list^)  # value is explicitly transferred out
+    # print(list)  # error: use of uninitialized value 'list'
+    # end-lifetimes
 
 
 def main():
-    var x = 1
-    add_one(x)
-    print("x:", x)
+    lifetimes()

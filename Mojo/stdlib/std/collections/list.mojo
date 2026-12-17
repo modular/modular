@@ -235,7 +235,7 @@ struct List[T: AnyType, /](
 
       This is different from Python, where assignment creates a reference to
       the same list. For more information, read about [value
-      semantics](/docs/manual/values/value-semantics).
+      semantics](/docs/manual/values/).
 
     - **Reference iteration uses immutable references**: When iterating a list
       by reference, you get immutable references to the actual elements, unless

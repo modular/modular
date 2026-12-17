@@ -35,6 +35,16 @@
     "status": 301
   },
   {
+    "source": "/docs/manual/values/ownership/",
+    "dest": "/docs/manual/values/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/values/value-semantics/",
+    "dest": "/docs/manual/values/",
+    "status": 301
+  },
+  {
     "source": "/docs/manual/functions/",
     "dest": "/docs/reference/function-declarations",
     "status": 301

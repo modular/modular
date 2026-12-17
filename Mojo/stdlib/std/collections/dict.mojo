@@ -565,7 +565,7 @@ struct Dict[
 
       This is different from Python, where assignment creates a reference to
       the same dictionary. For more information, read about [value
-      semantics](/docs/manual/values/value-semantics).
+      semantics](/docs/manual/values/).
 
     - **Iteration uses immutable references**: When iterating over keys, values,
       or items, you get immutable references unless you specify `ref` or `var`:
@@ -590,7 +590,7 @@ struct Dict[
 
       Note that indexing into a `Dict` with a key that's a reference to the
       key owned by the `Dict` produces a confusing error related to
-      [argument exclusivity](/docs/manual/values/ownership/#argument-exclusivity).
+      [argument exclusivity](/docs/manual/values/#mutable-argument-exclusivity).
       Using `var key` in the previous example creates an owned copy of the key,
       avoiding the error.
 
