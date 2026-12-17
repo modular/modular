@@ -209,6 +209,12 @@ void KGEN::buildFirstOptPipeline(mlir::PassManager &pm,
     pm.addPass(createCanonicalizer());
   };
 
+  // The inliner brings a copy and both its allocations into one function, so
+  // the pass runs on each side of it. The run before takes a callee's copy
+  // while it is still one body. The run after takes the copies the inliner
+  // assembled.
+  if (options.optimizationLevel >= 1)
+    pm.addNestedPass<FuncOp>(createMemoryCopyOptimizer());
   pm.addPass(createAutomaticInline(
       {options.debugLevel == CompilationOptions::DebugInfoLevel::kNoDebug
            ? InlinerDebugInfoUpdateTime::kNever
@@ -217,6 +223,9 @@ void KGEN::buildFirstOptPipeline(mlir::PassManager &pm,
                   : InlinerDebugInfoUpdateTime::kImmediate),
        options.optimizationLevel},
       std::move(buildAutomaticInlineFuncPasses)));
+
+  if (options.optimizationLevel >= 1)
+    pm.addNestedPass<FuncOp>(createMemoryCopyOptimizer());
 
   // Process debuginfo based on the selected debugging level.
   if (options.debugLevel == CompilationOptions::DebugInfoLevel::kSynthetic)
