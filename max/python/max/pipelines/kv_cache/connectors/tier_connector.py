@@ -102,6 +102,10 @@ _HOST_OFFLOAD_MAX_FRACTION_OF_AVAILABLE = 0.9
 # down to whole huge blocks (at least one).
 _DRIVER_STAGING_CHUNK_BYTES = 4 * 1024**3
 
+# A registered region is one mapping that the driver pins a chunk at a time;
+# the region rounds this down to whole huge blocks (at least one).
+_REGISTERED_STAGING_CHUNK_BYTES = 512 * 1024**2
+
 # O_DIRECT requires the buffer address and length aligned to the device's
 # logical block size. Host rows are padded to 4 KiB, the ext4/XFS block size,
 # rather than to the 512 bytes many devices accept: a direct write that is not
@@ -471,8 +475,8 @@ def _alloc_chunked_staging_region(
         ", mlocked" if host_staging_mlock else "",
     )
     start = time.perf_counter()
-    # The connectors copy a block at a time, so no chunk boundary may split
-    # one.
+    # The driver refuses a copy that spans two chunks, so no chunk boundary
+    # may split a block.
     if host_staging_alloc == "driver":
         # _ChunkedStagingRegion raises RuntimeError for three distinct
         # failures (a genuine allocation failure, the hardening check
@@ -492,6 +496,7 @@ def _alloc_chunked_staging_region(
             byte_size=host_offload_bytes,
             row_bytes=host_offload_huge_page_bytes,
             device=device,
+            chunk_bytes=_REGISTERED_STAGING_CHUNK_BYTES,
             mlock_pages=host_staging_mlock,
         )
     elapsed = time.perf_counter() - start
@@ -556,16 +561,12 @@ class TierConnector(KVConnector):
             host_staging_alloc,
             host_staging_mlock,
         )
-        if self._host_region.driver_alloc:
-            host_chunk_bases = list(self._host_region.chunk_addresses)
-            host_rows_per_chunk = (
-                self._host_region.chunk_bytes // host_offload_huge_page_bytes
-            )
-        else:
-            # The registered region is one contiguous mapping, however many
-            # chunks it was registered in.
-            host_chunk_bases = [self._host_region.address]
-            host_rows_per_chunk = host_offload_num_huge_blocks
+        # Every chunk, a registered mapping's too: the connector keeps each
+        # coalesced copy inside one chunk, as the driver requires.
+        host_chunk_bases = list(self._host_region.chunk_addresses)
+        host_rows_per_chunk = (
+            self._host_region.chunk_bytes // host_offload_huge_page_bytes
+        )
 
         replica_memories: list[list[_Leaf]] = []
         for memories in replica_kv_memory:
