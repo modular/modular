@@ -324,4 +324,63 @@ bool mightBeNonTemporal(Attribute isNonTemporal) {
   return !boolAttr || boolAttr.getValue();
 }
 
+/// Whether `op` itself may write the object, with the operations its regions
+/// hold left to `mayWriteObject`.
+static bool opWritesObject(Operation *op, const Address &addr,
+                           TargetInfoAttr target, EscapeCache &cache,
+                           LayoutCache &layout) {
+  if (isa<DebugInfo::ValueOp>(op) || mlir::isMemoryEffectFree(op))
+    return false;
+
+  // A start brings storage into being and discards what it held, which is a
+  // write of every byte. An end takes the storage away, which is the same for
+  // a reader that comes after it.
+  if (isa<StackAllocLifetimeStartOp, StackAllocLifetimeEndOp>(op))
+    return llvm::any_of(op->getOperands(), [&](Value value) {
+      return !areDistinctObjects(resolveAddress(value, target, layout), addr,
+                                 cache);
+    });
+
+  // An atomic access orders this thread's writes against another thread's,
+  // including writes to objects this analysis cannot resolve.
+  if (hasAtomicOrdering(op))
+    return true;
+
+  if (auto store = dyn_cast<POP::StoreOp>(op))
+    return !areDistinctObjects(resolveAddress(store.getPtr(), target, layout),
+                               addr, cache);
+
+  if (auto copy = dyn_cast<POP::MemcpyOp>(op))
+    return !areDistinctObjects(resolveAddress(copy.getDst(), target, layout),
+                               addr, cache);
+
+  // A load reads, and a new allocation is a new object.
+  if (isa<POP::LoadOp, POP::StackAllocationOp>(op))
+    return false;
+
+  // Anything else, a call included, reaches the object only through a pointer,
+  // and every pointer to a private allocation is one the escape walk saw.
+  return !isPrivateStackAt(addr, op, cache);
+}
+
+bool mayWriteObject(Operation *op, const Address &addr, TargetInfoAttr target,
+                    EscapeCache &cache, LayoutCache &layout, unsigned &budget) {
+  // An op runs the operations its regions hold. A store nested in one writes
+  // the object, and the escape walk does not count a store's pointer operand
+  // as an escape, so the privacy check alone would miss it.
+  //
+  // The walk is post-order, so it charges a nested operation before the op
+  // that holds it.
+  return op
+      ->walk([&](Operation *nested) {
+        if (budget == 0)
+          return WalkResult::interrupt();
+        --budget;
+        return opWritesObject(nested, addr, target, cache, layout)
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 } // namespace M::KGEN

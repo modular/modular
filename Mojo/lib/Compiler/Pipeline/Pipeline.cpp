@@ -234,6 +234,8 @@ void KGEN::buildFirstOptPipeline(mlir::PassManager &pm,
 
   // Guaranteed optimizations.
   pm.addNestedPass<FuncOp>(createSROA());
+  if (options.optimizationLevel >= 1)
+    pm.addNestedPass<FuncOp>(createCSE());
   pm.addNestedPass<FuncOp>(createMem2Reg());
   pm.addNestedPass<FuncOp>(createCanonicalizer());
   pm.addNestedPass<FuncOp>(createRaiseForLoops());

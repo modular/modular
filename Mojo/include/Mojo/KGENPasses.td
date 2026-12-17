@@ -1031,6 +1031,52 @@ def MemoryCopyOptimizer : Pass<"memory-copy-optimizer"> {
 }
 
 //===----------------------------------------------------------------------===//
+// Common subexpression elimination
+//===----------------------------------------------------------------------===//
+
+def CSE : Pass<"kgen-cse", "KGEN::FuncOp"> {
+  let summary = "Eliminate common subexpressions and forward a stored value "
+                "to the load that reads it back";
+  let description = [{
+    The pass runs upstream common subexpression elimination, which keeps one
+    of several equal pure operations and erases the dead ones. Before that, it
+    forwards a stored value: a `pop.load` that reads back what a `pop.store`
+    wrote takes the stored value, and the load goes away. The elimination then
+    sees the users of the load with equal operands.
+
+    ```mlir
+    pop.store %v, %a : !kgen.pointer<struct<(i64, i64)>>
+    pop.store %v, %b : !kgen.pointer<struct<(i64, i64)>>
+    %w = pop.load %a : !kgen.pointer<struct<(i64, i64)>>
+    pop.store %w, %c : !kgen.pointer<struct<(i64, i64)>>
+    ```
+
+    Becomes
+
+    ```mlir
+    pop.store %v, %a : !kgen.pointer<struct<(i64, i64)>>
+    pop.store %v, %b : !kgen.pointer<struct<(i64, i64)>>
+    pop.store %v, %c : !kgen.pointer<struct<(i64, i64)>>
+    ```
+
+    The pass looks for the store in the block of the load, and it stops at an
+    atomic, volatile or non-temporal access.
+  }];
+
+  let statistics = [
+    Statistic<"numForwarded", "num-forwarded",
+              "the number of loads replaced by a stored value">,
+  ];
+
+  let options = [
+    Option<"walkBudget", "walk-budget", "unsigned", "4096",
+           "The most operations one load walks back over, nested ones "
+           "included. The walk is per load, so an unbounded one costs more "
+           "on a large block than the accesses it removes.">,
+  ];
+}
+
+//===----------------------------------------------------------------------===//
 // SROA
 //===----------------------------------------------------------------------===//
 

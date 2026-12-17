@@ -12,7 +12,8 @@
 //===----------------------------------------------------------------------===//
 //
 // Where a pointer comes from, and whether two pointers can address the same
-// object. A pass that moves an access past another operation rests on this.
+// object. `MemoryCopyOptimizer` and `CSE` both move an access past another
+// operation, so both rest on this.
 //
 // TODO: MemorySSA answers which write a read sees. Once KGEN has it, drop the
 // escape walk and the ordering helpers here, and ask it instead.
@@ -99,6 +100,15 @@ bool mightBeNonTemporal(Attribute isNonTemporal);
 /// pointer this analysis follows.
 bool isPrivateStackAt(const Address &addr, Operation *point,
                       EscapeCache &cache);
+
+/// Whether `op`, or anything its regions hold, may write a byte of the object
+/// `addr` addresses. A backward walk stops at the first operation this
+/// accepts, so one it cannot read counts as a write.
+///
+/// Each operation the check visits takes one from `budget`, and so does each
+/// nested one. An empty budget counts as a write.
+bool mayWriteObject(Operation *op, const Address &addr, TargetInfoAttr target,
+                    EscapeCache &cache, LayoutCache &layout, unsigned &budget);
 
 } // namespace M::KGEN
 

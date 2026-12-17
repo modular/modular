@@ -39,6 +39,7 @@ void KGEN::registerDefaultKGENPasses(const std::string &cacheBaseExtra) {
   KGEN::registerApplyInliner();
   KGEN::registerArgPromotion();
   KGEN::registerCanonicalizer();
+  KGEN::registerCSE();
   KGEN::registerCheckLifetimes();
   KGEN::registerDecomposeFunctionArguments();
   KGEN::registerEliminateDeadSymbols();
