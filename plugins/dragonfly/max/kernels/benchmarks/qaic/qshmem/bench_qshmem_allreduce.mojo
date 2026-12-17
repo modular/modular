@@ -701,9 +701,6 @@ def _run_butterfly[
             )
             window_ns = 0
 
-    var final_errors = _check_butterfly[num_devices, DTYPE](
-        out_devs, dev_ctxs, nelems, expected, "after timed loop"
-    )
     # Pipelined per-collective cost: the launchers enqueue asynchronously, so
     # one drain AFTER the whole batch gives the steady-state figure the model
     # actually sees. Awaiting each call instead would reintroduce the
@@ -713,6 +710,10 @@ def _run_butterfly[
     for d in range(num_devices):
         dev_ctxs[d].synchronize()
     var batch_ns = UInt64(perf_counter_ns() - t_start)
+    # After the timer, so the batch time excludes copying every output back.
+    var final_errors = _check_butterfly[num_devices, DTYPE](
+        out_devs, dev_ctxs, nelems, expected, "after timed loop"
+    )
     var pl_bytes = nelems * 2
     print(
         "  pipelined per collective: ",
