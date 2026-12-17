@@ -296,11 +296,13 @@ void IREmitter::warnIfTransferIsOnlyBorrowed(ASTExprAnd<AnyValue> value) {
   if (!transfer || transfer->kind != ExprNode::kTransfer)
     return;
 
-  if (Value storage =
-          OriginTrackable::findUnderlyingValueFromField(transferred))
-    if (auto varDecl = storage.getDefiningOp<VarDeclOp>();
-        varDecl && varDecl.isSynthetic())
-      return;
+  if (!isSpeculativeEmitting) {
+    if (Value storage =
+            OriginTrackable::findUnderlyingValueFromField(transferred))
+      if (auto varDecl = storage.getDefiningOp<VarDeclOp>();
+          varDecl && varDecl.isSynthetic())
+        return;
+  }
 
   emitWarning(transfer->getLoc()) << "this value is borrowed here, so the "
                                      "transfer has no effect and can be removed"

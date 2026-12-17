@@ -1979,8 +1979,9 @@ static void finalizeResolvedFnOp(SharedState &shared, FnOp funcOp,
 /// Resolve a parsed `lambda` expr into an anonymous closure. The capture list
 /// and return type may both be elided. An omitted capture list captures any
 /// free variables the body uses by `imm`, so it is thin (no captured state)
-/// when the body captures nothing. An omitted return type defaults to `None`
-/// (like for `def`), so the body must be `None`-typed.
+/// when the body captures nothing. Without a contextual signature, the lambda
+/// takes its tentative signature, which has the type of the body as the
+/// omitted return type.
 ///
 /// lambda    ::=  "lambda" [param_signature] ["(" [argument_list] ")"]
 ///                [effects] [capture_list] ["->" expression] ":" expression
@@ -2051,18 +2052,14 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   OpBuilder &builder = insideParamContext ? paramBuilder : *emitter.builder;
 
   Location mlirLoc = shared.translateLocation(lambdaLoc);
-  auto provisionalSig = ctxSig;
-  if (!provisionalSig) {
-    if (!lambda.hasFullyTypedArgParamList()) {
+  if (!ctxSig) {
+    ctxSig = lambda.getTentativeSignature();
+    if (!ctxSig) {
       emitter.emitError(lambdaLoc) << "lambda is not fully typed, add missing "
                                       "type annotations on arguments "
                                       "and parameters";
       return {};
     }
-
-    // Use partial signature that contains input arg/param types that we can use
-    // for result type inference.
-    provisionalSig = lambda.getPartialSignature();
   }
 
   MLIRContext *ctx = builder.getContext();
@@ -2070,15 +2067,14 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   // TODO: using this as the source name does not look good on error message.
   StringAttr baseName = StringAttr::get(
       ctx, ("`lambda_" + Twine(anonymousClosureCounter++)).str());
-  FnOp funcOp =
-      FnOp::create(builder, mlirLoc, emptyStr, baseName, provisionalSig);
+  FnOp funcOp = FnOp::create(builder, mlirLoc, emptyStr, baseName, ctxSig);
   {
     auto endBuilder = OpBuilder::atBlockEnd(funcOp.getBody());
     EndFnOp::create(endBuilder, funcOp.getLoc(), /*unresolved=*/true);
   }
 
-  // Set up the draft decl where we speculatively evaluates things for result
-  // type inference etc.
+  // The draft decl holds the param and arg decls until the closure decl
+  // exists.
   ASTDecl &draftDecl =
       addFullyResolvedDecl(nullptr, StringAttr(), lambdaLoc, &parentScope);
 
@@ -2087,9 +2083,8 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   SmallVector<ASTDecl *> paramDecls;
   ParamRefRemapper paramRemapper;
   const ParsedArgument *nextUserParam = lambda.getParams().begin();
-  for (auto [idx, type, pog] :
-       llvm::enumerate(provisionalSig.getInputParamTypes(),
-                       provisionalSig.getParamListAttrs().getPogs())) {
+  for (auto [idx, type, pog] : llvm::enumerate(
+           ctxSig.getInputParamTypes(), ctxSig.getParamListAttrs().getPogs())) {
     assert(!isa<UnresolvedType>(type));
     const ParsedArgument *userParam =
         isHiddenGeneratorParam(pog.getPassingKind(), pog.getName())
@@ -2113,39 +2108,32 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   assert(nextUserParam == lambda.getParams().end() &&
          "every user parameter is in the signature");
 
-  auto populateOriginRef =
-      [baseName](FnTypeGeneratorType sig) -> SmallVector<ParamDeclAttr> {
-    SmallVector<ParamDeclAttr> implicitOriginDecls(
-        sig.getNumImplicitOriginDecls());
-    for (Type type : sig.getArguments()) {
-      auto refType = dyn_cast<RefType>(type);
-      auto originRef =
-          refType ? dyn_cast<ImplicitOriginRefAttr>(refType.getOrigin())
-                  : nullptr;
-      if (!originRef || originRef.getDepth() != 0)
-        continue;
-      unsigned originIdx = originRef.getIndex();
-      // each implicit origin should be unique
-      assert(!implicitOriginDecls[originIdx]);
-      // The name does not matter here as long as they are unique.
-      // TODO: kill implicit origin to get rid of the complexity.
-      implicitOriginDecls[originIdx] = ParamDeclAttr::get(
-          StringAttr::get(sig.getContext(),
-                          baseName.getValue() + "#origin#" + Twine(originIdx)),
-          originRef.getType());
-    }
-    // Must find all the implicit decl, each implicit origin is the origin
-    // of the reference type of the argument it was made for.
-    assert(llvm::all_of(implicitOriginDecls, [](ParamDeclAttr originDecl) {
-      return static_cast<bool>(originDecl);
-    }));
+  SmallVector<ParamDeclAttr> originDecls(ctxSig.getNumImplicitOriginDecls());
+  for (Type type : ctxSig.getArguments()) {
+    auto refType = dyn_cast<RefType>(type);
+    auto originRef = refType
+                         ? dyn_cast<ImplicitOriginRefAttr>(refType.getOrigin())
+                         : nullptr;
+    if (!originRef || originRef.getDepth() != 0)
+      continue;
+    unsigned originIdx = originRef.getIndex();
+    // each implicit origin should be unique
+    assert(!originDecls[originIdx]);
+    // The name does not matter here as long as they are unique.
+    // TODO: kill implicit origin to get rid of the complexity.
+    originDecls[originIdx] = ParamDeclAttr::get(
+        StringAttr::get(ctx,
+                        baseName.getValue() + "#origin#" + Twine(originIdx)),
+        originRef.getType());
+  }
+  // Must find all the implicit decl, each implicit origin is the origin
+  // of the reference type of the argument it was made for.
+  assert(llvm::all_of(originDecls, [](ParamDeclAttr originDecl) {
+    return static_cast<bool>(originDecl);
+  }));
 
-    return implicitOriginDecls;
-  };
-
-  SmallVector<ParamDeclAttr> originDecls = populateOriginRef(provisionalSig);
   FunctionType namedFunctionType = replaceIndexRefsWithNamedRefs(
-      provisionalSig.getBody().getValues(), paramDeclAttrs, originDecls);
+      ctxSig.getBody().getValues(), paramDeclAttrs, originDecls);
   SmallVector<ASTDecl *> argDecls;
 
   const ParsedArgument *outArg =
@@ -2153,98 +2141,23 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
           ? &lambda.getResultArg()
           : nullptr;
 
-  // At this point, only create block argument for user input argument, those
-  // are required for emitting the body expression since we might still have a
-  // unresolved result type.
   for (auto [idx, parsedArg] : llvm::enumerate(lambda.getArgs())) {
     // Use the name based repo.
     BlockArgument bbArg = funcOp.getBody()->addArgument(
         namedFunctionType.getInput(idx),
         shared.diags.translateLocation(parsedArg.loc));
 
-    assert(provisionalSig.getArgConvention(idx) != ArgConvention::Unresolved);
+    assert(ctxSig.getArgConvention(idx) != ArgConvention::Unresolved);
     auto &argDecl = addFullyResolvedDecl(
-        getFunctionArgumentValue(bbArg, provisionalSig.getArgConvention(idx)),
+        getFunctionArgumentValue(bbArg, ctxSig.getArgConvention(idx)),
         parsedArg.name, parsedArg.loc, &draftDecl);
     argDecl.setArgOrParamNumber(static_cast<ssize_t>(idx),
                                 /*isParameter=*/false);
     argDecls.push_back(&argDecl);
   }
 
-  // At this point, we have register all the decls for arg/parameter, we can now
-  // infer the result type (if there isn't one).
-  auto resultType = provisionalSig.getUserResultType();
-  ASTType bodyErrorType;
-  if (isa<UnresolvedType>(resultType)) {
-    bool inferRaises = provisionalSig.getFnEffects().isUnresolved();
-
-    // Emit a type_of(body_expr) for the missing result type.
-    IREmitter(draftDecl, EC_TypeOf)
-        .emitExpressionWithoutEvaluatingIt(
-            lambda.getBodyExpr(), EC_TypeOf,
-            [&](CValue result, IREmitter &emitter, Block &bodyBlock) {
-              // Loading a DLValue calls its getter, which can raise.
-              DLValue dlValue = result.getIfDLValue();
-              if (inferRaises && dlValue) {
-                ExprDest loadDest(EC_TypeOf);
-                result = dlValue->emitLoad(loadDest, emitter);
-                if (!result)
-                  return;
-              }
-              SMLoc bodyLoc = lambda.getBodyExpr()->getLoc();
-
-              ASTType errorType;
-              RaiseContext &raises = *emitter.getRaiseContext();
-              if (inferRaises && raises.getNumErrorSlots() != 0) {
-                errorType = raises.findUnifiedErrorType(emitter);
-                if (!errorType) {
-                  auto diag = emitter.emitError(bodyLoc);
-                  diag << "error types raised in the lambda body must have a "
-                          "common type: ";
-                  llvm::interleaveComma(raises.getPendingErrorTypes(), diag);
-                  return;
-                }
-              }
-
-              ASTType bodyType = result.getRValueType();
-              if (auto nm = bodyType.getNonmaterializableTarget(shared))
-                bodyType = nm;
-
-              // The signature cannot name an origin that the body declares.
-              auto capturesBodyOrigin = [&](ASTType type, StringRef kind) {
-                VarDeclOp decl = emitter.findOriginDeclaredIn(type, bodyBlock);
-                if (!decl)
-                  return false;
-                auto diag = emitter.emitError(bodyLoc);
-                diag << "inferred " << kind << " type " << type
-                     << " must not capture the origin of a value created in "
-                        "the lambda body";
-                diag.attachNote(decl.getLoc()) << "value created here";
-                return true;
-              };
-              if (capturesBodyOrigin(bodyType, "return") ||
-                  (errorType && capturesBodyOrigin(errorType, "error")))
-                return;
-
-              resultType = bodyType;
-              bodyErrorType = errorType;
-            });
-
-    if (isa<UnresolvedType>(resultType))
-      return {};
-  }
-
-  if (!ctxSig) {
-    ctxSig = lambda.finalizeWithoutCtxSig(emitter, resultType, bodyErrorType);
-    // Finalizing renumbers the error and result slot origins, so the FnOp's
-    // implicit origin decls must come from the final signature.
-    originDecls = populateOriginRef(ctxSig);
-    namedFunctionType = replaceIndexRefsWithNamedRefs(
-        ctxSig.getBody().getValues(), paramDeclAttrs, originDecls);
-  }
-
   // The error and result slots follow the user arguments in the final
-  // signature, whether it came from the context or from finalization.
+  // signature.
   auto numArgs = ctxSig.getArguments().size();
   if (ctxSig.getUserThrownType()) {
     funcOp.getBody()->addArgument(
