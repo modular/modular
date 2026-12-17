@@ -71,12 +71,7 @@ def _shuffled(n: Int, seed: UInt64) -> List[Int]:
 
 def fill_row[
     dtype: DType
-](
-    ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    batch: Int,
-    n: Int,
-    fill: String,
-):
+](ptr: MutPointer[Scalar[dtype], _], batch: Int, n: Int, fill: String):
     """Writes the row pattern named by `fill` into a `[batch, n]` buffer.
 
     Every value written is an integer, so it is exact in both dtypes. `flat`

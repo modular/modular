@@ -387,7 +387,8 @@ def MojoHAL_DeviceContext_createHostBuffer(
 ) abi(.c) -> _CString[]:
     try:
         var buf = HostBuffer[.uint8](ctx[], Int(byte_size))
-        out_ptr[] = buf.unsafe_ptr()
+        # The box below owns the buffer after this call returns.
+        out_ptr[] = buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var boxed = alloc(Layout[HostBuffer[.uint8]].single())
         boxed.unsafe_ptr().unsafe_write(buf^)
         # Host-buffer boxes travel through the same buffer handle; the C++

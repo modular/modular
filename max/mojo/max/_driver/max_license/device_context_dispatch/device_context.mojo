@@ -2127,7 +2127,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         # `copy_from_device` copies the whole source view, so narrow it to the
         # destination's size.
         self._impl._stream[].copy_from_device(
-            dst_buf.unsafe_ptr().unsafe_bitcast[UInt8](),
+            dst_buf._untracked_ptr().unsafe_bitcast[UInt8](),
             src_mem.view(byte_offset=0, byte_size=dst_mem._core.byte_size),
         )
 
