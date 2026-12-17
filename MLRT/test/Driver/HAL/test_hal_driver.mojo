@@ -33,6 +33,10 @@ from max._driver.max_license.hal.extensions.metal import MetalHALExtensions
 from max._driver.max_license.hal.extensions.peer_access import (
     RawPluginPeerAccess,
 )
+from max._driver.max_license.hal.extensions.traits import (
+    extension,
+    try_extension,
+)
 from max._driver.max_license.hal.status import HALError, STATUS_INVALID_ARG
 from std.testing import assert_equal, assert_false, assert_true
 
@@ -75,7 +79,7 @@ def test_peer_access[target: CompilationTarget]() raises:
     var dev1 = driver[].get_device[1, target]()
     comptime Ext = type_of(dev0[].extensions())
     comptime if Ext.has[RawPluginPeerAccess]():
-        var ext = dev0[].extensions().get[RawPluginPeerAccess]()
+        var ext = extension[RawPluginPeerAccess](dev0[].extensions())
         var raw = dev0[].raw_driver()
         assert_false(
             ext.can_access_peer(raw[], dev0[].handle(), dev0[].handle())
@@ -120,7 +124,9 @@ def test_completion_flag_round_trip[target: CompilationTarget]() raises:
     comptime Ext = type_of(dev[].extensions())
     comptime if Ext.has[RawPluginCompletionFlag]():
         ref ext = dev[].extensions()
-        guard case .some(flags) = ext.try_get[RawPluginCompletionFlag]() else:
+        guard case .some(flags) = try_extension[RawPluginCompletionFlag](
+            ext
+        ) else:
             raise Error("in-tree plugin lacks completion flags")
         var raw = dev[].raw_driver()
         var ctx = dev[].get_context()
@@ -142,10 +148,10 @@ def test_completion_flag_round_trip[target: CompilationTarget]() raises:
         assert_equal(flags.load(raw[], flag), 5)
 
         comptime if Ext.has[RawPluginCompletionFlagReset]():
-            ext.get[RawPluginCompletionFlagReset]().reset(raw[], flag)
+            extension[RawPluginCompletionFlagReset](ext).reset(raw[], flag)
             assert_equal(flags.load(raw[], flag), 0)
         comptime if Ext.has[RawPluginCompletionFlagAddress]():
-            var address = ext.get[RawPluginCompletionFlagAddress]()
+            var address = extension[RawPluginCompletionFlagAddress](ext)
             assert_true(address.device_address(raw[], flag) != 0)
 
         flags.destroy(raw[], ctx[].handle(), flag)

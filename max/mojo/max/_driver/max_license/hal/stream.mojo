@@ -13,6 +13,7 @@
 
 from std.sys.info import CompilationTarget
 from .plugin import OpaquePointer, FunctionHandle, OutParam, ContextHandle
+from .extensions.traits import try_extension
 from max._plugin import MaxPluginForTarget
 from std.collections import OptionalReg
 from .buffer import Buffer, BufferView
@@ -407,9 +408,9 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         """
         _comptime_assert_known_static_target[Self.target]()
         comptime if Self.HALExtensions.has[RawPluginCompletionFlag]():
-            if case .some(flags) = self.extensions().try_get[
-                RawPluginCompletionFlag
-            ]():
+            if case .some(flags) = try_extension[RawPluginCompletionFlag](
+                self.extensions()
+            ):
                 self._chain_wait()
                 flags.wait(
                     self._queue._raw[],

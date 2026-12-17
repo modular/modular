@@ -50,17 +50,21 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
 
     A set lists an optional group of the symbol manifest with an
     `OptionalGroup[G]` field. Callers branch on `has` and read the group with
-    `get`:
+    `extension`:
 
     ```mojo
     comptime Ext = type_of(context.extensions())
     comptime if Ext.has[RawPluginOccupancy]():
-        var blocks = context.extensions().get[
-            RawPluginOccupancy
-        ]().max_active_blocks(
+        var blocks = extension[RawPluginOccupancy](
+            context.extensions()
+        ).max_active_blocks(
             context.raw_driver()[], context.handle(), function, 256, 0
         )
     ```
+
+    `extension` and `try_extension` require that `has` was checked, so a
+    call outside the `comptime if` fails to compile for every target, not
+    only for a target that lacks the group.
 
     The set's fields are all it needs: the plugin loader builds it by
     constructing each field from the loaded library. A capability that reads a
@@ -93,15 +97,10 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
         """
         return Self._field_of[G]() >= 0
 
-    def try_get[G: HALSymbolGroup](self) -> OptionalReg[G]:
+    def _try_get[G: HALSymbolGroup](self) -> OptionalReg[G]:
         """Returns the group `G`, or None when the plugin does not export it.
 
-        Parameters:
-            G: A group this set lists. A group it does not list is a compile
-                error.
-
-        Returns:
-            The loaded group, or None.
+        Call `try_extension`, which requires the caller to check `has`.
         """
         comptime i = Self._field_of[G]()
         comptime assert (
@@ -124,9 +123,9 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
     def group_state(self, name: StringSpan) -> GroupState:
         """Returns the state of the optional group called `name`.
 
-        Use `has` and `try_get` where the group's type is known. This is the
-        run-time lookup by manifest name, for a deployment's list of required
-        groups.
+        Use `has` and `try_extension` where the group's type is known. This
+        is the run-time lookup by manifest name, for a deployment's list of
+        required groups.
 
         Args:
             name: The group's name in the symbol manifest.
@@ -169,42 +168,58 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
                 groups.append((G.manifest_group, Bool(slot.get())))
         return groups^
 
-    def get[G: HALSymbolGroup](self) raises HALError -> G:
-        """Returns the group `G`.
 
-        Parameters:
-            G: A group this set lists. A group it does not list is a compile
-                error.
+def try_extension[
+    G: HALSymbolGroup, E: HALExtensions
+](ext: E) -> OptionalReg[G] where E.has[G]():
+    """Returns the group `G` of `ext`, or None when the plugin does not export
+    it.
 
-        Returns:
-            The loaded group.
+    The `where` clause needs evidence that `ext` lists `G`: call it inside
+    `comptime if E.has[G]():` or after `comptime assert E.has[G]()`.
 
-        Raises:
-            `STATUS_UNKNOWN_SYMBOL` if the plugin does not export the group.
-        """
-        if case .some(group) = self.try_get[G]():
-            return group
-        raise HALError(
-            STATUS_UNKNOWN_SYMBOL,
-            message=String(
-                t"plugin does not export the '{G.manifest_group}' group"
-            ),
-        )
+    Parameters:
+        G: A group the set lists.
+        E: The extension set.
 
+    Args:
+        ext: The extension set of a device or context.
 
-trait SupportsGraphCaptureV1(Deinitable, Movable):
-    comptime GraphCaptureTy: GraphCaptureV1
-
-    def graph_capture(ref self) -> ref[self] Self.GraphCaptureTy:
-        ...
+    Returns:
+        The loaded group, or None.
+    """
+    return ext._try_get[G]()
 
 
-trait GraphCaptureV1:
-    def start_capture(mut self) raises:
-        ...
+def extension[
+    G: HALSymbolGroup, E: HALExtensions
+](ext: E) raises HALError -> G where E.has[G]():
+    """Returns the group `G` of `ext`.
 
-    def end_capture(mut self) raises:
-        ...
+    The `where` clause needs evidence that `ext` lists `G`: call it inside
+    `comptime if E.has[G]():` or after `comptime assert E.has[G]()`.
+
+    Parameters:
+        G: A group the set lists.
+        E: The extension set.
+
+    Args:
+        ext: The extension set of a device or context.
+
+    Returns:
+        The loaded group.
+
+    Raises:
+        `STATUS_UNKNOWN_SYMBOL` if the plugin does not export the group.
+    """
+    if case .some(group) = ext._try_get[G]():
+        return group
+    raise HALError(
+        STATUS_UNKNOWN_SYMBOL,
+        message=String(
+            t"plugin does not export the '{G.manifest_group}' group"
+        ),
+    )
 
 
 trait SupportsHostPointerV1(Deinitable, Movable):

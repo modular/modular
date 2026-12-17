@@ -67,6 +67,10 @@ from max._driver.max_license.hal.context import (
     _ContextCore,
     _comptime_assert_known_static_target,
 )
+from max._driver.max_license.hal.extensions.traits import (
+    extension,
+    try_extension,
+)
 from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
 from max._driver.max_license.hal.stream import _is_same_stream
 from max._driver.max_license.hal.execution_config import (
@@ -1605,9 +1609,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 and Ext.has[RawPluginCompletionFlagReset]()
             ):
                 ref ext = self._impl._context[].extensions()
-                return Bool(ext.try_get[RawPluginCompletionFlag]()) and Bool(
-                    ext.try_get[RawPluginCompletionFlagReset]()
-                )
+                return Bool(
+                    try_extension[RawPluginCompletionFlag](ext)
+                ) and Bool(try_extension[RawPluginCompletionFlagReset](ext))
             return False
 
     def num_streams(self) -> Int:
@@ -3585,9 +3589,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             raise Error("Peer access not implemented")
         comptime Ext = type_of(self._impl._context[].extensions())
         comptime if Ext.has[RawPluginPeerAccess]():
-            self._impl._context[].extensions().get[
-                RawPluginPeerAccess
-            ]().enable_peer_access(
+            extension[RawPluginPeerAccess](
+                self._impl._context[].extensions()
+            ).enable_peer_access(
                 self._impl._context[].raw_driver()[],
                 self._impl._context[].handle(),
                 peer._impl._context[].handle(),
@@ -3634,7 +3638,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     Int64(i)
                 )
                 # A non-vendor `.so` may lack the group; stay a no-op.
-                if not device[].extensions().try_get[RawPluginPeerAccess]():
+                if not try_extension[RawPluginPeerAccess](
+                    device[].extensions()
+                ):
                     return
                 contexts.append(_shared_context(driver, device))
             # Concurrent callers may repeat a grant; the plugin treats an
@@ -3643,9 +3649,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 for j in range(count):
                     if i == j:
                         continue
-                    contexts[i][].extensions().get[
-                        RawPluginPeerAccess
-                    ]().enable_peer_access(
+                    extension[RawPluginPeerAccess](
+                        contexts[i][].extensions()
+                    ).enable_peer_access(
                         contexts[i][].raw_driver()[],
                         contexts[i][].handle(),
                         contexts[j][].handle(),

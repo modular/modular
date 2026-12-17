@@ -347,22 +347,26 @@ struct HIPHALExtensions(HALExtensions, SupportsHostPointerV1):
 ```
 
 To check whether a set includes a group, use `has`, which is evaluated at
-compile time. To use the group, call `get`. Calling `get` for a group that the
-set doesn't include is a compile error, so you can't call a capability's
-methods on a target that doesn't support it. For example, to query occupancy:
+compile time. To use the group, call `extension`. Its `where` clause requires
+proof that the set includes the group, so a call that isn't inside a
+`comptime if Ext.has[G]()` branch or after a `comptime assert Ext.has[G]()`
+fails to compile for every target, not only for a target that lacks the
+group. For example, to query occupancy:
 
 ```mojo
 comptime Ext = type_of(context.extensions())
 comptime if Ext.has[RawPluginOccupancy]():
-    var blocks = context.extensions().get[RawPluginOccupancy]().max_active_blocks(
+    var blocks = extension[RawPluginOccupancy](
+        context.extensions()
+    ).max_active_blocks(
         context.raw_driver()[], context.handle(), function, 256, 0
     )
 ```
 
 A plugin can also omit an optional group. If the loaded plugin doesn't export
-the group, `get` raises `STATUS_UNKNOWN_SYMBOL` with the group's name. If you
-have a fallback, call `try_get` instead, which returns `None` when the group is
-missing.
+the group, `extension` raises `STATUS_UNKNOWN_SYMBOL` with the group's name. If
+you have a fallback, call `try_extension` instead, which returns `None` when
+the group is missing.
 
 If a deployment depends on a capability, you can make a plugin that lacks it
 fail when its first device opens, rather than at the first call that uses it.
@@ -408,6 +412,12 @@ Declaring an extension doesn't require changing the core driver. A backend
 defines and implements an interface, and the only requirement is that kernels
 that want to use it can import the group's struct.
 
+A group is identified by its struct, so a debug or validation layer doesn't
+substitute another Mojo type for it. Such a layer works at the symbol level
+instead: a plugin that exports the same `M_driver_*` entry points and forwards
+them to the vendor plugin, which also covers clients that aren't written in
+Mojo.
+
 Extensions are also a path for prototyping and promotion. Features such as
 `MTLTensor` on Metal and the Tensor Memory Accelerator (TMA) on CUDA don't map
 well onto a shared API today. As extensions, they can ship without forcing a
@@ -416,80 +426,6 @@ graduate into the HAL later if enough backends converge. Backends come up
 quickly this way, while the shared API stays stable. TMA descriptor encoding
 (the `tensor_map` group) and occupancy queries (the `occupancy` group) are
 extensions for this reason, so a plugin without them exports neither.
-
-#### Example: graph capture (proposed)
-
-> [!NOTE]
-> This example is the **proposed** graph capture design, not the current API.
-> Today, `GraphCaptureV1` has only `start_capture()` and `end_capture()`, which
-> take no queue and return no graph, and no backend implements it yet.
-
-Graph capture records the operations enqueued on a queue, then replays them.
-The extension declares these traits:
-
-```mojo
-trait SupportsGraphCaptureV1(Deinitable, Movable):
-    comptime GraphCaptureTy: GraphCaptureV1
-
-    def graph_capture(ref self) -> ref[self] Self.GraphCaptureTy:
-        ...
-
-
-trait GraphCaptureV1(Deinitable, Movable):
-    """Captures operations enqueued on a queue into a replayable graph."""
-
-    comptime GraphTy: CapturedGraphV1
-
-    # Methods can be parametric, and can use other extensions.
-    def begin_capture(self, queue: QueueHandle) raises HALError:
-        """Begins recording operations enqueued on `queue` into a graph."""
-        ...
-
-    def end_capture(self, queue: QueueHandle) raises HALError -> Self.GraphTy:
-        """Ends capture and returns the captured graph."""
-        ...
-
-
-trait CapturedGraphV1(Deinitable, Movable):
-    """A captured sequence of operations that can be replayed."""
-
-    comptime GraphExecTy: ExecutableGraphV1
-
-    def instantiate(self) raises HALError -> Self.GraphExecTy:
-        """Returns an independent executable; the captured graph is kept."""
-        ...
-
-
-trait ExecutableGraphV1(Deinitable, Movable):
-    """An instantiated graph, ready to replay."""
-
-    def launch(self, queue: QueueHandle) raises HALError:
-        """Replays the captured operations on `queue`."""
-        ...
-```
-
-A caller uses the capability only where the backend has it:
-
-```mojo
-comptime if conforms_to(type_of(device.extensions), SupportsGraphCaptureV1):
-    device.extensions.graph_capture().begin_capture(queue)
-```
-
-The backend's implementation lives in its plugin module, which kernels don't
-need to import. It can declare its own runtime types and its own table of
-symbols for the vendor plugin to implement, which is often the part that varies
-most between vendors:
-
-```mojo
-struct GraphCapture(
-    GraphCaptureV1, HALPluginConstructable, TrivialRegisterPassable
-):
-    comptime GraphTy = CapturedGraph
-
-    var _fns: OptionalReg[RawPluginGraphCapture]
-
-    ...
-```
 
 ## Compile-time configuration
 

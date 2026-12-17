@@ -43,6 +43,8 @@ from std.ffi import _Global
 from std.os import getenv
 from std.sys.info import CompilationTarget
 
+from max._driver.max_license.hal.extensions.traits import extension
+
 from max.gpu.host import DeviceBuffer, DeviceContext
 from max.gpu.host import (
     _CString,
@@ -82,7 +84,7 @@ def _extension[
     var hal = ctx.unwrap_hal()
     comptime Ext = type_of(hal._context[].extensions())
     comptime if Ext.has[DragonflyQshmem]():
-        return hal._context[].extensions().get[DragonflyQshmem]()
+        return extension[DragonflyQshmem](hal._context[].extensions())
     else:
         raise Error("qshmem needs the dragonfly HAL plugin")
 

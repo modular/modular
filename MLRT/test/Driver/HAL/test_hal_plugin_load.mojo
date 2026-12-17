@@ -34,6 +34,8 @@ from max._driver.max_license.hal.extensions.required_groups import (
 from max._driver.max_license.hal.extensions.traits import (
     GroupState,
     HALExtensions,
+    extension,
+    try_extension,
 )
 from max._driver.max_license.hal.plugins import (
     HOST_DRIVER_VERSION,
@@ -184,16 +186,18 @@ def test_extension_set_reports_the_groups_it_lists() raises:
 def test_extension_set_gets_a_group_the_plugin_exports() raises:
     var lib = OwnedDLHandle(_mock_path())
     var ext = _MockExtensions(lib, _mock_path())
-    assert_true(Bool(ext.try_get[RawPluginPeerAccess]()))
-    _ = ext.get[RawPluginPeerAccess]()
+    comptime assert _MockExtensions.has[RawPluginPeerAccess]()
+    assert_true(Bool(try_extension[RawPluginPeerAccess](ext)))
+    _ = extension[RawPluginPeerAccess](ext)
 
 
 def test_extension_set_raises_for_a_group_the_plugin_lacks() raises:
     var lib = OwnedDLHandle(_mock_path())
     var ext = _MockExtensions(lib, _mock_path())
-    assert_false(Bool(ext.try_get[RawPluginCompletionFlag]()))
+    comptime assert _MockExtensions.has[RawPluginCompletionFlag]()
+    assert_false(Bool(try_extension[RawPluginCompletionFlag](ext)))
     try:
-        _ = ext.get[RawPluginCompletionFlag]()
+        _ = extension[RawPluginCompletionFlag](ext)
     except e:
         assert_equal(e.status, STATUS_UNKNOWN_SYMBOL)
         assert_true("'completion_flag'" in e.message, e.message)

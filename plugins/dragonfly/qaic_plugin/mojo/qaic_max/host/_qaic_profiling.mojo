@@ -30,6 +30,8 @@ from qaic_sdk.host.qaic_runtime_types import (
 from std.collections import OptionalReg
 from std.sys.info import CompilationTarget
 
+from max._driver.max_license.hal.extensions.traits import extension
+
 from qaic_max.hal.extensions import (
     DragonflyProfiling,
 )
@@ -44,7 +46,7 @@ def _extension[
     var hal = ctx.unwrap_hal()
     comptime Ext = type_of(hal._context[].extensions())
     comptime if Ext.has[DragonflyProfiling]():
-        return hal._context[].extensions().get[DragonflyProfiling]()
+        return extension[DragonflyProfiling](hal._context[].extensions())
     else:
         raise Error("QAIC profiling needs the dragonfly HAL plugin")
 

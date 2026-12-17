@@ -40,6 +40,10 @@ from max._driver.max_license.hal.extensions.trace_capture import (
 from max._driver.max_license.hal.extensions.completion_flag import (
     RawPluginCompletionFlag,
 )
+from max._driver.max_license.hal.extensions.traits import (
+    extension,
+    try_extension,
+)
 from max._driver.max_license.hal.kernel_args import DenseArgPacker
 from max.gpu.host._launch_args import _IdentityWrapper
 from max._driver.max_license.hal.status import (
@@ -882,8 +886,10 @@ def test_peer_access_mock() raises:
     comptime Ext = type_of(dev0[].extensions())
     comptime if Ext.has[RawPluginPeerAccess]():
         # The mock exports the peer group but has no peer-capable pair.
-        assert_true(Bool(dev0[].extensions().try_get[RawPluginPeerAccess]()))
-        var ext = dev0[].extensions().get[RawPluginPeerAccess]()
+        assert_true(
+            Bool(try_extension[RawPluginPeerAccess](dev0[].extensions()))
+        )
+        var ext = extension[RawPluginPeerAccess](dev0[].extensions())
         var raw = dev0[].raw_driver()
         assert_false(
             ext.can_access_peer(raw[], dev0[].handle(), dev1[].handle())
@@ -911,7 +917,7 @@ def test_completion_flag_absent() raises:
     comptime Ext = type_of(dev[].extensions())
     comptime if Ext.has[RawPluginCompletionFlag]():
         assert_false(
-            Bool(dev[].extensions().try_get[RawPluginCompletionFlag]())
+            Bool(try_extension[RawPluginCompletionFlag](dev[].extensions()))
         )
     else:
         print("extension set has no completion flags; nothing to load")
@@ -923,7 +929,7 @@ def test_trace_capture_mock() raises:
     comptime Ext = type_of(dev0[].extensions())
     comptime if Ext.has[RawPluginTraceCapture]():
         # The mock exports the capture group but refuses every capture.
-        var ext = dev0[].extensions().get[RawPluginTraceCapture]()
+        var ext = extension[RawPluginTraceCapture](dev0[].extensions())
         var raw = dev0[].raw_driver()
         var ctx0 = dev0[].get_context()
         # `assert_raises` does not catch the typed `HALError`.

@@ -43,6 +43,7 @@ from max._driver.max_license.device_context_dispatch.device_function import (
 from qaic_max.hal.execution_config import (
     ExecutionConfigForTarget,
 )
+from max._driver.max_license.hal.extensions.traits import extension
 from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from qaic_max.hal.launch import (
     QAicBuf,
@@ -302,7 +303,7 @@ def _dragonfly_device[
     var hal = ctx.unwrap_hal()
     comptime Ext = type_of(hal._context[].extensions())
     comptime if Ext.has[DragonflyDevice]():
-        return hal._context[].extensions().get[DragonflyDevice]()
+        return extension[DragonflyDevice](hal._context[].extensions())
     else:
         raise Error("QAIC JIT device attributes need the dragonfly HAL plugin")
 

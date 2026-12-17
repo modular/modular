@@ -32,6 +32,10 @@ from max._driver.max_license.hal.extensions.completion_flag import (
     RawPluginCompletionFlag,
     RawPluginCompletionFlagReset,
 )
+from max._driver.max_license.hal.extensions.traits import (
+    extension,
+    try_extension,
+)
 from max._driver.max_license.hal.plugins import FlagHandle
 from max._driver.max_license.hal.extensions.peer_access import (
     RawPluginPeerAccess,
@@ -809,7 +813,7 @@ struct _CompletionFlagBox(Movable):
         comptime Ext = type_of(hal._context[].extensions())
         comptime if Ext.has[RawPluginCompletionFlag]():
             ref hal_ctx = hal._context[]
-            var flags = hal_ctx.extensions().get[RawPluginCompletionFlag]()
+            var flags = extension[RawPluginCompletionFlag](hal_ctx.extensions())
             self.flag = flags.create(hal_ctx.raw_driver()[], hal_ctx.handle())
             self.ctx = ctx
             return
@@ -821,9 +825,9 @@ struct _CompletionFlagBox(Movable):
         comptime if Ext.has[RawPluginCompletionFlag]():
             ref hal_ctx = hal._context[]
             try:
-                hal_ctx.extensions().get[RawPluginCompletionFlag]().destroy(
-                    hal_ctx.raw_driver()[], hal_ctx.handle(), self.flag
-                )
+                extension[RawPluginCompletionFlag](
+                    hal_ctx.extensions()
+                ).destroy(hal_ctx.raw_driver()[], hal_ctx.handle(), self.flag)
             except e:
                 print("warning: failed to destroy completion flag:", e)
 
@@ -832,7 +836,7 @@ struct _CompletionFlagBox(Movable):
         comptime Ext = type_of(hal._context[].extensions())
         comptime if Ext.has[RawPluginCompletionFlag]():
             ref hal_ctx = hal._context[]
-            hal_ctx.extensions().get[RawPluginCompletionFlag]().signal(
+            extension[RawPluginCompletionFlag](hal_ctx.extensions()).signal(
                 hal_ctx.raw_driver()[], self.flag, value
             )
             return
@@ -843,11 +847,9 @@ struct _CompletionFlagBox(Movable):
         comptime Ext = type_of(hal._context[].extensions())
         comptime if Ext.has[RawPluginCompletionFlag]():
             ref hal_ctx = hal._context[]
-            return (
+            return extension[RawPluginCompletionFlag](
                 hal_ctx.extensions()
-                .get[RawPluginCompletionFlag]()
-                .load(hal_ctx.raw_driver()[], self.flag)
-            )
+            ).load(hal_ctx.raw_driver()[], self.flag)
         raise Error("completion flags are not supported on this device")
 
     def reset(self) raises:
@@ -855,9 +857,9 @@ struct _CompletionFlagBox(Movable):
         comptime Ext = type_of(hal._context[].extensions())
         comptime if Ext.has[RawPluginCompletionFlagReset]():
             ref hal_ctx = hal._context[]
-            if case .some(reset) = hal_ctx.extensions().try_get[
-                RawPluginCompletionFlagReset
-            ]():
+            if case .some(reset) = try_extension[RawPluginCompletionFlagReset](
+                hal_ctx.extensions()
+            ):
                 reset.reset(hal_ctx.raw_driver()[], self.flag)
                 return
         raise Error("completion flag reset is not supported on this device")
@@ -1302,7 +1304,7 @@ struct Device[target: CompilationTarget, origin: ImmOrigin]:
             # A non-vendor `.so` may lack the group, and then no pair has
             # peer access.
             if case .some(group) = (
-                ctx._device[].extensions().try_get[RawPluginPeerAccess]()
+                try_extension[RawPluginPeerAccess](ctx._device[].extensions())
             ):
                 return group.can_access_peer(
                     ctx._device[].raw_driver()[],

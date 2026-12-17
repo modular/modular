@@ -20,6 +20,7 @@ from .device_context import DeviceContext, use_legacy_backend
 from max._driver.max_license.hal.extensions.device_print import (
     RawPluginDevicePrint,
 )
+from max._driver.max_license.hal.extensions.traits import extension
 from max._driver.max_license.hal.extensions.trace_capture import (
     RawPluginTraceCapture,
 )
@@ -56,9 +57,9 @@ def _start_metal_trace_capture(ctx: DeviceContext, path: String) raises:
             # drain earlier work rather than let it straddle the boundary.
             ctx.synchronize()
             try:
-                ctx._impl._context[].extensions().get[
-                    RawPluginTraceCapture
-                ]().start_capture(
+                extension[RawPluginTraceCapture](
+                    ctx._impl._context[].extensions()
+                ).start_capture(
                     ctx._impl._context[].raw_driver()[],
                     ctx._impl._context[].handle(),
                     path,
@@ -96,9 +97,9 @@ def _end_metal_trace_capture(ctx: DeviceContext) raises:
             # Committed work still running at the stop would truncate the
             # trace.
             ctx.synchronize()
-            ctx._impl._context[].extensions().get[
-                RawPluginTraceCapture
-            ]().stop_capture(
+            extension[RawPluginTraceCapture](
+                ctx._impl._context[].extensions()
+            ).stop_capture(
                 ctx._impl._context[].raw_driver()[],
                 ctx._impl._context[].handle(),
             )
@@ -133,9 +134,9 @@ def _set_metal_gpu_print_enabled(ctx: DeviceContext, enabled: Bool) raises:
             raise Error("Metal GPU print control needs a Metal device context")
         comptime Ext = type_of(ctx._impl._context[].extensions())
         comptime if Ext.has[RawPluginDevicePrint]():
-            ctx._impl._context[].extensions().get[
-                RawPluginDevicePrint
-            ]().set_enabled(
+            extension[RawPluginDevicePrint](
+                ctx._impl._context[].extensions()
+            ).set_enabled(
                 ctx._impl._context[].raw_driver()[],
                 ctx._impl._context[].handle(),
                 enabled,

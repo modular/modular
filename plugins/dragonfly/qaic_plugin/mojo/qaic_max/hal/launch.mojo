@@ -45,6 +45,7 @@ from max.gpu.host._launch_args import (
 from max.gpu.host._legacy.device_attribute import DeviceAttribute
 
 from max._driver.max_license.hal.context import Context
+from max._driver.max_license.hal.extensions.traits import extension
 from .execution_config.ai100 import (
     AI100ExecutionConfiguration,
     AI200ExecutionConfiguration,
@@ -254,7 +255,7 @@ def dragonfly_execute[
     """Enqueues `func` on `queue` through the dragonfly launch extension."""
     comptime Ext = type_of(queue.extensions())
     comptime if Ext.has[DragonflyLauncher]():
-        queue.extensions().get[DragonflyLauncher]().execute(
+        extension[DragonflyLauncher](queue.extensions()).execute(
             queue._raw[],
             queue._handle,
             func,
