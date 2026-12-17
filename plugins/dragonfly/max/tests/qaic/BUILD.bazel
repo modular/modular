@@ -452,6 +452,21 @@ dragonfly_py_test(
     ],
 )
 
+dragonfly_py_test(
+    name = "test_mla_dispatch_key_dragonfly",
+    srcs = ["test_mla_dispatch_key_dragonfly.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+    ],
+)
+
 mojo_library(
     name = "declarative_fusion_ops",
     srcs = glob(["declarative_fusion_ops/*.mojo"]),
