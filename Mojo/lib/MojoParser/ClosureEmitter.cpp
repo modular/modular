@@ -361,32 +361,6 @@ static bool isByReferenceCapture(CaptureConvention c) {
   return false;
 }
 
-static FailureOr<ASTType> getDeviceType(ASTType hostType, ASTDecl &scope,
-                                        SharedState &shared);
-
-static FailureOr<Type>
-getReboundCaptureDeviceFieldType(ASTType captureStorageHostType,
-                                 ASTDecl &scopeDecl, SharedState &shared) {
-  FailureOr<ASTType> deviceCaptureType =
-      getDeviceType(captureStorageHostType, scopeDecl, shared);
-  if (failed(deviceCaptureType))
-    return failure();
-
-  ArrayRef<TypedAttr> captureBindings =
-      captureStorageHostType.getParamBindings();
-  if (captureBindings.empty())
-    return getCanonicalType(*deviceCaptureType);
-  ASTDecl *captureTypeDecl = captureStorageHostType.getDecl(shared);
-  assert(captureTypeDecl && "expected declared type for parametric capture");
-  auto *captureStructDecl = dyn_cast<StructASTDecl>(captureTypeDecl);
-  assert(captureStructDecl &&
-         !captureStructDecl->getOp().getInputParams().empty() &&
-         "expected parametric struct for rebound capture device field type");
-  ParameterEvaluator evaluator = shared.getParameterEvaluator(
-      captureStructDecl->getOp().getInputParams(), captureBindings);
-  return getCanonicalType(evaluator.getReboundType(*deviceCaptureType));
-}
-
 static FailureOr<LIT::StructType>
 createDeviceTypeStruct(SharedState &shared, ModuleASTDecl &moduleDecl,
                        StructASTDecl &storageStructDecl,
@@ -2412,12 +2386,12 @@ LogicalResult ClosureEmitter::computeClosureLayout(
       if (isByReferenceCapture(captureConvention)) {
         allCapturesEncodable = false;
       } else {
-        FailureOr<Type> deviceFieldType = getReboundCaptureDeviceFieldType(
-            ASTType(mlirType), nestedFnDecl, shared);
+        FailureOr<ASTType> deviceFieldType =
+            getDeviceType(ASTType(mlirType), nestedFnDecl, shared);
         if (failed(deviceFieldType))
           allCapturesEncodable = false;
         else
-          deviceCaptureFieldTypes.push_back(*deviceFieldType);
+          deviceCaptureFieldTypes.push_back(getCanonicalType(*deviceFieldType));
       }
     }
   }

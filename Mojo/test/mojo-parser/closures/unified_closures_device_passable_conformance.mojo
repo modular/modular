@@ -17,6 +17,11 @@ from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 # COM: Verify DevicePassable storage conformance emits lit __device_type structs
 # COM: with device field layouts, including nested captured closures.
 
+# The `T` in the type of `box` is the one of the function, not the one of `Box`.
+
+# CHECK-LABEL: lit.struct.decl @"{{.*}}closure::__storage::__device_type"<T: !DType
+# CHECK-NEXT: lit.struct.field box : !lit.struct<#Box <:!AnyType @std::@{{[^ ]*}}::@SIMD<:!DType T, :!SIMDLength {1}>>>
+
 # CHECK-LABEL: lit.struct.decl @"{{.*}}parametricCaptureClosure{{.*}}__storage::__device_type"
 # CHECK-SAME: {{ {$}}
 # CHECK-NEXT: lit.struct.field capture3 : !lit.struct<#SIMD {{.*}}
@@ -146,3 +151,21 @@ def createParametricDevicePassableClosures[
     def parametricCaptureClosure(argument: Int) {var}:
         use(capture3, argument)
         use(capture2, argument)
+
+
+struct Box[T: AnyType](DevicePassable, TrivialRegisterPassable):
+    comptime device_type: AnyType = Self
+
+    def _to_device_type(
+        self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
+    ):
+        pass
+
+    @staticmethod
+    def get_type_name() -> String:
+        return "Box"
+
+
+def capture_box[T: DType](box: Box[SIMD[T, 1]]):
+    def closure() {var}:
+        _ = box
