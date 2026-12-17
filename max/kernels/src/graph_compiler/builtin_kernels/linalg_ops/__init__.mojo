@@ -358,7 +358,14 @@ struct MatmulCPU:
         )
 
 
-@extensibility.register("mo.matmul", extensibility.ACCELERATOR)
+# Names the GPU APIs rather than using `ACCELERATOR`, because AWS Neuron
+# devices carry the `gpu` label too and register their own `mo.matmul`
+# kernels, which need a predicate broader than their tile kernel's. The
+# predicate has no negation, so the three GPU APIs are spelled out.
+@extensibility.register(
+    "mo.matmul",
+    extensibility.CUDA | extensibility.HIP | extensibility.METAL,
+)
 struct MatmulGPU:
     """Registers the `mo.matmul` graph op for GPU devices.
 
