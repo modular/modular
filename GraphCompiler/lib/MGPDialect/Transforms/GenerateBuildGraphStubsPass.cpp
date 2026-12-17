@@ -129,26 +129,29 @@ struct RecordingStub {
 /// The stub returns nothing; the enclosing `mgp.device_graph.dependencies` op
 /// carries node ordering.
 FailureOr<RecordingStub> createRecordingStub(SymbolTable &symtab,
-                                             FuncOp original) {
+                                             FuncOp original, Operation *call) {
+  auto stubError = [&](const Twine &message) {
+    InFlightDiagnostic diag =
+        call->emitError("device-graph recording stub generation: " + message);
+    diag.attachNote(original.getLoc())
+        << "kernel stub '" << original.getSymName() << "' defined here";
+    return diag;
+  };
+
   MLIRContext *ctx = original.getContext();
   OwningOpRef<FuncOp> clone = cast<FuncOp>(original->clone());
 
   WithTraceOp withTrace;
   ProducerDispatch producer = findProducerDispatch(*clone, withTrace);
-  if (!producer) {
-    return original.emitError(
-        "device-graph recording stub generation: kernel stub has no producer "
-        "dispatch");
-  }
+  if (!producer)
+    return stubError("kernel stub has no producer dispatch");
 
   // The builder takes over the launch context's block argument.
   Block &body = clone->getBodyBlock();
   auto context = dyn_cast<BlockArgument>(producer.context);
-  if (!context || context.getOwner() != &body) {
-    return original.emitError(
-        "device-graph recording stub generation: expected the producer launch "
-        "context to be an argument of the kernel stub");
-  }
+  if (!context || context.getOwner() != &body)
+    return stubError("expected the producer launch context to be an argument "
+                     "of the kernel stub");
 
   auto opaque = dyn_cast<CallOpaqueOp>(producer.op);
   KernelDeclOp decl;
@@ -322,7 +325,7 @@ LogicalResult generateBuildGraphStubs(SymbolTable &symtab,
     RecordingStub &sibling = calleeToSibling[callee];
     if (!sibling.name) {
       FailureOr<RecordingStub> recording =
-          createRecordingStub(symtab, original);
+          createRecordingStub(symtab, original, call);
       if (failed(recording))
         return failure();
 
