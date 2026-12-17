@@ -2026,7 +2026,7 @@ struct MhaRaggedPagedMxint8Op:
 @always_inline
 def _rope_norm_split_store[
     interleaved: Bool,
-    eps_recip: Int,
+    epsilon: Float32,
     k_eq_v: Bool,
     cache_is_int8: Bool,
     mx_block: Int,
@@ -2145,7 +2145,7 @@ def _rope_norm_split_store[
         _dim[3](kv_blocks),
         _dim[1](kv_lookup_table),
         Int(layer_idx),
-        Float32(1) / Float32(eps_recip),
+        epsilon,
     )
 
 
@@ -2184,7 +2184,7 @@ struct RopeSplitStoreWithQkNormDeclarativeOp:
     @staticmethod
     def execute_device[
         interleaved: Bool,
-        eps_recip: Int,
+        epsilon: Float32,
         k_eq_v: Bool,
     ](
         output: Some[Output & TileTensorable],
@@ -2203,7 +2203,7 @@ struct RopeSplitStoreWithQkNormDeclarativeOp:
         ), "rope_split_store.ragged.paged.with_qk_norm.declarative: fp16 cache"
         _rope_norm_split_store[
             interleaved=interleaved,
-            eps_recip=eps_recip,
+            epsilon=epsilon,
             k_eq_v=k_eq_v,
             cache_is_int8=False,
             # Sizes an int8 cache's per-block scales; an fp16 cache has none.
@@ -2260,7 +2260,7 @@ struct RopeSplitStoreWithQkNormMxint8DeclarativeOp:
     @staticmethod
     def execute_device[
         interleaved: Bool,
-        eps_recip: Int,
+        epsilon: Float32,
         k_eq_v: Bool,
     ](
         output: Some[Output & TileTensorable],
@@ -2296,7 +2296,7 @@ struct RopeSplitStoreWithQkNormMxint8DeclarativeOp:
         )
         _rope_norm_split_store[
             interleaved=interleaved,
-            eps_recip=eps_recip,
+            epsilon=epsilon,
             k_eq_v=k_eq_v,
             cache_is_int8=True,
             mx_block=mxint8_block[
