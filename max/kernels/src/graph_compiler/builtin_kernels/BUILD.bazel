@@ -96,7 +96,6 @@ mojo_package_group(
 # replaces a file in the module it belongs to. Only the overlaid modules get
 # one: an unused filegroup trips the unused-targets lint.
 _OVERLAID_MODULES = [
-    "_tile_fusion",
     "elementwise",
 ]
 
