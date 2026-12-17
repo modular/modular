@@ -1,0 +1,91 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel/rust:defs.bzl", "modular_rust_test", "rust_library")
+load("//tokenizer:build_defs.bzl", "TEST_TABLES", "TEST_TABLES_ENV")
+
+package(default_visibility = ["//tokenizer:__subpackages__"])
+
+exports_files([
+    "testdata/checkpoint_templates/glm-5.3.jinja",
+    "testdata/glm5_edge_goldens.json",
+    "testdata/deepseek_v41_edge_goldens.json",
+])
+
+rust_library(
+    name = "tokenizer-models",
+    srcs = glob(["src/**/*.rs"]),
+    # The in-crate parity tests `include_str!` their goldens and the reference
+    # checkpoint templates, so rustc must see them under Bazel too.
+    compile_data = glob([
+        "testdata/*.json",
+        "testdata/*.bin",
+        "data/*.txt",
+        "testdata/checkpoint_templates/*.jinja",
+    ]),
+    edition = "2024",
+    visibility = [
+        "//formatspec/crates/formatspec-serve:__pkg__",
+        "//max/mach:__subpackages__",
+        "//max/python/max/experimental/cascade/rust_runtime:__pkg__",
+        "//max_private/minimax_m3/tokenizer_family:__pkg__",
+        "//orchestrator:__subpackages__",
+        "//tokenizer:__subpackages__",
+    ],
+    deps = [
+        "//tokenizer/crates/tokenizer-core",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# Runs only the `#[test]` blocks inside `src/`. The HF-Hub-touching
+# integration tests under `tests/*.rs` are NOT wired into Bazel —
+# `rust_test(crate = ":foo")` does one `rustc --test` pass against the
+# lib crate, which only exercises in-crate unit tests. Integration tests
+# are independent crates that need their own `rust_test(crate_root = ...)`
+# rule per file; only the ones that need no network are wired. So presubmit
+# doesn't hit the network even though such tests exist under `tests/`.
+modular_rust_test(
+    name = "tokenizer-models_test",
+    crate = ":tokenizer-models",
+    data = [TEST_TABLES],
+    env = TEST_TABLES_ENV,
+    deps = [
+        "//tokenizer/crates/tokenizer-testdata",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
+)
+
+# An artifact's tokenizer reading its tables from a file; no network.
+modular_rust_test(
+    name = "artifact_tables_test",
+    srcs = ["tests/artifact_tables.rs"],
+    crate_root = "tests/artifact_tables.rs",
+    data = [TEST_TABLES],
+    edition = "2024",
+    env = TEST_TABLES_ENV,
+    deps = [
+        ":tokenizer-models",
+        "//tokenizer/crates/tokenizer-core",
+    ],
+)
+
+filegroup(
+    name = "cargo_files",
+    testonly = True,
+    srcs = glob([
+        "benches/**",
+        "tests/**",
+    ]),
+    tags = ["maybe-unused"],
+)
+
+# The chat-template goldens, which orchestrator's render tests also read.
+filegroup(
+    name = "testdata",
+    testonly = True,
+    srcs = glob(["testdata/**"]),
+    visibility = ["//orchestrator:__subpackages__"],
+)

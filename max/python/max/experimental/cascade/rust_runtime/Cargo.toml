@@ -1,0 +1,46 @@
+[package]
+name = "local_rust_runtime"
+version.workspace = true
+# Cascade is on edition 2021, the root workspace on 2024.
+edition = "2021"
+publish = false
+description = "Multithreaded Cascade runtime core (pyo3 extension)"
+
+[lib]
+name = "local_rust_runtime"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+futures-util = { workspace = true }
+numpy = { workspace = true }
+inventory = { workspace = true }
+pyo3 = { version = "0.29", features = ["extension-module", "abi3-py310"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
+# tokio-runtime enables future_into_py on the tokio runtime; it must resolve to
+# the same pyo3 0.29 as above (crate_universe unifies to one pyo3).
+pyo3-async-runtimes = { workspace = true, features = ["tokio-runtime"] }
+libc = { workspace = true }
+serde_json = { workspace = true }
+tokenizer-models = { path = "../../../../../../tokenizer/crates/tokenizer-models" }
+# The Mach model worker. Optional, so a runtime without the engine still builds.
+engine-cli = { path = "../../../../../mach/crates/engine-cli", optional = true }
+engine-core = { path = "../../../../../mach/crates/engine-core", optional = true }
+engine-server = { path = "../../../../../mach/crates/engine-server", optional = true }
+engine-telemetry = { path = "../../../../../mach/crates/engine-telemetry", optional = true }
+multimodal = { path = "../../../../../mach/crates/multimodal", optional = true }
+# The pipeline artifact reader and the constraint planner and output parser
+# Mach serves behind the orchestrator.
+formatspec = { workspace = true }
+formatspec-serve = { workspace = true }
+
+[features]
+mach = [
+    "dep:engine-cli",
+    "dep:engine-core",
+    "dep:engine-server",
+    "dep:engine-telemetry",
+    "dep:multimodal",
+]
+
+[build-dependencies]
+pyo3-build-config = "0.29"

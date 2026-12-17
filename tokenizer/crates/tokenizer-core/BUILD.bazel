@@ -1,0 +1,178 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel/rust:defs.bzl", "modular_rust_test", "rust_library")
+load("//tokenizer:build_defs.bzl", "TEST_TABLES_ENV", "rust_binary")
+
+package(default_visibility = ["//tokenizer:__subpackages__"])
+
+# The family tokenizer pins, read by the MAX-side repo-id test so the two
+# engines' revisions cannot drift apart unnoticed. A data file, so that reader
+# is not tied to this crate's Rust formatting.
+exports_files(
+    ["data/pinned_revisions.json"],
+    visibility = ["//max/tests/integration/architectures/mistral_large4:__pkg__"],
+)
+
+# Every family's tables, compiled from the vendored vocabularies for tests:
+# the library carries none. See TEST_TABLES in //tokenizer:build_defs.bzl. The
+# checked-in vocabularies are in the source tree and the downloaded ones in the
+# staging genrules' output tree, so the compiler searches both.
+genrule(
+    name = "test_tables",
+    testonly = True,
+    srcs = glob([
+        "data/*.tiktoken.gz",
+        "data/*_special.json",
+    ]) + [
+        "data/hy4_tokenizer.json.gz",
+        ":gemma4_tokenizer_blob_staged",
+        ":nemotron_35_lightning_tokenizer_blob_staged",
+        ":qwen35_tokenizer_blob_staged",
+    ],
+    outs = [
+        "test_tables/deepseek_base.blob",
+        "test_tables/deepseek_v4.blob",
+        "test_tables/deepseek_v41.blob",
+        "test_tables/gemma4.blob",
+        "test_tables/glm5.blob",
+        "test_tables/hy4.blob",
+        "test_tables/kimi_k2.blob",
+        "test_tables/llama3.blob",
+        "test_tables/mimo_v2.blob",
+        "test_tables/mistral_large4.blob",
+        "test_tables/muse_spark.blob",
+        "test_tables/nemotron_35_lightning.blob",
+        "test_tables/qwen35.blob",
+    ],
+    cmd = "$(execpath //tokenizer/crates/tokenizer-testdata:compile_test_tables) " +
+          "$(RULEDIR)/test_tables $$(dirname $(execpath data/hy4_tokenizer.json.gz)) " +
+          "$(RULEDIR)/data",
+    tools = ["//tokenizer/crates/tokenizer-testdata:compile_test_tables"],
+    visibility = ["//visibility:public"],
+)
+
+# The test tables and the vendored chat templates, which a test that builds a
+# fast tokenizer needs: the library carries neither. See TEST_TABLES in
+# //tokenizer:build_defs.bzl.
+filegroup(
+    name = "test_data",
+    testonly = True,
+    srcs = [":test_tables"] + glob(["data/*.jinja"]),
+    visibility = ["//visibility:public"],
+)
+
+# Stage the externally-hosted (s3) `gemma4_tokenizer.json.gz` at the
+# crate-relative path `data/gemma4_tokenizer.json.gz`, where :test_tables and
+# the tests that read it at run time find it, as they find a checked-in file.
+# See MODULE.bazel for the `http_archive` declaration; see `tokenizer/Makefile`
+# for the cargo-side `make data` target that produces the same file.
+genrule(
+    name = "gemma4_tokenizer_blob_staged",
+    testonly = True,
+    srcs = ["@gemma4_tokenizer_blob//:gemma4_tokenizer.json.gz"],
+    outs = ["data/gemma4_tokenizer.json.gz"],
+    cmd = "cp $< $@",
+)
+
+# Same staging as gemma4 above; this vocab is shared by Qwen 3.5, 3.6 and 3.8.
+genrule(
+    name = "qwen35_tokenizer_blob_staged",
+    testonly = True,
+    srcs = ["@qwen35_tokenizer_blob//:qwen35_tokenizer.json.gz"],
+    outs = ["data/qwen35_tokenizer.json.gz"],
+    cmd = "cp $< $@",
+)
+
+# Same staging as gemma4 above, for Nemotron-3.5-Lightning's `tokenizer.json`.
+genrule(
+    name = "nemotron_35_lightning_tokenizer_blob_staged",
+    testonly = True,
+    srcs = ["@nemotron_35_lightning_tokenizer_blob//:nemotron_35_lightning_tokenizer.json.gz"],
+    outs = ["data/nemotron_35_lightning_tokenizer.json.gz"],
+    cmd = "cp $< $@",
+)
+
+rust_library(
+    name = "tokenizer-core",
+    srcs = glob(["src/**/*.rs"]),
+    # The artifact pins. The vocabularies and chat templates are test data:
+    # the library reads its tables from a file and its templates from the
+    # checkpoint at run time.
+    compile_data = [
+        "data/pinned_revisions.json",
+        "data/serial_rate_sample.txt",
+    ],
+    edition = "2024",
+    visibility = [
+        "//formatspec/crates/formatspec-serve:__pkg__",
+        "//max_private/minimax_m3/tokenizer_family:__pkg__",
+        "//orchestrator:__subpackages__",
+        "//tokenizer:__subpackages__",
+    ],
+    deps = [
+        "//tokenizer/crates/bpe",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+rust_binary(
+    name = "startup",
+    srcs = ["examples/startup.rs"],
+    crate_root = "examples/startup.rs",
+    edition = "2024",
+    deps = [
+        ":tokenizer-core",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "tokenizer_test",
+    # The full-vocab and per-codepoint scheme sweeps run over every family in a
+    # debug build; with Nemotron-3.5-Lightning added they exceed the 300s default.
+    timeout = "long",
+    crate = ":tokenizer-core",
+    data = [
+        ":gemma4_tokenizer_blob_staged",
+        ":qwen35_tokenizer_blob_staged",
+        ":test_data",
+    ],
+    env = TEST_TABLES_ENV,
+    deps = [
+        "//tokenizer/crates/tokenizer-testdata",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
+)
+
+# Installing tables from a file. Its own process: the registry it fills is
+# process-wide and set once.
+modular_rust_test(
+    name = "install_tables_test",
+    srcs = ["tests/install_tables.rs"],
+    crate_root = "tests/install_tables.rs",
+    data = [":test_data"],
+    edition = "2024",
+    env = TEST_TABLES_ENV,
+    deps = [
+        ":tokenizer-core",
+        "//tokenizer/crates/bpe",
+    ],
+)
+
+filegroup(
+    name = "cargo_files",
+    testonly = True,
+    srcs = glob(
+        [
+            "benches/**",
+            "tests/**",
+        ],
+        allow_empty = True,
+    ),
+    tags = ["maybe-unused"],
+)

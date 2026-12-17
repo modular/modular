@@ -1,0 +1,87 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel:api.bzl", "modular_py_test", "modular_pyo3_extension")
+load("//bazel/rust:defs.bzl", "modular_rust_test")
+load("//tokenizer:build_defs.bzl", "TEST_TABLES", "TEST_TABLES_ENV")
+
+package(default_visibility = ["//visibility:public"])
+
+modular_pyo3_extension(
+    name = "_fast_tokenizer_so",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "_fast_tokenizer_so",
+    module_name = "_fast_tokenizer",
+    # NOTE: pyo3 itself is injected by `pyo3_extension` via a toolchain;
+    # declaring it here as well triggers "multiple candidates for rlib
+    # dependency `pyo3`". Same posture as `dkv/dkv-connector-pyo3/BUILD.bazel`.
+    # The filter drops that pyo3 and pyo3-introspection, which no source uses.
+    deps = [
+        "//tokenizer/crates/tokenizer-models",
+    ] + [
+        dep
+        for dep in all_crate_deps(
+            cargo_only = True,
+            normal = True,
+        )
+        if not dep.startswith("@crates//:pyo3")
+    ],
+)
+
+modular_rust_test(
+    name = "_fast_tokenizer_test",
+    crate = ":_fast_tokenizer_so_shared",
+    data = [TEST_TABLES],
+    env = TEST_TABLES_ENV,
+)
+
+modular_py_test(
+    name = "test_glm_encoder",
+    srcs = ["tests/test_glm_encoder.py"],
+    data = [TEST_TABLES] + [
+        "//tokenizer/crates/tokenizer-models:testdata/glm5_edge_goldens.json",
+    ],
+    env = TEST_TABLES_ENV | {
+        "GLM5_GOLDENS": "$(rootpath //tokenizer/crates/tokenizer-models:testdata/glm5_edge_goldens.json)",
+    },
+    target_compatible_with = select({
+        "//:asan": ["@platforms//:incompatible"],
+        "//:ubsan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = ["//max/python/max/serve/fast_tokenizer"],
+)
+
+modular_py_test(
+    name = "test_missing_extension",
+    srcs = ["tests/test_missing_extension.py"],
+    # The test imports the package by name, which the import scan can't see.
+    ignore_extra_deps = ["//max/python/max/serve/fast_tokenizer"],
+    deps = ["//max/python/max/serve/fast_tokenizer"],
+)
+
+modular_py_test(
+    name = "test_tokenizer",
+    srcs = ["tests/test_tokenizer.py"],
+    data = [TEST_TABLES],
+    env = TEST_TABLES_ENV,
+    target_compatible_with = select({
+        "//:asan": ["@platforms//:incompatible"],
+        "//:ubsan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = ["//max/python/max/serve/fast_tokenizer"],
+)
+
+modular_py_test(
+    name = "test_deepseek_v41_encoder",
+    srcs = ["tests/test_deepseek_v41_encoder.py"],
+    data = [TEST_TABLES] + ["//tokenizer/crates/tokenizer-models:testdata/deepseek_v41_edge_goldens.json"],
+    env = TEST_TABLES_ENV | {
+        "V41_GOLDENS": "$(rootpath //tokenizer/crates/tokenizer-models:testdata/deepseek_v41_edge_goldens.json)",
+    },
+    target_compatible_with = select({
+        "//:asan": ["@platforms//:incompatible"],
+        "//:ubsan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = ["//max/python/max/serve/fast_tokenizer"],
+)

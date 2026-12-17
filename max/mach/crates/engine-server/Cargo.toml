@@ -1,0 +1,85 @@
+[package]
+name = "engine-server"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "tonic gRPC service implementation and transport wrapper for the Mach Inference Engine."
+autotests = false
+
+[lib]
+name = "engine_server"
+path = "src/lib.rs"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[dependencies]
+embedding-pull = { path = "../embedding-pull" }
+engine-core = { path = "../engine-core" }
+engine-proto = { path = "../engine-proto" }
+engine-telemetry = { path = "../engine-telemetry" }
+multimodal = { path = "../multimodal" }
+opentelemetry = { version = "0.33.1", features = ["trace"] }
+opentelemetry_sdk = "0.33.1"
+rayon = { workspace = true }
+tonic = "0.14.6"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tracing.workspace = true
+# `OpenTelemetrySpanExt` (span parent / links / attributes) for the
+# `max.generate` span. A cheap no-op unless the OTLP layer is installed.
+tracing-opentelemetry = "0.34.0"
+vision-preprocess = { path = "../vision-preprocess" }
+tonic-health = "0.14.6"
+tonic-reflection = "0.14.6"
+
+[features]
+default = []
+# Forwards to engine-telemetry, which owns the trace-context propagation helpers
+# (W3C traceparent extraction + span parenting) and the OTLP export layer.
+otel = ["engine-telemetry/otel"]
+# READs encoders' rows over NIXL through media handles. Links
+# native libnixl, so it is off by default.
+rdma = ["embedding-pull/rdma"]
+# Test-only: honours `EPD_RDMA_READ_DEADLINE_US`. Never in a production build.
+rdma-fault-injection = ["rdma", "embedding-pull/fault-injection"]
+
+[dev-dependencies]
+engine-core = { path = "../engine-core", features = ["test-util"] }
+tokio = { version = "1", features = ["test-util"] }
+# The service tests build the real grammar-admission rejection
+# (`CompileRejectReason::Uncompilable`) whose wire text the orchestrator
+# classifies, rather than a string the test invented.
+formatspec-engine = { workspace = true }
+serde.workspace = true
+# A loopback transport for encoder pulls to read media handles through.
+engine-disagg = { path = "../engine-disagg" }
+# PNG fixtures for the media path tests.
+image = { version = "0.25", default-features = false, features = ["png"] }
+# Scrapes the exported registry in the media-metrics integration tests.
+prometheus = "0.14"
+# `testing` pulls in the in-memory span exporter used by the span-export
+# integration test to assert the exported `max.generate` span offline.
+opentelemetry_sdk = { version = "0.33.1", features = ["testing"] }
+serde_json = { workspace = true }
+tracing-subscriber = { workspace = true, default-features = true, features = ["env-filter", "json"] }
+# The `disagg_smoke` example tokenizes its chat prompt with the model's own
+# tokenizer, so its output reads as text.
+tokenizer-models = { path = "../../../../tokenizer/crates/tokenizer-models" }
+
+[build-dependencies]
+engine-build-helper = { path = "../engine-build-helper" }

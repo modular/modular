@@ -1,0 +1,18 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//tokenizer:build_defs.bzl", "rust_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+# The token-counting subprocess: `./bazelw run //tokenizer/crates/mo-tokenizer`.
+rust_binary(
+    name = "mo-tokenizer",
+    srcs = ["src/main.rs"],
+    crate_name = "mo_tokenizer",
+    edition = "2024",
+    deps = ["//tokenizer/crates/tokenizer-core"] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)

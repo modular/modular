@@ -1,0 +1,136 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel:internal_deps.bzl", "REQUIRES_DKV", "internal_only", "off_dkv_platform", "on_dkv_platform")
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test_per_process")
+
+package(default_visibility = ["//max/mach:__subpackages__"])
+
+# Re-export non-bazel sources (Cargo.toml, testdata, ...) so the
+# find_unreferenced_files lint still sees them; this subpackage hides them
+# from the parent workspace's exports_files glob.
+exports_files(glob(["**/*"]))
+
+# Fixtures outside this crate that its code and tests embed or read.
+filegroup(
+    name = "outside_files",
+    srcs = internal_only([
+        "//max/mach:docker/Dockerfile",
+    ]),
+)
+
+_DATA = [":outside_files"]
+
+# Every file in the crate: the fixtures and data its code and tests embed
+# or read, and the sources some tests inspect.
+filegroup(
+    name = "crate_files",
+    srcs = glob(
+        ["**/*"],
+        exclude = ["BUILD.bazel"],
+    ),
+)
+
+rust_library(
+    name = "engine-dkv",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = [
+            "src/main.rs",
+            "src/bin/**",
+        ],
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [] + on_dkv_platform([
+        "dkv",
+    ]),
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    version = "0.1.0",
+    deps = [
+        "//max/mach/crates/block-hash",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ) + on_dkv_platform([
+        "//dkv/dkv-connector",
+        "//dkv/dkv-device",
+        "//dkv/dkv-fabric",
+        "//dkv/dkv-memxfer",
+        "//dkv/dkv-proto",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/engine-telemetry",
+        # `dkv`'s optional deps. No crate enables `dkv` by default, so
+        # all_crate_deps doesn't return them.
+        "@crates//:futures",
+        "@crates//:tokio",
+        "@crates//:tokio-util",
+        "@crates//:tracing",
+        "@crates//:uuid",
+    ]),
+)
+
+# The tests run as cargo-nextest runs them in CI: a process per test. Their
+# CARGO_MANIFEST_DIR is /proc/self/cwd/<package>, which resolves to the
+# execroot while rustc runs and to the runfiles root while the test runs, so
+# a fixture path works both for include_bytes! and for a run-time read; that
+# is Linux-only.
+rust_test_per_process(
+    name = "engine-dkv_test",
+    compile_data = [":crate_files"] + _DATA,
+    crate = ":engine-dkv",
+    crate_features = [] + on_dkv_platform([
+        "dkv",
+    ]),
+    data = [":crate_files"] + _DATA,
+    rustc_env = {"CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name()},
+    target_compatible_with = ["@platforms//os:linux"] + REQUIRES_DKV,
+    deps = [
+        "//max/mach/crates/page-hash",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ) + off_dkv_platform([
+        "//dkv/dkv-fabric",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+    ]),
+)
+
+rust_test_per_process(
+    name = "it",
+    srcs = glob(["tests/**/*.rs"]),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [] + on_dkv_platform([
+        "dkv",
+    ]),
+    crate_root = "tests/it/main.rs",
+    data = [":crate_files"] + _DATA,
+    edition = "2024",
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"] + REQUIRES_DKV,
+    deps = [
+        ":engine-dkv",
+        "//max/mach/crates/block-hash",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/engine-kv",
+        "//max/mach/crates/page-hash",
+    ] + internal_only(["//dkv/dkv-fabric"]) + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ) + on_dkv_platform([
+        "//dkv/dkv-connector",
+        "//dkv/dkv-memxfer",
+        "//dkv/dkv-proto",
+        "//max/mach/crates/engine-telemetry",
+        # `dkv`'s optional deps. No crate enables `dkv` by default, so
+        # all_crate_deps doesn't return them.
+        "@crates//:futures",
+        "@crates//:tokio-util",
+        "@crates//:tracing",
+        "@crates//:uuid",
+    ]),
+)

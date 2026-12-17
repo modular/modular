@@ -1,0 +1,20 @@
+[package]
+name = "tokenizer-pyo3"
+version.workspace = true
+edition.workspace = true
+license-file = "../../../Licenses/MAX_LICENSE"
+description = "Python bindings for the fast tokenizer (wraps tokenizer-models)"
+
+[lib]
+name = "_fast_tokenizer"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tokenizer-models = { path = "../tokenizer-models" }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order"] }
+pyo3 = { version = "0.29", features = ["extension-module", "abi3-py310"] }
+pyo3-introspection = "0.30"
+
+[build-dependencies]
+pyo3-build-config = "0.30"
