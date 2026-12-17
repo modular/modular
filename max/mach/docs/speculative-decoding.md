@@ -326,6 +326,11 @@ what to restore on restart and how to pack each row. See
 [the profile interface](../crates/engine-core/src/watermark.rs) and
 [the dual-key implementation](../crates/engine-core/src/watermark/dual_key.rs).
 
+The two profiles differ in where keys come from and how a restart restores
+state, so each has its own section.
+
+#### Dual-key profile
+
 A pipeline artifact exported with `speculative.watermark: true` records the
 `synthid_dual_key` profile. An engine serving it watermarks the text of the
 requests that ask for it (`watermark_request_enabled`). No engine flag turns
@@ -372,6 +377,51 @@ the per-request `watermark` object.
 - **Startup checks.** Mach refuses an artifact whose `watermark` group and
   `engine_config.watermark` record disagree, and
   `--watermark-thinking-enabled` on a diffusion bundle.
+
+#### Binomial profile
+
+The `binomial` profile watermarks with each request's own key and payload,
+packed into eight configuration words, so it needs no deployment keys. See
+[the binomial implementation](../crates/engine-core/src/watermark/binomial.rs).
+The engine still rejects enabled requests on this profile: the request policy
+that validates and packs the `watermark` object is not in place yet. Opt-outs
+and omitted requests serve unmarked.
+
+An artifact that records the `binomial` profile binds two inputs:
+
+| Input            | Shape                   | Binding  |
+|------------------|-------------------------|----------|
+| `binomial_words` | `[rows, 8]` `uint64`    | Per step |
+| `state`          | `[rows, S]` int32       | Carried  |
+
+A request's state row is `S = 2 + W + B + 2C` 32-bit words: a header, the
+count of recorded contexts, a `W`-token ring, `B` chain heads, then a hash and
+a link per context. A request keeps every context it marks, up to `C`, the
+artifact's `watermark_capacity` dim, which an export sets to its max length.
+`B` is about `C / 4`, a power of two. Mach reads the context window `W` from
+`S` and refuses a width that leaves `W` outside 1 to 255. At a 262,144-token
+capacity a row is about 2.4 MB, held once per seated request and once per
+batch row of a step. A row without a watermark stages zero words.
+
+- **Carried state.** The state goes from step to step with its request, as
+  the dual-key profile's does. A row that starts its state over takes the
+  non-zero parts of the row its profile built on the host: the header and
+  token ring on a first sample, plus the chain heads and the recorded hashes
+  and links on a restart. The executor queues those copies on the input's
+  stream after the zero fill and before the step reads it. Every other row
+  continues its kept copy and costs no host transfer.
+- **Start.** The first sample, including a disaggregated import, fills the
+  ring with the last `W` prompt tokens and records whether the prompt ends
+  inside a reasoning span. The index starts empty.
+- **Restart.** After preemption or a discarded step, the profile replays the
+  prompt and the committed output on the host. It fills the ring with the
+  last `W` tokens, sets the reasoning state, and indexes the first `C`
+  distinct context hashes of generated positions, skipping reasoning spans
+  when the request asks. The context hash is `MurmurHash3_x86_32` with seed
+  zero over the low 32 bits of each token. Rejected drafts and in-flight
+  steps never enter the replay.
+- **Redaction.** `Debug` output of a session or a row omits the
+  configuration words, which hold the key and the payload.
 
 ### Logit penalties
 

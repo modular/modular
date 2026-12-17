@@ -46,7 +46,7 @@ use engine_core::{
     ready_batch::{ExecutionResult, ReadyBatch},
     request::{PrefixCachePolicy, Request, RequestId},
     test_util::FakeBridge,
-    watermark::{RowWatermark, WatermarkSession, dual_key},
+    watermark::{RowWatermark, WatermarkSession, binomial, dual_key},
 };
 use engine_host_tier::{BlockHash, Counter, HostTierStore, PlaneTransfer, TierPlane};
 use engine_kv::{
@@ -5678,5 +5678,58 @@ fn a_bypass_prompt_is_sized_from_nothing_over_a_resident_prefix() {
         .expect("the shared follow-up's first chunk");
     assert_eq!(seq.cached_token_count, 4 * PAGE);
     assert_eq!(seq.active_tokens.len(), 2 * PAGE);
+    rig.assert_all_correct();
+}
+
+#[test]
+fn a_binomial_watermark_row_rebuilds_its_hashes_after_preemption() {
+    let dims = binomial::Dims {
+        window: 2,
+        capacity: 16,
+    };
+    let session = binomial::Config::new(dims).session([7, 1, 1, 0, 0x104, 2, u64::MAX, u64::MAX]);
+    let mut rig = RigOpts::new(4, 128, 40).build();
+    let tokens = prompt(21, 0, 1, 3);
+    rig.submit_edited(1, &tokens, 8, |req| {
+        req.sampling.temperature = 1.0;
+        req.sampling.top_k = 8;
+        req.watermark = Some(WatermarkSession::Binomial(session.clone()));
+    });
+    let start = |batch: &engine_core::ReadyBatch| {
+        let Some(RowWatermark::Binomial(row)) = batch.sequences[0].watermark.as_deref() else {
+            panic!("expected a binomial row");
+        };
+        row.start.clone()
+    };
+    let first = rig.sched.construct_batch().expect("prefill");
+    let seeded = start(&first).expect("the first sample seeds the slot");
+    let tail = &tokens[tokens.len() - 2..];
+    assert_eq!(&seeded.tail()[..], tail);
+    assert!(seeded.hashes().is_empty());
+    rig.retire(first);
+    for _ in 0..2 {
+        let step = rig.sched.construct_batch().expect("decode");
+        assert_eq!(start(&step), None, "a decode step keeps the slot");
+        rig.retire(step);
+    }
+    rig.sched.preempt_for_test(RequestId(1));
+    let replay = rig.sched.construct_batch().expect("replay");
+    let restored = start(&replay).expect("a preempted row restarts its slot");
+    let all: Vec<i64> = tokens
+        .iter()
+        .map(|&t| i64::from(t))
+        .chain((0..3).map(|k| sampled(1, k)))
+        .collect();
+    let hashes: Vec<u32> = (tokens.len()..all.len())
+        .map(|p| binomial::context_hash(&all[p - 2..p]))
+        .collect();
+    assert_eq!(&restored.hashes()[..], hashes.as_slice());
+    let tail: Vec<u32> = all[all.len() - 2..]
+        .iter()
+        .map(|&t| u32::try_from(t).unwrap())
+        .collect();
+    assert_eq!(&restored.tail()[..], tail.as_slice());
+    rig.retire(replay);
+    rig.drain(100);
     rig.assert_all_correct();
 }

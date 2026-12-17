@@ -17,6 +17,7 @@
 //! the draft distributions. The selected profile owns the controls and the
 //! state to restore from the request's committed tokens.
 
+pub mod binomial;
 pub mod dual_key;
 
 use std::collections::BTreeMap;
@@ -36,6 +37,8 @@ pub struct WatermarkConfig {
 /// The watermark profile an artifact's `engine_config.watermark` names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub enum WatermarkProfileId {
+    #[serde(rename = "binomial")]
+    Binomial,
     #[serde(rename = "synthid_dual_key")]
     DualKey,
 }
@@ -45,6 +48,7 @@ impl WatermarkProfileId {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
+            Self::Binomial => "binomial",
             Self::DualKey => "synthid_dual_key",
         }
     }
@@ -53,12 +57,14 @@ impl WatermarkProfileId {
 /// A checked artifact layout. Even an inactive deployment must bind its graph.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WatermarkLayout {
+    Binomial(binomial::Layout),
     DualKey(dual_key::Layout),
 }
 
 /// An enabled profile with its deployment defaults and secrets.
 #[derive(Clone, Debug)]
 pub enum WatermarkProfile {
+    Binomial(binomial::Config),
     DualKey(dual_key::Config),
 }
 
@@ -66,6 +72,7 @@ impl WatermarkProfile {
     #[must_use]
     pub fn id(&self) -> WatermarkProfileId {
         match self {
+            Self::Binomial(_) => WatermarkProfileId::Binomial,
             Self::DualKey(_) => WatermarkProfileId::DualKey,
         }
     }
@@ -86,6 +93,7 @@ pub enum WatermarkBinding<'a> {
 /// The packer selected at load for a per-step input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepInput {
+    Binomial(binomial::Step),
     DualKey(dual_key::Step),
 }
 
@@ -94,6 +102,7 @@ impl StepInput {
     #[must_use]
     pub fn stage(self, rows: &[SequenceInfo]) -> ([i64; 2], SmallVec<[u8; 32]>) {
         match self {
+            Self::Binomial(step) => step.stage(rows),
             Self::DualKey(step) => step.stage(rows),
         }
     }
@@ -145,6 +154,12 @@ impl WatermarkLayout {
             return Err("watermark requires equal-sized replicas".into());
         }
         let layout = match profile {
+            WatermarkProfileId::Binomial => Self::Binomial(binomial::Layout::plan(
+                &mut fields,
+                dims,
+                replicas,
+                devices / replicas,
+            )?),
             WatermarkProfileId::DualKey => Self::DualKey(dual_key::Layout::plan(
                 &mut fields,
                 dims,
@@ -164,6 +179,9 @@ impl WatermarkLayout {
     /// A required setting is absent or invalid.
     pub fn activate(&self, config: WatermarkConfig) -> Result<WatermarkProfile, String> {
         match self {
+            Self::Binomial(layout) => Ok(WatermarkProfile::Binomial(binomial::Config::new(
+                layout.dims(),
+            ))),
             Self::DualKey(_) => dual_key::Config::from_env(config.thinking_enabled)
                 .map(WatermarkProfile::DualKey)
                 .map_err(|e| e.to_string()),
@@ -186,8 +204,10 @@ impl WatermarkLayout {
         profile: Option<&'a WatermarkProfile>,
     ) -> Vec<(usize, WatermarkBinding<'a>)> {
         match self {
-            Self::DualKey(layout) => layout.bindings(profile.map(|profile| match profile {
-                WatermarkProfile::DualKey(config) => config,
+            Self::Binomial(layout) => layout.bindings(),
+            Self::DualKey(layout) => layout.bindings(profile.and_then(|profile| match profile {
+                WatermarkProfile::DualKey(config) => Some(config),
+                WatermarkProfile::Binomial(_) => None,
             })),
         }
     }
@@ -216,11 +236,13 @@ fn check_replica(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WatermarkSession {
+    Binomial(binomial::Session),
     DualKey(dual_key::Session),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowWatermark {
+    Binomial(binomial::Row),
     DualKey(dual_key::Row),
 }
 
@@ -229,6 +251,7 @@ impl WatermarkSession {
     #[must_use]
     pub fn row(&self, request: &Request, restart: bool) -> RowWatermark {
         match self {
+            Self::Binomial(session) => RowWatermark::Binomial(session.row(request, restart)),
             Self::DualKey(session) => RowWatermark::DualKey(session.row(request, restart)),
         }
     }
@@ -240,9 +263,30 @@ impl RowWatermark {
     #[must_use]
     pub fn carries_state(&self) -> bool {
         match self {
+            Self::Binomial(row) => row.start.is_none(),
             Self::DualKey(row) => row.start.is_none(),
         }
     }
+
+    /// The state a row that starts over begins from, when its profile builds
+    /// it on the host: the row's non-zero parts. The executor writes them
+    /// into the row's carried input after zeroing it; a profile that rebuilds
+    /// on the device returns `None`.
+    #[must_use]
+    pub fn initial_state(&self) -> Option<&[StateSegment]> {
+        match self {
+            Self::Binomial(row) => row.initial_state(),
+            Self::DualKey(_) => None,
+        }
+    }
+}
+
+/// Part of a state row a profile builds on the host: `bytes` at byte `offset`
+/// of the row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateSegment {
+    pub offset: usize,
+    pub bytes: Box<[u8]>,
 }
 
 /// A single request chooses either the deployment's watermark or per-request
@@ -287,6 +331,9 @@ pub fn admit(
     prompt: &[i64],
 ) -> Result<Option<WatermarkDecision>, EngineError> {
     match profile {
+        Some(WatermarkProfile::Binomial(config)) => {
+            config.admit(request, sampling, prompt).map(Some)
+        }
         Some(WatermarkProfile::DualKey(config)) => {
             config.admit(request, sampling, reasoning, prompt).map(Some)
         }
@@ -295,6 +342,11 @@ pub fn admit(
         }
         None => Ok(None),
     }
+}
+
+/// A row that decodes greedily is never watermarked.
+pub(crate) fn is_greedy(sampling: &SamplerConfig) -> bool {
+    sampling.temperature <= 0.0 || sampling.top_k == 1
 }
 
 fn unsupported_parameters() -> EngineError {

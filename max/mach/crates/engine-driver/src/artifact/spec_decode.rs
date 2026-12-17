@@ -805,6 +805,47 @@ impl Carried {
                 None => rt.zero_tensor_range(input, dst, len),
             }
         }
+        if self.carry == Carry::Watermark {
+            self.write_initial_states(rt, rows, input);
+        }
+    }
+
+    /// Writes the non-zero parts of the state a profile built on the host for
+    /// each row that starts its state over, over the zeros above. Each copy
+    /// queues on the input's stream after the fill and before the step reads
+    /// it.
+    fn write_initial_states(
+        &self,
+        rt: &mut dyn RuntimeBridge,
+        rows: &[SequenceInfo],
+        input: &TensorHandle,
+    ) {
+        let row = self.input_row_bytes(rt, input, rows.len());
+        for (at, seq) in rows.iter().enumerate() {
+            if seq.is_padding || self.wants(seq) {
+                continue;
+            }
+            let Some(segments) = (seq.watermark.as_deref()).and_then(RowWatermark::initial_state)
+            else {
+                continue;
+            };
+            for segment in segments {
+                assert!(
+                    segment.offset + segment.bytes.len() <= row,
+                    "an initial watermark state stays inside the carried row"
+                );
+                // SAFETY: the bytes live for the call, and the copy reads
+                // them before it returns.
+                unsafe {
+                    rt.copy_to_tensor_range(
+                        input,
+                        at * row + segment.offset,
+                        segment.bytes.as_ptr(),
+                        segment.bytes.len(),
+                    );
+                };
+            }
+        }
     }
 
     /// How a step of `rows` reads its carried input, `row` bytes of each kept
@@ -1375,6 +1416,94 @@ mod tests {
             state.plan(&step, ROW),
             Fill::Copy(vec![(Some((0, 0)), 0, ROW), (None, ROW, 2 * ROW)])
         );
+    }
+
+    /// A row that starts a binomial state over reads the state its profile
+    /// built on the host, queued after the zero fill; a dual-key start and a
+    /// padding row read zeros, and a continuing row its kept copy.
+    #[test]
+    fn a_starting_binomial_row_reads_its_initial_state() {
+        use engine_core::{
+            Request,
+            watermark::{
+                WatermarkSession,
+                binomial::{Config, Dims},
+            },
+        };
+        let dims = Dims {
+            window: 4,
+            capacity: 8,
+        };
+        let row = dims.slot_words() * 4;
+        let width = i64::try_from(row).unwrap();
+        let session = WatermarkSession::Binomial(Config::new(dims).session([
+            1,
+            1,
+            1,
+            0,
+            0x104,
+            4,
+            u64::MAX,
+            u64::MAX,
+        ]));
+        // A restart: sampled output already marked contexts to rebuild.
+        let binomial = |id, start| SequenceInfo {
+            watermark: Some(Arc::new(session.row(
+                &Request {
+                    prompt_tokens: [1, 2, 3].into_iter().collect(),
+                    generated_tokens: [4, 5, 6, 7, 8, 9].into_iter().collect(),
+                    sampling: engine_core::SamplerConfig {
+                        temperature: 1.0,
+                        top_k: 8,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                start,
+            ))),
+            ..decode(id)
+        };
+        let mut rt = engine_core::test_util::FakeBridge::new().with_deferred_copies();
+        let kept = rt.alloc_zeroed_gpu_tensor_on("kept", &[1, width], Dtype::Uint8, 0);
+        let (root, _) = rt.view_root(&kept).unwrap();
+        rt.write_device_bytes_id(root, 0, &vec![7; row]);
+        let mut state = Carried::new(
+            CarriedLayout {
+                carry: Carry::Watermark,
+                slot: 0,
+                row_bytes: row,
+                max_rows: 4,
+                device: 0,
+            },
+            "next_watermark_state",
+        );
+        state.record(&[binomial(9, false)], kept);
+        let padded = SequenceInfo {
+            is_padding: true,
+            ..binomial(4, true)
+        };
+        let step = [
+            binomial(1, true),
+            watermarked(2, Some(dual_key::Start::Waiting)),
+            padded,
+            binomial(9, false),
+        ];
+        let input = rt.alloc_zeroed_gpu_tensor_on("input", &[4, width], Dtype::Uint8, 0);
+        rt.copy_to_tensor(&input, &vec![0xAA; 4 * row]);
+        state.restore_into(&mut rt, &step, Some(&input));
+        rt.drain_all();
+        let bytes = rt.device_bytes(&input);
+        let initial = (step[0].watermark.as_deref())
+            .and_then(RowWatermark::initial_state)
+            .unwrap();
+        let mut expected = vec![0u8; row];
+        for segment in initial {
+            expected[segment.offset..][..segment.bytes.len()].copy_from_slice(&segment.bytes);
+        }
+        assert!(initial.len() > 1, "a restart uploads its index too");
+        assert_eq!(&bytes[..row], &expected[..]);
+        assert!(bytes[row..3 * row].iter().all(|&b| b == 0));
+        assert!(bytes[3 * row..].iter().all(|&b| b == 7));
     }
 
     /// A row that continues a state no kept copy holds would watermark from

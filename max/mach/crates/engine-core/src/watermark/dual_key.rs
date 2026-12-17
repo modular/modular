@@ -20,7 +20,7 @@ use smallvec::SmallVec;
 
 use super::{
     RowWatermark, StepInput, WatermarkBinding, WatermarkDecision, WatermarkRequest,
-    WatermarkSession, check_replica, unsupported_parameters,
+    WatermarkSession, check_replica, is_greedy, unsupported_parameters,
 };
 use crate::{Dtype, EngineError, Request, SamplerConfig, SequenceInfo};
 
@@ -187,7 +187,7 @@ impl Config {
         };
         let status = if !asked {
             WatermarkAdmission::NotRequested
-        } else if sampling.temperature <= 0.0 || sampling.top_k == 1 {
+        } else if is_greedy(sampling) {
             WatermarkAdmission::Greedy
         } else {
             let marker = self.marker(reasoning, prompt);
@@ -307,8 +307,9 @@ impl Step {
                 .watermark
                 .as_deref()
                 .filter(|_| !seq.is_padding)
-                .map(|row| match row {
-                    RowWatermark::DualKey(row) => row,
+                .and_then(|row| match row {
+                    RowWatermark::DualKey(row) => Some(row),
+                    RowWatermark::Binomial(_) => None,
                 });
             let words = dst.as_chunks_mut::<4>().0;
             match self {
