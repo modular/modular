@@ -496,7 +496,7 @@ mojo_library(
         "//max:extensibility",
         "//max:max_mojo",
         "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
-        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
         "@mojo//:std",
     ],
 )
@@ -511,7 +511,7 @@ dragonfly_py_test(
         "MODULAR_QAIC_DECLARATIVE_FUSION_PATH": "$(rootpath :declarative_fusion_ops)",
     },
     # The test kernels import these.
-    mojo_deps = ["//plugins/dragonfly/qaic_plugin/mojo/qaic_std"],
+    mojo_deps = ["//plugins/dragonfly/qaic_plugin/mojo/qaic_max"],
     tags = [
         "manual",
         "no-mypy",  # FIXME (SDLC-4326)
@@ -534,7 +534,7 @@ mojo_library(
         "//max:extensibility",
         "//max:max_mojo",
         "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
-        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
         "@mojo//:std",
     ],
 )
@@ -547,7 +547,7 @@ dragonfly_py_test(
         "MODULAR_QAIC_DECLARATIVE_WORKSPACE_PATH": "$(rootpath :declarative_workspace_ops)",
     },
     # The test kernels import this.
-    mojo_deps = ["//plugins/dragonfly/qaic_plugin/mojo/qaic_std"],
+    mojo_deps = ["//plugins/dragonfly/qaic_plugin/mojo/qaic_max"],
     tags = [
         "manual",
         "no-mypy",  # FIXME (SDLC-4326)

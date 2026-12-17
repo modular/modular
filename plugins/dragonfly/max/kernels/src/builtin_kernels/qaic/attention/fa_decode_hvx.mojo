@@ -47,14 +47,14 @@ group_size of 2-8 doesn't fill the cube (wastes 75-94% of M). HVX GEMV
 (Q dot K[j] for each j, NHVX threads splitting j-range) sustains its
 full vector throughput.
 """
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMX_ALIGNMENT,
 )
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_udma_wait,
 )
-from qaic_std.vtcm import VTCMAllocator
-from qaic_std.target import (
+from qaic_max.vtcm import VTCMAllocator
+from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
     npu_thread_idx,
@@ -65,7 +65,7 @@ from std.sys import size_of
 from ..softmax.reduce import reduce_add
 from qaic_max.sync import sync_threads
 from ..utils import fmac_sf_hf, read_cycle_counter
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 
 comptime BN_DEC: Int = 128

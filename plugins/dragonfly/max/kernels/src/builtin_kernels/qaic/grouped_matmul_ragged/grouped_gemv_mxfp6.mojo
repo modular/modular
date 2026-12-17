@@ -55,11 +55,11 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_vtcm_size,
 )
-from qaic_std.vtcm import VTCMAllocator
-from qaic_std.target import (
+from qaic_max.vtcm import VTCMAllocator
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
@@ -80,8 +80,8 @@ from ..gemv_mxfp6 import (
     _window_chunks,
 )
 from ..matmul.matmul_smem_alloc import GENERIC_VTCM_SLACK, GENERIC_VTCM_TOTAL
-from qaic_std.sync import sync_hvx_threads
-from qaic_std.dma import DMAOps, UINT16_MAX_U32
+from qaic_max.sync import sync_hvx_threads
+from qaic_max.dma import DMAOps, UINT16_MAX_U32
 from ..glm53.layer_trace import ST_QE_GUP_SCAN, glm53_stamp
 
 comptime _WIN_CHUNKS: Int = MXFP6_GEMV_WIN_CHUNKS

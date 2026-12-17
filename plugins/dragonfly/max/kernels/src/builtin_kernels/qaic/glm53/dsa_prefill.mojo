@@ -62,13 +62,13 @@ from max.gpu.host import DeviceContext
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..attention.msa_indexer_ops import (
     F32x32,
@@ -80,7 +80,7 @@ from ..attention.msa_indexer_ops import (
 )
 from ..layer_norm import _layer_norm
 from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .common import DMA_THREAD, NUM_COMPUTE_THREADS, split_range
 from .dsa_decode_core import _close_pool, _copy, _dma, _vt, token_selection
 from .indexer import (

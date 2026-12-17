@@ -39,7 +39,7 @@ from layout import Coord
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import (
+from qaic_max.target import (
     npu_core_idx,
     npu_thread_idx,
     dma_thread_id,
@@ -47,7 +47,7 @@ from qaic_std.target import (
 
 from ._device import DRAGONFLY
 from .utils import DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 # Kernel arguments have a fixed size, so the per-axis values travel in arrays
 # of this length.

@@ -49,10 +49,10 @@ from builtin_kernels.qaic.utils import (
     global_barrier,
     read_cycle_counter,
 )
-from qaic_std.dma import DMAOps
-from qaic_std.sync import sync_hvx_threads
-from qaic_std.target import npu_core_idx, npu_thread_idx
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.dma import DMAOps
+from qaic_max.sync import sync_hvx_threads
+from qaic_max.target import npu_core_idx, npu_thread_idx
+from qaic_max.vtcm import VTCMAllocator
 
 comptime ROW: Int = 5632
 comptime BIG: Int = 64000

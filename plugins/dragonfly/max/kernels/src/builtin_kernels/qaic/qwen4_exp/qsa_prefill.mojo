@@ -16,7 +16,7 @@ sections 4.2 and 4.3): the fused block score and selection, `S4'`."""
 from std.math import align_up, ceildiv, iota
 from std.memory import stack_allocation
 
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMX_ALIGNMENT,
     HMXMatmulDims,
     QAicHMXDims,
@@ -26,22 +26,23 @@ from qaic_std.hmx import (
     hmx_flat_dims_yd,
     hmx_matmul_bias_init_16b,
 )
-from qaic_std.sync import (
+from qaic_max.sync import (
     _syncht,
     sync_hvx_and_dma_threads,
     sync_hvx_and_hmx_threads,
     sync_hvx_threads,
+    sync_threads,
 )
-from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     is_hmx,
     num_hvx_threads,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
+    hmx_thread_id,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..attention.msa_indexer_ops import I32x32, _hsum, _word0
 from ..attention.qsa.compress_keys import (
@@ -59,7 +60,6 @@ from ..rope_split_store import (
     mxint8_block,
 )
 from .qsa_stages import _rms_head
-from qaic_std.target import hmx_thread_id
 from ..attention.qsa.block_score import (
     QSA_SCORE_DMA_THREAD,
     _qsa_count_work_tiles,
@@ -71,7 +71,7 @@ from ..attention.qsa.block_score import (
     _qsa_visible_blocks,
 )
 from ..utils import DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 comptime _WORKERS: Int = HVX_BESIDE_HMX
 """HVX threads that run beside the active HMX thread."""

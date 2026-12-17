@@ -34,14 +34,14 @@ from qaic_max.host.qaic import (
     QAIC_COPY_FROM_DEVICE,
 )
 
-from qaic_std.target import (
+from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
     npu_get_buffer,
+    compile_info_npu,
 )
-from qaic_max.target import compile_info_npu
 
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_get_vtcm_size,
     qshim_linear_udma_submit,
@@ -55,7 +55,7 @@ from qaic_std.qshim import (
     to_aic_jit_ptr,
 )
 
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMXMatmulDims,
     hmx_crouton_dims_from_flat,
     hmx_flat_dims_yd,

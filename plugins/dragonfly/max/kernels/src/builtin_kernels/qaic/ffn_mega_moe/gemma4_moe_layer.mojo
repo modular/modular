@@ -41,9 +41,12 @@ from qaic_max.host.qaic import (
     qaic_get_jit_buffer,
 )
 
-from qaic_std.target import npu_core_idx, npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS
-from qaic_std.qshim import INVALID_UDMA_HANDLE
+from qaic_max.target import (
+    npu_core_idx,
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+)
+from qaic_max.qshim import INVALID_UDMA_HANDLE
 from std.sys import size_of
 from std.utils import StaticTuple
 

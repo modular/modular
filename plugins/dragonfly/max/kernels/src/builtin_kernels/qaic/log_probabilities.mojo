@@ -34,7 +34,7 @@ from extensibility import Input, Output, Tensor, TileTensorable
 from layout import Idx, TileTensor, row_major
 from max.gpu.host import DeviceContext
 
-from qaic_std.target import (
+from qaic_max.target import (
     npu_core_idx,
     npu_thread_idx,
     num_hvx_threads,

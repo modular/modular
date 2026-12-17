@@ -40,23 +40,24 @@ unsplit kernel, none of the split code compiled in.
 
 from std.math import ceildiv
 from max.gpu.host import DeviceContext, Dim
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMXMatmulDims,
     hmx_crouton_matmul_16b,
     hmx_matmul_bias_init_16b,
 )
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_sync_nsps,
     qshim_udma_wait,
 )
 from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
+    NPU_ALL_THREADS,
+    nsp_mask,
 )
-from qaic_max.target import NPU_ALL_THREADS, nsp_mask
 
 from .ffn_io import (
     FFN_A_LOAD_PERMUTED,
@@ -80,6 +81,12 @@ from .ffn_vector import (
     _ffn_crouton_a_hvx,
     _ffn_fold_range,
     _ffn_zero_fill_a,
+    _ffn_activation_gu_crouton,
+    _ffn_convert_b,
+    _ffn_zero_fill_b,
+    _ffn_zero_fill_bd_pad,
+    _ffn_zero_fill_gu_gap,
+    _ffn_zero_fill_mxfp6_ktail,
 )
 
 from ..matmul.matmul_universal_impl import (
@@ -131,14 +138,6 @@ from .ffn_trace import (
     FFN_EV_W_G,
     FFN_EV_W_PREV,
     FFN_EV_W_U,
-)
-from .ffn_vector import (
-    _ffn_activation_gu_crouton,
-    _ffn_convert_b,
-    _ffn_zero_fill_b,
-    _ffn_zero_fill_bd_pad,
-    _ffn_zero_fill_gu_gap,
-    _ffn_zero_fill_mxfp6_ktail,
 )
 from .ffn_vtcm import (
     FFNArena,

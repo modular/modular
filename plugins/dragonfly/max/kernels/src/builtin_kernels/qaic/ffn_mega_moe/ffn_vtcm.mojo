@@ -44,7 +44,7 @@ Two overlays, each over a run that is provably dead:
 
 from std.math import ceildiv
 
-from qaic_std.qshim import qshim_get_base_vtcm_addr
+from qaic_max.qshim import qshim_get_base_vtcm_addr
 
 from ..mxfp4 import MXFP4_NUM_BYTES_PER_CHUNK
 from ..mxfp6 import MXFP6_NUM_BYTES_PER_CHUNK

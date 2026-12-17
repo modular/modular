@@ -51,7 +51,7 @@ from std.memory import bitcast
 from std.utils import StaticTuple
 
 from max.gpu.host import DeviceContext
-from qaic_std.target import (
+from qaic_max.target import (
     dma_thread_id,
     is_aic100,
     npu_core_idx,

@@ -27,8 +27,12 @@ from std.memory import bitcast
 from std.os import abort
 from std.sys import masked_store, size_of
 from std.sys.intrinsics import llvm_intrinsic
-from qaic_std.target import HVX_VECTOR_SIZE, hmx_thread_id, num_hvx_threads
-from qaic_max.target import thread_mask
+from qaic_max.target import (
+    HVX_VECTOR_SIZE,
+    hmx_thread_id,
+    num_hvx_threads,
+    thread_mask,
+)
 from .ffn_io import FFN_DMA_TID
 
 from .ffn_activation import ffn_act_type, ffn_gelu_tanh

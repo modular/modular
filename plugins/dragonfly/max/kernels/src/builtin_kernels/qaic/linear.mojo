@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 from std.math import ceildiv
-from qaic_std.target import (
+from qaic_max.target import (
     npu_core_idx,
     npu_thread_idx,
     num_hvx_threads,

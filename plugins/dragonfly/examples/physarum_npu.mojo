@@ -49,7 +49,7 @@ from max.gpu.host import Dim
 
 from qaic_max import DeviceContext  # extend DeviceContext
 
-from qaic_std.target import (
+from qaic_max.target import (
     npu_work_range,
     npu_work_range_2d,
 )

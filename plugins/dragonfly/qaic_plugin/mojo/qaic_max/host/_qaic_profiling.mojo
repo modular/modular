@@ -23,7 +23,7 @@ from max.gpu.host import (
     _DeviceContextPtr,
 )
 
-from qaic_std._qaic_dynload import _get_qaic_function
+from qaic_max._qaic_dynload import _get_qaic_function
 from qaic_sdk.host.qaic_runtime_types import (
     QAIC_PROFILING_INFERENCE_TRACE_TYPE,
 )

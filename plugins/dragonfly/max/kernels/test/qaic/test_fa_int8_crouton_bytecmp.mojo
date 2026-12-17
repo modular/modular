@@ -29,7 +29,7 @@
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMX_ALIGNMENT,
     QAicHMXDims,
 )
@@ -37,11 +37,11 @@ from builtin_kernels.qaic.tile.hmx_crouton import (
     hmx_cm_matmul_rhs_to_crouton_16b,
     hmx_rm_matmul_rhs_to_crouton_16b,
 )
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_udma_wait,
 )
-from qaic_std.target import (
+from qaic_max.target import (
     hmx_thread_id,
     npu_thread_idx,
     num_hvx_threads,
@@ -49,9 +49,11 @@ from qaic_std.target import (
 from max.gpu.host import DeviceContext
 from std.sys import exit, size_of
 
-from qaic_std.dma import DMAOps
-from qaic_std.sync import _syncht
-from qaic_max.sync import sync_threads
+from qaic_max.dma import DMAOps
+from qaic_max.sync import (
+    _syncht,
+    sync_threads,
+)
 from builtin_kernels.qaic.attention._mha_per_tile_split_barrier import (
     BN,
     FA_NUM_CROUTON_HVX,

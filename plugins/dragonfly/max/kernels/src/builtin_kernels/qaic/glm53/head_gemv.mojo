@@ -38,16 +38,16 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import (
+from qaic_max.target import (
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY
 from ..utils import DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .common import NUM_COMPUTE_THREADS, split_range
 from .layer_common import F16Ptr, F32Ptr, gemv_rows
 from .mhc import _widen_f16

@@ -12,19 +12,19 @@
 # ===----------------------------------------------------------------------=== #
 """UDMA staging for FP16 implicit-GEMM Conv2D operands."""
 
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     hmx_flat_dims_yd,
 )
 from ..tile.hmx_crouton import (
     hmx_rm_matmul_lhs_to_crouton_16b,
 )
 from qaic_max.sync import sync_threads
-from qaic_std.target import HVX_VECTOR_SIZE, num_hvx_threads
+from qaic_max.target import HVX_VECTOR_SIZE, num_hvx_threads
 from std.math import iota
 from std.sys import masked_load, masked_store
 from std.sys.intrinsics import llvm_intrinsic
 
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .conv_indices import Conv2DIndexMapper
 from .conv_vtcm import Conv2DVtcm
 

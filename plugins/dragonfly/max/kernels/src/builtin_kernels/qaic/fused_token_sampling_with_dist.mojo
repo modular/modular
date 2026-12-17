@@ -50,7 +50,7 @@ from extensibility import (
 from std.math import ceildiv
 from std.sys import size_of
 
-from qaic_std.target import npu_core_idx, npu_thread_idx
+from qaic_max.target import npu_core_idx, npu_thread_idx
 
 from ._device import DRAGONFLY
 from .declarative import LaunchConfig

@@ -35,7 +35,7 @@ kept, with its original notices, only in these directories:
 
 2. Qualcomm QHLHub
 
-qaic_plugin/mojo/qaic_std/_qhmath/ contains code derived from QHLHub
+qaic_plugin/mojo/qaic_max/_qhmath/ contains code derived from QHLHub
 (https://github.com/qualcomm/QHLHub, commit c918d6f), file
 qhl/vector/inc/internal/qhmath_hvx_vector.h: the c0_coeffs_tanh_vhf to
 c4_coeffs_tanh_vhf coefficient tables and the qhmath_hvx_tanh_vhf

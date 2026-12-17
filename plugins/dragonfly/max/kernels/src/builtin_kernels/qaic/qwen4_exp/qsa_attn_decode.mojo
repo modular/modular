@@ -14,8 +14,8 @@
 
 from std.math import ceildiv, iota
 
-from qaic_std.sync import _syncht, sync_hvx_and_dma_threads
-from qaic_std.target import is_hvx, npu_core_idx, npu_thread_idx
+from qaic_max.sync import _syncht, sync_hvx_and_dma_threads
+from qaic_max.target import is_hvx, npu_core_idx, npu_thread_idx
 
 from ..attention.fa_decode_hvx_ragged_paged import (
     _dec_accum_chunk,
@@ -38,7 +38,7 @@ from ..glm53.layer_trace import (
 )
 from ..softmax.exp import exp_approx, exp_approx_fp32, rcp_approx_fp32
 from ..softmax.reduce import reduce_max
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .vtcm_map import RESIDENT_BASE
 
 comptime _F32P = Pointer[Float32, MutUnsafeAnyOrigin]

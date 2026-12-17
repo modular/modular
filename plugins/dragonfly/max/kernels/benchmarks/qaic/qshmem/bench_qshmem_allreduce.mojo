@@ -186,7 +186,7 @@ from qaic_max.host.qaic import (
     QAIC_DEV_BUF_IO_RW,
 )
 
-from qaic_std.qshmem_device import (
+from qaic_max.qshmem_device import (
     QSHMEM_CMP_EQ,
     QSHMEM_ERROR_AGAIN,
     QSHMEM_SIGNAL_SET,
@@ -196,8 +196,10 @@ from qaic_std.qshmem_device import (
     qshmem_uint_get,
     qshmem_wait_until,
 )
-from qaic_std.target import HVX_VECTOR_SIZE
-from qaic_max.target import compile_info_npu
+from qaic_max.target import (
+    HVX_VECTOR_SIZE,
+    compile_info_npu,
+)
 
 from internal_utils import arg_parse
 

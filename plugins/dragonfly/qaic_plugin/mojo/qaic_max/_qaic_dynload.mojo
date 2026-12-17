@@ -32,7 +32,7 @@ def _init_qaic_plugin() -> OwnedDLHandle:
             "MODULAR_DRIVER_PLUGINS environment variable is not set. "
             "Set it to the path of the QAIC plugin shared library."
         )
-    # `[name@]path;...`, split as `parseDriverPluginSpec` does. `qaic_std`
+    # `[name@]path;...`, split as `parseDriverPluginSpec` does. `qaic_max`
     # cannot import `max`, which depends on it, so this repeats that grammar.
     # The HAL dragonfly plugin exports none of the bindings.
     var load_errors = String()

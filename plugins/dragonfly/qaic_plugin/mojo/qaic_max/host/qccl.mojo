@@ -53,7 +53,7 @@ from qaic_sdk.host.qaic_runtime_types import (
     QAicSemaphoreWait,
     QAicSemaphoreWaitList,
 )
-from qaic_std._qaic_dynload import _get_qaic_function
+from qaic_max._qaic_dynload import _get_qaic_function
 
 
 # ===-----------------------------------------------------------------------===#

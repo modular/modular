@@ -47,13 +47,13 @@ from qaic_max.host.qaic import (
     QAicBufferDescriptor,
 )
 
-from qaic_std.target import (
+from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
     HVX_VECTOR_SIZE,
 )
 
-from qaic_std.qshim import *
+from qaic_max.qshim import *
 
 from helpers import (
     print_separator,

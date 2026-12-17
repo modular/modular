@@ -41,8 +41,8 @@ latter in `fa_decode_hvx_ragged_paged_quantised`, which imports them back. They
 differ only in the comptime arguments they pass -- `kv_dtype`, `pv_fmac`,
 `use_out_scale` -- so the two cache layouts cannot drift apart in the helpers.
 """
-from qaic_std.hmx import HMX_ALIGNMENT
-from qaic_std.qshim import (
+from qaic_max.hmx import HMX_ALIGNMENT
+from qaic_max.qshim import (
     hexagon_dm_wait,
     LOG_MASK_FATAL,
     qshim_log,
@@ -51,8 +51,8 @@ from qaic_std.qshim import (
     qshim_udma_wait,
     qshim_wait_on_multicast,
 )
-from qaic_std.vtcm import VTCMAllocator
-from qaic_std.target import (
+from qaic_max.vtcm import VTCMAllocator
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     hmx_thread_id,
     npu_core_idx,
@@ -73,7 +73,7 @@ from std.sys import masked_load, masked_store, size_of
 from ..softmax.exp import exp_approx
 from ..softmax.reduce import reduce_add, reduce_max, reduce_sum_f32x4
 from ..utils import fmac_sf_hf, read_cycle_counter, splat_word_hf
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 from ._mha_per_tile import (
     PagedTileMeta,

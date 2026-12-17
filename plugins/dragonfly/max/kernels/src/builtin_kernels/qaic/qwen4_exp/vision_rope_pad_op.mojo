@@ -25,19 +25,19 @@ from std.math import align_up
 
 from max.gpu.host import DeviceContext
 from qaic_max import NPUExecutionConfiguration
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY
 from ..glm53.common import NUM_COMPUTE_THREADS
 from ..glm53.layer_common import F16Ptr
 from ..utils import DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 comptime _CORES: Int = DRAGONFLY_NUM_CORES
 comptime _VEC_W: Int = 64

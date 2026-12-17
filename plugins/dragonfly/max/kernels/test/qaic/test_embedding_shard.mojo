@@ -29,7 +29,7 @@ from std.sys import size_of
 from std.testing import assert_raises, assert_true
 
 from qaic_max import DeviceContext  # extend DeviceContext
-from qaic_std.target import HVX_VECTOR_SIZE
+from qaic_max.target import HVX_VECTOR_SIZE
 
 from builtin_kernels.qaic.embedding_shard import scaled_embedding_shard_launch
 

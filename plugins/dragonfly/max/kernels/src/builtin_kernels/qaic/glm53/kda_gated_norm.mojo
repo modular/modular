@@ -13,7 +13,7 @@
 """KDA's output norm over a batch of tokens: the prefill layer's `o_norm`.
 
 Target: AI100 (aic100) and AI200; the thread counts and the VTCM budget come
-from `qaic_std.target`.
+from `qaic_max.target`.
 
 Per token and head, `((x / rms(x)) * weight) * sigmoid(gate)` into fp16, where
 `x` is the chunk kernel's fp32 output and `gate` the fp16 `g_b_proj` output:
@@ -33,14 +33,14 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import hexagon_dm_wait
+from qaic_max.qshim import hexagon_dm_wait
 from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..utils import DRAGONFLY_NUM_CORES
 from .common import DMA_THREAD, NUM_COMPUTE_THREADS, split_range

@@ -13,10 +13,10 @@
 """QAIC MAX plugin hooks."""
 
 from max.gpu.primitives.grid_controls import PDLLevel
-from qaic_std.backend import QAICBackend
+from qaic_max.backend import QAICBackend
 from .sync import sync_threads_across_nsps
 from .target import NPU_ALL_THREADS, NPU_NUM_CORES
-from qaic_std.target import (
+from qaic_max.target import (
     NpuGridConfig,
     hvx_mask,
     make_npu_wrapper_closure,

@@ -13,14 +13,14 @@
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_sync_threads,
     qshim_create_thread_sync_point,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.target import (
+from qaic_max.target import (
     npu_core_idx,
     npu_thread_idx,
     hvx_mask,
@@ -41,7 +41,7 @@ from .only_softmax import (
 )
 from qaic_max.sync import sync_threads
 from ..utils import DoubleBufferState, DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from std.sys import size_of, simd_width_of
 
 from extensibility import Input, Output, Tensor, TileTensorable

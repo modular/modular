@@ -15,11 +15,11 @@
 from std.sys import get_defined_bool
 from std.sys.intrinsics import llvm_intrinsic
 
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_profiling_entry_end,
     qshim_profiling_entry_start,
 )
-from qaic_std.target import is_qaic, npu_thread_idx
+from qaic_max.target import is_qaic, npu_thread_idx
 
 
 @fieldwise_init
@@ -34,7 +34,7 @@ struct Profile[
 
     Example:
         ```mojo
-        from qaic_std.profiling import Profile
+        from qaic_max.profiling import Profile
 
         # Inside a QAIC kernel.
         var profile = Profile()

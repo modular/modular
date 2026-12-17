@@ -20,7 +20,7 @@ patches into the blob.
 from std.sys.info import CompilationTarget
 from std.sys import size_of
 
-from qaic_std.target import (
+from qaic_max.target import (
     NpuCaptureLeafVisitor,
     NpuGridConfig,
     _build_npu_closure_bytes,

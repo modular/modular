@@ -33,7 +33,7 @@ from max.gpu.host import (
     _DeviceContextPtr,
     _DeviceFunctionPtr,
 )
-from qaic_std._qaic_dynload import _get_qaic_function
+from qaic_max._qaic_dynload import _get_qaic_function
 from max._driver.max_license.device_context_dispatch.device_context import (
     use_legacy_backend,
 )
@@ -61,13 +61,13 @@ from max._driver.max_license.device_context_dispatch.backend_selection import (
     HAL_DEVICE_CONTEXT,
 )
 
-from qaic_std.target import (
+from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
     _NpuWrappedKernelType,
     _is_npu_target,
+    compile_info_npu,
 )
-from qaic_max.target import compile_info_npu
 from qaic_sdk.host.qaic_api_jit import (
     QAIC_DEV_BUF_ADDR_MODE_HSV32,
     QAIC_DEV_BUF_AUTO_MAP,

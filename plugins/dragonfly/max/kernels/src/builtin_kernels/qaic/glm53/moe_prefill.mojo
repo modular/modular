@@ -70,7 +70,7 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMX_ALIGNMENT,
     HMXMatmulDims,
     hmx_crouton_dims_from_flat,
@@ -81,17 +81,20 @@ from qaic_std.hmx import (
 from ..tile.hmx_crouton import (
     hmx_matmul_crouton_to_rm_16b,
 )
-from qaic_std.qshim import qshim_udma_wait
-from qaic_std.sync import _syncht, sync_hvx_threads
-from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.qshim import qshim_udma_wait
+from qaic_max.sync import (
+    _syncht,
+    sync_hvx_threads,
+    sync_threads,
+)
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     hmx_thread_id,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..ffn_mega_moe.ffn_activation import ffn_clamped_silu
 from ..ffn_mega_moe.ffn_layer_gemv import FFN_W_MXFP4, _w_chunk_bytes
@@ -113,7 +116,7 @@ from ..matmul.matmul_universal_impl import (
 from ..mxfp8 import MXFP8_NUM_BYTES_PER_CHUNK
 from ..softmax.exp import exp_approx_fp32_accurate, rcp_approx_fp32
 from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, global_barrier
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .common import NUM_COMPUTE_THREADS, split_range
 from .layer_common import Scratch, gemm_fp16_stage
 from .._device import DRAGONFLY

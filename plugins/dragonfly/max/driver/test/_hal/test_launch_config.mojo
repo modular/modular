@@ -25,7 +25,7 @@ from qaic_max import (
 )
 from qaic_max._qaic_target_info import default_qaic_accelerator
 
-from qaic_std.target import npu_core_idx, npu_thread_idx
+from qaic_max.target import npu_core_idx, npu_thread_idx
 
 comptime Config = NPUExecutionConfiguration
 comptime TPC = Config.MAX_THREADS_PER_CORE

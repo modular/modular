@@ -32,9 +32,15 @@ from max.gpu.host import (
 from qaic_max import NPUExecutionConfiguration
 
 from builtin_kernels.qaic.declarative import LaunchConfig
-from qaic_std.sync import _relax
-from qaic_std.target import npu_core_idx, npu_thread_idx, num_hvx_threads
-from qaic_max.target import NPU_ALL_THREADS, NPU_NUM_CORES, NPU_NUM_THREADS
+from qaic_max.sync import _relax
+from qaic_max.target import (
+    npu_core_idx,
+    npu_thread_idx,
+    num_hvx_threads,
+    NPU_ALL_THREADS,
+    NPU_NUM_CORES,
+    NPU_NUM_THREADS,
+)
 
 comptime Words = Pointer[UInt32, MutUntrackedOrigin]
 

@@ -41,17 +41,17 @@ does. No unit shares data with another, so a stage needs no barrier inside.
 
 from std.utils import StaticTuple
 
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..softmax.reduce import reduce_add
 from ..utils import extract_word, fmac_sf_hf, splat_word_hf
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .common import NUM_COMPUTE_THREADS
 
 comptime F16Ptr = Pointer[Float16, MutUnsafeAnyOrigin]

@@ -43,13 +43,13 @@
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_multicast_xfer,
     qshim_sync_nsps,
     qshim_wait_on_multicast,
 )
-from qaic_std.target import (
+from qaic_max.target import (
     npu_core_idx,
     npu_thread_idx,
 )

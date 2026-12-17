@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Checks the error of `qaic_std.hvx_math` on device over the whole input
+"""Checks the error of `qaic_max.hvx_math` on device over the whole input
 domain, and reports cycles per vector on one HVX thread."""
 
 from std.math import exp, tanh
@@ -20,10 +20,12 @@ from std.utils.numerics import inf, isnan, nan
 
 from max.gpu.host import DeviceContext
 
-from qaic_max import NPUExecutionConfiguration
+from qaic_max import (
+    NPUExecutionConfiguration,
+    hvx_math,
+)
 
 from builtin_kernels.qaic.utils import read_cycle_counter
-from qaic_std import hvx_math
 
 comptime EXP: Int = 0
 comptime TANH: Int = 1

@@ -29,13 +29,13 @@ from max.gpu.host import DeviceContext, Dim
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import (
+from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
+    NPU_ALL_THREADS,
 )
-from qaic_max.target import NPU_ALL_THREADS
 
 from .matmul_hmx import get_matmul_params_generic
 from .matmul_universal import (
@@ -73,7 +73,7 @@ from ..gemv_mxfp8 import (
 )
 from ..rms_norm import rms_norm
 from ..utils import DRAGONFLY_VTCM_BYTES
-from qaic_std.dma import UINT16_MAX_U32
+from qaic_max.dma import UINT16_MAX_U32
 
 
 @inline(.always)

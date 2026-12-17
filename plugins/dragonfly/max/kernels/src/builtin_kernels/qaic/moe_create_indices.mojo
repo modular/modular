@@ -49,8 +49,8 @@ from .declarative import LaunchConfig
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.vtcm import VTCMAllocator
-from qaic_std.target import npu_thread_idx
+from qaic_max.vtcm import VTCMAllocator
+from qaic_max.target import npu_thread_idx
 from max.gpu.host import DeviceContext
 
 

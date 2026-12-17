@@ -32,7 +32,7 @@ from std.utils import StaticTuple
 
 from qaic_max import DeviceContext  # extend DeviceContext
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.target import (
+from qaic_max.target import (
     npu_num_cores,
 )
 

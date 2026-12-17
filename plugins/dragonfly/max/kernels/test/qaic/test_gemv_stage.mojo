@@ -37,10 +37,10 @@ from builtin_kernels.qaic.mxfp8 import (
     MXFP8_MIN_FOLDED_SCALE_BYTE,
     MXFP8_NUM_BYTES_PER_CHUNK,
 )
-from qaic_std.dma import DMAOps
-from qaic_std.qshim import qshim_get_base_vtcm_addr
-from qaic_std.sync import _syncht
-from qaic_std.target import npu_core_idx, npu_thread_idx
+from qaic_max.dma import DMAOps
+from qaic_max.qshim import qshim_get_base_vtcm_addr
+from qaic_max.sync import _syncht
+from qaic_max.target import npu_core_idx, npu_thread_idx
 
 comptime F16Ptr = Pointer[Float16, MutUnsafeAnyOrigin]
 comptime F32Ptr = Pointer[Float32, MutUnsafeAnyOrigin]

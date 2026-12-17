@@ -25,7 +25,7 @@ from std.builtin.rebind import downcast
 from std.math import align_up
 from std.memory import ImmOpaquePointer
 
-from qaic_std.target import (
+from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
     NpuArgKind,

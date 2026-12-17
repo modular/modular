@@ -36,9 +36,9 @@
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
@@ -55,7 +55,7 @@ from std.utils import StaticTuple
 from ._device import DRAGONFLY
 from .declarative import LaunchConfig, _num_cores
 from .utils import DoubleBufferState, DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from qaic_max.sync import sync_threads
 from .softmax.only_softmax import get_unroll_factor
 

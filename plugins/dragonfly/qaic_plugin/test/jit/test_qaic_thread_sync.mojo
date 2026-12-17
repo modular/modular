@@ -69,7 +69,7 @@ from qaic_max.host.qaic import (
 
 from qaic_max.target import compile_info_npu
 
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_create_thread_sync_point,
     qshim_get_thread_id,
     qshim_sync_threads,

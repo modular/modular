@@ -52,7 +52,7 @@ from extensibility import Input, Output, Tensor, TileTensorable
 from std.math import ceildiv
 from std.os import abort
 from max.gpu.host import DeviceContext
-from qaic_std.qshim import LOG_MASK_FATAL, qshim_log
+from qaic_max.qshim import LOG_MASK_FATAL, qshim_log
 
 from .._device import DRAGONFLY
 from ..declarative import LaunchConfig

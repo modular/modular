@@ -57,20 +57,20 @@ from builtin_kernels.qaic.matmul.epilogue import (
     matmul_no_epilogue,
 )
 from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from builtin_kernels.qaic.mxfp6 import (
     compress_fp16_d32_weights_tensor_to_mxfp6,
     decompress_tensor_mxfp6_to_fp16_multi_thread_kernel,
     get_compressed_tensor_size,
 )
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     hmx_sync_hvx_and_dma_threads,
     hmx_sync_hvx_and_hmx_threads,
     hmx_crouton_matmul_16b,
     hmx_matmul_bias_init_16b,
 )
-from qaic_std.qshim import qshim_get_base_vtcm_addr
-from qaic_std.target import npu_thread_idx, HVX_VECTOR_SIZE
+from qaic_max.qshim import qshim_get_base_vtcm_addr
+from qaic_max.target import npu_thread_idx, HVX_VECTOR_SIZE
 
 comptime dtype = DType.float16
 comptime HMX_M: Int = 32

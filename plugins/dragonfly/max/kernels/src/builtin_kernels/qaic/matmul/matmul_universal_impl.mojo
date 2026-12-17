@@ -14,9 +14,9 @@ from std.math import ceildiv, iota
 from std.memory import bitcast
 from std.sys import masked_store
 from std.sys.intrinsics import llvm_intrinsic
-from qaic_std.target import HVX_VECTOR_SIZE, num_hvx_threads
-from qaic_std.dma import DMAOps
-from qaic_std.qshim import (
+from qaic_max.target import HVX_VECTOR_SIZE, num_hvx_threads
+from qaic_max.dma import DMAOps
+from qaic_max.qshim import (
     QShim2DUdmaDescAttrs,
     QShimUdmaDescCommonAttrs,
     qshim_2d_udma_submit,
@@ -24,7 +24,7 @@ from qaic_std.qshim import (
     qshim_udma_wait,
     to_aic_jit_ptr,
 )
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     QAicHMXDims,
     hmx_crouton_dims_from_flat,
     hmx_flat_dims_yd,
@@ -48,8 +48,8 @@ from ..mxfp4 import (
     MXFP4_NUM_BYTES_PER_CHUNK,
     MXFP4_NUM_ELEMENTS_PER_CHUNK,
     decompress_mxfp4_chunk_to_fp16_kernel,
+    get_compressed_k_d32_size as get_compressed_mxfp4_k_d32_size,
 )
-from ..mxfp4 import get_compressed_k_d32_size as get_compressed_mxfp4_k_d32_size
 from ..mxfp6 import (
     MXFP6_NUM_ELEMENTS_PER_CHUNK,
     MXFP6_NUM_BYTES_PER_CHUNK,
@@ -60,8 +60,8 @@ from ..mxfp6 import (
 from ..mxfp8 import (
     MXFP8_NUM_BYTES_PER_CHUNK,
     decompress_mxfp8_chunk_to_fp16_kernel,
+    get_compressed_k_d32_size as get_compressed_mxfp8_k_d32_size,
 )
-from ..mxfp8 import get_compressed_k_d32_size as get_compressed_mxfp8_k_d32_size
 
 # HVX thread count; strided HVX work below is split this many ways.
 comptime NUM_HVX: Int = num_hvx_threads()

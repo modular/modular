@@ -17,7 +17,6 @@ mojo_library(
         "//max:max_mojo",
         "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
         "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
-        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
         "@mojo//:std",
     ],
 )

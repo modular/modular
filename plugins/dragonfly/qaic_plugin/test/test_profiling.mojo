@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Tests QAIC profiling APIs without executing a kernel on hardware."""
 
-from qaic_std.profiling import Profile
+from qaic_max.profiling import Profile
 from qaic_max.target import compile_info_npu
 from std.testing import TestSuite, assert_equal, assert_true
 

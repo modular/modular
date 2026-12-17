@@ -28,7 +28,7 @@ from max.gpu.host import DeviceContextArray
 
 from qaic_max import NPUExecutionConfiguration
 from qaic_max.host.qshmem import qshmem_enabled
-from qaic_std.target import npu_thread_idx
+from qaic_max.target import npu_thread_idx
 
 from ._device import DRAGONFLY
 from .allreduce import FORCE_QCCL_ALLREDUCE

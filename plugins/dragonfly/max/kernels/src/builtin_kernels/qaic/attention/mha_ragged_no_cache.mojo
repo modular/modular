@@ -29,13 +29,13 @@ device, and pads in a workspace the graph compiler plans.
 import extensibility
 from qaic_max import NPUExecutionConfiguration
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     dma_thread_id,
     npu_core_idx,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 from extensibility import (
     Fused,
     Input,

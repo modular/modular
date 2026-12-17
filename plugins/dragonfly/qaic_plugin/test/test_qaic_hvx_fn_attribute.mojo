@@ -28,8 +28,10 @@ To run:
 
 from std.testing import TestSuite, assert_false, assert_true
 
-from qaic_std.target import npu_work_range
-from qaic_max.target import compile_info_npu
+from qaic_max.target import (
+    npu_work_range,
+    compile_info_npu,
+)
 
 comptime N: Int = 256
 

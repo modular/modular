@@ -16,8 +16,8 @@ indexer's query norm, the output gate, and the decode rope + KV store."""
 
 from std.math import sqrt
 
-from qaic_std.sync import _syncht
-from qaic_std.target import (
+from qaic_max.sync import _syncht
+from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
     npu_num_cores,
@@ -41,7 +41,7 @@ from ..rope_split_store import (
 )
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
 from ..utils import DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .qsa_select import QSA_SELECT_VTCM_END
 
 comptime _BASE = 4096

@@ -26,22 +26,24 @@
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.hmx import HMX_ALIGNMENT
-from qaic_std.qshim import (
+from qaic_max.hmx import HMX_ALIGNMENT
+from qaic_max.qshim import (
     qshim_multicast_xfer,
     qshim_sync_nsps,
     qshim_wait_on_multicast,
 )
-from qaic_std.sync import _syncht
-from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.sync import (
+    _syncht,
+    sync_threads,
+)
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     hmx_thread_id,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 from std.math import iota as std_iota
 from std.sys import exit
 from max.gpu.host import DeviceContext

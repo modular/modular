@@ -23,7 +23,7 @@ instantiated the same way, on that body's threads, and the other threads
 return.
 """
 
-from qaic_std.target import npu_thread_idx
+from qaic_max.target import npu_thread_idx
 
 from ._mha_per_tile import _sparse_launch_fatal
 from ..rope_split_store import mxint8_block

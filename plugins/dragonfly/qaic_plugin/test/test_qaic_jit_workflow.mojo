@@ -62,12 +62,12 @@ from qaic_max.host.qaic import (
     QAicDevice,
 )
 
-from qaic_std.target import npu_work_range
-
-from qaic_std.target import (
+from qaic_max.target import (
+    npu_work_range,
     AicJitEntryPointConfig,
     AicJitPointerArray,
 )
+
 
 # Buffer allocation constants
 comptime HVX_ALIGN: UInt32 = 128  # HVX alignment requirement

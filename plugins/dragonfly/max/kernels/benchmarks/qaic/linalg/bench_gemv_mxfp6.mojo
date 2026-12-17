@@ -55,8 +55,10 @@ from builtin_kernels.qaic.matmul.epilogue import (
 from builtin_kernels.qaic.matmul.matmul_hmx import get_matmul_params_generic
 from builtin_kernels.qaic.matmul.matmul_universal import MATMUL_GENERIC_KIND
 from builtin_kernels.qaic.mxfp6 import pack_mxfp6_elements
-from qaic_std.target import npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.target import (
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+)
 
 # Arch-aware: 16 physical NSPs on aic100, 4 on aic200. A hardcoded 16 on
 # aic200 silently drops rows for tiles dealt to a logical-core id beyond the

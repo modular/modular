@@ -30,7 +30,7 @@ The `has_epilogue: Bool` comptime flag selects fused vs unfused output:
 
 from std.math import ceildiv
 from std.sys import size_of
-from qaic_std.target import (
+from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
     npu_num_cores,

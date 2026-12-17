@@ -61,8 +61,10 @@ from std.math import align_up
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import npu_core_idx
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.target import (
+    npu_core_idx,
+    NPU_ALL_THREADS,
+)
 
 from ._device import DRAGONFLY
 from .attention._mha_per_tile import FA_NUM_CORES

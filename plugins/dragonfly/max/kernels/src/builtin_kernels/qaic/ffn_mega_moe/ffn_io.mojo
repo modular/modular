@@ -13,7 +13,7 @@
 # Dragonfly Fused FFN MoE Mega Kernel IO
 
 from std.math import ceildiv
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     QShim2DUdmaDescAttrs,
     QShimUdmaDescCommonAttrs,
     qshim_2d_udma_submit,
@@ -23,7 +23,7 @@ from qaic_std.qshim import (
 )
 
 from qaic_max.sync import sync_threads
-from qaic_std.target import dma_thread_id
+from qaic_max.target import dma_thread_id
 
 from .ffn_vector import (
     FFN_CHUNK_ROWS,
@@ -32,7 +32,7 @@ from .ffn_vector import (
     _ffn_crouton_to_rm_hvx,
 )
 from ..matmul.epilogue import matmul_no_epilogue
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from ..matmul.matmul_universal_impl import (
     _dma_a_tile_generic,
     _dma_b,

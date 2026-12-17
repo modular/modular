@@ -21,7 +21,7 @@ The module has two parts:
   barriers, built on the instructions above.
 
 HMX operations run on the HMX thread. Other threads read stored output after
-the barrier that follows the store (`qaic_std.sync.sync_threads`). A matmul
+the barrier that follows the store (`qaic_max.sync.sync_threads`). A matmul
 converts its row-major inputs to croutons on the HVX threads
 (`builtin_kernels.qaic.tile.hmx_crouton`), multiplies them on the HMX thread,
 and converts the output back to row-major.
@@ -32,8 +32,8 @@ These functions work only in device code compiled for a dragonfly target.
 from std.ffi import external_call
 from std.os import abort
 from std.sys import inlined_assembly, llvm_intrinsic
-from qaic_std.sync import sync_hvx_and_dma_threads, sync_hvx_and_hmx_threads
-from qaic_std.target import is_aic200, is_qaic
+from qaic_max.sync import sync_hvx_and_dma_threads, sync_hvx_and_hmx_threads
+from qaic_max.target import is_aic200, is_qaic
 from qaic_sdk.device.qaic_hexagon_hmx import QAicHMXDims
 
 

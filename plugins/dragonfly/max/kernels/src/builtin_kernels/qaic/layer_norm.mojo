@@ -15,20 +15,20 @@ from qaic_max._qaic_target_info import default_qaic_accelerator
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
     dma_thread_id,
     num_hvx_threads,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from layout import TileTensor, TensorLayout
 from max.gpu.host import DeviceContext
 
 from .utils import DoubleBufferState, DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from qaic_max.sync import sync_threads
 from .softmax.exp import pred
 from .softmax.reduce import reduce_add, reduce_tuple

@@ -30,7 +30,7 @@ The difference `produced - consumed` is the number of filled slots currently in
 the pipe. A value of `0` means the pipe is empty. A value equal to `depth` means
 the pipe is full.
 
-Barriers live in `qaic_std.sync`. What stays here are the cross-NSP
+Barriers live in `qaic_max.sync`. What stays here are the cross-NSP
 barriers over a caller-chosen core set, which that module does not cover.
 """
 
@@ -41,11 +41,19 @@ from std.sys import size_of
 from std.sys.defines import get_defined_bool
 from std.sys.info import _accelerator_arch
 
-from qaic_std.qshim import qshim_sync_nsps
-from qaic_std.sync import _relax, _syncht
-from qaic_max.sync import sync_threads
-from qaic_std.target import hmx_thread_id, npu_num_cores, npu_thread_idx
-from qaic_max.target import NPU_NUM_THREADS, nsp_mask
+from qaic_max.qshim import qshim_sync_nsps
+from qaic_max.sync import (
+    _relax,
+    _syncht,
+    sync_threads,
+)
+from qaic_max.target import (
+    hmx_thread_id,
+    npu_num_cores,
+    npu_thread_idx,
+    NPU_NUM_THREADS,
+    nsp_mask,
+)
 
 comptime _SLOT_PIPES = get_defined_bool["QAIC_SLOT_PIPES", False]()
 """Build-time choice of `QaicPipelineSync`'s protocol: aggregate totals (the
@@ -73,7 +81,7 @@ def sync_threads_nsp_group[
     the mask must not: the cross-NSP rendezvous counts have to match.
 
     Thread 0 is the delegate. This is the difference from
-    `qaic_std.sync.sync_threads_across_nsps`, which delegates
+    `qaic_max.sync.sync_threads_across_nsps`, which delegates
     through the DMA thread; the fused gemma4 steps and the matmul prepack
     barrier both hang when the announcement moves off T0.
 
@@ -127,7 +135,7 @@ def sync_threads_in_mask_all_nsps[
 
     `nsp_mask` is an arbitrary core set (a kv-head sharing group, not
     necessarily the low `n` cores), which is why this cannot route through
-    `qaic_std.sync.sync_threads_across_nsps`.
+    `qaic_max.sync.sync_threads_across_nsps`.
 
     Parameters:
         mask: The exact local thread set (e.g. `FA_THREAD_MASK`).

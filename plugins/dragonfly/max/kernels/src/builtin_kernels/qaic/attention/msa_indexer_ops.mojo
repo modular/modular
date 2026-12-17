@@ -59,8 +59,8 @@ from std.memory import bitcast, stack_allocation
 from std.sys.intrinsics import llvm_intrinsic
 from std.utils import StaticTuple
 
-from qaic_std.hmx import HMXMatmulDims, hmx_crouton_matmul_16b
-from qaic_std.target import HVX_VECTOR_SIZE
+from qaic_max.hmx import HMXMatmulDims, hmx_crouton_matmul_16b
+from qaic_max.target import HVX_VECTOR_SIZE
 
 comptime UPtr = Pointer[UInt8, MutUnsafeAnyOrigin]
 comptime I32Ptr = Pointer[Int32, MutUnsafeAnyOrigin]

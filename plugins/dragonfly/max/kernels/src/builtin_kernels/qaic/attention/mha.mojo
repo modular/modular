@@ -13,15 +13,19 @@
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMX_ALIGNMENT,
     HMXMatmulDims,
     hmx_flat_dims_yd,
     hmx_matmul_bias_init_16b,
 )
-from qaic_std.vtcm import VTCMAllocator
-from qaic_std.target import hmx_thread_id, npu_core_idx, npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.vtcm import VTCMAllocator
+from qaic_max.target import (
+    hmx_thread_id,
+    npu_core_idx,
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+)
 from max.gpu.host import DeviceContext, Dim
 from std.math import ceildiv
 from std.sys import size_of

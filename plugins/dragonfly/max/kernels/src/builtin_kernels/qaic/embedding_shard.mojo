@@ -42,17 +42,17 @@ from qaic_max.host.qaic import (
     qaic_launch,
 )
 
-from qaic_std.qshim import qshim_mmap, qshim_unmap
-from qaic_std.sync import sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.qshim import qshim_mmap, qshim_unmap
+from qaic_max.sync import sync_hvx_threads
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
     num_hvx_threads,
+    NPU_ALL_THREADS,
 )
-from qaic_max.target import NPU_ALL_THREADS
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 from std.memory import bitcast
 from std.os import abort
 from std.sys import size_of

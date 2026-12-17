@@ -67,14 +67,14 @@ from std.utils import StaticTuple
 
 from max.gpu.host import DeviceContext
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.sync import _syncht, sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.sync import _syncht, sync_hvx_threads
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..ffn_mega_moe.ffn_activation import ffn_silu, get_ffn_activation
 from ..ffn_mega_moe.ffn_gemv_arm import (
@@ -122,19 +122,20 @@ from ..grouped_matmul_ragged.grouped_gemv_mxfp6 import (
 )
 from ..mxfp6 import MXFP6_NUM_BYTES_PER_CHUNK
 from ..qshmem_allreduce import QSHMEM_ALLREDUCE_MAX_ELEMS, _ar_require_pow2
-from qaic_std.qshim import qshim_get_base_vtcm_addr, qshim_get_vtcm_size
-from .vtcm_map import TABLES_SLOT, TABLES_SLOT_BYTES, resident_slot
-from ..softmax.reduce import reduce_add
-from ..topk import _topk_row
-from ..utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, global_barrier
-from qaic_std.dma import DMAOps
+from qaic_max.qshim import qshim_get_base_vtcm_addr, qshim_get_vtcm_size
 from .vtcm_map import (
+    TABLES_SLOT,
+    TABLES_SLOT_BYTES,
+    resident_slot,
     assert_below_resident,
     RESIDENT_BASE,
     ROUTER_SLOT,
     ROUTER_SLOT_BYTES,
-    resident_slot,
 )
+from ..softmax.reduce import reduce_add
+from ..topk import _topk_row
+from ..utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, global_barrier
+from qaic_max.dma import DMAOps
 from .hc_site import (
     LOOP_MXFP8_WIN_CHUNKS,
     MX8_CHUNK_BYTES,

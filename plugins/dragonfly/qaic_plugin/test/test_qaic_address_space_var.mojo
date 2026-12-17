@@ -23,8 +23,8 @@ from max.gpu.host import Dim
 
 from qaic_max import DeviceContext  # extend DeviceContext
 
-from qaic_std.target import npu_barrier, npu_thread_idx
-from qaic_std.qshim import qshim_create_thread_sync_point
+from qaic_max.target import npu_barrier, npu_thread_idx
+from qaic_max.qshim import qshim_create_thread_sync_point
 
 comptime NUM_CORES: Int = 1
 comptime NUM_THREADS: Int = 4

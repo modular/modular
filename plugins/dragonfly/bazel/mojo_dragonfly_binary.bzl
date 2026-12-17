@@ -48,7 +48,6 @@ def mojo_dragonfly_binary(
         }) if legacy_only else []),
         deps = [
             "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
-            "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
             "@mojo//:std",
         ] + deps,
         **kwargs,

@@ -33,8 +33,8 @@ from max.gpu.host import DeviceContext
 from qaic_max import NPUExecutionConfiguration
 
 from builtin_kernels.qaic.pipeline import QaicSlotPipe
-from qaic_std.sync import _relax, _syncht
-from qaic_std.target import (
+from qaic_max.sync import _relax, _syncht
+from qaic_max.target import (
     hmx_thread_id,
     npu_thread_idx,
     num_hvx_threads,

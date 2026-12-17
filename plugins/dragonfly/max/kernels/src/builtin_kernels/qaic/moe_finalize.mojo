@@ -31,7 +31,7 @@ from ._device import DRAGONFLY
 from .declarative import LaunchConfig, _num_cores
 from .moe_combine import ExpertRows, combine_pipeline
 from .utils import DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 
 @fieldwise_init

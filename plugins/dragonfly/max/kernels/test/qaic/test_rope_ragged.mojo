@@ -30,8 +30,10 @@ from std.utils.numerics import nan
 from builtin_kernels.qaic.rope_ragged import rope_ragged_device
 from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
 from qaic_max import NPUExecutionConfiguration
-from qaic_max.target import NPU_ALL_THREADS
-from qaic_std.target import hvx_mask
+from qaic_max.target import (
+    NPU_ALL_THREADS,
+    hvx_mask,
+)
 
 
 comptime DTYPE = DType.float16

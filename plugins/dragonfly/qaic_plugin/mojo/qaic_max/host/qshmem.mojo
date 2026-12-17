@@ -29,7 +29,7 @@ Required lifecycle (mirrors the vendor header):
    `size`.
 4. The application attaches the returned buffers to its command buffers and
    dispatches kernels that use the device-side qshmem API (see
-   `qaic_std.qshmem_device`).
+   `qaic_max.qshmem_device`).
 5. The application releases every qshmem buffer, then calls
    `qshmem_finalize`.
 
@@ -69,7 +69,7 @@ from qaic_sdk.host.qaic_runtime_types import (
     QAicQshmemComm,
     QAicQshmemUniqueId,
 )
-from qaic_std._qaic_dynload import _get_qaic_function
+from qaic_max._qaic_dynload import _get_qaic_function
 from qaic_max.hal.extensions import (
     DragonflyQshmem,
 )

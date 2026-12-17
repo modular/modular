@@ -112,7 +112,6 @@ mojo_test(
         "//max:layout",
         "//max:max_mojo",
         "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
-        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
         "@mojo//:std",
     ],
 )
@@ -138,7 +137,6 @@ mojo_test(
         "//max:layout",
         "//max:max_mojo",
         "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
-        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
         "@mojo//:std",
     ],
 )
@@ -165,7 +163,6 @@ mojo_test(
         "//max:layout",
         "//max:max_mojo",
         "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
-        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
         "@mojo//:std",
     ],
 )

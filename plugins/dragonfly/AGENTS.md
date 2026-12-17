@@ -51,7 +51,7 @@ Five pieces:
   `M_driver_*` C API (device discovery, memory, buffers) and exports 53
   `AsyncRT_DeviceContext_qaic_*` symbols. The
   Mojo side resolves these by `dlopen`ing this same `.so` itself -
-  `qaic_std/_qaic_dynload.mojo` reads `MODULAR_DRIVER_PLUGINS`
+  `qaic_max/_qaic_dynload.mojo` reads `MODULAR_DRIVER_PLUGINS`
   directly and each call site names its symbol as a string literal. It is not
   the JIT resolving them from the host process.
 - **KGEN compiler plugin** — `libmojo-compiler-plugin.so`, `dlopen`'d from
@@ -66,11 +66,11 @@ Five pieces:
   LLD-linked shared object), `HexagonTraits` (triple match, file extensions,
   `defaultCPU`), and `HexagonLowering` (the VTCM `pop.global_alloc` pattern
   plus the stack-attrs pass).
-- **`qaic_std` library** — `qaic_plugin/mojo/qaic_std/*` (`target`, `sync`,
+- **`qaic_max` library** — `qaic_plugin/mojo/qaic_max/*` (`target`, `sync`,
   `hmx`, `vtcm`, `profiling`, `qshmem_device`, `qshim`, `backend`
   (`QAICBackend`), `_qaic_target_info`, `_qaic_dynload`, `hvx_math`,
   `algorithm_backend`), a separate Mojo package that depends on `std`. Import it
-  as `from qaic_std.target import ...`.
+  as `from qaic_max.target import ...`.
 - **MAX kernel + pipeline overlays** — `max/kernels/src/qaic/*` (HMX/HVX
   kernels, `mo.*` op registrations). `max/pipelines/architectures/` carries
   `gpt2`; its e2e tests live under `max/tests/qaic/` (`test_gpt2.py` +
@@ -115,7 +115,7 @@ does:
   `M_driver_*` registration, `QAICDeviceContext`, `QAICMojoBindings.cpp`.
 - `Target/lib/Dragonfly/` — the MAX driver's plugin, `DragonflyPlugin.so`
   (Dragonfly's default driver plugin).
-- `qaic_plugin/` — `mojo/qaic_std` library + 50+ `test_qaic_*` /
+- `qaic_plugin/` — `mojo/qaic_max` library + 50+ `test_qaic_*` /
   `test_qshim_*` host tests under `test/`, grouped by the host API they drive:
   `test/jit/` reaches the device only through the JIT host API, `test/qccl/`
   tests the QCCL collectives and `test/qshmem/` the qshmem bindings.
@@ -167,8 +167,8 @@ env exports. Confirm the result with `./bazelw test`: the prebuilt `std` and
 `max` packages shadow source edits in a standalone run
 (`plugins/docs/AGENTS.md`).
 
-- The QAIC Mojo code is the separate `qaic_std` package
-  (`//plugins/dragonfly/qaic_plugin/mojo/qaic_std`), so when running `mojo`
+- The QAIC Mojo code is the separate `qaic_max` package
+  (`//plugins/dragonfly/qaic_plugin/mojo/qaic_max`), so when running `mojo`
   directly, build it and put its output directory on the import path (`-I`),
   together with that of the `qaic_sdk` package it imports
   (`bazel-bin/plugins/dragonfly/qaic_sdk`).
@@ -219,7 +219,7 @@ a device yourself.
   the SDK's `libQAic.so`.
 - **VTCM allocations are per-kernel.** Each entry point owns VTCM from offset 0;
   no sharing across kernels. The compile-time limit comes from the target
-  description (`qaic_std/_qaic_target_info.mojo`).
+  description (`qaic_max/_qaic_target_info.mojo`).
 - **JIT per-arg buffer-map descriptor constraint.** A QAIC JIT kernel can only
   deref a buffer that was passed as its **own** pointer argument — each arg gets
   a `QAicBufferDescriptor_t` (`runtime/lib/QAICDriver/QAICDriver.h`). You cannot

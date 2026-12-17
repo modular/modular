@@ -15,7 +15,7 @@ croutonized once per (row tile, K slice) and no barrier separates them. Caller's
 geometry from `matmul_hmx_geometry[.float16, True]`, equal arguments on every thread of every core."""
 
 from std.math import ceildiv
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMX_ALIGNMENT,
     QAicHMXDims,
     hmx_crouton_dims_from_flat,
@@ -24,15 +24,15 @@ from qaic_std.hmx import (
     hmx_crouton_matmul_16b,
     hmx_matmul_bias_init_16b,
 )
-from qaic_std.qshim import qshim_udma_wait
+from qaic_max.qshim import qshim_udma_wait
 from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..tile.hmx_crouton import hmx_matmul_crouton_to_rm_16b
 from .device_adapter import matmul_hmx_geometry
@@ -42,7 +42,7 @@ from .matmul_smem_alloc import (
     HmxTileDescriptors,
     _A_CHUNK_ROWS,
 )
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .matmul_universal_impl import (
     CONVERT_REPLICATION,
     NUM_HVX,

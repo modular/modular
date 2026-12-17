@@ -27,7 +27,7 @@ from std._gpu.host.info import _LookupTargetAccelerator
 
 from std.sys.info import _accelerator_arch
 
-from qaic_std.backend import QAICBackend
+from qaic_max.backend import QAICBackend
 
 from .max_plugin import QAICMaxPlugin
 
@@ -37,7 +37,7 @@ comptime _default_qaic_accelerator = _LookupTargetAccelerator[
 ].ByTargetArch[_accelerator_arch()].single_result
 
 
-# Note: This function should only be called within `qaic_std`.
+# Note: This function should only be called within `qaic_max`.
 #   Everywhere else, just use `max.gpu.info.default_accelerator()`.
 @always_inline("builtin")
 def default_qaic_accelerator() -> (

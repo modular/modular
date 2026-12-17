@@ -13,7 +13,7 @@
 """`attention.glm53.kda.recurrence`: KDA's gated delta rule over a state pool.
 
 Target: AI100 (aic100); nothing here is aic100-specific beyond the thread
-counts `qaic_std.target` supplies.
+counts `qaic_max.target` supplies.
 
 The oracle is `forget_gate` (bounded form) and `recurrence` in
 `max/tests/integration/architectures/glm5_next/kda/torch_reference.py`; the
@@ -72,13 +72,13 @@ from max.gpu.host import DeviceContext
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_max.sync import sync_threads
-from qaic_std.target import npu_core_idx, npu_thread_idx
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.target import npu_core_idx, npu_thread_idx
+from qaic_max.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
 from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .common import (
     DMA_THREAD,
     NUM_COMPUTE_THREADS,

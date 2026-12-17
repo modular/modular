@@ -130,7 +130,7 @@ from qaic_max.host.qaic import (
     qaic_get_jit_buffer,
 )
 
-from qaic_std.qshmem_device import (
+from qaic_max.qshmem_device import (
     QSHMEM_CMP_GE,
     QSHMEM_ERROR_AGAIN,
     QSHMEM_SIGNAL_SET,
@@ -142,7 +142,7 @@ from qaic_std.qshmem_device import (
     qshmem_uint_get,
     qshmem_wait_until,
 )
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
@@ -150,10 +150,12 @@ from qaic_std.target import (
     num_hvx_threads,
 )
 
-from qaic_std.sync import sync_hvx_threads
-from qaic_max.sync import sync_hvx_threads_across_nsps
+from qaic_max.sync import (
+    sync_hvx_threads,
+    sync_hvx_threads_across_nsps,
+)
 from .utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, read_cycle_counter
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .qccl_comms import (
     _QCCL_MAX_RANKS,
     _collective_group_base,

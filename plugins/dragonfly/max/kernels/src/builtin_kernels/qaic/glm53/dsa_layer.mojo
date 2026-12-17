@@ -83,15 +83,15 @@ from std.time import perf_counter_ns
 from std.utils import StaticTuple
 
 from max.gpu.host import DeviceContext
-from qaic_std.qshim import qshim_get_base_vtcm_addr
-from qaic_std.sync import _syncht, sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.qshim import qshim_get_base_vtcm_addr
+from qaic_max.sync import _syncht, sync_hvx_threads
+from qaic_max.target import (
     is_aic100,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY
 from ..attention.mha_ragged_paged import (
@@ -109,7 +109,7 @@ from ..qshmem_allreduce import (
 )
 from ..matmul.device_adapter import matmul_hmx_batched_body
 from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, global_barrier
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .absorb import absorb_o_body, absorb_q_body, check_absorb_dims
 from .common import NUM_COMPUTE_THREADS, split_range
 from .dsa_prefill import (

@@ -20,7 +20,7 @@ takes its length at comptime, and the launch goes through the raw NPU-mode
 from std.sys.info import CompilationTarget
 from std.ffi import UnsafeUnion
 from std.os import getenv
-from qaic_std.target import (
+from qaic_max.target import (
     make_npu_wrapper,
     npu_core_idx,
     npu_thread_idx,

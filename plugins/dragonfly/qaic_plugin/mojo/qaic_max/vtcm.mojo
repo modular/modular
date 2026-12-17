@@ -13,7 +13,7 @@
 
 from std.sys import align_of, size_of
 
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_get_vtcm_size,
 )

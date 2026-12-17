@@ -84,7 +84,7 @@ from std.sys import simd_width_of
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import (
+from qaic_max.target import (
     npu_core_idx,
     npu_thread_idx,
     num_hvx_threads,

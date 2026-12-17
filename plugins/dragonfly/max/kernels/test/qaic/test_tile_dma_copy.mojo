@@ -22,7 +22,7 @@ from max.gpu.host import DeviceContext
 from qaic_max import NPUExecutionConfiguration
 
 from builtin_kernels.qaic.dma import copy_async, wait
-from qaic_std.target import (
+from qaic_max.target import (
     dma_thread_id,
     npu_thread_idx,
 )

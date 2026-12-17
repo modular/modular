@@ -29,8 +29,8 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import npu_barrier, npu_thread_idx, npu_work_range
-from qaic_std.qshim import (
+from qaic_max.target import npu_barrier, npu_thread_idx, npu_work_range
+from qaic_max.qshim import (
     QShimUdmaDescCommonAttrs,
     qshim_create_thread_sync_point,
     qshim_linear_udma_submit,
