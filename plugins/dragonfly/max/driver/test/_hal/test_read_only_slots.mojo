@@ -17,6 +17,7 @@ slot of each `Pointer` or `TileTensor` a typed kernel declares immutable."""
 from std.testing import TestSuite, assert_false, assert_true
 
 from layout import TileTensor, row_major
+from qaic_max.dma import DMAPointer
 from qaic_max.hal.launch import (
     NpuWrapper,
     DragonflyKernelArgs,
@@ -68,6 +69,19 @@ def test_immutable_tile_tensors_are_read_only() raises:
     assert_true(Args.is_read_only_slot(2))
     assert_false(Args.is_read_only_slot(3))
     assert_false(Args.is_read_only_slot(4))
+
+
+def test_dma_pointers_are_dma_slots() raises:
+    """A `DMAPointer` takes one address slot, which the launch maps for DMA
+    rather than as read-only."""
+    comptime Args = TypedArgs[
+        TypeList.Of[Trait=AnyType, DMAPointer[.jit_ptr], Int, ImmF32]()
+    ]
+    assert_true(Args.is_dma_slot(0))
+    assert_false(Args.is_read_only_slot(0))
+    assert_false(Args.is_dma_slot(1))
+    assert_false(Args.is_dma_slot(2))
+    assert_true(Args.is_read_only_slot(2))
 
 
 def test_untyped_kernel_has_no_read_only_slots() raises:

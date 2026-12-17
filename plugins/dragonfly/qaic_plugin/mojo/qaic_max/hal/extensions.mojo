@@ -475,6 +475,8 @@ struct DragonflyArgKind(TrivialRegisterPassable):
     """The argument points at one SDK buffer descriptor per enabled core."""
     comptime BUFFER_READ_ONLY = Self(value=4)
     """Like `BUFFER`, for an argument the kernel only reads."""
+    comptime DMA_BUFFER = Self(value=5)
+    """Like `BUFFER`, for a `DMAPointer`: HSV39 where supported."""
 
 
 struct DragonflyLaunch[

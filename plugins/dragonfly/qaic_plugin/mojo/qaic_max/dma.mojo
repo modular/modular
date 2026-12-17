@@ -39,7 +39,9 @@ struct DMAPointer[source: DMAPointerSource = .jit_ptr](TrivialRegisterPassable):
     """A UDMA source or destination address in the qshim `AicJitPtr` ABI.
 
     Converts implicitly from a device pointer, so `DMAOps` callers can pass
-    either.
+    either. A kernel can declare a `DMAPointer[.jit_ptr]` parameter, which a
+    device buffer fills with its full 64-bit address: the launch maps the
+    buffer as HSV39 where the part supports it.
 
     Parameters:
         source: Where the address came from.

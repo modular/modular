@@ -52,6 +52,10 @@ typedef enum M_driver_dragonfly_arg_kind_t {
   /// reads,
   /// so a deferred copy from it to the host needn't land before the launch.
   M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER_READ_ONLY = 4,
+  /// Like M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER, for an argument the kernel takes
+  /// as a 64-bit DMA address. The buffer is mapped as HSV39 on parts that
+  /// support it, and as HSV32 on the others.
+  M_DRIVER_DRAGONFLY_ARG_KIND_DMA_BUFFER = 5,
 } M_driver_dragonfly_arg_kind_t;
 
 /// The cores, threads and argument kinds of a launch. Bits for cores or

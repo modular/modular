@@ -34,6 +34,12 @@ from std.collections.string.string_span import _get_kgen_string
 from std.sys.intrinsics import llvm_intrinsic
 
 from qaic_sdk.device.jit_qshim_api import (
+    AIC_JIT_UDMA_DESC_TYPE_2D,
+    AIC_JIT_UDMA_DESC_TYPE_2D_EXT_VA,
+    AIC_JIT_UDMA_DESC_TYPE_2D_WIDE,
+    AIC_JIT_UDMA_DESC_TYPE_2D_WIDE_EXT_VA,
+    AIC_JIT_UDMA_DESC_TYPE_CONST_FILL,
+    AicJit2DUdmaDescParams,
     INVALID_UDMA_HANDLE,
     LOG_MASK_DEBUG,
     LOG_MASK_ERROR,
@@ -329,6 +335,74 @@ def qshim_2d_udma_submit[
         src,
         dst,
         udma_desc_attrs,
+        require_handle,
+        status,
+    )
+
+
+@inline(.always)
+def qshim_2d_udma_submit_typed[
+    common_origin: MutOrigin, //
+](
+    thread_id: UInt32,
+    src: AicJitPtr,
+    dst: AicJitPtr,
+    udma_desc_params: MutPointer[AicJit2DUdmaDescParams[common_origin], _],
+    require_handle: Bool,
+    status: MutPointer[UInt32, _],
+) -> UInt32:
+    """Submits a typed 2D DMA transfer request.
+
+    Besides the standard 2D geometry of `qshim_2d_udma_submit()`, this API
+    reaches the AI200-only descriptor types: EXT_VA, constant fill and wide
+    geometry. `udma_desc_params.desc_type` takes one of the
+    `AIC_JIT_UDMA_DESC_TYPE_*` constants. AI100 accepts only
+    `AIC_JIT_UDMA_DESC_TYPE_2D` and rejects every other type with
+    `JIT_DEV_QSHIM_ERROR_UDMA_SUBMIT_UNSUPPORTED_ON_DEVICE`. The SDK header
+    `jit_qshim_api.h` lists which descriptor fields each type reads.
+
+    Args:
+        thread_id: The calling thread's ID.
+        src: Source memory address. Pass 0 for a constant fill, which has no
+            source buffer.
+        dst: Destination memory address.
+        udma_desc_params: Pointer to the descriptor parameters. Required
+            (cannot be null).
+        require_handle: If True, returns a handle that can be waited on with
+            `qshim_udma_wait()`. If False, returns `INVALID_UDMA_HANDLE`.
+        status: Output pointer for submission status (0 = success).
+
+    Returns:
+        UDMA handle if `require_handle` is True and submission succeeds,
+        otherwise `INVALID_UDMA_HANDLE`.
+
+    Example:
+        ```mojo
+        # Copy a 32x256-byte tile out of a source with a 4096-byte row stride
+        var params = AicJit2DUdmaDescParams[](
+            desc_type=AIC_JIT_UDMA_DESC_TYPE_2D,
+            height=32,
+            width=256,
+            dest_stride=256,
+            src_stride=4096,
+            fill_value=0,
+            common_attrs={},
+        )
+        var status: UInt32 = 0
+        var handle = qshim_2d_udma_submit_typed(
+            thread_id, to_aic_jit_ptr(src_ptr), to_aic_jit_ptr(dst_ptr),
+            Pointer(to=params), True, Pointer(to=status)
+        )
+        ```
+    """
+    return external_call[
+        "qshim2DUdmaSubmitTyped",
+        UInt32,
+    ](
+        thread_id,
+        src,
+        dst,
+        udma_desc_params,
         require_handle,
         status,
     )

@@ -561,6 +561,20 @@ def looks_like_static_tile_tensor[T: AnyType]() -> Bool:
     return _static_tile_tensor_size_matches[T]
 
 
+def looks_like_dma_pointer[T: AnyType]() -> Bool:
+    """Detects `DMAPointer` types by their base type name, since the `dma`
+    module that defines them imports this one.
+
+    Parameters:
+        T: The type to check.
+
+    Returns:
+        True if T is a `DMAPointer` type.
+    """
+    comptime base_name = reflect[T].base_name()
+    return base_name == "DMAPointer"
+
+
 def _is_npu_capture_leaf[T: AnyType]() -> Bool:
     """True if `T` is a pointer-like capture leaf consuming one FAM slot:
     an `Pointer` or a (static or dynamic) `TileTensor`."""
@@ -586,8 +600,8 @@ enum NpuArgKind(ImplicitlyCopyable):
     """Runtime-layout TileTensor: 2 FAM slots (data + metadata)."""
 
     case pointer_like
-    """`Pointer` (host value may also be `List[QAicBufferDescriptor]`):
-    1 FAM slot."""
+    """`Pointer` or `DMAPointer` (host value may also be
+    `List[QAicBufferDescriptor]`): 1 FAM slot."""
 
     case scalar
     """Anything else, passed by value: 1 FAM slot of inline bytes in the
@@ -618,7 +632,7 @@ def npu_arg_kind[T: AnyType]() -> NpuArgKind:
         return .static_tensor
     elif looks_like_tile_tensor[T]():
         return .dynamic_tensor
-    elif looks_like_pointer[T]():
+    elif looks_like_pointer[T]() or looks_like_dma_pointer[T]():
         return .pointer_like
     else:
         return .scalar
@@ -1127,7 +1141,9 @@ def make_npu_wrapper[
             case .pointer_like:
                 # 8-byte FAM slot holding the 32-bit device address in its
                 # low word.  Point into the FAM slot itself; the kernel reads
-                # the 4-byte Pointer value from the slot's low word.
+                # the 4-byte Pointer value from the slot's low word. A
+                # `DMAPointer` is the whole 8-byte slot, so it keeps an HSV39
+                # address.
                 result = rebind[ArgPtrType](
                     base.unsafe_offset(_npu_fam_word(fam_idx))
                 )
