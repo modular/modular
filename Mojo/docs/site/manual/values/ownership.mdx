@@ -90,10 +90,10 @@ keyword at the beginning of an argument declaration:
 
 - `out`: A special convention used for the `self` argument in
   [initializers](/docs/manual/lifecycle/life/#constructor) and for
-  [named results](/docs/manual/functions/#named-results). An `out`
-  argument is uninitialized at the beginning of the function, and must be
-  initialized before the function returns. Although `out` arguments show up in
-  the argument list, they're never passed in by the caller.
+  [named results](/docs/reference/function-declarations/#argument-conventions).
+  An `out` argument is uninitialized at the beginning of the function, and must
+  be initialized before the function returns. Although `out` arguments show up
+  in the argument list, they're never passed in by the caller.
 
 - `deinit`: A special convention used in the deinitializer and consuming-move
   lifecycle methods. A `deinit` argument is initialized at the beginning of the
@@ -226,7 +226,7 @@ mutable reference from an immutable reference.
 :::note
 
 You can't define [default
-values](/docs/manual/functions#optional-arguments) for `mut`
+values](/docs/reference/function-declarations/#default-values) for `mut`
 arguments.
 
 :::

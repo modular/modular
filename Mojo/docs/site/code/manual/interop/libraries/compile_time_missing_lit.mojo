@@ -10,17 +10,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+# Tests "Call a library at compile time" in interop/libraries.mdx: a
+# compile-time call to a function the library doesn't define fails the
+# build.
+#
+# RUN: rm -rf %t.dir && mkdir -p %t.dir
+# RUN: %if system-darwin %{ cp %S/libsequences_v1.dylib %t.dir/libseq.lib %} %else %{ cp %S/libsequences_v1.so %t.dir/libseq.lib %}
+# RUN: not %mojo-build --interpreter-libs %t.dir/libseq.lib %s -o %t.dir/main 2>&1 \
+# RUN:   | FileCheck %s
+
+# CHECK: failed to compile-time evaluate function call
+
+from std.ffi import external_call
 
 
 def main():
-    # Conditional expression
-    var temp_celsius = 15
-    var forecast = "warm" if temp_celsius > 20 else "cool"
-    print("The forecast for today is", forecast)
-
-    # Equivalent if-else statement
-    if temp_celsius > 20:
-        forecast = "warm"
-    else:
-        forecast = "cool"
-    print("The forecast for today is", forecast)
+    comptime missing = external_call["lucas", Int64](Int64(50))
+    print(missing)

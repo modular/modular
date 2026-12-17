@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Tests "Call file-based libraries" in interop/libraries.mdx: the program
+# Tests "Load a library as the program runs" in interop/libraries.mdx: the program
 # loads ./libcustom from the working directory, and reports a failure it can
 # catch when the library isn't there.
 #

@@ -13,6 +13,9 @@
 # tests.mojo
 # Tests for trivial.mdx code examples and prose claims.
 #
+# Compiler verified: 2026-12-16, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-16 (DOCS-3177: 1.3 check)
+#
 # The page demonstrates destruction through a file descriptor's deinitializer.
 # Closing a real descriptor can't be asserted, so `Descriptor` here records
 # into a list instead and the tests assert the recorded order.
@@ -54,8 +57,8 @@
 #  12. `append_bytes()` writes a trivially copyable value's bytes.
 #      -> test_append_bytes
 #
-# Compile-time claims, verified against the compiler on 2026-10-16, Mojo
-# 1.2.0.dev2026101520 (d2872eb2), and recorded with the diagnostic that fires.
+# Compile-time claims, verified against the compiler on 2026-12-16, Mojo
+# 1.3.0.dev2026121017 (07012fe3), and recorded with the diagnostic that fires.
 # CI builds this target with -Werror, so the warning can't run here either:
 #   C1. A `String` field in a register type: "all members of 'RegisterPassable'
 #       struct must themselves be 'RegisterPassable'". The same for a trivial
@@ -194,9 +197,12 @@ def test_register_type_custom_copy() raises:
     assert_equal(original.fd, 3)
 
 
+# `mojo format` sorts the conformance list; keep the page's order.
+# fmt: off
 struct Lease(
-    not Deinitable else "call 'release()' to return the lease", RegisterPassable
+    RegisterPassable, not Deinitable else "call 'release()' to return the lease"
 ):
+# fmt: on
     var id: Int32
     var events: Recorder
 

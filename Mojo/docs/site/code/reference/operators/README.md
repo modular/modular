@@ -1,8 +1,8 @@
-# Code examples and tests for control flow
+# Code examples and tests for operators reference
 
-This directory contains code examples for the
-[Control flow](../../../manual/control-flow.mdx) section of the Mojo
-Manual.
+This directory contains code examples and tests for the
+[Operators reference](../../../reference/operators.mdx)
+section of the Mojo Manual.
 
 Contents:
 
