@@ -1040,6 +1040,14 @@ LogicalResult CastOp::canonicalize(CastOp op, PatternRewriter &b) {
   if (inWidth == -1 || intermediateWidth == -1 || outWidth == -1)
     return b.notifyMatchFailure(loc, "bitwidths of types are unknown");
 
+  // An integer cast to bool is a test for a nonzero value, not a truncation.
+  // The chain keeps its result only if T2 keeps the value of T1.
+  if (!inType->isBool() &&
+      (intermediateType->isBool() ||
+       (outType->isBool() && intermediateWidth < inWidth))) {
+    return b.notifyMatchFailure(loc, "intermediate cast affects bool result");
+  }
+
   if (outWidth < intermediateWidth) {
     // T2 is redundant unless it already changed the value: an int T2 dropped
     // bits T3 keeps, or a float T2 rounded (`fast` accepts double rounding).
