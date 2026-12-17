@@ -904,9 +904,7 @@ def MO_RebindOp : MO_ControlOp<"rebind", [
     types are assumed equal at runtime. Where that is not statically provable,
     runtime assertions must be inserted separately; this op does not add them.
 
-    Rebinds that declare parameters "rename" dimensions. Shape inference
-    removes them unless they name unknown (`?`) dims from third-party
-    dialects like PT.
+    Rebinds that declare parameters "rename" dimensions.
 
     Examples:
     ```mlir
@@ -1965,17 +1963,17 @@ def MO_SliceOp : MO_TensorOp<"slice", [
 
     Example:
     ```mlir
-      %input: !mo.tensor<[?, ?], f32>
+      %input: !mo.tensor<[10, 10], f32>
       %start: !mo.tensor<[2], si64> // [1, -6]
       %stop: !mo.tensor<[2], si32>  // [-3, 6]
       %step: !mo.tensor<[2], si64>  // [5, 1]
       // equivalent to this in numpy: `input[1:-3:5, -6:6:1]`
-      %res = mo.slice(%input, %start, %stop, %step) : (
+      %res = mo.slice<() -> D0, D1>(%input, %start, %stop, %step) : (
         !mo.tensor<[10, 10], f32>,
         !mo.tensor<[2], si64>,
         !mo.tensor<[2], si32>,
         !mo.tensor<[2], si64>
-      ) -> !mo.tensor<[?, ?], f32>
+      ) -> !mo.tensor<[D0, D1], f32>
     ```
   }];
   let arguments = (ins
@@ -3127,11 +3125,11 @@ def MO_TransposeOp : MO_TensorOp<"transpose", [
       %res = mo.transpose(%input, %perm) : (
         !mo.tensor<[2, 3], f32>, !mo.tensor<[2], si64>) -> !mo.tensor<[3, 2], f32>
 
-      %input : !mo.tensor<[?, 5, ?], f32>
+      %input : !mo.tensor<[M, 5, N], f32>
       %perm : !mo.tensor<[3], si32>
-      %res = mo.transpose(%input, %perm) : (
-        !mo.tensor<[?, 5, ?], f32>, !mo.tensor<[3], si32>
-      ) -> !mo.tensor<[?, ?, 5], f32>
+      %res = mo.transpose<() -> D0, D1, D2>(%input, %perm) : (
+        !mo.tensor<[M, 5, N], f32>, !mo.tensor<[3], si32>
+      ) -> !mo.tensor<[D0, D1, D2], f32>
     ```
   }];
 
@@ -3165,8 +3163,8 @@ def MO_TileOp : MO_TensorOp<"tile", [
     ```mlir
       %input : !mo.tensor<[2, 3], f32>
       %repeats : !mo.tensor<[2], si64>
-      %res = mo.tile(%input, %repeats) : (
-        !mo.tensor<[2, 3], f32>, !mo.tensor<[2], si64>) -> !mo.tensor<[?, ?], f32>
+      %res = mo.tile<() -> D0, D1>(%input, %repeats) : (
+        !mo.tensor<[2, 3], f32>, !mo.tensor<[2], si64>) -> !mo.tensor<[D0, D1], f32>
     ```
   }];
 
@@ -3725,7 +3723,7 @@ def MO_NonMaximumSuppressionOp : MO_TensorOp<"non_maximum_suppression", [
       %maxOutputBoxesPerClass : !mo.tensor<[], si64>
       %iouThreshold : !mo.tensor<[], si64>
       %scoreThreshold : !mo.tensor<[], si64>
-      %res = mo.non_maximum_suppression(%boxes, %scores, %maxOutputBoxesPerClass, %iouThreshold, %scoreThreshold) : (!mo.tensor<[1, 6, 4], f32>, !mo.tensor<[1, 1, 6], f32>, !mo.tensor<[], si64>, !mo.tensor<[], f32>, !mo.tensor<[], f32>) -> !mo.tensor<[?, ?], si64>
+      %res = mo.non_maximum_suppression<() -> N>(%boxes, %scores, %maxOutputBoxesPerClass, %iouThreshold, %scoreThreshold) : (!mo.tensor<[1, 6, 4], f32>, !mo.tensor<[1, 1, 6], f32>, !mo.tensor<[], si64>, !mo.tensor<[], f32>, !mo.tensor<[], f32>) -> !mo.tensor<[N, 3], si64>
     ```
   }];
   // TODO(#21506): Allow any ranked tensors as inputs.
@@ -3760,7 +3758,7 @@ def MO_ArgNonzeroOp : MO_TensorOp<"arg_nonzero", [
 
     ```mlir
       %0 = mo.constant <#M.dense_array<0, 1, 2, 3, 4, 5, 6, 7, 8> : tensor<3x3xsi32>> : !mo.tensor<[3, 3], si32>
-      %1 = mo.arg_nonzero(%0) : (!mo.tensor<[3, 3], si32>) -> !mo.tensor<[?, 2], si32>
+      %1 = mo.arg_nonzero<() -> NNZ>(%0) : (!mo.tensor<[3, 3], si32>) -> !mo.tensor<[NNZ, 2], si32>
     ```
     }];
 
@@ -3936,9 +3934,9 @@ def MO_RangeOp : MO_TensorOp<"range", [
       %limit : !mo.tensor<[], f32>
       %start = mo.constant <#M.dense_array<0.0> : tensor<f32>> : !mo.tensor<[], f32>
       %step = mo.constant <#M.dense_array<1.5> : tensor<f32>> : !mo.tensor<[], f32>
-      %res = mo.range(%start, %limit, %step) : (
+      %res = mo.range<() -> N>(%start, %limit, %step) : (
         !mo.tensor<[], f32>, !mo.tensor<[], f32>, !mo.tensor<[], f32>
-      ) -> !mo.tensor<[?], f32>
+      ) -> !mo.tensor<[N], f32>
 
       %startInt = mo.constant <#M.dense_array<1> : tensor<si32>> : !mo.tensor<[], si32>
       %stepInt = mo.constant <#M.dense_array<2> : tensor<si32>> : !mo.tensor<[], si32>
@@ -4520,7 +4518,7 @@ def MO_CustomOp : MO_TensorOp<"custom", [
 
     ```mlir
       %0 = mo.custom [symbol = "test_custom_op"](%arg0)
-        (!mo.tensor<[?], f32>) -> !mo.tensor<[?], f32>
+        (!mo.tensor<[N], f32>) -> !mo.tensor<[N], f32>
     ```
 
     Corresponding kernel definition:

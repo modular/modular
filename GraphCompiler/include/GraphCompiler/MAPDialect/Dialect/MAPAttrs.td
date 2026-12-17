@@ -36,7 +36,7 @@ def MAP_ViewSignatureAttr : MAP_Attr<"ViewSignature", "view.signature"> {
     every view kind. Printed as `in -> out`, e.g.:
 
     ```mlir
-    #map.view.signature<[?, 64] -> [?, 32]>
+    #map.view.signature<[M, 64] -> [M, 32]>
     ```
   }];
 
@@ -58,7 +58,7 @@ def MAP_SliceSpecAttr : MAP_Attr<"SliceSpec", "index.slice.spec"> {
 
     Example:
     ```mlir
-    #sspec = #map.index.slice.spec<[?, 64] -> [?, 32], starts = [?, 32], stops = [?, 64], steps = [1, 1]>
+    #sspec = #map.index.slice.spec<[M, 64] -> [M, 32], starts = [?, 32], stops = [?, 64], steps = [1, 1]>
     ```
   }];
 
@@ -108,7 +108,7 @@ def MAP_ConcatSpecAttr : MAP_Attr<"ConcatSpec", "index.concat.spec"> {
 
     Example:
     ```mlir
-    #cspec = #map.index.concat.spec<[?, 512], [?, 768] -> [?, 1280], axis = 1>
+    #cspec = #map.index.concat.spec<[M, 512], [M, 768] -> [M, 1280], axis = 1>
     ```
   }];
 
