@@ -2262,8 +2262,8 @@ struct SIMD[dtype: DType, length: SIMDLength](
         comptime assert (
             Self.dtype.is_integral()
         ), "cannot index using a floating point type"
-        comptime assert Self.length == SIMDLength(
-            1
+        comptime assert (
+            Int(Self.length) == 1
         ), "cannot index using a non-scalar SIMD"
 
         return __mlir_op.`pop.cast_to_builtin`[_type=__mlir_type.index](
@@ -2467,7 +2467,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def _refine[
-        new_dtype: DType = Self.dtype, new_size: SIMDLength = Self.length
+        new_dtype: DType = Self.dtype, new_size: Int = Self.length
     ](self) -> SIMD[new_dtype, new_size]:
         """Manually refines the SIMD vector to a specific element type and size.
 
@@ -2976,7 +2976,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def _shuffle_variadic[
-        *mask: SIMDLength, output_size: Int = Self.length
+        *mask: Int, output_size: Int = Self.length
     ](self, other: Self) -> SIMD[Self.dtype, output_size]:
         """Shuffles (also called blend) the values of the current vector with
         the `other` value using the specified mask (permutation). The mask
@@ -3005,7 +3005,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def _shuffle_list[
-        output_size: SIMDLength, mask: Array[SIMDLength, output_size]
+        output_size: Int, mask: Array[SIMDLength, output_size]
     ](self, other: Self) -> SIMD[Self.dtype, output_size]:
         """Shuffles (also called blend) the values of the current vector with
         the `other` value using the specified mask (permutation). The mask
@@ -3035,7 +3035,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         return SIMD[Self.dtype, output_size](mlir_value=res)
 
     @inline(.nodebug)
-    def shuffle[*mask: SIMDLength](self) -> Self:
+    def shuffle[*mask: Int](self) -> Self:
         """Shuffles (also called blend) the values of the current vector with
         the `other` value using the specified mask (permutation). The mask
         values must be within `2 * len(self)`.
@@ -3050,7 +3050,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         return self._shuffle_variadic[*mask](self)
 
     @inline(.nodebug)
-    def shuffle[*mask: SIMDLength](self, other: Self) -> Self:
+    def shuffle[*mask: Int](self, other: Self) -> Self:
         """Shuffles (also called blend) the values of the current vector with
         the `other` value using the specified mask (permutation). The mask
         values must be within `2 * len(self)`.
