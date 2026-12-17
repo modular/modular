@@ -239,6 +239,29 @@ def try_default_accelerator_succeeds() -> Bool:
     return lookup.results.length == 1
 
 
+def default_accelerator_or_unknown() -> (
+    CompilationTarget[
+        _mlir_value=(
+            default_accelerator()
+            ._mlir_value if try_default_accelerator_succeeds() else CompilationTarget._unknown()
+            ._mlir_value
+        )
+    ]
+):
+    """Gets the default accelerator's target, or the unknown target.
+
+    A build whose default accelerator is not in the built-in target table, such
+    as a build with no accelerator or one for a plugin target, has no
+    `default_accelerator()`. This returns the unknown target for it instead, so
+    code that reads only a context's runtime properties still compiles.
+
+    Returns:
+        The target of `default_accelerator()` if
+        `try_default_accelerator_succeeds()`, and the unknown target otherwise.
+    """
+    return {}
+
+
 def get_gpu_info[target_arch: StaticString = _accelerator_arch()]() -> GPUInfo:
     """Gets `GPUInfo` for a specific target architecture.
 
