@@ -19,7 +19,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use clap::{ArgMatches, CommandFactory as _, parser::ValueSource};
 use engine_core::{
-    RequestImage, SamplerConfig,
+    RequestImage, SamplerConfig, WatermarkConfig,
     disagg::DisaggConfig,
     pipeline_artifact::{EngineConfig, PipelineArtifact, VisionMetadata},
     vision_plan::VisionPlan,
@@ -112,6 +112,7 @@ const HONORED: &[&str] = &[
     "min_p",
     "thinking_temperature",
     "seed",
+    "watermark_thinking_enabled",
     "address",
     "metrics_address",
     "kernel_trace_level",
@@ -381,6 +382,9 @@ fn artifact_settings(
     }
     let mixed_verify_width = cli.num_speculative_tokens_mixed_batch;
     let overlap = overlap(cli, &artifact.engine_config, block_diffusion);
+    let watermark = WatermarkConfig {
+        thinking_enabled: cli.watermark_thinking_enabled,
+    };
     Ok(engine_driver::artifact::Settings {
         weights_path,
         draft_weights_path: (!cli.spec_model_path.is_empty()).then(|| cli.spec_model_path.clone()),
@@ -425,6 +429,7 @@ fn artifact_settings(
         synthetic_acceptance_length: cli.synthetic_acceptance_length,
         hisparse_host_bytes: crate::hisparse_host_bytes(cli),
         disagg,
+        watermark,
     })
 }
 

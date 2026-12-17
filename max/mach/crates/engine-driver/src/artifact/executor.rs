@@ -629,7 +629,7 @@ impl ModelExecutor {
                 // that verifies them; a step that waits for its masks keeps
                 // them once it finishes.
                 if launched.finished() {
-                    let probs = launched.take_next_draft_probs();
+                    let probs = launched.take_carried();
                     forward.spec.keep_launched(rt, &batch, probs);
                 }
                 launched
@@ -1384,7 +1384,7 @@ impl engine_core::Executor for ModelExecutor {
             (Tokens::Speculative(spec), Some(steps)) => {
                 (chained.chain).finish(rt, launched, Outputs::Fused(&steps.outputs), None)?;
                 let probs = (ChainStep::of_mut(launched))
-                    .map(ChainStep::take_next_draft_probs)
+                    .map(ChainStep::take_carried)
                     .unwrap_or_default();
                 spec.keep_launched(rt, &launched.batch, probs);
                 Ok(())

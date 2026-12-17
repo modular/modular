@@ -24,7 +24,7 @@ use std::{
 };
 
 use engine_core::{
-    HostTierConfig, SamplerConfig,
+    HostTierConfig, SamplerConfig, WatermarkConfig,
     disagg::DisaggConfig,
     pipeline_artifact::{ARTIFACT_FILE, EngineConfig, KVCacheLayout},
 };
@@ -649,6 +649,7 @@ impl RunConfig {
             synthetic_acceptance_length: None,
             hisparse_host_bytes: None,
             disagg: DisaggConfig::default(),
+            watermark: WatermarkConfig::default(),
         }
     }
 }

@@ -1283,6 +1283,16 @@ impl EngineHandle for PipelineEngine {
             Some(Disaggregation::Export(export)) if self.export.is_some() => Some(export),
             Some(_) => return Err(EngineError::DisaggregationNotSupported),
         };
+        if export.is_none()
+            && matches!(
+                text.watermark,
+                Some(engine_core::watermark::WatermarkRequest::Parameters(_))
+            )
+        {
+            return Err(EngineError::RequestNotSupported(
+                "PP watermark parameters".into(),
+            ));
+        }
         self.submit_request(
             request.tokens,
             text.max_new_tokens,

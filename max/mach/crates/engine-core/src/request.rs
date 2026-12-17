@@ -471,6 +471,10 @@ pub struct Request {
     /// unchanged path.
     pub label_scoring: Option<Arc<LabelScoring>>,
 
+    /// The admitted watermark session survives preemption. The scheduler
+    /// assigns a device slot only while the request is seated.
+    pub watermark: Option<crate::watermark::WatermarkSession>,
+
     /// Set while an imported request decodes its last prompt token. The import
     /// delivered KV for every prompt token but the last, so with nothing
     /// generated the row feeds `prompt[L-1]` over a cache of `L-1` tokens: the
@@ -887,6 +891,7 @@ impl Default for Request {
             dkv_cache_hint: None,
             disaggregation: None,
             label_scoring: None,
+            watermark: None,
             pending_prompt_tail: false,
             sampling: SamplerConfig::default(),
             penalty: None,

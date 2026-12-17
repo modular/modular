@@ -40,14 +40,16 @@ use engine_core::{
         AudioVideoHandle, DisaggRoles, ExportRelease, ImageGenerationHandle, KvExportHandle,
         KvImportHandle,
     },
+    watermark::{WatermarkParameters, WatermarkRequest},
 };
 use engine_proto::{
     DisaggregationCapabilities, FinishReason, GenerateAudioVideoRequest,
     GenerateAudioVideoResponse, GenerateImageRequest, GenerateImageResponse, GenerateRequest,
     GenerateResponse, GetModelInfoRequest, GetModelInfoResponse, ImageProgress, LabelScores,
     ReleaseKvExportRequest, ReleaseKvExportResponse, ResetPrefixCacheRequest,
-    ResetPrefixCacheResponse, disaggregation_params, generate_audio_video_response,
-    generate_image_response, inference_engine_server::InferenceEngine,
+    ResetPrefixCacheResponse, WatermarkStatus, disaggregation_params,
+    generate_audio_video_response, generate_image_response,
+    inference_engine_server::InferenceEngine,
 };
 use engine_telemetry::{
     metrics::{
@@ -57,7 +59,7 @@ use engine_telemetry::{
         record_media_item_size, record_media_items, record_media_items_per_request,
         record_oversized_cache_hint, record_request_output_budget, record_request_rejection,
     },
-    timing::RequestTracker,
+    timing::{RequestTracker, WatermarkAdmission},
 };
 use multimodal::{MediaCountCaps, minimax_m3::LayoutHint};
 use opentelemetry::{propagation::TextMapPropagator as _, trace::TraceContextExt as _};
@@ -774,6 +776,69 @@ fn terminal_cached_prompt_tokens(tracker: &RequestTracker) -> u32 {
     u32::try_from(tracker.cached_prompt_tokens().unwrap_or(0)).unwrap_or(u32::MAX)
 }
 
+/// Decode both wire fields together so an explicit false still conflicts
+/// with an object. A protobuf oneof would silently keep the last field.
+fn take_watermark(req: &mut GenerateRequest) -> Result<Option<WatermarkRequest>, Status> {
+    match (req.watermark_request_enabled, req.watermark.take()) {
+        (Some(_), Some(_)) => Err(Status::invalid_argument(
+            "cannot supply both watermark and watermark_request_enabled",
+        )),
+        (enabled, None) => Ok(enabled.map(WatermarkRequest::Deployment)),
+        (None, Some(_)) if req.score_labels.is_some() => Err(Status::invalid_argument(
+            "watermark parameters require text generation",
+        )),
+        (None, Some(params)) => Ok(Some(WatermarkRequest::Parameters(Box::new(
+            WatermarkParameters {
+                enabled: params.enabled,
+                version: params.version,
+                message: params.message,
+                key: params.key,
+                hash_key: params.hash_key,
+                delta: params.delta,
+                reasoning: params.reasoning,
+                context_window: params.context_window,
+            },
+        )))),
+    }
+}
+
+/// An answer-only watermark starts on the token after the reasoning delimiter.
+/// A response can end at the delimiter, including on a client stop sequence.
+#[derive(Clone, Copy)]
+enum WatermarkSegment {
+    Waiting(i64),
+    Ready,
+    Fixed(WatermarkStatus),
+}
+
+impl WatermarkSegment {
+    fn new(tracker: &RequestTracker) -> Self {
+        match tracker.watermark() {
+            None => Self::Fixed(WatermarkStatus::Unspecified),
+            Some(WatermarkAdmission::NotRequested) => Self::Fixed(WatermarkStatus::NotWatermarked),
+            Some(WatermarkAdmission::Greedy) => Self::Fixed(WatermarkStatus::Skipped),
+            Some(WatermarkAdmission::Applied { marker }) => {
+                marker.map_or(Self::Ready, Self::Waiting)
+            }
+        }
+    }
+
+    fn observe(&mut self, token: i64) {
+        match *self {
+            Self::Waiting(marker) if token == marker => *self = Self::Ready,
+            Self::Ready => *self = Self::Fixed(WatermarkStatus::Watermarked),
+            _ => {}
+        }
+    }
+
+    fn status(self) -> i32 {
+        match self {
+            Self::Waiting(_) | Self::Ready => WatermarkStatus::Skipped as i32,
+            Self::Fixed(status) => status as i32,
+        }
+    }
+}
+
 /// Map a terminal stream error (the engine force-failed the request) to
 /// the gRPC status that ends the response stream. `StreamError` is
 /// exhaustive on purpose: new variants break this match at compile time.
@@ -850,6 +915,9 @@ pub struct ModelInfo {
     pub vision_config: Option<(Vec<u8>, String)>,
     /// Whether a [`SubmitKind::LabelScoring`] request can be answered.
     pub supports_label_scoring: bool,
+    /// The watermark profile the engine applies; `None` when it watermarks
+    /// nothing.
+    pub watermark_profile: Option<&'static str>,
 }
 
 /// Per-request bounds for `GenerateImage`, read from the served bundle's
@@ -1416,6 +1484,7 @@ impl InferenceEngine for InferenceServiceImpl {
             let mut req = request.into_inner();
 
             // --- Validation ---
+            let watermark = take_watermark(&mut req)?;
             if req.token_ids.is_empty() {
                 record_request_rejection(RequestRejectionReason::EmptyInput);
                 return Err(Status::invalid_argument("token_ids must not be empty"));
@@ -1764,6 +1833,7 @@ impl InferenceEngine for InferenceServiceImpl {
                     cache_salt: None,
                     dkv_cache_hint,
                     disaggregation,
+                    watermark,
                 }),
             };
             let stream = span
@@ -1828,6 +1898,7 @@ impl InferenceEngine for InferenceServiceImpl {
             let mut generated_count: usize = 0;
             let mut ttft_logged = false;
             let mut disconnect_phase = ClientDisconnectPhase::BeforeResponse;
+            let mut watermark = WatermarkSegment::new(&tracker);
             let stream_task = async move {
                 // Terminal outcome for the span summary on the normal/error path
                 // (the two early-return paths carry their own via the deferred drain).
@@ -1868,6 +1939,7 @@ impl InferenceEngine for InferenceServiceImpl {
                             continue;
                         }
                         generated_count += 1;
+                        watermark.observe(token);
                         if !ttft_logged {
                             debug!(
                                 req_id,
@@ -1884,6 +1956,7 @@ impl InferenceEngine for InferenceServiceImpl {
                             kv_handle: Vec::new(),
                             imported_prompt_tokens: None,
                             label_scores: None,
+                            watermark_status: watermark.status(),
                         };
                         if tx.send(Ok(resp)).await.is_err() {
                             // Receiver dropped (client disconnected); cancel the request.
@@ -1930,6 +2003,7 @@ impl InferenceEngine for InferenceServiceImpl {
                                 kv_handle: Vec::new(),
                                 imported_prompt_tokens: terminal_imported_prompt_tokens(&tracker),
                                 label_scores: None,
+                                watermark_status: watermark.status(),
                             };
                             let _ = tx.send(Ok(resp)).await;
                             engine_clone.cancel(stream.id());
@@ -1968,6 +2042,7 @@ impl InferenceEngine for InferenceServiceImpl {
                                     kv_handle: handle.to_vec(),
                                     imported_prompt_tokens: None,
                                     label_scores: None,
+                                    watermark_status: watermark.status(),
                                 }),
                                 Some(Err(err)) => {
                                     warn!(req_id, %err, "generate: KV export failed");
@@ -1998,6 +2073,7 @@ impl InferenceEngine for InferenceServiceImpl {
                                     label_scores: Some(LabelScores {
                                         log_probs: log_probs.clone(),
                                     }),
+                                    watermark_status: watermark.status(),
                                 }),
                                 Some(Err(err)) => {
                                     warn!(req_id, %err, "generate: label scoring failed");
@@ -2052,6 +2128,7 @@ impl InferenceEngine for InferenceServiceImpl {
                             kv_handle: Vec::new(),
                             imported_prompt_tokens: terminal_imported_prompt_tokens(&tracker),
                             label_scores: None,
+                            watermark_status: watermark.status(),
                         };
                         // Best-effort send; client may have already gone away.
                         let _ = tx.send(Ok(resp)).await;
@@ -2532,6 +2609,11 @@ impl InferenceEngine for InferenceServiceImpl {
                 .as_ref()
                 .filter(|_| self.model_info.supports_multimodal)
                 .is_some_and(|media| media.accepts_pulled_images()),
+            watermark_profile: self
+                .model_info
+                .watermark_profile
+                .unwrap_or_default()
+                .to_owned(),
         }))
     }
 

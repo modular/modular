@@ -69,6 +69,17 @@ pub struct EngineConfig {
     /// whole decoder.
     #[serde(default)]
     pub pipeline_partition: Option<Vec<usize>>,
+    /// The text watermark the graphs apply; `None` for graphs without one.
+    /// An engine serving the artifact runs the profile it names.
+    #[serde(default)]
+    pub watermark: Option<EngineWatermarkConfig>,
+}
+
+/// The `engine_config.watermark` record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineWatermarkConfig {
+    pub profile: crate::watermark::WatermarkProfileId,
 }
 
 /// One stage of a pipeline artifact's decoder: its position, and the

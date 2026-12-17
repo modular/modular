@@ -46,6 +46,7 @@ use engine_core::{
     ready_batch::{ExecutionResult, ReadyBatch},
     request::{PrefixCachePolicy, Request, RequestId},
     test_util::FakeBridge,
+    watermark::{RowWatermark, WatermarkSession, dual_key},
 };
 use engine_host_tier::{BlockHash, Counter, HostTierStore, PlaneTransfer, TierPlane};
 use engine_kv::{
@@ -2404,6 +2405,101 @@ impl Rig {
         )))));
         self.sched.request_mgr.enqueue(req);
     }
+}
+
+#[test]
+fn a_watermarked_import_starts_once_under_speculative_overlap() {
+    let mut opts = RigOpts::new(4, 128, 40);
+    opts.spec_k = Some(2);
+    let mut rig = opts.build();
+    rig.sched.set_overlap_active(true);
+    let transfer = Arc::new(TestTransfer::default());
+    rig.kv.attach_transfer(transfer.clone());
+    for (id, marker) in [(1, None), (2, Some(9))] {
+        rig.submit_edited(id, &prompt(21, 0, id, 3), 24, |req| {
+            req.watermark = Some(WatermarkSession::DualKey(dual_key::Session { marker }));
+            req.disaggregation = Some(Disaggregation::Import(Arc::new(KvImport::new(Arc::from(
+                &b"handle"[..],
+            )))));
+        });
+        assert!(rig.sched.construct_batch().is_none());
+        transfer.landed.lock().unwrap().push(RequestId(id));
+        let first = rig.sched.construct_batch().expect("landed import");
+        let row = &first.sequences[0];
+        assert!(!row.is_prefilling);
+        let Some(RowWatermark::DualKey(watermark)) = row.watermark.as_deref() else {
+            panic!("first decode starts the state");
+        };
+        assert_eq!(
+            first.watermarked.as_deref(),
+            Some(&[RequestId(id)][..]),
+            "a finished request leaves the watermarked set"
+        );
+        assert_eq!(watermark.marker, marker);
+        let start = match marker {
+            Some(_) => dual_key::Start::Waiting,
+            None => dual_key::Start::History(Arc::from([])),
+        };
+        assert_eq!(watermark.start, Some(start));
+
+        let second = rig.sched.construct_batch().expect("overlapped verify");
+        let Some(RowWatermark::DualKey(next)) = second.sequences[0].watermark.as_deref() else {
+            panic!("overlap keeps the state");
+        };
+        assert_eq!(second.watermarked, first.watermarked);
+        assert_eq!(next.start, None);
+        rig.retire(first);
+        rig.retire(second);
+        rig.drain_overlap(100);
+    }
+    rig.assert_all_correct();
+}
+
+#[test]
+fn only_the_final_prefill_chunk_starts_the_watermark() {
+    let mut opts = RigOpts::new(4, 128, 40);
+    opts.budget = 2 * PAGE;
+    let mut rig = opts.build();
+    rig.submit_edited(1, &prompt(21, 0, 1, 3), 2, |req| {
+        req.watermark = Some(WatermarkSession::DualKey(dual_key::Session::default()));
+    });
+    let first = rig.sched.construct_batch().expect("intermediate chunk");
+    assert!(first.sequences[0].watermark.is_none());
+    rig.retire(first);
+    let last = rig.sched.construct_batch().expect("final chunk");
+    let Some(RowWatermark::DualKey(row)) = last.sequences[0].watermark.as_deref() else {
+        panic!("expected a dual-key row");
+    };
+    assert_eq!(row.start, Some(dual_key::Start::History(Arc::from([]))));
+    rig.retire(last);
+    rig.drain(100);
+    rig.assert_all_correct();
+}
+
+#[test]
+fn a_watermarked_prefill_rebuilds_history_after_preemption() {
+    let mut rig = RigOpts::new(4, 128, 40).build();
+    rig.submit_edited(1, &prompt(21, 0, 1, 3), 6, |req| {
+        req.watermark = Some(WatermarkSession::DualKey(dual_key::Session::default()));
+    });
+    let first = rig.sched.construct_batch().expect("prefill");
+    let Some(RowWatermark::DualKey(row)) = first.sequences[0].watermark.as_deref() else {
+        panic!("expected a dual-key row");
+    };
+    assert_eq!(row.start, Some(dual_key::Start::History(Arc::from([]))));
+    rig.retire(first);
+    rig.sched.preempt_for_test(RequestId(1));
+    let replay = rig.sched.construct_batch().expect("replay");
+    let Some(RowWatermark::DualKey(row)) = replay.sequences[0].watermark.as_deref() else {
+        panic!("expected a dual-key row");
+    };
+    assert_eq!(
+        row.start,
+        Some(dual_key::Start::History(Arc::from([sampled(1, 0)])))
+    );
+    rig.retire(replay);
+    rig.drain(100);
+    rig.assert_all_correct();
 }
 
 #[test]

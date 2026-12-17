@@ -345,6 +345,12 @@ cache state. `PlannedInputSet` allocates them after the arena. A measured
 boot counts them in its eager peak (see [GPU memory](gpu-memory.md)), and every
 boot measures.
 
+A speculative step's carried inputs, the draft distributions and a text
+watermark's state, are not cache state either. Each step's graph returns them,
+and the executor fills the next step's inputs from kept copies of those
+outputs. The memory ledger claims the copies before the pool is sized (see
+[speculative decoding](speculative-decoding.md#text-watermark)).
+
 ### Null page
 
 Each leaf pins one huge page for life, from the low end of the arena: the

@@ -19,11 +19,12 @@ use std::{collections::VecDeque, sync::Once};
 
 use engine_batch::{Dim, Field};
 use engine_core::{
-    Dtype, ExecutionResult, ReadyBatch, RequestId, RuntimeBridge, SampledToken,
+    Dtype, ExecutionResult, ReadyBatch, RequestId, RowWatermark, RuntimeBridge, SampledToken,
     SamplerCapabilities, SequenceInfo, SpecMetricsSnapshot, TensorHandle, TensorMapHandle, phase,
     phase::Phase,
     pipeline_artifact::{ArtifactDecoder, DraftProposal},
     ready_batch::SpecStepPlan,
+    watermark::WatermarkLayout,
 };
 use engine_rt::{
     spec_runtime::{decode_f32_rows, decode_u32_rows},
@@ -52,10 +53,12 @@ pub(crate) struct SpecDecoder {
     /// Whether the graph masks acceptance with a grammar bitmask.
     grammar: bool,
     samples_rows: bool,
-    /// The draft distributions, one store per input the graph takes: one
-    /// for the whole batch, or one per data-parallel replica. Empty when the
-    /// draft proposes by argmax.
-    draft_probs: Vec<DraftProbs>,
+    /// What a step carries to the steps after it, one store per input the
+    /// graph takes: a sampled proposal's draft distributions, then a
+    /// watermark's state, each for the whole batch or one per data-parallel
+    /// replica. Empty when the draft proposes by argmax, which a watermark
+    /// cannot use.
+    carried: Vec<Carried>,
     /// What the steps verified and accepted.
     metrics: SpecMetrics,
 }
@@ -75,25 +78,44 @@ impl SpecDecoder {
         let speculative =
             (decoder.speculative()).expect("a spec_decoder serves a speculative export");
         let width = speculative.num_speculative_tokens;
-        let layouts = draft_probs_layout(plan, width)?;
-        let outputs = plan.output_names(Field::NextDraftProbs);
-        if !layouts.is_empty() && outputs.len() != layouts.len() {
-            return Err(format!(
-                "its spec_decoder graph takes {} draft distributions but returns {}",
-                layouts.len(),
-                outputs.len()
+        let layouts = carried_layouts(plan, width)?;
+        let mut carried = Vec::with_capacity(layouts.len());
+        for (carry, field, what) in [
+            (
+                Carry::DraftProbs,
+                Field::NextDraftProbs,
+                "draft distributions",
+            ),
+            (
+                Carry::Watermark,
+                Field::NextWatermarkState,
+                "watermark states",
+            ),
+        ] {
+            let layouts: Vec<&CarriedLayout> = layouts
+                .iter()
+                .filter(|layout| layout.carry == carry)
+                .collect();
+            let outputs = plan.output_names(field);
+            if (!layouts.is_empty() || carry == Carry::Watermark) && outputs.len() != layouts.len()
+            {
+                return Err(format!(
+                    "its spec_decoder graph takes {} {what} but returns {}",
+                    layouts.len(),
+                    outputs.len()
+                ));
+            }
+            let per_replica = layouts.len() > 1;
+            carried.extend((layouts.iter().zip(outputs).enumerate()).map(
+                |(replica, (layout, next))| Carried {
+                    replica: per_replica.then_some(replica),
+                    ..Carried::new(**layout, next)
+                },
             ));
         }
-        let per_replica = layouts.len() > 1;
-        let draft_probs: Vec<DraftProbs> = (layouts.iter().zip(outputs).enumerate())
-            .map(|(replica, (layout, next))| {
-                let mut probs =
-                    DraftProbs::new(next, layout.row_bytes, layout.max_rows, layout.device);
-                probs.replica = per_replica.then_some(replica);
-                probs
-            })
-            .collect();
-        if speculative.draft_proposal == DraftProposal::Sampled && draft_probs.is_empty() {
+        if speculative.draft_proposal == DraftProposal::Sampled
+            && !carried.iter().any(|store| store.carry == Carry::DraftProbs)
+        {
             return Err(
                 "its engine_config records a sampled draft proposal, but its spec_decoder \
                  graph takes no draft distributions, so the artifact and its graph disagree; \
@@ -125,7 +147,7 @@ impl SpecDecoder {
             width,
             grammar: plan.input(Field::PinnedBitmask).is_some(),
             samples_rows: speculative.samples_rows(),
-            draft_probs,
+            carried,
             metrics: SpecMetrics::default(),
         })
     }
@@ -143,17 +165,20 @@ impl SpecDecoder {
         inputs: &mut PlannedInputSet,
     ) {
         warn_penalties(&batch.sequences);
-        for (input, probs) in self.draft_probs.iter_mut().enumerate() {
+        for store in &mut self.carried {
+            if let Some(seated) = &batch.watermarked {
+                store.keep_seated(seated);
+            }
             let rows =
-                &batch.sequences[probs.rows(&batch.data_parallel_splits, batch.batch_size())];
-            probs.restore(rt, rows, inputs, input);
+                &batch.sequences[store.rows(&batch.data_parallel_splits, batch.batch_size())];
+            store.restore(rt, rows, inputs);
         }
     }
 
-    /// Keeps the draft distributions a step of `batch` launched on the
-    /// context chain emits, one output per store in store order, so the
-    /// steps behind it read them while it is still in flight. `next` is empty
-    /// when the graph proposes by argmax.
+    /// Keeps what a step of `batch` launched on the context chain carries,
+    /// one output per store in store order, so the steps behind it read it
+    /// while it is still in flight. `next` is empty when the graph proposes
+    /// by argmax, which a watermark cannot use.
     pub(crate) fn keep_launched(
         &mut self,
         rt: &mut dyn RuntimeBridge,
@@ -162,21 +187,22 @@ impl SpecDecoder {
     ) {
         assert_eq!(
             next.len(),
-            self.draft_probs.len(),
-            "a step of a graph that samples its proposals keeps every store's"
+            self.carried.len(),
+            "a step keeps every carried output"
         );
-        for (probs, next) in self.draft_probs.iter_mut().zip(next) {
+        for (store, next) in self.carried.iter_mut().zip(next) {
             let rows =
-                &batch.sequences[probs.rows(&batch.data_parallel_splits, batch.batch_size())];
-            probs.keep(rt, row_ids(rows), &next);
+                &batch.sequences[store.rows(&batch.data_parallel_splits, batch.batch_size())];
+            let ids = rows.iter().map(|seq| store.row_id(seq)).collect();
+            store.keep(rt, ids, &next);
         }
     }
 
-    /// Decode replays captured graphs from here on, so each step copies its
-    /// draft distributions into its own input ([`DraftProbs::replays`]).
+    /// Decode replays captured graphs from here on, so each step copies
+    /// what it carries into its own inputs ([`Carried::replays`]).
     pub(crate) fn decode_replays(&mut self) {
-        for probs in &mut self.draft_probs {
-            probs.replays = true;
+        for store in &mut self.carried {
+            store.replays = true;
         }
     }
 
@@ -273,28 +299,43 @@ impl SpecDecoder {
         };
         // A padded step's rows by launched row: every replica `rows /
         // replicas` wide.
-        let padded_ids = real_rows.map(|real_rows| {
-            let mut ids = vec![None; rows];
+        let padded = real_rows.map(|real_rows| {
+            let mut padded = vec![None; rows];
             for (&row, seq) in real_rows.iter().zip(&batch.sequences) {
-                ids[row] = (!seq.is_padding).then_some(seq.id);
+                padded[row] = Some(seq);
             }
-            ids
+            padded
         });
-        let replicas = self.draft_probs.len().max(1);
-        for probs in &mut self.draft_probs {
-            let next = rt.get_tensor_from_map(output, probs.next);
-            assert!(!next.is_null(), "the forward returned no {}", probs.next);
-            let ids = if let Some(ids) = &padded_ids {
+        let replicas = |carry| {
+            (self.carried.iter())
+                .filter(|store| store.carry == carry)
+                .count()
+                .max(1)
+        };
+        let (draft_replicas, state_replicas) =
+            (replicas(Carry::DraftProbs), replicas(Carry::Watermark));
+        for store in &mut self.carried {
+            let next = rt.get_tensor_from_map(output, store.next);
+            assert!(!next.is_null(), "the forward returned no {}", store.next);
+            let ids = if let Some(padded) = &padded {
+                let replicas = match store.carry {
+                    Carry::DraftProbs => draft_replicas,
+                    Carry::Watermark => state_replicas,
+                };
                 let width = rows / replicas;
-                let span = probs
+                let span = store
                     .replica
                     .map_or(0..rows, |r| r * width..(r + 1) * width);
-                ids[span].to_vec()
+                (padded[span].iter())
+                    .map(|seq| seq.and_then(|seq| store.row_id(seq)))
+                    .collect()
             } else {
-                let span = probs.rows(&batch.data_parallel_splits, batch.batch_size());
-                row_ids(&batch.sequences[span])
+                let span = store.rows(&batch.data_parallel_splits, batch.batch_size());
+                (batch.sequences[span].iter())
+                    .map(|seq| store.row_id(seq))
+                    .collect()
             };
-            probs.keep(rt, ids, &next);
+            store.keep(rt, ids, &next);
         }
         match real_rows {
             Some(rows) => engine_rt::dp_spec::real_spec_outputs(&outputs, rows),
@@ -336,8 +377,8 @@ impl SpecDecoder {
             num_accepted: self.num_accepted.to_owned(),
             next_tokens: self.next_tokens.to_owned(),
             next_draft_tokens: self.next_draft_tokens.to_owned(),
-            next_draft_probs: (self.draft_probs.iter())
-                .map(|probs| probs.next.to_owned())
+            carried: (self.carried.iter())
+                .map(|store| store.next.to_owned())
                 .collect(),
             // The confidence outputs stay unnamed until the boot arms the
             // score-on graph's readback.
@@ -377,7 +418,7 @@ impl SpecDecoder {
             width,
             grammar: false,
             samples_rows: true,
-            draft_probs: Vec::new(),
+            carried: Vec::new(),
             metrics: SpecMetrics::default(),
         }
     }
@@ -388,7 +429,7 @@ impl SpecDecoder {
     #[cfg(test)]
     pub(crate) fn fake_sampled(width: usize, row_bytes: usize) -> Self {
         Self {
-            draft_probs: vec![DraftProbs::new("next_draft_probs", row_bytes, 8, 0)],
+            carried: vec![Carried::draft_probs(row_bytes, 8, 0)],
             ..Self::fake(width)
         }
     }
@@ -449,12 +490,29 @@ pub(crate) fn warn_penalties(rows: &[SequenceInfo]) {
     }
 }
 
-/// Where a graph that samples its proposals keeps their distributions, and
-/// how large they are.
+/// What a carried input holds, which decides what a missing row means and
+/// how long a kept copy stays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DraftProbsLayout {
-    /// The bytes of one batch row: one distribution per draft, over the
-    /// vocabulary.
+pub(crate) enum Carry {
+    /// A sampled proposal's draft distributions, which only the next verify
+    /// reads. A row no kept copy holds reads zeros, as no distribution, and
+    /// the oldest copy goes once the copies hold more than one widest step.
+    DraftProbs,
+    /// A watermark's state, which the request's next step continues. A
+    /// continuing row must find its request's, so a copy stays while a
+    /// seated request reads it.
+    Watermark,
+}
+
+/// Where a graph keeps what a step carries to the steps after it, and how
+/// large it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CarriedLayout {
+    pub carry: Carry,
+    /// The input the executor fills.
+    pub slot: usize,
+    /// The bytes of one batch row: for draft distributions, one per draft
+    /// over the vocabulary.
     pub row_bytes: usize,
     /// The rows of the widest step.
     pub max_rows: usize,
@@ -462,35 +520,68 @@ pub(crate) struct DraftProbsLayout {
     pub device: usize,
 }
 
-impl DraftProbsLayout {
-    /// The bytes of one step's distributions at the widest step.
+impl CarriedLayout {
+    /// The bytes of one step's rows at the widest step.
     pub(crate) fn max_bytes(&self) -> usize {
         self.row_bytes.saturating_mul(self.max_rows)
     }
 }
 
-/// The layout of each of the graph's sampled-proposal distribution inputs:
-/// none when it proposes by argmax, one for the whole batch, or one per
-/// data-parallel replica, in replica order.
+/// The layout of each input the graph carries from step to step, in store
+/// order: a sampled proposal's draft distributions (none when it proposes
+/// by argmax, one for the whole batch, or one per data-parallel replica, in
+/// replica order), then a watermark's state, one per replica.
 ///
 /// # Errors
-/// A vocabulary without a static width, or a dtype other than float32 or
-/// bfloat16.
-pub(crate) fn draft_probs_layout(
+/// A vocabulary or state without a static width, a distributions dtype
+/// other than float32 or bfloat16, or an input on the host.
+pub(crate) fn carried_layouts(
     plan: &DecoderPlan,
     width: usize,
-) -> Result<Vec<DraftProbsLayout>, String> {
-    (plan.inputs.iter().zip(&plan.shapes))
-        .filter(|(slot, _)| slot.field == Field::DraftProbs)
-        .map(|(slot, shape)| slot_layout(slot, shape, width))
-        .collect()
+) -> Result<Vec<CarriedLayout>, String> {
+    let draft_probs = (plan.inputs.iter().zip(&plan.shapes).enumerate())
+        .filter(|(_, (slot, _))| slot.field == Field::DraftProbs)
+        .map(|(at, (slot, shape))| slot_layout(at, slot, shape, width));
+    let states = (plan.watermark.as_ref())
+        .map_or_else(Vec::new, WatermarkLayout::carried)
+        .into_iter()
+        .map(|at| state_layout(at, &plan.inputs[at], &plan.shapes[at]));
+    draft_probs.chain(states).collect()
+}
+
+fn state_layout(
+    at: usize,
+    slot: &engine_batch::Slot,
+    shape: &[Dim],
+) -> Result<CarriedLayout, String> {
+    let width = match shape.last() {
+        Some(Dim::Static(n)) => usize::try_from(*n).ok(),
+        _ => None,
+    }
+    .ok_or("its watermark state has no static width")?;
+    let dtype = Dtype::from_max_name(&slot.dtype)
+        .ok_or_else(|| format!("its watermark state is {}", slot.dtype))?;
+    let max_rows = (slot.max_shape.as_ref())
+        .and_then(|shape| usize::try_from(*shape.first()?).ok())
+        .ok_or("its watermark state has no batch bound")?;
+    let engine_batch::Device::Gpu(device) = slot.device else {
+        return Err("its watermark state lives on the host".into());
+    };
+    Ok(CarriedLayout {
+        carry: Carry::Watermark,
+        slot: at,
+        row_bytes: width * dtype.size_bytes(),
+        max_rows,
+        device: device as usize,
+    })
 }
 
 fn slot_layout(
+    at: usize,
     slot: &engine_batch::Slot,
     shape: &[Dim],
     width: usize,
-) -> Result<DraftProbsLayout, String> {
+) -> Result<CarriedLayout, String> {
     let vocab = match shape.last() {
         Some(Dim::Static(n)) => usize::try_from(*n).ok(),
         _ => None,
@@ -506,45 +597,47 @@ fn slot_layout(
         engine_batch::Device::Gpu(d) => d as usize,
         engine_batch::Device::Cpu => return Err("its draft distributions live on the host".into()),
     };
-    Ok(DraftProbsLayout {
+    Ok(CarriedLayout {
+        carry: Carry::DraftProbs,
+        slot: at,
         row_bytes: width * vocab * dtype.size_bytes(),
         max_rows,
         device,
     })
 }
 
-/// The request of each row of a step, `None` for a padding row.
-fn row_ids(rows: &[SequenceInfo]) -> Vec<Option<RequestId>> {
-    rows.iter()
-        .map(|seq| (!seq.is_padding).then_some(seq.id))
-        .collect()
-}
-
-/// A sampled proposal's distributions, carried in the graph's own input:
-/// one row per batch row, which each step fills from the distributions of
-/// the step that drafted for that row.
+/// What a step carries to the steps after it, in the graph's own input: one
+/// row per batch row, which each step fills from the output of the last step
+/// that ran that row's request. A sampled proposal's distributions come from
+/// the step that drafted for the row; a watermark's state from the step that
+/// last advanced it.
 ///
-/// Each step's distributions are copied out of its output into a buffer of
-/// their own, so a step in flight and the one launched behind it hold separate
-/// copies. Holding the output itself would hold more than its rows: an eager
-/// output can share one allocation with the step's other buffers, several GiB
-/// at a large vocabulary, and a captured graph's next replay writes over its
-/// own. A step behind a verify step that ran other rows (a context step of
-/// another replica's prompts) adds its copy beside the verify step's and
-/// never replaces it, so the verify step's rows still find theirs. When a
-/// step's rows are exactly the rows of the copy that drafted for them, in
-/// order, its input points at that copy instead of copying again, except once
-/// decode replays captured graphs ([`Self::replays`]).
+/// Each step's output is copied into a buffer of its own, so a step in flight
+/// and the one launched behind it hold separate copies. Holding the output
+/// itself would hold more than its rows: an eager output can share one
+/// allocation with the step's other buffers, several GiB at a large
+/// vocabulary, and a captured graph's next replay writes over its own. A step
+/// behind a verify step that ran other rows (a context step of another
+/// replica's prompts) adds its copy beside the verify step's and never
+/// replaces it, so the verify step's rows still find theirs. When a step's
+/// rows are exactly the rows of the copy that drafted for them, in order, its
+/// input points at that copy instead of copying again, except once decode
+/// replays captured graphs ([`Self::replays`]).
 ///
-/// A row that no kept copy drafted for gets zeros. The acceptance reads a
-/// zero row as no distribution and judges its drafts as point masses: it
-/// accepts a draft with the target's probability of it, and otherwise samples
-/// the target without it. That keeps the target's distribution exactly, and
-/// only accepts less often for that step.
-struct DraftProbs {
-    /// The graph output that holds a step's distributions.
+/// A distributions row that no kept copy drafted for gets zeros. The
+/// acceptance reads a zero row as no distribution and judges its drafts as
+/// point masses: it accepts a draft with the target's probability of it, and
+/// otherwise samples the target without it. That keeps the target's
+/// distribution exactly, and only accepts less often for that step. A
+/// watermark's state has no such fallback, so its copies stay while a seated
+/// request reads them, and a continuing row always finds its request's.
+struct Carried {
+    carry: Carry,
+    /// The graph output that holds a step's rows.
     next: &'static str,
-    /// One row's distributions: one per draft, over the vocabulary.
+    /// The input this store fills.
+    slot: usize,
+    /// One row's bytes.
     row_bytes: usize,
     /// The rows the kept copies hold in all, the widest step's, past which
     /// the oldest copy goes. The memory ledger claims this many rows.
@@ -553,14 +646,14 @@ struct DraftProbs {
     /// The data-parallel replica whose rows the store holds, `None` for a
     /// store of the whole batch.
     replica: Option<usize>,
-    /// The copies some row's drafts still come from, oldest first.
+    /// The copies some row's request still reads, oldest first.
     sources: VecDeque<Source>,
     /// The output the last step's input pointed at, held until the next
     /// step's input is wired back to its own buffer.
     pointed: Option<TensorHandle>,
     /// Decode replays captured graphs. A replay reads the buffer its capture
     /// recorded, so no step's input points at another, and it writes its
-    /// distributions over the ones its capture's last replay left.
+    /// outputs over the ones its capture's last replay left.
     replays: bool,
 }
 
@@ -577,25 +670,83 @@ enum Fill {
     Copy(Vec<Run>),
 }
 
-/// One step's draft distributions and the request of each of its rows:
-/// `None` for a padding row, and for a row a later step drafted for again.
+/// One step's kept rows and the request of each: `None` for a row no
+/// request reads from this copy, such as a padding row or one a later step
+/// ran again.
 struct Source {
     rows: Vec<Option<RequestId>>,
     output: TensorHandle,
 }
 
-impl DraftProbs {
-    fn new(next: &'static str, row_bytes: usize, max_rows: usize, device: usize) -> Self {
+impl Carried {
+    fn new(layout: CarriedLayout, next: &'static str) -> Self {
         Self {
+            carry: layout.carry,
             next,
-            row_bytes,
-            max_rows,
-            device,
+            slot: layout.slot,
+            row_bytes: layout.row_bytes,
+            max_rows: layout.max_rows,
+            device: layout.device,
             replica: None,
             sources: VecDeque::new(),
             pointed: None,
             replays: false,
         }
+    }
+
+    /// A store of `next_draft_probs` for the first input, as a test's plan
+    /// lays it out.
+    #[cfg(test)]
+    fn draft_probs(row_bytes: usize, max_rows: usize, device: usize) -> Self {
+        let layout = CarriedLayout {
+            carry: Carry::DraftProbs,
+            slot: 0,
+            row_bytes,
+            max_rows,
+            device,
+        };
+        Self::new(layout, "next_draft_probs")
+    }
+
+    /// The request whose row this store keeps from a step's `seq`: a draft
+    /// distributions row for every request, a state row only for a request
+    /// the watermark runs on.
+    fn row_id(&self, seq: &SequenceInfo) -> Option<RequestId> {
+        let keeps = match self.carry {
+            Carry::DraftProbs => true,
+            Carry::Watermark => seq.watermark.is_some(),
+        };
+        (!seq.is_padding && keeps).then_some(seq.id)
+    }
+
+    /// Whether `seq` reads its request's kept row: a decode row its draft
+    /// distributions, a watermarked row that continues its state.
+    fn wants(&self, seq: &SequenceInfo) -> bool {
+        !seq.is_padding
+            && match self.carry {
+                Carry::DraftProbs => !seq.is_prefilling,
+                Carry::Watermark => {
+                    (seq.watermark.as_deref()).is_some_and(RowWatermark::carries_state)
+                }
+            }
+    }
+
+    /// Drops the rows of every request that left its seat: only `seated`
+    /// reads a watermark's state again. A store of draft distributions keeps
+    /// its own bound instead.
+    fn keep_seated(&mut self, seated: &[RequestId]) {
+        if self.carry != Carry::Watermark {
+            return;
+        }
+        for source in &mut self.sources {
+            for row in &mut source.rows {
+                if row.is_some_and(|id| seated.binary_search(&id).is_err()) {
+                    *row = None;
+                }
+            }
+        }
+        self.sources
+            .retain(|source| source.rows.iter().any(Option::is_some));
     }
 
     /// The rows of a batch of `size` rows split at `splits` that this store
@@ -608,29 +759,28 @@ impl DraftProbs {
         }
     }
 
-    /// Fills `inputs`' distributions, when this step verifies drafts: a
-    /// decode row with the row of the output that drafted for it, and any
-    /// other row with zeros. Points the input at that output instead when it
-    /// holds exactly this step's rows.
+    /// Fills `inputs`' carried input, when this step reads it: each row that
+    /// wants its request's kept row with that row, and any other row with
+    /// zeros. Points the input at a kept output instead when it holds exactly
+    /// this step's rows.
     fn restore(
         &mut self,
         rt: &mut dyn RuntimeBridge,
         rows: &[SequenceInfo],
         inputs: &mut PlannedInputSet,
-        input: usize,
     ) {
         // The staging before this rewired the input to its own buffer.
         self.pointed = None;
-        let Some(tensor) = inputs.draft_probs_at(input) else {
+        let Some(tensor) = inputs.carried_at(self.slot) else {
             return;
         };
         match self.plan(rows, self.input_row_bytes(rt, tensor, rows.len())) {
             Fill::Point(at) => {
                 let source = self.sources.remove(at).expect("a kept output");
-                inputs.point_draft_probs_at(rt, input, &source.output);
+                inputs.point_carried_at(rt, self.slot, &source.output);
                 self.pointed = Some(source.output);
             }
-            Fill::Copy(_) => self.restore_into(rt, rows, inputs.draft_probs_at(input)),
+            Fill::Copy(_) => self.restore_into(rt, rows, inputs.carried_at(self.slot)),
         }
     }
 
@@ -657,16 +807,26 @@ impl DraftProbs {
         }
     }
 
-    /// How a step of `rows` reads its distributions, `row` bytes of each kept
+    /// How a step of `rows` reads its carried input, `row` bytes of each kept
     /// row: in place from the one kept output that holds exactly its rows at
-    /// full width, or copied run by run, each row's verified prefix.
+    /// full width, or copied run by run, each row's prefix (for draft
+    /// distributions, the drafts it verifies).
     fn plan(&self, rows: &[SequenceInfo], row: usize) -> Fill {
         let found: Vec<Option<(usize, usize)>> = rows
             .iter()
             .map(|seq| {
-                (!seq.is_padding && !seq.is_prefilling)
-                    .then(|| self.source_of(seq.id))
-                    .flatten()
+                let wants = self.wants(seq);
+                let found = wants.then(|| self.source_of(seq.id)).flatten();
+                // The scheduler keeps a copy for every seated request whose
+                // state started, so a miss is a bookkeeping bug that can reach
+                // every watermarked request here. Unlike the distributions,
+                // the state has no exact stand-in to fall back on.
+                assert!(
+                    found.is_some() || !wants || self.carry == Carry::DraftProbs,
+                    "request {:?} continues a watermark state no kept copy holds",
+                    seq.id
+                );
+                found
             })
             .collect();
         if !self.replays
@@ -696,8 +856,8 @@ impl DraftProbs {
     }
 
     /// The bytes of each row of a step's `rows` in `input`: a prefix of a
-    /// kept row, one distribution per draft the step verifies, which can be
-    /// fewer than the graph drafts.
+    /// kept row. A step's draft distributions hold one per draft it
+    /// verifies, which can be fewer than the graph drafts.
     fn input_row_bytes(
         &self,
         rt: &mut dyn RuntimeBridge,
@@ -708,12 +868,12 @@ impl DraftProbs {
         let row = bytes.checked_div(rows).unwrap_or(self.row_bytes);
         assert!(
             row * rows == bytes && row <= self.row_bytes,
-            "a step's draft distributions hold a prefix of every draft's row per batch row"
+            "a step's carried input holds a prefix of a kept row per batch row"
         );
         row
     }
 
-    /// The kept output that drafted for request `id`, and its row there.
+    /// The newest kept output that holds request `id`'s row, and the row.
     fn source_of(&self, id: RequestId) -> Option<(usize, usize)> {
         (self.sources.iter().enumerate().rev()).find_map(|(at, source)| {
             (source.rows.iter())
@@ -732,11 +892,11 @@ impl DraftProbs {
         .then_some(at)
     }
 
-    /// Keeps a copy of `output`, a step's distributions for the requests
-    /// `ids` (one per row, `None` for a padding row), for the steps that
-    /// verify them. An older copy no longer serves the rows this step drafted
-    /// for again, and goes once it serves none, or once the kept copies hold
-    /// more than [`Self::max_rows`] rows.
+    /// Keeps a copy of `output`, a step's rows for the requests `ids` (one
+    /// per row, `None` for a row no later step reads), for the steps that read
+    /// them. An older copy no longer serves the rows this step ran again, and
+    /// goes once it serves none, or, for draft distributions, once the kept
+    /// copies hold more than [`Self::max_rows`] rows.
     fn keep(
         &mut self,
         rt: &mut dyn RuntimeBridge,
@@ -744,6 +904,9 @@ impl DraftProbs {
         output: &TensorHandle,
     ) {
         self.check(rt, output, ids.len());
+        if ids.iter().all(Option::is_none) {
+            return;
+        }
         let rows = i64::try_from(ids.len()).expect("rows fit i64");
         let dtype = rt.tensor_dtype(output);
         let shape = match rt.tensor_shape(output) {
@@ -753,7 +916,11 @@ impl DraftProbs {
             }
             None => vec![rows * i64::try_from(self.row_bytes / dtype.size_bytes()).expect("fits")],
         };
-        let copy = rt.alloc_gpu_tensor_zeroed_on("_draft_probs", &shape, dtype, self.device);
+        let name = match self.carry {
+            Carry::DraftProbs => "_draft_probs",
+            Carry::Watermark => "_watermark_state",
+        };
+        let copy = rt.alloc_gpu_tensor_zeroed_on(name, &shape, dtype, self.device);
         rt.copy_tensor_range(&copy, 0, output, 0, ids.len() * self.row_bytes);
         self.record_ids(ids, copy);
     }
@@ -769,7 +936,8 @@ impl DraftProbs {
         self.sources
             .retain(|source| source.rows.iter().any(Option::is_some));
         self.sources.push_back(Source { rows: ids, output });
-        while self.sources.len() > 1
+        while self.carry == Carry::DraftProbs
+            && self.sources.len() > 1
             && self.sources.iter().map(|s| s.rows.len()).sum::<usize>() > self.max_rows
         {
             self.sources.pop_front();
@@ -781,7 +949,7 @@ impl DraftProbs {
         assert_eq!(
             bytes,
             rows * self.row_bytes,
-            "a step's draft distributions hold a row of every draft per batch row"
+            "a step's carried output holds a whole row per batch row"
         );
     }
 }
@@ -896,8 +1064,10 @@ mod tests {
     // literals they just set; neither is a real hazard here.
     #![allow(clippy::cast_precision_loss)]
 
+    use std::sync::Arc;
+
     use engine_batch::Node;
-    use engine_core::ready_batch::SequenceInfo;
+    use engine_core::{ready_batch::SequenceInfo, watermark::dual_key};
     use engine_kv::{LayoutBounds, UnifiedKvCache};
     use engine_rt::kv_leaves::UnifiedKv;
     use smallvec::smallvec;
@@ -924,18 +1094,25 @@ mod tests {
         ids.iter().map(|&id| decode(id)).collect()
     }
 
+    /// The request of each row of a step, `None` for a padding row.
+    fn row_ids(rows: &[SequenceInfo]) -> Vec<Option<RequestId>> {
+        rows.iter()
+            .map(|seq| (!seq.is_padding).then_some(seq.id))
+            .collect()
+    }
+
     fn output(id: u32) -> TensorHandle {
         TensorHandle::test_sentinel(id)
     }
 
-    impl DraftProbs {
+    impl Carried {
         fn record(&mut self, rows: &[SequenceInfo], output: TensorHandle) {
             self.record_ids(row_ids(rows), output);
         }
     }
 
     /// The kept outputs' row ids, oldest first, by sentinel.
-    fn kept(probs: &DraftProbs) -> Vec<(usize, Vec<Option<u64>>)> {
+    fn kept(probs: &Carried) -> Vec<(usize, Vec<Option<u64>>)> {
         (probs.sources.iter())
             .map(|s| {
                 (
@@ -950,7 +1127,7 @@ mod tests {
     /// rows reads that step's output in place.
     #[test]
     fn a_step_of_the_same_rows_points_at_the_output_that_drafted_them() {
-        let mut probs = DraftProbs::new("next_draft_probs", ROW, 8, 0);
+        let mut probs = Carried::draft_probs(ROW, 8, 0);
         probs.record(&rows(&[1, 2, 3]), output(1));
         assert_eq!(probs.plan(&rows(&[1, 2, 3]), ROW), Fill::Point(0));
         // Another order, or another row, copies instead.
@@ -962,7 +1139,7 @@ mod tests {
     /// its distributions: a replay reads the buffer its capture recorded.
     #[test]
     fn a_step_copies_its_distributions_once_decode_replays() {
-        let mut probs = DraftProbs::new("next_draft_probs", ROW, 8, 0);
+        let mut probs = Carried::draft_probs(ROW, 8, 0);
         probs.replays = true;
         probs.record(&rows(&[1, 2, 3]), output(1));
         assert_eq!(
@@ -975,7 +1152,7 @@ mod tests {
     /// row's prefix, never in place: one copy per row.
     #[test]
     fn a_narrower_step_copies_each_rows_prefix() {
-        let mut probs = DraftProbs::new("next_draft_probs", ROW, 8, 0);
+        let mut probs = Carried::draft_probs(ROW, 8, 0);
         probs.record(&rows(&[1, 2, 3]), output(1));
         let half = ROW / 2;
         assert_eq!(
@@ -1002,7 +1179,7 @@ mod tests {
                 data: Vec::new(),
             },
         );
-        let mut probs = DraftProbs::new("next_draft_probs", ROW, 8, 0);
+        let mut probs = Carried::draft_probs(ROW, 8, 0);
         probs.record(&rows(&[1, 2, 3]), output(1));
         probs.restore_into(&mut rt, &rows(&[1, 2, 3]), Some(&output(9002)));
         let copies = rt.copy_tensor_range_calls();
@@ -1024,7 +1201,7 @@ mod tests {
     #[test]
     fn a_step_keeps_a_copy_of_its_distributions_not_its_output() {
         let mut rt = engine_core::test_util::FakeBridge::new();
-        let mut probs = DraftProbs::new("next_draft_probs", ROW, 8, 0);
+        let mut probs = Carried::draft_probs(ROW, 8, 0);
         rt.set_tensor_meta(
             9001,
             engine_core::test_util::FakeTensorMeta {
@@ -1051,7 +1228,7 @@ mod tests {
     /// context step did not run.
     #[test]
     fn a_context_step_behind_a_verify_step_keeps_the_verify_steps_distributions() {
-        let mut probs = DraftProbs::new("next_draft_probs", ROW, 8, 0);
+        let mut probs = Carried::draft_probs(ROW, 8, 0);
         probs.record(&rows(&[1, 2]), output(1));
         probs.record(&[prompt(5), prompt(6)], output(2));
         assert_eq!(
@@ -1075,7 +1252,7 @@ mod tests {
     /// output goes once it serves no row.
     #[test]
     fn a_newer_output_takes_over_its_rows_and_frees_an_unused_one() {
-        let mut probs = DraftProbs::new("next_draft_probs", ROW, 8, 0);
+        let mut probs = Carried::draft_probs(ROW, 8, 0);
         probs.record(&rows(&[1, 2]), output(1));
         probs.record(&rows(&[3]), output(2));
         probs.record(&rows(&[2, 3]), output(3));
@@ -1106,9 +1283,9 @@ mod tests {
             );
         }
         let mut spec = SpecDecoder::fake(3);
-        spec.draft_probs = (0..2)
+        spec.carried = (0..2)
             .map(|replica| {
-                let mut probs = DraftProbs::new("next_draft_probs", ROW, 8, replica);
+                let mut probs = Carried::draft_probs(ROW, 8, replica);
                 probs.replica = Some(replica);
                 probs
             })
@@ -1120,11 +1297,11 @@ mod tests {
         };
         spec.keep_launched(&mut rt, &batch, vec![output(1), output(2)]);
         // Each store keeps a copy of its replica's output, for its rows.
-        let rows_of = |probs: &DraftProbs| -> Vec<Vec<Option<u64>>> {
+        let rows_of = |probs: &Carried| -> Vec<Vec<Option<u64>>> {
             kept(probs).into_iter().map(|(_, rows)| rows).collect()
         };
-        assert_eq!(rows_of(&spec.draft_probs[0]), vec![vec![Some(1)]]);
-        assert_eq!(rows_of(&spec.draft_probs[1]), vec![vec![Some(2), Some(3)]]);
+        assert_eq!(rows_of(&spec.carried[0]), vec![vec![Some(1)]]);
+        assert_eq!(rows_of(&spec.carried[1]), vec![vec![Some(2), Some(3)]]);
         let copies = rt.copy_tensor_range_calls();
         assert_eq!(
             copies.iter().map(|c| c.src_id).collect::<Vec<_>>(),
@@ -1137,7 +1314,7 @@ mod tests {
     /// zeros.
     #[test]
     fn the_kept_outputs_hold_at_most_the_widest_steps_rows() {
-        let mut probs = DraftProbs::new("next_draft_probs", ROW, 4, 0);
+        let mut probs = Carried::draft_probs(ROW, 4, 0);
         probs.record(&rows(&[1, 2, 3]), output(1));
         probs.record(&rows(&[4, 5]), output(2));
         assert_eq!(kept(&probs), vec![(2, vec![Some(4), Some(5)])]);
@@ -1147,11 +1324,73 @@ mod tests {
         );
     }
 
+    /// A watermark store of `ROW`-byte rows, at most 4 to a step.
+    fn watermark_store() -> Carried {
+        let layout = CarriedLayout {
+            carry: Carry::Watermark,
+            slot: 0,
+            row_bytes: ROW,
+            max_rows: 4,
+            device: 0,
+        };
+        Carried::new(layout, "next_watermark_state")
+    }
+
+    /// Request `id`'s decode row under the watermark, starting its state
+    /// with `start` or, when `None`, continuing it.
+    fn watermarked(id: u64, start: Option<dual_key::Start>) -> SequenceInfo {
+        let row = dual_key::Row {
+            marker: None,
+            start,
+        };
+        SequenceInfo {
+            watermark: Some(Arc::new(RowWatermark::DualKey(row))),
+            ..decode(id)
+        }
+    }
+
+    /// A watermark's state stays while its request is seated, past the
+    /// widest step's rows, and only a row that continues it reads it.
+    #[test]
+    fn a_watermark_store_keeps_each_seated_requests_state() {
+        let mut state = watermark_store();
+        state.record(&rows(&[1, 2, 3]), output(1));
+        state.record(&rows(&[4, 5]), output(2));
+        let both = vec![
+            (1, vec![Some(1), Some(2), Some(3)]),
+            (2, vec![Some(4), Some(5)]),
+        ];
+        assert_eq!(kept(&state), both);
+        let seated = |ids: &[u64]| ids.iter().map(|&id| RequestId(id)).collect::<Vec<_>>();
+        state.keep_seated(&seated(&[1, 3, 4, 5]));
+        assert_eq!(kept(&state)[0], (1, vec![Some(1), None, Some(3)]));
+        state.keep_seated(&seated(&[4, 5]));
+        assert_eq!(kept(&state), vec![(2, vec![Some(4), Some(5)])]);
+        let step = [
+            watermarked(4, None),
+            watermarked(5, Some(dual_key::Start::Waiting)),
+            decode(6),
+        ];
+        assert_eq!(
+            state.plan(&step, ROW),
+            Fill::Copy(vec![(Some((0, 0)), 0, ROW), (None, ROW, 2 * ROW)])
+        );
+    }
+
+    /// A row that continues a state no kept copy holds would watermark from
+    /// a lost history, so it stops the engine rather than reading zeros.
+    #[test]
+    #[should_panic(expected = "continues a watermark state no kept copy holds")]
+    fn a_continuing_row_needs_its_kept_state() {
+        let state = watermark_store();
+        let _ = state.plan(&[watermarked(7, None)], ROW);
+    }
+
     /// A per-replica store holds its replica's rows of the batch; a store of
     /// the whole batch holds every row.
     #[test]
     fn a_per_replica_store_holds_its_replicas_rows() {
-        let mut probs = DraftProbs::new("next_draft_probs", ROW, 8, 0);
+        let mut probs = Carried::draft_probs(ROW, 8, 0);
         assert_eq!(probs.rows(&[0, 2, 5], 5), 0..5);
         probs.replica = Some(1);
         assert_eq!(probs.rows(&[0, 2, 5], 5), 2..5);
@@ -1164,7 +1403,7 @@ mod tests {
     /// A prompt row and a padding row read zeros, whatever is kept for them.
     #[test]
     fn prompt_and_padding_rows_read_zeros() {
-        let mut probs = DraftProbs::new("next_draft_probs", ROW, 8, 0);
+        let mut probs = Carried::draft_probs(ROW, 8, 0);
         probs.record(&rows(&[1, 2]), output(1));
         let padding = SequenceInfo {
             is_padding: true,

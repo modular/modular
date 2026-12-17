@@ -1092,13 +1092,18 @@ def _pairing_stage_error(pipeline_config: PipelineConfig) -> str | None:
 
     Returns ``None`` if it can. Its target must build stages, and its target
     adapter must verify from a previous stage's hidden states with a draft
-    that reads only what the last stage holds.
+    that reads only what the last stage holds. No stage binds a text
+    watermark's inputs.
     """
     pairing = _Pairing.from_pipeline_config(pipeline_config)
     speculative = pipeline_config.speculative
     assert speculative is not None
     method = speculative.speculative_method
     assert method is not None
+    if speculative.watermark:
+        return (
+            "A watermarked fused graph does not speculate on a pipeline stage"
+        )
     if issubclass(
         _pipeline_model(pairing.target), PipelinedModel
     ) and spec_adapters.speculates_on_last_stage(pairing.adapter_arch, method):

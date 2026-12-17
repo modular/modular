@@ -57,7 +57,7 @@ use crate::{
     artifact::{
         Images,
         boot::{
-            cache_window, capture_asked, capture_refusal, capture_runner, claim_held_draft_probs,
+            cache_window, capture_asked, capture_refusal, capture_runner, claim_held_carried,
             decoder_graph, decoder_plan, kernel_dispatch, unserved_sampling,
         },
         capture::{CaptureRunner, Prepared},
@@ -65,7 +65,7 @@ use crate::{
         forward::{self, Output},
         model::{Load, Model, Tokens},
         planned_input_set::{PlannedInputSet, boundary_rows},
-        spec_decode::draft_probs_layout,
+        spec_decode::carried_layouts,
         vision::Vision,
     },
     memory_probe,
@@ -1045,11 +1045,10 @@ pub fn load_stage(
         .and_then(|(received, handed)| received.checked_add(handed))
         .and_then(|bytes| u64::try_from(bytes).ok())
         .ok_or("activation reservation overflow")?;
-    // A speculating stage keeps the draft distributions of the step that
-    // drafted for its rows past its own forward, which the measured forwards
-    // never hold.
-    let held_draft_probs = (stage.speculative())
-        .map(|spec| draft_probs_layout(&plan, spec.num_speculative_tokens))
+    // A speculating stage keeps what the steps before it carried to its rows
+    // past its own forward, which the measured forwards never hold.
+    let held_carried = (stage.speculative())
+        .map(|spec| carried_layouts(&plan, spec.num_speculative_tokens))
         .transpose()
         .map_err(refuse)?
         .unwrap_or_default();
@@ -1130,7 +1129,8 @@ pub fn load_stage(
     // the widest decode's transients.
     let measurement = Measurement::new(&shapes, decode_transients.as_deref().filter(|_| capture));
     let mut ledger = stage_ledger(Some(&measurement), activation_bytes);
-    claim_held_draft_probs(&mut ledger, &held_draft_probs);
+    let seats = engine.total_max_batch_size() / engine.replicas().max(1);
+    claim_held_carried(&mut ledger, &held_carried, seats);
     let pool_bytes = ledger
         .budget(&[at_arena], bootstrap.device_memory_utilization)
         .map_err(|e| e.to_string())?

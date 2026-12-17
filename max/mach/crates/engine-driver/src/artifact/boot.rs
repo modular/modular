@@ -18,7 +18,7 @@ use std::{path::Path, sync::Arc};
 
 use engine_batch::Field;
 use engine_core::{
-    HostTierConfig, KvAttn, KvQuant, SamplerConfig,
+    HostTierConfig, KvAttn, KvQuant, SamplerConfig, WatermarkConfig,
     config::{
         DEFAULT_ADAPTIVE_COST_CONTEXT_LENGTH, RoutedExpertRowBudget, SpecCapabilities, Speculation,
         SyntheticAcceptance, check_synthetic_acceptance, routed_expert_rows_charged,
@@ -63,7 +63,7 @@ use crate::{
         ep_ready,
         model::{Load, Model, sampler_placement},
         planned_input_set::PlannedInputSet,
-        spec_decode::{DraftProbsLayout, draft_probs_layout},
+        spec_decode::{CarriedLayout, Carry, carried_layouts},
         vision::Vision,
     },
     memory_probe,
@@ -164,6 +164,8 @@ pub struct Settings {
     /// The P/D role and its knobs; a role without what the artifact can hand
     /// off under refuses the boot.
     pub disagg: DisaggConfig,
+    /// Settings for the watermark profile the artifact records.
+    pub watermark: WatermarkConfig,
 }
 
 /// The KV tier beneath the device cache; one tier serves a cache.
@@ -210,6 +212,7 @@ pub(crate) fn default_test_settings() -> Settings {
         synthetic_acceptance_length: None,
         hisparse_host_bytes: None,
         disagg: DisaggConfig::default(),
+        watermark: WatermarkConfig::default(),
     }
 }
 
@@ -367,6 +370,24 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
     .map_err(refuse)?;
 
     let plan = plan_decoder(decoder, &scheduling).map_err(refuse)?;
+    if settings.watermark.thinking_enabled && plan.watermark.is_none() {
+        return Err(refuse(
+            "--watermark-thinking-enabled needs an artifact that records a watermark profile, \
+             and this one records none. Drop --watermark-thinking-enabled"
+                .into(),
+        ));
+    }
+    // An export-only engine discards the token it samples: it watermarks
+    // nothing, holds no keys and binds its graph's watermark inputs empty.
+    let exports_only = settings.disagg.role.is_some_and(|role| !role.imports());
+    let watermark = match &plan.watermark {
+        Some(layout) if !exports_only => Some(
+            layout
+                .activate(settings.watermark)
+                .map_err(|why| refuse(format!("watermark: {why}")))?,
+        ),
+        _ => None,
+    };
     let hisparse = hisparse_shape(artifact, &plan, settings).map_err(refuse)?;
     // Overlap on, by name or by default, runs every step on its chain, so
     // an artifact that cannot run it is a boot refusal, not a quiet
@@ -523,21 +544,27 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
     } else {
         0
     };
-    // A step keeps the draft distributions of the step that drafted for its
-    // rows past its own forward's output, whether that step is in flight or
-    // its input points at them, which the measured forwards never hold.
-    let held_draft_probs = decoder
+    // A step keeps what the steps before it carried to its rows past its own
+    // forward's output (the draft distributions of the step that drafted for
+    // them, the watermark state of the step that last ran them), whether that
+    // step is in flight or its input points at them, which the measured
+    // forwards never hold. An engine that watermarks nothing keeps no state.
+    let held_carried = decoder
         .speculative()
-        .map(|spec| draft_probs_layout(&plan, spec.num_speculative_tokens))
+        .map(|spec| carried_layouts(&plan, spec.num_speculative_tokens))
         .transpose()
         .map_err(refuse)?
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|layout| layout.carry != Carry::Watermark || watermark.is_some())
+        .collect();
     let static_host_bytes = (static_buffers.as_ref()).map_or(0, |buffers| {
         buffers.lock().expect("static buffers lock").bytes()
     });
     let mut claims = Claims {
         denoiser_weight_bytes,
-        held_draft_probs,
+        held_carried,
+        seats: engine.total_max_batch_size() / engine.replicas().max(1),
         static_host_bytes,
         hisparse_host_bytes: 0,
     };
@@ -633,6 +660,11 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
             .with_collective_regions(&mut rt, &plan, regions)
             .map_err(|e| refuse(format!("cannot bind its collective regions: {e}")))?,
         None => inputs,
+    };
+    let inputs = if let Some(layout) = &plan.watermark {
+        inputs.with_watermark(&mut rt, &plan, layout.bindings(watermark.as_ref()))
+    } else {
+        inputs
     };
     let media = vision.is_some();
     let mut executor = ModelExecutor::new(model, vision, inputs, ep, kv.clone(), successor_replay)
@@ -942,6 +974,7 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
             reasoning_token_ids: (artifact.tokenizer.as_ref())
                 .and_then(|tokenizer| tokenizer.reasoning_token_ids),
             diffusion: None,
+            watermark,
         },
         rt: Box::new(rt),
         executor: Box::new(executor),
@@ -3204,7 +3237,7 @@ pub(crate) fn decoder_plan(decoder: ArtifactDecoder<'_>) -> Result<DecoderPlan, 
             decoder.role().as_str()
         )
     })?;
-    DecoderPlan::new(
+    DecoderPlan::with_watermark(
         &inputs,
         graph.output_tree()?.as_ref(),
         &decoder.artifact().dims,
@@ -3213,6 +3246,7 @@ pub(crate) fn decoder_plan(decoder: ArtifactDecoder<'_>) -> Result<DecoderPlan, 
             n_devices: engine.devices.len(),
             compute: engine.compute(),
         },
+        engine.watermark.map(|record| record.profile),
     )
 }
 
@@ -3644,10 +3678,12 @@ fn measure(
 struct Claims {
     /// The text weights the block-diffusion denoiser uploads again.
     denoiser_weight_bytes: usize,
-    /// The draft distributions of a graph that samples its proposals, one
-    /// widest step of which a step holds beside its own output: one per
-    /// input, a per-replica graph's on each replica's device.
-    held_draft_probs: Vec<DraftProbsLayout>,
+    /// What a speculative step holds beside its own output: the draft
+    /// distributions of a graph that samples its proposals and a watermark's
+    /// state, one per input, a per-replica graph's on each replica's device.
+    held_carried: Vec<CarriedLayout>,
+    /// The most requests one replica seats at once.
+    seats: usize,
     /// The pinned host buffers `static_init` filled, which the ledger
     /// reports apart from every device's claims.
     static_host_bytes: u64,
@@ -3733,7 +3769,8 @@ fn sizing_ledger(
 ) -> Ledger {
     let Claims {
         denoiser_weight_bytes,
-        held_draft_probs,
+        held_carried,
+        seats,
         static_host_bytes,
         hisparse_host_bytes,
     } = claims;
@@ -3756,7 +3793,7 @@ fn sizing_ledger(
             engine_core::memory_ledger::ClaimSource::Engine,
         );
     }
-    claim_held_draft_probs(&mut ledger, &held_draft_probs);
+    claim_held_carried(&mut ledger, &held_carried, seats);
     // The block-diffusion denoiser loads after the stand-in's memory is read
     // (its input map wires views into the arena), uploading the text weights
     // a second time: claim them so the pool leaves the denoiser room.
@@ -3771,14 +3808,26 @@ fn sizing_ledger(
     ledger
 }
 
-/// Claims in `ledger` the draft distributions a speculative step keeps past
-/// its forward, one widest step's of each input in `held`.
-pub(crate) fn claim_held_draft_probs(ledger: &mut Ledger, held: &[DraftProbsLayout]) {
+/// Claims in `ledger` what a speculative step keeps past its forward, for
+/// each input in `held`: one widest step's draft distributions, and `seats`
+/// widest copies of a watermark's state, since each seated request can hold
+/// the copy of a different step, the last one that ran it.
+pub(crate) fn claim_held_carried(ledger: &mut Ledger, held: &[CarriedLayout], seats: usize) {
     for layout in held {
+        let (what, bytes) = match layout.carry {
+            Carry::DraftProbs => (
+                "draft distributions held past the forward (one widest step's)",
+                layout.max_bytes(),
+            ),
+            Carry::Watermark => (
+                "watermark state held past the forward (each seated request's last step)",
+                layout.max_bytes().saturating_mul(seats),
+            ),
+        };
         ledger.claim(
-            "draft distributions held past the forward (one widest step's)",
+            what,
             Some(layout.device),
-            layout.max_bytes() as u64,
+            bytes as u64,
             engine_core::memory_ledger::ClaimSource::Engine,
         );
     }

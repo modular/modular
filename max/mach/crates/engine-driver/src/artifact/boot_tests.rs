@@ -720,6 +720,7 @@ fn engine() -> EngineConfig {
         prefix_caching: true,
         step_limits: None,
         pipeline_partition: None,
+        watermark: None,
     }
 }
 
@@ -979,11 +980,14 @@ fn overlap_serves_a_speculative_artifact_whose_draft_samples() {
 
 /// The KV memory plan counts one widest step of a sampled draft's
 /// distributions, on the device they live on, beside the forward's own:
-/// the step in flight's, which the step behind it reads.
+/// the step in flight's, which the step behind it reads. It counts a
+/// watermark's state once per seat, since each seated request can hold the
+/// copy of a different step, the last one that ran it.
 #[test]
-fn the_memory_plan_counts_one_widest_step_of_draft_distributions() {
-    assert_eq!(draft_probs_layout(&spec_plan(false), 3), Ok(Vec::new()));
-    let layouts = draft_probs_layout(&spec_plan(true), 3).expect("a layout this path carries");
+fn the_memory_plan_counts_draft_distributions_once_and_watermark_state_per_seat() {
+    assert_eq!(carried_layouts(&spec_plan(false), 3), Ok(Vec::new()));
+    let plan = spec_plan(true);
+    let layouts = carried_layouts(&plan, 3).expect("a layout this path carries");
     let [layout] = layouts.as_slice() else {
         panic!("one store of a sampled draft's distributions: {layouts:?}");
     };
@@ -991,13 +995,31 @@ fn the_memory_plan_counts_one_widest_step_of_draft_distributions() {
     // `spec_plan` declares [batch_size, k, 32] float32, batch_size at most 64.
     assert_eq!(
         layout,
-        DraftProbsLayout {
+        CarriedLayout {
+            carry: Carry::DraftProbs,
+            slot: (plan.inputs.iter())
+                .position(|slot| slot.field == Field::DraftProbs)
+                .expect("the draft distributions input"),
             row_bytes: 3 * 32 * 4,
             max_rows: 64,
             device: 0,
         }
     );
     assert_eq!(layout.max_bytes(), 64 * 3 * 32 * 4);
+    let state = CarriedLayout {
+        carry: Carry::Watermark,
+        row_bytes: 8 * 4,
+        ..layout
+    };
+    let mut ledger = Ledger::new(1);
+    claim_held_carried(&mut ledger, &[layout, state], 5);
+    let claimed: Vec<_> = (ledger.claims().iter())
+        .map(|claim| (claim.device, claim.bytes))
+        .collect();
+    assert_eq!(
+        claimed,
+        [(Some(0), 64 * 3 * 32 * 4), (Some(0), 5 * 64 * 8 * 4)]
+    );
 }
 
 /// The feed reads the step in flight's three outputs as the helper

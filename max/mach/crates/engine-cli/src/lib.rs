@@ -507,6 +507,12 @@ struct Cli {
     #[arg(long)]
     seed: Option<u64>,
 
+    /// On an artifact with a watermark profile, watermarks a request's
+    /// reasoning span too. Otherwise a request that reasons is watermarked
+    /// from the first token after its reasoning span closes.
+    #[arg(long)]
+    watermark_thinking_enabled: bool,
+
     /// Cache length, in tokens, every row holds when boot times each
     /// adaptive width's graph replay (default 8192, clamped to each graph's
     /// capture length). Read only when the artifact records an adaptive ladder.
@@ -1667,6 +1673,9 @@ async fn run() -> std::process::ExitCode {
         // The router lays media out by the file the engine loaded.
         vision_config: vision_config.filter(|_| supports_multimodal),
         supports_label_scoring: engine.supports_label_scoring(),
+        watermark_profile: engine
+            .watermark_profile()
+            .map(engine_core::WatermarkProfileId::name),
     };
 
     // Ingress geometry limits are derived from the engine handle in the service constructor.
@@ -1735,6 +1744,10 @@ fn refuse_artifact_only_flags(cli: &Cli) -> Result<(), String> {
             "--device-resident-bytes",
         ),
         (cli.disagg_pipeline_artifact, "--disagg-pipeline-artifact"),
+        (
+            cli.watermark_thinking_enabled,
+            "--watermark-thinking-enabled",
+        ),
     ];
     match set.into_iter().find(|&(set, _)| set) {
         Some((_, flag)) => Err(format!("engine-cli: {}", artifact_only(flag))),
@@ -2064,6 +2077,7 @@ async fn run_diffusion(
         }),
         vision_config: None,
         supports_label_scoring: false,
+        watermark_profile: None,
     };
     info!(
         model_id = %manifest.model_id,

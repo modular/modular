@@ -53,6 +53,8 @@ pub enum Kind {
     TokenBitmask,
     /// A speculative step's accepted counts, next tokens and next drafts.
     SpecDecodeOutputs,
+    /// Graph inputs declared by a text watermark profile.
+    Watermark,
     VisionSelfIndex,
     VisionHostMax,
     VisionEmbeddings,
@@ -73,7 +75,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 28] = [
+    const ALL: [Self; 29] = [
         Self::RaggedBatch,
         Self::TpSignals,
         Self::CollectiveRegions,
@@ -100,6 +102,7 @@ impl Kind {
         Self::SpecDecode,
         Self::TokenBitmask,
         Self::SpecDecodeOutputs,
+        Self::Watermark,
         Self::BlockDiffusionInputs,
         Self::StageBoundary,
     ];
@@ -134,6 +137,7 @@ impl Kind {
             Self::SpecDecode => "spec_decode",
             Self::TokenBitmask => "token_bitmask",
             Self::SpecDecodeOutputs => "spec_decode_outputs",
+            Self::Watermark => "watermark",
             Self::BlockDiffusionInputs => "block_diffusion_inputs",
             Self::StageBoundary => "stage_boundary",
         }
@@ -162,6 +166,7 @@ impl Kind {
         matches!(
             self,
             Self::StaticBuffers
+                | Self::Watermark
                 | Self::VisionRows
                 | Self::VisionSegments
                 | Self::VisionRowIndex
@@ -372,9 +377,14 @@ pub enum Field {
     /// The next step's drafts' per-position head-free scores, the per-row
     /// verify's confidence output.
     NextDraftScores,
+    /// The artifact's watermark profile defines the field and its binding.
+    WatermarkInput,
     /// Each row's verified draft count, from a per-row verify.
     VerifyLengths,
     NextDraftProbs,
+    /// Each row's watermark state after the step, which the executor feeds
+    /// back as the request's state on its next step.
+    NextWatermarkState,
     /// The canvases' token ids a block-diffusion denoiser step reads.
     BlockDiffusionTokens,
     /// Each canvas's start in the canvases' tokens.
@@ -523,6 +533,8 @@ const FIELDS: &[Row] = {
         row(K::TokenBitmask, F::PinnedBitmask, "pinned_bitmask", Host, false, true),
         row(K::TokenBitmask, F::WaitPayload, "wait_payload", Host, true, true),
         row(K::TokenBitmask, F::DeviceBitmaskScratch, "device_bitmask_scratch", Device, false, true),
+        // The selected profile promotes its per-step inputs to device views.
+        row(K::Watermark, F::WatermarkInput, OPEN, Device, true, true),
         row(K::SpecDecodeOutputs, F::NumAccepted, "num_accepted", Either, false, true),
         row(K::SpecDecodeOutputs, F::NextTokens, "next_tokens", Either, false, true),
         row(K::SpecDecodeOutputs, F::NextDraftTokens, "next_draft_tokens", Either, false, true),
@@ -531,6 +543,8 @@ const FIELDS: &[Row] = {
         // Device only, as the carry copies it into accelerator storage and the
         // C API copy path reads device sources only.
         row(K::SpecDecodeOutputs, F::NextDraftProbs, "next_draft_probs", Device, false, false),
+        // Device only, carried as the draft distributions are.
+        row(K::SpecDecodeOutputs, F::NextWatermarkState, "next_watermark_state", Device, false, false),
         row(K::BlockDiffusionInputs, F::BlockDiffusionTokens, "tokens", Device, false, true),
         row(K::BlockDiffusionInputs, F::BlockDiffusionRowOffsets, "input_row_offsets", Device, false, true),
         row(K::BlockDiffusionInputs, F::BlockDiffusionScLogits, "sc_logits", Device, false, true),

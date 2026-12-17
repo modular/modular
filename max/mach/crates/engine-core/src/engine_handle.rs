@@ -291,6 +291,8 @@ pub fn check_queue_depth(queued: usize, max_queue_size: usize) -> Result<(), Eng
 /// prompt, its per-request tracker, and what to do with it.
 pub struct Submission<'a> {
     pub tokens: &'a [i64],
+    /// Where the engine records what the server reports on the wire: the
+    /// finish reason, the prefix-cache hit and the watermark decision.
     pub tracker: Option<Arc<RequestTracker>>,
     pub kind: SubmitKind,
 }
@@ -384,6 +386,8 @@ pub struct TextSubmit {
     /// and holds the prompt's KV and reports a handle on the stream's
     /// completion; an import reads the KV through a handle, then decodes.
     pub disaggregation: Option<Disaggregation>,
+    /// The request's explicit choice, before deployment defaults.
+    pub watermark: Option<crate::watermark::WatermarkRequest>,
 }
 
 impl SubmitKind {

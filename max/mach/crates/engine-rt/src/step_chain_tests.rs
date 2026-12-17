@@ -119,7 +119,7 @@ fn named() -> ContextOutputs {
         num_accepted: "num_accepted".to_owned(),
         next_tokens: "next_tokens".to_owned(),
         next_draft_tokens: "next_draft_tokens".to_owned(),
-        next_draft_probs: Vec::new(),
+        carried: Vec::new(),
         draft_scores: None,
         verify_lengths: None,
     }
@@ -252,7 +252,7 @@ fn a_context_step_reads_its_named_outputs_back_behind_its_event() {
 fn an_eager_step_copies_out_what_it_holds_and_drops_its_forward_map() {
     let mut rt = bridge();
     let names = ContextOutputs {
-        next_draft_probs: vec!["next_draft_probs".to_owned()],
+        carried: vec!["next_draft_probs".to_owned()],
         ..named()
     };
     serve(&rt, &names, 2, 3);
@@ -881,7 +881,7 @@ fn a_data_parallel_feed_refuses_bounds_for_another_replica_split() {
 fn a_step_hands_over_its_draft_distributions_without_reading_them_back() {
     let mut rt = bridge();
     let names = ContextOutputs {
-        next_draft_probs: vec![
+        carried: vec![
             "next_draft_probs".to_owned(),
             "next_draft_probs_1".to_owned(),
         ],
@@ -910,19 +910,16 @@ fn a_step_hands_over_its_draft_distributions_without_reading_them_back() {
         .launch(&mut rt, &batch, None, fused(&mut forward, &names, None))
         .expect("every named output returned");
     assert_eq!(rt.host_pad_addrs().len(), 2, "no pad for the distributions");
-    let probs = launched.take_next_draft_probs();
+    let probs = launched.take_carried();
     assert_eq!(probs.len(), 2, "one per replica");
     assert!(probs.iter().all(|probs| !probs.is_null()));
-    assert!(
-        launched.take_next_draft_probs().is_empty(),
-        "handed over once"
-    );
+    assert!(launched.take_carried().is_empty(), "handed over once");
     chain.retire_spec(&mut rt, launched, 2, 3).expect("parses");
 
     let mut argmax = chain
         .launch(&mut rt, &batch, None, fused(&mut forward, &named(), None))
         .expect("launches");
-    assert!(argmax.take_next_draft_probs().is_empty());
+    assert!(argmax.take_carried().is_empty());
     chain.retire_spec(&mut rt, argmax, 2, 3).expect("parses");
 }
 

@@ -1320,6 +1320,7 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
             // `vision_config.json`.
             vision_config,
             supports_label_scoring: false,
+            watermark_profile: None,
         },
     );
     if let Some(disagg_roles) = engine.disagg_roles() {

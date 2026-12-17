@@ -404,6 +404,30 @@ async fn a_penalized_request_is_refused_as_not_supported() {
     harness.shutdown().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_pipeline_cannot_silently_ignore_watermark_parameters() {
+    let harness =
+        Harness::start_with_geometry(2, false, false, false, 64, vec![], BatchGeometry::default())
+            .await;
+    let error = harness
+        .engine
+        .submit(Submission {
+            tokens: &[5],
+            tracker: None,
+            kind: SubmitKind::Text(TextSubmit {
+                max_new_tokens: 1,
+                watermark: Some(engine_core::watermark::WatermarkRequest::Parameters(
+                    Box::default(),
+                )),
+                ..TextSubmit::default()
+            }),
+        })
+        .expect_err("the tail has no watermark profile");
+    assert!(matches!(error, EngineError::RequestNotSupported(_)));
+    assert!(harness.plans[0].lock().unwrap().is_empty());
+    harness.shutdown().await;
+}
+
 /// The tail's sampling parameters carry no `min_p`, so a sampled request that
 /// sets one is refused. A greedy request is admitted: argmax ignores `min_p`.
 #[tokio::test(flavor = "current_thread")]

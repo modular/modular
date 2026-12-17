@@ -44,8 +44,8 @@ use std::{
 pub use engine_batch::Layout;
 pub use engine_config::{
     CaptureConfig, CapturedHostInput, DeviceSpec, DeviceType, DraftProposal, EngineConfig,
-    EngineSamplingConfig, EngineSpeculativeConfig, HostInputMode, ParallelConfig, PipelineStage,
-    PrefillContextParallel, Proposer, StepLimits,
+    EngineSamplingConfig, EngineSpeculativeConfig, EngineWatermarkConfig, HostInputMode,
+    ParallelConfig, PipelineStage, PrefillContextParallel, Proposer, StepLimits,
 };
 use kv_cache::StageCaches;
 pub use kv_cache::{

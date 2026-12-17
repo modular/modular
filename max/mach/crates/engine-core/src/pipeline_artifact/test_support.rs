@@ -85,6 +85,7 @@ pub fn engine() -> EngineConfig {
         prefix_caching: true,
         step_limits: None,
         pipeline_partition: None,
+        watermark: None,
     }
 }
 

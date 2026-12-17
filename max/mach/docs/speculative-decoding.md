@@ -312,6 +312,67 @@ accepts less often. See the
 [DeepSeek-V4.1 model page](models/deepseek-v4.1-flash.md) for its
 sampled-drafting route.
 
+### Text watermark
+
+At load time, Mach reads the profile from the artifact's
+`engine_config.watermark` record and plans the decoder's `watermark` group for
+it. The profile checks the inputs on every replica and declares which tensors
+hold constants, the carried state or per-step data. The driver uploads the
+constants before sizing the KV cache and stages per-step data with the other
+decoder inputs.
+
+The scheduler signals restarts. The profile decides which requests qualify,
+what to restore on restart and how to pack each row. See
+[the profile interface](../crates/engine-core/src/watermark.rs) and
+[the dual-key implementation](../crates/engine-core/src/watermark/dual_key.rs).
+
+A pipeline artifact exported with `speculative.watermark: true` records the
+`synthid_dual_key` profile. An engine serving it watermarks the text of the
+requests that ask for it (`watermark_request_enabled`). No engine flag turns
+the watermark on or off: to serve without it, export without it, so a
+deployment never pays for a watermark it does not use. The export needs
+sampled draft proposals. The fused graph applies the watermark to each
+sampled draft and to each emitted token, under two keys the engine loads from
+`MACH_WATERMARK_DRAFT_KEY` and `MACH_WATERMARK_TARGET_KEY`. Mach refuses to
+boot with a missing key, a key shorter than 129 bits, or two equal keys and
+never logs a key. This profile accepts the deployment switch only. It rejects
+the per-request `watermark` object.
+
+- **Per-request state.** The state goes from step to step as the
+  [draft distributions](#sampled-draft-proposals) do. The graph takes each
+  row's state as an input and returns the next as `next_watermark_state`, on
+  each data-parallel replica's first device, where the replica drafts and
+  verifies its rows. The executor keeps a copy of each step's output and fills
+  the next step's input by request. Unlike the distributions, a copy stays
+  while a seated request reads it, so a request that sits out a step keeps
+  its state. Each batch lists the seated requests that hold state, and the
+  executor drops the rows of the others. The memory ledger claims one full
+  step copy per seated request, the worst case. A request starts its state
+  on its first sample.
+  Intermediate prefill chunks skip watermarking. On a restart after
+  preemption or a discarded grammar step, the profile restores the segment
+  length and the suffix of committed tokens that fits the exported preset.
+- **Reasoning span.** Unless `--watermark-thinking-enabled`, a request that may
+  reason is watermarked from the token after its first reasoning span close. A
+  prompt that ends with the span close starts at once. The artifact names the
+  delimiters. An accepted closing delimiter ends the current block so the
+  next draft starts with the watermark active. A rejected delimiter leaves
+  the request waiting unless the replacement token also closes the span.
+- **Greedy rows** (temperature 0 or top-k 1) are never watermarked.
+- **Overlap.** The device stream runs steps in order. A second step can read
+  the state the first step returns before the first step commits on the host.
+- **Disaggregated inference.** Set the keys on the decoder
+  (`--disagg-role import` or `both`). An export-only engine samples no text,
+  so it loads no keys, binds the watermark inputs with every row inactive,
+  and claims no memory for the state.
+  The prefill leg exports only KV. The decoder checks the last prompt token
+  for the reasoning delimiter and starts the state on its first decode
+  step. Only generated tokens enter the watermark history. The keys and
+  history stay on the decoder.
+- **Startup checks.** Mach refuses an artifact whose `watermark` group and
+  `engine_config.watermark` record disagree, and
+  `--watermark-thinking-enabled` on a diffusion bundle.
+
 ### Logit penalties
 
 A request's `presence_penalty` and `frequency_penalty` (OpenAI semantics,
