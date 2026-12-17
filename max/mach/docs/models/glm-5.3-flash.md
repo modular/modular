@@ -91,6 +91,10 @@ and length bounds and the speculative method from the artifact. It runs
 `ep_init` before it sizes the KV pool. For MTP, add
 `--enable-prefix-caching`.
 
+With `--enable-in-flight-batching`, the MTP verify takes prefill rows at
+every B200 layout: the split KDA prefill runs them at 16 and 8 heads (TP4 and
+TP8), and the fused kernel at 32 and 64 heads (TP2 and DP).
+
 The artifact records that the architecture captures its decode and each
 sparse MLA cache's form. A sparse MLA cache over a BF16 latent, or an FP8
 latent of plain or scaled form, sizes its own split from the top-k stride, so

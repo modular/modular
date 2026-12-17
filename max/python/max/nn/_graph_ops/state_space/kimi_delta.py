@@ -74,6 +74,7 @@ __all__ = [
     "kda_gate_up_servable",
     "kda_mixed_conv",
     "kda_ring_record_elements",
+    "kda_sm100_checkpoints_servable",
     "kda_sm100_long_rows_servable",
     "kda_state_fold",
     "kda_verify_ring",
@@ -1608,14 +1609,15 @@ def kda_verify_ring_mixed(
     A mixed verify carries prompt rows, longer than one token and its
     drafts, beside its verifying rows. The verifying rows run
     :func:`kda_verify_ring` on the float32 ``q``, ``k`` and ``v``, and the
-    prompt rows run the SM100 bf16 prefill on ``prompt_q``, ``prompt_k`` and
+    prompt rows run a bf16 prefill on ``prompt_q``, ``prompt_k`` and
     ``prompt_v``, its own operands, which it reads where they lie, over their
-    tokens before the drafts. A prompt row commits ``state_pool`` there and
-    records nothing; its drafts' outputs are zeros. Each kind reads only its
-    own rows of its triple. The contract is :func:`kda_verify_ring`'s with
-    ``chunk_long_rows`` at GLM-5.3-Flash's geometry
-    (:func:`kda_sm100_long_rows_servable`): logit beta and a ``"K_FIRST"``
-    pool.
+    tokens before the drafts: the SM100 split prefill at the head counts it is
+    built for, the fused compute-bound prefill at any other, over the whole
+    batch. A prompt row commits ``state_pool`` there and records nothing; its
+    drafts' outputs are zeros. Each kind reads only its own rows of its
+    triple. The contract is :func:`kda_verify_ring`'s with ``chunk_long_rows``
+    at GLM-5.3-Flash's geometry (:func:`kda_sm100_long_rows_servable`): logit
+    beta and a ``"K_FIRST"`` pool.
 
     With ``checkpoint_tokens`` and ``checkpoint_rows``, a prompt row also
     writes its state after each requested ``t`` tokens as :func:`kda_chunk`
@@ -1648,8 +1650,9 @@ def kda_verify_ring_mixed(
         gate_mode: The forget-gate form. Defaults to ``"safe"``.
         mixed_step_split: The KV cache's host ``uint32[7]`` split record of
             the step, whose prefill view holds the prompt rows: only those
-            rows reach the prefill. ``None`` sends zeros, and every row
-            reaches it.
+            rows reach the split prefill, which reads it, and the fused
+            prefill ignores it. ``None`` sends zeros, and every row reaches
+            it.
         checkpoint_tokens: As for :func:`kda_chunk`.
         checkpoint_rows: As for :func:`kda_chunk`.
 
@@ -1661,7 +1664,7 @@ def kda_verify_ring_mixed(
         ValueError: If the operands fall outside :func:`kda_verify_ring`'s
             contract, the prompt triple is not bf16 in the shapes of
             ``q``, ``k`` and ``v``, or checkpoints are asked for off
-            :func:`kda_sm100_long_rows_servable`'s geometry or the
+            :func:`kda_sm100_checkpoints_servable`'s geometry or the
             ``"safe"`` gate.
     """
     checkpoint_inputs = checkpoint_operands(
@@ -1674,7 +1677,7 @@ def kda_verify_ring_mixed(
         gate_mode == "safe"
         and isinstance(v.shape[1], StaticDim)
         and isinstance(v.shape[2], StaticDim)
-        and kda_sm100_long_rows_servable(int(v.shape[1]), int(v.shape[2]))
+        and kda_sm100_checkpoints_servable(int(v.shape[1]), int(v.shape[2]))
     ):
         raise ValueError(
             "kda_verify_ring_mixed writes checkpoints only on the SM100"
@@ -2121,15 +2124,36 @@ _SM100_PREFILL_HEADS = (16, 8)
 ``SM100_PREFILL_HEADS`` in ``Kernels/lib/kda/chunk_launch.mojo``."""
 
 
-def kda_sm100_long_rows_servable(num_value_heads: int, head_dim: int) -> bool:
-    """Returns whether :func:`kda_verify_ring_mixed` runs on this device.
+def kda_sm100_checkpoints_servable(num_value_heads: int, head_dim: int) -> bool:
+    """Returns whether the state ops write in-forward checkpoints here.
 
-    It runs a mixed verify's prompt rows on the SM100 bf16 prefill, which
-    issues tcgen05 and is built for 128-wide heads at the head counts a device
-    of GLM-5.3-Flash holds at TP4 and TP8.
+    Only the SM100 bf16 prefill writes them, so the geometry matches
+    :func:`kda_sm100_long_rows_servable` and the head count is one the split
+    prefill is built for. Any other head count keeps the engine's
+    page-boundary cut.
 
     Args:
         num_value_heads: Value heads one device runs.
+        head_dim: Key and value head width.
+
+    Returns:
+        ``True`` when a prompt row can write its checkpoint inside the
+        forward on this accelerator at this geometry.
+    """
+    return (
+        kda_sm100_long_rows_servable(head_dim)
+        and num_value_heads in _SM100_PREFILL_HEADS
+    )
+
+
+def kda_sm100_long_rows_servable(head_dim: int) -> bool:
+    """Returns whether :func:`kda_verify_ring_mixed` runs on this device.
+
+    It runs a mixed verify's prompt rows on the SM100 bf16 kernels, which
+    issue tcgen05: the split prefill at the head counts it is built for, the
+    fused prefill at any other.
+
+    Args:
         head_dim: Key and value head width.
 
     Returns:
@@ -2140,7 +2164,6 @@ def kda_sm100_long_rows_servable(num_value_heads: int, head_dim: int) -> bool:
         accelerator_api() == "cuda"
         and has_blackwell_tcgen05()
         and head_dim == _FUSED_HEAD_DIM
-        and num_value_heads in _SM100_PREFILL_HEADS
     )
 
 
