@@ -65,6 +65,7 @@ from max._plugin.cuda.targets import (
     RTX4090,
     RTX4090m,
     RTX5090,
+    Rubin,
     TeslaP100,
 )
 

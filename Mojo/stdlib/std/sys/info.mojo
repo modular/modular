@@ -862,7 +862,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
     @inline(.nodebug)
     def _has_blackwell_tcgen05(self) -> Bool:
         return self._is_nvidia_gpu_any[
-            _sm_100x_archs + _sm_101x_archs + _sm_103x_archs
+            _sm_100x_archs + _sm_101x_archs + _sm_103x_archs + _sm_107x_archs
         ]()
 
     @inline(.nodebug)
@@ -1016,6 +1016,7 @@ comptime _sm_90x_archs: List[StaticString] = ["sm_90", "sm_90a"]
 comptime _sm_100x_archs: List[StaticString] = ["sm_100", "sm_100a"]
 comptime _sm_101x_archs: List[StaticString] = ["sm_101", "sm_101a"]
 comptime _sm_103x_archs: List[StaticString] = ["sm_103", "sm_103a"]
+comptime _sm_107x_archs: List[StaticString] = ["sm_107", "sm_107a"]
 comptime _sm_110x_archs: List[StaticString] = ["sm_110", "sm_110a"]
 comptime _sm_120x_archs: List[StaticString] = ["sm_120", "sm_120a"]
 comptime _sm_121x_archs: List[StaticString] = ["sm_121", "sm_121a"]

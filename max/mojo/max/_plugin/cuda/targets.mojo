@@ -61,6 +61,7 @@ struct CudaTargets(TargetAcceleratorCollection):
         B200      ._with_cli_values[["sm_100", "sm_100a"]],
         H100      ._with_cli_values[["sm_90" , "sm_90a" ]],
         B300      ._with_cli_values[["sm_103", "sm_103a"]],
+        Rubin     ._with_cli_values[["sm_107", "sm_107a"]],
         JetsonThor._with_cli_values[["sm_110", "sm_110a"]],
         RTX5090   ._with_cli_values[["sm_120", "sm_120a"]],
         DGXSpark  ._with_cli_values[["sm_121", "sm_121a"]],
@@ -91,7 +92,8 @@ struct CudaTargets(TargetAcceleratorCollection):
             "sm_52 (Maxwell), sm_60/sm_61 (Pascal), sm_75 (Turing), sm_80"
             " (Ampere A100), sm_86 (Ampere A10), sm_87 (Orin), sm_89 (Ada"
             " L4/RTX4090), sm_90/sm_90a (Hopper H100), sm_100/sm_100a"
-            " (Blackwell B100/B200), sm_110 (Jetson Thor), sm_120/sm_120a"
+            " (Blackwell B100/B200), sm_103/sm_103a (Blackwell B300),"
+            " sm_107/sm_107a (Rubin), sm_110 (Jetson Thor), sm_120/sm_120a"
             " (Blackwell RTX5090), sm_121 (DGX Spark)"
         )
         return String(
@@ -687,9 +689,50 @@ comptime B300 = TargetAccelerator[
 ]()
 """NVIDIA B300 GPU configuration."""
 
+# ===-----------------------------------------------------------------------===#
+# Rubin
+# ===-----------------------------------------------------------------------===#
+
+
+comptime _rubin_target = CompilationTarget[
+    _mlir_value=__mlir_attr[
+        `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
+        `stdlib_plugin = "cuda", `,
+        `opaque_plugin = `,
+        CUDA_PLUGINS,
+        `,`,
+        `arch = "sm_107a", `,
+        `features = "+ptx94,+sm_107a", `,
+        `tune_cpu = "sm_107a", `,
+        `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
+        `index_bit_width = 64,`,
+        `simd_bit_width = 128`,
+        `> : !kgen.target`,
+    ]
+]()
+"""Target configuration for NVIDIA Rubin GPU."""
+
+
+comptime Rubin = TargetAccelerator[
+    # Rubin is in the sm_10x family with B200 and B300 and keeps their 228 KiB
+    # default shared memory per SM.
+    # TODO(HWABS-544): Confirm the SM count and shared memory on hardware.
+    GPUInfo.from_family(
+        family=NvidiaBlackwellFamily,
+        name="Rubin",
+        api="cuda",
+        arch_name="rubin",
+        compute=10.7,
+        version="sm_107a",
+        sm_count=224,
+    ),
+    _rubin_target,
+]()
+"""NVIDIA Rubin GPU configuration."""
+
 
 def _is_sm10x_gpu(info: GPUInfo) -> Bool:
-    """Returns True for any Blackwell datacenter GPU (B100, B200, B300).
+    """Returns True for any sm_10x datacenter GPU (B100, B200, B300, Rubin).
 
     Use this to check if the GPU supports SM100-class features. For
     architecture-specific tuning, compare against individual GPUInfo
@@ -699,12 +742,13 @@ def _is_sm10x_gpu(info: GPUInfo) -> Bool:
         info: GPU info to check.
 
     Returns:
-        True if the GPU is a Blackwell datacenter GPU.
+        True if the GPU is an sm_10x datacenter GPU.
     """
     return (
         info == materialize[B100.gpu_info]()
         or info == materialize[B200.gpu_info]()
         or info == materialize[B300.gpu_info]()
+        or info == materialize[Rubin.gpu_info]()
     )
 
 

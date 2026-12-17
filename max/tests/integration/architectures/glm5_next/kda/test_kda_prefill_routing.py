@@ -243,7 +243,7 @@ def test_gfx950_prefill_takes_bf16_chunk(
     _assert_routed(_core_mlir(), "bf16")
 
 
-@pytest.mark.parametrize("architecture", ["sm_100a", "sm_103"])
+@pytest.mark.parametrize("architecture", ["sm_100a", "sm_103", "sm_107a"])
 def test_sm100_prefill_takes_bf16_chunk(
     monkeypatch: pytest.MonkeyPatch, architecture: str
 ) -> None:

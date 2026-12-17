@@ -241,8 +241,19 @@ def _check_amd_chunk_contract(
 KDA_GATE_LOWER_BOUND = -5.0
 """Hard-coded lower bound for ``gate_mode="safe"``."""
 
+# TODO(HWABS-543): Read this from the stdlib's `_has_blackwell_tcgen05`
+# instead of copying its architecture list by hand.
 TCGEN05_ARCHITECTURES = frozenset(
-    ("sm_100", "sm_100a", "sm_101", "sm_101a", "sm_103", "sm_103a")
+    (
+        "sm_100",
+        "sm_100a",
+        "sm_101",
+        "sm_101a",
+        "sm_103",
+        "sm_103a",
+        "sm_107",
+        "sm_107a",
+    )
 )
 """Accelerators with Blackwell tcgen05, as the stdlib's
 ``Accelerator._has_blackwell_tcgen05`` names them."""

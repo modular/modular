@@ -13,6 +13,7 @@
 # RUN: %mojo-no-debug --target-accelerator=nvidia:sm80 %s | FileCheck --check-prefix=CHECK-NV80 %s
 # RUN: %mojo-no-debug --target-accelerator=nvidia:sm90 %s | FileCheck --check-prefix=CHECK-NV90 %s
 # RUN: %mojo-no-debug --target-accelerator=nvidia:sm100 %s | FileCheck --check-prefix=CHECK-NV100 %s
+# RUN: %mojo-no-debug --target-accelerator=nvidia:sm107a %s | FileCheck --check-prefix=CHECK-NV107 %s
 # RUN: %mojo-no-debug --target-accelerator=nvidia:sm120 %s | FileCheck --check-prefix=CHECK-NV120 %s
 # RUN: %mojo-no-debug --target-accelerator=amd:mi355x %s | FileCheck --check-prefix=CHECK-A300 %s
 
@@ -23,6 +24,7 @@ def main() raises:
     # CHECK-NV80: True
     # CHECK-NV90: True
     # CHECK-NV100: True
+    # CHECK-NV107: True
     # CHECK-NV120: True
     # CHECK-A300: False
     print(get_gpu_target()._is_sm_8x_or_newer())
@@ -30,6 +32,7 @@ def main() raises:
     # CHECK-NV80: False
     # CHECK-NV90: True
     # CHECK-NV100: True
+    # CHECK-NV107: True
     # CHECK-NV120: True
     # CHECK-A300: False
     print(get_gpu_target()._is_sm_9x_or_newer())
@@ -37,6 +40,7 @@ def main() raises:
     # CHECK-NV80: False
     # CHECK-NV90: False
     # CHECK-NV100: True
+    # CHECK-NV107: True
     # CHECK-NV120: True
     # CHECK-A300: False
     print(get_gpu_target()._is_sm_100x_or_newer())
@@ -44,6 +48,7 @@ def main() raises:
     # CHECK-NV80: False
     # CHECK-NV90: False
     # CHECK-NV100: False
+    # CHECK-NV107: False
     # CHECK-NV120: True
     # CHECK-A300: False
     print(get_gpu_target()._is_sm_120x_or_newer())

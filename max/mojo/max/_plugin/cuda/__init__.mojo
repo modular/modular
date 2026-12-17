@@ -327,8 +327,8 @@ struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
 def _supports_cluster_launch[target: CompilationTarget]() -> Bool:
     """Returns whether a target can launch thread block clusters.
 
-    True on sm_90, sm_100, sm_101, sm_103 and sm_110, with or without the `a`
-    suffix.
+    True on sm_90, sm_100, sm_101, sm_103, sm_107 and sm_110, with or without
+    the `a` suffix.
 
     sm_120 and sm_121 can launch clusters but have no multicast, which cluster
     kernels rely on, so they are left out.

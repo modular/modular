@@ -906,6 +906,7 @@ mojo.gpu_toolchains(
         "b100": "nvidia:sm_100a",
         "b200": "nvidia:sm_100a",
         "b300": "nvidia:sm_103a",
+        "rubin": "nvidia:sm_107a",
         "h100": "nvidia:sm_90a",
         "h200": "nvidia:sm_90a",
         "l4": "nvidia:sm_89",
