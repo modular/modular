@@ -435,9 +435,10 @@ pub struct DkvParts {
 /// The connector a decoder whose KV groups are `configs`, over
 /// `page_size`-token pages, imports a pipeline artifact's stages' hand-offs
 /// through, which carry their split: complete engines' handles go through
-/// `ordinary`. Every stage is TP1, so the decoder is TP1, or `dcp`
-/// `(size, interleave)` ranks that each own whole stage pages: rank `r`'s
-/// logical page `k` reads stage page `k * size + r`. Every one of
+/// `ordinary`. Each stage hands off one device's layout. The decoder is
+/// TP1 or uses `dcp` with `(size, interleave)` such that each rank owns
+/// whole stage pages. Rank `r`'s logical page `k` reads stage page
+/// `k * size + r`. Every one of
 /// `configs` is a pipeline leaf, in leaf order, and so is each per-request
 /// row its leaf layout holds after them (its KV groups' rings, then a
 /// recurrent decoder's state rows), which the stages hand off too.
@@ -500,8 +501,7 @@ fn pipeline_import_setup(
                 leaf.kv_layout.n_devices
             )
         } else {
-            "pipeline imports require a TP1 or a page-aligned DCP decoder, as every stage is TP1"
-                .into()
+            "pipeline imports require a TP1 or a page-aligned DCP decoder".into()
         });
     }
     // A group of another DCP degree holds other rows per device page, so a

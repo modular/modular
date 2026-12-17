@@ -29,7 +29,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use engine_batch::{Dim, Field};
+use engine_batch::{Device, Dim, Field};
 use engine_core::{
     DeviceEventToken, Dtype, ReadyBatch, RequestImage, RuntimeBridge as _, SampledToken,
     SamplerConfig, TensorHandle, TensorMapHandle, VisionEmbeddingCache,
@@ -49,7 +49,7 @@ use engine_pp::worker::WorkerConfig;
 use engine_rt::{
     BoundaryTensorShape, PipelineMedia, PipelineStageOutput, PipelineStageRunner,
     PipelineStageRunnerConfig, RuntimeBridge, StageForward, capture_target::DecodeReplay,
-    kv_leaves::UnifiedKv, unified_warmup, validate_activation,
+    ep_init::EpHandshake, kv_leaves::UnifiedKv, unified_warmup, validate_activation,
 };
 use tracing::{info, warn};
 
@@ -58,7 +58,8 @@ use crate::{
         Images,
         boot::{
             cache_window, capture_asked, capture_refusal, capture_runner, claim_held_carried,
-            decoder_graph, decoder_plan, kernel_dispatch, unserved_sampling,
+            decoder_graph, decoder_plan, device_memory, ep_handshake, kernel_dispatch,
+            unserved_sampling,
         },
         capture::{CaptureRunner, Prepared},
         decoder_plan::DecoderPlan,
@@ -78,8 +79,8 @@ use crate::{
             DecoderRead, StageIdentity, TieredStage, decoder_slices, handoff_pool_leaves,
         },
         startup::{
-            Bootstrap, agree_stage_plan, artifact_digest, stage_channels, stage_device,
-            stage_export, stage_ledger, stage_tier, worker_config,
+            Bootstrap, agree_stage_plan, artifact_digest, stage_channels, stage_export,
+            stage_ledger, stage_tier, worker_config,
         },
     },
 };
@@ -95,6 +96,9 @@ pub struct ArtifactStage {
     capture: Option<CaptureRunner>,
     /// Declared before the model so its map drops before the model it feeds.
     inputs: PlannedInputSet,
+    /// The stage's expert-parallel handshake, whose counters `inputs` wires.
+    /// Declared after `inputs` so the map drops before them.
+    _ep: Option<EpHandshake>,
     model: Model,
     /// How the last stage's forward becomes tokens; `None` on every other
     /// stage.
@@ -178,6 +182,7 @@ impl ArtifactStage {
         rt: &mut dyn engine_core::RuntimeBridge,
         model: Model,
         inputs: PlannedInputSet,
+        ep: Option<EpHandshake>,
         tail: Option<Tokens>,
         vision: Option<Vision>,
         kv: UnifiedKv,
@@ -188,6 +193,7 @@ impl ArtifactStage {
         Self {
             capture: None,
             inputs,
+            _ep: ep,
             model,
             tail,
             vision,
@@ -244,6 +250,9 @@ impl ArtifactStage {
         let event = &self.completions[self.next_completion];
         rt.event_record(event);
         rt.event_synchronize(event);
+        // The event is the first device's; the ledger reads every device's
+        // peak.
+        rt.synchronize_devices();
         drop(output);
     }
 
@@ -560,8 +569,33 @@ fn boundary_shape(
     }
 }
 
+/// Checks that `plan` places every boundary tensor on the stage's first
+/// device.
+///
+/// # Errors
+/// The first boundary tensor on another device.
+fn boundary_on_first_device(plan: &DecoderPlan) -> Result<(), String> {
+    let boundary = [Field::StageBoundaryInputs, Field::StageBoundaryOutputs];
+    match (plan.inputs.iter().chain(&plan.outputs))
+        .find(|slot| boundary.contains(&slot.field) && slot.device != Device::Gpu(0))
+    {
+        Some(slot) => Err(format!(
+            "{}: a stage boundary tensor is on {:?}, and a stage hands its boundary on from \
+             its first device",
+            slot.path, slot.device
+        )),
+        None => Ok(()),
+    }
+}
+
 /// What crosses `stage`'s cuts, read off its decoder's plan and layouts.
+///
+/// # Errors
+/// A boundary tensor that is not `[tokens, width]`, or that the decoder
+/// places on a device other than the stage's first, where the channels to
+/// the neighboring stages are.
 fn cuts(stage: ArtifactDecoder<'_>, plan: &DecoderPlan) -> Result<Cuts, String> {
+    boundary_on_first_device(plan)?;
     let inputs = (plan.inputs.iter().zip(&plan.shapes))
         .filter(|(slot, _)| slot.field == Field::StageBoundaryInputs)
         .map(|(slot, shape)| {
@@ -597,13 +631,36 @@ fn cuts(stage: ArtifactDecoder<'_>, plan: &DecoderPlan) -> Result<Cuts, String> 
 /// `artifact`, whose speculation the last stage runs.
 ///
 /// # Errors
-/// Stages on several devices, speculation other than by one draft forward
-/// per draft that every decode step verifies in full, a synthetic acceptance
-/// verdict, a block-diffusion denoiser, or a default `min_new_tokens`.
+/// Stages of several replicas, of context-parallel ranks, or whose experts
+/// span more than a stage's devices, speculation other than by one draft forward per draft that every
+/// decode step verifies in full, a synthetic acceptance verdict, a
+/// block-diffusion denoiser, or a default `min_new_tokens`.
 fn check_pipeline(artifact: &PipelineArtifact) -> Result<(), String> {
     let engine = &artifact.engine_config;
-    if engine.devices.len() != 1 || engine.replicas() != 1 {
-        return Err("a pipeline stage runs on one device".into());
+    // One device's copy of a boundary tensor crosses a cut, and each replica
+    // holds its own rows.
+    if engine.replicas() != 1 {
+        return Err(format!(
+            "its stages run {} data-parallel replicas, and a pipeline stage runs one",
+            engine.replicas()
+        ));
+    }
+    // The coordinator pages a request by the artifact's page size, which a
+    // context-parallel group's devices share out.
+    if engine.parallel.dcp > 1 || engine.parallel.pcp > 1 {
+        return Err(format!(
+            "its stages split token positions over context-parallel ranks (dcp {}, pcp {}), \
+             which a pipeline stage does not page",
+            engine.parallel.dcp, engine.parallel.pcp
+        ));
+    }
+    // A stage process sets up expert parallelism over its own devices.
+    if engine.parallel.ep > engine.devices.len() {
+        return Err(format!(
+            "its experts span {} devices, more than the {} a pipeline stage runs on",
+            engine.parallel.ep,
+            engine.devices.len()
+        ));
     }
     if let Some(spec) = &engine.speculative
         && (spec.proposer != Proposer::Sequential
@@ -637,9 +694,11 @@ fn check_pipeline(artifact: &PipelineArtifact) -> Result<(), String> {
              generation_config.json, or serve without pipeline parallelism"
         ));
     }
-    // A stage sees one GPU, and a collective group spans the devices of a
-    // whole-decoder boot.
-    if artifact.graph(GraphRole::CollectiveInit).is_some() {
+    // Only a whole-decoder boot sets up a collective group.
+    // An export lists the graph once, or once a stage.
+    if artifact.graph(GraphRole::CollectiveInit).is_some()
+        || (artifact.stages()).any(|stage| stage.graph(GraphRole::CollectiveInit).is_some())
+    {
         return Err(
             "it records a collective_init graph, which a pipeline stage does not run".into(),
         );
@@ -794,7 +853,22 @@ pub fn pipeline_handoff(artifact: &PipelineArtifact) -> Result<ArtifactHandoff, 
 /// or per-request state other than a ring or recurrent state rows, which a
 /// pipeline artifact's stages do not hand off.
 fn stage_kv(stage: ArtifactDecoder<'_>) -> Result<StageKv, String> {
-    stage_kv_of(stage.kv_cache(), &stage_bounds(stage))
+    let layout = stage.kv_cache();
+    stage_kv_of(layout, &handoff_bounds(stage)).map_err(|e| {
+        let own = stage_bounds(stage);
+        // The stage's own devices lay the cache out, and one device does not.
+        let split = engine_kv::artifact::derive_layout(layout, &own).is_ok()
+            && engine_kv::artifact::derive_layout(layout, &handoff_bounds(stage)).is_err();
+        if split {
+            format!(
+                "its KV does not hand off as one device's, which each of a stage's {} devices \
+                 must hold whole: {e}",
+                own.n_devices
+            )
+        } else {
+            e
+        }
+    })
 }
 
 /// [`stage_kv`] of a stage whose KV layout `layout` lays out with `bounds`.
@@ -886,10 +960,21 @@ fn stage_kv_of(layout: &KVCacheLayout, bounds: &LayoutBounds) -> Result<StageKv,
     })
 }
 
-/// The bounds `stage` lays its KV layout out with. Only the coordinator's
-/// pool caches prefixes; a stage plans without them, as every stage does. A
-/// speculating stage's caches take its draft forward's records.
+/// The bounds `stage` lays its KV layout out with, over the devices the
+/// stage runs on. Only the coordinator's pool caches prefixes; a stage plans
+/// without them, as every stage does. A speculating stage's caches take its
+/// draft forward's records.
 fn stage_bounds(stage: ArtifactDecoder<'_>) -> LayoutBounds {
+    LayoutBounds {
+        n_devices: stage.artifact().engine_config.devices.len(),
+        ..handoff_bounds(stage)
+    }
+}
+
+/// The bounds `stage` hands its KV off under: one device's layout, which a
+/// decoder of one-device replicas reads. A stage of several devices hands
+/// off its first device's copy, so every device must hold each leaf whole.
+fn handoff_bounds(stage: ArtifactDecoder<'_>) -> LayoutBounds {
     let engine = &stage.artifact().engine_config;
     LayoutBounds {
         n_devices: 1,
@@ -957,8 +1042,7 @@ pub fn load_stage(
         engine.max_length,
     );
     let plan = decoder_plan(stage).map_err(refuse)?;
-    // A stage sees one GPU; a collective group spans every device the
-    // decoder reads, which only a whole-decoder boot sets up.
+    // Only a whole-decoder boot sets up a collective group.
     if plan.input(Field::CollectiveRegionData).is_some() {
         return Err(refuse(
             "its decoder reads collective regions, which a pipeline stage does not set up".into(),
@@ -976,8 +1060,11 @@ pub fn load_stage(
         )));
     }
     engine_core::nvtx::set_enabled(true);
-    // The stage sees its own GPU alone.
-    let mut rt = RuntimeBridge::open(&[0])?;
+    // The stage process sees its own GPUs alone, numbered as the export
+    // numbers a stage's devices.
+    let ordinals = engine.gpu_ordinals().map_err(refuse)?;
+    let devices = ordinals.len();
+    let mut rt = RuntimeBridge::open(&ordinals)?;
     let weights_path = source.weights.to_str().ok_or("weight path is not UTF8")?;
     let draft_weights_path = (source.draft_weights.as_deref())
         .map(|path| path.to_str().ok_or("draft weight path is not UTF8"))
@@ -1052,14 +1139,20 @@ pub fn load_stage(
         .transpose()
         .map_err(refuse)?
         .unwrap_or_default();
-    if let Some(why) = memory_probe::unmeasurable(&rt, 1) {
+    // Before the pool is sized, so the buffers it allocates count as
+    // resident.
+    let ep = ep_handshake(&mut rt, stage, &plan, devices).map_err(refuse)?;
+    if let Some(why) = memory_probe::unmeasurable(&rt, devices) {
         return Err(format!("stage {stage_id}: {why}"));
     }
     // The stage measures its forward on a stand-in cache and sizes its pool
     // from the measurement.
     let bounds = stage_bounds(stage);
-    let reference = stage_ledger(None, activation_bytes)
-        .budget(&[stage_device(&rt)], bootstrap.device_memory_utilization)
+    let reference = stage_ledger(None, activation_bytes, devices)
+        .budget(
+            &device_memory(&rt, devices),
+            bootstrap.device_memory_utilization,
+        )
         .map_err(|e| e.to_string())?;
     let sm_count = rt.gpu_sm_count();
     let mut stand_in = UnifiedKvCache::stand_in_from_layout(
@@ -1072,8 +1165,8 @@ pub fn load_stage(
     kernel_dispatch(&rt, &mut stand_in).map_err(refuse)?;
     stand_in.allocate(&mut rt).map_err(|e| e.to_string())?;
     let kv = UnifiedKv::new(stand_in);
-    let at_arena = stage_device(&rt);
-    let at_mark = memory_probe::mark(&rt, 1);
+    let at_arena = device_memory(&rt, devices);
+    let at_mark = memory_probe::mark(&rt, devices);
     let image_rows = images.as_ref().map_or(0, |images| images.rows);
     let inputs = PlannedInputSet::new(
         max_rows,
@@ -1081,7 +1174,7 @@ pub fn load_stage(
         &plan,
         &mut rt,
         &kv,
-        None,
+        ep.as_ref(),
         vision.is_some(),
     )
     .map_err(|e| refuse(format!("cannot bind its decoder's inputs: {e}")))?
@@ -1092,6 +1185,7 @@ pub fn load_stage(
         &mut rt,
         model,
         inputs,
+        ep,
         tail,
         vision,
         kv.clone(),
@@ -1104,7 +1198,7 @@ pub fn load_stage(
         shapes.push(memory_probe::measure(&rt, &at_mark));
         memory_probe::log_shape("pipeline stage prefill", shapes.last().expect("pushed"));
     }
-    let at_decode = memory_probe::mark(&rt, 1);
+    let at_decode = memory_probe::mark(&rt, devices);
     let mut decode_transients = None;
     if compute.warmup_decode(&mut rt) {
         shapes.push(memory_probe::measure(&rt, &at_mark));
@@ -1128,11 +1222,11 @@ pub fn load_stage(
     // The stage captures after it sizes its pool, so its captured graphs keep
     // the widest decode's transients.
     let measurement = Measurement::new(&shapes, decode_transients.as_deref().filter(|_| capture));
-    let mut ledger = stage_ledger(Some(&measurement), activation_bytes);
+    let mut ledger = stage_ledger(Some(&measurement), activation_bytes, devices);
     let seats = engine.total_max_batch_size() / engine.replicas().max(1);
     claim_held_carried(&mut ledger, &held_carried, seats);
     let pool_bytes = ledger
-        .budget(&[at_arena], bootstrap.device_memory_utilization)
+        .budget(&at_arena, bootstrap.device_memory_utilization)
         .map_err(|e| e.to_string())?
         .pool_bytes;
     #[allow(clippy::cast_precision_loss)] // a log field
@@ -1189,8 +1283,9 @@ pub fn load_stage(
                 k: spec.num_speculative_tokens,
                 ..Speculation::default()
             });
-        let runner = capture_runner(stage, None, &cache, &[0], &speculation).map_err(refuse)?;
-        let floor = memory_probe::capture_floor(&measurement, 1);
+        let runner =
+            capture_runner(stage, None, &cache, &ordinals, &speculation).map_err(refuse)?;
+        let floor = memory_probe::capture_floor(&measurement, devices);
         let floor = compute
             .capture_decode(&mut rt, runner, &floor)
             .map_err(|why| refuse(format!("device graph capture does not serve it: {why}")))?;
@@ -1205,7 +1300,7 @@ pub fn load_stage(
     // outside MLRT.
     // Its tier keys on the pipeline's identity, so no stage reattaches KV
     // that another export wrote.
-    let before_bring_up = stage_device(&rt);
+    let before_bring_up = device_memory(&rt, devices);
     let model_id = artifact.transfer_model_id().map_err(refuse)?;
     let identity = StageIdentity {
         model_id: &model_id,
@@ -1252,7 +1347,7 @@ pub fn load_stage(
     let (inbound, outbound) = stage_channels(&rt, bootstrap, num_stages)?;
     memory_probe::check_after_sizing(
         "the stage's KV tier, export fabric and NCCL channels",
-        &memory_probe::grown_bytes(&[before_bring_up], &[stage_device(&rt)]),
+        &memory_probe::grown_bytes(&before_bring_up, &device_memory(&rt, devices)),
         engine_core::memory_ledger::margin_bytes(),
     );
     let runner = PipelineStageRunner::new(
@@ -1289,8 +1384,9 @@ pub fn load_stage(
 mod tests {
     use std::sync::Arc;
 
+    use engine_batch::{Device, Field};
     use engine_core::pipeline_artifact::{
-        KVCacheLayout, ParallelConfig, PipelineArtifact, Proposer, TokenizerIds,
+        DeviceSpec, KVCacheLayout, ParallelConfig, PipelineArtifact, Proposer, TokenizerIds,
         test_support::mha_cache,
     };
     use engine_kv::{
@@ -1299,7 +1395,10 @@ mod tests {
     };
     use serde_json::Value;
 
-    use super::{check_pipeline, pipeline_sampler, stage_bounds, stage_kv_of, staged_pipeline};
+    use super::{
+        boundary_on_first_device, check_pipeline, handoff_bounds, pipeline_handoff,
+        pipeline_sampler, stage_bounds, stage_kv, stage_kv_of, staged_pipeline,
+    };
     use crate::pipeline::{
         agreement::{PoolShape, StageProposal, agree_stages},
         export::{ArtifactHandoff, class_layout_of, ring_groups},
@@ -1666,10 +1765,188 @@ mod tests {
         assert_eq!(check_pipeline(&artifact), Ok(()));
     }
 
+    /// `artifact` exported for stages of `devices` devices each, which split
+    /// the stage's heads and its experts.
+    fn on_devices(mut artifact: PipelineArtifact, devices: usize) -> PipelineArtifact {
+        let engine = &mut artifact.engine_config;
+        let first = engine.devices[0];
+        engine.devices = (0..devices)
+            .map(|id| DeviceSpec {
+                id: i64::try_from(id).unwrap(),
+                ..first
+            })
+            .collect();
+        engine.parallel = ParallelConfig {
+            tp: devices,
+            ep: devices,
+            ..engine.parallel
+        };
+        artifact
+    }
+
+    /// A stage runs on every device its export lists: one replica whose
+    /// experts its own devices hold. Replicas each hold their own rows, and
+    /// experts on more devices span stages or nodes.
+    #[test]
+    fn a_pipeline_serves_stages_of_several_devices() {
+        let artifact = on_devices(served(), 4);
+        assert_eq!(check_pipeline(&artifact), Ok(()));
+
+        let mut replicas = artifact.clone();
+        replicas.engine_config.parallel.dp = 2;
+        replicas.engine_config.parallel.tp = 2;
+        let refusal = check_pipeline(&replicas).expect_err("each replica holds its own rows");
+        assert!(refusal.contains("2 data-parallel replicas"), "{refusal}");
+
+        let mut wide = artifact.clone();
+        wide.engine_config.parallel.ep = 8;
+        let refusal = check_pipeline(&wide).expect_err("experts beyond the stage");
+        assert!(refusal.contains("experts span 8 devices"), "{refusal}");
+
+        // A context-parallel group's page covers a page of every rank, which
+        // the coordinator's page tables do not count.
+        for (dcp, pcp) in [(2, 1), (2, 2)] {
+            let mut ranks = artifact.clone();
+            ranks.engine_config.parallel.dcp = dcp;
+            ranks.engine_config.parallel.pcp = pcp;
+            let refusal = check_pipeline(&ranks).expect_err("context-parallel ranks");
+            assert!(refusal.contains("context-parallel ranks"), "{refusal}");
+        }
+    }
+
+    /// Every tensor that crosses a cut is on the stage's first device, where
+    /// the channels to its neighbors are: a boundary input or output that
+    /// the decoder places on another device is refused.
+    #[test]
+    fn a_boundary_tensor_off_the_first_device_is_refused() {
+        let plan = crate::artifact::test_fixtures::capture_plan_with(&served(), false);
+        let boundary = |field, device| {
+            let mut slot = plan.inputs[0].clone();
+            slot.field = field;
+            slot.device = Device::Gpu(device);
+            slot.path = format!("stage_boundary.{device}");
+            slot
+        };
+        let mut placed = plan.clone();
+        placed.inputs.push(boundary(Field::StageBoundaryInputs, 0));
+        placed
+            .outputs
+            .push(boundary(Field::StageBoundaryOutputs, 0));
+        assert_eq!(boundary_on_first_device(&placed), Ok(()));
+
+        let mut input = placed.clone();
+        input.inputs.push(boundary(Field::StageBoundaryInputs, 1));
+        let refusal = boundary_on_first_device(&input).expect_err("an input on device 1");
+        assert!(refusal.contains("stage_boundary.1"), "{refusal}");
+
+        let mut output = placed;
+        output
+            .outputs
+            .push(boundary(Field::StageBoundaryOutputs, 2));
+        let refusal = boundary_on_first_device(&output).expect_err("an output on device 2");
+        assert!(refusal.contains("Gpu(2)"), "{refusal}");
+    }
+
+    /// A layout of `layers` layers whose one key head every device of a
+    /// stage holds whole: a full cache, a window cache as a draft keeps, and
+    /// a per-request ring.
+    fn whole_layout(layers: usize) -> KVCacheLayout {
+        let kinds = [
+            ("main", CacheKind::Full),
+            ("draft", CacheKind::Window),
+            ("tail", CacheKind::Ring),
+        ];
+        let caches: Vec<Value> = kinds
+            .into_iter()
+            .map(|(name, kind)| {
+                let mut cache = cache(name, &format!("{name}.leaf"), layers, kind);
+                let heads = cache["n_kv_heads"].as_u64().expect("the fixture's heads");
+                let bytes = cache["leaves"][0]["bytes_per_page"]
+                    .as_u64()
+                    .expect("the fixture's page");
+                cache["n_kv_heads"] = 1.into();
+                cache["allow_kv_head_replication"] = true.into();
+                cache["leaves"][0]["bytes_per_page"] = (bytes / heads).into();
+                cache
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({"page_size": 128, "caches": caches}))
+            .expect("layout")
+    }
+
+    /// A stage of several devices hands its KV off as one device's: each
+    /// device holds every leaf whole, so the stage's own layout pages a
+    /// device as the hand-off's does, and the hand-off's digest is the one a
+    /// decoder of one-device replicas advertises.
+    #[test]
+    fn a_stage_of_several_devices_hands_off_one_devices_layout() {
+        let mut artifact = on_devices(served(), 4);
+        artifact.stage_kv_caches = vec![whole_layout(3), whole_layout(2)];
+        let pages = |bounds: &LayoutBounds| -> Vec<Vec<usize>> {
+            (artifact.stages())
+                .map(|stage| {
+                    let (_, attention) =
+                        engine_kv::artifact::derive_layout(stage.kv_cache(), bounds)
+                            .expect("the stage's layout");
+                    let (layout, _) = class_layout_of(&attention.groups, 128, 1, &[]);
+                    (layout.groups.iter())
+                        .map(|group| group.bytes_per_page_per_device)
+                        .collect()
+                })
+                .collect()
+        };
+        let stage = artifact.stages().next().expect("a stage");
+        let (own, handed) = (stage_bounds(stage), handoff_bounds(stage));
+        assert_eq!((own.n_devices, handed.n_devices), (4, 1));
+        assert_eq!(pages(&own), pages(&handed));
+
+        let stages: Vec<_> = (artifact.stages())
+            .map(|stage| stage_kv(stage).expect("the stage's KV"))
+            .collect();
+        let handoff = ArtifactHandoff::new("pipeline/pro".into(), &stages, 128)
+            .expect("the stages' hand-off");
+        assert_eq!(handoff.digest, decoder_digest(&whole_layout(5)));
+    }
+
+    /// A cache that splits its heads over a stage's devices is no one
+    /// device's to hand off: the stage's own devices lay it out, and its
+    /// hand-off is refused.
+    #[test]
+    fn a_stage_that_splits_its_heads_does_not_hand_off() {
+        let mut artifact = on_devices(served(), 4);
+        // Eight heads over four devices: a device's page holds two.
+        let mut split = cache("main", "main.full", 2, CacheKind::Full);
+        let bytes = split["leaves"][0]["bytes_per_page"]
+            .as_u64()
+            .expect("the fixture's page");
+        split["leaves"][0]["bytes_per_page"] = (bytes / 4).into();
+        let layout: KVCacheLayout =
+            serde_json::from_value(serde_json::json!({"page_size": 128, "caches": [split]}))
+                .expect("layout");
+        artifact.stage_kv_caches = vec![layout.clone(), layout];
+        let stage = artifact.stages().next().expect("a stage");
+        engine_kv::artifact::derive_layout(stage.kv_cache(), &stage_bounds(stage))
+            .expect("the stage lays its own devices out");
+        let refusal = pipeline_handoff(&artifact)
+            .err()
+            .expect("no device holds the leaf whole");
+        assert!(
+            refusal.contains("each of a stage's 4 devices must hold whole"),
+            "{refusal}"
+        );
+    }
+
     #[test]
     fn a_pipeline_refuses_a_collective_group() {
-        let mut artifact = served();
+        let mut artifact = pro_pipeline(false);
         let graph = (artifact.graphs.values().next().cloned()).expect("the fixture's graph");
+        artifact
+            .stage_graphs
+            .insert("collective_init".into(), vec![None, Some(graph.clone())]);
+        let refusal = check_pipeline(&artifact).expect_err("the second stage needs a group");
+        assert!(refusal.contains("collective_init"), "{refusal}");
+
+        artifact.stage_graphs.remove("collective_init");
         artifact.graphs.insert("collective_init".into(), graph);
         let refusal = check_pipeline(&artifact).expect_err("no stage sets up the group");
         assert!(refusal.contains("collective_init"), "{refusal}");

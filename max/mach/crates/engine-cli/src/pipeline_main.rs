@@ -104,8 +104,9 @@ pub(crate) struct Args {
     /// takes the leader's setting.
     #[arg(long, requires = "model")]
     no_device_graph_capture: bool,
-    /// One distinct GPU per stage, in stage order. With `--pp-nodes`, one per
-    /// stage this node runs.
+    /// The GPUs of each stage, in stage order: as many per stage as the
+    /// artifact's export lists devices, each stage's first holding its
+    /// boundary. With `--pp-nodes`, those of the stages this node runs.
     #[arg(long, default_value = "0,1")]
     devices: String,
     /// Nodes the replica spans. Each runs this command with its own GPUs in
@@ -658,9 +659,9 @@ pub(super) fn main(args: Vec<String>) -> ExitCode {
     if args.print_config && args.worker.is_none() {
         eprint!("{}", origins.table(&matches));
     }
-    let (device, stage) = if let Some(path) = &args.worker {
+    let (devices, stage) = if let Some(path) = &args.worker {
         match read_json::<Bootstrap>(path) {
-            Ok(boot) => (boot.device_uuid, Some(boot.stage_id)),
+            Ok(boot) => (boot.device_uuids, Some(boot.stage_id)),
             Err(error) => {
                 eprintln!("{error}");
                 return ExitCode::FAILURE;
@@ -672,10 +673,17 @@ pub(super) fn main(args: Vec<String>) -> ExitCode {
             .split(',')
             .map(str::to_string)
             .collect::<Vec<_>>();
-        match resolve_uuids(&selected) {
-            Ok(devices) => {
+        // The supervisor runs the node's first stage in this process, so it
+        // sees that stage's GPUs.
+        let first = resolve_uuids(&selected).and_then(|devices| {
+            let model = (args.model.as_ref()).ok_or("--model missing")?;
+            let groups = stage_groups(&devices, stage_devices(model)?)?;
+            Ok((devices, groups.into_iter().next().unwrap_or_default()))
+        });
+        match first {
+            Ok((devices, first)) => {
                 args.devices = devices.join(",");
-                (devices[0].clone(), None)
+                (first, None)
             }
             Err(error) => {
                 eprintln!("{}", annotate(&error));
@@ -683,7 +691,7 @@ pub(super) fn main(args: Vec<String>) -> ExitCode {
             }
         }
     };
-    if device.is_empty() {
+    if devices.iter().all(String::is_empty) {
         eprintln!("pipeline requires a visible GPU");
         return ExitCode::FAILURE;
     }
@@ -696,7 +704,7 @@ pub(super) fn main(args: Vec<String>) -> ExitCode {
     }
     // This entry point runs before telemetry, tokio, MAX, or CUDA creates threads.
     unsafe {
-        std::env::set_var("CUDA_VISIBLE_DEVICES", device);
+        std::env::set_var("CUDA_VISIBLE_DEVICES", devices.join(","));
     }
     engine_rt::ensure_mojo_jit_lib_paths();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -711,7 +719,7 @@ pub(super) fn main(args: Vec<String>) -> ExitCode {
             "pipeline mode ignores regular engine flags with no pipeline meaning"
         );
     }
-    match runtime.block_on(run(args)) {
+    match runtime.block_on(run(args, devices.len())) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let failed = annotate(&format!("pipeline failed: {error}"));
@@ -737,7 +745,7 @@ fn init_telemetry(runtime: &tokio::runtime::Runtime, stage: Option<usize>) {
     }
 }
 
-async fn run(args: Args) -> Result<(), String> {
+async fn run(args: Args, stage_devices: usize) -> Result<(), String> {
     if let Some(path) = &args.worker {
         let bootstrap: Bootstrap = read_json(path)?;
         let deadline = Instant::now() + Duration::from_secs(bootstrap.startup_timeout_secs);
@@ -779,7 +787,7 @@ async fn run(args: Args) -> Result<(), String> {
     }
     // The fresh process's reading, which a reload waits to see again.
     let room = if args.pp_max_restarts > 0 {
-        device_free_bytes().await
+        device_free_bytes(stage_devices).await
     } else {
         None
     };
@@ -795,20 +803,23 @@ async fn run(args: Args) -> Result<(), String> {
                     max_restarts = args.pp_max_restarts,
                     "pipeline replica failed; reloading its stages"
                 );
-                wait_for_device_room(room).await;
+                wait_for_device_room(room, stage_devices).await;
             }
             Err(exit) => return Err(exit.into_reason()),
         }
     }
 }
 
-/// Free bytes on this process's first device as the runtime's allocator
-/// reports them: the figure a stage's boot sizes against.
-async fn device_free_bytes() -> Option<usize> {
-    tokio::task::spawn_blocking(|| {
-        engine_rt::runtime_bridge::RuntimeBridge::open(&[0])
-            .ok()
-            .map(|runtime| runtime.free_gpu_memory_bytes_on(0))
+/// The least free bytes over this process's devices, the in-process stage's,
+/// as the runtime's allocator reports them: the figure a stage's boot sizes
+/// against.
+async fn device_free_bytes(devices: usize) -> Option<usize> {
+    tokio::task::spawn_blocking(move || {
+        let ordinals: Vec<usize> = (0..devices).collect();
+        let runtime = engine_rt::runtime_bridge::RuntimeBridge::open(&ordinals).ok()?;
+        (ordinals.iter())
+            .map(|&device| runtime.free_gpu_memory_bytes_on(device))
+            .min()
     })
     .await
     .ok()
@@ -819,15 +830,15 @@ async fn device_free_bytes() -> Option<usize> {
 /// device memory back to the allocator.
 const RELOAD_ROOM_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// Waits until the first device's free bytes are back near `baseline`, the
+/// Waits until the tightest device's free bytes are back near `baseline`, the
 /// fresh process's reading, or the timeout passes. The failed in-process
 /// stage releases its buffers to the allocator some seconds after it stops,
 /// and a boot before that finds no room on the device.
-async fn wait_for_device_room(baseline: Option<usize>) {
+async fn wait_for_device_room(baseline: Option<usize>, stage_devices: usize) {
     let started = Instant::now();
     loop {
         tokio::time::sleep(RESTART_DELAY).await;
-        let free = device_free_bytes().await;
+        let free = device_free_bytes(stage_devices).await;
         let enough = match (baseline, free) {
             (Some(baseline), Some(free)) => free >= baseline / 10 * 9,
             _ => true,
@@ -1011,19 +1022,23 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
     }
     let num_stages = shape.stages;
     let selected: Vec<_> = args.devices.split(',').map(str::to_string).collect();
-    // The leader runs the first stages, one per GPU; its followers the rest.
-    let local_stages = selected.len();
+    let stage_devices = pipeline.artifact.engine_config.devices.len();
+    // The leader runs the first stages, each on its own group of the GPUs;
+    // its followers the rest.
+    let devices = stage_groups(&resolve_uuids(&selected)?, stage_devices)?;
+    let local_stages = devices.len();
     let follower_count = args.pp_nodes as usize - 1;
     if (follower_count == 0 && local_stages != num_stages)
         || local_stages + follower_count > num_stages
     {
         return Err(format!(
-            "--devices names {local_stages} GPUs for {num_stages} pipeline stages over {} nodes",
+            "--devices names {} GPUs, {local_stages} stages of {stage_devices}, for \
+             {num_stages} pipeline stages over {} nodes",
+            selected.len(),
             args.pp_nodes
         )
         .into());
     }
-    let devices = resolve_uuids(&selected)?;
     let epoch = u64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1048,6 +1063,13 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
         .and(args.dkv_advertise_endpoint.clone());
     // The operator named these shares, so one the pipeline would not hand KV
     // to fails startup rather than serving without reuse.
+    if let Some(why) = engine_driver::pipeline::startup::unserved_tier(
+        stage_devices,
+        host_tier_from_args(args)?.is_some(),
+        !dkv_decoder_shares.is_empty(),
+    ) {
+        return Err(why.into());
+    }
     if !dkv_decoder_shares.is_empty() {
         let (_, digest) = pipeline.handoff()?;
         for share in &dkv_decoder_shares {
@@ -1062,7 +1084,7 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
         replica_id: format!("mach-pp-{epoch}"),
         epoch,
         stage_id: 0,
-        device_uuid: devices[0].clone(),
+        device_uuids: devices[0].clone(),
         endpoint: "127.0.0.1:0".into(),
         nccl_edge_ids,
         device_memory_utilization: args.device_memory_utilization,
@@ -1112,10 +1134,10 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
         .map(|vision| (vision.preprocessor.clone(), vision.config.clone()))
         .unzip();
     let mut children = Vec::with_capacity(local_stages - 1);
-    for (stage, device_uuid) in devices.iter().enumerate().skip(1) {
+    for (stage, device_uuids) in devices.iter().enumerate().skip(1) {
         let mut worker = bootstrap.clone();
         worker.stage_id = stage;
-        worker.device_uuid.clone_from(device_uuid);
+        worker.device_uuids.clone_from(device_uuids);
         let worker_path = run_directory.join(format!("worker-{stage}.json"));
         write_json(&worker_path, &worker)?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -1123,7 +1145,7 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
         worker_command
             .arg("--pp-worker")
             .arg(&worker_path)
-            .env("CUDA_VISIBLE_DEVICES", &worker.device_uuid);
+            .env("CUDA_VISIBLE_DEVICES", worker.device_uuids.join(","));
         children.push(ChildGuard::spawn(&mut worker_command).map_err(|e| e.to_string())?);
     }
     let warmup_image = (pipeline.vision.as_ref()).and_then(|vision| vision.warmup_image.clone());
@@ -1175,9 +1197,9 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
         remote.agreed(&agreed).await?;
     }
     let leaf_ratios: Vec<u32> = agreed.leaves.iter().map(|l| l.ratio).collect();
-    // Each stage's worker endpoint and GPU: the local stages' from their
+    // Each stage's worker endpoint and GPUs: the local stages' from their
     // ready files, the followers' from their nodes.
-    let mut endpoints: Vec<Option<(String, String)>> = vec![None; num_stages];
+    let mut endpoints: Vec<Option<(String, Vec<String>)>> = vec![None; num_stages];
     loop {
         if let Some(remote) = remote.as_mut() {
             remote.poll().await?;
@@ -1207,7 +1229,7 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
     }
     let mut followers = remote.and_then(nodes::RemoteStages::into_followers);
     let mut workers = vec![];
-    for (stage, (endpoint, device_uuid)) in endpoints.into_iter().flatten().enumerate() {
+    for (stage, (endpoint, device_uuids)) in endpoints.into_iter().flatten().enumerate() {
         workers.push(WorkerConnection {
             endpoint,
             initialize: PipelineInitializeRequest {
@@ -1216,7 +1238,7 @@ async fn serve_replica(args: &Args) -> Result<(), ReplicaExit> {
                 artifact_digest: pipeline.digest.clone(),
                 stage_id: u32::try_from(stage).map_err(|e| e.to_string())?,
                 num_stages: u32::try_from(num_stages).map_err(|e| e.to_string())?,
-                device_uuids: vec![device_uuid],
+                device_uuids,
                 leaf_ratios: leaf_ratios.clone(),
                 huge_pages: agreed.huge_pages,
             },
@@ -1732,6 +1754,29 @@ fn check_startup(root: &Path, stage: usize, deadline: Instant) -> Result<(), Str
         return Err("pipeline startup deadline exceeded".into());
     }
     Ok(())
+}
+
+/// The devices each stage of the pipeline artifact at `model` runs on, as
+/// its export lists them.
+fn stage_devices(model: &Path) -> Result<usize, String> {
+    engine_driver::artifact::stage::read_pipeline(model)
+        .map(|pipeline| pipeline.artifact.engine_config.devices.len())
+}
+
+/// A node's `devices` as its stages take them: each stage the next
+/// `per_stage` of them, in the order given, the first of which holds the
+/// stage's boundary.
+///
+/// # Errors
+/// Devices that do not divide into whole stages.
+fn stage_groups(devices: &[String], per_stage: usize) -> Result<Vec<Vec<String>>, String> {
+    if per_stage == 0 || !devices.len().is_multiple_of(per_stage) {
+        return Err(format!(
+            "--devices names {} GPUs, and each pipeline stage runs on {per_stage}",
+            devices.len()
+        ));
+    }
+    Ok(devices.chunks(per_stage).map(<[String]>::to_vec).collect())
 }
 
 fn resolve_uuids(selected: &[String]) -> Result<Vec<String>, String> {
@@ -2586,6 +2631,28 @@ mod tests {
         assert_eq!(devices, ["GPU-b", "GPU-a"]);
         assert!(
             resolve_uuid_selection(&["0".into(), "GPU-b".into()], &["GPU-b", "GPU-a"]).is_err()
+        );
+    }
+
+    /// A node's GPUs go to its stages in order, a stage's worth at a time,
+    /// and GPUs that leave a stage short are refused.
+    #[test]
+    fn a_nodes_gpus_group_into_its_stages() {
+        let devices: Vec<String> = (0..8).map(|gpu| format!("GPU-{gpu}")).collect();
+        let one = stage_groups(&devices[..2], 1).unwrap();
+        assert_eq!(one, [["GPU-0"], ["GPU-1"]]);
+        let four = stage_groups(&devices, 4).unwrap();
+        assert_eq!(
+            four,
+            [
+                ["GPU-0", "GPU-1", "GPU-2", "GPU-3"],
+                ["GPU-4", "GPU-5", "GPU-6", "GPU-7"]
+            ]
+        );
+        let refusal = stage_groups(&devices[..6], 4).unwrap_err();
+        assert!(
+            refusal.contains("6 GPUs, and each pipeline stage runs on 4"),
+            "{refusal}"
         );
     }
 

@@ -2831,6 +2831,8 @@ labels! {
         /// Bring-up ran before the unified KV pool was sized, so there was no cache
         /// to attach the tier to.
         NoUnifiedCache = "no-unified-cache",
+        /// A pipeline stage of several devices, which does not load from dKV.
+        StageDevices = "stage-devices",
     }
 }
 

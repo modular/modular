@@ -131,7 +131,11 @@ async fn a_three_node_bring_up_carries_every_phase_to_shutdown() {
     }
 
     first
-        .ready(3, "http://[::1]:4100".into(), "GPU-3".into())
+        .ready(
+            3,
+            "http://[::1]:4100".into(),
+            vec!["GPU-3".into(), "GPU-4".into()],
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -139,7 +143,7 @@ async fn a_three_node_bring_up_carries_every_phase_to_shutdown() {
         FollowerEvent::Ready {
             stage: 3,
             endpoint: "http://[::1]:4100".into(),
-            device_uuid: "GPU-3".into(),
+            device_uuids: vec!["GPU-3".into(), "GPU-4".into()],
         }
     );
 

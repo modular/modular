@@ -14,10 +14,10 @@
 //! of its followers' stages, and a follower's whole life.
 //!
 //! The leader (rank 0) runs stage 0, the coordinator and the public server.
-//! Each follower runs one stage process per local GPU, as the leader runs its
-//! later stages, and relays what those processes write to its own run
-//! directory (KV plan proposals, worker endpoints) over the
-//! [`engine_pp::rendezvous`] connection. The stage processes do not know
+//! Each follower runs one stage process per group of local GPUs a stage runs
+//! on, as the leader runs its later stages, and relays what those processes
+//! write to its own run directory (KV plan proposals, worker endpoints) over
+//! the [`engine_pp::rendezvous`] connection. The stage processes do not know
 //! which node they are on. The coordinator dials every worker directly, and
 //! each boundary's NCCL communicator crosses hosts where its stages do.
 
@@ -42,7 +42,7 @@ use tokio::{net::TcpListener, task::JoinHandle};
 
 use super::{
     Args, ChildGuard, Pipeline, Ready, check_children, check_startup, create_run_directory,
-    read_json, resolve_uuids,
+    read_json, resolve_uuids, stage_groups,
 };
 
 /// How long the leader waits for its followers to stop their stages after it
@@ -169,14 +169,14 @@ struct NodeEndpoints {
 fn node_bootstrap(
     shared: &Bootstrap,
     stage: usize,
-    device_uuid: &str,
+    device_uuids: &[String],
     source: &ArtifactSource,
     run_directory: &Path,
     endpoints: NodeEndpoints,
 ) -> Bootstrap {
     let mut worker = shared.clone();
     worker.stage_id = stage;
-    worker.device_uuid = device_uuid.to_string();
+    worker.device_uuids = device_uuids.to_vec();
     worker.source = source.clone();
     // The leader's flags set every stage's serving options.
     worker.source.capture_decode = shared.source.capture_decode;
@@ -226,7 +226,7 @@ pub(super) struct RemoteStages {
     num_stages: usize,
     bootstrap: serde_json::Value,
     proposals: BTreeMap<usize, StageProposal>,
-    ready: BTreeMap<usize, (String, String)>,
+    ready: BTreeMap<usize, (String, Vec<String>)>,
 }
 
 impl RemoteStages {
@@ -324,9 +324,9 @@ impl RemoteStages {
                 FollowerEvent::Ready {
                     stage,
                     endpoint,
-                    device_uuid,
+                    device_uuids,
                 } => {
-                    self.ready.insert(stage, (endpoint, device_uuid));
+                    self.ready.insert(stage, (endpoint, device_uuids));
                 }
                 FollowerEvent::Lost { node_rank, reason } => {
                     return Err(format!("pipeline node {node_rank} failed: {reason}"));
@@ -341,8 +341,8 @@ impl RemoteStages {
         self.proposals.remove(&stage)
     }
 
-    /// A follower stage's worker endpoint and device UUID, once they arrived.
-    pub(super) fn take_ready(&mut self, stage: usize) -> Option<(String, String)> {
+    /// A follower stage's worker endpoint and device UUIDs, once they arrived.
+    pub(super) fn take_ready(&mut self, stage: usize) -> Option<(String, Vec<String>)> {
         self.ready.remove(&stage)
     }
 
@@ -379,20 +379,6 @@ pub(super) async fn follower_lost(followers: Option<&mut Followers>) -> String {
     }
 }
 
-/// The node's copy of the pipeline: what its stages load from, the digest it
-/// joins the leader with, the pipeline's stage count, and whether a stage
-/// before the last loads draft weights.
-fn node_pipeline(args: &Args) -> Result<(ArtifactSource, Vec<u8>, usize, bool), String> {
-    let pipeline = Pipeline::resolve(args)?;
-    let earlier_draft = earlier_stages_load_draft(&pipeline.artifact);
-    Ok((
-        pipeline.source,
-        pipeline.digest,
-        pipeline.shape.stages,
-        earlier_draft,
-    ))
-}
-
 /// Whether a stage of `artifact` before its last loads draft weights.
 fn earlier_stages_load_draft(artifact: &PipelineArtifact) -> bool {
     let last = artifact.num_stages().saturating_sub(1);
@@ -407,9 +393,14 @@ fn earlier_stages_load_draft(artifact: &PipelineArtifact) -> bool {
 /// relays their bring-up, and stops them when the leader ends the replica or
 /// is lost.
 pub(super) async fn run_follower(args: Args) -> Result<(), String> {
-    let (source, hash, num_stages, earlier_draft) = node_pipeline(&args)?;
+    let pipeline = Pipeline::resolve(&args)?;
+    let num_stages = pipeline.shape.stages;
+    let stage_devices = pipeline.artifact.engine_config.devices.len();
+    let earlier_draft = earlier_stages_load_draft(&pipeline.artifact);
+    let source = pipeline.source;
+    let hash = pipeline.digest;
     let selected: Vec<String> = args.devices.split(',').map(str::to_string).collect();
-    let devices = resolve_uuids(&selected)?;
+    let devices = stage_groups(&resolve_uuids(&selected)?, stage_devices)?;
     let deadline = Instant::now() + Duration::from_secs(args.startup_timeout_secs);
     let rendezvous = args
         .pp_rendezvous
@@ -470,11 +461,11 @@ pub(super) async fn run_follower(args: Args) -> Result<(), String> {
         }
     };
     let mut children = Vec::with_capacity(devices.len());
-    for (stage, device_uuid) in stages.clone().zip(&devices) {
+    for (stage, device_uuids) in stages.clone().zip(&devices) {
         let worker = node_bootstrap(
             &shared,
             stage,
-            device_uuid,
+            device_uuids,
             &source,
             &run_directory,
             NodeEndpoints {
@@ -490,7 +481,7 @@ pub(super) async fn run_follower(args: Args) -> Result<(), String> {
         worker_command
             .arg("--pp-worker")
             .arg(&worker_path)
-            .env("CUDA_VISIBLE_DEVICES", device_uuid);
+            .env("CUDA_VISIBLE_DEVICES", device_uuids.join(","));
         let child = ChildGuard::spawn(&mut worker_command).map_err(|e| e.to_string())?;
         children.push(child);
     }
@@ -559,7 +550,7 @@ async fn bring_up(
     children: &mut [ChildGuard],
     run_directory: &Path,
     stages: &Range<usize>,
-    devices: &[String],
+    devices: &[Vec<String>],
     deadline: Instant,
 ) -> Result<bool, String> {
     let mut proposed = vec![false; stages.len()];
@@ -785,7 +776,7 @@ mod tests {
             "replica_id": "mach-pp-7",
             "epoch": 7,
             "stage_id": 0,
-            "device_uuid": "GPU-leader-0",
+            "device_uuids": ["GPU-leader-0", "GPU-leader-1"],
             "endpoint": "127.0.0.1:0",
             "nccl_edge_ids": [[1], [2], [3]],
             "window": 16,
@@ -813,7 +804,7 @@ mod tests {
         let worker = node_bootstrap(
             &shared(),
             9,
-            "GPU-node1-1",
+            &["GPU-node1-2".to_string(), "GPU-node1-3".to_string()],
             &local,
             Path::new("/tmp/mach-pp-2-7-node1"),
             NodeEndpoints {
@@ -823,7 +814,7 @@ mod tests {
             },
         );
         assert_eq!(worker.stage_id, 9);
-        assert_eq!(worker.device_uuid, "GPU-node1-1");
+        assert_eq!(worker.device_uuids, ["GPU-node1-2", "GPU-node1-3"]);
         assert_eq!(worker.source, local);
         assert_eq!(
             worker.run_directory,
@@ -843,7 +834,7 @@ mod tests {
         let moved = node_bootstrap(
             &shared(),
             9,
-            "GPU-node1-1",
+            &["GPU-node1-2".to_string(), "GPU-node1-3".to_string()],
             &local,
             Path::new("/tmp/x"),
             NodeEndpoints {
@@ -899,7 +890,7 @@ mod tests {
         let worker = node_bootstrap(
             &shared,
             9,
-            "GPU-node1-1",
+            &["GPU-node1-2".to_string(), "GPU-node1-3".to_string()],
             &local,
             Path::new("/tmp/x"),
             NodeEndpoints {
@@ -1015,13 +1006,13 @@ mod tests {
         assert_eq!(serde_json::from_value::<AgreedPlan>(sent).unwrap(), plan);
 
         follower
-            .ready(12, "http://[2600::d]:41000".into(), "GPU-12".into())
+            .ready(12, "http://[2600::d]:41000".into(), vec!["GPU-12".into()])
             .await
             .unwrap();
         poll_until(&mut remote, |remote| !remote.ready.is_empty()).await;
         assert_eq!(
             remote.take_ready(12),
-            Some(("http://[2600::d]:41000".into(), "GPU-12".into()))
+            Some(("http://[2600::d]:41000".into(), vec!["GPU-12".into()]))
         );
 
         let mut followers = remote.into_followers();
@@ -1031,7 +1022,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nodes_whose_gpus_miss_the_pipeline_are_refused_with_the_reason() {
+    async fn nodes_with_too_few_stages_receive_the_refusal_reason() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1046,11 +1037,11 @@ mod tests {
                 Err(error) => break error,
             }
         };
-        assert!(error.contains("[8, 7] give 15 stages"), "{error}");
+        assert!(error.contains("run [8, 7] stages, 15 in all"), "{error}");
         let Err(refusal) = follower.await.unwrap() else {
             panic!("the follower learns why");
         };
-        assert!(refusal.contains("give 15 stages"), "{refusal}");
+        assert!(refusal.contains("15 in all"), "{refusal}");
     }
 
     #[tokio::test]
@@ -1091,7 +1082,9 @@ mod tests {
         let relay = tokio::spawn({
             let run = run.clone();
             async move {
-                let devices = ["GPU-a".to_string(), "GPU-b".to_string()];
+                // Each stage runs on two of the node's GPUs.
+                let devices = [["GPU-a", "GPU-b"], ["GPU-c", "GPU-d"]]
+                    .map(|stage| stage.map(str::to_string).to_vec());
                 let deadline = Instant::now() + Duration::from_secs(10);
                 let started =
                     bring_up(&mut leader, &mut [], &run, &stages, &devices, deadline).await;
@@ -1134,11 +1127,17 @@ mod tests {
         poll_until(&mut remote, |remote| remote.ready.len() == 2).await;
         assert_eq!(
             remote.take_ready(14),
-            Some(("http://10.0.0.2:14".into(), "GPU-a".into()))
+            Some((
+                "http://10.0.0.2:14".into(),
+                vec!["GPU-a".into(), "GPU-b".into()]
+            ))
         );
         assert_eq!(
             remote.take_ready(15),
-            Some(("http://10.0.0.2:15".into(), "GPU-b".into()))
+            Some((
+                "http://10.0.0.2:15".into(),
+                vec!["GPU-c".into(), "GPU-d".into()]
+            ))
         );
         let (started, _leader) = relay.await.unwrap();
         assert_eq!(started, Ok(true), "every stage is ready");

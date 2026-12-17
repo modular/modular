@@ -523,7 +523,7 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
     };
     // Before the KV pool is sized, so the buffers it allocates count as
     // resident.
-    let ep = ep_handshake(&mut rt, artifact, &plan, devices).map_err(refuse)?;
+    let ep = ep_handshake(&mut rt, decoder, &plan, devices).map_err(refuse)?;
     let collective = collective_regions(&mut rt, artifact, &plan, devices).map_err(refuse)?;
 
     // A graph that pins every KV dim fixes the pool's size, so nothing is
@@ -1770,20 +1770,20 @@ fn scheduling(
     Ok(scheduling)
 }
 
-/// The handshake the decoder's expert dispatch reads, from running the
-/// artifact's `ep_init` graph once, or `None` when the decoder takes no EP
-/// counters: it dispatches no experts across devices, or reduces their
-/// outputs with an allreduce instead.
-fn ep_handshake(
+/// The handshake `decoder`'s expert dispatch reads, from running its
+/// `ep_init` graph once, or `None` when the decoder takes no EP counters: it
+/// dispatches no experts across devices, or reduces their outputs with an
+/// allreduce instead.
+pub(crate) fn ep_handshake(
     rt: &mut RuntimeBridge,
-    artifact: &PipelineArtifact,
+    decoder: ArtifactDecoder<'_>,
     plan: &DecoderPlan,
     devices: usize,
 ) -> Result<Option<EpHandshake>, String> {
     let Some(counters) = plan.input(Field::AtomicCounters) else {
         return Ok(None);
     };
-    let init = artifact
+    let init = decoder
         .graph(GraphRole::EpInit)
         .ok_or("its decoder dispatches experts across devices, but it records no ep_init graph")?;
     // int32 counters, whose size the decoder declares.
@@ -3582,7 +3582,10 @@ fn warm_fixed(
 }
 
 /// Every device's total and free memory, as the runtime reports it.
-fn device_memory(rt: &dyn engine_core::RuntimeBridge, devices: usize) -> Vec<DeviceMemory> {
+pub(crate) fn device_memory(
+    rt: &dyn engine_core::RuntimeBridge,
+    devices: usize,
+) -> Vec<DeviceMemory> {
     (0..devices)
         .map(|index| DeviceMemory {
             free_bytes: rt.free_gpu_memory_bytes_on(index),
