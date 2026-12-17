@@ -50,7 +50,7 @@ from max.gpu.host import DeviceContext
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
 )
 
 from layout import TensorLayout, TileTensor
@@ -1011,14 +1011,18 @@ def causal_conv1d_varlen_fwd_gpu[
             update_state,
             conv_states,
             output,
-            host_args=(x_fn, slot_fn),
-            grid_dim=(
-                ceildiv(dim, _FWD_BLOCK_DIM * VEC),
-                batch if SEQ_PER_ROW else ceildiv(total_seqlen, _FWD_TILE_SEQ)
-                + batch,
+            execution_config=pdl_launch_config(
+                grid_dim=(
+                    ceildiv(dim, _FWD_BLOCK_DIM * VEC),
+                    batch if SEQ_PER_ROW else ceildiv(
+                        total_seqlen, _FWD_TILE_SEQ
+                    )
+                    + batch,
+                ),
+                block_dim=_FWD_BLOCK_DIM,
+                pdl_level=level,
             ),
-            block_dim=_FWD_BLOCK_DIM,
-            attributes=pdl_launch_attributes(level),
+            host_args=(x_fn, slot_fn),
         )
 
     if total_seqlen <= batch:

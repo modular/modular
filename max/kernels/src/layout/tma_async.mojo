@@ -377,50 +377,6 @@ struct SharedMemBarrier(TrivialRegisterPassable):
         )
 
     @inline(.nodebug)
-    def wait_relaxed[
-        scope: Scope
-    ](ref[AddressSpace.shared] self, phase: UInt32 = 0):
-        """Wait until the barrier is satisfied with relaxed ordering.
-
-        Blocks the calling thread until the barrier is satisfied, either by
-        the expected number of threads arriving or the expected data transfer
-        completing. This method implements an efficient spin-wait mechanism
-        optimized for GPU execution.
-
-        Parameters:
-            scope: The scope of the barrier.
-
-        Args:
-            phase: The phase value to check against. Defaults to 0.
-
-        Note:
-            Minimizes thread divergence during synchronization by using
-            hardware-accelerated barrier instructions.
-        """
-        # Based on cccl
-        # https://github.com/NVIDIA/cccl/blob/ba510b38e01dac5ab9b5faad9b9b1701d60d9980/libcudacxx/include/cuda/__ptx/instructions/generated/mbarrier_try_wait_parity.h#L104
-
-        comptime assert (
-            scope == Scope.CLUSTER or scope == Scope.BLOCK
-        ), "wait_relaxed is only supported for cluster or block/CTA scope."
-
-        comptime asm = (
-            """{
-            .reg .pred P1;
-            LAB_WAIT:
-            mbarrier.try_wait.parity.relaxed."""
-            + scope.mnemonic()
-            + """.shared::cta.b64 P1, [$0], $1;
-            @P1 bra DONE;
-            bra LAB_WAIT;
-            DONE:
-            }"""
-        )
-        inlined_assembly[asm, NoneType, constraints="r,r"](
-            Int32(Int(self.unsafe_ptr())), phase
-        )
-
-    @inline(.nodebug)
     def try_wait(ref[AddressSpace.shared] self, phase: UInt32 = 0) -> Bool:
         """Non-blocking check if barrier phase is complete.
 

@@ -284,10 +284,9 @@
       excludes the ramp up and ramp down. Otherwise, each defaults to `0`.
 
     - `--steady-state-filtering` / `--no-steady-state-filtering`: Report
-      metrics over an automatically detected steady-state window, and
-      reject per-request latency outliers. With
-      `--no-steady-state-filtering`, metrics cover every successful request
-      left after the skip options. Enabled by default.
+      metrics over every request in an automatically detected steady-state
+      window. With `--no-steady-state-filtering`, metrics cover every
+      successful request left after the skip options. Enabled by default.
 
     - `--ignore-first-turn-stats`: Leave the first turn of each multiturn
       chat session out of the metrics.

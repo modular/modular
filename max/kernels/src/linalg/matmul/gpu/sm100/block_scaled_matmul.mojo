@@ -97,7 +97,8 @@ from ..profiler import (
     MatmulProfileWarp,
     MatmulWarpSpecializationWorkSpaceManager,
 )
-from .pipeline import ProducerConsumerPipeline, MbarPtr
+from structured_kernels.pipeline import ProducerConsumerPipeline
+from structured_kernels.pipeline_backend import MbarPtr
 from linalg.fp4_utils import (
     MXFP4_SF_DTYPE,
     MXFP8_SF_DTYPE,
@@ -1176,7 +1177,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
     var ptr_tmem_addr: MutPointer[
         UInt32, origin_of(tmem_addr_storage), address_space=.shared
-    ] = tmem_addr_storage.unsafe_ptr()
+    ] = tmem_addr_storage.ptr()
 
     var clc_response = clc_response_storage.unsafe_ptr()
     var clc_full_mbar: MutPointer[
@@ -1190,7 +1191,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
         address_space=.shared,
     ] = clc_mbars_empty_storage.unsafe_ptr()
 
-    var tmem_dealloc_mbar = tmem_dealloc_mbar_storage.unsafe_ptr()
+    var tmem_dealloc_mbar = tmem_dealloc_mbar_storage.ptr()
 
     # hardcode to float32 for now as we only support FP32 accumulation for block scaled matmul
     # TODO: (KERN-2238) replace with get_accum_type[a_type]() when KERN-2238 is fixed and we can return FP32 for FP4-E2M1

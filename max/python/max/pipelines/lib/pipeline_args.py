@@ -394,6 +394,14 @@ class PipelineArgs(ConfigFileModel):
         description=("Whether to use subgraphs for the model."),
     )
 
+    deterministic: bool = Field(
+        default=True,
+        description=(
+            "Whether the model's top-k selections and token sampler take "
+            "their deterministic kernels."
+        ),
+    )
+
     data_parallel_degree: int = Field(
         default=1,
         description=("Data-parallelism parameter."),
@@ -637,7 +645,9 @@ class PipelineArgs(ConfigFileModel):
           kwargs win per field, ``--model-override`` entries win over both.
         - ``draft_``-prefixed kwargs build :attr:`draft_model`, inheriting
           ``trust_remote_code``/``device_specs``/``data_parallel_degree``/
-          ``header_only_weights`` from the target model when unset.
+          ``header_only_weights`` from the target model when unset. A draft
+          that names a ``subfolder`` but no ``model_path`` reads from that
+          subfolder of the target's ``model_path``.
         - Multi-component (such as diffusion) model paths are detected via
           :meth:`ModelManifest.from_model_path` and carried as a manifest
           override.
@@ -737,6 +747,10 @@ class PipelineArgs(ConfigFileModel):
             and key[len("draft_") :] in MAXModelConfig.model_fields
             and (value := kwargs.pop(key)) is not None
         }
+        if draft_model_kwarg is None:
+            cls._inherit_draft_model_path(
+                flat_draft_kwargs, kwargs.get("model_path")
+            )
         draft_model: MAXModelConfig | None = None
         if flat_draft_kwargs.get("model_path", "") != "":
             cls._apply_draft_model_defaults(flat_draft_kwargs, kwargs)
@@ -749,9 +763,14 @@ class PipelineArgs(ConfigFileModel):
         elif isinstance(draft_model_kwarg, MAXModelConfig):
             draft_model = draft_model_kwarg
         elif draft_model_kwarg is not None:
-            draft_model = MAXModelConfig(
-                **{**draft_model_kwarg, **component_overrides.get("draft", {})}
+            section_draft_kwargs = {
+                **draft_model_kwarg,
+                **component_overrides.get("draft", {}),
+            }
+            cls._inherit_draft_model_path(
+                section_draft_kwargs, kwargs.get("model_path")
             )
+            draft_model = MAXModelConfig(**section_draft_kwargs)
 
         if manifest is None and model_kwarg is None:
             model_path = kwargs.get("model_path")
@@ -815,6 +834,41 @@ class PipelineArgs(ConfigFileModel):
             raise ValueError(f"Unmatched kwargs: {unmatched}")
 
         return cls(models=manifest, draft_model=draft_model, **kwargs)
+
+    @staticmethod
+    def _inherit_draft_model_path(
+        draft_kwargs: dict[str, Any], target_model_path: str | None
+    ) -> None:
+        """Points a draft that names only a subfolder at the target's checkpoint.
+
+        A draft often ships inside its target's checkpoint, so a draft
+        ``subfolder`` without a draft ``model_path`` reads the draft from
+        ``{target model_path}/{subfolder}``, for a local directory or a
+        Hugging Face repo alike.
+
+        Args:
+            draft_kwargs: The draft model's fields, updated in place.
+            target_model_path: The target model's ``model_path``.
+
+        Raises:
+            ValueError: If the draft names a subfolder, but neither the draft
+                nor the target names a model path.
+        """
+        subfolder = draft_kwargs.get("subfolder")
+        if not subfolder or draft_kwargs.get("model_path"):
+            return
+        if not target_model_path:
+            raise ValueError(
+                f"The draft model's subfolder {subfolder!r} needs a model"
+                " path. Pass --draft-model-path, or --model-path for a draft"
+                " inside the target's checkpoint."
+            )
+        _logger.info(
+            "Reading the draft model from subfolder %r of the target model %r",
+            subfolder,
+            target_model_path,
+        )
+        draft_kwargs["model_path"] = target_model_path
 
     @staticmethod
     def _apply_draft_model_defaults(

@@ -310,20 +310,32 @@ def test_combine[
         )
 
     # fmt: off
+    comptime U8Ptr = MutPointer[UInt8, MutAnyOrigin]
+    comptime U64Ptr = MutPointer[UInt64, MutAnyOrigin]
+
     # Dispatch buffers
-    var dispatch_recv_bufs_inputs = Array[Array[MutPointer[UInt8, MutAnyOrigin], n_ranks], n_slots](uninitialized=True)
-    var dispatch_recv_count_bufs_inputs = Array[Array[MutPointer[UInt64, MutAnyOrigin], n_ranks], n_slots](uninitialized=True)
+    var dispatch_recv_bufs_inputs = Array[Array[U8Ptr, n_ranks], n_slots](
+        fill_with=lambda slot_idx {ref dispatch_recv_bufs_list, imm}: Array[U8Ptr, n_ranks](
+            fill_with=lambda dev_idx {ref dispatch_recv_bufs_list, imm}: dispatch_recv_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * max_recv_num_tokens * msg_bytes).as_unsafe_any_origin()
+        )
+    )
+    var dispatch_recv_count_bufs_inputs = Array[Array[U64Ptr, n_ranks], n_slots](
+        fill_with=lambda slot_idx {ref dispatch_recv_count_bufs_list, imm}: Array[U64Ptr, n_ranks](
+            fill_with=lambda dev_idx {ref dispatch_recv_count_bufs_list, imm}: dispatch_recv_count_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_experts).as_unsafe_any_origin()
+        )
+    )
 
     # Combine buffers
-    var combine_recv_bufs_inputs = Array[Array[MutPointer[UInt8, MutAnyOrigin], n_ranks], n_slots](uninitialized=True)
-    var combine_recv_count_bufs_inputs = Array[Array[MutPointer[UInt64, MutAnyOrigin], n_ranks], n_slots](uninitialized=True)
-
-    for slot_idx in range(n_slots):
-        for dev_idx in range(n_ranks):
-            dispatch_recv_bufs_inputs[slot_idx][dev_idx] = dispatch_recv_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * max_recv_num_tokens * msg_bytes).as_unsafe_any_origin()
-            dispatch_recv_count_bufs_inputs[slot_idx][dev_idx] = dispatch_recv_count_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_experts).as_unsafe_any_origin()
-            combine_recv_bufs_inputs[slot_idx][dev_idx] = combine_recv_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_tokens_per_rank * top_k * combine_msg_bytes).as_unsafe_any_origin()
-            combine_recv_count_bufs_inputs[slot_idx][dev_idx] = combine_recv_count_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_experts).as_unsafe_any_origin()
+    var combine_recv_bufs_inputs = Array[Array[U8Ptr, n_ranks], n_slots](
+        fill_with=lambda slot_idx {ref combine_recv_bufs_list, imm}: Array[U8Ptr, n_ranks](
+            fill_with=lambda dev_idx {ref combine_recv_bufs_list, imm}: combine_recv_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_tokens_per_rank * top_k * combine_msg_bytes).as_unsafe_any_origin()
+        )
+    )
+    var combine_recv_count_bufs_inputs = Array[Array[U64Ptr, n_ranks], n_slots](
+        fill_with=lambda slot_idx {ref combine_recv_count_bufs_list, imm}: Array[U64Ptr, n_ranks](
+            fill_with=lambda dev_idx {ref combine_recv_count_bufs_list, imm}: combine_recv_count_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_experts).as_unsafe_any_origin()
+        )
+    )
 
     # Dispatch helpers
     @inline(.always)
@@ -728,26 +740,28 @@ def test_combine[
                     comptime if mx_msg:
                         # An MXFP8 element sits within half an E4M3 step
                         # (1/16) of its group's largest magnitude.
-                        for i in range(hidden_size):
-                            var g0 = i // EP_MX_MSG_GROUP * EP_MX_MSG_GROUP
+                        for g0 in range(0, hidden_size, EP_MX_MSG_GROUP):
+                            var g_end = min(g0 + EP_MX_MSG_GROUP, hidden_size)
                             var group_max = Float32(0)
-                            for j in range(EP_MX_MSG_GROUP):
+                            for i in range(g0, g_end):
                                 group_max = max(
                                     group_max,
-                                    abs(ref_token[g0 + j].cast[.float32]()),
+                                    abs(ref_token[i].cast[.float32]()),
                                 )
-                            var err = abs(
-                                received_token[i].cast[.float32]()
-                                - ref_token[i].cast[.float32]()
-                            )
-                            assert_true(
-                                err <= group_max / 16.0,
-                                String(
-                                    t"MXFP8 token mismatch for dev {dev_idx}"
-                                    t" token {token_idx} topk {topk_idx}"
-                                    t" hidden {i}: off by {err}"
-                                ),
-                            )
+                            var tol = group_max / 16.0
+                            for i in range(g0, g_end):
+                                var err = abs(
+                                    received_token[i].cast[.float32]()
+                                    - ref_token[i].cast[.float32]()
+                                )
+                                assert_true(
+                                    err <= tol,
+                                    String(
+                                        t"MXFP8 token mismatch for dev"
+                                        t" {dev_idx} token {token_idx} topk"
+                                        t" {topk_idx} hidden {i}: off by {err}"
+                                    ),
+                                )
                         continue
                     for i in range(hidden_size):
                         assert_equal(

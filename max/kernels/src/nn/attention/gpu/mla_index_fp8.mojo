@@ -40,11 +40,7 @@ from max.gpu import (
     thread_idx,
 )
 import max.gpu.primitives.warp as warp
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.host import DeviceContext
 
 from kv_cache.context_parallel import ContextParallelLayout
@@ -181,20 +177,20 @@ trait IndexerTopk:
         ...
 
 
-struct BlockSplitTopk[deterministic: Bool = False](IndexerTopk):
+struct BlockSplitTopk[deterministic: Bool = True](IndexerTopk):
     """`persistent_topk_block_split`, the indexers' default top-k.
 
-    `deterministic=True` makes a row's slots reproducible: one row of live
-    scores always gives the same columns in the same slots, the ranked order,
-    whatever the score stride. A consumer that reduces over the slots in order
-    needs that, the sparse MLA softmax among them; without it the slots are
-    filled in atomic arrival order, so that consumer's fp32 sum order, and the
-    low bits of its output, change from launch to launch. The stride matters
-    because a captured graph replays the select its capture-time bound chose,
-    while an eager step chooses from the batch's real length. The price is
-    that few-row, long-row shapes give up the cluster-cooperative kernel,
-    which only the default contract allows, and that short rows pay for the
-    rank.
+    The default, `deterministic=True`, makes a row's slots reproducible: one
+    row of live scores always gives the same columns in the same slots, in
+    ascending column order, whatever the score stride, the batch size or the
+    select the launch's shape takes. A consumer that reduces over the slots
+    in order needs that, the sparse MLA softmax among them; without it the
+    slots are filled in atomic arrival order, so that consumer's fp32 sum
+    order, and the low bits of its output, change from launch to launch. The
+    stride and the batch size matter because a captured graph replays the
+    select its capture-time bound chose, while an eager step chooses from the
+    batch's real length. The price is that few-row, long-row shapes give up
+    the cluster-cooperative kernel, which only `deterministic=False` allows.
 
     Parameters:
         deterministic: Whether one input must always give one output, passed
@@ -388,12 +384,14 @@ def _enqueue_fill_pattern(
         Int64(bytes),
         pattern,
         Int32(width),
-        grid_dim=min(
-            ceildiv(bytes, _FILL_VECTOR_BYTES * _FILL_THREADS),
-            ctx.default_device_info.sm_count * 4,
+        execution_config=pdl_launch_config(
+            grid_dim=min(
+                ceildiv(bytes, _FILL_VECTOR_BYTES * _FILL_THREADS),
+                ctx.default_device_info.sm_count * 4,
+            ),
+            block_dim=_FILL_THREADS,
+            pdl_level=PDLLevel.ON,
         ),
-        block_dim=_FILL_THREADS,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 
@@ -608,9 +606,11 @@ struct BlockTopKScoreHook[block_size: Int](IndexerScoreHook):
             self.num_blocks,
             Int32(rows),
             self.ratio,
-            grid_dim=ceildiv(rows, _KEEP_PASS_THREADS),
-            block_dim=_KEEP_PASS_THREADS,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=ceildiv(rows, _KEEP_PASS_THREADS),
+                block_dim=_KEEP_PASS_THREADS,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         persistent_topk_block_split(
             ctx,
@@ -627,9 +627,11 @@ struct BlockTopKScoreHook[block_size: Int](IndexerScoreHook):
             self.num_blocks,
             self.top_k,
             Int32(rows * k),
-            grid_dim=ceildiv(rows * k, _KEEP_PASS_THREADS),
-            block_dim=_KEEP_PASS_THREADS,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=ceildiv(rows * k, _KEEP_PASS_THREADS),
+                block_dim=_KEEP_PASS_THREADS,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
     @inline(.always)
@@ -756,9 +758,11 @@ struct BlockTopKMaskScoreHook[block_size: Int](IndexerScoreHook):
             self.keep.as_unsafe_any_origin(),
             self.num_blocks,
             self.top_k,
-            grid_dim=rows,
-            block_dim=_EXPAND_THREADS,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=rows,
+                block_dim=_EXPAND_THREADS,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         return self
 
@@ -2407,14 +2411,16 @@ def _mla_indexer_paged_impl[
                 k_operand,
                 ks_operand,
                 input_row_offsets,
-                grid_dim=(
-                    batch_size,
-                    max_new_tokens,
-                    ceildiv(max_num_keys, BM),
+                execution_config=pdl_launch_config(
+                    grid_dim=(
+                        batch_size,
+                        max_new_tokens,
+                        ceildiv(max_num_keys, BM),
+                    ),
+                    block_dim=(16, 8, 1),
+                    shared_mem_bytes=smem_use,
+                    pdl_level=PDLLevel.ON,
                 ),
-                block_dim=(16, 8, 1),
-                shared_mem_bytes=smem_use,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
             )
 
         # The bounded top-k writes `output_indices` directly: a row's bound is

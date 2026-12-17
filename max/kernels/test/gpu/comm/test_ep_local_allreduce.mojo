@@ -32,7 +32,7 @@ from std.collections import Dict
 from std.math import align_up, max, min
 from std.memory.unsafe import bitcast
 from std.random import randn, random_float64, seed
-from std.sys import size_of
+from std.sys import is_nvidia_gpu, size_of
 from std.testing import assert_equal, assert_true
 
 from max.gpu import block_dim, block_idx, thread_idx
@@ -660,10 +660,12 @@ def main() raises:
     run_case[FP8_ROWS, False](ctx, 777, False)
     run_case[BF16_ROWS, True](ctx, 96, False)
     run_case[BF16_ROWS, True](ctx, 777, True)
-    # NVFP4 at decode steps (1-32 tokens times the verify rows), a full and
-    # a ragged chunk, a skewed step, and the count launch's sizes.
-    for n in [1, 6, 7, 48, 96, 192, 256, 300, 1000]:
-        run_case[NVFP4_ROWS, False](ctx, n, False)
-    run_case[NVFP4_ROWS, False](ctx, 300, True)
-    run_case[NVFP4_ROWS, True](ctx, 6, False)
-    run_case[NVFP4_ROWS, True](ctx, 777, True)
+    # NVFP4 rows use TMA descriptors, which only NVIDIA GPUs have.
+    comptime if is_nvidia_gpu():
+        # NVFP4 at decode steps (1-32 tokens times the verify rows), a full
+        # and a ragged chunk, a skewed step, and the count launch's sizes.
+        for n in [1, 6, 7, 48, 96, 192, 256, 300, 1000]:
+            run_case[NVFP4_ROWS, False](ctx, n, False)
+        run_case[NVFP4_ROWS, False](ctx, 300, True)
+        run_case[NVFP4_ROWS, True](ctx, 6, False)
+        run_case[NVFP4_ROWS, True](ctx, 777, True)

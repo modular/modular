@@ -336,7 +336,7 @@ struct FPUtils[
     @staticmethod
     @inline(.always)
     def pack(sign: Bool, exponent: Int, mantissa: Int) -> Scalar[Self.dtype]:
-        """Construct a floating-point value from its constituent sign, exponent,
+        """Constructs a floating-point value from its constituent sign, exponent,
         and mantissa.
 
         Args:

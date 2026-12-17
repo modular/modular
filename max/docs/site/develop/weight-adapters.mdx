@@ -402,9 +402,7 @@ Common cases include:
   representation expected by the kernel.
 
 The following example permutes the rows of each attention head in the query and
-key projection weights, the transformation a partial-RoPE layout needs. It
-follows
-[`convert_step3p5_state_dict`](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/step3p5/weight_adapters.py).
+key projection weights, the transformation a partial-RoPE layout needs.
 NumPy has no `bfloat16` type, so the adapter views each `bfloat16`
 [`Buffer`](/api/python/generated/max.driver.Buffer/) as `uint16` while it
 reorders rows, then views the result as `bfloat16` again:
@@ -549,8 +547,48 @@ weight_adapters={
 An architecture that loads more than one format registers one adapter per
 format. For example, `olmo_modulev3/arch.py` maps both
 `WeightsFormat.safetensors` and `WeightsFormat.gguf` to their adapters.
-`llama3_modulev3/arch.py` maps GGUF only, and rewrites the safetensors names
-with `weight_rules`.
+
+### Register weight rules for key renames
+
+When a safetensors checkpoint only needs regex key renames (no splits,
+transposes, or dtype casts), declare a `weight_rules` function that returns a
+sequence of `WeightRenaming` rules instead of writing a Python adapter function.
+The
+[OLMo 3 architecture](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/olmo3/weight_adapters.py)
+defines its rules in `weight_adapters.py`:
+
+```python title="weight_adapters.py"
+from collections.abc import Sequence
+
+from max.pipelines.lib import WeightRenaming, WeightRule
+from transformers import PretrainedConfig
+
+
+def olmo3_weight_rules(
+    huggingface_config: PretrainedConfig,
+) -> Sequence[WeightRule]:
+    del huggingface_config
+    return (
+        WeightRenaming(r"^model\.", "language_model."),
+        WeightRenaming(r"^lm_head\.", "language_model.lm_head."),
+    )
+```
+
+Register the function on `SupportedArchitecture` with `use_weight_rules=True`
+in `arch.py`:
+
+<!-- invisible-code-block: python
+from max.pipelines.architectures.olmo3.weight_adapters import olmo3_weight_rules
+-->
+
+```python title="arch.py"
+weight_rules=olmo3_weight_rules,
+use_weight_rules=True,
+```
+
+An architecture can combine both when it supports multiple formats:
+`llama3_modulev3/arch.py` registers `weight_rules` with `use_weight_rules=True`
+for safetensors and keeps a `WeightsFormat.gguf` entry in `weight_adapters`.
 
 ## Next steps
 

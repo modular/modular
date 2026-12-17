@@ -260,7 +260,8 @@ def propagate_reg_error() raises:
     # CHECK-NEXT:   yield
     # CHECK-NEXT: }
     # CHECK-NEXT: lit.ownership.use [[RESULT]]
-    # CHECK-NEXT: lit.call {{.*}}@RegExample::@"__deinit__{{.*}}([[RESULT]])
+    # CHECK-NEXT: [[ARG:%.*]] = lit.load.consume [[RESULT]]
+    # CHECK-NEXT: lit.call {{.*}}@RegExample::@"__deinit__{{.*}}([[ARG]])
     # CHECK-NEXT: lifetime.end [[RESULT]]
     _ = may_throw()
     # CHECK-NEXT: %none = kgen.param.constant: none
@@ -558,3 +559,61 @@ def live_destination_keeps_raising_result_temporary() raises Float32:
     var value = String("old value")
     value = make_string()
     _ = value.__len__()
+
+
+@fieldwise_init
+struct Pinned(not Movable):
+    var n: Int
+
+
+def make_pinned() raises -> Pinned:
+    return Pinned(1)
+
+
+# CHECK-LABEL: lit.fn @"initialize_pointee_on_success
+def initialize_pointee_on_success(p: Pointer[Pinned, MutUntrackedOrigin]) raises:
+    # CHECK: %[[SLOT:[^ ]+]] = lit.ref.assume_referent_lifetime {{.*}} <initialize_on_success>
+    # CHECK-NEXT: %{{.*}} = lit.call {{.*}}make_pinned{{.*}}(%__error__, %[[SLOT]])
+    # CHECK: lit.ownership.mark_consumed %[[SLOT]]
+    # CHECK: lit.error_return
+    __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<initialize_on_success>`
+    ](p._mlir_value) = make_pinned()
+
+
+# CHECK-LABEL: lit.fn @"initialize_string_on_success
+def initialize_string_on_success(
+    p: Pointer[String, MutUntrackedOrigin],
+) raises Int:
+    # CHECK: lit.ref.assume_referent_lifetime {{.*}} <initialize_on_success>
+    # CHECK: lit.call {{.*}}make_string
+    # CHECK-NOT: __deinit__
+    # CHECK: lit.error_return
+    # CHECK-NOT: __deinit__
+    # CHECK: hlcf.return
+    comptime mode = __mlir_attr.`#lit.referent_lifetime_mode<initialize_on_success>`
+    __unsafe_assume_referent_lifetime[mode](p._mlir_value) = make_string()
+
+
+# CHECK-LABEL: lit.fn @"initialize_or_roll_back
+def initialize_or_roll_back(
+    p: Pointer[String, MutUntrackedOrigin], skip: Bool
+) raises:
+    if skip:
+        # CHECK: lit.call {{.*}}somethingThatRaises
+        # CHECK-NOT: __deinit__
+        # CHECK: lit.error_return
+        somethingThatRaises()
+        return
+
+    # CHECK: %[[SLOT:[^ ]+]] = lit.ref.assume_referent_lifetime {{.*}} <initialize_on_success>
+    __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<initialize_on_success>`
+    ](p._mlir_value) = String("initialized")
+
+    # CHECK: lit.call {{.*}}somethingThatRaises
+    # CHECK: lit.call {{.*}}__deinit__{{.*}}(%[[SLOT]])
+    # CHECK: lit.error_return
+    # CHECK-NOT: __deinit__
+    # CHECK: hlcf.return
+    somethingThatRaises()

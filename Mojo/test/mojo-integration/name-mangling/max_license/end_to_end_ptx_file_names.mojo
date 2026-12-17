@@ -40,7 +40,7 @@
 
 # Case 2: No @__name — exactly one PTX file is produced for this kernel;
 # its name is the sanitized PTX symbol and is covered by the invariant below.
-# RUN: test $(ls %t/out_*.ptx | wc -l) -eq 2
+# RUN: ls %t/out_*.ptx | count 2
 
 # Case 3: an offload to a target whose symbol names are not sanitized. The
 # file name must be sanitized regardless.
@@ -49,11 +49,7 @@
 # Universal invariant: for every produced .ptx file, stripping the "out_"
 # prefix and ".ptx" extension from the filename yields the exact PTX entry
 # symbol inside the file.
-# RUN: for f in %t/out_*.ptx; do \
-# RUN:   sym="$(basename "$f" .ptx)"; sym="${sym#out_}"; \
-# RUN:   grep -q ".visible .entry $sym(" "$f" || \
-# RUN:     { echo "FAIL: $(basename $f) contains no entry $sym" >&2; exit 1; }; \
-# RUN: done
+# RUN: python3 %S/check_ptx_entry_names.py %t
 
 from std.compile import compile_info
 from max.gpu import global_idx
@@ -65,20 +61,20 @@ from max.gpu.host import DeviceContext
 def mangled_kernel_fn(data: Pointer[Float32, MutAnyOrigin], n: Int32):
     var idx = global_idx.x
     if idx < Int(n):
-        data[unsafe_offset=idx] = data[unsafe_offset=idx] * 2.0
+        data.unsafe_offset(idx)[] = data.unsafe_offset(idx)[] * 2.0
 
 
 # Case 2: No @__name — file name is determined by the sanitized PTX symbol.
 def no_name_kernel_fn(data: Pointer[Float32, MutAnyOrigin], n: Int32):
     var idx = global_idx.x
     if idx < Int(n):
-        data[unsafe_offset=idx] = data[unsafe_offset=idx] - 1.0
+        data.unsafe_offset(idx)[] = data.unsafe_offset(idx)[] - 1.0
 
 
 # Case 3: offloaded to the host target, so its symbol keeps the mangled form.
 def host_offload_fn(data: Pointer[Float32, MutAnyOrigin], n: Int32):
     for i in range(Int(n)):
-        data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
+        data.unsafe_offset(i)[] = data.unsafe_offset(i)[] + 1.0
 
 
 def main() raises:

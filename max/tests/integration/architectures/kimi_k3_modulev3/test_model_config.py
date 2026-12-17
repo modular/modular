@@ -176,6 +176,7 @@ def configs() -> tuple[Any, Any, Any]:
         decode_context_parallel_interleave=1,
         dcp_q_replicate=None,
         prefill_context_parallel=None,
+        deterministic=True,
         huggingface_config=huggingface_config,
         max_length=_MAX_LENGTH,
         model_path="kimi-k3-modulev3-tiny",
@@ -640,14 +641,14 @@ def test_the_default_row_bound_is_the_input_budget(
 def test_a_verify_step_adds_its_draft_rows(
     configs: tuple[Any, Any, Any],
 ) -> None:
-    """Each request can carry ``num_speculative_tokens`` rows the budget never
-    charged, on top of a full prefill chunk in a mixed batch."""
+    """Each request can carry ``num_speculative_tokens + 1`` rows (base plus
+    drafts) on top of a full prefill chunk in a mixed verify step."""
     bound = _row_bound(
         _bound_config(configs),
         speculative=SimpleNamespace(num_speculative_tokens=8),
     )
 
-    assert bound == _MAX_BATCH_INPUT_TOKENS + 8 * _MAX_BATCH_SIZE
+    assert bound == _MAX_BATCH_INPUT_TOKENS + 9 * _MAX_BATCH_SIZE
 
 
 def test_an_unset_batch_size_falls_back_to_the_token_budget(
@@ -660,7 +661,7 @@ def test_an_unset_batch_size_falls_back_to_the_token_budget(
         max_batch_size=None,
     )
 
-    assert bound == 3 * _MAX_BATCH_INPUT_TOKENS
+    assert bound == 4 * _MAX_BATCH_INPUT_TOKENS
 
 
 def test_speculation_disabled_or_unresolved_adds_nothing(
@@ -706,7 +707,7 @@ def test_without_chunking_the_total_context_budget_bounds(
             enable_chunked_prefill=False,
             max_batch_total_tokens=total,
         )
-        == total + 8 * _MAX_BATCH_SIZE
+        == total + (8 + 1) * _MAX_BATCH_SIZE
     )
 
 

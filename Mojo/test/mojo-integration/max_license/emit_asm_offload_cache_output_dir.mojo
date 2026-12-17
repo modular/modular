@@ -27,7 +27,7 @@
 # RUN:   --target-triple x86_64-unknown-linux-gnu \
 # RUN:   --target-accelerator nvidia:sm_90a \
 # RUN:   -o %t/d1/out.s %s
-# RUN: test $(ls %t/d1/out_offload_dir_probe_kernel_*.ptx | wc -l) -eq 1
+# RUN: ls %t/d1/out_offload_dir_probe_kernel_*.ptx | count 1
 # RUN: touch %t/before_second_build
 
 # Replay it into another directory: d2 gets the file, d1 keeps the one it has.
@@ -35,8 +35,8 @@
 # RUN:   --target-triple x86_64-unknown-linux-gnu \
 # RUN:   --target-accelerator nvidia:sm_90a \
 # RUN:   -o %t/d2/out.s %s
-# RUN: test $(ls %t/d2/out_offload_dir_probe_kernel_*.ptx | wc -l) -eq 1
-# RUN: test -z "$(find %t/d1 -name '*.ptx' -newer %t/before_second_build)"
+# RUN: ls %t/d2/out_offload_dir_probe_kernel_*.ptx | count 1
+# RUN: find %t/d1 -name '*.ptx' -newer %t/before_second_build | count 0
 
 # Delete the file and build into the same directory again: it comes back.
 # RUN: rm %t/d2/out_offload_dir_probe_kernel_*.ptx
@@ -44,7 +44,7 @@
 # RUN:   --target-triple x86_64-unknown-linux-gnu \
 # RUN:   --target-accelerator nvidia:sm_90a \
 # RUN:   -o %t/d2/out.s %s
-# RUN: test $(ls %t/d2/out_offload_dir_probe_kernel_*.ptx | wc -l) -eq 1
+# RUN: ls %t/d2/out_offload_dir_probe_kernel_*.ptx | count 1
 
 from max.gpu.host import DeviceContext
 

@@ -341,6 +341,7 @@ def modular_py_test(
     toolchains.append(env_name)
     extra_data += [env_name]  # buildifier: disable=list-append
     extra_env |= {
+        "MODULAR_COMPILER_PLUGINS": "$(MODULAR_COMPILER_PLUGINS)",
         "MODULAR_DRIVER_PLUGINS": "$(MODULAR_DRIVER_PLUGINS)",
         "MODULAR_MOJO_MAX_COMPILERRT_PATH": "$(COMPILER_RT_PATH)",
         "MODULAR_MOJO_MAX_DRIVER_PATH": "$(MOJO_BINARY_PATH)",
@@ -387,9 +388,9 @@ def modular_py_test(
         ],
         direct = False,
         env = env_for_available_tools() | extra_env | env | {
-            "DEBUG_SRCS": ":".join(["$(location {})".format(src) for src in srcs]),
+            "DEBUG_SRCS": ":".join(["$(execpath {})".format(src) for src in srcs]),
             # TODO: This should be PYTHONINSPECT but that doesn't work. We're avoiding args so lldb works without --
-            "PYTHONSTARTUP": "$(location //bazel/internal:test_debug_shim.py)",
+            "PYTHONSTARTUP": "$(execpath //bazel/internal:test_debug_shim.py)",
         },
         srcs = srcs + ["//bazel/internal:test_debug_shim.py"],
         toolchains = toolchains,
@@ -476,7 +477,7 @@ def modular_py_test(
                 target_compatible_with = gpu_constraints + target_compatible_with + per_test_target_compatible_with.get(src, []),
                 tags = tags + get_resources_tags(test_name) + per_test_tags.get(src, []) + replay.tags,
                 imports = imports,
-                **kwargs
+                **kwargs,
             )
 
         native.test_suite(
@@ -536,7 +537,7 @@ def modular_py_test(
             target_compatible_with = gpu_constraints + target_compatible_with,
             tags = tags + get_resources_tags(name) + replay.tags,
             imports = imports,
-            **kwargs
+            **kwargs,
         )
 
     if "no-pydeps" not in tags:

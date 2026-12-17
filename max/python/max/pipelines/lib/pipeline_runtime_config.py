@@ -250,19 +250,10 @@ class PipelineRuntimeConfig(ConfigModel):
         default=False,
         description=(
             "When enabled, prioritizes token generation by batching it with "
-            "context encoding requests."
-        ),
-    )
-
-    enable_spec_decode_mixed_batches: bool = Field(
-        default=False,
-        description=(
-            "When enabled with speculative decoding, prefill requests are "
-            "batched into decode steps (implies in-flight batching) and the "
-            "decode rows keep verifying their draft tokens instead of "
-            "advancing draft-less. Architectures that do not declare "
-            "``supports_spec_decode_mixed_batches`` fall back to plain "
-            "in-flight batching."
+            "context encoding requests. With speculative decoding, decode "
+            "requests keep verifying their drafts on these mixed batches; "
+            "the Python engine refuses an architecture that does not "
+            "declare ``supports_spec_decode_mixed_batches``."
         ),
     )
 

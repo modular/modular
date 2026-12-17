@@ -28,7 +28,9 @@ from max.nn.kv_cache.cache_params import (
     MultiKVCacheParams,
     spec_decode_cache_slack,
 )
-from max.pipelines.architectures.deepseekV3.model_config import DeepseekV3Config
+from max.pipelines.architectures.deepseekV3_common.model_config import (
+    DeepseekV3Config,
+)
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
@@ -138,6 +140,9 @@ class DeepseekV3_2Config(DeepseekV3Config):
     indexer_types: list[str] = field(default_factory=list)
     # GLM-5.x sets indexer_rope_interleave=true.
     indexer_rope_interleave: bool = False
+    deterministic: bool = True
+    """Whether the indexers' top-k is deterministic, from
+    :attr:`~max.pipelines.MAXModelConfig.deterministic`."""
 
     kv_b_proj_dtype: DType | None = None
     """Storage dtype of ``kv_b_proj`` when it differs from the rest of the
@@ -331,5 +336,6 @@ class DeepseekV3_2Config(DeepseekV3Config):
             indexer_rope_interleave=getattr(
                 config, "indexer_rope_interleave", False
             ),
+            deterministic=model_config.deterministic,
             quantization_encoding=quantization_encoding,
         )

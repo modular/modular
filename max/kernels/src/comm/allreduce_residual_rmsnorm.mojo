@@ -86,7 +86,7 @@ from max.gpu.primitives import block
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from layout import (
@@ -189,6 +189,8 @@ def _allreduce_rmsnorm_fp8_kernel_warp_tiling[
     residual_origin: Origin,
     ResidualOutLayoutType: TensorLayout,
     residual_out_origin: MutOrigin,
+    InLayoutType: TensorLayout,
+    InEngine: TensorEngine,
     //,
     ngpus: Int,
     simd_width: Int,
@@ -204,7 +206,10 @@ def _allreduce_rmsnorm_fp8_kernel_warp_tiling[
     GammaEngine: TensorEngine,
     ScaleBufferEngine: TensorEngine,
 ](
-    src_ptrs: Array[ImmPointer[Scalar[in_dtype], ImmAnyOrigin], ngpus],
+    src_tensors: Array[
+        TileTensor[in_dtype, InLayoutType, ImmUntrackedOrigin, Engine=InEngine],
+        ngpus,
+    ],
     gamma: TileTensor[gamma_dtype, LayoutType, origin, Engine=GammaEngine],
     scale_buffer: TileTensor[
         mut=True,
@@ -290,13 +295,20 @@ def _allreduce_rmsnorm_fp8_kernel_warp_tiling[
         rank_sigs, rank_sigs[_my_rank], _my_rank
     )
 
+    comptime SrcPtr = type_of(src_tensors[0].unsafe_ptr())
+    var src_ptrs = Array[SrcPtr, ngpus](
+        fill_with_unrolled=lambda [i: Int]() -> SrcPtr: src_tensors[
+            i
+        ].unsafe_ptr()
+    )
+
     # Input pointers in global rank order on every rank, so every rank rounds
     # the reduced sum identically; see `_load_peers_rotated` for the load order.
     var ptrs = src_ptrs.copy()
     comptime if ngpus == 2:
         # Two terms sum to the same bits in either order, so keep the
         # round-robin order, which also balances the reads.
-        ptrs = Array[ImmPointer[Scalar[in_dtype], ImmAnyOrigin], ngpus](
+        ptrs = Array[SrcPtr, ngpus](
             fill_with_unrolled=lambda [i](): src_ptrs[(_my_rank + i) % ngpus]
         )
 
@@ -426,6 +438,8 @@ def _allreduce_rmsnorm_fp8_kernel_2stage[
     residual_origin: Origin,
     ResidualOutLayoutType: TensorLayout,
     residual_out_origin: MutOrigin,
+    InLayoutType: TensorLayout,
+    InEngine: TensorEngine,
     //,
     ngpus: Int,
     simd_width: Int,
@@ -441,7 +455,10 @@ def _allreduce_rmsnorm_fp8_kernel_2stage[
     GammaEngine: TensorEngine,
     ScaleBufferEngine: TensorEngine,
 ](
-    src_ptrs: Array[ImmPointer[Scalar[in_dtype], ImmAnyOrigin], ngpus],
+    src_tensors: Array[
+        TileTensor[in_dtype, InLayoutType, ImmUntrackedOrigin, Engine=InEngine],
+        ngpus,
+    ],
     gamma: TileTensor[gamma_dtype, LayoutType, origin, Engine=GammaEngine],
     scale_buffer: TileTensor[
         mut=True,
@@ -609,9 +626,11 @@ def _allreduce_rmsnorm_fp8_kernel_2stage[
             ).unsafe_bitcast[Scalar[in_dtype]]()
 
     # Round-robin P2P input pointers for NVLink load-balancing.
-    comptime PtrType = ImmPointer[Scalar[in_dtype], ImmAnyOrigin]
+    comptime PtrType = type_of(src_tensors[0].unsafe_ptr())
     var ptrs = Array[PtrType, ngpus](
-        fill_with_unrolled=lambda [i](): src_ptrs[(_my_rank + i) % ngpus]
+        fill_with_unrolled=lambda [i: Int]() -> PtrType: src_tensors[
+            (_my_rank + i) % ngpus
+        ].unsafe_ptr()
     )
 
     # The predecessor writes the input peers P2P-read below and the residual,
@@ -819,7 +838,9 @@ def _allreduce_rmsnorm_fp8_launch[
 ](
     rows: Int,
     cols: Int,
-    src_ptrs: Array[ImmPointer[Scalar[in_dtype], ImmAnyOrigin], ngpus],
+    src_tensors: Array[
+        TileTensor[in_dtype, _, ImmUntrackedOrigin, Engine=_], ngpus
+    ],
     output: TileTensor[mut=True, out_dtype, ...],
     gamma: TileTensor[...],
     epsilon: Float32,
@@ -878,6 +899,8 @@ def _allreduce_rmsnorm_fp8_launch[
         residual_origin=residual.T.origin,
         ResidualOutLayoutType=residual_output.T.LayoutType,
         residual_out_origin=residual_output.T.origin,
+        InLayoutType=type_of(src_tensors[0]).LayoutType,
+        InEngine=type_of(src_tensors[0]).Engine,
         ngpus=ngpus,
         simd_width=simd_width,
         threads_per_block=threads_per_block,
@@ -889,7 +912,7 @@ def _allreduce_rmsnorm_fp8_launch[
         ScaleBufferEngine=scale_output.Engine,
     ]
     ctx.enqueue_function[kernel](
-        src_ptrs,
+        src_tensors,
         gamma,
         scale_output,
         epsilon.cast[.float32](),
@@ -902,9 +925,11 @@ def _allreduce_rmsnorm_fp8_launch[
         residual,
         residual_output,
         output_fn,
-        grid_dim=grid_dim,
-        block_dim=block_dim,
-        attributes=pdl_launch_attributes(pdl_level),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            pdl_level=pdl_level,
+        ),
     )
 
 
@@ -921,7 +946,9 @@ def _allreduce_rmsnorm_fp8_launch_2stage[
 ](
     rows: Int,
     cols: Int,
-    src_ptrs: Array[ImmPointer[Scalar[in_dtype], ImmAnyOrigin], ngpus],
+    src_tensors: Array[
+        TileTensor[in_dtype, _, ImmUntrackedOrigin, Engine=_], ngpus
+    ],
     output: TileTensor[mut=True, out_dtype, ...],
     gamma: TileTensor[...],
     epsilon: Float32,
@@ -1036,6 +1063,8 @@ def _allreduce_rmsnorm_fp8_launch_2stage[
         residual_origin=residual.T.origin,
         ResidualOutLayoutType=residual_output.T.LayoutType,
         residual_out_origin=residual_output.T.origin,
+        InLayoutType=type_of(src_tensors[0]).LayoutType,
+        InEngine=type_of(src_tensors[0]).Engine,
         ngpus=ngpus,
         simd_width=simd_width,
         threads_per_block=threads_per_block,
@@ -1047,7 +1076,7 @@ def _allreduce_rmsnorm_fp8_launch_2stage[
         ScaleBufferEngine=scale_output.Engine,
     ]
     ctx.enqueue_function[kernel](
-        src_ptrs,
+        src_tensors,
         gamma,
         scale_output,
         epsilon.cast[.float32](),
@@ -1060,9 +1089,11 @@ def _allreduce_rmsnorm_fp8_launch_2stage[
         residual,
         residual_output,
         output_fn,
-        grid_dim=grid_dim,
-        block_dim=block_dim,
-        attributes=pdl_launch_attributes(pdl_level),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_dim,
+            block_dim=block_dim,
+            pdl_level=pdl_level,
+        ),
     )
 
 
@@ -1219,7 +1250,9 @@ def _launch_split_allreduce_rmsnorm[
 ](
     rows: Int,
     cols: Int,
-    src_ptrs: Array[ImmPointer[Scalar[in_dtype], ImmAnyOrigin], ngpus],
+    src_tensors: Array[
+        TileTensor[in_dtype, _, ImmUntrackedOrigin, Engine=_], ngpus
+    ],
     output_2d: TileTensor[mut=True, out_dtype, ...],
     gamma: TileTensor[in_dtype, ...],
     epsilon: Float32,
@@ -1240,12 +1273,6 @@ def _launch_split_allreduce_rmsnorm[
     back to staged copies, and the norm reads only local memory.
     """
     comptime quantize = out_dtype != in_dtype
-    # Construct TileTensor inputs for allreduce.
-    comptime _TT = type_of(TileTensor(src_ptrs[0], row_major(rows, cols)))
-    var input_buffers = Array[_TT, ngpus](
-        fill_with=lambda i: TileTensor(src_ptrs[i], row_major(rows, cols))
-    )
-
     var residual_2d = residual.reshape(row_major(rows, cols))
     var residual_output_2d = residual_output.reshape(row_major(rows, cols))
 
@@ -1313,7 +1340,7 @@ def _launch_split_allreduce_rmsnorm[
         )
 
     allreduce[ngpus=ngpus, pdl_level=pdl_level](
-        input_buffers,
+        src_tensors,
         residual_output.layout,
         add_epilogue,
         rank_sigs,
@@ -1409,7 +1436,9 @@ def _dispatch_fused_kernel[
 ](
     rows: Int,
     cols: Int,
-    src_ptrs: Array[ImmPointer[Scalar[in_dtype], ImmAnyOrigin], ngpus],
+    src_tensors: Array[
+        TileTensor[in_dtype, _, ImmUntrackedOrigin, Engine=_], ngpus
+    ],
     output_2d: TileTensor[mut=True, out_dtype, ...],
     gamma: TileTensor[...],
     epsilon: Float32,
@@ -1473,7 +1502,7 @@ def _dispatch_fused_kernel[
             ](
                 rows,
                 cols,
-                src_ptrs,
+                src_tensors,
                 output_2d,
                 _gamma_as_input_dtype[in_dtype](gamma),
                 epsilon,
@@ -1560,7 +1589,7 @@ def _dispatch_fused_kernel[
                 multiply_before_cast=multiply_before_cast,
             ](
                 my_rank,
-                src_ptrs[my_rank],
+                src_tensors[my_rank],
                 rebind[MutPointer[Scalar[in_dtype], MutAnyOrigin]](
                     output_2d.unsafe_ptr()
                 ),
@@ -1736,7 +1765,7 @@ def _dispatch_fused_kernel[
         ](
             rows,
             cols,
-            src_ptrs,
+            src_tensors,
             output_2d,
             gamma,
             epsilon,
@@ -1765,7 +1794,7 @@ def _dispatch_fused_kernel[
         ](
             rows,
             cols,
-            src_ptrs,
+            src_tensors,
             output_2d,
             gamma,
             epsilon,
@@ -1794,7 +1823,7 @@ def _dispatch_fused_kernel[
             ](
                 rows,
                 cols,
-                src_ptrs,
+                src_tensors,
                 output_2d,
                 _gamma_as_input_dtype[in_dtype](gamma),
                 epsilon,
@@ -1957,12 +1986,19 @@ def allreduce_rmsnorm[
     var cols = Int(input_buffers[0].dim[last_dim_idx]())
     var rows = in_num_elems // cols
 
-    # Extract raw pointers from TileTensors.
-    comptime PtrType = ImmPointer[Scalar[in_dtype], ImmAnyOrigin]
-    var src_ptrs = Array[PtrType, ngpus](
-        fill_with=lambda i: rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-            input_buffers[i].unsafe_ptr()
-        )
+    # Reshape through the engine so the view keeps whatever indirection the
+    # input storage carries (a stable address slot, for instance).
+    comptime In2D = type_of(
+        input_buffers[0]
+        .reshape(row_major(rows, cols))
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin]()
+    )
+    var src_tensors = Array[In2D, ngpus](
+        fill_with=lambda i: input_buffers[i]
+        .reshape(row_major(rows, cols))
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin]()
     )
 
     # Create internal 2D/1D TileTensor views for _dispatch_fused_kernel.
@@ -1979,7 +2015,7 @@ def allreduce_rmsnorm[
     ](
         rows,
         cols,
-        src_ptrs,
+        src_tensors,
         output_2d,
         gamma,
         epsilon,
@@ -2207,12 +2243,19 @@ def allreduce_residual_rmsnorm[
     var cols = Int(input_buffers[0].dim[last_dim_idx]())
     var rows = in_num_elems // cols
 
-    # Extract raw pointers from TileTensors.
-    comptime PtrType = ImmPointer[Scalar[in_dtype], ImmAnyOrigin]
-    var src_ptrs = Array[PtrType, ngpus](
-        fill_with=lambda i: rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-            input_buffers[i].unsafe_ptr()
-        )
+    # Reshape through the engine so the view keeps whatever indirection the
+    # input storage carries (a stable address slot, for instance).
+    comptime In2D = type_of(
+        input_buffers[0]
+        .reshape(row_major(rows, cols))
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin]()
+    )
+    var src_tensors = Array[In2D, ngpus](
+        fill_with=lambda i: input_buffers[i]
+        .reshape(row_major(rows, cols))
+        .as_imm()
+        .unsafe_origin_cast[ImmUntrackedOrigin]()
     )
 
     # Create internal 2D/1D TileTensor views for _dispatch_fused_kernel.
@@ -2242,7 +2285,7 @@ def allreduce_residual_rmsnorm[
     ](
         rows,
         cols,
-        src_ptrs,
+        src_tensors,
         output_2d,
         gamma,
         epsilon,

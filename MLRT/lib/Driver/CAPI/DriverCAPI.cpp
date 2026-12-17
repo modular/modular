@@ -31,6 +31,7 @@
 #include "MLRT/Driver/CAPI/DriverCAPIHandles.h"
 #include "MLRT/Driver/DeviceContext/ChunkedStagingRegion.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "Support/ErrorOr.h"
 
@@ -58,6 +59,7 @@ using M::Driver::Device;
 using M::Driver::DeviceBuffer;
 using M::Driver::DeviceBufferRef;
 using M::Driver::DeviceContext;
+using M::Driver::DeviceContextInternal;
 using M::Driver::DeviceContextRef;
 using M::Driver::DeviceEvent;
 using M::Driver::DeviceEventRef;
@@ -1368,7 +1370,7 @@ void releaseReservation(Reservation &res) {
     res.handles[i] = 0;
   }
   (void)device.vmmAddressFree(res.base, res.capacity);
-  device.memoryManager().returnCarveOut(res.committed);
+  DeviceContextInternal::memoryManager(device).returnCarveOut(res.committed);
   res.committed = 0;
 }
 
@@ -1397,7 +1399,7 @@ ErrorOr<size_t> commitPageSize(Device &dev) {
   if (granularity.isError())
     return granularity;
   const size_t gran = granularity.get();
-  const size_t page = dev.memoryManager().vmmPageSize();
+  const size_t page = DeviceContextInternal::memoryManager(dev).vmmPageSize();
   return page <= gran ? gran : (page + gran - 1) / gran * gran;
 }
 
@@ -1410,7 +1412,7 @@ ErrorOr<size_t> commitPageSize(Device &dev) {
 /// of memory.
 bool canCarveOut(DeviceContext &ctx) {
   return ctx.device().vmmSupported() && ctx.device().api() != Device::hipAPI &&
-         ctx.device().memoryManager().isVmmEnabled();
+         DeviceContextInternal::memoryManager(ctx.device()).isVmmEnabled();
 }
 
 /// Takes `bytes` from the budget of `ctx`'s device memory manager and releases
@@ -1426,10 +1428,11 @@ M_DriverStatus takeBudget(DeviceContext &ctx, size_t bytes, const char *what) {
   // free lists, not the manager's root, so the manager could not hand it
   // back. Return it and wait for the work that last used it.
   const bool flushed = ctx.flushIdleStreamViews();
-  if (ctx.freeList().deferCachedToParent() || flushed)
+  if (DeviceContextInternal::releaseCachedFrees(ctx) || flushed)
     if (M::ErrorOrSuccess synced = ctx.synchronize(); synced.isError())
       return fail(what, synced.getError());
-  if (M::ErrorOrSuccess carved = ctx.device().memoryManager().carveOut(bytes);
+  if (M::ErrorOrSuccess carved =
+          DeviceContextInternal::memoryManager(ctx.device()).carveOut(bytes);
       carved.isError())
     return fail(what, carved.getError(), M_DRIVER_OUT_OF_MEMORY);
   return M_DRIVER_OK;
@@ -1564,7 +1567,7 @@ M_DriverStatus M_DriverBufferCommit(const M_DriverBuffer *buffer,
       res->handles[i] = 0;
       res->committed -= gran;
     }
-    dev.memoryManager().returnCarveOut(newBytes);
+    DeviceContextInternal::memoryManager(dev).returnCarveOut(newBytes);
   };
   for (size_t i = first; i < end; ++i) {
     if (res->handles[i] != 0)
@@ -1633,7 +1636,7 @@ M_DriverStatus M_DriverBufferDecommit(const M_DriverBuffer *buffer,
     res->committed -= gran;
     released += gran;
   }
-  dev.memoryManager().returnCarveOut(released);
+  DeviceContextInternal::memoryManager(dev).returnCarveOut(released);
   return status == M_DRIVER_OK ? succeed() : status;
 #endif
 }
@@ -1665,7 +1668,7 @@ M_DriverStatus M_DriverDeviceAllocatorHeadroom(const M_DriverDevice *device,
     return fail(M_DRIVER_NOT_SUPPORTED,
                 "M_DriverDeviceAllocatorHeadroom: the device's memory manager "
                 "has no VMM arena that hands memory back (HIP's does not)");
-  *out = ctx.device().memoryManager().carvableBytes();
+  *out = DeviceContextInternal::memoryManager(ctx.device()).carvableBytes();
   return succeed();
 #endif
 }

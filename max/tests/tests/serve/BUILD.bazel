@@ -22,6 +22,9 @@ modular_py_test(
         "MAX_SERVE_TESTDATA": "max/tests/tests/serve/testdata",
     },
     imports = ["../.."],
+    per_test_shard_count = {
+        "test_openai_routes.py": 4,
+    },
     per_test_tags = {
         "test_otel_config.py": ["requires-network"],
         "test_reset_prefix_cache.py": ["external-exclusive"],
@@ -40,6 +43,7 @@ modular_py_test(
     }),
     deps = [
         "//max/python/max:_core",
+        "//max/python/max/driver",
         "//max/python/max/pipelines/architectures/hy_v4",
         "//max/python/max/pipelines/architectures/kimik2_5",
         "//max/python/max/pipelines/architectures/qwen3_5",

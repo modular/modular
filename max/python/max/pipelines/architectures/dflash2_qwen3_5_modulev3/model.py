@@ -40,8 +40,8 @@ from typing_extensions import Self
 
 from .dflash2_qwen3_5 import DFlash2Qwen3_5
 from .model_config import (
-    DRAFT_SLIDING_WINDOW,
     DFlash2Qwen3_5Config,
+    draft_cache_window,
     draft_head_dim,
 )
 
@@ -79,11 +79,12 @@ class DFlash2Qwen3_5DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
         kv_cache_config: KVCacheConfig,
         cache_dtype: DType,
     ) -> KVCacheParams:
-        """Returns the draft's windowed KV leaf, from its own geometry.
+        """Returns the draft's KV leaf, from its own geometry.
 
         Its dtype and window differ from the target's leaf. The drafter's
-        mask never reaches further back than :data:`DRAFT_SLIDING_WINDOW`, so
-        the leaf costs a per-slot constant.
+        mask never reaches further back than the window
+        :func:`draft_cache_window` returns, so a windowed leaf costs a
+        per-slot constant.
         """
         del cache_dtype
         return kv_cache_config.to_params(
@@ -97,7 +98,7 @@ class DFlash2Qwen3_5DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
             num_layers=huggingface_config.num_hidden_layers,
             devices=devices,
             data_parallel_degree=pipeline_config.model.data_parallel_degree,
-            window_size=DRAFT_SLIDING_WINDOW,
+            window_size=draft_cache_window(huggingface_config),
         )
 
 

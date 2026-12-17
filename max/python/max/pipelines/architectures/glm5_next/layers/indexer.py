@@ -148,6 +148,11 @@ class _Pooling:
     k_norm_epsilon: float | None = None
     """The key norm's epsilon when the k-pool kernels norm the keys, so
     ``select_pooled`` takes raw ones; ``None`` when the keys arrive normed."""
+    deterministic: bool = True
+    """Whether the selected pools, and their column order, repeat from one
+    launch to the next. Otherwise they follow the order the kernel's threads
+    finish in, so the sparse MLA reduces over them differently each launch
+    and greedy decode stops reproducing."""
 
 
 def select_pooled(
@@ -240,12 +245,7 @@ def select_pooled(
         # pools after it, which the sparse attention's causal mask discards.
         MHAMaskVariant.CAUSAL_MASK,
         kpool=kpool,
-        # By default the selection's column order, and which pools survive a
-        # tie at the cut-off, follow the order the kernel's threads finish in,
-        # so the sparse MLA reduces over them differently each launch and
-        # greedy decode stops reproducing. Mistral-Large-4 sets this for the
-        # same reason.
-        deterministic=True,
+        deterministic=p.deterministic,
     )
     return mla_kpool_expand_topk(
         pool_ids,
@@ -280,6 +280,7 @@ class PooledIndexer(Module[..., Tensor]):
             )
         self.pools_selected = config.index_topk // self.kpool
         self.quant_config = indexer_act_quant_config(quant_config)
+        self.deterministic = config.deterministic
 
         # The whole indexer is BF16 in this checkpoint.
         self.wq_b = QuantizedLinear(
@@ -341,6 +342,7 @@ class PooledIndexer(Module[..., Tensor]):
             always_select_tail=self.always_select_tail,
             quant_config=self.quant_config,
             k_norm_epsilon=self.k_norm.eps if norm_in_kpool else None,
+            deterministic=self.deterministic,
         )
         # Under tensor parallelism every device selects the same positions
         # from its own copy of the cache and ring; a data-parallel replica

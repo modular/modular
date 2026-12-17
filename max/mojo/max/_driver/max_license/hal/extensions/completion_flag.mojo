@@ -87,76 +87,18 @@ struct FlagConditionSet(Equatable, TrivialRegisterPassable):
         return (self.mask & cond.bit()) != 0
 
 
-trait CompletionFlagV1(TrivialRegisterPassable):
-    """A 64-bit flag the host signals and a queue waits on.
+struct RawPluginCompletionFlag(HALSymbolGroup):
+    """The `completion_flag` group of `M_driver_flag.h` (CUDA, HIP, Metal).
 
-    A flag starts at 0 and never decreases without a reset. A wait with a
-    condition the plugin doesn't report fails with `STATUS_UNSUPPORTED`.
+    A flag is a 64-bit value the host signals and a queue waits on. It starts
+    at 0 and never decreases without a reset. A wait with a condition the
+    plugin doesn't report fails with `STATUS_UNSUPPORTED`.
+
+    A vendor set that lists this group also declares its comptime
+    `FlagConditions` (GEQ at minimum) for `comptime assert` checks.
+    `conditions()` reports the loaded plugin's fixed set, which can differ
+    for an out-of-tree plugin.
     """
-
-    # Status messages are driver-scoped, hence the `RawDriver` argument.
-    def create(
-        self, driver: RawDriver, context: ContextHandle
-    ) raises HALError -> FlagHandle:
-        ...
-
-    def destroy(
-        self, driver: RawDriver, context: ContextHandle, flag: FlagHandle
-    ) raises HALError:
-        ...
-
-    def signal(
-        self, driver: RawDriver, flag: FlagHandle, value: UInt64
-    ) raises HALError:
-        """Sets `flag` to `value` from the host, releasing satisfied waits.
-
-        Args:
-            driver: The driver, for status messages.
-            flag: The flag to signal.
-            value: The new value. Keep it below 2^63: HIP compares flag values
-                as signed.
-
-        Raises:
-            If the plugin rejects the signal.
-        """
-        ...
-
-    def load(
-        self, driver: RawDriver, flag: FlagHandle
-    ) raises HALError -> UInt64:
-        ...
-
-    def conditions(
-        self, driver: RawDriver, device: DeviceHandle
-    ) raises HALError -> FlagConditionSet:
-        ...
-
-    def wait(
-        self,
-        driver: RawDriver,
-        queue: QueueHandle,
-        flag: FlagHandle,
-        value: UInt64,
-        cond: FlagCondition,
-    ) raises HALError:
-        """Makes later work on `queue` wait until `flag` meets `cond`.
-
-        Args:
-            driver: The driver, for status messages.
-            queue: The queue that waits.
-            flag: The flag to test.
-            value: The target. Keep it below 2^63: HIP compares flag values as
-                signed.
-            cond: The comparison, one the plugin reports.
-
-        Raises:
-            If the plugin refuses the wait.
-        """
-        ...
-
-
-struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
-    """Core entry points of `M_driver_flag.h`, shared by CUDA, HIP and Metal."""
 
     comptime manifest_group = "completion_flag"
     comptime manifest_required = False
@@ -205,29 +147,56 @@ struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
         required=True,
     ]
 
-    def create(
-        self, driver: RawDriver, context: ContextHandle
+    # `create`, `destroy` and `conditions` take origin-carrying handles, so
+    # the context or device they belong to stays alive across each call.
+    # Status messages are driver-scoped, hence the `RawDriver` argument.
+    def create[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
     ) raises HALError -> FlagHandle:
+        """Creates a flag, initialized to 0, that `context` owns."""
         var flag = MaybeUninit[FlagHandle]()
         raise_on_error(
             driver,
-            self.flag_create.get()(context, OutParam[FlagHandle](to=flag)),
+            self.flag_create.get()(
+                rebind[ContextHandle](context), OutParam[FlagHandle](to=flag)
+            ),
             "create completion flag",
         )
         return flag.unsafe_assume_init()
 
-    def destroy(
-        self, driver: RawDriver, context: ContextHandle, flag: FlagHandle
+    def destroy[
+        context_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        context: Pointer[ContextHandle.T, context_origin],
+        flag: FlagHandle,
     ) raises HALError:
+        """Destroys `flag`, which `context` created."""
         raise_on_error(
             driver,
-            self.flag_destroy.get()(context, flag),
+            self.flag_destroy.get()(rebind[ContextHandle](context), flag),
             "destroy completion flag",
         )
 
     def signal(
         self, driver: RawDriver, flag: FlagHandle, value: UInt64
     ) raises HALError:
+        """Sets `flag` to `value` from the host, releasing satisfied waits.
+
+        Args:
+            driver: The driver, for status messages.
+            flag: The flag to signal.
+            value: The new value. Keep it below 2^63: HIP compares flag values
+                as signed.
+
+        Raises:
+            If the plugin rejects the signal.
+        """
         raise_on_error(
             driver,
             self.flag_signal.get()(flag, value),
@@ -237,6 +206,7 @@ struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
     def load(
         self, driver: RawDriver, flag: FlagHandle
     ) raises HALError -> UInt64:
+        """Returns `flag`'s current value."""
         var value = MaybeUninit[UInt64]()
         raise_on_error(
             driver,
@@ -245,13 +215,20 @@ struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
         )
         return value.unsafe_assume_init()
 
-    def conditions(
-        self, driver: RawDriver, device: DeviceHandle
+    def conditions[
+        device_origin: ImmOrigin, //
+    ](
+        self,
+        driver: RawDriver,
+        device: Pointer[DeviceHandle.T, device_origin],
     ) raises HALError -> FlagConditionSet:
+        """Returns the wait conditions the loaded plugin supports."""
         var mask = MaybeUninit[UInt32]()
         raise_on_error(
             driver,
-            self.flag_conditions.get()(device, OutParam[UInt32](to=mask)),
+            self.flag_conditions.get()(
+                rebind[DeviceHandle](device), OutParam[UInt32](to=mask)
+            ),
             "query completion flag conditions",
         )
         return FlagConditionSet(mask=mask.unsafe_assume_init())
@@ -264,6 +241,19 @@ struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
         value: UInt64,
         cond: FlagCondition,
     ) raises HALError:
+        """Makes later work on `queue` wait until `flag` meets `cond`.
+
+        Args:
+            driver: The driver, for status messages.
+            queue: The queue that waits.
+            flag: The flag to test.
+            value: The target. Keep it below 2^63: HIP compares flag values as
+                signed.
+            cond: The comparison, one the plugin reports.
+
+        Raises:
+            If the plugin refuses the wait.
+        """
         raise_on_error(
             driver,
             self.queue_wait_flag.get()(queue, flag, value, cond.bit()),
@@ -271,8 +261,18 @@ struct RawPluginCompletionFlag(CompletionFlagV1, HALSymbolGroup):
         )
 
 
-trait CompletionFlagResetV1(TrivialRegisterPassable):
-    """Resets a flag to 0 in place."""
+struct RawPluginCompletionFlagReset(HALSymbolGroup):
+    """The `completion_flag_reset` group: `M_driver_flag_reset` (CUDA, HIP,
+    Metal)."""
+
+    comptime manifest_group = "completion_flag_reset"
+    comptime manifest_required = False
+
+    var flag_reset: HALFunction[
+        "M_driver_flag_reset",
+        def(flag: FlagHandle) thin abi(.c) -> PluginResultCode,
+        required=True,
+    ]
 
     def reset(self, driver: RawDriver, flag: FlagHandle) raises HALError:
         """Sets `flag` back to 0, keeping its handle.
@@ -287,11 +287,25 @@ trait CompletionFlagResetV1(TrivialRegisterPassable):
         Raises:
             If the plugin fails.
         """
-        ...
+        raise_on_error(
+            driver, self.flag_reset.get()(flag), "reset completion flag"
+        )
 
 
-trait CompletionFlagAddressV1(TrivialRegisterPassable):
-    """Exposes a flag's device-visible 64-bit slot."""
+struct RawPluginCompletionFlagAddress(HALSymbolGroup):
+    """The `completion_flag_address` group: `M_driver_flag_device_address`
+    (CUDA, HIP)."""
+
+    comptime manifest_group = "completion_flag_address"
+    comptime manifest_required = False
+
+    var flag_device_address: HALFunction[
+        "M_driver_flag_device_address",
+        def(
+            flag: FlagHandle, out_address: OutParam[UInt64, _]
+        ) thin abi(.c) -> PluginResultCode,
+        required=True,
+    ]
 
     def device_address(
         self, driver: RawDriver, flag: FlagHandle
@@ -308,44 +322,6 @@ trait CompletionFlagAddressV1(TrivialRegisterPassable):
         Raises:
             If the plugin fails.
         """
-        ...
-
-
-struct RawPluginCompletionFlagReset(CompletionFlagResetV1, HALSymbolGroup):
-    """`M_driver_flag_reset` (CUDA, HIP, Metal)."""
-
-    comptime manifest_group = "completion_flag_reset"
-    comptime manifest_required = False
-
-    var flag_reset: HALFunction[
-        "M_driver_flag_reset",
-        def(flag: FlagHandle) thin abi(.c) -> PluginResultCode,
-        required=True,
-    ]
-
-    def reset(self, driver: RawDriver, flag: FlagHandle) raises HALError:
-        raise_on_error(
-            driver, self.flag_reset.get()(flag), "reset completion flag"
-        )
-
-
-struct RawPluginCompletionFlagAddress(CompletionFlagAddressV1, HALSymbolGroup):
-    """`M_driver_flag_device_address` (CUDA, HIP)."""
-
-    comptime manifest_group = "completion_flag_address"
-    comptime manifest_required = False
-
-    var flag_device_address: HALFunction[
-        "M_driver_flag_device_address",
-        def(
-            flag: FlagHandle, out_address: OutParam[UInt64, _]
-        ) thin abi(.c) -> PluginResultCode,
-        required=True,
-    ]
-
-    def device_address(
-        self, driver: RawDriver, flag: FlagHandle
-    ) raises HALError -> UInt64:
         var address = MaybeUninit[UInt64]()
         raise_on_error(
             driver,

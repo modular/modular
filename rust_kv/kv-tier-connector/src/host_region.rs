@@ -78,6 +78,20 @@ impl HostRegion {
         })
     }
 
+    /// Byte offset of the chunk that holds `offset`.
+    #[must_use]
+    pub fn offset_in_chunk(&self, offset: usize) -> usize {
+        offset % self.chunk_bytes
+    }
+
+    /// Bytes left in the chunk that holds `offset`. A coalesced run must fit
+    /// inside one chunk, because [`Self::addr`] refuses a span that crosses a
+    /// boundary.
+    #[must_use]
+    pub fn room_from(&self, offset: usize) -> usize {
+        self.chunk_bytes - offset % self.chunk_bytes
+    }
+
     /// The host address of region byte `offset`, the start of a `len`-byte
     /// span that must not cross a chunk boundary.
     ///

@@ -54,6 +54,7 @@ const char *KGEN::getUserSyntax(ArgConvention convention) {
   case ArgConvention::OwnedMem:
   case ArgConvention::PackOwnedMem:
     return "var";
+  case ArgConvention::DeinitReg:
   case ArgConvention::DeinitMem:
     return "deinit";
   case ArgConvention::Mut:
@@ -98,6 +99,7 @@ void KGENDialect::registerTypes() {
   registerMnemonicType<ParamListType>();
   registerMnemonicType<TargetType>();
   registerMnemonicType<BuildInfoType>();
+  registerMnemonicType<AnyFnPtrType>();
   registerMnemonicType<StructType>();
   registerMnemonicType<StructInstanceType>();
   registerMnemonicType<TypeValueType>();
@@ -743,6 +745,13 @@ bool FuncType::isAnyVarArg(size_t index) {
 
 bool FuncType::isPosVarArg(size_t index) {
   return getArgListAttrs().isPosVarArg(index);
+}
+
+std::optional<size_t> FuncType::findPosVarArgIndex() {
+  for (size_t i = 0, e = getNumArguments(); i != e; ++i)
+    if (isPosVarArg(i))
+      return i;
+  return std::nullopt;
 }
 
 /// For a PosVarArg/PackVarArg, return the declared ArgConvention of the
@@ -2607,12 +2616,16 @@ std::optional<int64_t> SIMDType::getTypeSize(TargetInfoAttr target) const {
 }
 
 std::optional<int64_t> SIMDType::getTypeAlign(TargetInfoAttr target) const {
-  // FIXME: this is inconsistent with the alignment after lowering to LLVM.
-  // e.g., Scalar<Int256> will have 32 byte alignment, but i256 in llvm has 16
-  // bytes alignment, this seems fine as the KGEN alignment is larger, but we
-  // could end up allocating a larger-than-necessary heap memory. Besides, it
-  // also cause value mismatch between `sizeof[T]()` and
-  // `unsafe_pointer[T] + 1 - unsafe_pointer[T]`.
+  // The alignment of SIMD is the size rounded up to a power of two, on all
+  // targets. Note that depending on the underlying LLVM target, this could end
+  // up more than the required LLVM ABI alignment of the lowered type:
+  //
+  //   !kgen.simd<si64> has size_of = 8, align_of = 8
+  //
+  // When lowered to LLVM that type would end up as i64. The LLVM data layout
+  // *may* only require i64 to align to 4 bytes (e.g., if it were the default
+  // data layout of i64:32:64). We must carry the KGEN alignment through the IR
+  // regardless to preserve semantics.
   if (std::optional<int64_t> size = getTypeSize(target))
     return std::max((int64_t)llvm::PowerOf2Ceil(*size), (int64_t)1);
   return {};

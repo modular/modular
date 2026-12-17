@@ -75,7 +75,6 @@ static std::optional<VariantInfo> parseVariantInfo(ValueObjectSP valobj) {
     return {};
 
   // `_DefaultVariantStorage` has `_impl: !kgen.variant<...>`.
-  // `_NichedOptionalStorage` has no `_impl`; fall through gracefully.
   ValueObjectSP impl = storage->GetChildMemberWithName("_impl");
   if (!impl || !impl->GetError().Success())
     return {};
@@ -216,44 +215,53 @@ static void appendPayloadIfPresent(ValueObject &activeValue,
 bool M::KGEN::Mojo::mojoOptionalSummaryProvider(ValueObject &valobj,
                                                 Stream &stream,
                                                 TypeSummaryOptions options) {
-  // Optional[T] stores `_value: Variant[_NoneType, T]`.
-  // Discriminant 0 = _NoneType (None), discriminant 1 = T (Some value).
+  // For most `T`, Optional[T] stores `_storage: _TaggedOptionalStorage[T]`:
+  //   `_payload`: the element's bytes; its only child is the lowered `T`.
+  //   `_tag`:     `!kgen.scalar<ui8>`, 0 = None and 1 = Some.
   //
-  // Note: Optional[T] where T is UnsafeNicheable uses _NichedOptionalStorage,
-  // which has no `_impl` field. parseVariantInfo returns {} in that case, so
-  // this formatter falls back to LLDB's default display for those types (e.g.
-  // Optional[Pointer[T]]). See _NichedOptionalStorage in variant.mojo.
+  // An `UnsafeNicheable` `T` (e.g. `String` or `Pointer[T]`) uses
+  // `_NichedOptionalStorage`, which has no `_tag` because the element's own
+  // bits encode None. This formatter returns false for those types, so LLDB
+  // shows its default display. See `_TaggedOptionalStorage` in optional.mojo.
   ValueObjectSP obj = valobj.GetNonSyntheticValue();
   if (!obj)
     return false;
 
-  ValueObjectSP innerVariant = nonSyntheticChild(*obj, "_value");
-  if (!innerVariant)
+  ValueObjectSP storage = nonSyntheticChild(*obj, "_storage");
+  if (!storage)
     return false;
 
-  auto info = parseVariantInfo(innerVariant);
-  if (!info)
+  ValueObjectSP tag =
+      unwrapToScalarOrPointer(nonSyntheticChild(*storage, "_tag"));
+  if (!tag)
     return false;
 
-  if (info->discriminant == 0) {
+  bool ok = false;
+  uint64_t tagValue = tag->GetValueAsUnsigned(0, &ok);
+  if (!ok)
+    return false;
+
+  if (tagValue == 0) {
     stream << "None";
     return true;
   }
 
-  // Defensive: Optional is a 2-arm Variant; discriminant 0 is handled above,
-  // so discriminant must be 1 here. Guard against misapplication to other
-  // types.
-  if (info->discriminant != 1)
+  // Any other tag means the memory is not an initialized Optional.
+  if (tagValue != 1)
     return false;
 
-  // Emit `Some` without `(...)` when there is nothing safe to put inside:
-  // either the union child was not exposed to LLDB (activeValue is null) or
-  // the payload decoded to an empty string.
+  // Emit `Some` without `(...)` when the payload is not exposed to LLDB or
+  // decodes to an empty string.
   stream << "Some";
 
-  if (info->activeValue)
-    appendPayloadIfPresent(*info->activeValue, info->typeNames[1].fullName,
-                           options, stream);
+  ValueObjectSP payload = nonSyntheticChild(*storage, "_payload");
+  if (!payload)
+    return true;
+  // No type name is passed: `String`, the only type with its own decoder in
+  // `renderActivePayload`, is niche-optimized and never reaches this path.
+  ValueObjectSP element = payload->GetChildAtIndex(0);
+  if (element && element->GetError().Success())
+    appendPayloadIfPresent(*element, /*activeFQN=*/"", options, stream);
   return true;
 }
 

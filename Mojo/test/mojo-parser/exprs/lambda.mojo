@@ -168,7 +168,7 @@ def withMutArg():
 # // -----
 
 # CHECK: lit.fn @"{{.*}}`lambda_0(
-# CHECK-SAME: %x: !lit.ref<{{.*}}> owned_in_mem) -> {{.*}}
+# CHECK-SAME: %x: !Int owned) -> {{.*}}
 
 
 def withVarArg():
@@ -357,4 +357,27 @@ def typedDecay() -> Int:
 
 def paramBound[N: Int]() -> Int:
     var f: def(x: Int) thin -> Int = lambda (x: Int) -> Int: x + N
+    return f(1)
+
+
+# // -----
+
+# COM: An elided return type is inferred by emitting the body speculatively. A
+# COM: lambda nested in that body must not break the enclosing function's
+# COM: symbol table. The outer lambda infers `Int` from `take`, and the inner
+# COM: closure that it actually builds is scoped under it.
+
+# CHECK-LABEL: lit.fn @"nestedInElidedReturn()"
+# CHECK: lit.call_indirect
+# CHECK: lit.fn @"{{.*}}`lambda_0(::SIMD[DType.int, 1]){{.*}}"(%x: !Int) -> !alias_Int1
+# CHECK: lit.call @{{.*}}`lambda_0(::SIMD[DType.int, 1])::`lambda_2::__storage"::@"__init__(::SIMD[DType.int, 1])"
+# CHECK: lit.call @{{.*}}::@"take[
+
+
+def take[F: def(Int) -> Int](f: F) -> Int:
+    return f(1)
+
+
+def nestedInElidedReturn() -> Int:
+    var f = lambda (x: Int): take(lambda (z: Int) -> Int: z + x)
     return f(1)

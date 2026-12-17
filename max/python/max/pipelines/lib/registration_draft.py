@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import logging
 import types
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -30,8 +31,9 @@ from typing import (
 )
 
 from max import functional as F
+from max.driver import Buffer
 from max.dtype import DType
-from max.graph import DeviceRef
+from max.graph import DeviceRef, DimLike, Shape
 from max.graph.weights import WeightData
 from max.nn import Linear
 from max.nn import Module as ModuleV3
@@ -53,7 +55,7 @@ from max.pipelines.speculative import (
     validate_draft_state_dict,
 )
 from max.tensor import Tensor, default_device, default_dtype
-from max.tensor.sharding import DeviceMesh
+from max.tensor.sharding import DeviceMapping, DeviceMesh
 from transformers import AutoConfig
 
 from .arch_lookup import ARCH_LOOKUP, SupportedArchitecture
@@ -88,10 +90,11 @@ __all__ = [
     "draft_context_kv_params",
     "draft_context_pipeline_model",
     "method_has_separate_checkpoint_drafter",
-    "method_requires_checkpoint_width",
     "method_state_pool_dtype",
     "registered_draft",
 ]
+
+_logger = logging.getLogger("max.pipelines")
 
 _ModuleT = TypeVar("_ModuleT")
 _ConfigT = TypeVar("_ConfigT")
@@ -215,13 +218,16 @@ class _ContextStage(ModuleV3[..., None]):
         self.projection = projection
         self.columns = columns
 
-    def terms(self, captures: Tensor) -> Tensor:
-        """Returns the terms of the stage's taps, from their joined captures."""
+    def _weight(self) -> Tensor:
         found: object = self.draft
         for name in (*self.projection.split("."), "weight"):
             found = getattr(found, name)
         assert isinstance(found, Tensor)
-        weight = found
+        return found
+
+    def terms(self, captures: Tensor) -> Tensor:
+        """Returns the terms of the stage's taps, from their joined captures."""
+        weight = self._weight()
         width = int(weight.shape[0])
         if self.columns != tuple(range(int(weight.shape[1]) // width)):
             weight = F.concat(
@@ -229,6 +235,19 @@ class _ContextStage(ModuleV3[..., None]):
                 axis=1,
             )
         return captures.to(weight.mapping) @ weight.T
+
+    def zeros(self, rows: DimLike) -> Tensor:
+        """Returns a running sum of ``rows`` rows of zeros.
+
+        A first stage that holds no tap hands it on, so that every cut carries
+        the same tensors. It has the dtype and width of the stage's terms.
+        """
+        weight = self._weight()
+        return F.zeros(
+            (rows, int(weight.shape[0])),
+            dtype=weight.dtype,
+            device=DeviceMapping.replicated(weight.mesh),
+        )
 
     def write(
         self, context: Tensor, kv: object, input_row_offsets: Tensor
@@ -262,13 +281,18 @@ class DraftRegistration(Generic[_ModuleT, _ConfigT]):
     layers it captures for them."""
     shared_modules: tuple[Literal["embed_tokens", "lm_head"], ...] = ()
     optional_weights: frozenset[str] = frozenset()
-    drafter_export: Callable[[ModelLoadContext, _ConfigT], object] | None = None
-    """Describes what the graph bakes in of the draft, for an export's
-    sidecar."""
     context_projection: str | None = None
     """The name of the draft module's projection without bias over the joined
     taps. ``None`` means that the draft writes no context on pipeline stages.
     A draft that sets it implements :class:`WritesContext`."""
+
+    zeros_without_weights: bool = False
+    """Whether a checkpoint that ships none of the draft's own weights loads
+    a ModuleV3 draft as zeros, in each parameter's dtype and shape.
+
+    The verify then rejects every draft, so the output is the target's. The
+    draft names no checkpoint weights, so an export refuses it.
+    """
 
     strict_weights: bool = True
     """Rejects unexpected owned checkpoint weights as well as missing ones.
@@ -288,9 +312,6 @@ class DraftRegistration(Generic[_ModuleT, _ConfigT]):
     ) = None
     """Returns the draft's proposer, given the target's top-level config
     beside its text config. Mutually exclusive with ``create_proposer``."""
-
-    export_requires_checkpoint_width: bool = False
-    """Whether the draft refuses any export width but its checkpoint's."""
 
     registered_only: bool = False
     """Whether only this registration serves the draft's method, which then
@@ -369,21 +390,6 @@ def registered_draft(
     return drafts[0] if drafts else None
 
 
-def method_requires_checkpoint_width(
-    method: SpeculativeMethod | None,
-) -> bool:
-    """Returns whether ``method`` has a checkpoint-width draft registered.
-
-    A registry walk alone: no target architecture resolves, so no
-    checkpoint read pays for it. Methods with no such registration cannot
-    pair a checkpoint-width draft, whatever their target.
-    """
-    return any(
-        draft.export_requires_checkpoint_width
-        for draft in _method_drafts(method)
-    )
-
-
 def method_has_separate_checkpoint_drafter(
     method: SpeculativeMethod | None,
 ) -> bool:
@@ -411,6 +417,39 @@ def method_state_pool_dtype(method: SpeculativeMethod | None) -> DType | None:
     return next(iter(dtypes), None)
 
 
+def _owned(
+    registration: DraftRegistration[Any, Any],
+    state_dict: Mapping[str, WeightData],
+) -> dict[str, WeightData]:
+    """Returns the checkpoint weights that the draft owns.
+
+    They are all but those of the target's modules that it shares.
+    """
+    shared = tuple(f"{name}." for name in registration.shared_modules)
+    return {
+        name: value
+        for name, value in state_dict.items()
+        if not name.startswith(shared)
+    }
+
+
+def _zero_weights(module: ModuleV3[..., Any]) -> dict[str, WeightData]:
+    """Returns zeros for each of ``module``'s parameters.
+
+    Each takes its parameter's dtype and shape.
+    """
+    weights = {}
+    for name, parameter in module.parameters:
+        shape = [int(d) for d in parameter.shape]
+        weights[name] = WeightData(
+            Buffer.zeros(shape=shape, dtype=parameter.dtype),
+            name,
+            parameter.dtype,
+            Shape(shape),
+        )
+    return weights
+
+
 @dataclass
 class RegisteredDraftBuilder:
     """Constructs a registered draft without a pipeline model.
@@ -422,6 +461,7 @@ class RegisteredDraftBuilder:
 
     architecture: SupportedArchitecture
     _weights: dict[str, Any] = field(default_factory=dict, init=False)
+    _zeros: bool = field(default=False, init=False)
 
     def build_module(
         self, context: ModelLoadContext
@@ -431,7 +471,8 @@ class RegisteredDraftBuilder:
         Raises:
             ValueError: If the requested method differs from the
                 registration, or the checkpoint lacks a weight the draft
-                owns, or strict loading finds unexpected owned weights.
+                owns, or strict loading finds unexpected owned weights, or
+                an export would take a draft of zeros.
         """
         registration = self.architecture.draft
         assert registration is not None
@@ -455,7 +496,18 @@ class RegisteredDraftBuilder:
             mesh = device_mesh(
                 devices, pipeline_config.model.data_parallel_degree
             )
-        return self._construct(state_dict, config, mesh), config
+        zeros = (
+            mesh is not None
+            and registration.zeros_without_weights
+            and not _owned(registration, state_dict)
+        )
+        if zeros and pipeline_config.artifact_export:
+            raise ValueError(
+                f"Exporting {self.architecture.name} needs a checkpoint that"
+                " ships its weights: an artifact names only a checkpoint's"
+                " weights, so an engine can't rebuild a draft of zeros."
+            )
+        return self._construct(state_dict, config, mesh, zeros=zeros), config
 
     def _configured(
         self, context: ModelLoadContext
@@ -479,17 +531,18 @@ class RegisteredDraftBuilder:
         state_dict: Mapping[str, WeightData],
         config: object,
         mesh: DeviceMesh | None,
+        *,
+        zeros: bool = False,
     ) -> GraphApiModule | ModuleV3[..., Any]:
-        """Constructs the registered module and checks the weights it owns."""
+        """Constructs the registered module and checks its own weights.
+
+        With ``zeros``, a ModuleV3 module takes zeros for them.
+        """
         registration = self.architecture.draft
         assert registration is not None
         module_cls = self.architecture.modules[GraphRole.DRAFT]
         shared = tuple(f"{name}." for name in registration.shared_modules)
-        owned = {
-            name: value
-            for name, value in state_dict.items()
-            if not name.startswith(shared)
-        }
+        owned = _owned(registration, state_dict)
         module: GraphApiModule | ModuleV3[..., Any]
         if issubclass(module_cls, GraphApiModule):
             # validate_draft_state_dict checks what the draft owns: shared
@@ -503,7 +556,17 @@ class RegisteredDraftBuilder:
             with F.lazy():
                 module = construct_module(module_cls, config, mesh)
             names = [name for name, _ in module.parameters]
+            if zeros:
+                owned = _owned(registration, _zero_weights(module))
+                _logger.warning(
+                    "The checkpoint ships none of the %s draft's weights:"
+                    " %d zero weights stand in, so the verify rejects its"
+                    " drafts and the output is the target's.",
+                    self.architecture.name,
+                    len(owned),
+                )
             self._weights = _cast_to_parameter_dtypes(module, owned)
+            self._zeros = zeros
         if registration.strict_weights:
             unexpected = set(owned) - set(names)
             if unexpected:
@@ -517,7 +580,7 @@ class RegisteredDraftBuilder:
                 if name not in registration.optional_weights
                 or name in state_dict
             ),
-            state_dict.keys(),
+            state_dict.keys() | owned.keys(),
             DraftAliases(always=shared),
         )
         return module
@@ -594,9 +657,10 @@ class RegisteredDraftBuilder:
 
         Empty unless its checkpoint loads through rules, which then name the
         draft's own weights and leave out those it shares with its target.
+        Empty for a draft of zeros, whose checkpoint names none of them.
         """
         del config
-        if not isinstance(context.adapter, WeightTransform):
+        if self._zeros or not isinstance(context.adapter, WeightTransform):
             return []
         return [WeightEntry(CheckpointRole.DRAFT, context.adapter)]
 

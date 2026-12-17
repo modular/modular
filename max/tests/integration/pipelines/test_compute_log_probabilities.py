@@ -23,7 +23,6 @@ from max.engine import InferenceSession, Model
 from max.graph import DeviceRef
 from max.nn.outputs import ReturnLogits
 from max.pipelines.architectures.gemma4_modulev3 import gemma4_modulev3_arch
-from max.pipelines.architectures.internvl.model import InternVLModel
 from max.pipelines.context import LogProbabilities
 from max.pipelines.lib import ModelInputs, ModelOutputs
 from max.pipelines.lib.log_probabilities import (
@@ -842,7 +841,6 @@ class _MixinState:
 @pytest.mark.parametrize(
     "model_cls",
     [
-        InternVLModel,
         pytest.param(
             gemma4_modulev3_arch.pipeline_model,
             id="Gemma4ModuleV3",

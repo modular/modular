@@ -1577,7 +1577,6 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
   switch (expectedConvention) {
   case ArgConvention::Unresolved:
     llvm_unreachable("unresolved convention in a resolved signature");
-  case ArgConvention::OwnedReg:
   case ArgConvention::ByRefResult:
   case ArgConvention::ByRefError:
     llvm_unreachable("not used by the mojo parser");
@@ -1722,6 +1721,8 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
     [[fallthrough]];
   }
   case ArgConvention::OwnedMem:
+  case ArgConvention::OwnedReg:
+  case ArgConvention::DeinitReg:
   case ArgConvention::DeinitMem:
   case ArgConvention::ImmMem:
   case ArgConvention::ImmReg:
@@ -1761,9 +1762,13 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
             operandIdx, expectedRVType,
             getSpillConvention(calleeSignature, argIdx)));
 
-  // If a register-passable type is being passed in-memory, remember this.
-  if (expectedConvention != ArgConvention::ImmReg &&
-      expectedRVType.isRegisterPassable(operand.expr->getLoc(), getShared()))
+  // Favor immutable register borrows when an implicit copy is provably
+  // trivial. The calling convention alone does not establish copy cost.
+  SMLoc operandLoc = operand.expr->getLoc();
+  if (expectedRVType.isRegisterPassable(operandLoc, getShared()) &&
+      (expectedConvention != ArgConvention::ImmReg ||
+       !expectedRVType.isProvablyImplicitlyTriviallyCopyable(
+           operandLoc, getShared(), getDeclScope())))
     ++numMismatchedConventions;
 
   // Penalize a copy out of the operand's address space as much as an implicit
@@ -1784,14 +1789,16 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
     if (operand.ir.getIfBValue() || operand.ir.getIfLValue()) {
       // Heavily penalize implicit copies.
       if (expectedConvention == ArgConvention::OwnedMem ||
-          expectedConvention == ArgConvention::DeinitMem)
+          expectedConvention == ArgConvention::OwnedReg ||
+          isDeinitArgument(expectedConvention))
         numMismatchedConventions += 2;
     } else {
       assert((operand.ir.getIfUValue() || operand.ir.getIfRValue()) &&
              "UValue and RValue expressions are always owned");
       // Slightly penalize RValue->ref conversions.
       if (expectedConvention != ArgConvention::OwnedMem &&
-          expectedConvention != ArgConvention::DeinitMem)
+          expectedConvention != ArgConvention::OwnedReg &&
+          !isDeinitArgument(expectedConvention))
         ++numMismatchedConventions;
     }
   }

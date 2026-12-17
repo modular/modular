@@ -25,10 +25,14 @@ modular_py_test(
     srcs = glob(
         ["test_*.py"],
         # The replica check needs two or four GPUs at once, and the IR check
-        # compiles on virtual devices, which is a per-process setting.
+        # compiles on virtual devices, which is a per-process setting. The
+        # mixed-verify and per-row tests run as their own targets below.
         exclude = [
             "test_local_routing_ir.py",
             "test_local_routing_replica_gpu.py",
+            # Stages the block step on one, two and four CPU devices.
+            "test_per_row_block_step_cpu.py",
+            "test_per_row_verify.py",
             "test_mixed_verify_state.py",
         ],
     ),
@@ -83,8 +87,14 @@ modular_py_test(
     name = "nemotron_h_local_routing_ir",
     size = "large",
     srcs = ["test_local_routing_ir.py"],
-    # The checks read the IR dump a compile writes, which a cache hit skips.
-    env = {"MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false"},
+    data = ["//bazel/internal:mojo_compiler_nvptx_plugin"],
+    env = {
+        # The checks read the IR dump a compile writes, which a cache hit skips.
+        "MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false",
+        # The test compiles for virtual NVIDIA GPUs on a CPU host. The toolchain
+        # provides the NVPTX compiler plugin only to NVIDIA builds.
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //bazel/internal:mojo_compiler_nvptx_plugin)",
+    },
     imports = ["."],
     # One test per shard, so the two compiles run at once and the fused-router
     # trace, which compiles nothing, doesn't wait behind one.
@@ -207,6 +217,56 @@ modular_py_test(
         "//max/python/max/nn/_graph_ops",
         "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
         "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
+# The per-row DSpark block step stages at one, two and four CPU devices: the
+# flag-off signature and the score and verify-length fields the flag adds.
+modular_py_test(
+    name = "test_per_row_block_step_cpu",
+    size = "medium",
+    srcs = ["test_per_row_block_step_cpu.py"],
+    # The pairing resolves its draft architecture through the registry, not
+    # the test.
+    ignore_extra_deps = [
+        "//max/python/max/pipelines/architectures/dspark_qwen3",
+    ],
+    deps = [
+        ":tiny_config",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/dspark_qwen3",
+        "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/integration/architectures/qwen3_5_modulev3:block_pair_fixtures",
+        requirement("transformers"),
+    ],
+)
+
+# The per-row verify's index math and the tiny model's own gather, on the
+# CPU: the window, the replay counts, and the logits each request reads.
+# Guards the per-row gather reading the fixed tail, the width-0 context
+# step not committing, and per-row window and fold counts diverging from
+# each row's own length and accepted count.
+modular_py_test(
+    name = "test_per_row_verify",
+    size = "medium",
+    srcs = ["test_per_row_verify.py"],
+    shard_count = 3,
+    deps = [
+        ":tiny_config",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
         requirement("numpy"),
         requirement("torch"),
     ],

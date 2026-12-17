@@ -667,24 +667,35 @@ ASTType ASTType::getNonmaterializableTarget(SharedState &shared) const {
   return {};
 }
 
-/// Return whether the specified type is known to be RegisterPassable; if
-/// generic, this returns the 'genericsDefault' value.
+static bool conformsToRegisterTrait(ASTType type, ASTDecl *decl,
+                                    StringRef traitName, llvm::SMLoc loc,
+                                    SharedState &shared) {
+  auto trait = shared.lookupBuiltinTraitType(traitName, loc);
+  // Tests without builtins still treat raw MLIR types as register-passable.
+  if (!trait)
+    return !decl;
+
+  FailureOr<TriBool> upCast = IREmitter::canMetaTypeUpCastTo(
+      shared, loc, type.extractMetaType(), trait, decl);
+  return succeeded(upCast) && upCast->isTrue();
+}
+
+/// Classify the type and any bounds it was refined from, using the generic
+/// default when the type's representation is not known.
 static TypeConvention getRegisterPassability(ASTType type, llvm::SMLoc loc,
                                              SharedState &shared,
-                                             TypeConvention genericDefault) {
-  assert(type.mlirType && "getRegisterPassability called with null mlirType");
-
-  auto checkPR = [&](ASTType ty, ASTDecl *decl, StringRef traitName) {
-    auto trait = shared.lookupBuiltinTraitType(traitName, loc);
-    // If builtin is not enabled (let's kill this!), we just assume __mlir_type
-    // to be register-passable (by no means this is correct, but just to pass
-    // some existing tests).
-    if (!trait)
-      return !decl;
-
-    FailureOr<TriBool> upCast = IREmitter::canMetaTypeUpCastTo(
-        shared, loc, ty.extractMetaType(), trait, decl);
-    return succeeded(upCast) && upCast->isTrue();
+                                             TypeConvention genericDefault,
+                                             bool distinguishTrivial) {
+  assert(type.mlirType && "cannot classify a null type");
+  ASTDecl *decl = type.getDecl(shared);
+  auto classify = [&] {
+    if (distinguishTrivial &&
+        conformsToRegisterTrait(type, decl, "TrivialRegisterPassable", loc,
+                                shared))
+      return TypeConvention::RegisterPassableTrivial;
+    if (conformsToRegisterTrait(type, decl, "RegisterPassable", loc, shared))
+      return TypeConvention::RegisterPassable;
+    return TypeConvention::MemoryOnly;
   };
 
   // A type refinement (e.g. from
@@ -694,28 +705,17 @@ static TypeConvention getRegisterPassability(ASTType type, llvm::SMLoc loc,
   // declared bound cannot, so consult it directly.
   if (auto paramRefTy = sugarDynCast<ParamType>(type.mlirType))
     if (auto downcast = dyn_cast<DowncastAttr>(paramRefTy.getParam())) {
-      ASTDecl *refinedDecl = type.getDecl(shared);
-      TypeConvention refinedConvention = TypeConvention::MemoryOnly;
-      if (checkPR(type, refinedDecl, "TrivialRegisterPassable"))
-        refinedConvention = TypeConvention::RegisterPassableTrivial;
-      else if (checkPR(type, refinedDecl, "RegisterPassable"))
-        refinedConvention = TypeConvention::RegisterPassable;
+      TypeConvention refinedConvention = classify();
 
       // Explicit trait downcasts can add a trait without merging the input
       // type's full bound into the result. A downcast preserves the input value
       // representation, so use the stronger convention proved by either side.
-      TypeConvention inputConvention = getRegisterPassability(
-          ASTType(DowncastAttr::strip(downcast)), loc, shared, genericDefault);
-      if (refinedConvention == TypeConvention::RegisterPassableTrivial ||
-          inputConvention == TypeConvention::RegisterPassableTrivial)
-        return TypeConvention::RegisterPassableTrivial;
-      if (refinedConvention == TypeConvention::RegisterPassable ||
-          inputConvention == TypeConvention::RegisterPassable)
-        return TypeConvention::RegisterPassable;
-      return inputConvention;
+      TypeConvention inputConvention =
+          getRegisterPassability(ASTType(DowncastAttr::strip(downcast)), loc,
+                                 shared, genericDefault, distinguishTrivial);
+      return std::max(refinedConvention, inputConvention);
     }
 
-  ASTDecl *decl = type.getDecl(shared);
   if (sugarIsa<StructMetaType>(type.mlirType)) {
     // If this is a generic type, use the default specification.
     if (auto paramRefTy = sugarDynCast<ParamType>(type.mlirType))
@@ -730,11 +730,9 @@ static TypeConvention getRegisterPassability(ASTType type, llvm::SMLoc loc,
   if (isa_and_nonnull<FileModuleASTDecl, PackageASTDecl, ImportASTDecl>(decl))
     return TypeConvention::MemoryOnly;
 
-  if (checkPR(type, decl, "TrivialRegisterPassable"))
-    return TypeConvention::RegisterPassableTrivial;
-
-  if (checkPR(type, decl, "RegisterPassable"))
-    return TypeConvention::RegisterPassable;
+  TypeConvention convention = classify();
+  if (convention != TypeConvention::MemoryOnly)
+    return convention;
 
   if (decl && isa<TraitType>(type.extractMetaType())) {
     // We can not prove non-register passability for a type value bound by
@@ -759,7 +757,8 @@ TypeConvention ASTType::getRegisterPassability(llvm::SMLoc loc,
   // If this is a generic type, we treat it as memory only. If the metatype
   // is a parameter reference, then pessimistically assume it is memory-only.
   return ::getRegisterPassability(*this, loc, shared,
-                                  TypeConvention::MemoryOnly);
+                                  TypeConvention::MemoryOnly,
+                                  /*distinguishTrivial=*/true);
 }
 
 /// Return true if this type is a 'trivial' type, that is one that can be
@@ -773,9 +772,19 @@ TriBool ASTType::isSpecialFunctionTrivial(llvm::SMLoc loc,
                                           SpecialFunctionKind kind,
                                           SharedState &shared,
                                           ASTDecl &scope) const {
-  // MLIR types and types conforming to AnyTrivialRegType are assumed to be
-  // trivial for all purposes
-  if (isTrivialRegisterType(loc, shared))
+  // Raw MLIR types have no lifecycle witnesses.
+  if (!getDecl(shared))
+    return TriBool::yes();
+
+  // TODO(TrivialRegisterPassable): Migrate stdlib constraints to the
+  // individual lifecycle triviality flags. Span and Pointer need trivial
+  // copy for cross-address-space copies. Builtins such as rebind need
+  // register passability and trivial destruction for ImmReg arguments.
+  // Remove this shortcut once those constraints supply the needed proofs,
+  // including during signature checking without resolving struct bodies.
+  TypedAttr assumptions = scope.getScopeAssumptions();
+  if (provenConformsToBuiltinTrait("TrivialRegisterPassable", loc, shared,
+                                   assumptions))
     return TriBool::yes();
 
   StringRef traitName;
@@ -793,12 +802,8 @@ TriBool ASTType::isSpecialFunctionTrivial(llvm::SMLoc loc,
     break;
   }
 
-  ASTDecl *typeDecl = getDecl(shared);
-  assert(typeDecl && "MLIR types shouldn't reach here");
-
   // If it doesn't conform to the corresponding trait. Only return `no`
   // (provably non-trivial) when we can definitively prove non-conformance.
-  TypedAttr assumptions = scope.getScopeAssumptions();
   auto [conformanceResult, traitDecl] =
       conformsToBuiltinTrait(traitName, loc, shared, assumptions);
   if (conformanceResult.isFalse())
@@ -842,9 +847,9 @@ bool ASTType::isProvablyImplicitlyTriviallyCopyable(llvm::SMLoc loc,
 /// The location specifies the location of the reference in case the use is
 /// invalid in this location.
 bool ASTType::isRegisterPassable(llvm::SMLoc loc, SharedState &shared) const {
-  TypeConvention convention = getRegisterPassability(loc, shared);
-  return convention == TypeConvention::RegisterPassable ||
-         convention == TypeConvention::RegisterPassableTrivial;
+  return ::getRegisterPassability(
+             *this, loc, shared, TypeConvention::MemoryOnly,
+             /*distinguishTrivial=*/false) == TypeConvention::RegisterPassable;
 }
 
 /// Return true if this type is RegisterPassable or if it is a generic type
@@ -852,41 +857,32 @@ bool ASTType::isRegisterPassable(llvm::SMLoc loc, SharedState &shared) const {
 bool ASTType::mightBeRegisterPassable(llvm::SMLoc loc,
                                       SharedState &shared) const {
   // If this is a generic type, we treat it as register passable conservatively.
-  return ::getRegisterPassability(*this, loc, shared,
-                                  TypeConvention::RegisterPassable) !=
-         TypeConvention::MemoryOnly;
+  return ::getRegisterPassability(
+             *this, loc, shared, TypeConvention::RegisterPassable,
+             /*distinguishTrivial=*/false) != TypeConvention::MemoryOnly;
 }
 
 bool ASTType::isCopyable(llvm::SMLoc loc, SharedState &shared, bool isImplicit,
                          ASTDecl &scope) const {
-  ASTDecl *typeDecl = getDecl(shared);
-  if (!typeDecl)
+  if (!getDecl(shared))
     return true; // MLIR Types are copyable.
-
-  // If the type is trivial, then it is copyable.
-  if (isTrivial(loc, shared))
-    return true;
 
   StringRef traitName = isImplicit ? "ImplicitlyCopyable" : "Copyable";
 
   // Conservative: only claim copyable when provably so. If conformance
   // depends on unresolved constraints (`unknown`), return false and let
   // the constraint system prove it in the appropriate context.
-  return provenConformsToBuiltinTrait(traitName, typeDecl->getLoc(), shared,
+  return provenConformsToBuiltinTrait(traitName, loc, shared,
                                       scope.getScopeAssumptions());
 }
 
-/// Return true if this type is implicitly copyable, either because it is
-/// trivial or conforms to ImplicitlyCopyable trait. Note: this resolves the
-/// body of a struct type.
+/// Return true for raw MLIR types and types that conform to ImplicitlyCopyable.
 bool ASTType::isImplicitlyCopyable(llvm::SMLoc loc, SharedState &shared,
                                    ASTDecl &scope) const {
   return isCopyable(loc, shared, /*isImplicit=*/true, scope);
 }
 
-/// Return true if this type is explicitly copyable, either because it is
-/// trivial or conforms to the Copyable trait. Note: this resolves the
-/// body of a struct type.
+/// Return true for raw MLIR types and types that conform to Copyable.
 bool ASTType::isExplicitlyCopyable(llvm::SMLoc loc, SharedState &shared,
                                    ASTDecl &scope) const {
   return isCopyable(loc, shared, /*isImplicit=*/false, scope);
@@ -981,12 +977,6 @@ bool ASTType::provenConformsToBuiltinTrait(StringRef traitName, llvm::SMLoc loc,
   auto [conformanceResult, traitDecl] =
       conformsToBuiltinTrait(traitName, loc, shared, callerAssumptions);
   return conformanceResult.isTrue();
-}
-
-bool ASTType::isTrivialRegisterType(llvm::SMLoc loc,
-                                    SharedState &shared) const {
-  return getRegisterPassability(loc, shared) ==
-         TypeConvention::RegisterPassableTrivial;
 }
 
 /// Given a reference, return the element as an ASTType.  This aborts

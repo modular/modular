@@ -199,7 +199,7 @@ Add the following code to your `vector_addition.mojo` file:
 from max.gpu import block_idx, thread_idx
 
 def print_threads():
-    """Print thread IDs."""
+    """Prints thread IDs."""
 
     print(block_idx.x, thread_idx.x, sep="\t")
 ```
@@ -221,7 +221,7 @@ from max.gpu import block_idx, thread_idx
 
 
 def print_threads():
-    """Print thread IDs."""
+    """Prints thread IDs."""
 
     print(block_idx.x, thread_idx.x, sep="\t")
 
@@ -393,7 +393,7 @@ components of the thread block and thread indices for each thread.
 
 ```mojo title="vector_addition.mojo"
 def print_threads():
-    """Print thread IDs."""
+    """Prints thread IDs."""
 
     print(
         block_idx.x,
@@ -558,7 +558,7 @@ destructor. In our program, we last reference the buffers at the end of our
 program's `main()` method. However, in a more complex program, the `HostBuffer`
 could persist across calls to multiple kernel functions if it is referenced at
 later points in the program. See the
-[Ownership](https://mojolang.org/docs/manual/values/ownership/) and [Intro to
+[Ownership](https://mojolang.org/docs/manual/values/) and [Intro to
 value lifecycle](https://mojolang.org/docs/manual/lifecycle/) sections of the
 Mojo Manual for more information on Mojo value ownership and value lifecycle
 management.
@@ -697,7 +697,7 @@ def vector_addition(
     rhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
     out_tensor: MutTileTensor[float_dtype, type_of(layout), MutUntrackedOrigin],
 ):
-    """Calculate the element-wise sum of two vectors on the GPU."""
+    """Calculates the element-wise sum of two vectors on the GPU."""
 
     # Calculate the index of the vector element for the thread to process
     var tid = block_idx.x * block_dim.x + thread_idx.x
@@ -809,7 +809,7 @@ def vector_addition(
     rhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
     out_tensor: MutTileTensor[float_dtype, type_of(layout), MutUntrackedOrigin],
 ):
-    """Calculate the element-wise sum of two vectors on the GPU."""
+    """Calculates the element-wise sum of two vectors on the GPU."""
 
     # Calculate the index of the vector element for the thread to process
     var tid = block_idx.x * block_dim.x + thread_idx.x

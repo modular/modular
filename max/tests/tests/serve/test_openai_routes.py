@@ -78,7 +78,7 @@ from max.pipelines.modeling.types import (
 )
 from max.pipelines.speculative import SpeculativeConfig
 from max.serve.api_server import ServingTokenGeneratorSettings, fastapi_app
-from max.serve.config import APIType, Settings
+from max.serve.config import Settings
 from max.serve.mocks.mock_api_requests import simple_openai_request
 from max.serve.parser import LlamaToolParser
 from max.serve.pipelines.echo_gen import (
@@ -88,6 +88,7 @@ from max.serve.pipelines.echo_gen import (
 from max.serve.pipelines.llm import TokenGeneratorOutput, TokenGeneratorPipeline
 from max.serve.request import register_request
 from max.serve.router import _image_resolution
+from max.serve.router._cache_salt import get_cache_salt
 from max.serve.router._disconnect import (
     ClientDisconnected,
     raise_on_disconnect,
@@ -107,7 +108,6 @@ from max.serve.router.openai_routes import (
     _conversation_turn,
     _convert_chat_completion_tools_to_token_generator_tools,
     _create_response_format,
-    _get_cache_salt,
     _process_chat_log_probabilities,
     _record_request_feature_metrics,
     _resolve_grammar_constraints,
@@ -178,7 +178,7 @@ def patch_pipeline_registry_context_type(
 
 @pytest_asyncio.fixture(scope="function")
 def app(fixture_tokenizer, mock_pipeline_config: PipelineConfig):  # noqa: ANN001, ANN201
-    settings = Settings(api_types=[APIType.OPENAI], use_heartbeat=False)
+    settings = Settings(use_heartbeat=False)
 
     model_factory = EchoTokenGenerator
     tokenizer = EchoPipelineTokenizer()
@@ -511,7 +511,7 @@ def text_tokenizer_app(
             str(fixture_testdatadirectory), tokenizer_config
         ),
     )
-    settings = Settings(api_types=[APIType.OPENAI], use_heartbeat=False)
+    settings = Settings(use_heartbeat=False)
     return fastapi_app(settings, serving_settings)
 
 
@@ -607,7 +607,7 @@ async def _post_image_with_prompt_tokens(
 ) -> Any:
     """Posts a one-image chat request with ``prompt_tokens`` set."""
     app = fastapi_app(
-        Settings(api_types=[APIType.OPENAI], use_heartbeat=False),
+        Settings(use_heartbeat=False),
         ServingTokenGeneratorSettings(
             model_factory=EchoTokenGenerator,
             pipeline_config=pipeline_config,
@@ -1172,7 +1172,7 @@ def _make_request(headers: dict[str, str]) -> Request:
 def test_get_cache_salt_header_takes_precedence_over_body() -> None:
     request = _make_request({"X-Cache-Salt": "from-header"})
     assert (
-        _get_cache_salt(request, "from-body", use_client_cache_salt=True)
+        get_cache_salt(request, "from-body", use_client_cache_salt=True)
         == "from-header"
     )
 
@@ -1180,20 +1180,20 @@ def test_get_cache_salt_header_takes_precedence_over_body() -> None:
 def test_get_cache_salt_falls_back_to_body_without_header() -> None:
     request = _make_request({})
     assert (
-        _get_cache_salt(request, "from-body", use_client_cache_salt=True)
+        get_cache_salt(request, "from-body", use_client_cache_salt=True)
         == "from-body"
     )
 
 
 def test_get_cache_salt_returns_none_when_neither_present() -> None:
     request = _make_request({})
-    assert _get_cache_salt(request, None, use_client_cache_salt=True) is None
+    assert get_cache_salt(request, None, use_client_cache_salt=True) is None
 
 
 def test_get_cache_salt_ignored_when_not_trusted() -> None:
     request = _make_request({"X-Cache-Salt": "from-header"})
     assert (
-        _get_cache_salt(request, "from-body", use_client_cache_salt=False)
+        get_cache_salt(request, "from-body", use_client_cache_salt=False)
         is None
     )
 
@@ -1658,7 +1658,7 @@ def _make_disconnect_request(
         state=SimpleNamespace(
             pipeline=pipeline,
             pipeline_config=pipeline_config,
-            settings=Settings(api_types=[APIType.OPENAI], use_heartbeat=False),
+            settings=Settings(use_heartbeat=False),
         )
     )
     request.body = AsyncMock(return_value=body)
@@ -1821,9 +1821,7 @@ async def test_non_streaming_cancels_behind_middleware(
     app = FastAPI()
     app.state.pipeline = pipeline
     app.state.pipeline_config = mock_pipeline_config
-    app.state.settings = Settings(
-        api_types=[APIType.OPENAI], use_heartbeat=False
-    )
+    app.state.settings = Settings(use_heartbeat=False)
     register_request(app)
     app.add_api_route(
         "/v1/chat/completions",
@@ -1923,9 +1921,7 @@ async def test_streaming_cancels_pending_request_behind_middleware(
     app = FastAPI()
     app.state.pipeline = pipeline
     app.state.pipeline_config = mock_pipeline_config
-    app.state.settings = Settings(
-        api_types=[APIType.OPENAI], use_heartbeat=False
-    )
+    app.state.settings = Settings(use_heartbeat=False)
     register_request(app)
     app.add_api_route(
         "/v1/chat/completions",
@@ -4369,7 +4365,7 @@ def speculative_app(fixture_tokenizer, mock_pipeline_config: PipelineConfig):  #
         tokenizer=EchoPipelineTokenizer(),
     )
     return fastapi_app(
-        Settings(api_types=[APIType.OPENAI], use_heartbeat=False),
+        Settings(use_heartbeat=False),
         serving_settings,
     )
 
@@ -4430,7 +4426,7 @@ def enable_echo_app(mock_pipeline_config: PipelineConfig) -> FastAPI:
         tokenizer=EchoPipelineTokenizer(),
     )
     return fastapi_app(
-        Settings(api_types=[APIType.OPENAI], use_heartbeat=False),
+        Settings(use_heartbeat=False),
         serving_settings,
     )
 
@@ -4861,7 +4857,7 @@ async def test_parse_chat_completion_accepts_replayed_reasoning_key() -> None:
     runs. Mirrors the agentic replay: assistant reasoning + tool_calls
     followed by the tool reply.
     """
-    settings = Settings(api_types=[APIType.OPENAI], use_heartbeat=False)
+    settings = Settings(use_heartbeat=False)
     request = CreateChatCompletionRequest.model_validate(
         {
             "model": "gpt-3.5-turbo",
@@ -4907,7 +4903,7 @@ async def test_parse_chat_completion_reasoning_content_key_and_precedence() -> (
     None
 ):
     """``reasoning_content`` still works and wins when both keys are present."""
-    settings = Settings(api_types=[APIType.OPENAI], use_heartbeat=False)
+    settings = Settings(use_heartbeat=False)
 
     # ``reasoning_content`` alone (no regression).
     request = CreateChatCompletionRequest.model_validate(

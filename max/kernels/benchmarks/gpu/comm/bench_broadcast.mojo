@@ -180,22 +180,26 @@ def bench_broadcast[
     comptime OutputTileType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
     ]
-    var out_tiles = Array[OutputTileType, ngpus](uninitialized=True)
+    var out_tiles: Array[OutputTileType, ngpus]
 
     comptime if use_multimem:
         # All GPUs use the same multicast pointer for output
-        for i in range(ngpus):
-            # out_multicast_ptr is set when use_multimem == True
-            out_tiles[i] = OutputTileType(
+        # out_multicast_ptr is set when use_multimem == True
+        out_tiles = Array[OutputTileType, ngpus](
+            fill=OutputTileType(
                 out_multicast_ptr.unsafe_value(), row_major(length)
             )
+        )
+        for i in range(ngpus):
             list_of_ctx[i].synchronize()
     else:
-        for i in range(ngpus):
-            out_tiles[i] = OutputTileType(
+        out_tiles = Array[OutputTileType, ngpus](
+            fill_with=lambda i {ref}: OutputTileType(
                 out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
                 row_major(length),
             )
+        )
+        for i in range(ngpus):
             # Ensure setup has propagated.
             list_of_ctx[i].synchronize()
 

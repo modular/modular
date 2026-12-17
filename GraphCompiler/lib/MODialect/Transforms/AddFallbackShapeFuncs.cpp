@@ -251,13 +251,6 @@ struct AddFallbackShapeFunctions
 KGEN::ParamDeclArrayAttr
 getNewParameterMapping(GraphOp &graph, TensorType outTy,
                        ArrayRef<ParamDeclAttr> outputParamDecls) {
-  MLIRContext *ctx = graph.getContext();
-  if (auto rankedParamDeclRef =
-          dyn_cast<KGEN::ParamDeclRefAttr>(outTy.getShape())) {
-    auto paramDecl = KGEN::ParamDeclAttr::get(rankedParamDeclRef);
-    return KGEN::ParamDeclArrayAttr::get(ctx, {paramDecl});
-  }
-
   llvm::SmallSetVector<ParamDeclAttr, 10> outputParamDeclSet(
       outputParamDecls.begin(), outputParamDecls.end());
 

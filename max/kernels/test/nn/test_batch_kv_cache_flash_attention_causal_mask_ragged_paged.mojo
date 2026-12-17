@@ -15,11 +15,7 @@ from std.collections import Set
 from std.math import ceildiv, inf, rsqrt
 from std.random import random_ui64, seed
 
-from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
-    KVCacheStaticParams,
-    PagedKVCacheCollection,
-)
+from kv_cache.types import KVCacheStaticParams, PagedKVCacheCollection
 from layout import Coord, Idx, TileTensor, row_major
 from layout._fillers import random
 from std.memory import unsafe_memcpy
@@ -27,9 +23,6 @@ from nn.attention.cpu.mha import flash_attention_kv_cache
 from nn.attention.mha_mask import CausalMask
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from std.sys import size_of
-
-from std.utils import IndexList
-from std.utils.index import Index
 
 comptime kv_params_replit = KVCacheStaticParams(num_heads=8, head_size=128)
 comptime replit_num_q_heads = 24
@@ -42,21 +35,25 @@ def execute_ragged_flash_attention[
     num_q_heads: Int, dtype: DType, kv_params: KVCacheStaticParams
 ](
     valid_lengths: List[Int],
-    max_seq_len_cache: Int,
     cache_lengths: List[Int],
     num_layers: Int,
     layer_idx: Int,
 ) raises:
-    comptime num_continuous_blocks = 32
+    # The reference cache holds each sequence in one page; the paged cache
+    # under test splits it into `page_size` pages.
+    comptime num_ref_blocks = 32
+    # Not a multiple of `page_size`, so a long context's last source page
+    # is partial.
+    comptime ref_page_size = 768
     comptime page_size = 512
     comptime num_paged_blocks = 512
     var batch_size = len(valid_lengths)
     debug_assert(
-        batch_size < num_continuous_blocks,
+        batch_size < num_ref_blocks,
         "batch_size passed to unit test (",
         batch_size,
-        ") is larger than configured num_continuous_blocks (",
-        num_continuous_blocks,
+        ") is larger than configured num_ref_blocks (",
+        num_ref_blocks,
         ")",
     )
     assert len(valid_lengths) == len(
@@ -84,6 +81,9 @@ def execute_ragged_flash_attention[
         max_prompt_length = max(max_prompt_length, valid_lengths[i])
         total_length += valid_lengths[i]
     input_row_offsets[batch_size] = UInt32(total_length)
+    assert (
+        max_full_context_length <= ref_page_size
+    ), "context must fit in one reference page"
 
     var q_ragged_heap = List(
         length=total_length * num_q_heads * kv_params.head_size,
@@ -114,46 +114,57 @@ def execute_ragged_flash_attention[
     )
 
     # initialize our KVCache
-    var block_shape = Index(
-        num_continuous_blocks,
-        2,
-        num_layers,
-        max_seq_len_cache,
-        kv_params.num_heads,
-        kv_params.head_size,
-    )
     var block_heap = List(
-        length=block_shape.flattened_length(), fill=Scalar[dtype](0)
+        length=num_ref_blocks
+        * 2
+        * num_layers
+        * ref_page_size
+        * kv_params.num_heads
+        * kv_params.head_size,
+        fill=Scalar[dtype](0),
     )
-    var kv_block_continuous = TileTensor(
-        Span(block_heap), row_major(Coord(block_shape))
+    var kv_block_ref = TileTensor(
+        Span(block_heap),
+        row_major(
+            (
+                Idx[num_ref_blocks],
+                Idx[2],
+                num_layers,
+                Idx[ref_page_size],
+                Idx[kv_params.num_heads],
+                Idx[kv_params.head_size],
+            )
+        ),
     )
 
-    random(kv_block_continuous)
+    random(kv_block_ref)
 
-    var lookup_table_continuous_heap = List(length=batch_size, fill=UInt32(0))
-    var lookup_table_continuous = TileTensor(
-        Span(lookup_table_continuous_heap), row_major(batch_size)
+    var lookup_table_ref_heap = List(length=batch_size, fill=UInt32(0))
+    var lookup_table_ref = TileTensor(
+        Span(lookup_table_ref_heap), row_major((batch_size, Idx[1]))
     )
 
-    # hacky way to select random blocks for continuous batching
+    # hacky way to select random blocks for the reference cache
     var block_idx_set = Set[Int]()
     var idx = 0
     while idx < batch_size:
-        var randval = Int(random_ui64(0, num_continuous_blocks - 1))
+        var randval = Int(random_ui64(0, num_ref_blocks - 1))
         if randval in block_idx_set:
             continue
 
         block_idx_set.add(randval)
-        lookup_table_continuous[idx] = UInt32(randval)
+        lookup_table_ref[idx, 0] = UInt32(randval)
         idx += 1
 
-    var kv_collection_continuous = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params
+    var kv_collection_ref = PagedKVCacheCollection[
+        dtype,
+        kv_params,
+        ref_page_size,
+        scales_origin=MutUntrackedOrigin,
     ](
-        kv_block_continuous,
+        kv_block_ref,
         cache_lengths_nd.as_imm(),
-        lookup_table_continuous.as_imm(),
+        lookup_table_ref.as_imm(),
         UInt32(max_prompt_length),
         UInt32(max_full_context_length),
     )
@@ -192,7 +203,7 @@ def execute_ragged_flash_attention[
     var paged_lut_set = Set[Int]()
     for bs in range(batch_size):
         var seq_len = cache_lengths[bs] + valid_lengths[bs]
-        var continuous_idx = Int(lookup_table_continuous[bs])
+        var ref_idx = Int(lookup_table_ref[bs, 0])
 
         for block_idx in range(0, ceildiv(seq_len, page_size)):
             var randval = Int(random_ui64(0, num_paged_blocks - 1))
@@ -206,9 +217,9 @@ def execute_ragged_flash_attention[
                 var dest = kv_block_paged.ptr_at_offset(
                     Coord(randval, kv_idx, layer_idx, 0, 0, 0)
                 )
-                var src = kv_block_continuous.ptr_at_offset(
+                var src = kv_block_ref.ptr_at_offset(
                     Coord(
-                        continuous_idx,
+                        ref_idx,
                         kv_idx,
                         layer_idx,
                         block_idx * page_size,
@@ -219,22 +230,20 @@ def execute_ragged_flash_attention[
                 var dest_byte_offset = Int(dest) - Int(
                     kv_block_paged.unsafe_ptr()
                 )
-                var src_byte_offset = Int(src) - Int(
-                    kv_block_continuous.unsafe_ptr()
-                )
+                var src_byte_offset = Int(src) - Int(kv_block_ref.unsafe_ptr())
                 var dest_remaining_bytes = (
                     kv_block_paged.num_elements() * size_of[dtype]()
                     - dest_byte_offset
                 )
                 var src_remaining_bytes = (
-                    kv_block_continuous.num_elements() * size_of[dtype]()
+                    kv_block_ref.num_elements() * size_of[dtype]()
                     - src_byte_offset
                 )
                 assert_true(dest_remaining_bytes >= 0)
                 assert_true(src_remaining_bytes >= 0)
                 # A partial source page must not read into the next KV block.
                 var source_rows = min(
-                    page_size, max_seq_len_cache - block_idx * page_size
+                    page_size, ref_page_size - block_idx * page_size
                 )
                 var source_elements = (
                     source_rows * kv_params.num_heads * kv_params.head_size
@@ -267,7 +276,7 @@ def execute_ragged_flash_attention[
         UInt32(max_full_context_length),
     )
 
-    # continuous execution
+    # reference execution
     # FIXME: K/V are disjoint views of one allocation, but origin tracking
     # cannot express that attention only reads both views.
     flash_attention_kv_cache(
@@ -275,10 +284,8 @@ def execute_ragged_flash_attention[
         input_row_offsets.as_imm(),
         # Assume self attention: Q and KV sequence lengths are equal.
         input_row_offsets.as_imm(),
-        kv_collection_continuous.get_key_cache(layer_idx).unsafe_origin_cast(),
-        kv_collection_continuous.get_value_cache(
-            layer_idx
-        ).unsafe_origin_cast(),
+        kv_collection_ref.get_key_cache(layer_idx).unsafe_origin_cast(),
+        kv_collection_ref.get_value_cache(layer_idx).unsafe_origin_cast(),
         CausalMask(),
         rsqrt(Float32(kv_params.head_size)),
         ref_output,
@@ -324,7 +331,7 @@ def execute_ragged_flash_attention[
                             test_out[ragged_offset + s, h, hd][0],
                         )
                         raise e^
-    _ = lookup_table_continuous_heap^
+    _ = lookup_table_ref_heap^
     _ = block_heap^
     _ = ref_output_heap^
     _ = test_output_heap^
@@ -351,22 +358,22 @@ def execute_flash_attention_suite() raises:
         print("CE", bs, dtype)
         execute_ragged_flash_attention[
             llama_num_q_heads, dtype, kv_params_llama3
-        ](ce_seq_lens, 110, ce_cache_sizes, 2, 1)
+        ](ce_seq_lens, ce_cache_sizes, 2, 1)
 
         print("TG", bs, dtype)
         execute_ragged_flash_attention[
             llama_num_q_heads, dtype, kv_params_llama3
-        ](tg_seq_lens, 110, tg_cache_sizes, 2, 0)
+        ](tg_seq_lens, tg_cache_sizes, 2, 0)
 
     # edge cases
     var short_ce_seq_len: List = [2]
     var short_ce_cache_size: List = [0]
     execute_ragged_flash_attention[llama_num_q_heads, dtype, kv_params_llama3](
-        short_ce_seq_len, 110, short_ce_cache_size, 2, 1
+        short_ce_seq_len, short_ce_cache_size, 2, 1
     )
     # Cross a page boundary with one complete and one partial source page.
     execute_ragged_flash_attention[llama_num_q_heads, dtype, kv_params_llama3](
-        [2], 515, [513], 2, 1
+        [2], [513], 2, 1
     )
 
 

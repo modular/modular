@@ -32,8 +32,8 @@ from max.driver import CPU
 from max.dtype import DType
 from max.graph import ops
 from max.nn import Module
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.nn.legacy.graph_groups import VisionHostMax, VisionRows, VisionSegments
-from max.nn.legacy.image_preprocess import image_preprocess_input_types
 from max.pipelines.lib.graph_specs import GraphSpec
 from max.tensor import Tensor
 from PIL import Image

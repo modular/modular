@@ -270,24 +270,24 @@ struct RPStructWithInitTrivial(TrivialRegisterPassable):
 
 
 # CHECK-LABEL: lit.fn @"ownedConventionReg
-# CHECK-SAME: (%a: !lit.ref<!RPStructWithInit, mut *"a`"> owned_in_mem,
-# CHECK-SAME:  %b: !lit.ref<!RPStructWithInit, imm *"b`1"> imm_mem,
+# CHECK-SAME: (%a: !RPStructWithInit owned,
+# CHECK-SAME:  %b: !RPStructWithInit,
 # CHECK-SAME:  %triv: !RPStructWithInitTrivial)
 def ownedConventionReg(
     var a: RPStructWithInit,
     b: RPStructWithInit,
     triv: RPStructWithInitTrivial,
 ):
-    # CHECK: [[AX:%.*]] = lit.ref.struct.ger %a[x]
+    # CHECK: [[A:%.*]] = lit.var.decl "a" arg
+    # CHECK-NEXT: lit.ref.store %a, [[A]]
+    # CHECK-NEXT: [[AX:%.*]] = lit.ref.struct.ger [[A]][x]
     # CHECK: [[AXR:%.*]] = kgen.rebind [[AX]]
     # CHECK:  = lit.ref.load [[AXR]]
     _ = a.x+1
-    # CHECK: [[BY:%.*]] = lit.ref.struct.ger %b[y]
-    # CHECK: [[BYR:%.*]] = kgen.rebind [[BY]]
-    # CHECK:  = lit.ref.load [[BYR]]
+    # CHECK: lit.struct.extract %b[y]
     _ = b.y+1
 
-    # CHECK: [[AX:%.*]] = lit.ref.struct.ger %a[x]
+    # CHECK: [[AX:%.*]] = lit.ref.struct.ger [[A]][x]
     # CHECK: [[ONE:%.*]]  = kgen.param.constant: !alias_Int1 = <rebind(:!Int {:scalar<index> 1})>
     # CHECK: lit.ref.store [[ONE]], [[AX]]
     a.x = 1
@@ -830,6 +830,9 @@ struct StructExample(ImplicitlyCopyable, RegisterPassable):
     def __init__(out self):
         pass
 
+    def __deinit__(deinit self):
+        pass
+
     # CHECK: lit.fn @"maybe_static({{.*}}SIMD[DType.int, 1])"(%x: !Int) {{.*}}isStatic
     @staticmethod
     def maybe_static(x: Int):
@@ -1013,8 +1016,8 @@ __async def use_inline_async() -> Int:
     # CHECK: [[ASYNC_RESULT:%.*]] = lit.async.call{{.*}}inline_async
     # CHECK: [[TMP2:%.*]] = kgen.rebind [[ASYNC_RESULT]] : !co.routine to !alias_AnyCoroutine1
     # CHECK: [[TMP:%.*]] = lit.call {{.*}}Coroutine{{.*}}__init__{{.*}}([[TMP2]]) :
-    # CHECK: lit.ref.store [[TMP]], [[CORO:%.*]] : <
-    # CHECK: lit.call {{.*}}Coroutine{{.*}}__await__{{.*}}([[CORO]], %{{.*}})
+    # CHECK-NOT: lit.ref.store [[TMP]]
+    # CHECK: lit.call {{.*}}Coroutine{{.*}}__await__{{.*}}([[TMP]], %{{.*}}) {{.*}}deinit_in_reg
     return __await inline_async()
 
 
@@ -1044,9 +1047,9 @@ def coroutine_origins():
     # CHECK: lit.call {{.*}}Coroutine::@"__init__{{.*}}<:!AnyType [{{.*}}@__MLIRType<:non_struct_type none>, none], :origin.set {mut [[X_LT]], mut [[Y_LT]]}>([[CORO2]])
     var coro = capture_byref(x, y)
 
-    # CHECK: lit.async.call[!lit.generator<[2]("x": !lit.ref<!lit.struct<#LifetimeAccess <:origin<true> [[Y_LT]]>>,
-    # CHECK-SAME: mut *[0,0]{{.*}}) async -> !kgen.none>: {{.*}}lifetime_access{{.*}}<:origin<true> [[Y_LT]]>]
-    # CHECK: #Coroutine <:!AnyType [{{.*}}@__MLIRType<:non_struct_type none>, none], :origin.set {{{.*}}, mut [[Y_LT]]}>
+    # CHECK: lit.async.call[!lit.generator<[1]("x": !lit.struct<#LifetimeAccess <:origin<true> [[Y_LT]]>> owned,
+    # CHECK-SAME: ) async -> !kgen.none>: {{.*}}lifetime_access{{.*}}<:origin<true> [[Y_LT]]>]
+    # CHECK: #Coroutine <:!AnyType [{{.*}}@__MLIRType<:non_struct_type none>, none], :origin.set {mut [[Y_LT]]}>
     var access = lifetime_access(LifetimeAccess[origin_of(y)._mlir_origin]())
 
 

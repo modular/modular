@@ -32,7 +32,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     "target",
     [
         "Glm5NextForConditionalGeneration",
-        "Qwen3_5ForConditionalGeneration",
+        "Qwen3_5ForConditionalGeneration_ModuleV3",
     ],
 )
 def test_mtp_over_a_recurrent_target_disables_prefix_caching(

@@ -22,7 +22,7 @@ from std.sys._assembly import inlined_assembly
 
 
 def alloc[p: UInt32](i: UInt32, j: Pointer[UInt32, MutAnyOrigin]):
-    j[unsafe_offset=0] = p + i
+    j.unsafe_offset(0)[] = p + i
 
 
 def test_fn(v: Pointer[UInt32, MutAnyOrigin]):

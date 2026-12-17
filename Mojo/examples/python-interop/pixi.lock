@@ -65,15 +65,16 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/click-8.5.1-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/cpython-3.13.18-py313hd8ed1ab_101.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/exceptiongroup-1.3.2-pyh5ded981_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/importlib-metadata-10.0.0-pyh5ded981_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/importlib-metadata-10.2.0-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/jupyter_client-8.6.3-pyhd8ed1ab_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/jupyter_core-5.9.1-pyhc90fa1f_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/lazy-importer-0.1.0-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/markdown-it-py-4.3.0-pyhd8ed1ab_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/mdurl-0.1.2-pyhd8ed1ab_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/mypy_extensions-1.2.0-pyh5ded981_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/packaging-26.4-pyhc364b38_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pathspec-1.1.1-pyhd8ed1ab_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/platformdirs-4.14.10-pyh5ded981_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/platformdirs-4.15.1-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pygments-2.21.0-pyhcf101f3_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/python-dateutil-4.0.0-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/python-gil-3.13.18-h4df99d1_101.conda
@@ -87,12 +88,12 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/typing_extensions-4.16.0-pyhcf101f3_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.2-pyh5ded981_0.conda
-      - conda: https://conda.modular.com/max-nightly/linux-64/max-27.1.0.dev2026121205-3.13release.conda
-      - conda: https://conda.modular.com/max-nightly/linux-64/max-core-27.1.0.dev2026121205-release.conda
-      - conda: https://conda.modular.com/max-nightly/linux-64/mojo-1.4.0.dev2026121205-release.conda
-      - conda: https://conda.modular.com/max-nightly/linux-64/mojo-compiler-1.4.0.dev2026121205-release.conda
-      - conda: https://conda.modular.com/max-nightly/noarch/mblack-27.1.0.dev2026121205-release.conda
-      - conda: https://conda.modular.com/max-nightly/noarch/mojo-python-1.4.0.dev2026121205-libpython_release.conda
+      - conda: https://conda.modular.com/max-nightly/linux-64/max-27.1.0.dev2026121709-3.13release.conda
+      - conda: https://conda.modular.com/max-nightly/linux-64/max-core-27.1.0.dev2026121709-release.conda
+      - conda: https://conda.modular.com/max-nightly/linux-64/mojo-1.4.0.dev2026121709-release.conda
+      - conda: https://conda.modular.com/max-nightly/linux-64/mojo-compiler-1.4.0.dev2026121709-release.conda
+      - conda: https://conda.modular.com/max-nightly/noarch/mblack-27.1.0.dev2026121709-release.conda
+      - conda: https://conda.modular.com/max-nightly/noarch/mojo-python-1.4.0.dev2026121709-libpython_release.conda
       linux-aarch64:
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/_openmp_mutex-4.5-20_gnu.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/bzip2-1.0.8-h4777abc_10.conda
@@ -112,7 +113,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/liblzma-5.8.5-h5bc82ec_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/libmpdec-4.0.0-he30d5cf_2.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/libopenblas-0.3.34-pthreads_h4148b7d_2.conda
-      - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/libpython-3.15.2-hc71fabe_103_cp315.conda
+      - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/libpython-3.15.3-hc71fabe_100_cp315.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/libsodium-1.0.22-h29ee22c_3.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/libsqlite-3.55.0-hd26f1b6_100.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/libstdcxx-16.2.0-hef695bb_8.conda
@@ -123,7 +124,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/numpy-2.5.5-py315hd081b43_1.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/openssl-3.6.5-he6ad1d5_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/psutil-7.2.2-py315hcdd76dc_4.conda
-      - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/python-3.15.2-h1c0d211_103_cp315.conda
+      - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/python-3.15.3-h1c0d211_100_cp315.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/pyzmq-27.3.0-py312h08ee891_1.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/tk-8.6.13-noxft_hf03c496_4.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/tornado-6.6.2-py315hcdd76dc_0.conda
@@ -132,20 +133,21 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/click-8.5.1-pyh5ded981_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/cpython-3.15.2-py315hd8ed1ab_103.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/cpython-3.15.3-py315hd8ed1ab_100.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/exceptiongroup-1.3.2-pyh5ded981_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/importlib-metadata-10.0.0-pyh5ded981_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/importlib-metadata-10.2.0-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/jupyter_client-8.6.3-pyhd8ed1ab_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/jupyter_core-5.9.1-pyhc90fa1f_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/lazy-importer-0.1.0-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/markdown-it-py-4.3.0-pyhd8ed1ab_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/mdurl-0.1.2-pyhd8ed1ab_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/mypy_extensions-1.2.0-pyh5ded981_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/packaging-26.4-pyhc364b38_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pathspec-1.1.1-pyhd8ed1ab_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/platformdirs-4.14.10-pyh5ded981_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/platformdirs-4.15.1-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pygments-2.21.0-pyhcf101f3_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/python-dateutil-4.0.0-pyh5ded981_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/python-gil-3.15.2-h4df99d1_103.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/python-gil-3.15.3-h4df99d1_100.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/python-tzdata-2026.6-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/python_abi-3.15-9_cp315.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/rich-15.0.0-pyhcf101f3_0.conda
@@ -156,30 +158,31 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/typing_extensions-4.16.0-pyhcf101f3_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.2-pyh5ded981_0.conda
-      - conda: https://conda.modular.com/max-nightly/linux-aarch64/max-27.1.0.dev2026121205-3.15release.conda
-      - conda: https://conda.modular.com/max-nightly/linux-aarch64/max-core-27.1.0.dev2026121205-release.conda
-      - conda: https://conda.modular.com/max-nightly/linux-aarch64/mojo-1.4.0.dev2026121205-release.conda
-      - conda: https://conda.modular.com/max-nightly/linux-aarch64/mojo-compiler-1.4.0.dev2026121205-release.conda
-      - conda: https://conda.modular.com/max-nightly/noarch/mblack-27.1.0.dev2026121205-release.conda
-      - conda: https://conda.modular.com/max-nightly/noarch/mojo-python-1.4.0.dev2026121205-libpython_release.conda
+      - conda: https://conda.modular.com/max-nightly/linux-aarch64/max-27.1.0.dev2026121709-3.15release.conda
+      - conda: https://conda.modular.com/max-nightly/linux-aarch64/max-core-27.1.0.dev2026121709-release.conda
+      - conda: https://conda.modular.com/max-nightly/linux-aarch64/mojo-1.4.0.dev2026121709-release.conda
+      - conda: https://conda.modular.com/max-nightly/linux-aarch64/mojo-compiler-1.4.0.dev2026121709-release.conda
+      - conda: https://conda.modular.com/max-nightly/noarch/mblack-27.1.0.dev2026121709-release.conda
+      - conda: https://conda.modular.com/max-nightly/noarch/mojo-python-1.4.0.dev2026121709-libpython_release.conda
       osx-arm64:
       - conda: https://conda.anaconda.org/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/click-8.5.1-pyh5ded981_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/cpython-3.15.2-py315hd8ed1ab_103.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/cpython-3.15.3-py315hd8ed1ab_100.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/exceptiongroup-1.3.2-pyh5ded981_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/importlib-metadata-10.0.0-pyh5ded981_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/importlib-metadata-10.2.0-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/jupyter_client-8.6.3-pyhd8ed1ab_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/jupyter_core-5.9.1-pyhc90fa1f_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/lazy-importer-0.1.0-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/markdown-it-py-4.3.0-pyhd8ed1ab_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/mdurl-0.1.2-pyhd8ed1ab_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/mypy_extensions-1.2.0-pyh5ded981_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/packaging-26.4-pyhc364b38_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pathspec-1.1.1-pyhd8ed1ab_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/platformdirs-4.14.10-pyh5ded981_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/platformdirs-4.15.1-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/pygments-2.21.0-pyhcf101f3_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/python-dateutil-4.0.0-pyh5ded981_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/python-gil-3.15.2-h4df99d1_103.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/python-gil-3.15.3-h4df99d1_100.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/python-tzdata-2026.6-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/python_abi-3.15-9_cp315.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/rich-15.0.0-pyhcf101f3_0.conda
@@ -206,7 +209,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/liblzma-5.8.5-hd9a3630_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/libmpdec-4.0.0-h84a0fba_2.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/libopenblas-0.3.34-openmp_h5e6e99c_1.conda
-      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/libpython-3.15.2-hb350d79_103_cp315.conda
+      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/libpython-3.15.3-hb350d79_100_cp315.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/libsodium-1.0.22-h74c22ad_3.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/libsqlite-3.55.0-hcf5279c_100.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/libzlib-1.3.2-hd9a3630_4.conda
@@ -216,18 +219,18 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/numpy-2.5.5-py315h3699dd1_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/openssl-3.6.5-h55eecbc_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/psutil-7.2.2-py315h829fc9d_4.conda
-      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/python-3.15.2-h3dc335a_103_cp315.conda
+      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/python-3.15.3-h3dc335a_100_cp315.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/pyzmq-27.3.0-py312h6ba1a2d_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/tk-8.6.13-hbeba79b_4.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/tornado-6.6.2-py315h4a77b07_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zeromq-4.3.5-h6eb0046_12.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zstd-1.6.0-hc9dc16f_0.conda
-      - conda: https://conda.modular.com/max-nightly/noarch/mblack-27.1.0.dev2026121205-release.conda
-      - conda: https://conda.modular.com/max-nightly/noarch/mojo-python-1.4.0.dev2026121205-libpython_release.conda
-      - conda: https://conda.modular.com/max-nightly/osx-arm64/max-27.1.0.dev2026121205-3.15release.conda
-      - conda: https://conda.modular.com/max-nightly/osx-arm64/max-core-27.1.0.dev2026121205-release.conda
-      - conda: https://conda.modular.com/max-nightly/osx-arm64/mojo-1.4.0.dev2026121205-release.conda
-      - conda: https://conda.modular.com/max-nightly/osx-arm64/mojo-compiler-1.4.0.dev2026121205-release.conda
+      - conda: https://conda.modular.com/max-nightly/noarch/mblack-27.1.0.dev2026121709-release.conda
+      - conda: https://conda.modular.com/max-nightly/noarch/mojo-python-1.4.0.dev2026121709-libpython_release.conda
+      - conda: https://conda.modular.com/max-nightly/osx-arm64/max-27.1.0.dev2026121709-3.15release.conda
+      - conda: https://conda.modular.com/max-nightly/osx-arm64/max-core-27.1.0.dev2026121709-release.conda
+      - conda: https://conda.modular.com/max-nightly/osx-arm64/mojo-1.4.0.dev2026121709-release.conda
+      - conda: https://conda.modular.com/max-nightly/osx-arm64/mojo-compiler-1.4.0.dev2026121709-release.conda
 packages:
 - conda: https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
   build_number: 20
@@ -388,6 +391,7 @@ packages:
   - libgcc-ng ==16.2.0=*_8
   - libgomp 16.2.0 he0feb66_8
   license: GPL-3.0-only WITH GCC-exception-3.1
+  license_family: GPL
   run_exports: {}
   size: 1059928
   timestamp: 1797026972308
@@ -399,6 +403,7 @@ packages:
   constrains:
   - libgfortran-ng ==16.2.0=*_8
   license: GPL-3.0-only WITH GCC-exception-3.1
+  license_family: GPL
   run_exports: {}
   size: 29857
   timestamp: 1797026993483
@@ -411,6 +416,7 @@ packages:
   constrains:
   - libgfortran 16.2.0
   license: GPL-3.0-only WITH GCC-exception-3.1
+  license_family: GPL
   run_exports: {}
   size: 2528358
   timestamp: 1797026979510
@@ -420,6 +426,7 @@ packages:
   depends:
   - __glibc >=2.17,<3.0.a0
   license: GPL-3.0-only WITH GCC-exception-3.1
+  license_family: GPL
   run_exports:
     strong:
     - _openmp_mutex >=4.5
@@ -533,6 +540,7 @@ packages:
   constrains:
   - libstdcxx-ng ==16.2.0=*_8
   license: GPL-3.0-only WITH GCC-exception-3.1
+  license_family: GPL
   run_exports: {}
   size: 6616511
   timestamp: 1797026987181
@@ -906,6 +914,7 @@ packages:
   - libgcc-ng ==16.2.0=*_8
   - libgomp 16.2.0 h8acb6b2_8
   license: GPL-3.0-only WITH GCC-exception-3.1
+  license_family: GPL
   run_exports: {}
   size: 630402
   timestamp: 1797026633294
@@ -917,6 +926,7 @@ packages:
   constrains:
   - libgfortran-ng ==16.2.0=*_8
   license: GPL-3.0-only WITH GCC-exception-3.1
+  license_family: GPL
   run_exports: {}
   size: 29969
   timestamp: 1797026652605
@@ -928,6 +938,7 @@ packages:
   constrains:
   - libgfortran 16.2.0
   license: GPL-3.0-only WITH GCC-exception-3.1
+  license_family: GPL
   run_exports: {}
   size: 1489363
   timestamp: 1797026639727
@@ -935,6 +946,7 @@ packages:
   sha256: 061bd6bc2573b0fde5132382ebd4dc1a60b37f8124d4f73e96682187e38e05f7
   md5: 44771b82051be03afb12b7a5988336fc
   license: GPL-3.0-only WITH GCC-exception-3.1
+  license_family: GPL
   run_exports:
     strong:
     - _openmp_mutex >=4.5
@@ -996,19 +1008,19 @@ packages:
     - libopenblas >=0.3.34,<1.0a0
   size: 5854484
   timestamp: 1789141497196
-- conda: https://conda.anaconda.org/conda-forge/linux-aarch64/libpython-3.15.2-hc71fabe_103_cp315.conda
-  build_number: 103
-  sha256: d342af5de8c26e85411c50f9dc3398312ab70b202b1a3fe5774270ee6e91c084
-  md5: 1ac51a7662adaad46fb6e64078e083f4
+- conda: https://conda.anaconda.org/conda-forge/linux-aarch64/libpython-3.15.3-hc71fabe_100_cp315.conda
+  build_number: 100
+  sha256: a94ec69aa2b42a58127fb095fc54ae0771fdea0484fad41b2cf36b256384cd9c
+  md5: 586734796263b1033b8a22dbdcbc90be
   depends:
   - libgcc >=15
-  - python >=3.15,<3.16.0a0 h1c0d211_103_cp315
+  - python >=3.15,<3.16.0a0 h1c0d211_100_cp315
   license: Python-2.0
   run_exports:
     weak:
     - libpython >=3.15,<4.0a0
-  size: 10328581
-  timestamp: 1795752023849
+  size: 10359215
+  timestamp: 1797145903835
 - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/libsodium-1.0.22-h29ee22c_3.conda
   sha256: dcf1668e4d73b779c835a05154f16511fb9ab093507da7ba2d5656937ddc08d6
   md5: 73ebc1c03a0bced1a222c8d10869ec6e
@@ -1042,6 +1054,7 @@ packages:
   constrains:
   - libstdcxx-ng ==16.2.0=*_8
   license: GPL-3.0-only WITH GCC-exception-3.1
+  license_family: GPL
   run_exports: {}
   size: 6245126
   timestamp: 1797026645961
@@ -1137,10 +1150,10 @@ packages:
   run_exports: {}
   size: 231854
   timestamp: 1794808636015
-- conda: https://conda.anaconda.org/conda-forge/linux-aarch64/python-3.15.2-h1c0d211_103_cp315.conda
-  build_number: 103
-  sha256: b4b7f52612a2bec989f81d805c1a169550a72e9edc37fffbd41d29c851ff69ec
-  md5: f939e8474dd96cdebdb9205257fad21d
+- conda: https://conda.anaconda.org/conda-forge/linux-aarch64/python-3.15.3-h1c0d211_100_cp315.conda
+  build_number: 100
+  sha256: 1807a9cea1e76236c942f0e87b86c01d152fe63a35094683c4ad92e15f7e9ec2
+  md5: 8de49a2255e6ed06abcdcf30fe960fa7
   depends:
   - bzip2 >=1.0.8,<2.0a0
   - ld_impl_linux-aarch64 >=2.36.1
@@ -1148,13 +1161,13 @@ packages:
   - libexpat >=2.11.0,<3.0a0
   - libffi >=3.7.0,<3.8.0a0
   - libgcc >=15
-  - liblzma >=5.8.3,<6.0a0
+  - liblzma >=5.8.5,<6.0a0
   - libmpdec >=4.0.0,<5.0a0
-  - libsqlite >=3.54.1,<4.0a0
+  - libsqlite >=3.55.0,<4.0a0
   - libuuid >=2.42.4,<3.0a0
   - libzlib >=1.3.2,<2.0a0
   - ncurses >=6.6,<7.0a0
-  - openssl >=3.5.9,<4.0a0
+  - openssl >=3.5.10,<4.0a0
   - python_abi 3.15.* *_cp315
   - tk >=8.6.13,<8.7.0a0
   - tzdata
@@ -1165,8 +1178,8 @@ packages:
     - python_abi 3.15.* *_cp315
     noarch:
     - python
-  size: 27698438
-  timestamp: 1795751976146
+  size: 27657884
+  timestamp: 1797145861360
   python_site_packages_path: lib/python3.15/site-packages
 - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/pyzmq-27.3.0-py312h08ee891_1.conda
   noarch: python
@@ -1280,17 +1293,17 @@ packages:
   run_exports: {}
   size: 49833
   timestamp: 1795752144103
-- conda: https://conda.anaconda.org/conda-forge/noarch/cpython-3.15.2-py315hd8ed1ab_103.conda
+- conda: https://conda.anaconda.org/conda-forge/noarch/cpython-3.15.3-py315hd8ed1ab_100.conda
   noarch: generic
-  sha256: c79f59f6c82e082b4340262b608653130eb4bebfc930c3e830ec41ef7bc11877
-  md5: 863a7ea415583931b1d5557a1cd20b3b
+  sha256: 38554025b54f3edffcf0a374099efe06985d14ad683f98a9c4eedd862d5d1845
+  md5: db45bb219360d91ff92d4e7e3fa30ce1
   depends:
   - python >=3.15,<3.16.0a0
   - python_abi * *_cp315
   license: Python-2.0
   run_exports: {}
-  size: 53810
-  timestamp: 1795751284571
+  size: 54103
+  timestamp: 1797145189867
 - conda: https://conda.anaconda.org/conda-forge/noarch/exceptiongroup-1.3.2-pyh5ded981_0.conda
   sha256: 91df6efaccbc119fc485d31bf6e32ca02b3f52e6def22b4fece6ddc1a98683a1
   md5: 0af4199bba4905751d25634be9caf7bc
@@ -1302,18 +1315,19 @@ packages:
   run_exports: {}
   size: 24576
   timestamp: 1795172939981
-- conda: https://conda.anaconda.org/conda-forge/noarch/importlib-metadata-10.0.0-pyh5ded981_0.conda
-  sha256: 43151c94c02fa67e8105cfe64c8c27a1b260b22bae6ddbe9c33b56a9c302e459
-  md5: 8401f0ee3de84b5a549c47cf3038909b
+- conda: https://conda.anaconda.org/conda-forge/noarch/importlib-metadata-10.2.0-pyh5ded981_0.conda
+  sha256: 4670f36095cdff467bb855d0f63380aa70ce477dee7e658c325f607f5c361aa2
+  md5: 77a7e23d5556d3d4c2e56e7bc19858b6
   depends:
   - python >=3.11
   - zipp >=3.20
+  - lazy-importer >=0.1
   - python
   license: Apache-2.0
   license_family: APACHE
   run_exports: {}
-  size: 37627
-  timestamp: 1792795043391
+  size: 39335
+  timestamp: 1797404922675
 - conda: https://conda.anaconda.org/conda-forge/noarch/jupyter_client-8.6.3-pyhd8ed1ab_1.conda
   sha256: 19d8bd5bb2fde910ec59e081eeb59529491995ce0d653a5209366611023a0b3a
   md5: 4ebae00eae9705b0c3d6d1018a81d047
@@ -1347,6 +1361,17 @@ packages:
   run_exports: {}
   size: 65503
   timestamp: 1760643864586
+- conda: https://conda.anaconda.org/conda-forge/noarch/lazy-importer-0.1.0-pyh5ded981_0.conda
+  sha256: cb9ec600b91232c3025d1660454cd923596f04a656fd8717cc9da1e0caf4053e
+  md5: 05d6acc9def14812494e00904d79639d
+  depends:
+  - python >=3.11
+  - python
+  license: Apache-2.0
+  license_family: APACHE
+  run_exports: {}
+  size: 27814
+  timestamp: 1797358257259
 - conda: https://conda.anaconda.org/conda-forge/noarch/markdown-it-py-4.3.0-pyhd8ed1ab_0.conda
   sha256: 4ccea503ad204bba76b8911fce9245488456bf31249fc6e3d95c072602dc1143
   md5: 975dce37a9e7d56c4f56981666578b07
@@ -1400,17 +1425,17 @@ packages:
   run_exports: {}
   size: 56559
   timestamp: 1777271601895
-- conda: https://conda.anaconda.org/conda-forge/noarch/platformdirs-4.14.10-pyh5ded981_0.conda
-  sha256: 916d3612f71cef3b40ae0892c8c7c56188e404905e94cc61a36bd20cb43d6946
-  md5: b8012307ec769bf10a186700717ffcc7
+- conda: https://conda.anaconda.org/conda-forge/noarch/platformdirs-4.15.1-pyh5ded981_0.conda
+  sha256: e586aad7f738ee3af0873e75fed4cb45a17081adbfcfea5b72bc7c2e8e7df480
+  md5: 7855798c154982be6cba74d2e50994cf
   depends:
   - python >=3.11
   - python
   license: MIT
   license_family: MIT
   run_exports: {}
-  size: 95718
-  timestamp: 1796825229857
+  size: 96663
+  timestamp: 1797372287052
 - conda: https://conda.anaconda.org/conda-forge/noarch/pygments-2.21.0-pyhcf101f3_0.conda
   sha256: f5f015ff1bc3e1b7fc08eee096b1865234189ae0b82bebdb86a5369116e42fa0
   md5: 2882dee445dfa45b0c5afce3ffb7730a
@@ -1444,16 +1469,16 @@ packages:
   run_exports: {}
   size: 49826
   timestamp: 1795752150271
-- conda: https://conda.anaconda.org/conda-forge/noarch/python-gil-3.15.2-h4df99d1_103.conda
-  sha256: 6764bb7cf2e666c1832596bf31be854207843e4955e94154266e7f08a62a04a3
-  md5: 6b4c1316abab2925dbc0c9fd7e3b67b5
+- conda: https://conda.anaconda.org/conda-forge/noarch/python-gil-3.15.3-h4df99d1_100.conda
+  sha256: cf7e383bb819230e2939782257e6f399f37c0d6dc0bcc869ce461c0f1b3381dc
+  md5: a3a82601c0bb9b0d13e6bb433d5045da
   depends:
-  - cpython 3.15.2.*
+  - cpython 3.15.3.*
   - python_abi * *_cp315
   license: Python-2.0
   run_exports: {}
-  size: 53799
-  timestamp: 1795751291394
+  size: 54086
+  timestamp: 1797145198358
 - conda: https://conda.anaconda.org/conda-forge/noarch/python-tzdata-2026.6-pyh5ded981_0.conda
   sha256: bb29725d0d84f5e98f221f2f0afbad4a44cd67b016ab48388592c940bbd75a5e
   md5: cddcce875e2021c3a5b9dbecffb70d92
@@ -1708,6 +1733,7 @@ packages:
   - libgcc-ng ==16.2.0=*_8
   - libgomp 16.2.0 hcbb3090_8
   license: GPL-3.0-only WITH GCC-exception-3.1
+  license_family: GPL
   run_exports: {}
   size: 366797
   timestamp: 1797025956047
@@ -1719,6 +1745,7 @@ packages:
   constrains:
   - libgfortran-ng ==16.2.0=*_8
   license: GPL-3.0-only WITH GCC-exception-3.1
+  license_family: GPL
   run_exports: {}
   size: 100472
   timestamp: 1797026040050
@@ -1730,6 +1757,7 @@ packages:
   constrains:
   - libgfortran 16.2.0
   license: GPL-3.0-only WITH GCC-exception-3.1
+  license_family: GPL
   run_exports: {}
   size: 555361
   timestamp: 1797025960065
@@ -1791,19 +1819,19 @@ packages:
     - libopenblas >=0.3.34,<1.0a0
   size: 4249236
   timestamp: 1789023664380
-- conda: https://conda.anaconda.org/conda-forge/osx-arm64/libpython-3.15.2-hb350d79_103_cp315.conda
-  build_number: 103
-  sha256: 6ab01829f9f711e28f3a623ec53cac76a4a48c1dfe2fe39c2b8fc36bfbf4c4d1
-  md5: 8b08d85b1fd9e42fdd19c17ebb4b8790
+- conda: https://conda.anaconda.org/conda-forge/osx-arm64/libpython-3.15.3-hb350d79_100_cp315.conda
+  build_number: 100
+  sha256: 7d48192ae6fca810b185f1315df47f79a20ec331a3044b9289aca58ef2dbb7dc
+  md5: 39f55bfebbc9b222c1d03d08d2e61a28
   depends:
   - __osx >=11.0
-  - python >=3.15,<3.16.0a0 h3dc335a_103_cp315
+  - python >=3.15,<3.16.0a0 h3dc335a_100_cp315
   license: Python-2.0
   run_exports:
     weak:
     - libpython >=3.15,<4.0a0
-  size: 1995134
-  timestamp: 1795751220104
+  size: 1988296
+  timestamp: 1797145243308
 - conda: https://conda.anaconda.org/conda-forge/osx-arm64/libsodium-1.0.22-h74c22ad_3.conda
   sha256: 0fb001d9b28dc19096388beadaed3af98100f4260707ecb9c177fae68b0e9ece
   md5: b237804d151d3d05d4d7fd9052c5664b
@@ -1926,22 +1954,22 @@ packages:
   run_exports: {}
   size: 241813
   timestamp: 1794808644785
-- conda: https://conda.anaconda.org/conda-forge/osx-arm64/python-3.15.2-h3dc335a_103_cp315.conda
-  build_number: 103
-  sha256: d22179e4c71d4c460cc22ea86edb873dda8e8e058439d39f056f169ffa88ac4f
-  md5: 1b3ffee73af5ac7d0f32a1d0354347c6
+- conda: https://conda.anaconda.org/conda-forge/osx-arm64/python-3.15.3-h3dc335a_100_cp315.conda
+  build_number: 100
+  sha256: 252851d42c7e0ab66c9b119c4fd5e4261ef03c92012146f923cc0e0fbca3e708
+  md5: 1add2dff9c05c6ff135a91c41893a536
   depends:
   - __osx >=11.0
   - bzip2 >=1.0.8,<2.0a0
   - libedit >=3.1.20260512,<3.2.0a0
   - libexpat >=2.11.0,<3.0a0
   - libffi >=3.7.0,<3.8.0a0
-  - liblzma >=5.8.3,<6.0a0
+  - liblzma >=5.8.5,<6.0a0
   - libmpdec >=4.0.0,<5.0a0
-  - libsqlite >=3.54.1,<4.0a0
+  - libsqlite >=3.55.0,<4.0a0
   - libzlib >=1.3.2,<2.0a0
   - ncurses >=6.6,<7.0a0
-  - openssl >=3.5.9,<4.0a0
+  - openssl >=3.5.10,<4.0a0
   - python_abi 3.15.* *_cp315
   - tk >=8.6.13,<8.7.0a0
   - tzdata
@@ -1952,8 +1980,8 @@ packages:
     - python_abi 3.15.* *_cp315
     noarch:
     - python
-  size: 13434698
-  timestamp: 1795751197077
+  size: 13533437
+  timestamp: 1797145220130
   python_site_packages_path: lib/python3.15/site-packages
 - conda: https://conda.anaconda.org/conda-forge/osx-arm64/pyzmq-27.3.0-py312h6ba1a2d_1.conda
   noarch: python
@@ -2023,10 +2051,10 @@ packages:
     - zstd >=1.6.0,<1.7.0a0
   size: 388749
   timestamp: 1795494333013
-- conda: https://conda.modular.com/max-nightly/linux-64/max-27.1.0.dev2026121205-3.13release.conda
-  sha256: 5a50b17d03be2a1343930ba61d3ed451276f8bfa0dd8ffd73065b70d7745adef
-  md5: ab948e8a8ae582e3c6facb9a46bfa9de
-  attestations_sha256: 3703a02c09ee25f467c66b42669762aba65ceff0c0e4452886e835a2663a7a9e
+- conda: https://conda.modular.com/max-nightly/linux-64/max-27.1.0.dev2026121709-3.13release.conda
+  sha256: 84709b6fb892c096d767751fd0c2fce8b87bf74254330cb01f046bc5cc063bc0
+  md5: 22a07fab955753b097b53f25c6170990
+  attestations_sha256: 606848ff9436346d6f31c7b5b2fcd931451c546b104c02546fff85d39e63f035
   depends:
   - click >=8.0.0
   - exceptiongroup >=0.2.2
@@ -2038,7 +2066,7 @@ packages:
   - typing-extensions >=4.12.2
   - python 3.13.*
   - python-gil
-  - max-core ==27.1.0.dev2026121205
+  - max-core ==27.1.0.dev2026121709
   extra_depends:
     all:
     - max[extras=[benchmark, serve, contrib]]
@@ -2104,45 +2132,45 @@ packages:
     - uvloop >=0.21.0
   license: LicenseRef-Modular-Proprietary
   run_exports: {}
-  size: 24524767
-  timestamp: 1797053192850
-- conda: https://conda.modular.com/max-nightly/linux-64/max-core-27.1.0.dev2026121205-release.conda
-  sha256: d328e3316fd095a208c8a66d8a7e572d44769799e2b0f9c0337c34d6b1aa2f89
-  md5: 4e5f69b457cab238d263b66aeab4747c
-  attestations_sha256: b2ca4b6e677d45e7b43b2850de9c20ce2aa53a968fc9eb962642fc6a8531f0bb
+  size: 24562073
+  timestamp: 1797499798539
+- conda: https://conda.modular.com/max-nightly/linux-64/max-core-27.1.0.dev2026121709-release.conda
+  sha256: 1663b972920e2dcbb5ca751c5be7e8b541495812d58e7e209872332f6333167a
+  md5: 62feb4ffaf5106d7c5f017a3a2086ab9
+  attestations_sha256: eb3b1b417e6d9dec441f435d737bf651dae8b9c4aad49cfdd24f1a37d6f3aa51
   depends:
-  - mojo-compiler ==1.4.0.dev2026121205
+  - mojo-compiler ==1.4.0.dev2026121709
   license: LicenseRef-Modular-Proprietary
   run_exports: {}
-  size: 103647239
-  timestamp: 1797053186826
-- conda: https://conda.modular.com/max-nightly/linux-64/mojo-1.4.0.dev2026121205-release.conda
-  sha256: c3d1f49c67748bd7f93da5249cc485eb36590224bb8f0ea86008a673769e067c
-  md5: dd6e60f7817bf9bb8ed1add8cc373213
-  attestations_sha256: 10de07bf971c6e8e5695f19f94d6f395a72a924d00f5c927ce5f2a5c5524840f
+  size: 105090632
+  timestamp: 1797499768262
+- conda: https://conda.modular.com/max-nightly/linux-64/mojo-1.4.0.dev2026121709-release.conda
+  sha256: a2c36428c8b97431cf07cea5a69001dcc46785d2ffd7b36bd6d587b14a150ab4
+  md5: 0cd57d0c577f558003d3c70583bc7d70
+  attestations_sha256: 04c38a9b267ec8f27abd41f254ce1c70470ab9cccd19dd7d8231d5b223b97ab5
   depends:
   - python >=3.10,<3.16
-  - mojo-compiler ==1.4.0.dev2026121205
-  - mblack ==27.1.0.dev2026121205
+  - mojo-compiler ==1.4.0.dev2026121709
+  - mblack ==27.1.0.dev2026121709
   - jupyter_client >=8.6.2,<8.7
   license: LicenseRef-Modular-Proprietary
   run_exports: {}
-  size: 39377778
-  timestamp: 1797052868347
-- conda: https://conda.modular.com/max-nightly/linux-64/mojo-compiler-1.4.0.dev2026121205-release.conda
-  sha256: 20de9ece9bfcd00075fc6204669aa2258fa52db80155aed5e0e3bad3f0cb828d
-  md5: 9109d832c28a1036a9a993f8140b68d5
-  attestations_sha256: effac3a6a38bfaa367631795598b24a240060f127666195cf5c3ddd1bf8f2ea7
+  size: 40453219
+  timestamp: 1797499606613
+- conda: https://conda.modular.com/max-nightly/linux-64/mojo-compiler-1.4.0.dev2026121709-release.conda
+  sha256: 2975cf22e2dc0296dfa153421302486b76a7bc92b62772c0c0dd80dbf1f059d4
+  md5: e1fcd388fcd22cb713e5f01712e45b3b
+  attestations_sha256: 08306a5b86cb1f028a2f5bdc5318e84c62f669474b6a64c50ad5aa4e70a16a6e
   depends:
-  - mojo-python ==1.4.0.dev2026121205
+  - mojo-python ==1.4.0.dev2026121709
   license: LicenseRef-Modular-Proprietary
   run_exports: {}
-  size: 55390605
-  timestamp: 1797052866168
-- conda: https://conda.modular.com/max-nightly/linux-aarch64/max-27.1.0.dev2026121205-3.15release.conda
-  sha256: cb4dba4b43b6995bb02cad5f5ca25abc5620cb9246f6ad782292b4b1d65022d7
-  md5: 58ea104c2338f47ff32a9a663240adf0
-  attestations_sha256: 1d51999872be53ed04e60f9139072befd7fe250da534bb1019b90c54149b50e8
+  size: 55575178
+  timestamp: 1797499541167
+- conda: https://conda.modular.com/max-nightly/linux-aarch64/max-27.1.0.dev2026121709-3.15release.conda
+  sha256: 9dff7ca5c15d69a37fd29d411532682691751a1e218b2475f2b949edb28d9237
+  md5: 3969f9c9dabf3e3353d39c22d95a87ae
+  attestations_sha256: 53d576bfd37d43ffaf2d16ea54000bffbd8e08578c146f41292518398483bb80
   depends:
   - click >=8.0.0
   - exceptiongroup >=0.2.2
@@ -2154,7 +2182,7 @@ packages:
   - typing-extensions >=4.12.2
   - python 3.15.*
   - python-gil
-  - max-core ==27.1.0.dev2026121205
+  - max-core ==27.1.0.dev2026121709
   extra_depends:
     all:
     - max[extras=[benchmark, serve, contrib]]
@@ -2220,46 +2248,46 @@ packages:
     - uvloop >=0.21.0
   license: LicenseRef-Modular-Proprietary
   run_exports: {}
-  size: 21677420
-  timestamp: 1797053114825
-- conda: https://conda.modular.com/max-nightly/linux-aarch64/max-core-27.1.0.dev2026121205-release.conda
-  sha256: 4dfdfa6fb8db794733c31c66c480d83edfeb0a2e22c8ef2431bd4cf3472bccbd
-  md5: db5a23cbbee5ab5fcf77ae5974663c58
-  attestations_sha256: 80c426e373f37460abeb90ccf3ef1e03c7200ac5194f14a323b87f406f05eab1
+  size: 21719894
+  timestamp: 1797499742218
+- conda: https://conda.modular.com/max-nightly/linux-aarch64/max-core-27.1.0.dev2026121709-release.conda
+  sha256: a3c72a2526c4957009800d98b348215448a1e0b4990c2866cc5252432c9ec86c
+  md5: 5fb1e54fe52b5ab2fdd939ca1ab37126
+  attestations_sha256: 993fd4ee8a691b0c474c3eb3f36f680e654e0c2cd5cffee1fd5005807e1119c2
   depends:
-  - mojo-compiler ==1.4.0.dev2026121205
+  - mojo-compiler ==1.4.0.dev2026121709
   license: LicenseRef-Modular-Proprietary
   run_exports: {}
-  size: 68321242
-  timestamp: 1797053091986
-- conda: https://conda.modular.com/max-nightly/linux-aarch64/mojo-1.4.0.dev2026121205-release.conda
-  sha256: f46299d4eb02318e8185ab3484c5e962f7b034e93590f6ee0dbcc883e75bd11c
-  md5: b9c0bab6a91d4563aa641cb26f4d287a
-  attestations_sha256: 61e66c5eb21d71bb96727fd557748aa09d30f02056ece67b3ccfe276cefbf871
+  size: 69780864
+  timestamp: 1797499719847
+- conda: https://conda.modular.com/max-nightly/linux-aarch64/mojo-1.4.0.dev2026121709-release.conda
+  sha256: bfbb0fd464a2e547a6b0167d8ed43eeb410ae5d253c3f0c7cc98ccacfba8a041
+  md5: 5183291f7eb34c52bcdd11866e84fdd2
+  attestations_sha256: ce58ed3d8aaba39d491c9486284eac287fe7b7b94fb063caa5f1deba2611d61e
   depends:
   - python >=3.10,<3.16
-  - mojo-compiler ==1.4.0.dev2026121205
-  - mblack ==27.1.0.dev2026121205
+  - mojo-compiler ==1.4.0.dev2026121709
+  - mblack ==27.1.0.dev2026121709
   - jupyter_client >=8.6.2,<8.7
   license: LicenseRef-Modular-Proprietary
   run_exports: {}
-  size: 38436324
-  timestamp: 1797052984275
-- conda: https://conda.modular.com/max-nightly/linux-aarch64/mojo-compiler-1.4.0.dev2026121205-release.conda
-  sha256: 378dec9631ac86535b57444ca0d777dd4d20ce23f67feb1fa01351bd6741c6c4
-  md5: ad7dc9ecad845e29e87354ca96eb3bd8
-  attestations_sha256: 611d2c044f98dfbca67b2156f0c9917f465e4811efdd665860aa4318b944bcb4
+  size: 39475129
+  timestamp: 1797499596096
+- conda: https://conda.modular.com/max-nightly/linux-aarch64/mojo-compiler-1.4.0.dev2026121709-release.conda
+  sha256: 3ee3e1d8ff5a7088e781d65577dc12d2572c0a4456854a009a77ed73f73b8c63
+  md5: e515a7787c346bd174b84c89f367c331
+  attestations_sha256: 0008cb55ec2736ea7325b14ab3f4011b67c61182fb8dc416a651361585bbf01b
   depends:
-  - mojo-python ==1.4.0.dev2026121205
+  - mojo-python ==1.4.0.dev2026121709
   license: LicenseRef-Modular-Proprietary
   run_exports: {}
-  size: 54134582
-  timestamp: 1797052979314
-- conda: https://conda.modular.com/max-nightly/noarch/mblack-27.1.0.dev2026121205-release.conda
+  size: 54288427
+  timestamp: 1797499593527
+- conda: https://conda.modular.com/max-nightly/noarch/mblack-27.1.0.dev2026121709-release.conda
   noarch: python
-  sha256: 3c5f0531591726ddf8cbdb5be3e7784c0759c5cf39a1ac3f93f3f2d08e8fe062
-  md5: 23bada971398595a00ee087da9ddf09c
-  attestations_sha256: a311395e67208bc811afed1e2a9af6034b48d2adf03d3592ab984abaff31ea87
+  sha256: a30e2fe09606e8379838b559ca1fa757f24943f4945a687062c4812f816a77af
+  md5: e4d50c0ca13b8c0ee691e339ae7e4cf3
+  attestations_sha256: c59adacb00467d7726eb06926ef2f71738ebf0cb82e633ebd7a8732270307536
   depends:
   - python >=3.10,<3.16
   - click >=8.0.0
@@ -2270,23 +2298,23 @@ packages:
   - tomli >=1.1.0
   license: LicenseRef-Modular-Proprietary
   run_exports: {}
-  size: 142407
-  timestamp: 1797052793670
-- conda: https://conda.modular.com/max-nightly/noarch/mojo-python-1.4.0.dev2026121205-libpython_release.conda
-  sha256: eccc4b57823989577ef42e49587aa67c9abc7cf040c4b7b3c8906b0289b8dede
-  md5: db18157af632ba3e6e95838fb1c9d626
-  attestations_sha256: 717fbcd3f4e0bfcd6b9646708564ba8080dd9afa675d9d57b0a60b4fbc7c63a4
+  size: 169159
+  timestamp: 1797499428859
+- conda: https://conda.modular.com/max-nightly/noarch/mojo-python-1.4.0.dev2026121709-libpython_release.conda
+  sha256: 8784aea344ea3d01bb89b0c1170dac94ccc277963ae1c86ed719b702b902d20a
+  md5: dfe8cdfdd821bfc66764c814bb62c207
+  attestations_sha256: eaa8ee95fe04e973c39d020549fa93e86ff6320397c5972536a811593e282e17
   depends:
   - python >=3.11,<3.16
   - libpython >=3.11,<3.16
   license: LicenseRef-Modular-Proprietary
   run_exports: {}
-  size: 26654
-  timestamp: 1797052793740
-- conda: https://conda.modular.com/max-nightly/osx-arm64/max-27.1.0.dev2026121205-3.15release.conda
-  sha256: 940bd458c337565f4aa419e8bfaba5bf17044b3887b156744b7ad89e1cfb00ed
-  md5: 0757d82a25722a3cd0265bace3180097
-  attestations_sha256: 1a49734f3ff5692152992c6ffdc681182dfbf13538af2330508aedec000eea37
+  size: 54053
+  timestamp: 1797499429329
+- conda: https://conda.modular.com/max-nightly/osx-arm64/max-27.1.0.dev2026121709-3.15release.conda
+  sha256: b29d267e2631584e553e85e206b0f3b12370210556f00a9ef831f57a50b7c22c
+  md5: 822a705a59dc1ffce1e8347e59974aba
+  attestations_sha256: a131dfd63d9c01490d84e6d02bcbb064eb6b1027e957bd85cc5ef0232b147cce
   depends:
   - click >=8.0.0
   - exceptiongroup >=0.2.2
@@ -2298,7 +2326,7 @@ packages:
   - typing-extensions >=4.12.2
   - python 3.15.*
   - python-gil
-  - max-core ==27.1.0.dev2026121205
+  - max-core ==27.1.0.dev2026121709
   extra_depends:
     all:
     - max[extras=[benchmark, serve, contrib]]
@@ -2364,38 +2392,38 @@ packages:
     - uvloop >=0.21.0
   license: LicenseRef-Modular-Proprietary
   run_exports: {}
-  size: 6785561
-  timestamp: 1797053197949
-- conda: https://conda.modular.com/max-nightly/osx-arm64/max-core-27.1.0.dev2026121205-release.conda
-  sha256: ba05dd584670cf023a08726db4f2be2a5dd9a33074a30b8bf062dc8970104099
-  md5: 3b25c54c175a976a83a759763ca71515
-  attestations_sha256: 296092d2cd01c0dc499466fc2c72d968b5a28cf7640c53e05855390eb47e6c18
+  size: 6748193
+  timestamp: 1797499977333
+- conda: https://conda.modular.com/max-nightly/osx-arm64/max-core-27.1.0.dev2026121709-release.conda
+  sha256: 8cf6a26e92c86e66224d02a1258390ec3a57ca2743490aeb24f49029d61b2ee3
+  md5: 8a827cd783eda0ab84b57130357fbc15
+  attestations_sha256: 60472c2603ac303e3291ae88045e3d9d4cdfd31eda168c465f487d5d4ec5dbf1
   depends:
-  - mojo-compiler ==1.4.0.dev2026121205
+  - mojo-compiler ==1.4.0.dev2026121709
   license: LicenseRef-Modular-Proprietary
   run_exports: {}
-  size: 55302425
-  timestamp: 1797053166021
-- conda: https://conda.modular.com/max-nightly/osx-arm64/mojo-1.4.0.dev2026121205-release.conda
-  sha256: 47feabf3218b3aa39fe3e2fc2d36b672b95d864ed697e7b48e7f2453cc9d0c14
-  md5: bf7afaf23dbcfcbf8ffba588c141d385
-  attestations_sha256: e3263c44e8174f939d560b7bd6c095e1757deeb010864ad3b34fb3170e969295
+  size: 56749797
+  timestamp: 1797499950939
+- conda: https://conda.modular.com/max-nightly/osx-arm64/mojo-1.4.0.dev2026121709-release.conda
+  sha256: 983bf1daa25851b28a0c2cb4889b06cda65255bc95a39c26a821b9260283fa06
+  md5: 0037c8b5a9ddf975f9cf638311ab1d37
+  attestations_sha256: f77d6d3fc686bcd8874e57a6c75777bc9efa797225a6748b2c508e76587bfe44
   depends:
   - python >=3.10,<3.16
-  - mojo-compiler ==1.4.0.dev2026121205
-  - mblack ==27.1.0.dev2026121205
+  - mojo-compiler ==1.4.0.dev2026121709
+  - mblack ==27.1.0.dev2026121709
   - jupyter_client >=8.6.2,<8.7
   license: LicenseRef-Modular-Proprietary
   run_exports: {}
-  size: 29739124
-  timestamp: 1797053174730
-- conda: https://conda.modular.com/max-nightly/osx-arm64/mojo-compiler-1.4.0.dev2026121205-release.conda
-  sha256: c53c0b1b133fc2fe9fcb91a5ce53e7b012e059dbaf527480e974fdd30b334cb2
-  md5: bb19b09ab3e2b1b1db62687ba0f27992
-  attestations_sha256: 73f822da5f1e403dad11f9b5c1446dde439a81661c6114293b017c48ba144f3c
+  size: 30698570
+  timestamp: 1797500072592
+- conda: https://conda.modular.com/max-nightly/osx-arm64/mojo-compiler-1.4.0.dev2026121709-release.conda
+  sha256: ad3cb011f7ab091e9e0d255ffd9d08f43ab841776605f495aef35eaeb999c09d
+  md5: cbb512afded82b9c5bfb273ae556e2db
+  attestations_sha256: f4c790b328b02d677bdca8aa92cfa4016f8a0bfde62746b5f6c2e0a488b8a0ba
   depends:
-  - mojo-python ==1.4.0.dev2026121205
+  - mojo-python ==1.4.0.dev2026121709
   license: LicenseRef-Modular-Proprietary
   run_exports: {}
-  size: 60744643
-  timestamp: 1797053175716
+  size: 60950913
+  timestamp: 1797499955381

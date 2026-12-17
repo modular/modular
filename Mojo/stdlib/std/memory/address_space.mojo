@@ -226,7 +226,7 @@ struct AddressSpace(
                 writer.write("AddressSpace(", Int(self.value()), ")")
 
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the string representation of the AddressSpace.
+        """Writes the string representation of the AddressSpace.
 
         Args:
             writer: The object to write to.

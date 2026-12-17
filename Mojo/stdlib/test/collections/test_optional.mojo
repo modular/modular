@@ -19,8 +19,13 @@ from std.traits import (
     is_trivially_deinitable,
     is_trivially_movable,
 )
+from std.memory import MaybeUninit
 from std.sys import size_of
-from std.utils._nicheable import UnsafeNicheable
+from std.utils._nicheable import (
+    NicheIndex,
+    UnsafeNicheable,
+    _NonNegativeScalarNiche,
+)
 
 from std.testing import *
 from std.testing import TestSuite
@@ -28,6 +33,7 @@ from test_utils import (
     DelCounter,
     ExplicitDelOnly,
     MoveOnly,
+    Observable,
     PinnedExplicitDelOnly,
     check_write_to,
 )
@@ -167,6 +173,63 @@ def test_optional_reg_pattern_matching() raises:
         raise Error("expected no pointer")
 
 
+@fieldwise_init
+struct RegisterPair(ImplicitlyCopyable, RegisterPassable):
+    """A trivial register-passable type that is not `TrivialRegisterPassable`.
+    """
+
+    var first: Int
+    var second: Int
+
+
+def test_optional_reg_register_passable_payload() raises:
+    assert_false(OptionalReg[RegisterPair]())
+
+    var pair = OptionalReg(RegisterPair(1, 2))
+    if case .some(p) = pair:
+        assert_equal(p.first, 1)
+        assert_equal(p.second, 2)
+    else:
+        raise Error("expected a pair")
+
+
+struct NonNegativeInt(ImplicitlyCopyable, RegisterPassable, UnsafeNicheable):
+    """A nicheable register-passable type that is not `TrivialRegisterPassable`.
+    """
+
+    var value: Int
+
+    def __init__(out self, value: Int):
+        self.value = value
+
+    comptime Niche = _NonNegativeScalarNiche[Self, "value"]
+
+    @staticmethod
+    def niche_count() -> Int:
+        return Self.Niche.niche_count()
+
+    @staticmethod
+    def write_niche[index: Int](memory: MutPointer[MaybeUninit[Self], _]):
+        Self.Niche.write_niche[index](memory)
+
+    @staticmethod
+    def classify_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> NicheIndex:
+        return Self.Niche.classify_niche(memory)
+
+
+def test_optional_reg_nicheable_register_passable_payload() raises:
+    assert_equal(
+        size_of[OptionalReg[NonNegativeInt]](), size_of[NonNegativeInt]()
+    )
+    assert_false(OptionalReg[NonNegativeInt]())
+
+    var value = OptionalReg(NonNegativeInt(7))
+    if case .some(v) = value:
+        assert_equal(v.value, 7)
+    else:
+        raise Error("expected a value")
+
+
 def test_optional_take_mutates() raises:
     var opt1 = Optional[Int](5)
 
@@ -234,15 +297,24 @@ struct _NonTrivial(Copyable):
 
 
 def test_optional_triviality() raises:
-    comptime trivial = Optional[Int]
-    assert_true(is_trivially_copyable[trivial])
-    assert_true(is_trivially_movable[trivial])
-    assert_true(is_trivially_deinitable[trivial])
+    comptime Trivial = Optional[Int]
+    assert_true(is_trivially_copyable[Trivial])
+    assert_true(is_trivially_movable[Trivial])
+    assert_true(is_trivially_deinitable[Trivial])
 
-    comptime not_trivial = Optional[_NonTrivial]
-    assert_false(is_trivially_copyable[not_trivial])
-    assert_false(is_trivially_movable[not_trivial])
-    assert_false(is_trivially_deinitable[not_trivial])
+    comptime NotTrivial = Optional[_NonTrivial]
+    assert_false(is_trivially_copyable[NotTrivial])
+    assert_false(is_trivially_movable[NotTrivial])
+    assert_false(is_trivially_deinitable[NotTrivial])
+
+    comptime NichedTrivial = Optional[Pointer[Int, ImmStaticOrigin]]
+    assert_true(is_trivially_copyable[NichedTrivial])
+    assert_true(is_trivially_movable[NichedTrivial])
+    assert_true(is_trivially_deinitable[NichedTrivial])
+
+    comptime NichedNotTrivial = Optional[List[Int]]
+    assert_false(is_trivially_copyable[NichedNotTrivial])
+    assert_false(is_trivially_deinitable[NichedNotTrivial])
 
 
 def test_optional_write_to() raises:
@@ -384,6 +456,52 @@ def test_nicheable_size() raises:
     assert_true(
         size_of[Optional[Tuple[Int, Int]]]() > size_of[Tuple[Int, Int]]()
     )
+
+
+def test_niched_optional_lifecycle() raises:
+    var copies = 0
+    var moves = 0
+    var dels = 0
+    comptime NicheableType = Observable[
+        CopyOrigin=origin_of(copies),
+        MoveOrigin=origin_of(moves),
+        DelOrigin=origin_of(dels),
+        opt_into_unsafe_niche=True,
+    ]
+    assert_equal(size_of[Optional[NicheableType]](), size_of[NicheableType]())
+
+    var empty = Optional[NicheableType](None)
+    _ = empty^
+    assert_equal(copies, 0)
+    assert_equal(moves, 0)
+    assert_equal(dels, 0)
+
+    var observe = Optional(
+        NicheableType(
+            copies=Pointer(to=copies),
+            moves=Pointer(to=moves),
+            dels=Pointer(to=dels),
+        )
+    )
+    assert_equal(copies, 0)
+    assert_equal(moves, 1)
+    assert_equal(dels, 0)
+
+    # The copy is written in place, so it does not move.
+    var copy_observe = observe.copy()
+    assert_equal(copies, 1)
+    assert_equal(moves, 1)
+    assert_equal(dels, 0)
+
+    var moved = copy_observe^
+    assert_equal(moves, 2)
+    assert_equal(dels, 0)
+
+    _ = moved^
+    _ = observe^
+    assert_equal(copies, 1)
+    assert_equal(moves, 2)
+    assert_equal(dels, 2)
 
 
 def test_optional_reg_nicheable_size() raises:

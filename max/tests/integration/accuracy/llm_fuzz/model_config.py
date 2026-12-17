@@ -171,6 +171,12 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         tags=["model:smollm"],
         description="SmolLM model-specific tests",
     ),
+    "ergo": ModelProfile(
+        name="ergo",
+        default_port=8970,
+        tags=["model:ergo"],
+        description="Ergo model-specific tests",
+    ),
     "deepseek_v4": ModelProfile(
         name="deepseek_v4",
         default_port=8091,
@@ -182,6 +188,12 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         default_port=8950,
         tags=["model:qwen3_vl"],
         description="Qwen3-VL model-specific tests",
+    ),
+    "qwen3_5": ModelProfile(
+        name="qwen3_5",
+        default_port=8960,
+        tags=["model:qwen3_5"],
+        description="Qwen3.5 model-specific tests",
     ),
 }
 

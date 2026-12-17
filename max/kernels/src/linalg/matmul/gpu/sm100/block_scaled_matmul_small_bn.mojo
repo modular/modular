@@ -114,7 +114,8 @@ from ..profiler import (
     MatmulProfileWarp,
     MatmulWarpSpecializationWorkSpaceManager,
 )
-from .pipeline import ProducerConsumerPipeline, MbarPtr
+from structured_kernels.pipeline import ProducerConsumerPipeline
+from structured_kernels.pipeline_backend import MbarPtr
 from linalg.fp4_utils import (
     MXFP8_SF_DTYPE,
     NVFP4_SF_DTYPE,
@@ -1654,7 +1655,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
     var ptr_tmem_addr: MutPointer[
         UInt32, origin_of(tmem_addr_storage), address_space=.shared
-    ] = tmem_addr_storage.unsafe_ptr()
+    ] = tmem_addr_storage.ptr()
 
     var clc_response = clc_response_storage.unsafe_ptr()
     var clc_full_mbar: MutPointer[
@@ -1668,7 +1669,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
         address_space=.shared,
     ] = clc_mbars_empty_storage.unsafe_ptr()
 
-    var tmem_dealloc_mbar = tmem_dealloc_mbar_storage.unsafe_ptr()
+    var tmem_dealloc_mbar = tmem_dealloc_mbar_storage.ptr()
     var sfb_ready_mbars: MutPointer[
         SharedMemBarrier,
         origin_of(sfb_ready_mbars_storage),

@@ -24,28 +24,11 @@ from ..plugins import (
 from ..status import STATUS_SUCCESS, HALError
 
 
-trait HostRegisterV1(TrivialRegisterPassable):
-    """Registers caller-owned host memory as a device copy endpoint."""
+struct RawPluginHostRegister(HALSymbolGroup):
+    """Entry points of `M_driver_host_register.h` (CUDA, HIP, Metal).
 
-    def register(
-        self,
-        driver: RawDriver,
-        context: ContextHandle,
-        host_ptr: OpaquePointer[MutUntrackedOrigin],
-        byte_size: UInt64,
-    ) raises HALError -> MemoryHandle:
-        """Registers a range whose pages stay mapped until `unregister`."""
-        ...
-
-    def unregister(
-        self, driver: RawDriver, context: ContextHandle, memory: MemoryHandle
-    ) raises HALError:
-        """Unregisters `memory` and frees its handle; the pages stay mapped."""
-        ...
-
-
-struct RawPluginHostRegister(HALSymbolGroup, HostRegisterV1):
-    """Entry points of `M_driver_host_register.h` (CUDA, HIP, Metal)."""
+    They register caller-owned host memory as a device copy endpoint.
+    """
 
     comptime manifest_group = "host_register"
     comptime manifest_required = False
@@ -75,6 +58,7 @@ struct RawPluginHostRegister(HALSymbolGroup, HostRegisterV1):
         host_ptr: OpaquePointer[MutUntrackedOrigin],
         byte_size: UInt64,
     ) raises HALError -> MemoryHandle:
+        """Registers a range whose pages stay mapped until `unregister`."""
         var memory = MaybeUninit[MemoryHandle]()
         var status = self.memory_host_register.get()(
             context, host_ptr, byte_size, OutParam[MemoryHandle](to=memory)
@@ -92,6 +76,7 @@ struct RawPluginHostRegister(HALSymbolGroup, HostRegisterV1):
     def unregister(
         self, driver: RawDriver, context: ContextHandle, memory: MemoryHandle
     ) raises HALError:
+        """Unregisters `memory` and frees its handle; the pages stay mapped."""
         var status = self.memory_host_unregister.get()(context, memory)
         if status != STATUS_SUCCESS:
             var err = driver.get_status_message(status)

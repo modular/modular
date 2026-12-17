@@ -576,20 +576,7 @@ def test_save_result_json_writes_labels_in_base_layout(
     result = BenchmarkResult(
         task_type="text",
         max_concurrency=4,
-        text_data=TextGenAggregates(
-            duration=1.0,
-            completed=2,
-            failures=0,
-            request_throughput=2.0,
-            total_input=10,
-            total_output=7,
-            nonempty_response_chunks=7,
-            max_input=5,
-            max_output=4,
-            max_total=9,
-            global_cached_token_rate=0.0,
-            output_lens=[3, 4],
-        ),
+        text_data=make_text_aggregates(completed=2, output_lens=[3, 4]),
     )
     path = tmp_path / "result.json"
 

@@ -129,11 +129,10 @@ def bench_compile_time[
         @inline(.always)
         def bench_iter() raises {}:
             comptime match emission_kind:
-                case "asm" | "llvm":
-                    var s = compile_info[
-                        func, emission_kind=emission_kind
-                    ]().asm
-                    keep(s)
+                case "asm":
+                    keep(compile_info[func, emission_kind=.asm]().asm)
+                case "llvm":
+                    keep(compile_info[func, emission_kind=.llvm]().asm)
                 case "ptx":
                     with DeviceContext() as ctx:
                         var func = DeviceFunction[func](ctx)
@@ -176,8 +175,8 @@ def parse_shape[name: StaticString]() -> List[Int]:
     Returns:
         A List[Int] parameter value.
     """
-    comptime zero = "0".ptr()[unsafe_offset=0]
-    comptime x_ptr = "x".ptr()[unsafe_offset=0]
+    comptime zero = "0".ptr().unsafe_offset(0)[]
+    comptime x_ptr = "x".ptr().unsafe_offset(0)[]
     comptime name_unsafe_ptr = name.as_bytes().unsafe_ptr()
 
     var vals: List[Int] = List[Int]()

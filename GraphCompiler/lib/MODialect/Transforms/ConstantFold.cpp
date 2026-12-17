@@ -181,6 +181,12 @@ static bool isMaybeConstantFoldable(Operation *op) {
   if (isa<MO::ConstantExternalOp>(op))
     return false;
 
+  // Folding runs kernels on the host, and collective kernels need every
+  // participating GPU. Only the pure collectives get here: the others take a
+  // chain, so they never fold.
+  if (op->hasTrait<MOMultiDevice>())
+    return false;
+
   // Skip ops with parameterized shapes.
   auto findParamDeclRefAttr = [](KGEN::ParamDeclRefAttr paramRef) {
     return WalkResult::interrupt();

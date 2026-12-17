@@ -708,14 +708,8 @@ static Value getRebindResTensor(MO::RebindOp rebindOp,
 LogicalResult MOGraphLowering::lower(MO::RebindOp rebindOp) {
   MGP::MOOpLoweringState opLoweringState(loweringState, rebindOp);
 
-  MO::TensorValue inputTensor = rebindOp.getInput();
   MO::TensorValue resTensor = rebindOp.getResult();
-
-  MO::TensorType inputTy = inputTensor.getType();
   MO::TensorType resTy = resTensor.getType();
-  if (inputTy.hasRank() != resTy.hasRank())
-    return rebindOp.emitOpError(
-        "rebind lowering doesn't support unknown shapes");
 
   // The input chain also guards the users of the reshaped buffer.
   Value inChain =
@@ -828,8 +822,7 @@ LogicalResult MOGraphLowering::lower(MO::ConstantExternalOp constExternalOp) {
   bool hasAlias = constExternalOp.getHasAlias();
   bool isPlaceholder = constExternalOp.getIsPlaceholder();
 
-  auto mojoStringType = MGP::OpaqueType::get(
-      builder.getContext(), builder.getStringAttr("mojo_string"), {});
+  auto mojoStringType = MGP::StringType::get(builder.getContext());
   auto name = MGP::StringCreateOp::create(
       builder, loc, mojoStringType,
       builder.getStringAttr(constExternalOp.getName()));
@@ -912,36 +905,6 @@ static LogicalResult lowerReshapeImpl(MGP::MOOpLoweringState &opLoweringState,
   Value inChain = opLoweringState.getGuardChain(chain);
 
   opLoweringState.createOutputTensor(output, inChain, buffer, *tensorSpecOr);
-
-  return success();
-}
-
-static LogicalResult lowerMoggSliceImpl(MGP::MOOpLoweringState &opLoweringState,
-                                        MOGG::SliceOp sliceOp, Value chain) {
-  MO::TensorType outputType = sliceOp.getType();
-
-  FailureOr<TypedValue<MGP::TensorSpecType>> outputSpecOr =
-      opLoweringState.createTensorSpec(outputType);
-  if (failed(outputSpecOr))
-    return failure();
-
-  Value loweredInput = opLoweringState.loweringState.lookupExecuteLoweredValue(
-      sliceOp.getInput());
-  Value loweredStart = opLoweringState.loweringState.lookupExecuteLoweredValue(
-      sliceOp.getStart());
-
-  // The Mojo primitive computes the sliced dimension, stride, and start offset
-  // at runtime.
-  auto inputDevice =
-      cast<MGP::DeviceTensorType>(loweredInput.getType()).getDevice();
-  TypedValue<MGP::DeviceContextType> deviceContext =
-      opLoweringState.loweringState.getExecuteDevice(inputDevice);
-  Value slicedTensor = opLoweringState.create<MGP::TensorSliceOp>(
-      loweredInput, *outputSpecOr, loweredStart, deviceContext);
-
-  Value inChain = opLoweringState.getGuardChain(chain);
-  opLoweringState.loweringState.emplaceExecuteLoweredBufferValue(
-      sliceOp.getResult(), slicedTensor, inChain);
 
   return success();
 }
@@ -1623,16 +1586,17 @@ LogicalResult MOGraphLowering::lowerOp(Operation &op, Region *parentRegion) {
       .Case<KGEN::ParamDeclareOp, MOSH::ParamToValueOp,
             MOSH::ParamFromValueOp>(
           [this, parentRegion](auto op) { return lowerParam(parentRegion, op); })
-      // Reshape/slice ops need a local MOOpLoweringState.
+      // A reshape needs a local MOOpLoweringState.
       .Case<MO::Static::ReshapeOp>([this](auto op) {
         MGP::MOOpLoweringState opLoweringState(loweringState, op);
         return lowerReshapeImpl(opLoweringState, op.getInput(), op.getResult(),
                                 loweringState.getExecuteChain(), op.getType());
       })
-      .Case<MOGG::SliceOp>([this](auto op) {
-        MGP::MOOpLoweringState opLoweringState(loweringState, op);
-        return lowerMoggSliceImpl(opLoweringState, op,
-                                  loweringState.getExecuteChain());
+      // A view at a runtime offset can't keep the buffer's alignment, so only
+      // the kernels reading a `mogg.slice` may read it, through a stride view.
+      .Case<MOGG::SliceOp>([](auto op) {
+        return op.emitOpError(
+            "has no lowering: only a kernel may read it, through a stride view");
       })
       // All other concrete op types dispatch to lower() overloads.
       .Case<MO::IndexToTensorOp, MO::Shape::ToTensorOp,

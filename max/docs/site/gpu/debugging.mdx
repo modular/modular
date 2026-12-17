@@ -166,8 +166,10 @@ def check[use_abort: Bool](data: MutPointer[Float32, MutUntrackedOrigin]):
         comptime if use_abort:
             abort("element 3 is bad")
         else:
-            debug_assert(data[unsafe_offset=i] < 0, "element 3 is not negative")
-    data[unsafe_offset=i] = Float32(i)
+            debug_assert(
+                data.unsafe_offset(i)[] < 0, "element 3 is not negative"
+            )
+    data.unsafe_offset(i)[] = Float32(i)
 ```
 
 Built without assertions, the program finishes normally. Built with them, the
@@ -203,7 +205,7 @@ def fill(output: MutPointer[Float32, MutUntrackedOrigin], count: Int32):
     var i = global_idx.x
     # The bug: this checks the requested count, not the buffer's size.
     if i < Int(count):
-        output[unsafe_offset=i] = Float32(i)
+        output.unsafe_offset(i)[] = Float32(i)
 ```
 
 With a 1,024-element buffer on the B200, the program ran without an error when
@@ -528,7 +530,7 @@ Thread 1 "out_of_bounds_w" hit Breakpoint 1, out_of_bounds_write::main() (__erro
 44	    var overrun = Int(String(args[1])) if len(args) > 1 else 1
 ...
 Thread 133 "out_of_boun-20b3" hit Breakpoint 1, with lanes [0-63], out_of_bounds_write_fill_Poin6A6AoA6A6A_c99199d6d3dde2eb () at out_of_bounds_write.mojo:37
-37	        output[unsafe_offset=i] = Float32(i)
+37	        output.unsafe_offset(i)[] = Float32(i)
 i = {0}
 $1 = "(0,0,0)/0"
 No arguments.

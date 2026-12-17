@@ -96,7 +96,9 @@ from max.experimental.cascade.workers.tokenizer_worker import (
     stream_incremental_text,
 )
 from max.pipelines.architectures import register_all_models
-from max.pipelines.architectures.gemma4.reasoning import Gemma4ReasoningParser
+from max.pipelines.architectures.gemma4_modulev3.reasoning import (
+    Gemma4ReasoningParser,
+)
 from max.pipelines.architectures.laguna.reasoning import LagunaReasoningParser
 from max.pipelines.context import (
     SamplingParams,

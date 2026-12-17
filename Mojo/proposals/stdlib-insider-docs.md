@@ -136,6 +136,103 @@ Prefer the corresponding `Pointer` methods, such as `unsafe_take_pointee()`,
 does not need to operate on raw pointers. The same initialization and
 aliasing preconditions apply to those methods.
 
+### `__unsafe_assume_referent_lifetime()` builtin
+
+This builtin replaces both deprecated raw-pointer builtins above and adds
+an initialization mode for throwing calls. It takes a mutable `!lit.ref`,
+such as `p._mlir_value` for a `MutPointer`, and returns
+an expression for the same address, pointee type, and address space under a
+fresh tracked origin. It does not allocate storage, copy a value, or change
+the address space.
+
+The builtin takes one compile-time `#lit.referent_lifetime_mode` attribute,
+written with `__mlir_attr`. The mode describes the slot's state when the
+builtin executes and on each exit from the enclosing function:
+
+- `initialize`: Empty now, initialized on normal return or escaping error.
+- `initialize_on_success`: Empty now, initialized on normal return and
+  empty on escaping error.
+- `take_ownership`: Initialized now, empty on either exit.
+
+#### Naming rationale
+
+The *referent* is the storage that the `!lit.ref` refers to. The builtin
+describes the lifetime of a value in that storage, not the validity of the
+reference itself. The name uses `referent` because the operand is a reference,
+not a raw pointer.
+
+`assume` describes the contract: you guarantee the mode's initial state, and the
+compiler tracks the corresponding obligations under a fresh origin. The builtin
+does not start a new lifetime: in `take_ownership` mode, the value is already
+live. The `unsafe` prefix marks that the compiler cannot verify the initial
+state or rule out conflicting access through the original origin.
+
+#### Initialize on every exit
+
+Use this mode when you have empty storage and promise to leave it initialized
+whether the function returns or raises. For example, use it to implement
+non-raising `Pointer.unsafe_write(init_with=)` with an in-place constructor.
+This replaces `__get_address_as_uninit_lvalue()`. Do not use it to overwrite
+a live value: it assumes there is no previous value to destroy.
+
+```mojo
+__unsafe_assume_referent_lifetime[
+    __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+](p._mlir_value) = make_value()
+```
+
+#### Initialize only on success
+
+Use this mode to implement a raising `Pointer.unsafe_write(init_with=)`. If
+the factory succeeds, it constructs the result in the slot and the helper
+hands it back on normal return. If the factory raises, the slot remains
+uninitialized. The factory can write directly into the slot even when the
+result type is not `Movable`.
+
+```mojo
+__unsafe_assume_referent_lifetime[
+    __mlir_attr.`#lit.referent_lifetime_mode<initialize_on_success>`
+](p._mlir_value) = init_with()
+```
+
+Keep the assignment in a small helper that returns immediately afterward.
+If the helper initializes the slot and then raises for another reason, it
+still owns the value and is responsible for destroying it during unwinding.
+Catching an error inside the helper does not waive the obligation to
+initialize the slot before a normal return. A raising `List` or `Array`
+`fill_with` initializer can call this helper once per element and advance
+its initialized count only after success. On failure it cleans up the
+initialized prefix, which does not include the failed slot.
+
+#### Take ownership of an initialized value
+
+Use this mode when the slot already contains a complete value and you want to
+take ownership of it. This replaces `__get_address_as_owned_value()`. For
+example, use it to implement `Pointer.unsafe_deinit_pointee()` by discarding
+the owned result so CheckLifetimes destroys the pointee. If you move it out
+instead, the source slot is also left uninitialized. Do not read or destroy
+that slot again until you reinitialize it.
+
+```mojo
+_ = __unsafe_assume_referent_lifetime[
+    __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+](p._mlir_value)
+```
+
+#### Compiler model and safety
+
+The `lit.ref.assume_referent_lifetime` operation uses the same mode attribute.
+`OriginTrackable` maps the modes to `EndsInit`, `InitOnNormal`, and
+`EndsUninit`, respectively. A throwing call marks its result slot
+consumed on the error edge so CheckLifetimes knows that the call produced no
+value there. Lowering forwards the same address.
+
+The storage and aliasing requirements above still apply. In particular,
+creating a fresh origin does not update the lifetime of the old one or make
+the addresses disjoint. Ensure the storage stays valid and no access through
+the old origin conflicts with the new lifetime. Use a borrowed projection
+with the existing origin when you only need to access a value.
+
 ### `pop.call_llvm_intrinsic`/`sys.intrinsics.llvm_intrinsic`
 
 There's a lot of places where this is used, but how to use it is not really

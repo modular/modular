@@ -49,7 +49,7 @@ struct _SequenceWriter[W: Writer, origin: MutOrigin](Movable, Writer):
 
     @inline(.always)
     def next_element(mut self):
-        """Mark the start of the next element in the sequence."""
+        """Marks the start of the next element in the sequence."""
         self.at_element_start = True
 
     @inline(.always)
@@ -539,7 +539,7 @@ comptime _hex_table = SIMD[.uint8, 16](
 def _hex_digits_to_hex_chars(
     decimal: Scalar,
 ) -> SIMD[.uint8, size_of[decimal.dtype]() * 2]:
-    """Return a fixed width hexadecimal value according to the scalar dtype.
+    """Returns a fixed width hexadecimal value according to the scalar dtype.
 
     Examples:
 
@@ -572,7 +572,7 @@ def _hex_digits_to_hex_chars(
 def _write_hex[
     *, amnt_hex_bytes: Int
 ](mut writer: Some[Writer], decimal: Scalar):
-    """Write a python compliant hexadecimal value into a writer.
+    """Writes a python compliant hexadecimal value into a writer.
 
     Examples:
 
@@ -605,19 +605,19 @@ def _write_hex[
             var buf = Array[Byte, 4](uninitialized=True)
             buf[0] = `\\`
             buf[1] = `x`
-            buf.unsafe_ptr().unsafe_offset(2).unsafe_store(chars)
+            buf.ptr().unsafe_offset(2).unsafe_store(chars)
             writer.write_string(StringSpan(unsafe_from_utf8=Span(buf)))
         case 4:
             var chars = _hex_digits_to_hex_chars(UInt16(decimal))
             var buf = Array[Byte, 6](uninitialized=True)
             buf[0] = `\\`
             buf[1] = `u`
-            buf.unsafe_ptr().unsafe_offset(2).unsafe_store(chars)
+            buf.ptr().unsafe_offset(2).unsafe_store(chars)
             writer.write_string(StringSpan(unsafe_from_utf8=Span(buf)))
         case _:
             var chars = _hex_digits_to_hex_chars(UInt32(decimal))
             var buf = Array[Byte, 10](uninitialized=True)
             buf[0] = `\\`
             buf[1] = `U`
-            buf.unsafe_ptr().unsafe_offset(2).unsafe_store(chars)
+            buf.ptr().unsafe_offset(2).unsafe_store(chars)
             writer.write_string(StringSpan(unsafe_from_utf8=Span(buf)))

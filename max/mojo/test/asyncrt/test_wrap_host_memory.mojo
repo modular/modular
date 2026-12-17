@@ -12,10 +12,11 @@
 # ===----------------------------------------------------------------------=== #
 
 from asyncrt_test_utils import create_test_device_context
+from max.gpu.host import HostRegisterFlags
 from max.gpu import global_idx
 from std.sys import size_of
 from std.memory import Layout, alloc
-from std.testing import TestSuite, assert_equal, assert_true
+from std.testing import TestSuite, assert_equal, assert_raises, assert_true
 
 # Metal aliases whole VM pages, so a wrapped range must be page-aligned and a
 # page multiple, and `Layout` carries its alignment as a parameter rather than
@@ -87,6 +88,55 @@ def test_wrap_host_memory_leaves_pages_to_caller() raises:
     print("Done")
 
 
+def test_io_memory_registration_releases_pages() raises:
+    var ctx = create_test_device_context()
+    var allocation = alloc(_PageLayout(length=_COUNT)).into_managed()
+    var ptr = allocation.unsafe_ptr()
+
+    # A high bit must reach the backend without being narrowed to a bool.
+    with assert_raises(contains="registration flags"):
+        _ = ctx.wrap_host_memory[.float32](
+            ptr, _COUNT, flags=HostRegisterFlags(1 << 31)
+        )
+
+    # CUDA rejects RAM tagged as I/O and Metal has no I/O registration.
+    # Some HIP drivers accept the range, so exercise teardown there too.
+    var accepted = False
+    try:
+        var io = ctx.wrap_host_memory[.float32](
+            ptr, _COUNT, flags=HostRegisterFlags.IO_MEMORY
+        )
+        accepted = True
+        _ = io^
+    except e:
+        var message = String(e)
+        if ctx.api() == "metal":
+            assert_true("not supported" in message, message)
+        else:
+            assert_true(
+                "call failed" in message
+                or "hipHostGetDevicePointer" in message,
+                message,
+            )
+    if accepted:
+        assert_equal(ctx.api(), "hip")
+        ctx.synchronize()
+        ctx.synchronize()
+
+    # Both paths must leave the range available for a normal registration.
+    var page = ctx.wrap_host_memory[.float32](ptr, _COUNT)
+    var view = page.create_sub_buffer[.float32](1, 1)
+    _ = page^
+    var owner = view.context_unknown()
+    _ = view^
+    owner.synchronize()
+    owner.synchronize()
+    var again = ctx.wrap_host_memory[.float32](ptr, _COUNT)
+    _ = again^
+    ctx.synchronize()
+    _ = allocation^
+
+
 def _vec_add(
     in0: Pointer[Float32, ImmAnyOrigin],
     in1: Pointer[Float32, ImmAnyOrigin],
@@ -98,7 +148,9 @@ def _vec_add(
     var tid = global_idx.x
     if tid >= length:
         return
-    output[unsafe_offset=tid] = in0[unsafe_offset=tid] + in1[unsafe_offset=tid]
+    output.unsafe_offset(tid)[] = (
+        in0.unsafe_offset(tid)[] + in1.unsafe_offset(tid)[]
+    )
 
 
 def test_wrap_host_memory_feeds_kernel_via_device_pointer() raises:
@@ -157,6 +209,7 @@ def main() raises:
 
     suite.test[test_wrap_host_memory_round_trip]()
     suite.test[test_wrap_host_memory_leaves_pages_to_caller]()
+    suite.test[test_io_memory_registration_releases_pages]()
     suite.test[test_wrap_host_memory_feeds_kernel_via_device_pointer]()
 
     suite^.run()

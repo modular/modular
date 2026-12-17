@@ -53,11 +53,7 @@ from max.gpu.memory import (
     fence_mbarrier_init,
 )
 from max.gpu.primitives.cluster import elect_one_sync
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.sync import cp_async_bulk_commit_group, cp_async_bulk_wait_group
 from max.gpu.host import (
     DeviceBuffer,
@@ -545,10 +541,12 @@ def _allgather_p2p_tma[
         rank_sigs,
         lengths,
         Int32(my_rank),
-        grid_dim=tma_grid,
-        block_dim=TMA_BLOCK_SIZE,
-        shared_mem_bytes=tma_smem,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=tma_grid,
+            block_dim=TMA_BLOCK_SIZE,
+            shared_mem_bytes=tma_smem,
+            pdl_level=PDLLevel.ON,
+        ),
     )
     return
 
@@ -1076,9 +1074,11 @@ def _allgather_p2p[
         lengths_i32,
         Int32(max_num_blocks),
         Int32(loc_rank),
-        grid_dim=grid_size,
-        block_dim=BLOCK_SIZE,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_size,
+            block_dim=BLOCK_SIZE,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 

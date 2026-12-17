@@ -13,6 +13,7 @@
 
 from std.sys.info import CompilationTarget
 from .plugin import OpaquePointer, FunctionHandle, OutParam, ContextHandle
+from .extensions.traits import try_extension
 from max._plugin import MaxPluginForTarget
 from std.collections import OptionalReg
 from .buffer import Buffer, BufferView
@@ -21,8 +22,7 @@ from .execution_config.gpu_execution_config import GPUExecutionConfiguration
 from .kernel_args import UntypedKernelArgsSpan
 from .queue import Queue
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable
-from .extensions.completion_flag import FlagCondition
-from .extensions.traits import SupportsCompletionFlagV1
+from .extensions.completion_flag import FlagCondition, RawPluginCompletionFlag
 from .plugins import FlagHandle
 from .status import STATUS_SUCCESS, STATUS_UNKNOWN_SYMBOL, HALError
 from std.collections import OptionalReg
@@ -338,7 +338,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         dst: BufferView,
         value: UInt8,
     ) raises HALError:
-        """Set every byte of `dst` to `value`. Runs after all previous Stream
+        """Sets every byte of `dst` to `value`. Runs after all previous Stream
         ops."""
         self._chain_wait()
         self._queue.set_memory(dst, value)
@@ -350,7 +350,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         value: UInt64,
         value_size: UInt64,
     ) raises HALError:
-        """Fill `dst` with a repeated `value_size`-byte value. Runs after all
+        """Fills `dst` with a repeated `value_size`-byte value. Runs after all
         previous Stream ops. `value_size` must be one of 1, 2, 4, or 8; a
         `value_size` of 1 is equivalent to `set_memory`."""
         self._chain_wait()
@@ -407,8 +407,10 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             flags, or the plugin's error if it refuses the wait.
         """
         _comptime_assert_known_static_target[Self.target]()
-        comptime if conforms_to(Self.HALExtensions, SupportsCompletionFlagV1):
-            if case .some(flags) = self.extensions().completion_flag():
+        comptime if Self.HALExtensions.has[RawPluginCompletionFlag]():
+            if case .some(flags) = try_extension[RawPluginCompletionFlag](
+                self.extensions()
+            ):
                 self._chain_wait()
                 flags.wait(
                     self._queue._raw[],

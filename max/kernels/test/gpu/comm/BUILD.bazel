@@ -105,11 +105,12 @@ _TARGET_COMPATIBLE_WITH = {
         "//:b200_gpu": ["//:has_multi_gpu"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    # The local all-reduce-mode EP kernels serve NVIDIA GPUs, and the test
-    # needs one of them with FP8 conversions.
+    # The local all-reduce-mode EP kernels serve NVIDIA and AMD GPUs, and the
+    # test needs one with FP8 conversions.
     "test_ep_local_allreduce.mojo": select({
         "//:b200_gpu": ["//:has_gpu"],
         "//:h100_gpu": ["//:has_gpu"],
+        "//:amd_gpu": ["//:has_gpu"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     # The P2P small EP path it tests is AMD-only.
@@ -182,6 +183,31 @@ mojo_test(
     ],
 )
 
+# The fused allreduce + residual + RMSNorm + FP8 primitive over stable address
+# slots recorded into a collective device graph.
+mojo_test(
+    name = "test_allreduce_residual_rmsnorm_build_graph.mojo.test",
+    size = "large",
+    srcs = ["test_allreduce_residual_rmsnorm_build_graph.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    enable_assertions = False,  # MSTDL-2301: register pressure
+    exec_properties = {
+        "test.resources:gpu-memory": "3",
+    },
+    tags = ["gpu"],
+    target_compatible_with = [
+        "//:has_gpu",
+        "//:has_multi_gpu",
+    ],
+    deps = [
+        "//max:comm",
+        "//max:extensibility",
+        "//max:layout",
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
 # Regular tests for all other files
 [
     mojo_test(
@@ -223,6 +249,7 @@ mojo_test(
             "test_allreduce_peer_load_codegen.mojo",  # Host-only rule below
             "test_lamport_arrive_codegen.mojo",  # Host-only rule below
             "test_bundled_allreduce_build_graph.mojo",  # Has its own standalone rule above
+            "test_allreduce_residual_rmsnorm_build_graph.mojo",  # Has its own standalone rule above
             "test_blocking_driver_calls.mojo",  # One rule per round, below
         ],
     )
@@ -351,6 +378,7 @@ mojo_test(
 mojo_test(
     name = "test_lamport_arrive_codegen.mojo.test",
     srcs = ["test_lamport_arrive_codegen.mojo"],
+    override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin",
     deps = [
         "//max:comm",
         "//max:max_mojo",

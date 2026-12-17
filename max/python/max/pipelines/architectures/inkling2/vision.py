@@ -39,6 +39,7 @@ from max.dtype import DType
 from max.graph import DeviceRef, Dim, TensorType
 from max.nn import Module, as_subgraph
 from max.nn.attention_mask import MHAMaskVariant
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.nn.kernels import flash_attention_ragged_gpu
 from max.nn.legacy.graph_groups import (
     VisionHostMax,
@@ -46,7 +47,6 @@ from max.nn.legacy.graph_groups import (
     VisionRows,
     VisionSegments,
 )
-from max.nn.legacy.image_preprocess import image_preprocess_input_types
 from max.nn.linear import Linear
 from max.nn.norm import LayerNorm
 from max.nn.sequential import ModuleList

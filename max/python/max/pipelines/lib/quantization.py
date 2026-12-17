@@ -623,7 +623,9 @@ def insert_quantized_linears(
             count += 1
             continue
         weight = getattr(node, "weight", None)
-        if type(weight) is not Tensor or weight.rank != 2:
+        # A model built under declaring_parameters holds a Tensor subclass
+        # that declares the weight rather than a valued Tensor.
+        if not isinstance(weight, Tensor) or weight.rank != 2:
             continue
         if not any(pattern.search(path) for pattern in patterns):
             continue

@@ -70,8 +70,6 @@ def test_registration_uses_the_shared_decoder_batch_processor() -> None:
     assert issubclass(model, ModuleV3DecoderPipelineModel)
     assert model.batch_processor_cls is DecoderBatchProcessor
     assert model.decoder_cls is MiMoV2Decoder
-    # Set by module_pipeline_model's class dict, not declared on the base.
-    assert vars(model)["ep_dispatch_token_layout"] == "dp_replicated"
     assert MiMoV2Decoder.input_layout == (
         "tokens",
         "return_n_logits",

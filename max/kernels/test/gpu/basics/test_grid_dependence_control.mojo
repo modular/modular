@@ -12,16 +12,12 @@
 # ===----------------------------------------------------------------------=== #
 
 from max.gpu.primitives.grid_controls import (
-    _SUPPORT_PDL_LAUNCH as SUPPORT_PDL_LAUNCH,
-)
-from max.gpu.primitives.grid_controls import (
     PDL,
     launch_dependent_grids,
     wait_on_dependent_grids,
 )
 from max.gpu.host import get_gpu_target
 from max.gpu.host.compile import _compile_code
-from std.testing import assert_true
 
 
 def control_dep_grids_kernel():
@@ -31,14 +27,13 @@ def control_dep_grids_kernel():
 
 # CHECK-LABEL: test_grid_control_primitives
 # CHECK: griddepcontrol.wait
-# CHECK: call.uni max_gpu_primitives_grid_contr
+# CHECK: call.uni max__plugin_cuda___init____w
 # CHECK: griddepcontrol.launch_dependents
 # CHECK: griddepcontrol.wait
-# CHECK: call.uni max_gpu_primitives_grid_contr
+# CHECK: call.uni max__plugin_cuda___init____w
 # CHECK: griddepcontrol.launch_dependents
 def test_grid_control_primitives() raises:
     print("== test_grid_control_primitives")
-    assert_true(SUPPORT_PDL_LAUNCH)
     print(
         _compile_code[
             control_dep_grids_kernel,
@@ -62,7 +57,7 @@ def control_dep_grids_kernel_context():
 
 # CHECK-LABEL: test_grid_control_primitives_context
 # CHECK: griddepcontrol.wait
-# CHECK: call.uni max_gpu_primitives_grid_contr
+# CHECK: call.uni max__plugin_cuda___init____w
 # CHECK: griddepcontrol.launch_dependents
 def test_grid_control_primitives_context() raises:
     print("== test_grid_control_primitives_context")
@@ -75,6 +70,24 @@ def test_grid_control_primitives_context() raises:
     )
 
 
+# The decision follows the target the kernel compiles for, not the host's
+# accelerator: sm_80 has no PDL.
+# CHECK-LABEL: test_grid_control_primitives_sm80
+# CHECK-NOT: griddepcontrol
+# CHECK-LABEL: == done
+def test_grid_control_primitives_sm80() raises:
+    print("== test_grid_control_primitives_sm80")
+    print(
+        _compile_code[
+            control_dep_grids_kernel,
+            emission_kind="asm",
+            target=get_gpu_target["sm_80"](),
+        ]()
+    )
+
+
 def main() raises:
     test_grid_control_primitives()
     test_grid_control_primitives_context()
+    test_grid_control_primitives_sm80()
+    print("== done")

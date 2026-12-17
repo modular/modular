@@ -145,14 +145,14 @@ struct BlockingScopedLock[origin: MutOrigin, //]:
 
     @inline(.never)
     def __enter__(mut self):
-        """Acquire the lock on entry.
+        """Acquires the lock on entry.
         This is done by setting the owner of the lock to own address."""
         var address = Pointer(to=self)
         self.lock[].lock(Int(address))
 
     @inline(.never)
     def __exit__(mut self):
-        """Release the lock on exit.
-        Reset the address on the underlying lock."""
+        """Releases the lock on exit.
+        Resets the address on the underlying lock."""
         var address = Pointer(to=self)
         _ = self.lock[].unlock(Int(address))

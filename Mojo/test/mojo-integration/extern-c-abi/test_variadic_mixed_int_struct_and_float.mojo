@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # RUN: mkdir -p %t.dir
-# RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_variadic_mixed_int_struct_and_float
+# RUN: mojo build -Xlinker %S/libc_abi_reference.lo %s -o %t.dir/test_variadic_mixed_int_struct_and_float
 # RUN: %t.dir/test_variadic_mixed_int_struct_and_float | FileCheck %s
 
 # Regression test: when a multi-field struct forces the ABI coercion path,

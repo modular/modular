@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +27,9 @@ from max import functional as F
 from max import tree
 from max._entrypoints.cli.quantize import (
     _ignore_pattern,
+    _require_whole_blocks,
+    _write_checkpoint_metadata,
+    check_device_support,
     checkpoint_quantization_config,
     export_quantized_checkpoint,
     warn_if_unservable,
@@ -33,7 +37,8 @@ from max._entrypoints.cli.quantize import (
 from max.driver import accelerator_count
 from max.dtype import DType
 from max.graph.weights import WeightData
-from max.nn import Linear, Module
+from max.nn import Embedding, Linear, Module
+from max.nn._weight_utils import declaring_parameters
 from max.nn.common_layers.linear import QKVLinear
 from max.nn.common_layers.mlp import MLP
 from max.nn.common_layers.moe import MoE
@@ -53,7 +58,7 @@ from max.nn.common_layers.quant_tensor import (
 from max.nn.ep_config import EPConfig
 from max.nn.quant_config import QuantConfig, QuantFormat, WeightSource
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import SupportedEncoding
+from max.pipelines.lib import HuggingFaceRepo, SupportedEncoding
 from max.pipelines.lib.interfaces.pipeline_model import (
     ModuleV3PipelineModelWithKVCache,
 )
@@ -196,22 +201,29 @@ def test_insert_builds_the_formats_quantizer(
 
 
 def test_export_configs_use_the_keys_the_loaders_read() -> None:
-    """MXFP8 nests ``ignore`` where the modelopt parser looks for it."""
+    """Each format records ``ignore`` and the per-module map."""
     ignored = ["model.layers.0.self_attn*"]
-    mxfp8 = checkpoint_quantization_config("mxfp8", ignored)
+    quantized = ["model.layers.0.mlp.down_proj"]
+    mxfp8 = checkpoint_quantization_config("mxfp8", ignored, quantized)
     assert mxfp8["quant_method"] == "modelopt"
-    section = mxfp8["quantization"]
-    assert isinstance(section, dict)
-    assert section["quant_algo"] == "MXFP8"
-    assert section["ignore"] == ignored
+    assert mxfp8["quant_algo"] == "MXFP8"
+    assert mxfp8["ignore"] == ignored
 
-    assert checkpoint_quantization_config("mxfp4", ignored) == {
-        "quant_method": "mxfp4"
+    assert checkpoint_quantization_config("mxfp4", ignored, quantized) == {
+        "quant_method": "mxfp4",
+        "ignore": ignored,
+        "quantized_layers": {
+            "model.layers.0.mlp.down_proj": {
+                "quant_algo": "MXFP4",
+                "group_size": 32,
+            }
+        },
     }
 
-    nvfp4 = checkpoint_quantization_config("nvfp4", ignored)
+    nvfp4 = checkpoint_quantization_config("nvfp4", ignored, quantized)
     assert nvfp4["quant_method"] == "modelopt"
     assert nvfp4["quant_algo"] == "NVFP4"
+    assert nvfp4["group_size"] == 16
     assert nvfp4["ignore"] == ignored
 
 
@@ -336,6 +348,42 @@ def test_insert_swaps_a_moe_whose_experts_all_match() -> None:
         assert isinstance(expert.down_proj.weight, NVFP4TensorQuantizer)
         # The shared expert was not targeted, so its weight stays plain.
         assert type(block.mlp.shared_experts.gate_proj.weight) is Tensor
+
+
+def test_insert_quantizes_declared_bf16_weights() -> None:
+    """A model built for a checkpoint declares its weights instead of valuing them."""
+
+    class Holder(Module[[Tensor], Tensor]):
+        def __init__(self) -> None:
+            super().__init__()
+            self.moe = QuantizedMoE(
+                hidden_dim=32,
+                num_experts=2,
+                num_experts_per_token=1,
+                moe_dim=64,
+                has_shared_experts=True,
+                shared_experts_dim=64,
+            )
+            self.mlp = QuantizedMLP(32, 64)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return x
+
+    with F.lazy():
+        with declaring_parameters():
+            block = Holder()
+        insert_quantized_linears(
+            block,
+            [r"^moe\.(experts\.\d+|shared_experts)\.", r"^mlp\."],
+            on_the_fly_config("nvfp4"),
+            source_format="bf16",
+        )
+
+        shared = block.moe.shared_experts
+        assert shared is not None
+        for mlp in (*block.moe.experts, shared, block.mlp):
+            for layer in (mlp.gate_proj, mlp.up_proj, mlp.down_proj):
+                assert isinstance(layer.weight, NVFP4TensorQuantizer)
 
 
 def test_insert_leaves_a_moe_when_only_its_name_matches() -> None:
@@ -571,6 +619,39 @@ def test_shard_writer_flushes_a_full_shard_before_the_next(
     assert list(dest.glob("model-?????.safetensors")) == []
 
 
+def test_export_metadata_comes_from_the_model_repo(tmp_path: Path) -> None:
+    """config.json and tokenizer files are read from the model repo.
+
+    The weight shards' directory does not hold them here, as for a Hub cache
+    snapshot that holds only the files one process downloaded.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "config.json").write_text(json.dumps({"model_type": "test"}))
+    (repo / "tokenizer_config.json").write_text("{}")
+    weights = tmp_path / "weights"
+    weights.mkdir()
+
+    class _ModelConfig:
+        huggingface_model_repo = HuggingFaceRepo(str(repo))
+
+        def resolved_weight_paths(self) -> list[Path]:
+            return [weights / "model.safetensors"]
+
+    model = SimpleNamespace(
+        pipeline_config=SimpleNamespace(model=_ModelConfig())
+    )
+    dest = tmp_path / "out"
+    dest.mkdir()
+    quantization_config = checkpoint_quantization_config("mxfp4", [])
+    _write_checkpoint_metadata(model, dest, quantization_config)
+
+    config = json.loads((dest / "config.json").read_text())
+    assert config["model_type"] == "test"
+    assert config["quantization_config"] == quantization_config
+    assert (dest / "tokenizer_config.json").is_file()
+
+
 def test_export_keeps_weights_from_every_graph() -> None:
     """The export mapping is the decoder. Other graphs are still built."""
     vision = object()
@@ -618,7 +699,6 @@ def test_export_quantizes_one_weight_and_copies_the_rest(
     tmp_path: Path,
 ) -> None:
     """One quantizer is packed. The untouched weights are copied beside it."""
-    import json
 
     class Holder(Module[[Tensor], Tensor]):
         def __init__(self) -> None:
@@ -657,6 +737,8 @@ def test_export_quantizes_one_weight_and_copies_the_rest(
     source_writer.close()
 
     class _Paths:
+        huggingface_model_repo = HuggingFaceRepo(str(src))
+
         def resolved_weight_paths(self) -> list[Path]:
             return [src / "model.safetensors"]
 
@@ -1371,3 +1453,91 @@ def test_every_offered_format_has_a_serving_encoding() -> None:
     """A format added to the command needs a row in the serving table."""
     for fmt in quant_formats():
         assert warn_if_unservable("Arch", set(), fmt)
+
+
+@pytest.mark.parametrize(
+    ("fmt", "arch"),
+    [
+        ("nvfp4", "sm_100a"),
+        ("nvfp4", "sm_120a"),
+        ("mxfp8", "sm_100a"),
+        ("mxfp8", "sm_120a"),
+        ("mxfp8", "gfx950"),
+        ("mxfp4", "gfx950"),
+    ],
+)
+def test_check_device_support_allows_supported_device(
+    fmt: str, arch: str
+) -> None:
+    check_device_support(fmt, device_arch=arch)
+
+
+@pytest.mark.parametrize(
+    ("fmt", "arch"),
+    [
+        ("mxfp4", "sm_100a"),
+        ("mxfp4", "sm_90a"),
+        ("nvfp4", "gfx950"),
+        ("nvfp4", "sm_90a"),
+        ("mxfp8", "sm_90a"),
+        ("mxfp8", "gfx942"),
+    ],
+)
+def test_check_device_support_rejects_unsupported_device(
+    fmt: str, arch: str
+) -> None:
+    with pytest.raises(ValueError, match=arch) as exc_info:
+        check_device_support(fmt, device_arch=arch)
+    assert fmt in str(exc_info.value)
+
+
+def test_every_offered_format_has_device_support_entry() -> None:
+    """A format added to the command needs a row in the device table."""
+    for fmt in quant_formats():
+        with pytest.raises(ValueError, match="not supported on this device"):
+            check_device_support(fmt, device_arch="unknown_arch")
+
+
+class _MlpBlock(Module[[Tensor], Tensor]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.mlp = MLP(32, 64)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return x
+
+
+def test_part_of_a_block_is_rejected_with_a_whole_block_target() -> None:
+    with F.lazy():
+        layers = ModuleList([_MlpBlock(), _MlpBlock()])
+    with pytest.raises(
+        ValueError, match=r"0\.mlp is built with one dtype"
+    ) as e:
+        _require_whole_blocks(layers, [r"mlp\.down_proj$"])
+    assert r"'mlp\.(down_proj|gate_proj|up_proj)$'" in str(e.value)
+    _require_whole_blocks(layers, [r"mlp\.(down_proj|gate_proj|up_proj)$"])
+
+
+def test_part_of_the_experts_is_rejected() -> None:
+    with F.lazy():
+        layers = ModuleList([_MoeBlock()])
+    with pytest.raises(ValueError, match=r"0\.mlp\.experts is built"):
+        _require_whole_blocks(layers, [r"experts\.0\.\w+_proj$"])
+    _require_whole_blocks(layers, [r"experts\.\d+\.\w+_proj$"])
+
+
+def test_an_embedding_is_not_part_of_a_block() -> None:
+    """``lm_head`` alone is whole, though ``embed_tokens`` is its sibling."""
+
+    class Head(Module[[Tensor], Tensor]):
+        def __init__(self) -> None:
+            super().__init__()
+            self.embed_tokens = Embedding(128, dim=32)
+            self.lm_head = Linear(32, 128, bias=False)
+
+        def forward(self, x: Tensor) -> Tensor:
+            return x
+
+    with F.lazy():
+        head = Head()
+    _require_whole_blocks(head, [r"lm_head$"])

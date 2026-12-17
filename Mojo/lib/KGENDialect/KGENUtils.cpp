@@ -729,9 +729,8 @@ ParseResult KGEN::parseTraitSymbol(AsmParser &p, TraitSymbolAttr &trait) {
 
 void KGEN::printTraitSymbols(AsmPrinter &p, ArrayRef<TraitSymbolAttr> traits) {
   p << '[';
-  llvm::interleaveComma(traits, p, [&](TraitSymbolAttr trait) {
-    p.printAttribute(trait.getSymbol());
-  });
+  llvm::interleaveComma(
+      traits, p, [&](TraitSymbolAttr trait) { printTraitSymbol(p, trait); });
   p << ']';
 }
 

@@ -27,9 +27,6 @@ from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.gemma_common.model_config import (
     _HIDDEN_ACTIVATION_MAP,
 )
-from max.pipelines.architectures.gpt_oss.hybrid_kv_params_util import (
-    hybrid_swa_full_kv_params,
-)
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import (
     KVCacheConfig,
@@ -39,6 +36,9 @@ from max.pipelines.lib import (
 from max.pipelines.lib.config.model_config import (
     _interleaved_rope_weights,
     _select_quantization_encoding,
+)
+from max.pipelines.lib.hybrid_kv_params_util import (
+    hybrid_swa_full_kv_params,
 )
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,

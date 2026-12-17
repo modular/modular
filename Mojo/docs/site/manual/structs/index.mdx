@@ -74,9 +74,9 @@ refer to "itself"). _When you call the initializer, you never pass a value
 for `self`—Mojo passes it in automatically._
 
 The `out` portion of `out self` is an [argument
-convention](/docs/manual/values/ownership#argument-conventions) that declares
-`self` as a mutable reference that starts out as uninitialized and must be
-initialized before the function returns.
+convention](/docs/manual/values/#argument-conventions-and-ownership)
+that declares `self` as a mutable reference that starts out as uninitialized
+and must be initialized before the function returns.
 
 Many types use a field-wise initializer like the one shown for `MyPair` above:
 it takes an argument for each field, and initializes the fields directly from
@@ -356,7 +356,7 @@ struct MyStruct:
 
 :::note
 Read more about mutable arguments and the `mut` keyword:
-[Mutable arguments (`mut`)](/docs/manual/values/ownership/#mutable-arguments-mut)
+[Mutable arguments (`mut`)](/docs/manual/values/#functions-taking-mutable-references)
 :::
 
 ### Static methods

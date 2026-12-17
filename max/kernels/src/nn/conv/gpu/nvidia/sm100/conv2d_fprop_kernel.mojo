@@ -141,6 +141,14 @@ struct Conv2dFpropKernel[
     - MMA warp: Tensor core operations
     - Epilogue warps: Output from TMEM to GMEM
 
+    With the 2-SM config (`Conv2dConfig.default_bf16`), the schedule is the
+    pair-CTA Moka component
+    `Kernels/moka/kernels/moka_conv/conv2d_paircta_plan.mojo` built with
+    `-D BN=256`; with the 1-SM config (`default_bf16_1sm`) it is the 1-CTA
+    component `Kernels/moka/kernels/moka_conv/conv2d_fprop_umma_plan.mojo`.
+    Both model the elementwise epilogue's FastDiv row split under
+    `-D RES_NCHW=1`.
+
     Parameters:
         act_type: Activation data type.
         filter_type: Filter data type.

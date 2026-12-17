@@ -106,6 +106,7 @@ from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
     pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.gpu.sync import (
@@ -1188,9 +1189,11 @@ def conv2d_column_dispatch[
             Int32(problem.in_channels),
             Int32(problem.filter_h),
             Int32(problem.filter_w),
-            grid_dim=ceildiv(filter_size, transpose_block),
-            block_dim=transpose_block,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=ceildiv(filter_size, transpose_block),
+                block_dim=transpose_block,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         var out_tt = output.reshape(
             row_major(

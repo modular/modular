@@ -43,7 +43,7 @@ from max.nn.kernels import cross_attention_ragged, rope_ragged
 from max.nn.kv_cache import KVCacheParams
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.sequential import ModuleList
-from max.pipelines.speculative.driver import gather_variable_rows
+from max.pipelines.speculative.driver import gather_verify_or_tail
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated
 
@@ -174,7 +174,8 @@ class Gemma4AssistantAttention(Module[..., Tensor]):
             q_max_seq_len=q_max_seq_len,
             scale=self.scale,
             local_window_size=self.local_window_size if self.is_sliding else -1,
-            output_dtype=DType.bfloat16,
+            # The queries take the KV cache dtype, which may be fp8.
+            output_dtype=x.dtype,
         ).rebind_mapping(xq.mapping)
 
         # The width is spelled out because a skippable draft step sizes the
@@ -400,6 +401,7 @@ class Gemma4AssistantModuleV3(Module[..., tuple[Tensor, ...]]):
         *,
         return_logits: ReturnLogits,
         return_hidden_states: ReturnHiddenStates,
+        verify_lengths: Tensor | None = None,
     ) -> tuple[Tensor, ...]:
         """One draft pass over the query window.
 
@@ -420,6 +422,8 @@ class Gemma4AssistantModuleV3(Module[..., tuple[Tensor, ...]]):
             return_logits: ``VARIABLE`` in prefill, ``LAST_TOKEN`` in step.
             return_hidden_states: ``ALL`` in prefill (the full window's
                 post-projection output), ``LAST_PER_DEVICE`` in step.
+            verify_lengths: Each row's verified draft count under a per-row
+                verify; ``None`` keeps the fixed tail gather.
 
         Returns:
             ``(last_logits,)`` in step mode; in prefill mode
@@ -479,11 +483,14 @@ class Gemma4AssistantModuleV3(Module[..., tuple[Tensor, ...]]):
         ret_val: tuple[Tensor, ...] = (last_logits,)
 
         if return_logits == ReturnLogits.VARIABLE:
-            var_h, logit_offsets = gather_variable_rows(
-                norm_h, offsets, return_n_logits, self.mesh
+            var_h, logit_offsets = gather_verify_or_tail(
+                norm_h,
+                offsets,
+                return_n_logits,
+                self.mesh,
+                verify_lengths,
             )
-            logits = self._tied_logits(var_h)
-            ret_val += (logits, logit_offsets)
+            ret_val += (self._tied_logits(var_h), logit_offsets)
 
         # Hidden states: the 5376-dim post-projection output, feeding the
         # next MTP step.

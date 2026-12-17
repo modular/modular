@@ -32,7 +32,10 @@ from max.benchmark.benchmark_serving import (
     _sample_for_seed,
     parse_args,
 )
-from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
+from max.benchmark.benchmark_shared.config import (
+    Endpoint,
+    ServingBenchmarkConfig,
+)
 from max.benchmark.benchmark_shared.datasets.chat_judge import (
     ChatJudgeChatSamples,
 )
@@ -42,6 +45,7 @@ from max.benchmark.benchmark_shared.datasets.types import (
     RequestSamples,
     ResponseFormat,
     SampledRequest,
+    Samples,
     SessionMessage,
 )
 from max.benchmark.benchmark_shared.iteration import (
@@ -52,6 +56,7 @@ from max.benchmark.benchmark_shared.metrics import BenchmarkResult
 from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.workload_stats import WorkloadStats
 from tests.benchmark.benchmark_fakes import make_sampled_request
+from transformers import PreTrainedTokenizerBase
 
 
 @patch("max.profiler.gpu.BackgroundRecorder")
@@ -236,6 +241,31 @@ def test_benchmark_serving_help(capsys: pytest.CaptureFixture[str]) -> None:
         assert "usage:" in captured.out.lower()
 
 
+def _text_generation_session(
+    samples: Samples,
+    *,
+    endpoint: Endpoint = "/v1/completions",
+    tokenizer_id: str = "myorg/tokenizer",
+    tokenizer: PreTrainedTokenizerBase | None = None,
+) -> BenchmarkSession:
+    """Returns a text-generation session against a local server."""
+    return BenchmarkSession(
+        benchmark_task="text-generation",
+        endpoint=endpoint,
+        api_url=f"http://localhost:8000{endpoint}",
+        base_url="http://localhost:8000",
+        model_id="myorg/model",
+        tokenizer_id=tokenizer_id,
+        tokenizer=tokenizer,
+        samples=samples,
+        lora_manager=None,
+        trace_path=None,
+        orig_skip_first=None,
+        orig_skip_last=None,
+        seeds=Seeds(0),
+    )
+
+
 def _one_request_sample() -> tuple[SampledRequest, RequestSamples]:
     request = make_sampled_request()
     return request, RequestSamples(requests=[request], shared_contexts=[])
@@ -388,20 +418,8 @@ def test_run_benchmark_sweep_yields_labeled_failure_without_result() -> None:
         ]
     )
     args.flush_prefix_cache = False
-    session = BenchmarkSession(
-        benchmark_task="text-generation",
-        endpoint="/v1/completions",
-        api_url="http://localhost:8000/v1/completions",
-        base_url="http://localhost:8000",
-        model_id="myorg/model",
-        tokenizer_id="myorg/session-tokenizer",
-        tokenizer=None,
-        samples=RequestSamples(requests=[]),
-        lora_manager=None,
-        trace_path=None,
-        orig_skip_first=None,
-        orig_skip_last=None,
-        seeds=Seeds(0),
+    session = _text_generation_session(
+        RequestSamples(requests=[]), tokenizer_id="myorg/session-tokenizer"
     )
 
     loops: list[asyncio.AbstractEventLoop] = []
@@ -451,21 +469,7 @@ def test_run_benchmark_sweep_sends_every_level_the_one_sample() -> None:
     )
     args.flush_prefix_cache = False
     samples = RequestSamples(requests=[])
-    session = BenchmarkSession(
-        benchmark_task="text-generation",
-        endpoint="/v1/completions",
-        api_url="http://localhost:8000/v1/completions",
-        base_url="http://localhost:8000",
-        model_id="myorg/model",
-        tokenizer_id="myorg/tokenizer",
-        tokenizer=None,
-        samples=samples,
-        lora_manager=None,
-        trace_path=None,
-        orig_skip_first=None,
-        orig_skip_last=None,
-        seeds=Seeds(0),
-    )
+    session = _text_generation_session(samples)
     sent: list[tuple[object, int | None, Seeds]] = []
 
     async def passing_benchmark(
@@ -511,21 +515,7 @@ def test_single_turn_run_sends_the_first_num_prompts_requests() -> None:
         ]
     )
     requests = [make_sampled_request(f"p{i}") for i in range(16)]
-    session = BenchmarkSession(
-        benchmark_task="text-generation",
-        endpoint="/v1/completions",
-        api_url="http://localhost:8000/v1/completions",
-        base_url="http://localhost:8000",
-        model_id="myorg/model",
-        tokenizer_id="myorg/tokenizer",
-        tokenizer=None,
-        samples=RequestSamples(requests=requests),
-        lora_manager=None,
-        trace_path=None,
-        orig_skip_first=None,
-        orig_skip_last=None,
-        seeds=Seeds(0),
-    )
+    session = _text_generation_session(RequestSamples(requests=requests))
 
     with (
         patch(
@@ -606,20 +596,8 @@ def test_a_run_records_token_rates_unless_it_dropped_first_turns(
         if chat_judge
         else ChatSamples(chat_sessions=sessions, shared_contexts=[])
     )
-    session = BenchmarkSession(
-        benchmark_task="text-generation",
-        endpoint="/v1/chat/completions",
-        api_url="http://localhost:8000/v1/chat/completions",
-        base_url="http://localhost:8000",
-        model_id="myorg/model",
-        tokenizer_id="myorg/tokenizer",
-        tokenizer=MagicMock(),
-        samples=samples,
-        lora_manager=None,
-        trace_path=None,
-        orig_skip_first=None,
-        orig_skip_last=None,
-        seeds=Seeds(0),
+    session = _text_generation_session(
+        samples, endpoint="/v1/chat/completions", tokenizer=MagicMock()
     )
     result = MagicMock()
     # The rates are recorded before the result is updated with the
@@ -659,20 +637,10 @@ def _preview(samples: ChatSamples, argv: list[str], rate: float) -> int:
         list(
             _run_dry_run_sweep(
                 args,
-                BenchmarkSession(
-                    benchmark_task="text-generation",
+                _text_generation_session(
+                    samples,
                     endpoint="/v1/chat/completions",
-                    api_url="http://localhost:8000/v1/chat/completions",
-                    base_url="http://localhost:8000",
-                    model_id="myorg/model",
                     tokenizer_id="myorg/session-tokenizer",
-                    tokenizer=None,
-                    samples=samples,
-                    lora_manager=None,
-                    trace_path=None,
-                    orig_skip_first=None,
-                    orig_skip_last=None,
-                    seeds=Seeds(0),
                 ),
                 EndCondition(
                     num_prompts=10,

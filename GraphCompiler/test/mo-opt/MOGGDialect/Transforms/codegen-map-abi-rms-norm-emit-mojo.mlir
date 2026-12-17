@@ -4,7 +4,9 @@
 // fuse back into one rowwise kernel shaped like the hand-written one: a cached
 // bf16 row, a sum of squares in f32, the inverse rms once per row, and a map
 // phase that scales by gamma and casts back, with the same launch parameters.
-// CHECK-LABEL: def __static_broadcast_to_cast_add_{{[0-9a-f]+}}(
+// The zero weight offset folds away, and the mean divides by 4096 as the
+// hand-written kernel does.
+// CHECK-LABEL: def __cast_cast_mul_reduce_add_{{[0-9a-f]+}}(
 // CHECK:       var [[ROW:.*]] = algorithm.rowwise.Row[params, DType.float32, DType.bfloat16, 1, {{.*}}, keep_tile = True](row_coords, layout.Idx[4096], row_ctx, [[LOAD:load_+[0-9]+]])
 // CHECK-NEXT:  @__allow_legacy_any_origin_fields
 // CHECK-NEXT:  @inline(.always)
@@ -14,7 +16,7 @@
 // CHECK-NEXT:    var [[SQ:.*]] = builtin_kernels.elementwise.Mul.elementwise[dtype = DType.float32]([[A]], [[A]])
 // CHECK-NEXT:    return [[SQ]]
 // CHECK:       var [[ACC:.*]] = [[ROW]].reduce[builtin_kernels.monoids.ReduceSum[dtype = DType.float32, W = params.simd_width]]
-// CHECK:       var [[MS:.*]] = builtin_kernels.elementwise.Div.elementwise[dtype = DType.float32]([[ACC]].acc,
+// CHECK:       var [[MS:.*]] = builtin_kernels.elementwise.Div.elementwise[dtype = DType.float32]([[ACC]].acc, SIMD[DType.float32, params.simd_width](4096.0))
 // CHECK-NEXT:  var [[V:.*]] = builtin_kernels.elementwise.Add.elementwise[dtype = DType.float32]([[MS]], SIMD[DType.float32, params.simd_width](9.99999997E-7))
 // CHECK-NEXT:  var [[INV:.*]] = builtin_kernels.elementwise.Rsqrt.elementwise[dtype = DType.float32]([[V]])
 // CHECK-NEXT:  @__allow_legacy_any_origin_fields
@@ -25,8 +27,7 @@
 // CHECK-NEXT:    var [[NX:.*]] = builtin_kernels.elementwise.Mul.elementwise[dtype = DType.float32]([[X]], [[INV]].slice[w]())
 // CHECK-NEXT:    var [[G:.*]] = managed_tensor_slice.simd_load_from_tensor_pointer[{{.*}}simd_width = w, element_alignment = [[AL]]]
 // CHECK-NEXT:    var [[GF:.*]] = builtin_kernels.elementwise.Cast.elementwise[out_dtype = DType.float32]([[G]])
-// CHECK-NEXT:    var [[GO:.*]] = builtin_kernels.elementwise.Add.elementwise[dtype = DType.float32]([[GF]], SIMD[DType.float32, w](0.0))
-// CHECK-NEXT:    var [[Y:.*]] = builtin_kernels.elementwise.Mul.elementwise[dtype = DType.float32]([[NX]], [[GO]])
+// CHECK-NEXT:    var [[Y:.*]] = builtin_kernels.elementwise.Mul.elementwise[dtype = DType.float32]([[NX]], [[GF]])
 // CHECK-NEXT:    var [[OUT:.*]] = builtin_kernels.elementwise.Cast.elementwise[out_dtype = DType.bfloat16]([[Y]])
 // CHECK-NEXT:    managed_tensor_slice.simd_store_into_tensor_pointer[{{.*}}simd_width = w, element_alignment = [[AL]]]({{.*}}[[OUT]]
 // CHECK:       [[ROW]].elementwise([[EW]], [[LOAD]])

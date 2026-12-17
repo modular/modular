@@ -27,13 +27,20 @@ from __future__ import annotations
 
 from typing import Generic, TypeVar
 
+from max import functional as F
 from max.dtype import DType
 from max.nn import HyperConnection, Module, RMSNorm
 from max.nn._graph_ops import _is_sm10x_gpu, mhc_post_supports
 from max.nn.common_layers.moe_exchange import SupportsInputMapping, moe_forward
 from max.nn.common_layers.quant_moe import ExpertParallelMoE
 from max.nn.ep import EPBuffers
-from max.nn.kernels import mega_mhc, mhc_post
+from max.nn.hyper_connection import collapse_streams
+from max.nn.kernels import (
+    hyper_connection_gates,
+    mega_mhc,
+    mega_mhc_shifted,
+    mhc_post,
+)
 from max.tensor import Tensor
 
 from ..model_config import Glm5NextConfig
@@ -139,6 +146,76 @@ def _site(
     return streams, post, comb, h
 
 
+def _delayed_site(
+    streams: Tensor,
+    pending: Pending | None,
+    pre_mix: Tensor,
+    hc: HyperConnection,
+    norm: RMSNorm,
+) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+    """As :func:`_site`, collapsing with the carried ``pre_mix``.
+
+    The drafter's delayed schedule: each site's gates come from the
+    post-updated streams, but the collapse weights are the previous
+    site's ``pre``. Returns the streams, this site's ``post`` and
+    ``comb``, its own ``pre`` for the next site, and the sublayer's
+    normalized input.
+    """
+    if pending is not None and _mega_mhc_applies(streams, hc):
+        y, post, comb = pending
+        new_streams, pre, post, comb, h = mega_mhc_shifted(
+            y.cast(DType.bfloat16),
+            streams,
+            post,
+            comb,
+            pre_mix,
+            hc.hc_fn.cast(DType.float32),
+            hc.hc_scale,
+            hc.hc_base,
+            norm.weight.cast(DType.bfloat16),
+            hc.rms_norm_eps,
+            hc.hc_eps,
+            2.0,
+            hc.hc_eps,
+            hc.hc_sinkhorn_iters,
+            norm.eps,
+        )
+        return new_streams, post, comb, pre, h
+    if pending is not None:
+        streams = write_back(streams, *pending)
+    rows = streams.shape[0]
+    flat = streams.cast(DType.float32).reshape(
+        [rows, hc.hc_mult * hc.hidden_size]
+    )
+    rms = F.rsqrt(F.mean(flat * flat, axis=-1) + hc.rms_norm_eps)
+    hc_fn = hc.hc_fn
+    if hc_fn.dtype != DType.float32:
+        hc_fn = hc_fn.cast(DType.float32)
+    mix = (flat @ hc_fn.T) * rms
+    pre, post, comb = hyper_connection_gates(
+        mix,
+        hc.hc_base,
+        hc.hc_scale,
+        hc_mult=hc.hc_mult,
+        hc_eps=hc.hc_eps,
+        hc_sinkhorn_iters=hc.hc_sinkhorn_iters,
+    )
+    # The gate op has no sharding rule, so claim its results on the
+    # projection's mapping, as HyperConnection's own path does.
+    pre, post, comb = (
+        gate.rebind_mapping(mix.mapping) if mix.is_distributed else gate
+        for gate in (pre, post, comb)
+    )
+    collapsed = collapse_streams(streams, pre_mix).cast(streams.dtype)
+    return (
+        streams,
+        post,
+        comb.reshape([rows, hc.hc_mult, hc.hc_mult]),
+        pre,
+        norm(collapsed),
+    )
+
+
 def _hyper_connection_site(config: Glm5NextConfig) -> HyperConnection:
     return HyperConnection(
         config.hidden_size,
@@ -212,3 +289,46 @@ class Glm5NextDecoderLayer(Module[..., tuple[Tensor, Pending]], Generic[_MLP]):
             streams, (y, post, comb), self.hc_ffn, self.post_attention_layernorm
         )
         return streams, (feed_forward(self.mlp, h, ep), post, comb)
+
+    def forward_delayed(
+        self,
+        streams: Tensor,
+        attn_args: tuple[object, ...],
+        ep: EPBuffers | None,
+        pending: Pending | None,
+        pre_mix: Tensor,
+    ) -> tuple[Tensor, Pending, Tensor]:
+        """As :meth:`forward`, on the drafter's delayed mHC schedule.
+
+        Each site collapses with the previous site's ``pre`` and returns
+        its own for the next; the caller seeds the first site with the
+        one-hot mix and collapses the final streams with the last
+        feed-forward site's ``pre``.
+
+        Args:
+            streams: The residual streams.
+            attn_args: The attention sublayer's inputs after ``h``.
+            ep: The exchange's buffers, for an expert-parallel MoE, or
+                ``None``.
+            pending: The previous layer's feed-forward output, not yet
+                written back into ``streams``; ``None`` for the first
+                layer.
+            pre_mix: The previous site's ``pre``, float32
+                ``[rows, hc_mult]``.
+
+        Returns:
+            The streams, this layer's feed-forward output as a pending
+            write back, and this layer's feed-forward site's ``pre``.
+        """
+        streams, post, comb, pre, h = _delayed_site(
+            streams, pending, pre_mix, self.hc_attn, self.input_layernorm
+        )
+        y = self.self_attn(h, *attn_args).to(h.mapping)
+        streams, post, comb, pre, h = _delayed_site(
+            streams,
+            (y, post, comb),
+            pre,
+            self.hc_ffn,
+            self.post_attention_layernorm,
+        )
+        return streams, (feed_forward(self.mlp, h, ep), post, comb), pre

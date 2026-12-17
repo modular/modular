@@ -446,8 +446,8 @@ class UnifiedEagleOutputs(ModelOutputs):
     ``[batch_size, num_speculative_tokens, vocab_size]``. Only populated when
     the graph was built with ``draft_proposal="sampled"``."""
     next_draft_probs_replicas: list[Buffer] | None = None
-    """The same distributions under ``draft_probs_layout="replica"``: one
-    tensor per data-parallel replica, holding its rows on its own device."""
+    """The same distributions for a block draft under data parallelism: one
+    tensor per replica, holding its rows on its own device."""
 
     # HACK: These are required to inherit from ModelOutputs but are unused
     # for UnifiedEagleOutputs!
@@ -465,8 +465,8 @@ class UnifiedEagleOutputs(ModelOutputs):
         ``(num_accepted_draft_tokens, next_tokens, next_draft_tokens)``,
         then ``skip`` confidence outputs a score-on export emits, then
         under ``draft_proposal="sampled"`` the distributions: one tensor,
-        or one per replica (always more than one) under
-        ``draft_probs_layout="replica"``.
+        or one per replica (always more than one) for a block draft under
+        data parallelism.
 
         Raises:
             RuntimeError: If there are fewer than three buffers.
@@ -507,7 +507,7 @@ class UnifiedSpecDecodeInputs(ModelInputs):
     exactly when the compiled graph declares it (``draft_proposal="sampled"``),
     so the tail packs it whenever it is present."""
     draft_probs_replicas: list[Buffer] | None = None
-    """``draft_probs_full`` under ``draft_probs_layout="replica"``: each
+    """``draft_probs_full`` for a block draft under data parallelism: each
     replica's rows on its own device, packed in its place."""
     seed: Buffer | None = None
     temperature: Buffer | None = None

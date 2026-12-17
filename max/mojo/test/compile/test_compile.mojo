@@ -14,7 +14,7 @@
 from std.testing import *
 from std.testing import TestSuite
 
-from std.compile import compile_info
+from std.compile import EmissionKind, compile_info
 from max.gpu import thread_idx
 from std.memory import unsafe_stack_allocation
 from std.sys.info import _cdna_4_or_newer, CompilationTarget
@@ -57,7 +57,7 @@ comptime target_regular = CompilationTarget[
 ]()
 
 
-def _test_data_layout_llvm[emission_kind: StaticString]() raises:
+def _test_data_layout_llvm[emission_kind: EmissionKind]() raises:
     def my_func(src: Pointer[Int32, ImmAnyOrigin]):
         return
 
@@ -80,19 +80,19 @@ def _test_data_layout_llvm[emission_kind: StaticString]() raises:
 
 
 def test_data_layout_llvm() raises:
-    _test_data_layout_llvm["llvm"]()
-    _test_data_layout_llvm["llvm-opt"]()
+    _test_data_layout_llvm[.llvm]()
+    _test_data_layout_llvm[.llvm_opt]()
 
 
 def test_data_layout_asm() raises:
     def my_func(src: Pointer[Int32, ImmAnyOrigin]):
         var a = unsafe_stack_allocation[20, Int32, address_space=.shared]()
-        a[unsafe_offset=thread_idx.x] = src[unsafe_offset=0]
+        a.unsafe_offset(thread_idx.x)[] = src.unsafe_offset(0)[]
         barrier()
 
     var target_short_asm = compile_info[
         my_func,
-        emission_kind="asm",
+        emission_kind=.asm,
         compile_options="target-abi=shortptr",
         target=target_short_ptr,
     ]()

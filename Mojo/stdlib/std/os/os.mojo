@@ -30,6 +30,7 @@ from std.reflection import SourceLocation, call_location
 from std._gpu import thread_idx, block_idx
 from std.memory import OpaquePointer
 from std.sys import CompilationTarget, is_gpu, is_apple_gpu
+from std.testing._ffi import CStruct
 
 from .path import isdir, split, exists
 from .pathlike import PathLike as stdPathLike
@@ -57,34 +58,52 @@ comptime SEEK_END: UInt8 = 2
 # ===----------------------------------------------------------------------=== #
 
 
+@__annotation(CStruct(rename="dirent"))
 struct _DirentLinux(Copyable):
     comptime max_name_size = 256
-    var d_ino: Int64
+    var d_ino: UInt64
     """File serial number."""
     var d_off: Int64
     """Seek offset value."""
-    var d_reclen: Int16
+    var d_reclen: UInt16
     """Length of the record."""
-    var d_type: Int8
+    var d_type: UInt8
     """Type of file."""
-    var name: Array[c_char, Self.max_name_size]
+    var d_name: Array[c_char, Self.max_name_size]
     """Name of entry."""
 
 
+@__annotation(CStruct(rename="dirent"))
 struct _DirentMacOS(Copyable):
     comptime max_name_size = 1024
-    var d_ino: Int64
+    var d_ino: UInt64
     """File serial number."""
-    var d_off: Int64
+    var d_seekoff: UInt64
     """Seek offset value."""
-    var d_reclen: Int16
+    var d_reclen: UInt16
     """Length of the record."""
-    var d_namlen: Int16
+    var d_namlen: UInt16
     """Length of the name."""
-    var d_type: Int8
+    var d_type: UInt8
     """Type of file."""
-    var name: Array[c_char, Self.max_name_size]
+    var d_name: Array[c_char, Self.max_name_size]
     """Name of entry."""
+
+
+# Intel Macs export two versions of `opendir` and `readdir`. The plain symbols
+# read directory entries in an old layout with 32-bit inode numbers. The
+# `$INODE64` symbols use the 64-bit-inode layout that `_DirentMacOS` (above)
+# declares. Apple Silicon has only the 64-bit-inode layout, under the plain
+# names.
+comptime _target_is_macos_x86 = (
+    CompilationTarget.is_macos() and CompilationTarget.is_x86()
+)
+comptime _opendir_symbol = (
+    "opendir$INODE64" if _target_is_macos_x86 else "opendir"
+)
+comptime _readdir_symbol = (
+    "readdir$INODE64" if _target_is_macos_x86 else "readdir"
+)
 
 
 struct _DirHandle:
@@ -93,13 +112,14 @@ struct _DirHandle:
     var _handle: OpaquePointer[MutUntrackedOrigin]
 
     def __init__(out self, var path: String) raises IOError:
-        """Construct the _DirHandle using the path provided.
+        """Constructs the _DirHandle using the path provided.
 
         Args:
           path: The path to open.
         """
         guard case .some(handle) = external_call[
-            "opendir", Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+            _opendir_symbol,
+            Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]],
         ](path.as_c_string_span()) else:
             raise IOError.last_os_error("opendir")._with_subject(.path(path))
         self._handle = handle
@@ -131,8 +151,8 @@ struct _DirHandle:
         while case .some(ep) = external_call[
             "readdir", Optional[Pointer[_DirentLinux, MutUntrackedOrigin]]
         ](self._handle):
-            ref name = ep.unsafe_take_pointee().name
-            var name_ptr = name.unsafe_ptr().unsafe_bitcast[Byte]()
+            ref name = ep.unsafe_take_pointee().d_name
+            var name_ptr = name.ptr().unsafe_bitcast[Byte]()
             var name_str = StringSpan(
                 unsafe_from_utf8=Span(
                     unsafe_ptr=name_ptr,
@@ -156,10 +176,10 @@ struct _DirHandle:
         var res = List[String]()
 
         while case .some(ep) = external_call[
-            "readdir", Optional[Pointer[_DirentMacOS, MutUntrackedOrigin]]
+            _readdir_symbol, Optional[Pointer[_DirentMacOS, MutUntrackedOrigin]]
         ](self._handle):
-            ref name = ep.unsafe_take_pointee().name
-            var name_ptr = name.unsafe_ptr().unsafe_bitcast[Byte]()
+            ref name = ep.unsafe_take_pointee().d_name
+            var name_ptr = name.ptr().unsafe_bitcast[Byte]()
             var name_str = StringSpan(
                 unsafe_from_utf8=Span(
                     unsafe_ptr=name_ptr,
@@ -179,7 +199,7 @@ struct _DirHandle:
 # getuid
 # ===----------------------------------------------------------------------=== #
 def getuid() -> Int:
-    """Retrieve the user ID of the calling process.
+    """Retrieves the user ID of the calling process.
 
     Returns:
         The user ID of the calling process.

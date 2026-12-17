@@ -105,6 +105,7 @@ def _kv_params(
     leaf."""
     pipeline_config: Any = SimpleNamespace(
         model=SimpleNamespace(data_parallel_degree=1, pipeline_stage=stage),
+        draft_model=None,
         speculative=(
             SimpleNamespace(
                 speculative_method="mtp",

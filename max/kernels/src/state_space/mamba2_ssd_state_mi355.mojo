@@ -30,7 +30,7 @@ S^T[n, p] += B^T (w x) with 16x16x32 bf16 MFMAs whose operands are read
 token-major with `ds_read_tr16_b64`; w scales x's fragments in fp32 before
 they round to bf16. A lane stores 16 contiguous bytes of S.
 
-This is the Moka component `Kernels/test/gpu/Moka/amd/moka_amd/kernels/
+This is the Moka component `Kernels/moka/backends/amd/moka_amd/kernels/
 ssd_varlen.mojo` (`ssd_state_amd_plan`), statement for statement, with no
 Moka in it.
 """
@@ -110,9 +110,9 @@ def _st_vec(p: SsdMi355Params, it: Item, sw_t: Lds):
         var e = Int(thread_idx.x) + k * LOAD_THREADS
         var hh, j = divmod(e, L)
         var v = ((it.h0 + hh) * slots + it.slot) * L
-        var w = exp2(cs[unsafe_offset=v + L - 1] - cs[unsafe_offset=v + j])
-        w *= dt[unsafe_offset=v + j]
-        sw[unsafe_offset=hh * L + j] = w
+        var w = exp2(cs.unsafe_offset(v + L - 1)[] - cs.unsafe_offset(v + j)[])
+        w *= dt.unsafe_offset(v + j)[]
+        sw.unsafe_offset(hh * L + j)[] = w
 
 
 @always_inline
@@ -187,7 +187,7 @@ def _st_store(p: SsdMi355Params, it: Item, wave: Int, acc: StaticTuple[Acc, 8]):
         comptime for pt in range(4):
             var pp = 16 * pt + s
             var n = 16 * (nt0 + nt) + 4 * q
-            out[unsafe_offset=((base + pp) * N + n) // 4] = acc[4 * nt + pt]
+            out.unsafe_offset(((base + pp) * N + n) // 4)[] = acc[4 * nt + pt]
 
 
 @always_inline

@@ -31,6 +31,7 @@ from max.pipelines.lib.config import (
     SpeculativeConfig,
 )
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
+from max.pipelines.speculative import artifact_draft_window
 from transformers import AutoConfig
 
 from ..nemotron_h_modulev3.model_config import is_sm100
@@ -169,8 +170,9 @@ class Qwen3DSparkDraftArchConfig:
         """Returns the draft's KV leaf, from its own geometry.
 
         Pinned to BF16, since the draft fills the cache with its own
-        unquantized projections. The cache is full-length: the draft's
-        sliding window is the attention mask's, not the cache's.
+        unquantized projections. Its window is what
+        :func:`~max.pipelines.speculative.artifact_draft_window` returns for
+        the draft's attention window.
         """
         del cache_dtype
         draft = parse_dspark_draft_config(huggingface_config)
@@ -185,6 +187,10 @@ class Qwen3DSparkDraftArchConfig:
             data_parallel_degree=pipeline_config.model.data_parallel_degree,
             speculative_method=speculative.speculative_method,
             num_draft_tokens=speculative.draft_width,
+            window_size=artifact_draft_window(
+                draft.sliding_window,
+                artifact_export=pipeline_config.artifact_export,
+            ),
         )
 
 

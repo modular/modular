@@ -27,14 +27,18 @@ from std.reflection import SourceLocation, call_location
 from std.sys.info import CompilationTarget
 
 from max._driver.max_license.hal import Event, Stream
-from max._driver.max_license.hal.extensions.completion_flag import FlagCondition
+from max._driver.max_license.hal.extensions.completion_flag import (
+    FlagCondition,
+    RawPluginCompletionFlag,
+    RawPluginCompletionFlagReset,
+)
 from max._driver.max_license.hal.extensions.traits import (
-    SupportsCompletionFlagResetV1,
-    SupportsCompletionFlagV1,
+    extension,
+    try_extension,
 )
 from max._driver.max_license.hal.plugins import FlagHandle
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsPeerAccessV1,
+from max._driver.max_license.hal.extensions.peer_access import (
+    RawPluginPeerAccess,
 )
 from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
 from max._driver.max_license.hal.context import (
@@ -801,24 +805,16 @@ struct _CompletionFlagBox(Movable):
     var ctx: DeviceContext[]
     var flag: FlagHandle
 
-    @staticmethod
-    def _flags[E: SupportsCompletionFlagV1](ext: E) raises -> E.FlagGroup:
-        if case .some(flags) = ext.completion_flag():
-            return flags
-        raise Error("completion flags are not supported on this device")
-
     def __init__(out self, ctx: DeviceContext[]) raises:
         # `reset` must not fail later inside a driver callback.
         if not ctx.supports_flag_wait():
             raise Error("completion flags are not supported on this device")
         var hal = ctx.unwrap_hal()
         comptime Ext = type_of(hal._context[].extensions())
-        comptime if conforms_to(Ext, SupportsCompletionFlagV1):
+        comptime if Ext.has[RawPluginCompletionFlag]():
             ref hal_ctx = hal._context[]
-            var flags = Self._flags(hal_ctx.extensions())
-            self.flag = flags.create(
-                hal_ctx._core[]._raw[], hal_ctx._core[]._handle
-            )
+            var flags = extension[RawPluginCompletionFlag](hal_ctx.extensions())
+            self.flag = flags.create(hal_ctx.raw_driver()[], hal_ctx.handle())
             self.ctx = ctx
             return
         raise Error("completion flags are not supported on this device")
@@ -826,22 +822,22 @@ struct _CompletionFlagBox(Movable):
     def __deinit__(deinit self):
         var hal = self.ctx.unwrap_hal()
         comptime Ext = type_of(hal._context[].extensions())
-        comptime if conforms_to(Ext, SupportsCompletionFlagV1):
+        comptime if Ext.has[RawPluginCompletionFlag]():
             ref hal_ctx = hal._context[]
             try:
-                Self._flags(hal_ctx.extensions()).destroy(
-                    hal_ctx._core[]._raw[], hal_ctx._core[]._handle, self.flag
-                )
+                extension[RawPluginCompletionFlag](
+                    hal_ctx.extensions()
+                ).destroy(hal_ctx.raw_driver()[], hal_ctx.handle(), self.flag)
             except e:
                 print("warning: failed to destroy completion flag:", e)
 
     def signal(self, value: UInt64) raises:
         var hal = self.ctx.unwrap_hal()
         comptime Ext = type_of(hal._context[].extensions())
-        comptime if conforms_to(Ext, SupportsCompletionFlagV1):
+        comptime if Ext.has[RawPluginCompletionFlag]():
             ref hal_ctx = hal._context[]
-            Self._flags(hal_ctx.extensions()).signal(
-                hal_ctx._core[]._raw[], self.flag, value
+            extension[RawPluginCompletionFlag](hal_ctx.extensions()).signal(
+                hal_ctx.raw_driver()[], self.flag, value
             )
             return
         raise Error("completion flags are not supported on this device")
@@ -849,20 +845,22 @@ struct _CompletionFlagBox(Movable):
     def load(self) raises -> UInt64:
         var hal = self.ctx.unwrap_hal()
         comptime Ext = type_of(hal._context[].extensions())
-        comptime if conforms_to(Ext, SupportsCompletionFlagV1):
+        comptime if Ext.has[RawPluginCompletionFlag]():
             ref hal_ctx = hal._context[]
-            return Self._flags(hal_ctx.extensions()).load(
-                hal_ctx._core[]._raw[], self.flag
-            )
+            return extension[RawPluginCompletionFlag](
+                hal_ctx.extensions()
+            ).load(hal_ctx.raw_driver()[], self.flag)
         raise Error("completion flags are not supported on this device")
 
     def reset(self) raises:
         var hal = self.ctx.unwrap_hal()
         comptime Ext = type_of(hal._context[].extensions())
-        comptime if conforms_to(Ext, SupportsCompletionFlagResetV1):
+        comptime if Ext.has[RawPluginCompletionFlagReset]():
             ref hal_ctx = hal._context[]
-            if case .some(reset) = hal_ctx.extensions().completion_flag_reset():
-                reset.reset(hal_ctx._core[]._raw[], self.flag)
+            if case .some(reset) = try_extension[RawPluginCompletionFlagReset](
+                hal_ctx.extensions()
+            ):
+                reset.reset(hal_ctx.raw_driver()[], self.flag)
                 return
         raise Error("completion flag reset is not supported on this device")
 
@@ -1302,16 +1300,17 @@ struct Device[target: CompilationTarget, origin: ImmOrigin]:
         if self.id == peer.id:
             return False
         comptime Ext = type_of(ctx._device[].extensions())
-        comptime if conforms_to(Ext, SupportsPeerAccessV1):
-            return (
-                ctx._device[]
-                .extensions()
-                .can_access_peer(
+        comptime if Ext.has[RawPluginPeerAccess]():
+            # A non-vendor `.so` may lack the group, and then no pair has
+            # peer access.
+            if case .some(group) = (
+                try_extension[RawPluginPeerAccess](ctx._device[].extensions())
+            ):
+                return group.can_access_peer(
                     ctx._device[].raw_driver()[],
                     ctx._device[].handle(),
                     peer_ctx._device[].handle(),
                 )
-            )
         return False
 
 

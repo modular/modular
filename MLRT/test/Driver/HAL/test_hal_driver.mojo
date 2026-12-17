@@ -23,15 +23,19 @@ from max._driver import Host
 from max._driver import Driver
 from max._driver.max_license.hal.extensions.completion_flag import (
     FlagCondition,
+    RawPluginCompletionFlag,
+    RawPluginCompletionFlagAddress,
+    RawPluginCompletionFlagReset,
 )
 from max._driver.max_license.hal.extensions.cuda import CUDAHALExtensions
 from max._driver.max_license.hal.extensions.hip import HIPHALExtensions
 from max._driver.max_license.hal.extensions.metal import MetalHALExtensions
+from max._driver.max_license.hal.extensions.peer_access import (
+    RawPluginPeerAccess,
+)
 from max._driver.max_license.hal.extensions.traits import (
-    SupportsCompletionFlagAddressV1,
-    SupportsCompletionFlagResetV1,
-    SupportsCompletionFlagV1,
-    SupportsPeerAccessV1,
+    extension,
+    try_extension,
 )
 from max._driver.max_license.hal.status import HALError, STATUS_INVALID_ARG
 from std.testing import assert_equal, assert_false, assert_true
@@ -74,8 +78,8 @@ def test_peer_access[target: CompilationTarget]() raises:
     var dev0 = driver[].get_device[0, target]()
     var dev1 = driver[].get_device[1, target]()
     comptime Ext = type_of(dev0[].extensions())
-    comptime if conforms_to(Ext, SupportsPeerAccessV1):
-        ref ext = dev0[].extensions()
+    comptime if Ext.has[RawPluginPeerAccess]():
+        var ext = extension[RawPluginPeerAccess](dev0[].extensions())
         var raw = dev0[].raw_driver()
         assert_false(
             ext.can_access_peer(raw[], dev0[].handle(), dev0[].handle())
@@ -99,23 +103,16 @@ def test_peer_access[target: CompilationTarget]() raises:
 
 
 def test_completion_flag_tiers() raises:
-    # Pins each in-tree vendor set's flag tiers, so dropping one fails here.
-    comptime assert conforms_to(
-        CUDAHALExtensions, SupportsCompletionFlagResetV1
-    )
-    comptime assert conforms_to(HIPHALExtensions, SupportsCompletionFlagResetV1)
-    comptime assert conforms_to(
-        MetalHALExtensions, SupportsCompletionFlagResetV1
-    )
-    comptime assert not conforms_to(
-        MetalHALExtensions, SupportsCompletionFlagAddressV1
-    )
-    comptime assert conforms_to(
-        CUDAHALExtensions, SupportsCompletionFlagAddressV1
-    )
-    comptime assert conforms_to(
-        HIPHALExtensions, SupportsCompletionFlagAddressV1
-    )
+    # Fails if an in-tree vendor set stops listing one of its flag groups.
+    comptime assert CUDAHALExtensions.has[RawPluginCompletionFlag]()
+    comptime assert HIPHALExtensions.has[RawPluginCompletionFlag]()
+    comptime assert MetalHALExtensions.has[RawPluginCompletionFlag]()
+    comptime assert CUDAHALExtensions.has[RawPluginCompletionFlagReset]()
+    comptime assert HIPHALExtensions.has[RawPluginCompletionFlagReset]()
+    comptime assert MetalHALExtensions.has[RawPluginCompletionFlagReset]()
+    comptime assert CUDAHALExtensions.has[RawPluginCompletionFlagAddress]()
+    comptime assert HIPHALExtensions.has[RawPluginCompletionFlagAddress]()
+    comptime assert not MetalHALExtensions.has[RawPluginCompletionFlagAddress]()
     comptime assert FlagCondition.eq in CUDAHALExtensions.FlagConditions
     comptime assert FlagCondition.eq in HIPHALExtensions.FlagConditions
     comptime assert FlagCondition.eq not in MetalHALExtensions.FlagConditions
@@ -125,41 +122,39 @@ def test_completion_flag_round_trip[target: CompilationTarget]() raises:
     var host = Host()
     var dev = host.driver(0)[].get_device[0, target]()
     comptime Ext = type_of(dev[].extensions())
-    comptime if conforms_to(Ext, SupportsCompletionFlagV1):
+    comptime if Ext.has[RawPluginCompletionFlag]():
         ref ext = dev[].extensions()
-        guard case .some(flags) = ext.completion_flag() else:
+        guard case .some(flags) = try_extension[RawPluginCompletionFlag](
+            ext
+        ) else:
             raise Error("in-tree plugin lacks completion flags")
         var raw = dev[].raw_driver()
         var ctx = dev[].get_context()
         var queue = ctx[].create_queue()
 
         # The loaded plugin reports the conditions its vendor set promises.
-        var conds = ext.flag_conditions(raw[], dev[].handle())
+        var conds = flags.conditions(raw[], dev[].handle())
         assert_true(FlagCondition.geq in conds)
         assert_equal(
             FlagCondition.eq in conds,
             FlagCondition.eq in Ext.FlagConditions,
         )
 
-        var flag = ext.create_flag(raw[], ctx[].handle())
+        var flag = flags.create(raw[], ctx[].handle())
         assert_equal(flags.load(raw[], flag), 0)
         flags.signal(raw[], flag, 5)
         flags.wait(raw[], queue._handle, flag, 3, FlagCondition.geq)
         queue.synchronize()
         assert_equal(flags.load(raw[], flag), 5)
 
-        comptime if conforms_to(Ext, SupportsCompletionFlagResetV1):
-            guard case .some(reset) = ext.completion_flag_reset() else:
-                raise Error("reset tier lacks the reset symbol")
-            reset.reset(raw[], flag)
+        comptime if Ext.has[RawPluginCompletionFlagReset]():
+            extension[RawPluginCompletionFlagReset](ext).reset(raw[], flag)
             assert_equal(flags.load(raw[], flag), 0)
-        comptime if conforms_to(Ext, SupportsCompletionFlagAddressV1):
-            if case .some(address) = ext.completion_flag_address():
-                assert_true(address.device_address(raw[], flag) != 0)
-            else:
-                raise Error("address tier lacks the address symbol")
+        comptime if Ext.has[RawPluginCompletionFlagAddress]():
+            var address = extension[RawPluginCompletionFlagAddress](ext)
+            assert_true(address.device_address(raw[], flag) != 0)
 
-        ext.destroy_flag(raw[], ctx[].handle(), flag)
+        flags.destroy(raw[], ctx[].handle(), flag)
     else:
         print("extension set has no completion flags; skipping")
 

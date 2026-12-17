@@ -60,6 +60,9 @@ from max.pipelines.speculative.block_driver import (
     DraftSampler,
     block_kv_with_dispatch,
 )
+from max.pipelines.speculative.draft_scores import (
+    top_token_logit,
+)
 from max.pipelines.speculative.driver import SequentialBatch
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
@@ -122,8 +125,12 @@ class _Verified:
     replays: tuple[MambaReplayCapture, ...]
     window_offsets: TensorValue
     verify_width: TensorValue
-    """The ``[K]`` operand the replay's fold reads the verify width from."""
+    """The ``[0..K]`` operand the replay's fold reads the verify width from."""
     state: Sequence[RecurrentStateInputsPerDevice[TensorValue, Any]]
+    merged_offsets: TensorValue
+    """The merged offsets the per-row replay counts read; unused otherwise."""
+    verify_lengths: TensorValue | None
+    """The per-row merged draft counts, ``None`` on a fixed-``K`` export."""
 
 
 class NemotronHBlockTarget:
@@ -168,25 +175,16 @@ class NemotronHBlockTarget:
                 )
         # Drafts are verified without advancing the live rows, which keep
         # their pre-verify value for the replay.
-        update_state = _from_shards(
-            [
-                verify_update_state(
-                    batch.num_draft_tokens,
-                    device_state.leaves[0].live_row_ids.shape[1],
-                    device_state.leaves[0].live_row_ids.device,
-                )
-                for device_state in state
-            ],
-            self.mesh,
-        )
+        update_state, verify_width = self._operands(batch, state)
         live_state = _distributed_state(
             list(state), DeviceMapping.replicated(self.mesh)
         )
         window_rows, window_offsets = verify_window(
-            batch.merged_offsets, batch.num_draft_tokens, batch.device0
+            batch.merged_offsets,
+            batch.num_draft_tokens,
+            batch.device0,
+            batch.verify_lengths,
         )
-        # A host tensor, so one operand serves every device and every layer.
-        verify_width = verify_width_operand(batch.num_draft_tokens)
         outputs, hidden, replays = self.target.verify(
             tokens=Tensor.from_graph_value(batch.merged_tokens),
             return_n_logits=Tensor.from_graph_value(batch.return_n_logits),
@@ -200,12 +198,17 @@ class NemotronHBlockTarget:
             ),
             update_state=update_state,
             verify_width=Tensor.from_graph_value(verify_width),
+            verify_lengths=Tensor.from_graph_value(batch.verify_lengths)
+            if batch.verify_lengths is not None
+            else None,
         )
         self._verified = _Verified(
             replays=replays,
             window_offsets=window_offsets,
             verify_width=verify_width,
             state=state,
+            merged_offsets=batch.merged_offsets,
+            verify_lengths=batch.verify_lengths,
         )
         assert outputs.logits is not None
         # VARIABLE logits, then the taps concatenated; one copy per device. The
@@ -226,8 +229,15 @@ class NemotronHBlockTarget:
         assert batch.num_accepted is not None
         device0 = batch.device0
         k = batch.num_draft_tokens
+        per_row = verified.verify_lengths is not None
         replay_bounds = replay_plan(
-            verified.window_offsets, batch.num_accepted, k, device0
+            verified.window_offsets,
+            batch.num_accepted,
+            k,
+            device0,
+            merged_offsets=verified.merged_offsets if per_row else None,
+            verify_lengths=verified.verify_lengths,
+            verify_width=verified.verify_width if per_row else None,
         )
         bounds_per_device = broadcast_per_device(
             replay_bounds, batch.signal_buffers, batch.n_devs
@@ -244,6 +254,30 @@ class NemotronHBlockTarget:
                 batch.merged_offsets_per_dev[device],
                 verified.verify_width,
             )
+
+    def _operands(
+        self,
+        batch: BlockBatch,
+        state: Sequence[RecurrentStateInputsPerDevice[Any, Any]],
+    ) -> tuple[Tensor, TensorValue]:
+        """Returns the verify's ``update_state`` flags and width operand.
+
+        Both read the batch's verify width, which is ``K`` on a fixed-K
+        export and the per-row step's packed width otherwise: zero on a
+        context step, so the verify commits every row itself.
+        """
+        update_state = _from_shards(
+            [
+                verify_update_state(
+                    batch.verify_width,
+                    device_state.leaves[0].live_row_ids.shape[1],
+                    device_state.leaves[0].live_row_ids.device,
+                )
+                for device_state in state
+            ],
+            self.mesh,
+        )
+        return update_state, verify_width_operand(batch.verify_width)
 
     def _captures(
         self,
@@ -290,6 +324,9 @@ class DSparkNemotronHProposer:
 
     samples_from_anchor = False
     supports_zero_draft_rows = False
+    # Set by the factory under per-row verify; the driver's gate reads it
+    # and the head then returns scores beside the drafts.
+    confidence_outputs = False
 
     def __init__(
         self,
@@ -370,8 +407,13 @@ class DSparkNemotronHProposer:
         block_hs: list[TensorValue],
         accepted: Accepted,
         sampler: DraftSampler,
-    ) -> TensorValue:
-        """Samples each block position and keeps the accepted prefix."""
+    ) -> TensorValue | tuple[TensorValue, TensorValue]:
+        """Samples each block position and keeps the accepted prefix.
+
+        Under :attr:`confidence_outputs` the drafts come back beside one
+        float32 score per position, the top token's log-odds of the same
+        biased logits the drafts were picked from.
+        """
         k = self.block_size
         drafts = k - 1
         hidden = _from_shards(block_hs, self.mesh)
@@ -402,16 +444,31 @@ class DSparkNemotronHProposer:
         head = self.draft.markov_head
         previous = accepted.next_tokens
         sampled: list[TensorValue] = []
+        scores: list[TensorValue] = []
         for step in range(drafts):
             bias = TensorValue(head.bias(Tensor.from_graph_value(previous)))
             if fused_argmax:
-                previous = argmax_with_bias(base, bias, position=step)
+                if self.confidence_outputs:
+                    # The score rides the argmax scan; a separate
+                    # top_token_logit pass would rescan the vocabulary.
+                    previous, score = argmax_with_bias(
+                        base, bias, position=step, with_score=True
+                    )
+                    scores.append(ops.unsqueeze(score, axis=1))
+                else:
+                    previous = argmax_with_bias(base, bias, position=step)
             else:
-                previous = sampler.sample_next(
-                    base[:, step, :] + bias.cast(DType.float32), step
-                )
+                corrected = base[:, step, :] + bias.cast(DType.float32)
+                previous = sampler.sample_next(corrected, step)
+                if self.confidence_outputs:
+                    scores.append(
+                        ops.unsqueeze(top_token_logit(corrected), axis=1)
+                    )
             sampled.append(ops.unsqueeze(previous, axis=1))
-        return ops.concat(sampled, axis=1)
+        drafts_out = ops.concat(sampled, axis=1)
+        if not self.confidence_outputs:
+            return drafts_out
+        return drafts_out, ops.concat(scores, axis=1)
 
 
 def verify(
@@ -433,15 +490,18 @@ def block_proposer(
     speculative: SpeculativeConfig,
 ) -> BlockProposer[list[TensorValue], list[TensorValue]]:
     """Returns the DSpark proposer, which replays the verify's state."""
-    del speculative
     assert isinstance(verify, NemotronHBlockTarget)
-    return DSparkNemotronHProposer(
+    proposer = DSparkNemotronHProposer(
         draft,
         verify,
         block_size=draft_config.block_size,
         mask_token_id=draft_config.mask_token_id,
         hidden_size=draft_config.hidden_size,
     )
+    # The per-row export's gate: the driver refuses a proposer that
+    # declares no confidence outputs.
+    proposer.confidence_outputs = speculative.per_row_verify
+    return proposer
 
 
 def check(speculative: SpeculativeConfig, structured_output: bool) -> None:
@@ -468,4 +528,8 @@ ADAPTER = TargetAdapter(
     verify_commits_long_rows=True,
     verify_takes_prefill_rows=always_takes_prefill_rows,
     block_proposer=block_proposer,
+    # The per-row width read is Dim("merged_seq_len"), a dim Nemotron's
+    # graph pins nowhere, so the merged-rows marker input is needed.
+    per_row_verify_methods=frozenset({"dspark"}),
+    merged_rows_marker_methods=frozenset({"dspark"}),
 )

@@ -96,8 +96,11 @@ def _verify_and_tap(
     tokens = replicate(tokens, model.mesh)
     input_row_offsets = replicate(input_row_offsets, model.mesh)
     h = model.embed_norm(model.embed_tokens(tokens))
-    # Images ride only context steps, whose merged rows are the prompt
-    # rows the indices address; a step without images scatters nothing.
+    # The scatter indices address the merged window: on a fixed-width verify
+    # step Mach moves them past the drafts of the rows ahead, it keeps images off
+    # a per-row verify step, and the Python engine verifies no drafts on a step
+    # with images.
+    # A step without images scatters nothing.
     h = F_merge_multimodal_embeddings(
         h, image_embeddings.cast(h.dtype), image_token_indices
     )

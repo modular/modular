@@ -116,9 +116,9 @@ struct TensorCoreMMA[algorithm: StaticString]:
                 # Copy with transpose: element at (i,j) in original KxN goes to (j,i) in transposed NxK
                 for i in range(K):  # rows of original KxN matrix
                     for j in range(N):  # cols of original KxN matrix
-                        b_transposed_ptr[
-                            unsafe_offset=j * K + i
-                        ] = b_tt._storage[unsafe_offset=i * N + j]
+                        b_transposed_ptr.unsafe_offset(
+                            j * K + i
+                        )[] = b_tt._storage.unsafe_offset(i * N + j)[]
 
                 # SAFETY: `b_transposed_buffer` takes this allocation below
                 # and holds it until `run` synchronizes after validation.

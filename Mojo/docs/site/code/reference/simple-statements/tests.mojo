@@ -13,12 +13,18 @@
 # tests.mojo
 # Tests for simple-statements.mdx code examples.
 #
+# Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-15 (DOCS-3193: 1.3 accuracy pass)
+#
 # Not tested (intentional errors, warning-only forms, interactive
 # constructs, or style counter-examples):
 #   - `x + y` unused-result example (warning only, no runtime behavior)
 #   - `print("hello")` / `trigger()` side-effect placeholders (no
 #     observable state to assert)
-#   - `import numpy as np` (Python interop setup out of scope)
+#   - Compile errors: an import in a struct body or inside runtime `if` or
+#     `for`; `+=` on a type with `__add__()` but no `__iadd__()`; raising
+#     `Error` from a `raises T` function; chained assignment of a type that
+#     isn't `ImplicitlyCopyable`; a body that holds only a docstring
 #   - `from std.math import *` (wildcard import is an anti-pattern to
 #     check into source)
 #   - `var x` alone (intentional error: must have type or initializer)
@@ -212,7 +218,7 @@ def _list_shape(values: List[Int]) -> String:
         case [first, *rest]:
             return String("first: ", first, " ", len(rest), " remain")
         case _:
-            return "unreachable"
+            return "other"
 
 
 def test_list_patterns() raises:
@@ -411,13 +417,51 @@ comptime Permissive = ImplicitlyCopyable & Deinitable
 
 
 trait SimpleTrait(Writable):
-    comptime Element = Permissive
+    comptime Element: Permissive
+
+
+@fieldwise_init
+struct Reading(SimpleTrait):
+    comptime Element = Int  # a conformer supplies the associated type
+    var value: Int
+
+
+def first_element[T: SimpleTrait](item: T) -> String:
+    return String(reflect[T.Element].name())
 
 
 def test_comptime_trait_declared() raises:
-    # No runtime assertion needed; module-scope declarations above are
-    # what's under test.
-    pass
+    # Reading's Element is Int, so the associated type resolves to Int.
+    assert_equal(first_element(Reading(3)), String(reflect[Int].name()))
+
+
+# --- Import placement ---
+
+
+def test_import_in_comptime_if() raises:
+    comptime if True:
+        from std.math import sqrt
+
+        assert_equal(sqrt(16.0), 4.0)
+
+
+# --- Typed raise ---
+
+
+@fieldwise_init
+struct CodeError(Writable):
+    var code: Int
+
+
+def fail_with_code() raises CodeError:
+    raise CodeError(7)
+
+
+def test_raise_typed() raises:
+    try:
+        fail_with_code()
+    except e:
+        assert_equal(e.code, 7)  # e is a CodeError
 
 
 def main() raises:
@@ -454,3 +498,5 @@ def main() raises:
     test_break_continue()
     test_comptime_constants()
     test_comptime_trait_declared()
+    test_import_in_comptime_if()
+    test_raise_typed()

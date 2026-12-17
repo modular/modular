@@ -106,7 +106,6 @@ For the naive allreduce (no P2P) per-device flow and staging details, see the
 """
 
 from std.atomic import fence
-from std.builtin._enum import EnumLike
 from std.collections import Array
 from std.math.uutils import ualign_down
 from std.math import ceildiv, clamp
@@ -139,7 +138,7 @@ from max.gpu.sync import barrier
 from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
-    pdl_launch_attributes,
+    pdl_launch_config,
 )
 from max.gpu.host import (
     DeviceBuffer,
@@ -257,8 +256,7 @@ def _lamport_max_bytes[ngpus: Int]() -> Int:
 # Tuning table to get num_blocks for allreduce.
 
 
-@fieldwise_init
-struct AllReduceAlgorithm(EnumLike, TrivialRegisterPassable, Writable):
+enum AllReduceAlgorithm(Equatable, TrivialRegisterPassable, Writable):
     """Selects which P2P allreduce kernel `_allreduce_p2p` launches.
 
     Replaces the former pair of `use_2stage` / `use_lamport` booleans with a
@@ -266,44 +264,12 @@ struct AllReduceAlgorithm(EnumLike, TrivialRegisterPassable, Writable):
     combinations such as "2-stage and Lamport").
     """
 
-    var _value: Int
-
-    comptime ONE_STAGE = Self(0)
+    case ONE_STAGE
     """Latency-bound: every block reads all peers and reduces directly."""
-    comptime TWO_STAGE = Self(1)
+    case TWO_STAGE
     """Bandwidth-bound: reduce-scatter into peer payloads, then all-gather."""
-    comptime LAMPORT = Self(2)
+    case LAMPORT
     """Barrier-free negative-zero sentinel path (small messages only)."""
-
-    comptime _enum_case_names = ParameterList.Of[
-        "ONE_STAGE".value,
-        "TWO_STAGE".value,
-        "LAMPORT".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "AllReduceAlgorithm has no payload"
-
-    @inline(.always)
-    def __eq__(self, other: Self) -> Bool:
-        return self._value == other._value
-
-    @inline(.always)
-    def __ne__(self, other: Self) -> Bool:
-        return self._value != other._value
 
     def write_to(self, mut writer: Some[Writer]):
         """Writes the human-readable algorithm name.
@@ -316,7 +282,7 @@ struct AllReduceAlgorithm(EnumLike, TrivialRegisterPassable, Writable):
                 writer.write("1_stage")
             case .TWO_STAGE:
                 writer.write("2_stage")
-            case _:
+            case .LAMPORT:
                 writer.write("lamport")
 
 
@@ -572,6 +538,27 @@ comptime allreduce_tuning_table = Table(
             sm_version="CDNA4",
             num_blocks=64,
             algorithm=AllReduceAlgorithm.ONE_STAGE,
+        ),
+        # 4xMI355 2-stage: fewer blocks win between 4 MB and 64 MB (32 blocks
+        # 2-4% faster than 64; 128 and 256 blocks 5-15% slower). Outside that
+        # range 64 blocks stay. `allreduce` applies the override only to the
+        # P2P 2-stage kernel.
+        AllReduceTuningConfig(
+            ngpus=4,
+            # An entry covers sizes up to its `num_bytes`, so this ends just
+            # below 4 MB, the first measured size.
+            num_bytes=(4 * MB - 1),
+            sm_version="CDNA4",
+            num_blocks=64,
+            algorithm=AllReduceAlgorithm.TWO_STAGE,
+        ),
+        AllReduceTuningConfig(
+            ngpus=4,
+            num_bytes=(64 * MB),
+            sm_version="CDNA4",
+            num_blocks=64,
+            algorithm=AllReduceAlgorithm.TWO_STAGE,
+            allreduce_num_blocks=32,
         ),
         AllReduceTuningConfig(
             ngpus=4,
@@ -1449,7 +1436,7 @@ def _allreduce_lamport_kernel[
        for the next call's clear.
 
     The 4-GPU Moka component of this kernel is
-    `Kernels/test/gpu/Moka/test/allreduce/lamport_allreduce_plan.mojo`.
+    `Kernels/moka/test/allreduce/lamport_allreduce_plan.mojo`.
 
     The generation counter (`flag`) and clear extent (`prev_num_packs`) are
     read from and advanced in this rank's device-resident `Signal.lamport_state`
@@ -2062,13 +2049,15 @@ def _allreduce_lamport_p2p[
             Int32(num_elements),
             Int32(my_rank),
             host_args=(output_lambda,),
-            grid_dim=clamp(
-                ceildiv(part_packs, LAMPORT_TWO_SHOT_BLOCK_SIZE),
-                1,
-                dispatch_config.num_blocks,
+            execution_config=pdl_launch_config(
+                grid_dim=clamp(
+                    ceildiv(part_packs, LAMPORT_TWO_SHOT_BLOCK_SIZE),
+                    1,
+                    dispatch_config.num_blocks,
+                ),
+                block_dim=LAMPORT_TWO_SHOT_BLOCK_SIZE,
+                pdl_level=pdl_level,
             ),
-            block_dim=LAMPORT_TWO_SHOT_BLOCK_SIZE,
-            attributes=pdl_launch_attributes(pdl_level),
         )
         return
 
@@ -2210,10 +2199,12 @@ def _enqueue_lamport[
         rank_sigs,
         Int32(num_elements),
         Int32(my_rank),
+        execution_config=pdl_launch_config(
+            grid_dim=grid_size,
+            block_dim=BLOCK_SIZE,
+            pdl_level=pdl_level,
+        ),
         host_args=(output_lambda,),
-        grid_dim=grid_size,
-        block_dim=BLOCK_SIZE,
-        attributes=pdl_launch_attributes(pdl_level),
     )
 
 
@@ -2439,10 +2430,12 @@ def _allreduce_p2p[
             group_sigs,
             Int32(num_elements),
             Int32(loc_rank),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_size,
+                block_dim=BLOCK_SIZE,
+                pdl_level=pdl_level,
+            ),
             host_args=(output_lambda,),
-            grid_dim=grid_size,
-            block_dim=BLOCK_SIZE,
-            attributes=pdl_launch_attributes(pdl_level),
         )
     else:
         # Each 2-stage thread handles SIMD vectors of this rank's 1/group_size
@@ -2478,10 +2471,12 @@ def _allreduce_p2p[
             group_sigs,
             Int32(num_elements),
             Int32(loc_rank),
+            execution_config=pdl_launch_config(
+                grid_dim=grid_size,
+                block_dim=block_size,
+                pdl_level=pdl_level,
+            ),
             host_args=(output_lambda,),
-            grid_dim=grid_size,
-            block_dim=block_size,
-            attributes=pdl_launch_attributes(pdl_level),
         )
 
 
@@ -2709,11 +2704,16 @@ def allreduce[
     var dispatch_config = dispatch_select_comm_config[
         group_size, sm_version, allreduce_tuning_table
     ](num_bytes)
-    if case .some(allreduce_num_blocks) = dispatch_config.allreduce_num_blocks:
-        dispatch_config.num_blocks = allreduce_num_blocks
+    comptime if sm_version != "CDNA4":
+        if case .some(
+            allreduce_num_blocks
+        ) = dispatch_config.allreduce_num_blocks:
+            dispatch_config.num_blocks = allreduce_num_blocks
 
+    var block_cap_given = False
     if case .some(max_num_blocks) = _max_num_blocks:
         dispatch_config.num_blocks = max_num_blocks
+        block_cap_given = True
 
     if dispatch_config.num_blocks > MAX_NUM_BLOCKS_UPPER_BOUND:
         raise Error(
@@ -2743,6 +2743,26 @@ def allreduce[
             dispatch_config.num_blocks,
             ctx,
         )
+
+    # CDNA4's block count was measured on the P2P 2-stage kernel alone: a
+    # naive fallback, the 1-stage fallback for a scalar tail, and a benchmark
+    # pin to 1-stage or Lamport (`ALLREDUCE_FORCE_ALGORITHM`) keep the table's
+    # `num_blocks`. A pin to 2-stage takes the override.
+    comptime if sm_version == "CDNA4":
+        comptime force_algorithm = get_defined_int[
+            "ALLREDUCE_FORCE_ALGORITHM", 0
+        ]()
+        comptime simd_width = simd_width_of[dtype, target=ctx.target]()
+        if (
+            not block_cap_given
+            and force_algorithm in (0, 2)
+            and dispatch_config.algorithm == AllReduceAlgorithm.TWO_STAGE
+            and num_elements % simd_width == 0
+        ):
+            if case .some(
+                allreduce_num_blocks
+            ) = dispatch_config.allreduce_num_blocks:
+                dispatch_config.num_blocks = allreduce_num_blocks
 
     # P2P path: hand the collective the whole world plus the group width, and
     # let it derive the group-local slice, rank, and barrier domain itself.

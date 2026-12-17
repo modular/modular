@@ -368,6 +368,7 @@ class MAXModelWorker(ModelWorker):
             eos_tracker=_eos_tracker(req, self._eos_token_ids),
             sampling_params=sampling_params,
             dkv_cache_hint=encode_dkv_cache_hint(req.dkv_cache_hint),
+            cache_salt=req.cache_salt,
             json_schema=json_schema,
             grammar_state=grammar_state,
             vocab_size=self._vocab_size,

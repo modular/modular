@@ -30,6 +30,9 @@ modular_py_test(
     },
     precompile_device_count = 2,
     precompile_mefs = True,
+    precompile_shards = {
+        "test_allreduce_rms_norm.py": 8,
+    },
     tags = ["gpu"],
     deps = [
         "//max/python/max:_core",

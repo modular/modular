@@ -18,7 +18,7 @@ from std.os import getenv
 from std.pathlib import Path
 from std.sys.info import CompilationTarget
 
-from std.compile import CompiledFunctionInfo, compile_info
+from std.compile import CompiledFunctionInfo, EmissionKind, compile_info
 
 from .info import default_accelerator, get_gpu_target
 
@@ -39,7 +39,7 @@ def _compile_code[
     func: func_type,
     /,
     *,
-    emission_kind: StaticString = "asm",
+    emission_kind: EmissionKind = .asm,
     target: CompilationTarget = default_accelerator(),
     compile_options: StaticString = target.default_compile_options(),
     link_options: StaticString = "",
@@ -84,11 +84,7 @@ def _to_sass[
     Raises:
         If the selected `nvdisasm` or `ptxas` does not exist.
     """
-    # Resolve both tools here, outside the `with` below: `TemporaryDirectory`
-    # swallows errors raised inside its block, which would turn a missing
-    # tool into empty SASS.
     var nvdisasm_path = _nvdisasm_path()
-    _ = _ptxas_path()
     with std.tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         var elf_file = Path(tmpdir) / "output.elf"
         _ = _ptxas_compile[target](

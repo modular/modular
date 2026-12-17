@@ -23,13 +23,17 @@ from typing import TYPE_CHECKING, Any
 
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.outputs import ReturnHiddenStates
+from max.pipelines.speculative._tensor_compat import as_tensors
 from max.pipelines.speculative.block_driver import BlockBatch
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.driver import (
     SequentialBatch,
     tensor_compat_verify,
 )
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+    always_takes_prefill_rows,
+)
 from max.pipelines.speculative.spec_target import Verified
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping
@@ -43,6 +47,8 @@ if TYPE_CHECKING:
 _SLIDING_KV = "sliding_attention"
 
 _FULL_KV = "full_attention"
+
+_METHODS = frozenset({"mtp"})
 
 
 def verify(
@@ -81,10 +87,11 @@ def _verify(
     target: Gemma4TextModel, batch: SequentialBatch[Tensor, Tensor, Tensor]
 ) -> Verified[list[Tensor], Tensor]:
     replicated = DeviceMapping.replicated(target.mesh)
-    # A step with images to encode verifies no drafts
-    # (`_should_verify_drafts` in overlap_text_generation.py), so the scatter
-    # indices hold in the merged sequence. A graph without image inputs
-    # merges none.
+    # The scatter indices address the merged window: on a fixed-width verify
+    # step Mach moves them past the drafts of the rows ahead, it keeps images off
+    # a per-row verify step, and the Python engine verifies no drafts on a step
+    # with images.
+    # A graph without image inputs merges none.
     outputs = target(
         batch.merged_tokens,
         PagedCacheValues.from_upstream(batch.kv_collections, replicated),
@@ -98,6 +105,11 @@ def _verify(
         (
             batch.vision_scatter_indices[0]
             if batch.vision_scatter_indices
+            else None
+        ),
+        verify_lengths=(
+            as_tensors(batch.verify_lengths)
+            if batch.verify_lengths is not None
             else None
         ),
     )
@@ -120,7 +132,7 @@ def _takes_vision_inputs(target_config: Any) -> bool:
 def _check(speculative: SpeculativeConfig, structured_output: bool) -> None:
     """Refuses every method but MTP."""
     del structured_output
-    if not speculative.is_mtp():
+    if speculative.speculative_method not in _METHODS:
         raise ValueError(
             "A ModuleV3 Gemma 4 target speculates only with its MTP"
             f" assistant, got --speculative-method"
@@ -128,9 +140,41 @@ def _check(speculative: SpeculativeConfig, structured_output: bool) -> None:
         )
 
 
+def _per_row_layout_error(
+    data_parallel_degree: int,
+    hisparse: bool,
+    decode_context_parallel_degree: int,
+    n_devices: int,
+) -> str | None:
+    """Returns why a layout cannot serve the per-row MTP verify.
+
+    The prefix gather reads span ends, which DP>1 would part from live
+    ends, so only a TP-only layout serves it.
+    """
+    del n_devices
+    if (
+        data_parallel_degree == 1
+        and not hisparse
+        and decode_context_parallel_degree <= 1
+    ):
+        return None
+    return (
+        "per-row verify is checked on the TP-only layout alone: "
+        "--data-parallel-degree 1, no --hisparse, "
+        "--decode-context-parallel-degree 1"
+    )
+
+
 ADAPTER = TargetAdapter(
     primary_kv=_SLIDING_KV,
     verify=verify,
     check=_check,
     takes_vision_inputs=_takes_vision_inputs,
+    # Prompt chunks run as ragged rows through the target verify forward
+    # alongside decode rows' draft tokens; Gemma4TextModel._verify_outputs
+    # gathers each row's verify prefix and reads last_logits separately.
+    verify_takes_prefill_rows=always_takes_prefill_rows,
+    per_row_verify_methods=_METHODS,
+    per_row_verify_layout_error=_per_row_layout_error,
+    served_spec_methods=_METHODS,
 )

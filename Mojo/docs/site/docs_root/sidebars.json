@@ -57,6 +57,16 @@
       ]
     },
     {
+      "label": "Handling errors",
+      "type": "category",
+      "className": "sidebar-heading",
+      "collapsed": false,
+      "items": [
+        "docs/manual/errors/index",
+        "docs/manual/errors/context-managers"
+      ]
+    },
+    {
       "label": "Metaprogramming",
       "type": "category",
       "className": "sidebar-heading",
@@ -90,7 +100,6 @@
       "className": "sidebar-heading",
       "collapsed": false,
       "items": [
-        "docs/manual/functions/functions",
         "docs/manual/functions/closures",
         "docs/manual/functions/lambda"
       ]
@@ -192,7 +201,8 @@
         "docs/reference/decorators/implicit",
         "docs/reference/decorators/inline",
         "docs/reference/decorators/no-inline",
-        "docs/reference/decorators/staticmethod"
+        "docs/reference/decorators/staticmethod",
+        "docs/reference/decorators/unavailable"
       ]
     }
   ],

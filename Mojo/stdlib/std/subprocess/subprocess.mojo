@@ -32,7 +32,7 @@ struct _POpenHandle:
     var _handle: FilePtr
 
     def __init__(out self, var cmd: String, var mode: String = "r") raises:
-        """Construct the _POpenHandle using the command and mode provided.
+        """Constructs the _POpenHandle using the command and mode provided.
 
         Args:
           cmd: The command to open.

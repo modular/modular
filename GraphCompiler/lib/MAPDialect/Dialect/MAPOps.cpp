@@ -96,6 +96,13 @@ std::optional<SmallVector<int64_t>> ReshapeIndexOp::mapLoopDimsThroughUnitDims(
   return result;
 }
 
+std::optional<SmallVector<int64_t>> ReshapeIndexOp::mapIdentityLoopDims() {
+  ViewSignatureAttr signature = getSpec().getSignature();
+  return mapLoopDimsThroughUnitDims(
+      signature.getIn(), signature.getOut(),
+      llvm::to_vector(llvm::seq<int64_t>(signature.getOut().getRank())));
+}
+
 // Each coordinate the slice moves must be `axis`'s.
 std::optional<SmallVector<int64_t>>
 SliceIndexOp::mapLoopDims(ArrayRef<int64_t> dims, std::optional<int64_t> axis) {

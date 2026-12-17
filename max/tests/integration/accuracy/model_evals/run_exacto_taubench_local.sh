@@ -132,7 +132,9 @@
 #                       finished simulations and rerun the rest, including
 #                       those whose requests failed. Pass the same options as
 #                       that run; a changed config or task set is refused.
-#   --refresh          Re-clone the harness and rebuild its venv.
+#   --refresh          Re-clone the harness and rebuild its venv. The venv
+#                       also rebuilds on its own when tau2_requirements.lock,
+#                       the harness pin or the Python version changes.
 #   -h, --help         Show this help.
 #
 # Smoke run (2 tasks, 1 trial) while iterating:
@@ -258,16 +260,20 @@ find_uv() {
 }
 
 RUNFILES="${RUNFILES_DIR:-${BASH_SOURCE[0]}.runfiles}"
-REPORT=""
-for candidate in \
-  "$RUNFILES/_main/max/tests/integration/accuracy/model_evals/exacto_report.py" \
-  "$SCRIPT_DIR/exacto_report.py"; do
-  if [[ -f "$candidate" ]]; then REPORT="$candidate"; break; fi
-done
-if [[ -z "$REPORT" ]]; then
-  echo "ERROR: exacto_report.py not found in runfiles or next to this script" >&2
+find_data() {
+  local candidate
+  for candidate in \
+    "$RUNFILES/_main/max/tests/integration/accuracy/model_evals/$1" \
+    "$SCRIPT_DIR/$1"; do
+    if [[ -f "$candidate" ]]; then echo "$candidate"; return; fi
+  done
+  echo "ERROR: $1 not found in runfiles or next to this script" >&2
   exit 1
-fi
+}
+REPORT="$(find_data exacto_report.py)"
+TAU2_LOCK="$(find_data tau2_requirements.lock)"
+# shellcheck source-path=SCRIPTDIR source=harness_venv.sh
+source "$(find_data harness_venv.sh)"
 
 # An explicitly requested third-party simulator needs its credential, and
 # failing here beats dying mid-simulation after burning GPU time. Self-
@@ -589,25 +595,10 @@ ensure_checkout() {
   # -f discards the patch below from a previous run, so it applies to a clean
   # tree even when the pin moves.
   git -C "$CHECKOUT" checkout -q -f "$PIN"
-  if [[ ! -x "$VENV/bin/tau2" ]]; then
-    echo "[exacto] provisioning harness venv in $VENV"
-    # Python 3.12, not the system interpreter: tau2 declares
-    # `litellm>=1.65.0` unbounded, and current litellm imports
-    # `typing.NotRequired`, which does not exist before 3.11 — so a 3.10 venv
-    # dies with `ImportError: cannot import name 'NotRequired'` the moment the
-    # CLI loads. uv fetches the interpreter if the host lacks it.
-    # litellm 1.106 imports `mcp` from completion() but declares it only in
-    # its `mcp` extra, so without the extra every request raises
-    # ModuleNotFoundError.
-    "$uv" venv --python "$HARNESS_PYTHON" "$VENV" >/dev/null
-    (cd "$CHECKOUT" && "$uv" pip install --python "$VENV/bin/python" -q -e . "litellm[mcp]")
-  fi
-  # Recent litellm imports mcp on the plain completion path but declares it
-  # only under its proxy/mcp extras, so a tool-calling agent request dies with
-  # ModuleNotFoundError. Checked on every run because cached venvs predate it.
-  if ! "$VENV/bin/python" -c "import mcp.types" 2>/dev/null; then
-    "$uv" pip install --python "$VENV/bin/python" -q "mcp>=2.2,<3"
-  fi
+  # tau2 declares its dependencies unbounded, so the venv installs exactly
+  # tau2_requirements.lock. Python 3.12, because current litellm needs 3.11+;
+  # uv fetches the interpreter if the host lacks it.
+  ensure_harness_venv "$uv" "$VENV" "$TAU2_LOCK" "$HARNESS_PYTHON" "$PIN" "$CHECKOUT"
   patch_empty_agent_turn
   patch_empty_user_turn
   patch_api_key_env
@@ -970,6 +961,8 @@ vpy "$REPORT" \
   --dataset taubench_airline \
   --out-dir "$out_dir" \
   --endpoint-meta "$ENDPOINT_META" \
+  --harness-lock "$TAU2_LOCK" \
+  --harness-packages litellm,mcp,openai,tau2 \
   "${REPORT_ARGS[@]}" \
   --metric-prefix EXACTO_TAUBENCH
 

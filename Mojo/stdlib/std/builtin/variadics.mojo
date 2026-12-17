@@ -1025,7 +1025,7 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         value: Self.T,
     ]() -> Bool where conforms_to(Self.T, Equatable):
         """
-        Check if a value is contained in a variadic sequence of values.
+        Checks if a value is contained in a variadic sequence of values.
 
         Parameters:
             value: The value to search for.
@@ -1138,7 +1138,7 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
             )
         ]()
     ] where conforms_to(Self.T, Copyable):
-        """Iterate over the list.
+        """Iterates over the list.
 
         Returns:
             An iterator to the start of the list.
@@ -1298,7 +1298,7 @@ struct VariadicList[
     ) where (
         Self.is_owned
     ) else "consume_elements may only be called on owned variadic lists":
-        """Consume the variadic list by transferring ownership of each element
+        """Consumes the variadic list by transferring ownership of each element
         into the provided closure one at a time.  This is only valid on 'owned'
         variadic lists.
 
@@ -1309,10 +1309,11 @@ struct VariadicList[
 
         for i in range(len(self)):
             var ptr = Pointer(to=self[i])
-            # TODO: Cannot use Pointer.unsafe_take_pointee because it requires
-            # the element to be Movable, which is not required here.
             elt_handler(
-                i, __get_address_as_owned_value(ptr._get_kgen_pointer())
+                i,
+                __unsafe_assume_referent_lifetime[
+                    __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+                ](ptr.unsafe_mut_cast[True]()._mlir_value),
             )
 
     # FIXME: This is a hack to work around a miscompile, do not use.
@@ -1418,7 +1419,7 @@ struct VariadicList[
     ) -> _VariadicListIter[
         Self.T, Self.origin, self_origin, Self.is_owned
     ]:
-        """Iterate over the list.
+        """Iterates over the list.
 
         Parameters:
             self_origin: The origin of the list.
@@ -1569,7 +1570,7 @@ struct VariadicPack[
     ](deinit self, elt_handler: F, /) where (
         Self.is_owned
     ) else "consume_elements may only be called on owned variadic packs":
-        """Consume the variadic pack by transferring ownership of each element
+        """Consumes the variadic pack by transferring ownership of each element
         into the provided closure one at a time.  This is only valid on 'owned'
         variadic packs.
 
@@ -1583,10 +1584,10 @@ struct VariadicPack[
 
         comptime for i in range(Self.__len__()):
             var ptr = Pointer(to=self[i])
-            # TODO: Cannot use Pointer.unsafe_take_pointee because it requires
-            # the element to be Movable, which is not required here.
             elt_handler[i](
-                __get_address_as_owned_value(ptr._get_kgen_pointer())
+                __unsafe_assume_referent_lifetime[
+                    __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+                ](ptr.unsafe_mut_cast[True]()._mlir_value)
             )
 
     # ===-------------------------------------------------------------------===#
@@ -1596,7 +1597,7 @@ struct VariadicPack[
     @always_inline("builtin")
     @staticmethod
     def __len__() -> Int:
-        """Return the VariadicPack length.
+        """Returns the VariadicPack length.
 
         Returns:
             The number of elements in the variadic pack.
@@ -1605,7 +1606,7 @@ struct VariadicPack[
 
     @inline(.always)
     def __len__(self) -> Int:
-        """Return the VariadicPack length.
+        """Returns the VariadicPack length.
 
         Returns:
             The number of elements in the variadic pack.
@@ -1620,7 +1621,7 @@ struct VariadicPack[
     def __getitem_param__[
         index: Int
     ](self) -> ref[Self.origin._get_element[index]] Self.Ts[index]:
-        """Return a reference to an element of the pack.
+        """Returns a reference to an element of the pack.
 
         Parameters:
             index: The element of the pack to return.
@@ -1788,7 +1789,7 @@ def _call_with_dynamic_pack_pointers[
     //,
     user_func: def(*args: *Args) thin raises RaiseType -> RetType,
 ](make_elem_ptr: MakeElemPtr) raises RaiseType -> RetType:
-    """Call `user_func` using a `VariadicPack` whose elements are initialized
+    """Calls `user_func` using a `VariadicPack` whose elements are initialized
     by per-index calls to `make_elem_ptr`.
 
     Ordinarily, the compiler constructs `VariadicPack` values automatically and

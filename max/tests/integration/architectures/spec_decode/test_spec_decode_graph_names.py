@@ -25,17 +25,9 @@ import pytest
 from max.pipelines.lib.arch_lookup import ARCH_LOOKUP
 
 MACH_GRAPH_NAMES = {
-    "DeepseekV3ForCausalLM": {
-        "eagle": "eagle3_deepseekV3_graph",
-        "Eagle3MHADeepseekV3DraftModel": "eagle3_mha_deepseekV3_graph",
-        "mtp": "deepseekV3_with_mtp_graph",
-    },
-    "DeepseekV4ForCausalLM": {"dspark": "unified_dspark_deepseekV4"},
     "Gemma4ForConditionalGeneration": {"mtp": "gemma4_with_mtp_graph"},
     "GlmMoeDsaForCausalLM": {"mtp": "UnifiedMTPGlm5_2"},
     "KimiK25ForConditionalGeneration": {
-        "Eagle3DeepseekV3DraftModel": "eagle3_kimik25_graph",
-        "Eagle3MHADeepseekV3DraftModel": "eagle3_mha_kimik25_graph",
         "dflash": "unified_dflash_kimi_k25_graph",
     },
     "KimiK3ForConditionalGeneration_ModuleV3": {
@@ -46,6 +38,9 @@ MACH_GRAPH_NAMES = {
         "dspark": "UnifiedDSparkMistralLarge4Module"
     },
     "Qwen3_5ForConditionalGeneration": {
+        "dflash2": "qwen3_5_with_dflash2_graph",
+    },
+    "Qwen3_5ForConditionalGeneration_ModuleV3": {
         "dflash2": "qwen3_5_with_dflash2_graph",
         "mtp": "qwen3_5_with_mtp_graph",
     },

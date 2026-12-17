@@ -172,6 +172,25 @@ def direct_call_init():
   # expected-warning @+1 {{'DirectInit' value is unused; assign to '_' to discard the result}}
   value.__init__()
 
+@fieldwise_init
+struct Pinned(not Movable):
+    var n: Int
+
+
+def make_pinned() raises -> Pinned:
+    return Pinned(1)
+
+
+# CHECK-LABEL: lit.fn @"emplace_pinned
+def emplace_pinned(ptr: Pointer[Pinned, MutUntrackedOrigin]) raises:
+    # CHECK: %[[PTR_REF:[^ ]+]] = lit.struct.extract %ptr[_mlir_value]
+    # CHECK-NEXT: %[[DEST:[^ ]+]] = lit.ref.assume_referent_lifetime %[[PTR_REF]] "(reference value)" <initialize_on_success>
+    # CHECK-NEXT: %{{.*}} = lit.call {{.*}}make_pinned{{.*}}(%__error__, %[[DEST]])
+    __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<initialize_on_success>`
+    ](ptr._mlir_value) = make_pinned()
+
+
 struct DummyFunc(Movable where False):
     @implicit
     def __init__(out self, f: def(Int) thin raises):
@@ -451,6 +470,7 @@ trait Boolable:
 
 struct Boolish(Boolable, ImplicitlyCopyable, RegisterPassable):
   def __init__(out self, *, copy: Self): pass
+  def __deinit__(deinit self): pass
   def __bool__(self) -> Bool: return True
 
 struct MemBoolish(ImplicitlyCopyable):
@@ -1075,7 +1095,7 @@ def function_types():
   # CHECK: lit.var.decl "float1"{{.*}}(!lit.ref<!MemoryType, imm {{.*}}> imm_mem, |, ?, "__result__": !lit.ref<!MemoryType, mut {{.*}}> byref_result) -> !kgen.none
   var float1: def(MemoryType) thin -> MemoryType
 
-  # CHECK: lit.var.decl "float2"{{.*}}(!lit.ref<!RegType, mut *[0,0]> owned_in_mem, |) -> !RegType
+  # CHECK: lit.var.decl "float2"{{.*}}(!RegType owned, |) -> !RegType
   var float2: def(var RegType) thin -> RegType
 
   # CHECK: lit.var.decl "float3"{{.*}}(!lit.ref<!MemoryType, mut *[0,0]> owned_in_mem, |) -> !kgen.none

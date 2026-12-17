@@ -27,6 +27,7 @@
 #include "Mojo/MojoParser/SharedState.h"
 #include "Mojo/Support/MojoPrecompiledFile.h"
 #include "Mojo/ToolCommon/CompilationOptions.h"
+#include "Mojo/ToolCommon/InitAllDialects.h"
 #include "Support/ErrorOr.h"
 #include "Support/Filesystem/Paths.h"
 #include "Support/MDialect/MAttrs.h"
@@ -77,8 +78,8 @@ getStdlibStructParamNames(mlir::SymbolRefAttr symbol) {
   static constexpr llvm::StringRef kIndexListParams[] = {kParameterSize,
                                                          kParameterElementType};
   static constexpr llvm::StringRef kTileTensorParams[] = {
-      kParameterMut,           kParameterDType,   kParameterLayoutType,
-      kParameterOrigin,        kParameterStorage, kParameterAddressSpace,
+      kParameterMut,           kParameterDType,  kParameterLayoutType,
+      kParameterOrigin,        kParameterEngine, kParameterAddressSpace,
       kParameterLinearIdxType, "origin_mut",
   };
   auto leaf = symbol.getLeafReference().strref();
@@ -842,6 +843,20 @@ static mlir::LogicalResult checkNewDevices(const ScannedKernel &kernel,
 struct ImportPackagesPass
     : public impl::ImportPackagesBase<ImportPackagesPass> {
   using Base::Base;
+
+  // A package carries the dialects of every backend this build links,
+  // plugins included, and the context settings those backends need (the
+  // Trainium backend's NISA ops are unregistered, for example). Load the
+  // dialects before the pipeline goes multi-threaded, and apply the settings
+  // when the pass manager loads this pass's dialects, since they cannot change
+  // later.
+  void getDependentDialects(mlir::DialectRegistry &registry) const override {
+    Base::getDependentDialects(registry);
+    M::registerAllKGENDialects(registry);
+    registry.addExtension(+[](mlir::MLIRContext *ctx, MOGG::MOGGDialect *) {
+      M::configureKGENContext(ctx);
+    });
+  }
 
   // Emit mogg.kernel.decl ops for @extensibility.register kernels and
   // mogg.primitive.decl ops for @register_internal primitives found in `pkg`.

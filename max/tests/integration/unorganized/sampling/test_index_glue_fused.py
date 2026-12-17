@@ -72,8 +72,8 @@ _LOADED: dict[str, tuple[Model, Model]] = {}
 A load costs seconds and an execute costs microseconds, so a case that
 rebuilds the graph every shape it tries pays the load again each time. Every
 graph here declares its shapes symbolically, so one loaded pair serves every
-shape in the case: the key names the graph, and the shapes are inputs. Eight
-keys cover the suite, sixteen loads in place of forty-four.
+shape in the case: the key names the graph, and the shapes are inputs. Six
+keys cover the suite, twelve loads in place of forty-four.
 """
 
 
@@ -178,42 +178,42 @@ def _mask(
     return mask
 
 
-@pytest.mark.parametrize(
-    "rows,steps,rejected_at",
-    [
-        # K3's decode shape: every row accepts every draft.
-        (K3_BATCH, K3_STEPS, [K3_STEPS] * K3_BATCH),
-        # The first, a middle and the last position, plus an all-accept row.
-        (K3_BATCH, K3_STEPS, [0, 3, K3_STEPS - 1, K3_STEPS]),
-        # One position only: the shortest row the scan can take.
-        (K3_BATCH, 1, [0, 1, 0, 1]),
-        # 513 rows: more than one thread block on every target (the block
-        # size is 128 on B200 and 256 on CDNA4), so a second block has to run.
-        (513, 1, [row % 3 for row in range(513)]),
-    ],
-)
+_FIRST_REJECTED_CASES: list[tuple[int, int, list[int]]] = [
+    # K3's decode shape: every row accepts every draft.
+    (K3_BATCH, K3_STEPS, [K3_STEPS] * K3_BATCH),
+    # The first, a middle and the last position, plus an all-accept row.
+    (K3_BATCH, K3_STEPS, [0, 3, K3_STEPS - 1, K3_STEPS]),
+    # One position only: the shortest row the scan can take.
+    (K3_BATCH, 1, [0, 1, 0, 1]),
+    # 513 rows: more than one thread block on every target (the block
+    # size is 128 on B200 and 256 on CDNA4), so a second block has to run.
+    (513, 1, [row % 3 for row in range(513)]),
+]
+
+
 def test_first_rejected_matches_the_chain(
     session: InferenceSession,
-    rows: int,
-    steps: int,
-    rejected_at: list[int],
 ) -> None:
     """The folded first-rejected index equals the sentinel/argmax chain."""
     device = _device(session)
-    folded, chain = _run_both(
-        session,
-        f"first_rejected_{steps}",
-        # The chain rebinds its leading dim to the graph's ``batch_size``, so
-        # the mask has to carry that name; production declares it the same way.
-        [TensorType(DType.bool, ["batch_size", steps], device=device)],
-        _first_rejected_build(rows, steps),
-        [_mask(rows, steps, rejected_at)],
-    )
-    _assert_identical(folded, chain, "first rejected")
-    # The values matter too: an all-zero output would pass the comparison.
-    assert [int(v) for v in folded[0]] == [
-        min(position, steps) for position in rejected_at
+    # The chain rebinds its leading dim to ``batch_size``; keeping ``num_steps``
+    # symbolic lets every step count share one compiled pair.
+    input_types = [
+        TensorType(DType.bool, ["batch_size", "num_steps"], device=device)
     ]
+    for rows, steps, rejected_at in _FIRST_REJECTED_CASES:
+        folded, chain = _run_both(
+            session,
+            "first_rejected",
+            input_types,
+            _first_rejected_build(rows, steps),
+            [_mask(rows, steps, rejected_at)],
+        )
+        _assert_identical(folded, chain, "first rejected")
+        # The values matter too: an all-zero output would pass the comparison.
+        assert [int(v) for v in folded[0]] == [
+            min(position, steps) for position in rejected_at
+        ]
 
 
 def test_first_rejected_zero_draft_positions(session: InferenceSession) -> None:
@@ -225,12 +225,12 @@ def test_first_rejected_zero_draft_positions(session: InferenceSession) -> None:
     """
     device = _device(session)
     empty = np.zeros((K3_BATCH, 0), dtype=np.bool_)
-    # The chain asserts its leading dim is the graph's ``batch_size``, so the
-    # prefill shape has to be declared with that name.
+    # Shares the symbolic ``["batch_size", "num_steps"]`` graph with the decode
+    # cases above.
     folded, chain = _run_both(
         session,
-        "first_rejected_prefill",
-        [TensorType(DType.bool, ["batch_size", 0], device=device)],
+        "first_rejected",
+        [TensorType(DType.bool, ["batch_size", "num_steps"], device=device)],
         _first_rejected_build(K3_BATCH, 0),
         [empty],
     )

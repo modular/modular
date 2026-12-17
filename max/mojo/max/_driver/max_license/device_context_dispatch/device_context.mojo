@@ -60,12 +60,16 @@ from max._driver.max_license.hal import (
     Stream,
 )
 from max._driver.max_license.hal.device import _DeviceCore
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsPeerAccessV1,
+from max._driver.max_license.hal.extensions.peer_access import (
+    RawPluginPeerAccess,
 )
 from max._driver.max_license.hal.context import (
     _ContextCore,
     _comptime_assert_known_static_target,
+)
+from max._driver.max_license.hal.extensions.traits import (
+    extension,
+    try_extension,
 )
 from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
 from max._driver.max_license.hal.stream import _is_same_stream
@@ -75,8 +79,9 @@ from max._driver.max_license.hal.execution_config import (
     VendorIRDumpableExecutionConfig,
     _config_dumps,
 )
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsCompletionFlagResetV1,
+from max._driver.max_license.hal.extensions.completion_flag import (
+    RawPluginCompletionFlag,
+    RawPluginCompletionFlagReset,
 )
 from max._driver.max_license.hal.execution_config.gpu_execution_config import (
     GPUExecutionConfiguration,
@@ -115,6 +120,7 @@ from max.gpu.host._driver_common import _DumpPath
 from max.gpu.host._dump import _KernelDumps, _requests_any
 from max.gpu.host._launch_args import _IdentityWrapper
 from max.gpu.host._driver_common import (
+    HostRegisterFlags,
     StreamPriorityRange as _OverlayStreamPriorityRange,
     _check_dim_in_range,
 )
@@ -583,7 +589,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         target: The accelerator targeted by this device context.
 
     The device context can be used as a
-    [context manager](/docs/manual/errors/#use-a-context-manager). For example:
+    [context manager](/docs/manual/errors/context-managers/). For example:
 
     ```mojo
     from max.gpu.host import DeviceContext
@@ -1598,11 +1604,14 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             if self.api() != Self._default_api():
                 return False
             comptime Ext = type_of(self._impl._context[].extensions())
-            comptime if conforms_to(Ext, SupportsCompletionFlagResetV1):
+            comptime if (
+                Ext.has[RawPluginCompletionFlag]()
+                and Ext.has[RawPluginCompletionFlagReset]()
+            ):
                 ref ext = self._impl._context[].extensions()
-                return Bool(ext.completion_flag()) and Bool(
-                    ext.completion_flag_reset()
-                )
+                return Bool(
+                    try_extension[RawPluginCompletionFlag](ext)
+                ) and Bool(try_extension[RawPluginCompletionFlagReset](ext))
             return False
 
     def num_streams(self) -> Int:
@@ -1871,6 +1880,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         self,
         host_ptr: Pointer[Scalar[dtype], origin],
         size: Int,
+        *,
+        flags: HostRegisterFlags = HostRegisterFlags.NONE,
     ) raises -> DeviceBuffer[dtype]:
         """Makes a range of the caller's host memory accessible to this device.
 
@@ -1881,6 +1892,11 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Address the range through the returned buffer, not through `host_ptr`:
         only on CUDA are the two the same address.
 
+        For I/O memory, use the device address only for kernel loads and
+        stores. Copies are undefined and the driver does not check for them.
+        Finish all kernel accesses, drop the buffer and its views, then call
+        `synchronize()` on this context before unmapping the pages.
+
         Parameters:
             origin: The origin of `host_ptr`.
             dtype: The element dtype of the range.
@@ -1888,6 +1904,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Args:
             host_ptr: The host memory to make accessible.
             size: Number of elements in the range.
+            flags: Use `HostRegisterFlags.IO_MEMORY` for a peer device's PCIe
+                BAR on CUDA or HIP with platform support for peer mappings.
 
         Returns:
             A device buffer addressing the same memory.
@@ -1899,7 +1917,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             use_legacy_backend()
         ), "wrap_host_memory is only available on the legacy DeviceContext"
         return DeviceBuffer[dtype](
-            _impl=self._impl.wrap_host_memory(host_ptr, size)
+            _impl=self._impl.wrap_host_memory(host_ptr, size, flags=flags)
         )
 
     # ===-------------------------------------------------------------------===#
@@ -2113,7 +2131,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         # `copy_from_device` copies the whole source view, so narrow it to the
         # destination's size.
         self._impl._stream[].copy_from_device(
-            dst_buf.unsafe_ptr().unsafe_bitcast[UInt8](),
+            dst_buf._untracked_ptr().unsafe_bitcast[UInt8](),
             src_mem.view(byte_offset=0, byte_size=dst_mem._core.byte_size),
         )
 
@@ -3570,8 +3588,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         if not (self._impl._driver is peer._impl._driver):
             raise Error("Peer access not implemented")
         comptime Ext = type_of(self._impl._context[].extensions())
-        comptime if conforms_to(Ext, SupportsPeerAccessV1):
-            self._impl._context[].extensions().enable_peer_access(
+        comptime if Ext.has[RawPluginPeerAccess]():
+            extension[RawPluginPeerAccess](
+                self._impl._context[].extensions()
+            ).enable_peer_access(
                 self._impl._context[].raw_driver()[],
                 self._impl._context[].handle(),
                 peer._impl._context[].handle(),
@@ -3601,7 +3621,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             return
 
         comptime Ext = _HALDevice[Self.target].Extensions
-        comptime if conforms_to(Ext, SupportsPeerAccessV1):
+        comptime if Ext.has[RawPluginPeerAccess]():
             var maybe_driver = _GPU_DRIVER.get_or_create_ptr()
             guard case .some(driver) = maybe_driver[] else:
                 return
@@ -3618,7 +3638,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     Int64(i)
                 )
                 # A non-vendor `.so` may lack the group; stay a no-op.
-                if not device[].extensions().supports_peer_access():
+                if not try_extension[RawPluginPeerAccess](
+                    device[].extensions()
+                ):
                     return
                 contexts.append(_shared_context(driver, device))
             # Concurrent callers may repeat a grant; the plugin treats an
@@ -3627,7 +3649,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 for j in range(count):
                     if i == j:
                         continue
-                    contexts[i][].extensions().enable_peer_access(
+                    extension[RawPluginPeerAccess](
+                        contexts[i][].extensions()
+                    ).enable_peer_access(
                         contexts[i][].raw_driver()[],
                         contexts[i][].handle(),
                         contexts[j][].handle(),

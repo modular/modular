@@ -99,19 +99,6 @@ M_driver_status_t M_driver_device::property(llvm::StringRef name, void *value) {
   return M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME;
 }
 
-M_driver_status_t M_driver_device::destroy(M_driver_device_t device) {
-  if (auto preambleResult = device->deviceMethodPreamble(); !preambleResult) {
-    return preambleResult.error();
-  }
-
-  if (hipError_t r = device->getDriver().hip().hipDeviceReset();
-      r != hipSuccess)
-    return hipErrorStatus(&device->getDriver(), r, "hipDeviceReset");
-
-  delete device;
-  return M_DRIVER_STATUS_SUCCESS;
-}
-
 M_driver_status_t M_driver_device::canAccessPeer(const M_driver_device &peer,
                                                  bool *out_can_access) {
   if (out_can_access == nullptr)

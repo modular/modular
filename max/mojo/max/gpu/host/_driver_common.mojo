@@ -91,6 +91,20 @@ def _check_dim_in_range[
 
 
 @fieldwise_init
+struct HostRegisterFlags(TrivialRegisterPassable):
+    """Properties of the memory passed to `DeviceContext.wrap_host_memory`."""
+
+    # Keep these bits in sync with HostRegisterFlags in the driver.
+    var _value: UInt32
+
+    comptime NONE = Self(0)
+    """Registers ordinary host memory."""
+
+    comptime IO_MEMORY = Self(1 << 0)
+    """Registers a peer device's PCIe BAR for kernel loads and stores."""
+
+
+@fieldwise_init
 struct StreamPriorityRange(TrivialRegisterPassable, Writable):
     """Represents the range of valid stream priorities for a GPU device.
 

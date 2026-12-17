@@ -10,20 +10,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Muse Spark's per-head attention norms, one launch each.
+"""Muse Spark's Q and K head norms, RoPE and cache store, in one launch.
 
-Both kernels treat each 64-channel (token, head) row with 8 lanes of 8
-channels (16 bytes) and no shared memory:
-
-- `qk_norm_rope_store`: of a `[q | k | v | ...]` projection,
-  `q = rope(rms_norm(q) * q_scale)` to the output, `k = rope(rms_norm(k))`
-  and `v` to the paged cache. RoPE's rotate-half partner is 4 lanes over.
-- `head_norm_gate`: `rms_norm(x) * sigmoid(gate)` per head.
+`qk_norm_rope_store` treats each 64-channel (token, head) row with 8 lanes
+of 8 channels (16 bytes) and no shared memory. Of a `[q | k | v | ...]`
+projection, it writes `q = rope(rms_norm(q) * q_scale)` to the output and
+stores `k = rope(rms_norm(k))` and `v` to the paged cache. RoPE's rotate-half
+partner is 4 lanes over.
 
 Every step rounds where the unfused ops round, and the norm adds in their
 order (`head_norm`), so the outputs are theirs bit for bit. The schedule and
 the arithmetic are the Moka component's
-(`Kernels/test/gpu/Moka/kernels/norm/head_norm_rope_plan.mojo`), whose ops call
+(`Kernels/moka/kernels/moka_norm/head_norm_rope_plan.mojo`), whose ops call
 the lane functions below.
 """
 
@@ -37,7 +35,6 @@ from max.gpu import WARP_SIZE, block_idx, thread_idx
 from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from max.gpu.primitives import warp
 
-from nn.activations import sigmoid
 from nn.fused_qk_rope import rope_value
 
 comptime HEAD_DIM = 64
@@ -48,10 +45,10 @@ comptime TILE_ROWS = 32
 """Head rows per CTA."""
 comptime THREADS = TILE_ROWS * LANES
 
-comptime POISONS = 5
-"""Planted faults, `poison` 1 through 5, each of which a test must catch:
+comptime POISONS = 4
+"""Planted faults, `poison` 1 through 4, each of which a test must catch:
 1 drops Q's scale, 2 stores K one position late, 3 ropes with the lane's own
-half for its partner, 4 drops the gate's sigmoid, 5 skips the last token."""
+half for its partner, 4 skips the last token."""
 
 comptime In[T: DType] = Pointer[Scalar[T], ImmUntrackedOrigin]
 comptime Out[T: DType] = Pointer[Scalar[T], MutUntrackedOrigin]
@@ -96,27 +93,6 @@ struct QkArgs[cache_dtype: DType, freq_dtype: DType = DType.float32](
         encoder.encode_fields[Self](self, target)
 
 
-@fieldwise_init
-struct GateArgs(DevicePassable, ImplicitlyCopyable):
-    """`head_norm_gate`'s operands, one kernel parameter."""
-
-    var x: In[DType.bfloat16]
-    """The attention output `[tokens, n_heads * HEAD_DIM]`."""
-    var gate: In[DType.bfloat16]
-    """The gate's first column, `gate_stride` elements a token."""
-    var out: Out[DType.bfloat16]
-    var gate_stride: Int64
-    var tokens: Int64
-    var eps: Float32
-
-    comptime device_type: AnyType = Self
-
-    def _to_device_type(
-        self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
-    ):
-        encoder.encode_fields[Self](self, target)
-
-
 @always_inline
 def head_norm(x: Piece, eps: Float32) -> Piece:
     """The lane's piece of `rms_norm` over its 8-lane head row.
@@ -139,7 +115,7 @@ def _batch_of(offsets: In[DType.uint32], batch: Int, token: Int) -> Int:
         bisect_right(
             batch,
             token,
-            lambda i {offsets}: Int(offsets[unsafe_offset=i]),
+            lambda i {offsets}: Int(offsets.unsafe_offset(i)[]),
         )
         - 1,
         0,
@@ -173,9 +149,9 @@ def qk_lane[
     var head = row % heads
     var bi = _batch_of(a.offsets, Int(a.batch), token)
     var pos = (
-        Int(a.cache_lengths[unsafe_offset=bi])
+        Int(a.cache_lengths.unsafe_offset(bi)[])
         + token
-        - Int(a.offsets[unsafe_offset=bi])
+        - Int(a.offsets.unsafe_offset(bi)[])
     )
     var x = a.qkv.unsafe_offset(
         token * Int(a.qkv_stride) + head * HEAD_DIM + d
@@ -187,7 +163,9 @@ def qk_lane[
     # Every lane shuffles: a warp mixes K and V rows.
     var partner = n if poison == 3 else warp.shuffle_xor(n, LANES // 2)
     var at = pos + Int(poison == 2 and head >= n_q)
-    var page = Int(a.lut[unsafe_offset=bi * Int(a.lut_cols) + at // page_size])
+    var page = Int(
+        a.lut.unsafe_offset(bi * Int(a.lut_cols) + at // page_size)[]
+    )
     var kv = (
         (page * Int(a.page_rows) + at % page_size) * n_kv * HEAD_DIM
         + (head - n_q) % n_kv * HEAD_DIM
@@ -214,29 +192,6 @@ def qk_lane[
         )
 
 
-@always_inline
-def gate_lane[n_heads: Int, poison: Int](a: GateArgs, i: Int):
-    """Lane `i`'s 8 channels of `rms_norm(x) * sigmoid(gate)`."""
-    comptime width = n_heads * HEAD_DIM
-    var token = i // (n_heads * LANES)
-    var c = (i % (n_heads * LANES)) * VEC
-    var n = head_norm(
-        a.x.unsafe_offset(token * width + c).unsafe_load[
-            width=VEC, alignment=16
-        ](),
-        a.eps,
-    )
-    var g = a.gate.unsafe_offset(token * Int(a.gate_stride) + c).unsafe_load[
-        width=VEC, alignment=16
-    ]()
-    comptime if poison == 4:
-        a.out.unsafe_offset(token * width + c).unsafe_store[alignment=16](n * g)
-    else:
-        a.out.unsafe_offset(token * width + c).unsafe_store[alignment=16](
-            n * sigmoid(g)
-        )
-
-
 @__name(t"qk_norm_rope_store_q{n_q}_kv{n_kv}_p{poison}")
 def _qk_kernel[
     cache_dtype: DType,
@@ -249,16 +204,8 @@ def _qk_kernel[
 ](a: QkArgs[cache_dtype, freq_dtype]):
     var i = Int(block_idx.x) * THREADS + Int(thread_idx.x)
     # Whole warps fall past the end, so the shuffles see full warps.
-    if i < qk_lanes[n_q, n_kv](Int(a.tokens) - Int(poison == 5)):
+    if i < qk_lanes[n_q, n_kv](Int(a.tokens) - Int(poison == 4)):
         qk_lane[n_q, n_kv, page_size, poison](a, i)
-
-
-@__name(t"head_norm_gate_h{n_heads}_p{poison}")
-def _gate_kernel[n_heads: Int, poison: Int](a: GateArgs):
-    comptime assert (n_heads * LANES) % WARP_SIZE == 0
-    var i = Int(block_idx.x) * THREADS + Int(thread_idx.x)
-    if i < (Int(a.tokens) - Int(poison == 5)) * n_heads * LANES:
-        gate_lane[n_heads, poison](a, i)
 
 
 def qk_norm_rope_store[
@@ -288,25 +235,6 @@ def qk_norm_rope_store[
             poison=poison,
         ]
     ](
-        a,
-        execution_config=GridBlockLaunchConfig(
-            grid_dim=ceildiv(lanes, THREADS),
-            block_dim=THREADS,
-        ),
-    )
-
-
-def head_norm_gate[
-    n_heads: Int, poison: Int = 0
-](a: GateArgs, ctx: DeviceContext) raises:
-    """Writes `rms_norm(x) * sigmoid(gate)` per head.
-
-    Rows are 16-byte aligned. `poison` plants a fault for the tests.
-    """
-    var lanes = Int(a.tokens) * n_heads * LANES
-    if lanes == 0:
-        return
-    ctx.enqueue_function[_gate_kernel[n_heads=n_heads, poison=poison]](
         a,
         execution_config=GridBlockLaunchConfig(
             grid_dim=ceildiv(lanes, THREADS),

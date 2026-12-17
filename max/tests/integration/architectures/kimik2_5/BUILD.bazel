@@ -7,37 +7,6 @@ package(default_visibility = [
 ])
 
 modular_py_test(
-    name = "test_eagle3_weight_loading",
-    srcs = ["test_eagle3_weight_loading.py"],
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:apple_gpu": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
-    tags = ["gpu"],
-    deps = [
-        "//max/python/max/dtype",
-        "//max/python/max/graph",
-        "//max/python/max/nn:core",
-        "//max/python/max/nn/kv_cache",
-        "//max/python/max/pipelines/architectures/deepseekV3",
-        "//max/python/max/pipelines/architectures/eagle3_deepseekV3",
-    ],
-)
-
-# Guards the bfloat16 cast in kimik2_5/weight_adapters.py, which every Eagle3
-# MLA draft loads through.
-modular_py_test(
-    name = "test_eagle3_draft_adapter",
-    srcs = ["test_eagle3_draft_adapter.py"],
-    deps = [
-        "//max/python/max/dtype",
-        "//max/python/max/graph",
-        "//max/python/max/pipelines/architectures/eagle3_deepseekV3",
-        requirement("numpy"),
-    ],
-)
-
-modular_py_test(
     name = "test_graph_capture_vision_inputs",
     srcs = ["test_graph_capture_vision_inputs.py"],
     deps = [

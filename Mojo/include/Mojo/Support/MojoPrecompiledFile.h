@@ -188,7 +188,7 @@ struct MojoPrecompiledFileMLIRBuffer {
 
 /// Returns whether the memory buffer points to a valid Mojo pre-compiled File
 /// (.mojoc) file. Checks only the magic bytes at the beginning of the buffer.
-bool isMojoPrecompiledFile(llvm::MemoryBufferRef buffer);
+MODULAR_CXX_EXPORT bool isMojoPrecompiledFile(llvm::MemoryBufferRef buffer);
 
 /// Returns whether the Mojo package (represented by its header) is compatible
 /// with the current compiler, and returns a message explaining any cause of

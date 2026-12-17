@@ -12,9 +12,9 @@
 # ===----------------------------------------------------------------------=== #
 """The overlap pipeline keeps per-replica draft distributions in their slots.
 
-Under ``draft_probs_layout="replica"`` each data-parallel replica's proposal
-distributions live in its own persistent buffer. Every step clears the rows
-it binds, then carries each request's previous distribution into its new
+Under data parallelism a block draft keeps each replica's proposal
+distributions in that replica's own persistent buffer. Every step clears the
+rows it binds, then carries each request's previous distribution into its new
 slot, so a slot reused by a preempted, resumed or new request never reads a
 stale distribution.
 """
@@ -43,7 +43,6 @@ from max.pipelines.lib.interfaces.pipeline_model import UnifiedEagleOutputs
 from max.pipelines.lib.pipeline_variants.overlap_text_generation import (
     _OOB_IDX,
     _carry_replica_draft_probs,
-    _sampled_draft_vocab_size,
 )
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     SpecDecodePipelineModel,
@@ -142,43 +141,6 @@ def test_score_on_buffers_do_not_populate_the_distributions() -> None:
     )
     assert score_on.next_draft_probs_full is None
     assert score_on.next_draft_probs_replicas == dists
-
-
-@pytest.mark.parametrize(
-    ("layout", "distributions", "accepted"),
-    [
-        ("device0", 1, True),
-        ("replica", 2, True),
-        ("replica", 1, False),
-        ("device0", 2, False),
-    ],
-)
-def test_the_layout_must_match_the_graphs_distributions(
-    layout: str, distributions: int, accepted: bool
-) -> None:
-    model = object.__new__(SpecDecodePipelineModel)
-    model.model = cast(
-        Any,
-        SimpleNamespace(
-            output_metadata=[SimpleNamespace(shape=[1])] * 3
-            + [SimpleNamespace(shape=[1, K, VOCAB])] * distributions
-        ),
-    )
-    speculative = SpeculativeConfig.model_validate(
-        {
-            "speculative_method": "dspark",
-            "num_speculative_tokens": K,
-            "draft_proposal": "sampled",
-            "draft_head_parallelism": "replica",
-            "draft_probs_layout": layout,
-        }
-    )
-    model.pipeline_config = cast(Any, SimpleNamespace(speculative=speculative))
-    if accepted:
-        assert _sampled_draft_vocab_size(model, speculative) == VOCAB
-    else:
-        with pytest.raises(ValueError, match="draft_probs_layout"):
-            _sampled_draft_vocab_size(model, speculative)
 
 
 @pytest.mark.parametrize(

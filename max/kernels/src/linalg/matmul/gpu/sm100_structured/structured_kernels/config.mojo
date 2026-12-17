@@ -985,55 +985,167 @@ struct MatmulConfig[
         self.epilogue_is_1d.__hash__(hasher)
 
 
-def choose_config[
-    a_type: DType,
-    b_type: DType,
-    c_type: DType,
-    transpose_b: Bool = True,
-    gemm_kind: GEMMKind = GEMMKind.GEMM,
-    has_epilogue_tensor: Bool = False,
-    epilogue_is_1d: Bool = False,
-](M: Int, N: Int, K: Int, B: Int) -> MatmulConfig[
-    a_type, b_type, c_type, transpose_b
-]:
-    """Select a `MatmulConfig` that minimizes waves per SM for the given problem shape.
+@fieldwise_init
+struct _SM100MMAChoice(TrivialRegisterPassable):
+    """The MMA tile and cluster that minimize waves for an SM100 matmul shape.
+
+    `choose_config` and the fused SwiGLU heuristic share this search, so a
+    heuristic change reaches both kernels.
+    """
+
+    var cta_group: Int
+    """CTAs that cooperate on one MMA (1 or 2)."""
+    var mma_m: Int
+    """MMA M across the CTA group."""
+    var mma_n: Int
+    """MMA N."""
+    var AB_swapped: Bool
+    """Whether A and B swap so the smaller dimension maps to MMA N."""
+    var num_waves: Int
+    """Waves of clusters over the SMs for the chosen tile."""
+
+    def block_m(self) -> Int:
+        """Returns the tile height of one CTA.
+
+        Returns:
+            `mma_m // cta_group`.
+        """
+        return self.mma_m // self.cta_group
+
+    def output_block_size(self) -> Int:
+        """Returns the number of output elements one CTA computes per tile.
+
+        Returns:
+            `block_m() * mma_n`.
+        """
+        return self.block_m() * self.mma_n
+
+    def mma_shape[a_type: DType](self) -> Tuple[Int, Int, Int]:
+        """Returns the MMA instruction shape.
+
+        Parameters:
+            a_type: `DType` of the A operand elements.
+
+        Returns:
+            `(mma_m, mma_n, mma_k)`, where one MMA reads 32 bytes of K.
+        """
+        return (self.mma_m, self.mma_n, 32 // size_of[a_type]())
+
+    def k_group_size[
+        a_type: DType
+    ](self, K: Int, deep_weight_prefetch: Bool) -> Int:
+        """Returns how many K tiles share one TMA-MMA synchronization.
+
+        Small tiles group several K tiles per synchronization. Prefetch depth
+        counts groups, so grouping doubles what each group prefetches; a
+        kernel with a deep weight prefetch keeps the narrower grouping.
+
+        Parameters:
+            a_type: `DType` of the A operand elements.
+
+        Args:
+            K: The K dimension of the matmul.
+            deep_weight_prefetch: Whether the kernel prefetches weights deep
+                enough that 64-row blocks group two K tiles only up to 64x96,
+                rather than up to 64x160.
+
+        Returns:
+            The K group size: 1, 2 or 4.
+        """
+        # One K tile is 128 bytes, the 128B swizzle width.
+        comptime BK = 128 // size_of[a_type]()
+        var num_k_tiles = ceildiv(K, BK)
+        var output_block_size = self.output_block_size()
+        var max_k_group_2_block = 64 * 96
+        if self.block_m() == 64 and not deep_weight_prefetch:
+            max_k_group_2_block = 64 * 160
+        if num_k_tiles % 4 == 0 and output_block_size <= 64 * 16:
+            return 4
+        if num_k_tiles % 2 == 0 and output_block_size <= max_k_group_2_block:
+            return 2
+        return 1
+
+    def block_swizzle_size(self, M: Int) -> Int:
+        """Returns the block swizzle that minimizes the load volume per wave.
+
+        Args:
+            M: The M dimension of the matmul.
+
+        Returns:
+            The swizzle tile size, or 0 for fewer than 4 waves.
+        """
+        comptime num_SMs = B200.sm_count
+        var min_load_volume = Int.max
+        var optimal_block_swizzle_size = 0
+
+        # Tile waves when there are >= 4 waves. In theory it should be >=2, but
+        # let's be conservative.
+        if self.num_waves >= 4:
+            # Represent the load volume by
+            #    BM * num_ctas_per_wave_m + MMA_N * num_ctas_per_wave_N
+            # Use MMA_N because cta_group = 2, 2 ctas cover entire MMA_N.
+            # cta_group = 1 has BN = MMA_N.
+            # Traverse the tile sizes to find min load volume per wave.
+            # TODO: consider the L2 resue across waves. # spellchecker:disable-line
+            var BM = self.block_m()
+            for tile_size in [1, 2, 4, 8]:
+                var num_ctas_m = ceildiv(M, BM)
+                # When tile_size is small, it's possible that a wave has more
+                # ctas then num_ctas_m * tile_size and num_ctas_per_wave_m >
+                # num_ctas_m. The ctas mapping will "wrap around" and include
+                # following tile_sizes.
+                var num_ctas_per_wave_m = ceildiv(num_SMs, tile_size)
+                var num_ctas_per_wave_n = tile_size * ceildiv(
+                    num_ctas_per_wave_m, num_ctas_m
+                )
+                num_ctas_per_wave_m = min(num_ctas_per_wave_m, num_ctas_m)
+                var load_volume_per_wave = (
+                    num_ctas_per_wave_m * BM + num_ctas_per_wave_n * self.mma_n
+                )
+                if load_volume_per_wave < min_load_volume:
+                    min_load_volume = load_volume_per_wave
+                    optimal_block_swizzle_size = tile_size
+        return optimal_block_swizzle_size
+
+    def num_clc_pipeline_stages(self) -> Int:
+        """Returns the CLC pipeline depth: none for a single wave, else 2.
+
+        Returns:
+            0 or 2.
+        """
+        # TODO: evaluate min(num_waves - 1, 2).
+        return 0 if self.num_waves == 1 else 2
+
+    def num_accum_pipeline_stages(self) -> Int:
+        """Returns the accumulator pipeline depth: 1 for one wave, else 2.
+
+        Returns:
+            1 or 2.
+        """
+        return min(2, self.num_waves)
+
+
+def _choose_sm100_mma[
+    c_type: DType
+](M: Int, N: Int, B: Int = 1) -> _SM100MMAChoice:
+    """Selects the MMA tile and cluster that minimize waves per SM.
 
     Parameters:
-        a_type: `DType` of the A (left) operand elements; must equal
-            `b_type`.
-        b_type: `DType` of the B (right) operand elements.
-        c_type: `DType` of the output matrix elements.
-        transpose_b: Whether the B operand is stored transposed (defaults
-            to `True`).
-        gemm_kind: The `GEMMKind` selecting the kernel variant, for
-            example `GEMM` or `BMM` (defaults to `GEMMKind.GEMM`).
-        has_epilogue_tensor: Whether the kernel uses a TMA epilogue load
-            for an epilogue tensor (defaults to `False`).
-        epilogue_is_1d: Whether the epilogue tensor is 1D, for example a
-            bias vector (defaults to `False`).
+        c_type: `DType` of the output; float8 output needs a coarser MMA N.
 
     Args:
         M: The M dimension of the matmul.
         N: The N dimension of the matmul.
-        K: The K dimension of the matmul.
-        B: The batch dimension of the matmul.
+        B: The batch dimension of the matmul (defaults to 1).
 
     Returns:
-        A `MatmulConfig` tuned for the given problem dimensions.
+        The chosen MMA tile, CTA group, AB swap and wave count.
     """
-    comptime assert a_type == b_type, "a_type and b_type must be the same"
-
     comptime num_SMs = B200.sm_count
-    # Nvidia mma instruction process 32B in K.
-    comptime Kbytes_per_mma = 32
-    # We use 128B swizzle, tile size in K is 128B over element size.
-    comptime BK = 128 // size_of[a_type]()
-
     comptime M_pivote = 32
 
     var cta_group = 1 if M < M_pivote else 2
     var swapAB = True if M < M_pivote else False
-    var k_group_size = 1  # maybe increased for small M later
 
     var mma_mn = Tuple[Int, Int](256, 256)
     var min_num_waves = Int.max
@@ -1108,77 +1220,82 @@ def choose_config[
         select_mma_mn(M, N)
         select_mma_mn(N, M, True)
 
-    # For small mmas, we group multiple tiles per tma-mma synchronization.
-    # Prefetch depth counts groups, so grouping doubles what each group
-    # prefetches; the two only coexist on blocks small enough for both.
-    # Prefetch also needs this grid to leave SMs free for the dependent
-    # kernel's prologue, so it stays off for second-wave shapes and inside
-    # the grouping zone, and turns on for one-wave shapes whose blocks are
-    # too large to group.
+    return _SM100MMAChoice(
+        cta_group=cta_group,
+        mma_m=mma_mn[0],
+        mma_n=mma_mn[1],
+        AB_swapped=swapAB,
+        num_waves=min_num_waves,
+    )
+
+
+def choose_config[
+    a_type: DType,
+    b_type: DType,
+    c_type: DType,
+    transpose_b: Bool = True,
+    gemm_kind: GEMMKind = GEMMKind.GEMM,
+    has_epilogue_tensor: Bool = False,
+    epilogue_is_1d: Bool = False,
+](M: Int, N: Int, K: Int, B: Int) -> MatmulConfig[
+    a_type, b_type, c_type, transpose_b
+]:
+    """Select a `MatmulConfig` that minimizes waves per SM for the given problem shape.
+
+    Parameters:
+        a_type: `DType` of the A (left) operand elements; must equal
+            `b_type`.
+        b_type: `DType` of the B (right) operand elements.
+        c_type: `DType` of the output matrix elements.
+        transpose_b: Whether the B operand is stored transposed (defaults
+            to `True`).
+        gemm_kind: The `GEMMKind` selecting the kernel variant, for
+            example `GEMM` or `BMM` (defaults to `GEMMKind.GEMM`).
+        has_epilogue_tensor: Whether the kernel uses a TMA epilogue load
+            for an epilogue tensor (defaults to `False`).
+        epilogue_is_1d: Whether the epilogue tensor is 1D, for example a
+            bias vector (defaults to `False`).
+
+    Args:
+        M: The M dimension of the matmul.
+        N: The N dimension of the matmul.
+        K: The K dimension of the matmul.
+        B: The batch dimension of the matmul.
+
+    Returns:
+        A `MatmulConfig` tuned for the given problem dimensions.
+    """
+    comptime assert a_type == b_type, "a_type and b_type must be the same"
+
+    var choice = _choose_sm100_mma[c_type](M, N, B)
+
+    # Prefetch needs this grid to leave SMs free for the dependent kernel's
+    # prologue, so it stays off for second-wave shapes and inside the grouping
+    # zone, and turns on for one-wave shapes whose blocks are too large to
+    # group.
     # Only a plain GEMM's B is a static weight; a batched matmul's operands
     # are activations a predecessor may still be writing.
     var prefetch_weights = gemm_kind == GEMMKind.GEMM and M < 128
-    var output_block_size = (mma_mn[0] // cta_group) * mma_mn[1]
     if (
         gemm_kind == GEMMKind.GEMM
         and not prefetch_weights
-        and min_num_waves == 1
+        and choice.num_waves == 1
         and M <= 1024
-        and output_block_size > 64 * 160
+        and choice.output_block_size() > 64 * 160
     ):
         prefetch_weights = True
-    var max_k_group_2_block = 64 * 96
-    if mma_mn[0] // cta_group == 64 and not prefetch_weights:
-        max_k_group_2_block = 64 * 160
-    if output_block_size <= max_k_group_2_block and ceildiv(K, BK) % 2 == 0:
-        k_group_size = 2
-    # For very small mmas we can group more aggressively.
-    if output_block_size <= 64 * 16 and ceildiv(K, BK) % 4 == 0:
-        k_group_size = 4
-
-    var min_load_volume = Int.max
-    var optimal_block_swizzle_size = 0
-
-    # Tile waves when there are >= 4 waves. In theory it should be >=2, but let's
-    # be conservative.
-    if min_num_waves >= 4:
-        # Represent the load volume by
-        #    BM * num_ctas_per_wave_m + MMA_N * num_ctas_per_wave_N
-        # Use MMA_N because cta_group = 2, 2 ctas cover entire MMA_N. cta_group = 1
-        # has BN = MMA_N.
-        # Traverse the tile sizes to find min load volume per wave.
-        # TODO: consider the L2 resue across waves. # spellchecker:disable-line
-        var BM = mma_mn[0] // cta_group
-        for tile_size in [1, 2, 4, 8]:
-            var num_ctas_m = ceildiv(M, BM)
-            # When tile_size is small, it's possible that a wave has more ctas
-            # then num_ctas_m * tile_size and num_ctas_per_wave_m > num_ctas_m.
-            # The ctas mapping will "wrap around" and include following tile_sizes.
-            var num_ctas_per_wave_m = ceildiv(num_SMs, tile_size)
-            var num_ctas_per_wave_n = tile_size * ceildiv(
-                num_ctas_per_wave_m, num_ctas_m
-            )
-            num_ctas_per_wave_m = min(num_ctas_per_wave_m, num_ctas_m)
-            var load_volume_per_wave = (
-                num_ctas_per_wave_m * BM + num_ctas_per_wave_n * mma_mn[1]
-            )
-            if load_volume_per_wave < min_load_volume:
-                min_load_volume = load_volume_per_wave
-                optimal_block_swizzle_size = tile_size
-
-    # TODO: evaluate the comment's perf impact
-    # var num_clc_pipeline_stages: Int = Int(min(min_num_waves-1, 2))
-    var num_clc_pipeline_stages = 0 if min_num_waves == 1 else 2
 
     var config = MatmulConfig[a_type, b_type, c_type, transpose_b](
-        mma_shape=(mma_mn[0], mma_mn[1], Kbytes_per_mma // size_of[a_type]()),
-        cta_group=cta_group,
-        cluster_shape=(cta_group, 1, 1),
-        AB_swapped=swapAB,
-        block_swizzle_size=optimal_block_swizzle_size,
-        num_accum_pipeline_stages=min(2, min_num_waves),
-        num_clc_pipeline_stages=num_clc_pipeline_stages,
-        k_group_size=k_group_size,
+        mma_shape=choice.mma_shape[a_type](),
+        cta_group=choice.cta_group,
+        cluster_shape=(choice.cta_group, 1, 1),
+        AB_swapped=choice.AB_swapped,
+        block_swizzle_size=choice.block_swizzle_size(M),
+        num_accum_pipeline_stages=choice.num_accum_pipeline_stages(),
+        num_clc_pipeline_stages=choice.num_clc_pipeline_stages(),
+        k_group_size=choice.k_group_size[a_type](
+            K, deep_weight_prefetch=prefetch_weights
+        ),
         gemm_kind=gemm_kind,
         use_tma_epilogue_load=has_epilogue_tensor,
         epilogue_is_1d=epilogue_is_1d,

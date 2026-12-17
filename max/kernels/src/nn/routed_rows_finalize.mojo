@@ -27,7 +27,7 @@ eight work warps, a thread per two 16-byte pieces, sum each row's squares,
 meet, and write the combined row. A row past the count may hold NaN, so it
 is dropped, not weighed by zero. The schedule and the arithmetic are the
 Moka component's
-(`Kernels/test/gpu/Moka/kernels/moe/routed_rows_finalize_plan.mojo`), whose
+(`Kernels/moka/kernels/moka_moe/routed_rows_finalize_plan.mojo`), whose
 ops call the helpers below.
 """
 
@@ -213,8 +213,8 @@ def _routed_rows_finalize[
     var slots = smem.unsafe_offset(_SLOTS0[top_k])
     if thread_idx.x == 0:
         comptime for s in range(stages):
-            bars[unsafe_offset=s].init(1)
-            bars[unsafe_offset=stages + s].init(Int32(WORKERS))
+            bars.unsafe_offset(s)[].init(1)
+            bars.unsafe_offset(stages + s)[].init(Int32(WORKERS))
         fence_mbarrier_init()
     # The rows, the routing and the count are the grid before this one's.
     wait_on_dependent_grids()
@@ -230,7 +230,7 @@ def _routed_rows_finalize[
         for i in range(trips):
             var slot = i % stages
             var full = bars.unsafe_offset(slot)
-            bars[unsafe_offset=stages + slot].wait(
+            bars.unsafe_offset(stages + slot)[].wait(
                 UInt32((i // stages) & 1) ^ 1
             )
             # the work warps read the slot through the generic proxy, and
@@ -240,7 +240,7 @@ def _routed_rows_finalize[
             var t = cta + i * grid
             var dst = slots.unsafe_offset(slot * top_k * ROW_BYTES)
             comptime for k in range(top_k):
-                var row = Int(a.restore[unsafe_offset=t * top_k + k])
+                var row = Int(a.restore.unsafe_offset(t * top_k + k)[])
                 cp_async_bulk_shared_cluster_global(
                     dst.unsafe_offset(k * ROW_BYTES),
                     a.down.unsafe_offset(row * HIDDEN),
@@ -256,7 +256,7 @@ def _routed_rows_finalize[
         scale[p] = 1 + a.gamma.unsafe_load[width=VEC, alignment=16](chan(p, rt))
     for i in range(trips):
         var slot = i % stages
-        bars[unsafe_offset=slot].wait(UInt32((i // stages) & 1))
+        bars.unsafe_offset(slot)[].wait(UInt32((i // stages) & 1))
         var t = cta + i * grid
         var xs = slots.unsafe_offset(slot * top_k * ROW_BYTES).unsafe_bitcast[
             BFloat16
@@ -273,17 +273,17 @@ def _routed_rows_finalize[
                 )
             var s = warp.sum(square_sum(x))
             if lane_id() == 0:
-                red[unsafe_offset=sum_at(half, k, top_k, wid)] = s
+                red.unsafe_offset(sum_at(half, k, top_k, wid))[] = s
         named_barrier[Int32(WORKERS)](1)
 
-        var routed = a.offsets[unsafe_offset=Int(a.last)]
+        var routed = a.offsets.unsafe_offset(Int(a.last))[]
         var acc = Array[Wide, PIECES](fill=Wide(0))
         comptime for k in range(top_k):
             var total = red.unsafe_load[width=WORK_WARPS, alignment=32](
                 sum_at(half, k, top_k)
             ).reduce_add()
-            var on = a.restore[unsafe_offset=t * top_k + k] < routed
-            var w = a.weight[unsafe_offset=t * top_k + k]
+            var on = a.restore.unsafe_offset(t * top_k + k)[] < routed
+            var w = a.weight.unsafe_offset(t * top_k + k)[]
             comptime for p in range(PIECES):
                 var x = scaled[poison](
                     xs.unsafe_load[width=VEC, alignment=16](
@@ -299,7 +299,7 @@ def _routed_rows_finalize[
             )
         # each reader releases its own reads: an arrive for the whole warp
         # does not order the other lanes' reads before the async refill
-        _ = bars[unsafe_offset=stages + slot].arrive()
+        _ = bars.unsafe_offset(stages + slot)[].arrive()
 
 
 def routed_rows_finalize[

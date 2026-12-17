@@ -18,7 +18,6 @@ types that abstract over the NVIDIA and AMD vendor libraries so callers can
 dispatch GEMM operations without binding to a specific vendor API.
 """
 
-from std.builtin._enum import EnumLike
 from std.sys import get_defined_bool, size_of
 from std.math import ceildiv
 from std.ffi import _get_global_or_null, external_call
@@ -128,7 +127,7 @@ from linalg.fp4_utils import (
 # ===----------------------------------------------------------------------===#
 
 
-struct Backend(EnumLike, Equatable, TrivialRegisterPassable, Writable):
+enum Backend(Equatable, TrivialRegisterPassable, Writable):
     """Identifies which vendor BLAS library backs a matmul operation.
 
     Acts as a comptime-selectable tag (`AUTOMATIC`, `CUBLAS`, `CUBLASLT`,
@@ -136,83 +135,68 @@ struct Backend(EnumLike, Equatable, TrivialRegisterPassable, Writable):
     matching vendor implementation.
     """
 
-    var _value: Int32
+    case AUTOMATIC
+    """Selects a backend for the current accelerator and data type."""
 
-    comptime AUTOMATIC = Self(0)
-    comptime CUBLAS = Self(1)
-    comptime CUBLASLT = Self(2)
-    comptime ROCBLAS = Self(3)
-    comptime HIPBLASLT = Self(4)
+    case CUBLAS
+    """Selects cuBLAS."""
 
-    comptime _enum_case_names = ParameterList.Of[
-        "AUTOMATIC".value,
-        "CUBLAS".value,
-        "CUBLASLT".value,
-        "ROCBLAS".value,
-        "HIPBLASLT".value,
-    ].values
+    case CUBLASLT
+    """Selects cuBLASLt."""
 
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
+    case ROCBLAS
+    """Selects rocBLAS."""
 
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "Backend has no payload"
-
-    def __init__(out self, value: Int):
-        self._value = Int32(value)
-
-    def __is__(self, other: Self) -> Bool:
-        return self == other
-
-    def __isnot__(self, other: Self) -> Bool:
-        return self != other
-
-    def __eq__(self, other: Self) -> Bool:
-        return self._value == other._value
-
-    def __ne__(self, other: Self) -> Bool:
-        return not (self == other)
+    case HIPBLASLT
+    """Selects hipBLASLt."""
 
     def __int__(self) -> Int:
-        return Int(self._value)
+        """Returns the integer code for this backend.
+
+        Returns:
+            The backend's integer code, from 0 through 4.
+        """
+        match self:
+            case .AUTOMATIC:
+                return 0
+            case .CUBLAS:
+                return 1
+            case .CUBLASLT:
+                return 2
+            case .ROCBLAS:
+                return 3
+            case .HIPBLASLT:
+                return 4
 
     def write_to(self, mut writer: Some[Writer]):
-        if self is Self.AUTOMATIC:
-            return writer.write("AUTOMATIC")
-        if self is Self.CUBLAS:
-            return writer.write("CUBLAS")
-        if self is Self.CUBLASLT:
-            return writer.write("CUBLASLT")
-        if self is Self.ROCBLAS:
-            return writer.write("ROCBLAS")
-        writer.write("HIPBLASLT")
+        match self:
+            case .AUTOMATIC:
+                writer.write("AUTOMATIC")
+            case .CUBLAS:
+                writer.write("CUBLAS")
+            case .CUBLASLT:
+                writer.write("CUBLASLT")
+            case .ROCBLAS:
+                writer.write("ROCBLAS")
+            case .HIPBLASLT:
+                writer.write("HIPBLASLT")
 
 
 def _resolve_backend[
     backend: Backend, dtype: Optional[DType] = None
 ]() -> Backend:
-    comptime if backend is not Backend.AUTOMATIC:
+    comptime if backend != .AUTOMATIC:
         return backend
     # TODO: Remove this once we have a proper hipBLASLt backend for float32.
     elif dtype == DType.float32 and default_accelerator().is_amd_gpu():
-        return Backend.ROCBLAS
+        return .ROCBLAS
     elif default_accelerator().is_amd_gpu():
-        return Backend.HIPBLASLT
+        return .HIPBLASLT
     # TODO (KERN-2238): uint8 is a proxy data type for two Float4-E2M1 values for now.
     # Replace this with float4-e2m1fn when GENAI-337 is fixed.
     elif dtype.map(DType.is_float8).or_else(False) or dtype == DType.uint8:
-        return Backend.CUBLASLT
-    return Backend.CUBLAS
+        return .CUBLASLT
+    return .CUBLAS
 
 
 # ===----------------------------------------------------------------------===#
@@ -249,11 +233,11 @@ struct Handle[backend: Backend = _resolve_backend[Backend.AUTOMATIC]()](
             var handle = Self._cublas_type()
             check_cublas_error(cublasCreate(Pointer(to=handle)))
             self._handle = handle
-        elif Self.resolved_backend is Backend.ROCBLAS:
+        elif Self.resolved_backend == .ROCBLAS:
             var handle = Self._rocblas_type()
             _rocblas.check_error(rocblas_create_handle(Pointer(to=handle)))
             self._handle = handle
-        elif Self.resolved_backend is Backend.HIPBLASLT:
+        elif Self.resolved_backend == .HIPBLASLT:
             var handle = Self._hipblaslt_type()
             _check_hipblas_error(hipblasLtCreate(Pointer(to=handle)))
             self._handle = handle
@@ -274,11 +258,11 @@ struct Handle[backend: Backend = _resolve_backend[Backend.AUTOMATIC]()](
             check_cublas_error(cublasDestroy(self._get_cublas()))
             self._handle = Self._cublas_type()
             return
-        elif Self.resolved_backend is Backend.ROCBLAS:
+        elif Self.resolved_backend == .ROCBLAS:
             _rocblas.check_error(rocblas_destroy_handle(self._get_rocblas()))
             self._handle = Self._rocblas_type()
             return
-        elif Self.resolved_backend is Backend.HIPBLASLT:
+        elif Self.resolved_backend == .HIPBLASLT:
             _check_hipblas_error(hipblasLtDestroy(self._get_hipblaslt()))
             self._handle = Self._hipblaslt_type()
             return
@@ -294,21 +278,21 @@ struct Handle[backend: Backend = _resolve_backend[Backend.AUTOMATIC]()](
 
     def _get_rocblas(self) -> Self._rocblas_type:
         comptime assert (
-            Self.resolved_backend is Backend.ROCBLAS
+            Self.resolved_backend == .ROCBLAS
         ), "backend must be ROCBLAS"
         return self._handle[Self._rocblas_type]
 
     def _get_hipblaslt(self) -> Self._hipblaslt_type:
         comptime assert (
-            Self.resolved_backend is Backend.HIPBLASLT
+            Self.resolved_backend == .HIPBLASLT
         ), "backend must be HIPBLASLT"
         return self._handle[Self._hipblaslt_type]
 
     def __is__(self, other: Backend) -> Bool:
-        return Self.resolved_backend is other
+        return Self.resolved_backend == other
 
     def __isnot__(self, other: Backend) -> Bool:
-        return Self.resolved_backend is not other
+        return Self.resolved_backend != other
 
 
 # ===----------------------------------------------------------------------===#
@@ -349,7 +333,7 @@ def _attach_handle_to_stream(ctx: DeviceContext, handle: Handle) raises:
         )
 
         comptime if _DEBUG_VENDOR_BLAS:
-            comptime if handle.resolved_backend is Backend.CUBLAS:
+            comptime if handle.resolved_backend == .CUBLAS:
                 check_cublas_error(
                     cublasLoggerConfigure(
                         1,
@@ -361,7 +345,7 @@ def _attach_handle_to_stream(ctx: DeviceContext, handle: Handle) raises:
             else:
                 check_cublas_error(cublasLtLoggerSetLevel(5))
 
-    elif handle.resolved_backend is Backend.ROCBLAS:
+    elif handle.resolved_backend == .ROCBLAS:
         _rocblas.check_error(
             rocblas_set_stream(handle._get_rocblas(), HIP(ctx.stream()))
         )

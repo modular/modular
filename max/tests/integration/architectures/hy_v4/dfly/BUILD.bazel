@@ -1,4 +1,4 @@
-load("//bazel:api.bzl", "modular_py_test")
+load("//bazel:api.bzl", "modular_py_library", "modular_py_test", "requirement")
 load("//bazel:config.bzl", "REQUIRES_INTERNAL_KERNELS")
 
 package(default_visibility = [
@@ -6,6 +6,21 @@ package(default_visibility = [
     "//max/tests:__subpackages__",
     "//oss/modular/max/tests:__subpackages__",
 ])
+
+# The synthetic Hy4 VL configs the DFly2 tests share.
+modular_py_library(
+    name = "hy4_dfly_fixtures",
+    testonly = True,
+    srcs = ["hy4_dfly_fixtures.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/hy_v4",
+        "//max/python/max/pipelines/lib",
+    ],
+)
 
 # Pins the Hy4 VL fused dfly graph's op sequence, so a change to the shared
 # DFly2 module that alters it fails here; staged on a virtual SM100 device,
@@ -31,6 +46,7 @@ modular_py_test(
         "//conditions:default": [],
     }) + REQUIRES_INTERNAL_KERNELS,
     deps = [
+        ":hy4_dfly_fixtures",
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
@@ -42,5 +58,35 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/hy_v4",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/speculative",
+    ],
+)
+
+# The Hy4 VL DFly2 contract, over the shared cases; the layout cases
+# stage the fused graph, never compiled or run.
+modular_py_test(
+    name = "test_hy4_vl_dfly_contract",
+    size = "large",
+    srcs = ["test_hy4_vl_dfly_contract.py"],
+    target_compatible_with = select({
+        # No NVPTX target for the staged sm_100a virtual devices.
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        ":hy4_dfly_fixtures",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/hy_v4",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/tests/pipelines/lib/speculative_test_utils:dfly_contract_cases",
+        "//max/tests/tests/pipelines/lib/speculative_test_utils:dfly_test_helpers",
+        requirement("numpy"),
     ],
 )

@@ -1081,11 +1081,92 @@ def LIT_TypeConventionAttr : EnumAttr<LITDialect, LIT_TypeConvention,
 def LIT_VarDeclKindAttr : EnumAttr<LITDialect, LIT_VarDeclKind,
     "var.decl.kind">;
 
+def LIT_ReferentLifetimeModeAttr : EnumAttr<LITDialect, LIT_ReferentLifetimeMode,
+    "referent_lifetime_mode">;
+
 //===----------------------------------------------------------------------===//
 // ImplicitConversionKindAttr
 //===----------------------------------------------------------------------===//
 
 def LIT_ImplicitConversionKindAttr : EnumAttr<LITDialect,
     LIT_ImplicitConversionKind, "implicit_conversion">;
+
+//===----------------------------------------------------------------------===//
+// BindDeviceFnFromHostTypesAttr
+//===----------------------------------------------------------------------===//
+
+def LIT_BindDeviceFnFromHostTypesAttr : LITTypedAttr<
+    "BindDeviceFnFromHostTypes", "bind_device_fn_from_host_types", [
+      DeclareAttrInterfaceMethods<ParameterAttrInterface>,
+      ContextuallyEvaluatedAttrInterface
+    ]> {
+  let summary = "Experimental: infer a concrete device function from host type";
+  let description = [{
+    The `#lit.bind_device_fn_from_host_types` attribute names the device
+    function that a kernel launch calls when the host passes arguments of the
+    given types. `func` is a type-erased thin function and `hostArgTypes` is a
+    `param_list` of the host argument types. The result is also a type-erased
+    thin function.
+
+    Example:
+
+    ```mlir
+    #lit.bind_device_fn_from_host_types<
+      #kgen.param.decl.ref<"func"> : !kgen.any_fn_ptr,
+      #kgen.param.decl.ref<"host_arg_types"> : !kgen.param_list<!lit.anytrait<AnyType>>
+    > : !kgen.any_fn_ptr
+    ```
+  }];
+
+  let parameters = (ins
+    "TypedAttr":$func,
+    "TypedAttr":$hostArgTypes,
+    AttributeSelfTypeParameter<"", "AnyFnPtrType">:$type
+  );
+
+  let assemblyFormat = "`<` $func `,` $hostArgTypes `>`";
+
+  let builders = [
+    AttrBuilderWithInferredContext<(ins "TypedAttr":$func,
+                                        "TypedAttr":$hostArgTypes), [{
+      return $_get(func.getContext(), func, hostArgTypes,
+                   AnyFnPtrType::get(func.getContext()));
+    }]>,
+  ];
+
+  let genVerifyDecl = 1;
+}
+
+//===----------------------------------------------------------------------===//
+// FnArgTypesAttr
+//===----------------------------------------------------------------------===//
+
+def LIT_FnArgTypesAttr : LITTypedAttr<"FnArgTypes", "fn_arg_types", [
+      DeclareAttrInterfaceMethods<ParameterAttrInterface>,
+      ContextuallyEvaluatedAttrInterface
+    ]> {
+  let summary = "Experimental: the argument types of a thin function";
+  let description = [{
+    The `#lit.fn_arg_types` attribute is the `param_list` of the argument
+    types of `func`, a type-erased thin function.
+
+    Example:
+
+    ```mlir
+    #lit.fn_arg_types<
+      #kgen.param.decl.ref<"func"> : !kgen.any_fn_ptr
+    > : !kgen.param_list<!lit.anytrait<AnyType>>
+    ```
+  }];
+
+  let parameters = (ins
+    "TypedAttr":$func,
+    AttributeSelfTypeParameter<"", "ParamListType">:$type
+  );
+
+  let assemblyFormat = "`<` $func `>`";
+
+  let genVerifyDecl = 1;
+}
 
 #endif // KGEN_LITDIALECT_LITATTRS_TD

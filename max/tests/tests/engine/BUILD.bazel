@@ -32,6 +32,7 @@ modular_py_test(
     # The eager Tensor ops the ModuleV3 cases use load this at runtime, so it
     # has to be in the runfiles even though nothing imports it statically.
     ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    shard_count = 4,
     deps = [
         "//max/python/max:tensor",
         "//max/python/max/_interpreter_ops",
@@ -64,6 +65,12 @@ modular_py_test(
     name = "test_grouped_collectives_compile",
     size = "large",
     srcs = ["test_grouped_collectives_compile.py"],
+    data = ["//bazel/internal:mojo_compiler_nvptx_plugin"],
+    env = {
+        # The test compiles for virtual NVIDIA GPUs on a CPU host. The toolchain
+        # provides the NVPTX compiler plugin only to NVIDIA builds.
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //bazel/internal:mojo_compiler_nvptx_plugin)",
+    },
     # The virtual CUDA (sm_100a) graphs below need the NVPTX compiler to
     # elaborate kernels, which is Linux-only (CUDACompilationDevice).
     # TODO(GEX-4362): re-enable on asan once KGEN stops leaking the

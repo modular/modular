@@ -195,6 +195,8 @@ modular_py_library(
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/pipelines/architectures/inkling2",
         requirement("numpy"),
     ],
@@ -204,44 +206,45 @@ modular_py_library(
 # shapes that reach every axis; test_mix_norm_gpu_sweep runs the rest.
 modular_py_test(
     name = "test_mix_norm_gpu",
-    size = "enormous",
+    size = "large",
     srcs = ["test_mix_norm_gpu.py"],
-    env = {"MAX_EAGER_EXECUTOR": "fallback-internal"},
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
+    gpu_constraints = ["//:b200_gpu"],
+    precompile_mefs = True,
     tags = ["gpu"],
-    target_compatible_with = ["//:b200_gpu"],
     deps = [
         ":mix_norm_check",
+        "//max/python/max:tensor",
         "//max/python/max/dtype",
     ],
 )
 
-# The full shape sweep of inkling2_mix_norm, postsubmit only: every shape
-# compiles the op on the GPU.
+# The full shape sweep of inkling2_mix_norm, postsubmit only.
 modular_py_test(
     name = "test_mix_norm_gpu_sweep",
-    size = "enormous",
+    size = "large",
     srcs = ["test_mix_norm_gpu_sweep.py"],
-    env = {"MAX_EAGER_EXECUTOR": "fallback-internal"},
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
+    gpu_constraints = ["//:b200_gpu"],
+    precompile_mefs = True,
     tags = [
         "gpu",
         "postsubmit",
     ],
-    target_compatible_with = ["//:b200_gpu"],
     deps = [
         ":mix_norm_check",
+        "//max/python/max:tensor",
         "//max/python/max/dtype",
     ],
 )
 
-# Guards layers/kv_prologue.py's gate by tracing one attention block on the
-# host: with INKLING2_FUSED_KV_PROLOGUE unset the graph is the composed K/V
-# path, node for node; with it set every local layer takes the fused op.
+# Traces one attention block on the host: a local layer takes the fused K/V
+# op when it supports the config, otherwise the composed path, as does every
+# global layer.
 modular_py_test(
     name = "test_kv_prologue_graph",
     srcs = ["test_kv_prologue_graph.py"],
@@ -260,8 +263,10 @@ modular_py_test(
 )
 
 # The fused K/V prologue against MAX's composed ops on a real paged cache:
-# decode at batch 1 and 8, and a ragged batch of prefill chunks and decode rows
-# at two ring lengths. One compiled graph per ring length.
+# decode at batch 1 and 8, a ragged batch of prefill chunks and decode rows
+# at two ring lengths, long prefill, and shapes past the old launch limits.
+# A session fixture compiles every graph before any test touches the
+# device, so the compiles are recorded on a CPU worker.
 modular_py_test(
     name = "test_kv_prologue_gpu",
     size = "enormous",
@@ -269,8 +274,18 @@ modular_py_test(
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },
-    tags = ["gpu"],
-    target_compatible_with = ["//:b200_gpu"],
+    # NVIDIA and AMD GPUs. No Apple GPU has run the op, so it is not a target.
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    precompile_mefs = True,
+    tags = [
+        "gpu",
+        "skip-external-ci",
+    ],
+    # Needs inkling2.kv_prologue, registered only by the closed-source kernels.
+    target_compatible_with = REQUIRES_INTERNAL_KERNELS,
     deps = [
         "//max/python/max:tensor",
         "//max/python/max:tree",

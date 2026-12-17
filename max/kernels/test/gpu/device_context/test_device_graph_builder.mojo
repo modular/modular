@@ -57,8 +57,8 @@ struct Kernels:
         var tid = global_idx.x
         if tid >= length:
             return
-        output[unsafe_offset=tid] = (
-            in0[unsafe_offset=tid] + in1[unsafe_offset=tid]
+        output.unsafe_offset(tid)[] = (
+            in0.unsafe_offset(tid)[] + in1.unsafe_offset(tid)[]
         )
 
     @staticmethod
@@ -75,8 +75,8 @@ struct Kernels:
         var tid = global_idx.x
         if tid >= length:
             return
-        output[unsafe_offset=tid] = (
-            in0[unsafe_offset=tid] + in1[unsafe_offset=tid]
+        output.unsafe_offset(tid)[] = (
+            in0.unsafe_offset(tid)[] + in1.unsafe_offset(tid)[]
         ) * scale
 
     @staticmethod
@@ -88,7 +88,7 @@ struct Kernels:
         var tid = global_idx.x
         if tid >= length:
             return
-        output[unsafe_offset=tid] = Float32(val)
+        output.unsafe_offset(tid)[] = Float32(val)
 
     @staticmethod
     def add_in_place[
@@ -99,7 +99,7 @@ struct Kernels:
         var tid = global_idx.x
         if tid >= length:
             return
-        buf[unsafe_offset=tid] += Float32(delta)
+        buf.unsafe_offset(tid)[] += Float32(delta)
 
     # The primary spins until its dependent sets `state[0]`. The dependent can
     # run that early only through a programmatic edge, so `state[1]` records
@@ -116,8 +116,8 @@ struct Kernels:
             if global_perf_counter_ns() - start > timeout_ns:
                 overlapped = 2
                 break
-        state[unsafe_offset=1] = overlapped
-        state[unsafe_offset=2] = 42
+        state.unsafe_offset(1)[] = overlapped
+        state.unsafe_offset(2)[] = 42
 
     @staticmethod
     def pdl_secondary[
@@ -125,7 +125,7 @@ struct Kernels:
     ](state: Pointer[Int32, state_origin]):
         state.unsafe_store[volatile=True](Int32(1))
         wait_on_dependent_grids()
-        state[unsafe_offset=3] = state[unsafe_offset=2]
+        state.unsafe_offset(3)[] = state.unsafe_offset(2)[]
 
 
 def test_vec_add_kernel_node(ctx: DeviceContext[]) raises:
@@ -286,8 +286,8 @@ def test_closure_node(ctx: DeviceContext[]) raises:
         var tid = global_idx.x
         if tid >= length:
             return
-        out_ptr[unsafe_offset=tid] = (
-            in0_ptr[unsafe_offset=tid] + in1_ptr[unsafe_offset=tid]
+        out_ptr.unsafe_offset(tid)[] = (
+            in0_ptr.unsafe_offset(tid)[] + in1_ptr.unsafe_offset(tid)[]
         ) * scale
 
     def build(mut builder: DeviceGraphBuilder) raises {imm}:
@@ -1225,10 +1225,10 @@ def test_create_buffer(ctx: DeviceContext[]) raises:
 
         # Slightly questionable way to check that this is a host allocation.
         for i in range(length):
-            ptr[unsafe_offset=i] = UInt8(i % 251)
+            ptr.unsafe_offset(i)[] = UInt8(i % 251)
 
         for i in range(length):
-            assert_equal(ptr[unsafe_offset=i], UInt8(i % 251))
+            assert_equal(ptr.unsafe_offset(i)[], UInt8(i % 251))
 
     var graph = DeviceGraph.create(ctx, build)
     graph.replay()
@@ -1417,7 +1417,9 @@ def test_add_host_input(ctx: DeviceContext[]) raises:
     # The host "dispatch value" the recording bakes in.
     var caller_buf = ctx.enqueue_create_host_buffer[DType.uint8](1)
     caller_buf[0] = 0x2B
-    var caller_input = _HostValueInput(caller_buf.unsafe_ptr(), 1)
+    var caller_input = _HostValueInput(
+        caller_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), 1
+    )
 
     var cache = DeviceGraphCache()
     var build_count = 0
@@ -1482,22 +1484,24 @@ def test_host_input_key_bakes_contents(ctx: DeviceContext[]) raises:
     b[0] = 1
     b[1] = 3
 
-    var key_a = DeviceGraphCache.make_key(
-        build, _HostValueInput(a.unsafe_ptr(), 2)
-    )
-    var key_b = DeviceGraphCache.make_key(
-        build, _HostValueInput(b.unsafe_ptr(), 2)
-    )
+    var a_ptr = a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var b_ptr = b.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var key_a = DeviceGraphCache.make_key(build, _HostValueInput(a_ptr, 2))
+    var key_b = DeviceGraphCache.make_key(build, _HostValueInput(b_ptr, 2))
+    # Keeps the buffers alive: `_HostValueInput` holds an untracked pointer.
+    _ = a^
+    _ = b^
     assert_not_equal(key_a, key_b)
 
     # Same contents at a different address must agree: the key is the value.
     var a2 = ctx.enqueue_create_host_buffer[DType.uint8](2)
     a2[0] = 1
     a2[1] = 2
+    var a2_ptr = a2.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     assert_equal(
-        key_a,
-        DeviceGraphCache.make_key(build, _HostValueInput(a2.unsafe_ptr(), 2)),
+        key_a, DeviceGraphCache.make_key(build, _HostValueInput(a2_ptr, 2))
     )
+    _ = a2^
 
 
 def test_cache_key_separates_inputs() raises:

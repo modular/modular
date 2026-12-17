@@ -58,8 +58,9 @@ from max._driver.max_license.device_context_dispatch.device_context import (
     _open_driver_and_device_core,
 )
 from max.gpu.host.info import try_default_accelerator_succeeds
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsHostRegisterV1,
+from max._driver.max_license.hal.extensions.traits import try_extension
+from max._driver.max_license.hal.extensions.host_register import (
+    RawPluginHostRegister,
 )
 from max._driver.max_license.hal.plugins import MemoryHandle
 from max.gpu.host import (
@@ -123,7 +124,7 @@ def _alloc_cstr(msg: String) -> Pointer[c_char, MutUntrackedOrigin]:
     var n = msg.find("\0").or_else(msg.byte_length())
     var p = alloc(Layout[UInt8](length=n + 1)).unsafe_leak()
     unsafe_memcpy(dest=p, src=msg.unsafe_ptr(), count=n)
-    p[unsafe_offset=n] = 0
+    p.unsafe_offset(n)[] = 0
     return p.unsafe_bitcast[c_char]()
 
 
@@ -387,7 +388,8 @@ def MojoHAL_DeviceContext_createHostBuffer(
 ) abi(.c) -> _CString[]:
     try:
         var buf = HostBuffer[.uint8](ctx[], Int(byte_size))
-        out_ptr[] = buf.unsafe_ptr()
+        # The box below owns the buffer after this call returns.
+        out_ptr[] = buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var boxed = alloc(Layout[HostBuffer[.uint8]].single())
         boxed.unsafe_ptr().unsafe_write(buf^)
         # Host-buffer boxes travel through the same buffer handle; the C++
@@ -456,8 +458,7 @@ def MojoHAL_DeviceContext_enqueueCopyToDevice(
     # Host-to-device copy (cuMemcpyHtoD): `dst` is a device address, `src` a
     # raw host pointer. Wrap the device address as a non-owning buffer so the
     # plugin's typed copy entry handles pageable host memory correctly.
-    # Zero-sized copies are no-ops (legacy semantics); the pointers may be
-    # null, which the plugin rejects.
+    # Zero-sized copies are no-ops (legacy semantics).
     if byte_size == 0:
         return None
     try:
@@ -479,8 +480,7 @@ def MojoHAL_DeviceContext_enqueueCopyFromDevice(
     byte_size: UInt64,
 ) abi(.c) -> _CString[]:
     # Device-to-host copy: `dst` is a raw host pointer, `src` a  device
-    # address. Zero-sized copies are no-ops (legacy semantics); the
-    # pointers may be null, which the plugin rejects.
+    # address. Zero-sized copies are no-ops (legacy semantics).
     if byte_size == 0:
         return None
     try:
@@ -502,8 +502,7 @@ def MojoHAL_DeviceContext_enqueueSetMemory(
     value: UInt64,
     value_size: UInt64,
 ) abi(.c) -> _CString[]:
-    # Zero-sized memsets are no-ops (legacy semantics); `dst` may be null,
-    # which the plugin rejects.
+    # Zero-sized memsets are no-ops (legacy semantics).
     if byte_size == 0:
         return None
     try:
@@ -865,9 +864,11 @@ struct _HostRegisterBox(Movable):
         _ = self.view^
         var hal = self.ctx.unwrap_hal()
         comptime Ext = type_of(hal._context[].extensions())
-        comptime if conforms_to(Ext, SupportsHostRegisterV1):
+        comptime if Ext.has[RawPluginHostRegister]():
             ref hal_ctx = hal._context[]
-            if case .some(group) = hal_ctx.extensions().host_register():
+            if case .some(group) = try_extension[RawPluginHostRegister](
+                hal_ctx.extensions()
+            ):
                 group.unregister(
                     hal_ctx._core[]._raw[], hal_ctx._core[]._handle, self.memory
                 )
@@ -889,9 +890,11 @@ def MojoHAL_DeviceContext_wrapHostMemory(
             var device_ctx = DeviceContext[](try_cast_target=ctx[])
             var hal = device_ctx.unwrap_hal()
             comptime Ext = type_of(hal._context[].extensions())
-            comptime if conforms_to(Ext, SupportsHostRegisterV1):
+            comptime if Ext.has[RawPluginHostRegister]():
                 ref hal_ctx = hal._context[]
-                if case .some(group) = hal_ctx.extensions().host_register():
+                if case .some(group) = try_extension[RawPluginHostRegister](
+                    hal_ctx.extensions()
+                ):
                     var memory = group.register(
                         hal_ctx._core[]._raw[],
                         hal_ctx._core[]._handle,

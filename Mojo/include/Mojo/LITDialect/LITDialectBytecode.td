@@ -305,6 +305,17 @@ def RefPackAttr : DialectAttribute<(attr
   let cBuilder = "get<$_resultType>(context, $_args)";
 }
 
+def BindDeviceFnFromHostTypesAttr : DialectAttribute<(attr
+  TypedAttr:$func,
+  TypedAttr:$hostArgTypes,
+  ConcreteType<"KGEN::AnyFnPtrType">:$type
+)>;
+
+def FnArgTypesAttr : DialectAttribute<(attr
+  TypedAttr:$func,
+  ConcreteType<"KGEN::ParamListType">:$type
+)>;
+
 def LITDialectAttributes : DialectAttributes<"lit"> {
   let elems = [
     DenseResourceElementsArrayAttr,
@@ -339,6 +350,8 @@ def LITDialectAttributes : DialectAttributes<"lit"> {
     ImplicitConversionKindAttr,
     ImportPathAttr,
     WrappedOriginElementAttr,
+    BindDeviceFnFromHostTypesAttr,
+    FnArgTypesAttr,
   ];
 }
 

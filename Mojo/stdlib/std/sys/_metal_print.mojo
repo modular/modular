@@ -30,7 +30,7 @@ comptime _chunk_size = 64
 
 @inline(.always)
 def _metal_os_log_chunk(data: MutPointer[UInt8, _]):
-    """Emit a single 64-byte chunk via the os_log sentinel.
+    """Emits a single 64-byte chunk via the os_log sentinel.
 
     The compiler's InstructionRewrite pass replaces this sentinel call
     with a Metal air.os_log intrinsic that prints each byte as a %c.
@@ -43,7 +43,7 @@ def _metal_os_log_chunk(data: MutPointer[UInt8, _]):
 
 @inline(.always)
 def _metal_print_write(text: StringSpan[_]):
-    """Write bytes to Metal GPU output via os_log chunking.
+    """Writes bytes to Metal GPU output via os_log chunking.
 
     Splits the input into 64-byte chunks, zero-pads each chunk,
     and emits via the os_log sentinel.

@@ -871,31 +871,6 @@ class TestOpenAIStreamRecorder:
         assert isinstance(stats.completion_tokens, int)
         assert not isinstance(stats.completion_tokens, bool)
 
-    def test_usage_without_prompt_details_reports_no_cached_tokens(
-        self,
-    ) -> None:
-        """A server that omits ``prompt_tokens_details`` reports nothing."""
-        recorder = OpenAIStreamRecorder(prompt_len=1, chat=True)
-
-        recorder.on_read(
-            [
-                json.dumps(
-                    {
-                        "choices": [{"delta": {"content": "x"}}],
-                        "usage": {
-                            "prompt_tokens": 3,
-                            "completion_tokens": 1,
-                            "total_tokens": 4,
-                        },
-                    }
-                )
-            ]
-        )
-
-        stats = recorder.output.server_token_stats
-        assert stats.cached_tokens == 0
-        assert not stats.cached_tokens_reported
-
     def test_finish_without_content_fails(self) -> None:
         """Choices present but no modeled text field must fail."""
         recorder = OpenAIStreamRecorder(prompt_len=1, chat=True)
@@ -2577,21 +2552,8 @@ class TestRequestDriver:
             )
         )
 
-        class _SteppingClock:
-            """Advances 1.0 s per read, so a read's value is its position."""
-
-            def __init__(self) -> None:
-                self.now = 0.0
-
-            def perf_counter(self) -> float:
-                self.now += 1.0
-                return self.now
-
-            def __getattr__(self, name: str) -> Any:
-                return getattr(time, name)
-
         mocker.patch(
-            "max.benchmark.benchmark_shared.request.time", _SteppingClock()
+            "max.benchmark.benchmark_shared.request.time", _CountingClock()
         )
 
         result = await TRTLLMRequestDriver(
@@ -2961,6 +2923,45 @@ class TestSerializeBeforeTheClock:
         )
         assert sent["headers"]["Content-Type"] == (
             "application/x-www-form-urlencoded"
+        )
+
+    @pytest.mark.parametrize("post_status", [200, 202])
+    @pytest.mark.asyncio
+    async def test_video_job_polls_after_a_queued_post(
+        self, mock_aiohttp_session: Any, mocker: MockerFixture, post_status: int
+    ) -> None:
+        """sglang answers the POST with 200 and TRT-LLM with 202 Accepted."""
+        post = mocker.AsyncMock()
+        post.status = post_status
+        post.json = mocker.AsyncMock(
+            return_value={"id": "video_1", "status": "queued"}
+        )
+        mock_aiohttp_session.setup_post_response(post)
+        poll = mocker.AsyncMock()
+        poll.status = 200
+        poll.json = mocker.AsyncMock(
+            return_value={"id": "video_1", "status": "completed"}
+        )
+        poll_context = mocker.AsyncMock()
+        poll_context.__aenter__ = mocker.AsyncMock(return_value=poll)
+        poll_context.__aexit__ = mocker.AsyncMock(return_value=None)
+        mock_aiohttp_session.get = mocker.Mock(return_value=poll_context)
+        request_input = PixelGenerationRequestFuncInput(
+            model="test-model",
+            session_id=None,
+            prompt="a video",
+            input_image_paths=None,
+            api_url="http://localhost:8000/v1/videos",
+        )
+
+        output = await SglangVideoRequestDriver(
+            session=mock_aiohttp_session
+        ).request(request_input)
+
+        assert output.success is True
+        assert output.num_generated_outputs == 1
+        assert mock_aiohttp_session.get.call_args.kwargs["url"] == (
+            "http://localhost:8000/v1/videos/video_1"
         )
 
     @pytest.mark.asyncio

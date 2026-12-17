@@ -13,6 +13,7 @@
 
 #include "GraphCompiler/MGPDialect/Dialect/MGPOps.h"
 #include "GraphCompiler/MGPDialect/Transforms/MGPTransforms.h"
+#include "GraphCompiler/MGPDialect/Transforms/ReachabilityFilter.h"
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
@@ -40,49 +41,28 @@ class SimplifyDeviceGraphDependenciesPass
           SimplifyDeviceGraphDependenciesPass> {
   using Base::Base;
 
+  using Filter = ReachabilityFilter<4>;
+
   /// Returns the edges of the dependencies op producing `node`, else empty.
-  static ValueRange getEdges(Value node) {
-    if (auto producer = node.getDefiningOp<DeviceGraphDependenciesOp>())
+  static ValueRange getDependencyAncestors(ReachabilityNode node) {
+    auto op = llvm::dyn_cast<Operation *>(node);
+    if (auto producer = dyn_cast_or_null<DeviceGraphDependenciesOp>(op))
       return producer.getDependencies();
     return ValueRange{};
   }
 
+  static void reportDependencyCycle(ArrayRef<Operation *> cycle) {
+    emitCycleDiagnostic(cycle, "dataflow cycle in device graph dependencies");
+  }
+
   /// Eliminates edges of `dependenciesOp` implied transitively by its other
   /// edges. A node gates on all of its op's edges (even for an empty body), so
-  /// an edge reachable from another is redundant. Works like
-  /// SimplifyChainsPass::eliminateImpliedByOperands.
+  /// an edge reachable from another is redundant.
   static SmallVector<Value>
-  eliminateImpliedDependencies(DeviceGraphDependenciesOp dependenciesOp) {
-    llvm::SmallSetVector<Value, 16> needles;
-    needles.insert_range(dependenciesOp.getDependencies());
-
-    llvm::SmallDenseSet<Value> visited;
-    llvm::SetVector<Value> currentGeneration;
-    llvm::SetVector<Value> newGeneration;
-
-    for (auto needle : needles)
-      currentGeneration.insert_range(getEdges(needle));
-
-    // The staged edge relation is a DAG, but track visited values anyway so a
-    // malformed cycle cannot hang the pass.
-    while (!currentGeneration.empty()) {
-      visited.insert_range(currentGeneration);
-
-      needles.remove_if([&](Value v) { return currentGeneration.contains(v); });
-
-      newGeneration.clear();
-
-      for (auto val : currentGeneration) {
-        for (auto next : getEdges(val)) {
-          if (!visited.contains(next))
-            newGeneration.insert(next);
-        }
-      }
-
-      std::swap(newGeneration, currentGeneration);
-    }
-
-    return needles.takeVector();
+  eliminateImpliedDependencies(DeviceGraphDependenciesOp dependenciesOp,
+                               const Filter &filter) {
+    return eliminateImpliedValues(dependenciesOp.getDependencies(), filter,
+                                  getDependencyAncestors);
   }
 
   void runOnOperation() override {
@@ -108,8 +88,17 @@ class SimplifyDeviceGraphDependenciesPass
       }
     };
 
+    llvm::SetVector<Value> roots;
+    for (DeviceGraphDependenciesOp op : dependenciesOps)
+      roots.insert_range(op.getDependencies());
+
+    FailureOr<Filter> filter = Filter::build(
+        roots.getArrayRef(), getDependencyAncestors, reportDependencyCycle);
+    if (failed(filter))
+      return signalPassFailure();
+
     auto func = [&](CacheT &cache, DeviceGraphDependenciesOp op) {
-      cache.emplace_back(op, eliminateImpliedDependencies(op));
+      cache.emplace_back(op, eliminateImpliedDependencies(op, *filter));
       return success();
     };
 

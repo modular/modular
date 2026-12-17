@@ -107,9 +107,9 @@ modular_py_test(
     env = {
         "MODULAR_KERNEL_VERIFICATION_OPS_PATH": "$(rootpath //max/tests/integration/Inputs/kernel_verification_ops)",
     } | select({
-        "//:b200_gpu": {"CUBIN_PATH": "$(location //max/kernels/test/gpu/device_context:vec_add_cubin_sm100)"},
-        "//:h100_gpu": {"CUBIN_PATH": "$(location //max/kernels/test/gpu/device_context:vec_add_cubin_sm90)"},
-        "//conditions:default": {"CUBIN_PATH": "$(location //max/kernels/test/gpu/device_context:vec_add_cubin_sm80)"},
+        "//:b200_gpu": {"CUBIN_PATH": "$(rootpath //max/kernels/test/gpu/device_context:vec_add_cubin_sm100)"},
+        "//:h100_gpu": {"CUBIN_PATH": "$(rootpath //max/kernels/test/gpu/device_context:vec_add_cubin_sm90)"},
+        "//conditions:default": {"CUBIN_PATH": "$(rootpath //max/kernels/test/gpu/device_context:vec_add_cubin_sm80)"},
     }),
     imports = ["."],
     tags = ["gpu"],
@@ -143,9 +143,9 @@ modular_eager_py_test(
         "MODULAR_CUSTOM_OP_DEF_KERNELS_PATH": "$(rootpath //max/tests/integration/tensor/testdata/custom_op_def_kernels)",
         "MODULAR_KERNEL_VERIFICATION_OPS_PATH": "$(rootpath //max/tests/integration/Inputs/kernel_verification_ops)",
     } | select({
-        "//:b200_gpu": {"CUBIN_PATH": "$(location //max/kernels/test/gpu/device_context:vec_add_cubin_sm100)"},
-        "//:h100_gpu": {"CUBIN_PATH": "$(location //max/kernels/test/gpu/device_context:vec_add_cubin_sm90)"},
-        "//conditions:default": {"CUBIN_PATH": "$(location //max/kernels/test/gpu/device_context:vec_add_cubin_sm80)"},
+        "//:b200_gpu": {"CUBIN_PATH": "$(rootpath //max/kernels/test/gpu/device_context:vec_add_cubin_sm100)"},
+        "//:h100_gpu": {"CUBIN_PATH": "$(rootpath //max/kernels/test/gpu/device_context:vec_add_cubin_sm90)"},
+        "//conditions:default": {"CUBIN_PATH": "$(rootpath //max/kernels/test/gpu/device_context:vec_add_cubin_sm80)"},
     }),
     imports = ["."],
     shard_count = 2,

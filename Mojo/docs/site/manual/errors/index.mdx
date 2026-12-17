@@ -1,0 +1,1072 @@
+---
+title: Errors and error handling
+---
+
+Mojo represents errors as values: specifically, as alternate return values
+from functions. Unlike stack-unwinding exceptions in languages like C++ or
+Java, Mojo errors don't require expensive call stack unwinding, so their
+runtime overhead is as low as returning and checking an extra `Bool`. This
+design also enables error handling in contexts where traditional exceptions
+aren't available, like GPU kernels.
+
+This page covers:
+
+- [Raise an error](#raise-an-error): Use the built-in `Error` type to raise
+  errors with string messages.
+- [Handle an error](#handle-an-error): Use `try`/`except`/`else`/`finally` to
+  detect and recover from errors.
+- [Typed errors](#typed-errors): Define custom error types for structured
+  error data and compile-time type checking.
+- [Represent multiple error
+  conditions](#represent-multiple-error-conditions): Use an enum or a union
+  error type, and `match` on its cases.
+- [The `Never` type](#the-never-type): Mark functions that always raise or
+  never raise.
+- [Parametric raises](#parametric-raises): Write parameterized functions that
+  propagate error types from their arguments.
+- [Typed errors and `Error`
+  interaction](#typed-errors-and-error-interaction): Work with code that uses
+  both error styles.
+- [Stack traces](#enable-stack-trace-generation-for-errors): Enable stack
+  trace collection for debugging.
+
+To manage resources safely with the `with` statement, even when errors occur,
+see [Using context managers](/docs/manual/errors/context-managers/).
+
+An error interrupts the normal execution flow of your program. If you
+provide an error handler (using [`try`/`except`](#handle-an-error)) in the
+current function, execution resumes with that handler. If the error isn't
+handled in the current function, it propagates to the calling function, and
+so on. If an error isn't caught by any handler, your program terminates
+with a non-zero exit code and prints the error message:
+
+```output
+Unhandled exception caught during execution: record not found
+```
+
+## Raise an error
+
+The built-in [`Error`](/docs/std/builtin/error/Error/) type is the default error
+type for Mojo code. It carries a text message describing what went wrong,
+and it's a good choice for simple application-level error handling:
+well-supported and sufficient for many use cases.
+
+You can raise an `Error` with the initializer or a string literal shorthand. The
+two forms below are equivalent:
+
+```mojo
+raise Error("file not found")
+raise "file not found"
+```
+
+The string literal form is a convenience: the compiler automatically wraps it
+in an `Error`. (In fact, any value that conforms to `Writable` can be implicitly
+converted to an `Error`.)
+
+By declaring `raises`, you tell Mojo that a function may raise an error:
+
+```mojo
+def read_file_fn(path: String) raises -> String:
+    if not path:
+        raise "path cannot be empty"
+    return "contents of " + path
+```
+
+:::tip
+
+Mojo functions aren't restricted to a specific set of error types. A function
+can return any Mojo type as an error.
+
+If you need structured error data (like separate fields for an error code and
+description) or allocation-free errors for GPU kernels, see
+[Typed errors](#typed-errors) later on this page.
+
+:::
+
+## Handle an error
+
+Mojo uses `try`/`except` to detect and handle errors. The full syntax is:
+
+```mojo no-test
+try:
+    # Code that might raise an error
+except as e:
+    # Runs if an error occurs
+else:
+    # Runs if no error occurs
+finally:
+    # Always runs, regardless of outcome
+```
+
+You must include one or both of `except` and `finally`. The `else` clause is
+optional.
+
+### How each clause works
+
+- `try`: Contains code that might raise an error. If no error occurs, the
+  entire block executes. If an error occurs, execution stops at the `raise`
+  point and continues with the `except` clause (if present) or the `finally`
+  clause.
+
+- `except`: Runs only when an error occurs in the `try` block. If you
+  provide a variable name (`except as e:`), the error is bound to that variable.
+  A `try` block can have several `except` clauses that each catch a different
+  error type, as described in
+  [Handle multiple error types](#handle-multiple-error-types).
+
+  Mojo also accepts a legacy version of the `except` clause, written
+  `except e:`. For more information, see
+  [Legacy `except` syntax](#legacy-except-syntax).
+
+- `else`: Runs only when no error occurs in the `try` block. The `else`
+  clause is *skipped* if the `try` clause exits via `continue`, `break`, or
+  `return`.
+
+- `finally`: Runs after the `try` and any `except` or `else` clause,
+  regardless of outcome. It executes even if another clause exits via
+  `continue`, `break`, `return`, or by raising a new error. Use `finally` to
+  release resources (such as file handles) that must be cleaned up regardless
+  of whether an error occurred.
+
+### Example
+
+The following example demonstrates all four clauses. The `process_record()`
+function raises `Error` for different conditions, and the caller loops over
+a list of IDs to exercise each clause:
+
+```mojo title="handle_error.mojo"
+def process_record(id: Int) raises -> String:
+    if id < 0:
+        raise Error("invalid record ID: must be non-negative")
+    if id > 999:
+        raise Error("record not found")
+    return String("record_", id)
+
+
+def main():
+    try:
+        for id in [5, 0, 1001, -3, 42]:
+            var result: String
+            try:
+                print()
+                print("try     => id:", id)
+                if id == 0:
+                    continue
+                result = process_record(id)
+            except as e:
+                if "invalid" in String(e):
+                    print("except  => fatal:", e)
+                    raise e
+                print("except  => handled:", e)
+            else:
+                print("else    => success:", result)
+            finally:
+                print("finally => done with id:", id)
+    except as e:
+        print("\nre-raised error:", e)
+```
+
+```output
+
+try     => id: 5
+else    => success: record_5
+finally => done with id: 5
+
+try     => id: 0
+finally => done with id: 0
+
+try     => id: 1001
+except  => handled: record not found
+finally => done with id: 1001
+
+try     => id: -3
+except  => fatal: invalid record ID: must be non-negative
+finally => done with id: -3
+
+re-raised error: invalid record ID: must be non-negative
+```
+
+Notice:
+
+- When `id` is 5: `process_record()` succeeds, so `else` runs, then `finally`.
+- When `id` is 0: `continue` exits the `try` block, skipping both `except`
+  and `else`. Only `finally` runs.
+- When `id` is 1001: `process_record()` raises an error. The `except` clause
+  handles it and execution continues with the next iteration.
+- When `id` is -3: `process_record()` raises an "invalid" error. The `except`
+  clause re-raises it, so it propagates to the outer `try`/`except`. The
+  `finally` clause still runs before the error propagates. Because the re-raise
+  exits the loop, `id` 42 is never processed.
+
+### Re-raise an error
+
+To re-raise a caught error, pass it to `raise`:
+
+```mojo
+try:
+    var result = process_record(-1)
+    print(result)
+except as e:
+    print("Logging error:", e)
+    raise e  # re-raise
+```
+
+You can also raise a different error from within an `except` clause.
+
+Re-raising copies the error, which is cheap because both its message and its
+optional stack trace are reference counted. To avoid the copy, transfer the
+error with the
+[transfer sigil](/docs/manual/values/#transferring-values):
+`raise e^`. A [custom error type](#typed-errors) that doesn't conform to
+[`ImplicitlyCopyable`](/docs/std/traits/copyable/ImplicitlyCopyable/) requires
+the transfer sigil to re-raise.
+
+### Legacy `except` syntax
+
+Mojo supports a legacy form of the `except` clause, `except e:` where `e` is
+*not* a type name. This acts like `except as e:`: the compiler infers the error
+type from the `try` block and binds the error to `e`:
+
+```mojo
+except e:
+    print("Other error: ", e)
+```
+
+This is distinct from `except TypeName:`, which handles a specific error type,
+as described in [Handle multiple error types](#handle-multiple-error-types).
+
+## Typed errors
+
+Each function can declare at most one error type. For code that needs more than
+a string message (like standard library APIs, GPU abstractions, or situations
+where callers need structured error data), Mojo lets you define custom error
+types. You can use any Mojo type as an error type, including structs, enums, and
+unions.
+
+### Define a custom error type
+
+In Mojo, any type can serve as an error type. No special base class or trait
+is required. However, every error should implement the
+[`Writable`](/docs/std/format/Writable/) trait so the error
+produces a readable message when printed or when the program terminates with an
+unhandled error:
+
+```mojo
+@fieldwise_init
+struct ValidationError(Copyable, Writable):
+    var field: String
+    var reason: String
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("ValidationError(", self.field, "): ", self.reason)
+```
+
+The [`@fieldwise_init`](/docs/reference/decorators/fieldwise-init/) decorator
+generates an `__init__()` method with an argument for each field, so you
+can construct errors like `ValidationError("username", "too short")` or with
+keyword arguments like `ValidationError(field="username", reason="too short")`.
+
+:::note
+
+Typed errors work on GPUs and embedded targets as long as you avoid
+heap-allocated types like `String`. For more on GPU programming, see
+[GPU fundamentals](https://max.modular.com/gpu/fundamentals/).
+
+:::
+
+### Raise a typed error
+
+To declare that a function can raise a typed error, add `raises YourErrorType`
+to its signature:
+
+```mojo
+def validate_username(username: String) raises ValidationError -> String:
+    """Validates a username."""
+    if username.byte_length() == 0:
+        raise ValidationError(field="username", reason="cannot be empty")
+    if username.count_codepoints() < 3:
+        raise ValidationError(
+            field="username", reason="must be at least 3 characters"
+        )
+    return username
+```
+
+Mojo functions are non-raising by default. Including `raises` (with or without a
+type) makes it a raising function. Each function can declare at most one error
+type. The compiler enforces this: every error the function body can raise must
+either be the declared type or implicitly convert to it. Otherwise, the program
+won't compile. This includes errors raised by functions called outside of a
+`try` block.
+
+If a non-raising function calls a raising function, it must handle the error
+locally:
+
+```mojo
+# This doesn't compile: validate_username() can raise
+def process_name(name: String):
+    print(validate_username(name))
+
+# This compiles: the error is handled
+def process_name_safe(name: String):
+    try:
+        print(validate_username(name))
+    except as e:
+        print("Invalid:", e)
+```
+
+### Handle a typed error
+
+Use `try`/`except` to catch a typed error. The compiler automatically infers the
+error type from the function being called, so `except as e:` gives you a fully
+typed error value, with no casting required:
+
+```mojo
+try:
+    var name = validate_username("")
+    print(name)
+except as e:
+    # e is a ValidationError: access fields directly
+    print("Error in field '" + e.field + "': " + e.reason)
+```
+
+Which produces this output:
+
+```output
+Error in field 'username': cannot be empty
+```
+
+If the `try` body can produce more than one type of error, you should use
+multiple `except` clauses, as described in
+[Handle multiple error types](#handle-multiple-error-types).
+
+:::note
+
+If your error type implements the [`Writable`](/docs/std/format/Writable/)
+trait, you can also pass `e` directly to `print()`:
+
+```mojo
+except as e:
+    print(e)  # calls ValidationError.write_to()
+```
+
+Which produces this output:
+
+```output
+ValidationError(username): cannot be empty
+```
+
+:::
+
+### Handle multiple error types
+
+When a `try` block calls functions that raise different error types, give it
+one `except` clause for each type. Name the type after `except` and bind the
+error with `as`:
+
+```mojo
+from std.io import IOError
+
+def load_profile(username: String, path: String):
+    try:
+        var name = validate_username(username)
+        var file = open(path, "r")
+        print("Loading profile for", name)
+        file^.close()
+    except ValidationError as e:
+        print("Invalid", e.field + ":", e.reason)
+    except IOError as e:
+        print("Can't open profile:", e)
+```
+
+If you don't need the error value, you can omit `as e` when the type is a
+bare struct name. For type aliases, type parameters, or qualified or
+parameterized types, keep an explicit binding, such as `except Int64 as e:`.
+Without it, the clause may be interpreted as a legacy binding rather than a
+typed handler.
+
+Each clause gets the error with its own type, so `e.field` works in the first
+clause. Mojo runs the first clause that matches the raised error. A clause
+matches when the raised error is the clause's type or implicitly converts to
+it. Calling `load_profile("", "profile.txt")` produces this output:
+
+```output
+Invalid username: cannot be empty
+```
+
+When a `try` statement has `except` clauses, they must handle every error type
+that the `try` block can generate. A missing clause generates a compile-time
+error. For example, if you delete the `except IOError` clause from the above
+example, you get an error:
+
+```output
+error: unhandled error types in try body: 'IOError'
+```
+
+This rule applies even if the enclosing function is declared `raises`: a `try`
+statement with `except` clauses must handle all errors that its body can
+generate. Mojo doesn't pass unmatched errors to the caller automatically. To
+pass an error on to the caller, re-raise the error from the `except` clause. A
+bare `raise` in an `except` clause re-raises the caught error:
+
+```mojo no-test
+try:
+    # ...
+except ValidationError as e:
+    print("Invalid", e.field + ":", e.reason)
+except IOError:
+    raise
+```
+
+A final `except` clause with no type matches any errors
+not handled by previous clauses. For example:
+
+```mojo no-test
+try:
+    # ...
+except ValidationError as e:
+    print("Invalid", e.field + ":", e.reason)
+except as e:
+    print("Other error:", e)
+```
+
+Because Mojo runs the first clause that matches, order your clauses from most
+specific to least specific. If an earlier clause already catches every error
+that a later clause could catch, the later clause can never run, and the
+compiler warns that the later clause is unreachable. For example, placing
+`except as e:` before `except ValidationError as e:` makes the `ValidationError`
+clause unreachable, because the clause with no type catches every remaining
+error.
+
+### Error conversions
+
+If an error type can be implicitly converted to the type required
+by an `except` clause, Mojo considers it a match and converts the error.
+
+If several error types remain unmatched and the only remaining clause is an
+`except as e:` clause, Mojo attempts to find a common error type that all of the
+other error types implicitly convert to. If it can't find a common type, but all
+of the types are `Writable`, it uses `Error` as the common type. For more
+details and an example, see [Mixed error types in a single `except`
+clause](#mixed-error-types-in-a-single-except-clause).
+
+## Represent multiple error conditions
+
+Each function can declare only one error type in its `raises` clause. When
+a function can fail in multiple distinct ways, you need to represent those
+conditions within a single type. Mojo offers two approaches:
+
+- Enumerated error types: An enumeration (`enum`) is simple and efficient
+  when you only need to distinguish between conditions.
+- Union error types: A union lets each condition carry different data.
+
+### Enumerated error types
+
+An enum declares each error condition as a named case. Use the `enum` keyword
+to declare one. An enum case doesn't carry any data:
+
+```mojo
+enum FileError(Equatable, ImplicitlyCopyable, Writable):
+    case not_found
+    case permission_denied
+    case already_exists
+```
+
+Raise a case by name. Because the function's error type is `FileError`, you can
+leave out the type name and write `.not_found` instead of
+`FileError.not_found`:
+
+```mojo
+def open_file(path: String) raises FileError -> String:
+    if not path:
+        raise .not_found
+    if path == "/secret":
+        raise .permission_denied
+    if path == "/existing":
+        raise .already_exists
+    return "Contents of " + path
+```
+
+In the handler, use a `match` statement to select a course of action for each
+case:
+
+```mojo
+try:
+    print(open_file("/secret"))
+except as e:
+    match e:
+        case .not_found:
+            print("Not found:", e)
+        case .permission_denied:
+            print("Permission denied:", e)
+        case .already_exists:
+            print("Already exists:", e)
+```
+
+Which produces this output:
+
+```output
+Permission denied: FileError.permission_denied
+```
+
+The enum's default `Writable` implementation writes the type and case name.
+
+### Union error types
+
+When each error condition needs to carry different data, use a union instead of
+an enum. Declare it with the `union` keyword. Each case of a union carries a
+payload, written in parentheses after the case name. In this example, each
+payload is a separate error struct:
+
+```mojo title="union_errors.mojo"
+@fieldwise_init
+struct NotFoundError(Copyable, Writable):
+    var path: String
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("file not found: ", self.path)
+
+@fieldwise_init
+struct PermissionError(Copyable, Writable):
+    var path: String
+    var required_role: String
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write(
+            "permission denied on ",
+            self.path,
+            " (requires ",
+            self.required_role,
+            ")",
+        )
+
+union FileError(Copyable, Writable):
+    case not_found(NotFoundError)
+    case permission_denied(PermissionError)
+```
+
+To raise a union case, pass its payload to the case:
+
+```mojo
+def open_file(path: String) raises FileError -> String:
+    if not path:
+        raise .not_found(NotFoundError(""))
+    if path == "/secret":
+        raise .permission_denied(PermissionError("/secret", "admin"))
+    return "Contents of " + path
+```
+
+In the handler, each `match` case binds the payload to a name, with its full
+type:
+
+```mojo
+try:
+    print(open_file("/secret"))
+except as e:
+    match e:
+        case .not_found(err):
+            print("Not found:", err)
+        case .permission_denied(err):
+            print("Access denied:", err)
+```
+
+```output
+Access denied: permission denied on /secret (requires admin)
+```
+
+Typed `except` clauses and unions work together. A function that calls APIs
+with different error types can catch each type and raise it again as a case of
+its own union:
+
+```mojo
+from std.io import IOError
+from std.simd import TryCastSIMDError
+
+union LoadError(Copyable, Writable):
+    case io(IOError)
+    case cast(TryCastSIMDError)
+
+def load_setting(path: String, value: Int) raises LoadError -> UInt8:
+    try:
+        var file = open(path, "r")
+        file^.close()
+        return Int64(value).try_cast[.uint8]()
+    except IOError as e:
+        raise .io(e^)
+    except TryCastSIMDError as e:
+        raise .cast(e)
+```
+
+Its callers then handle one error type, and use `match` to select a course of
+action:
+
+```mojo
+try:
+    print("Setting:", load_setting(path, value))
+except as e:
+    match e:
+        case .io(err):
+            print("I/O error:", err)
+        case .cast(err):
+            print("Bad value:", err)
+```
+
+With a `value` of 300, which doesn't fit in a `UInt8`, this produces:
+
+```output
+Bad value: out of range integral type conversion attempted
+```
+
+Use a union when each condition carries different fields (like the `path`
+field in `NotFoundError`, and the `path` and `required_role` fields in
+`PermissionError`). Use an
+[enum](#enumerated-error-types) when you only need to distinguish between
+conditions without carrying different data per condition.
+
+## The `Never` type
+
+`Never` is a type with no initializers. It can't be instantiated. This makes
+it useful in error-handling signatures to express two opposite guarantees:
+
+- `raises YourErrorType -> Never`: The function *always* raises and never
+  returns a value. This is useful for functions like `panic()` that
+  unconditionally signal an error.
+- `raises Never -> ReturnType`: The function *never* raises and always
+  returns a value. This is equivalent to omitting `raises` entirely.
+
+### Functions that always raise
+
+A function with `-> Never` as its return type must never terminate with a
+`return` statement. It must raise on every code path (or loop infinitely).
+Because `Never` can substitute for any type, the compiler allows using such a
+function in place of a return value:
+
+```mojo
+# Always raises, never returns
+def panic(msg: String) raises -> Never:
+    raise Error(msg)
+
+def get_value_or_panic(maybe: Optional[Int]) raises -> Int:
+    if case .some(value) = maybe:
+        return value
+    # Never substitutes for Int in this branch
+    panic("value is missing")
+```
+
+### Functions that never raise
+
+A function with `raises Never` guarantees at compile time that it never raises.
+This is equivalent to writing a plain non-raising function:
+
+```mojo no-test
+# These two signatures are equivalent:
+def safe_add(a: Int, b: Int) raises Never -> Int:
+    return a + b
+
+def safe_add(a: Int, b: Int) -> Int:
+    return a + b
+```
+
+This equivalency is especially useful in combination with
+[parametric raises](#parametric-raises), where the compiler infers
+`raises Never` when a function argument doesn't raise.
+
+## Parametric raises
+
+You can write
+[parameterized functions](/docs/manual/parameters/#parameters-and-generics) that
+propagate the error type from a function argument to the caller. This uses a
+compile-time parameter for the error type:
+
+```mojo
+def run_action[
+    ErrorType: AnyType
+](action: def() thin raises ErrorType -> Int) raises ErrorType -> Int:
+    return action()
+```
+
+The function type uses `thin` because `action` is a noncapturing function
+value.
+
+The `ErrorType` parameter is inferred from the function you pass in. If the
+function raises `NetworkError`, then `run_action()` raises `NetworkError`. If
+the function raises `ParseError`, then `run_action()` raises `ParseError`:
+
+```mojo
+@fieldwise_init
+struct NetworkError(Copyable, Writable):
+    var code: Int
+
+@fieldwise_init
+struct ParseError(Copyable, Writable):
+    var position: Int
+
+def fetch_data() raises NetworkError -> Int:
+    raise NetworkError(code=404)
+
+def parse_config() raises ParseError -> Int:
+    raise ParseError(position=42)
+```
+
+Each call infers a different error type:
+
+```mojo
+# ErrorType inferred as NetworkError
+try:
+    _ = run_action(fetch_data)
+except as e:
+    print("Network failure:", e)
+
+# ErrorType inferred as ParseError
+try:
+    _ = run_action(parse_config)
+except as e:
+    print("Parse failure:", e)
+```
+
+If the function argument doesn't raise at all, the compiler infers `Never` as
+the error type. This means `run_action()` itself becomes non-raising, and no
+`try` block is needed:
+
+```mojo
+def get_value() -> Int:
+    return 99
+```
+
+Calling `run_action()` with this function doesn't require a `try` block:
+
+```mojo
+# ErrorType inferred as Never: no try block needed
+var result = run_action(get_value)
+print("Got value:", result)
+```
+
+Which produces this output:
+
+```output
+Got value: 99
+```
+
+## Typed errors and `Error` interaction
+
+Most codebases contain a mix of functions that raise, don't raise, or
+raise typed errors. This section covers how the styles interact and how
+to work with them effectively.
+
+### Wrap errors at API boundaries
+
+Each function declares one error type. To pass on an error that doesn't
+implicitly convert to that type, catch it and raise your own type:
+
+```mojo
+def validate_with_error(value: Int) raises -> Int:
+    if value < 0:
+        raise "value cannot be negative"
+    return value
+
+def wrapped_validate(value: Int) raises ValidationError -> Int:
+    try:
+        return validate_with_error(value)
+    except as e:
+        raise ValidationError(field="value", reason=String(e))
+```
+
+### Avoid bare `raises` with typed errors
+
+Using bare `raises` (without a type) on a function that calls typed-error
+functions causes *type erasure*: the compiler forgets the specific error type,
+even though the runtime preserves the error's identity:
+
+```mojo
+def validate_typed(value: Int) raises ValidationError -> Int:
+    if value < 0:
+        raise ValidationError(field="value", reason="cannot be negative")
+    return value
+
+# Anti-pattern: bare raises erases type info at compile time
+def validate_bare_raises(value: Int) raises -> Int:
+    return validate_typed(value)
+```
+
+The caller of `validate_bare_raises()` receives an `Error`, not a
+`ValidationError`:
+
+```mojo
+try:
+    _ = validate_bare_raises(-5)
+except as e:
+    # e is typed as Error: no field access available
+    # e.field would not compile here
+    print(e)
+```
+
+```output
+ValidationError(value): cannot be negative
+```
+
+The error message still shows `ValidationError` because the runtime preserves
+the original error's [`Writable`](/docs/std/format/Writable/) output. But the
+compiler sees only `Error`, so you lose access to structured fields. Always use
+`raises YourErrorType` to maintain type safety.
+
+Type erasure only affects *uncaught* errors that propagate through a bare
+`raises` function. If you catch the typed error locally, the error has the type
+that the `except` clause specifies. An `except` clause with no type gets the
+inferred common error type.
+
+### Mixed error types in a single `except` clause
+
+When a single `except as e` clause handles multiple types of errors, Mojo
+attempts to find a common error type that all of the errors can be implicitly
+converted to. It compares the raised types in pairs, in source order. When one
+type of a pair implicitly converts to the other, the merged type is the type it
+converts to.
+
+For example, in the following snippet, the `try` block can generate one of three
+errors: `A`, `B`, or `C`. Both `A` and `C` implicitly convert to `B`:
+
+```mojo
+@fieldwise_init
+struct A(Writable):
+    var msg: String
+
+@fieldwise_init
+struct B(Writable):
+    var msg: String
+
+    @implicit
+    def __init__(out self, from_a: A):
+        self.msg = String(t"converted from A: {from_a.msg}")
+
+    @implicit
+    def __init__(out self, from_c: C):
+        self.msg = String(t"converted from C: {from_c.msg}")
+
+@fieldwise_init
+struct C(Writable):
+    var msg: String
+
+def raises_a() raises A:
+    pass
+
+def raises_b() raises B:
+    pass
+
+def raises_c() raises C:
+    raise C("raises_c failed.")
+
+def common_error_type():
+    try:
+        raises_a()  # can raise A
+        raises_b()  # can raise B
+        raises_c()  # raises C
+    except as e:  # type_of(e) is B
+        print(e)  # B(msg=converted from C: raises_c failed.)
+```
+
+Mojo goes through the following process to determine the error type:
+
+1. Compares `A` and `B` and determines `A` implicitly converts to `B`.
+
+2. Compares the merged type, `B`, with the next type, `C`. `C` also
+   implicitly converts to `B`, so `B` is chosen as the common error type.
+
+Since `B` is the common error type, Mojo infers it as the type for `e` and
+any raised values are converted to `B`.
+
+If Mojo can't find a common type, the clause receives an `Error`, which works as
+long as each raised type converts to `Error` (every `Writable` type does). In
+the following example, neither `A` nor `C` converts to the other type, but both
+are `Writable`, so `Error` is the common type:
+
+```mojo
+def mixed():
+    try:
+        raises_a()
+        raises_c()
+    except as e:
+        # e is typed as Error: no field access available
+        print(e)
+```
+
+```output
+C(msg=raises_c failed.)
+```
+
+As with [bare `raises`](#avoid-bare-raises-with-typed-errors), the message keeps
+the original error's output, but you lose access to its fields. To keep them,
+use a typed `except` clause for each type as described in
+[Handle multiple error types](#handle-multiple-error-types).
+
+### Recommendations for mixed codebases
+
+When working with both `Error` and typed errors:
+
+- Use `raises YourErrorType`: Always specify the error type in function
+  signatures. Bare `raises` discards type information.
+- Use typed `except` clauses: When a `try` block calls functions with
+  different error types, add an `except` clause for each type whose fields you
+  need, and end with an `except` clause with no type for the rest.
+
+:::note
+
+For a complete working example of these interaction patterns, see
+[`error_interaction.mojo`](https://github.com/modular/modular/blob/main/Mojo/docs/site/code/manual/errors/index/error_interaction.mojo).
+
+:::
+
+## Enable stack trace generation for errors
+
+Because Mojo represents errors as alternate return values rather than
+stack-unwinding exceptions, stack trace collection isn't automatic. Collecting
+a stack trace requires heap allocation and adds runtime overhead, so it's
+disabled by default to keep error handling lightweight.
+
+:::important
+
+Stack traces are a feature of the built-in `Error` type only. Typed errors
+currently don't capture stack traces because the trace is collected inside
+`Error.__init__()`, and custom error structs have no equivalent method that
+collects the trace. The examples in this section all use `Error` intentionally.
+
+:::
+
+Mojo generates a stack trace when your program hits a segmentation fault.
+However, by default Mojo *doesn't* generate a stack trace when your program
+raises an error, to avoid the additional runtime overhead. To enable stack
+traces for raised errors, set the `MODULAR_DEBUG` environment variable to
+`stack-trace-on-error`, as shown in the examples below.
+
+Keep in mind that when you compile your program with
+[`mojo build`](/docs/cli/build/), the compiler optimizes and strips symbols by
+default, so often your stack trace won't be very useful.
+
+Consider this program:
+
+```mojo title="stacktrace_error.mojo"
+def func2() raises -> None:
+    raise Error("Intentional error")
+
+
+def func1() raises -> None:
+    func2()
+
+
+def main() raises:
+    func1()
+```
+
+If you compile the program with default settings and run it with the
+environment variable set, you'll see a stack trace without symbols:
+
+```sh
+mojo build stacktrace_error.mojo
+```
+
+```sh
+MODULAR_DEBUG=stack-trace-on-error ./stacktrace_error
+```
+
+```output
+#0 0x... llvm::sys::PrintStackTrace(llvm::raw_ostream&, int)
+#1 0x... KGEN_CompilerRT_GetStackTrace
+#2 0x... main (./stacktrace_error+...)
+
+Unhandled exception caught during execution: Intentional error
+```
+
+To generate a more useful stack trace, compile the program with
+`--debug-level full` (or `-g`) to include debug symbols:
+
+```sh
+mojo build --debug-level full stacktrace_error.mojo
+```
+
+```sh
+MODULAR_DEBUG=stack-trace-on-error ./stacktrace_error
+```
+
+```output
+#0 0x... llvm::sys::PrintStackTrace(llvm::raw_ostream&, int)
+#1 0x... KGEN_CompilerRT_GetStackTrace
+#2 0x... Error.__init__[...](...) .../builtin/error.mojo:159:38
+#3 0x... stacktrace_error::func2() stacktrace_error.mojo:14:16
+#4 0x... stacktrace_error::func1() stacktrace_error.mojo:18:10
+#5 0x... stacktrace_error::main() stacktrace_error.mojo:22:10
+#6 0x... __wrap_and_execute_raising_main[...](...) .../builtin/_startup.mojo:88:18
+#7 0x... main .../builtin/_startup.mojo:103:4
+
+Unhandled exception caught during execution: Intentional error
+```
+
+With debug symbols, the trace shows the function call chain and source
+locations: `main()` → `func1()` → `func2()` → `Error.__init__()`.
+
+:::note
+
+Running your program directly with [`mojo run`](/docs/cli/run/) or
+`mojo` doesn't include debug symbols in the stack trace, even with
+`--debug-level full`. Use `mojo build` with `-g` and run the compiled binary
+for symbolicated stack traces.
+
+:::
+
+### Capture a stack trace programmatically
+
+You can bind the `Error` instance to a variable in the `except` clause and
+call its
+[`get_stack_trace()`](/docs/std/builtin/error/Error/#get_stack_trace) method
+to get the stack trace as an `Optional[String]`. The method returns `None` if
+stack trace collection was disabled or unavailable:
+
+```mojo title="stacktrace_error_capture.mojo"
+def func2() raises -> None:
+    raise Error("Intentional error")
+
+
+def func1() raises -> None:
+    func2()
+
+
+def main():
+    try:
+        func1()
+    except as e:
+        print(e)
+        print("-" * 20)
+        var stack_trace = e.get_stack_trace()
+        if case .some(trace) = stack_trace:
+            print(trace)
+        else:
+            print("No stack trace available")
+```
+
+When you compile with debug symbols and run with stack trace generation enabled:
+
+```sh
+mojo build --debug-level full stacktrace_error_capture.mojo
+```
+
+```sh
+MODULAR_DEBUG=stack-trace-on-error ./stacktrace_error_capture
+```
+
+```output
+Intentional error
+--------------------
+#0 0x... llvm::sys::PrintStackTrace(llvm::raw_ostream&, int)
+#1 0x... KGEN_CompilerRT_GetStackTrace
+#2 0x... Error.__init__[...](...) .../builtin/error.mojo:159:38
+#3 0x... stacktrace_error_capture::func2() stacktrace_error_capture.mojo:14:16
+#4 0x... stacktrace_error_capture::func1() stacktrace_error_capture.mojo:18:10
+#5 0x... stacktrace_error_capture::main() stacktrace_error_capture.mojo:23:14
+#6 0x... __wrap_and_execute_raising_main[...](...) .../builtin/_startup.mojo:88:18
+#7 0x... main .../builtin/_startup.mojo:103:4
+```
+
+Without enabling stack trace generation, the output is:
+
+```output
+Intentional error
+--------------------
+No stack trace available
+```

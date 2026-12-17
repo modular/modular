@@ -33,24 +33,24 @@ func.func @module_load_multiline(%ctx : !mgp.context, %ch0 : !mef.chain) -> !mef
 // mgp.buffer.constant.external
 //
 // CHECK-LABEL: @buffer_constant_external
-func.func @buffer_constant_external(%ch: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">) -> (!mgp.buffer, !mgp.buffer) {
+func.func @buffer_constant_external(%ch: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry) -> (!mgp.buffer, !mgp.buffer) {
   // CHECK: %{{.*}} = mgp.string.create "foo"
-  // CHECK: %{{.*}} = mgp.buffer.constant.external %{{.*}},  %{{.*}}[%{{.*}}, 16384, align 16] : !mgp.opaque<"weights_registry">, !mgp.opaque<"mojo_string"> -> !mgp.buffer
-  %name1 = mgp.string.create "foo" : !mgp.opaque<"mojo_string">
-  %buf1 = mgp.buffer.constant.external %ch, %weights[%name1, 16384, align 16] : !mgp.opaque<"weights_registry">, !mgp.opaque<"mojo_string"> -> !mgp.buffer
+  // CHECK: %{{.*}} = mgp.buffer.constant.external %{{.*}},  %{{.*}}[%{{.*}}, 16384, align 16] : !mgp.weights_registry, !mgp.string -> !mgp.buffer
+  %name1 = mgp.string.create "foo" : !mgp.string
+  %buf1 = mgp.buffer.constant.external %ch, %weights[%name1, 16384, align 16] : !mgp.weights_registry, !mgp.string -> !mgp.buffer
   // CHECK: %{{.*}} = mgp.string.create "bar"
-  // CHECK: %{{.*}} = mgp.buffer.constant.external %{{.*}},  %{{.*}}[%{{.*}}, 16384, align 16] : !mgp.opaque<"weights_registry">, !mgp.opaque<"mojo_string"> -> !mgp.buffer
-  %name2 = mgp.string.create "bar" : !mgp.opaque<"mojo_string">
-  %buf2 = mgp.buffer.constant.external %ch, %weights[%name2, 16384, align 16] : !mgp.opaque<"weights_registry">, !mgp.opaque<"mojo_string"> -> !mgp.buffer
+  // CHECK: %{{.*}} = mgp.buffer.constant.external %{{.*}},  %{{.*}}[%{{.*}}, 16384, align 16] : !mgp.weights_registry, !mgp.string -> !mgp.buffer
+  %name2 = mgp.string.create "bar" : !mgp.string
+  %buf2 = mgp.buffer.constant.external %ch, %weights[%name2, 16384, align 16] : !mgp.weights_registry, !mgp.string -> !mgp.buffer
   mef.output %buf1, %buf2 : !mgp.buffer, !mgp.buffer
 }
 
 // CHECK-LABEL: @buffer_constant_mutable
-func.func @buffer_constant_mutable(%ch: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">) -> !mgp.buffer {
+func.func @buffer_constant_mutable(%ch: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry) -> !mgp.buffer {
   // CHECK: %{{.*}} = mgp.string.create "foo"
-  // CHECK: %{{.*}} = mgp.buffer.constant.external %{{.*}},  %{{.*}}[%{{.*}}, 16384, align 16 has_alias true] : !mgp.opaque<"weights_registry">, !mgp.opaque<"mojo_string"> -> !mgp.buffer
-  %name = mgp.string.create "foo" : !mgp.opaque<"mojo_string">
-  %buf = mgp.buffer.constant.external %ch, %weights[%name, 16384, align 16 has_alias true] : !mgp.opaque<"weights_registry">, !mgp.opaque<"mojo_string"> -> !mgp.buffer
+  // CHECK: %{{.*}} = mgp.buffer.constant.external %{{.*}},  %{{.*}}[%{{.*}}, 16384, align 16 has_alias true] : !mgp.weights_registry, !mgp.string -> !mgp.buffer
+  %name = mgp.string.create "foo" : !mgp.string
+  %buf = mgp.buffer.constant.external %ch, %weights[%name, 16384, align 16 has_alias true] : !mgp.weights_registry, !mgp.string -> !mgp.buffer
   mef.output %buf : !mgp.buffer
 }
 

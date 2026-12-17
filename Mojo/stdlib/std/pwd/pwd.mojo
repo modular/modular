@@ -21,6 +21,7 @@ Constraints:
     Available on Linux and macOS only.
 """
 
+from std.ffi import CStringSpan
 from std.sys import CompilationTarget
 
 # ===----------------------------------------------------------------------=== #
@@ -66,8 +67,19 @@ struct Passwd(Copyable, Writable):
         writer.write("')")
 
 
+def _string_or_empty(
+    var field: Optional[CStringSpan[ImmUntrackedOrigin]],
+) -> String:
+    # `Passwd` has no way to spell a null field, so it reads as empty.
+    return field^.map(
+        lambda (var s: CStringSpan[ImmUntrackedOrigin]) -> String: String(
+            StringSpan(unsafe_from_utf8=s)
+        )
+    ).or_else(String())
+
+
 def getpwuid(uid: Int) raises -> Passwd:
-    """Retrieve the password database entry for a given user ID.
+    """Retrieves the password database entry for a given user ID.
 
     Args:
         uid: The user ID for which to retrieve the password database entry.

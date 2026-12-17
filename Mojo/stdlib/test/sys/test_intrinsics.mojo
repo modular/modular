@@ -14,6 +14,8 @@
 from std.math import gcd
 from std.sys import (
     compressed_store,
+    inlined_assembly,
+    llvm_intrinsic,
     masked_load,
     masked_store,
     strided_load,
@@ -21,7 +23,7 @@ from std.sys import (
 )
 from std.sys.intrinsics import assume, likely, unlikely
 
-from std.testing import assert_equal
+from std.testing import assert_equal, assert_false, assert_true
 from std.testing import TestSuite
 
 comptime F32x4 = SIMD[.float32, 4]
@@ -135,6 +137,42 @@ def test_likely_unlikely() raises:
 
 def test_assume() raises:
     assume(True)
+
+
+struct SumWithOverflow(Movable, RegisterPassable):
+    """A move-only result type for `llvm.sadd.with.overflow`."""
+
+    var sum: Int64
+    var overflow: Bool
+
+
+def test_llvm_intrinsic_move_only_result() raises:
+    var no_overflow = llvm_intrinsic[
+        "llvm.sadd.with.overflow", SumWithOverflow, has_side_effect=False
+    ](Int64(1), Int64(2))
+    assert_equal(no_overflow.sum, 3)
+    assert_false(no_overflow.overflow)
+
+    var overflow = llvm_intrinsic[
+        "llvm.sadd.with.overflow", SumWithOverflow, has_side_effect=False
+    ](Int64.max, Int64(1))
+    assert_true(overflow.overflow)
+
+
+struct IntPair(Movable, RegisterPassable):
+    """A move-only result type for an assembly block with two outputs."""
+
+    var first: Int64
+    var second: Int64
+
+
+def test_inlined_assembly_move_only_result() raises:
+    # The empty block ties each output to an input, so it works on any target.
+    var pair = inlined_assembly[
+        "", IntPair, constraints="=r,=r,0,1", has_side_effect=False
+    ](Int64(3), Int64(4))
+    assert_equal(pair.first, 3)
+    assert_equal(pair.second, 4)
 
 
 def main() raises:

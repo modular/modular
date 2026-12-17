@@ -291,9 +291,9 @@ struct Deque[ElementType: Movable](
         for i in range(len(self)):
             var offset = self._physical_index(self._head + i)
             deinit_func(
-                __get_address_as_owned_value(
-                    (self._data.unsafe_offset(offset))._get_kgen_pointer()
-                )
+                __unsafe_assume_referent_lifetime[
+                    __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+                ]((self._data.unsafe_offset(offset))._mlir_value)
             )
         self^._unsafe_assume_destroyed_and_deallocate()
 
@@ -302,30 +302,30 @@ struct Deque[ElementType: Movable](
     # ===-------------------------------------------------------------------===#
 
     def __add__(
-        self, other: Self
+        self, rhs: Self
     ) -> Self where conforms_to(Self.ElementType, Copyable & Deinitable):
         """Concatenates self with other and returns the result as a new deque.
 
         Args:
-            other: Deque whose elements will be appended to the elements of self.
+            rhs: Deque whose elements will be appended to the elements of self.
 
         Returns:
             The newly created deque with the properties of `self`.
         """
         var new = self.copy()
-        for element in other:
+        for element in rhs:
             new.append(element.copy())
         return new^
 
     def __iadd__(
-        mut self, other: Self
+        mut self, rhs: Self
     ) where conforms_to(Self.ElementType, Copyable & Deinitable):
         """Appends the elements of other deque into self.
 
         Args:
-            other: Deque whose elements will be appended to self.
+            rhs: Deque whose elements will be appended to self.
         """
-        for element in other:
+        for element in rhs:
             self.append(element.copy())
 
     def __mul__(
@@ -410,7 +410,7 @@ struct Deque[ElementType: Movable](
     def __contains__(
         self, value: Self.ElementType
     ) -> Bool where conforms_to(Self.ElementType, Equatable):
-        """Verify if a given value is present in the deque.
+        """Verifies if a given value is present in the deque.
 
         Args:
             value: The value to find.
@@ -463,7 +463,7 @@ struct Deque[ElementType: Movable](
         origin_of(self),
         False,
     ] where conforms_to(Self.ElementType, Copyable & Deinitable):
-        """Iterate backwards over the deque, returning the references.
+        """Iterates backwards over the deque, returning the references.
 
         Returns:
             A reversed iterator of the references to the deque elements.
@@ -586,7 +586,7 @@ struct Deque[ElementType: Movable](
 
     @__unsafe_nested_origins_read_only
     def append(
-        mut self, var value: Self.ElementType
+        mut self, var value: Self.ElementType, /
     ) where conforms_to(Self.ElementType, Deinitable):
         """Appends a value to the right side of the deque.
 
@@ -610,7 +610,7 @@ struct Deque[ElementType: Movable](
 
     @__unsafe_nested_origins_read_only
     def appendleft(
-        mut self, var value: Self.ElementType
+        mut self, var value: Self.ElementType, /
     ) where conforms_to(Self.ElementType, Deinitable):
         """Appends a value to the left side of the deque.
 
@@ -655,7 +655,7 @@ struct Deque[ElementType: Movable](
         self._tail = 0
 
     def count(
-        self, value: Self.ElementType
+        self, value: Self.ElementType, /
     ) -> Int where conforms_to(Self.ElementType, Equatable):
         """Counts the number of occurrences of a `value` in the deque.
 
@@ -862,7 +862,7 @@ struct Deque[ElementType: Movable](
     def peek(
         self,
     ) raises -> Self.ElementType where conforms_to(Self.ElementType, Copyable):
-        """Inspect the last (rightmost) element of the deque without removing it.
+        """Inspects the last (rightmost) element of the deque without removing it.
 
         Returns:
             The last (rightmost) element of the deque.
@@ -880,7 +880,7 @@ struct Deque[ElementType: Movable](
     def peekleft(
         self,
     ) raises -> Self.ElementType where conforms_to(Self.ElementType, Copyable):
-        """Inspect the first (leftmost) element of the deque without removing it.
+        """Inspects the first (leftmost) element of the deque without removing it.
 
         Returns:
             The first (leftmost) element of the deque.

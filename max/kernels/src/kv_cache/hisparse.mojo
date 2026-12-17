@@ -143,7 +143,7 @@ def _hash_insert[
                 success_ordering=.relaxed,
                 failure_ordering=.relaxed,
             ](keys.unsafe_offset(h), expected, key):
-                vals[unsafe_offset=h] = -1
+                vals.unsafe_offset(h)[] = -1
                 return h
             if expected == key:
                 return h
@@ -189,7 +189,7 @@ def _paged_row(
     page_size: Int,
 ) -> Int32:
     return Int32(
-        Int(table_row[unsafe_offset=slot // page_size]) * page_size
+        Int(table_row.unsafe_offset(slot // page_size)[]) * page_size
         + slot % page_size
     )
 
@@ -235,7 +235,7 @@ def _hisparse_resolve_kernel[
     var tid = Int(thread_idx.x)
     var b = Int(block_idx.x)
     var hot_row = hot_table.unsafe_offset(b * HOT_COLS)
-    var state_page = Int(hot_row[unsafe_offset=hot_pages])
+    var state_page = Int(hot_row.unsafe_offset(hot_pages)[])
     if state_page == 0:
         return
 
@@ -267,31 +267,31 @@ def _hisparse_resolve_kernel[
     var shared_storage = Array[UInt32, 8](uninitialized=True)
     var shared = shared_storage.unsafe_ptr()
     for h in range(tid, hash_capacity, BLOCK):
-        keys[unsafe_offset=h] = 0
-        firsts[unsafe_offset=h] = 0
+        keys.unsafe_offset(h)[] = 0
+        firsts.unsafe_offset(h)[] = 0
     if tid == 0:
-        var epoch = epoch_ptr[unsafe_offset=0] + 1
+        var epoch = epoch_ptr.unsafe_offset(0)[] + 1
         if epoch == 0:
             epoch = 1
-        epoch_ptr[unsafe_offset=0] = epoch
-        shared[unsafe_offset=0] = epoch
-        shared[unsafe_offset=1] = g_init[unsafe_offset=0]
-        shared[unsafe_offset=2] = g_which[unsafe_offset=0]
-        shared[unsafe_offset=3] = 0
+        epoch_ptr.unsafe_offset(0)[] = epoch
+        shared.unsafe_offset(0)[] = epoch
+        shared.unsafe_offset(1)[] = g_init.unsafe_offset(0)[]
+        shared.unsafe_offset(2)[] = g_which.unsafe_offset(0)[]
+        shared.unsafe_offset(3)[] = 0
     barrier()
-    var epoch = shared[unsafe_offset=0]
-    var initialized = shared[unsafe_offset=1] != 0
-    var which = Int(shared[unsafe_offset=2]) if initialized else 0
+    var epoch = shared.unsafe_offset(0)[]
+    var initialized = shared.unsafe_offset(1)[] != 0
+    var which = Int(shared.unsafe_offset(2)[]) if initialized else 0
     if not initialized:
         for s in range(tid, R, BLOCK):
-            order0[unsafe_offset=s] = Int16(s)
-            slot_keys[unsafe_offset=s] = 0
+            order0.unsafe_offset(s)[] = Int16(s)
+            slot_keys.unsafe_offset(s)[] = 0
     var cur_order = order1 if which == 1 else order0
     var next_order = order0 if which == 1 else order1
     barrier()
 
-    var row_lo = Int(row_offsets[unsafe_offset=b])
-    var row_hi = Int(row_offsets[unsafe_offset=b + 1])
+    var row_lo = Int(row_offsets.unsafe_offset(b)[])
+    var row_hi = Int(row_offsets.unsafe_offset(b + 1)[])
     var first = row_lo * top_k
     var n = (row_hi - row_lo) * top_k
     var lut_row = lookup_table.unsafe_offset(b * lut_cols)
@@ -299,28 +299,28 @@ def _hisparse_resolve_kernel[
     # 1. Collect the distinct selections on host-only pages, and where each
     # is first referenced in (row, top-k) order.
     for i in range(tid, n, BLOCK):
-        var position = logical[unsafe_offset=first + i]
+        var position = logical.unsafe_offset(first + i)[]
         if position < 0:
             continue
         var page = Int(position) // page_size
-        if page >= lut_cols or lut_row[unsafe_offset=page] != 0:
+        if page >= lut_cols or lut_row.unsafe_offset(page)[] != 0:
             continue
         var h = _hash_insert[hash_capacity](keys, vals, position)
         # Host-only physical rows are rewritten below, so they can hold the
         # hash slot between the insertion and final lookup.
-        physical[unsafe_offset=first + i] = Int32(h)
+        physical.unsafe_offset(first + i)[] = Int32(h)
         Atomic.max[ordering=.relaxed](firsts.unsafe_offset(h), _first_tag(i))
     barrier()
 
     # 2. Hits: slots whose position this step selects.
     var hit_count = shared.unsafe_offset(3)
     for s in range(tid, R, BLOCK):
-        var key = slot_keys[unsafe_offset=s]
+        var key = slot_keys.unsafe_offset(s)[]
         if key > 0:
             var h = _hash_find[hash_capacity](keys, key - 1)
             if h >= 0:
-                vals[unsafe_offset=h] = Int32(s)
-                hits[unsafe_offset=s] = epoch
+                vals.unsafe_offset(h)[] = Int32(s)
+                hits.unsafe_offset(s)[] = epoch
                 _ = Atomic.fetch_add[ordering=.relaxed](hit_count, UInt32(1))
     barrier()
 
@@ -333,12 +333,12 @@ def _hisparse_resolve_kernel[
         var is_miss: Int32 = 0
         var h = -1
         if i < n:
-            var position = logical[unsafe_offset=first + i]
+            var position = logical.unsafe_offset(first + i)[]
             if position >= 0:
                 var page = Int(position) // page_size
-                if page < lut_cols and lut_row[unsafe_offset=page] == 0:
-                    h = Int(physical[unsafe_offset=first + i])
-                    if vals[unsafe_offset=h] < 0 and _is_first(
+                if page < lut_cols and lut_row.unsafe_offset(page)[] == 0:
+                    h = Int(physical.unsafe_offset(first + i)[])
+                    if vals.unsafe_offset(h)[] < 0 and _is_first(
                         Atomic.load[ordering=.relaxed](
                             firsts.unsafe_offset(h).as_imm()
                         ),
@@ -347,14 +347,14 @@ def _hisparse_resolve_kernel[
                         is_miss = 1
         var rank = block.prefix_sum[block_size=BLOCK, exclusive=True](is_miss)
         if is_miss == 1 and misses + Int(rank) < max_misses:
-            miss_hash[unsafe_offset=misses + Int(rank)] = Int32(h)
+            miss_hash.unsafe_offset(misses + Int(rank))[] = Int32(h)
         if tid == BLOCK - 1:
-            chunk_total[unsafe_offset=0] = UInt32(rank + is_miss)
+            chunk_total.unsafe_offset(0)[] = UInt32(rank + is_miss)
         barrier()
-        misses += Int(chunk_total[unsafe_offset=0])
+        misses += Int(chunk_total.unsafe_offset(0)[])
         barrier()
 
-    var eligible = R - Int(hit_count[unsafe_offset=0])
+    var eligible = R - Int(hit_count.unsafe_offset(0)[])
     if misses > max_misses or misses > eligible:
         abort("hisparse: more misses than the hot buffer can take")
 
@@ -367,8 +367,8 @@ def _hisparse_resolve_kernel[
         var is_eligible: Int32 = 0
         var slot = 0
         if i < R:
-            slot = Int(cur_order[unsafe_offset=i])
-            if hits[unsafe_offset=slot] != epoch:
+            slot = Int(cur_order.unsafe_offset(i)[])
+            if hits.unsafe_offset(slot)[] != epoch:
                 is_eligible = 1
         var local = block.prefix_sum[block_size=BLOCK, exclusive=True](
             is_eligible
@@ -378,50 +378,52 @@ def _hisparse_resolve_kernel[
             var new_pos: Int
             if is_eligible == 1:
                 if rank < misses:
-                    victims[unsafe_offset=rank] = Int32(slot)
+                    victims.unsafe_offset(rank)[] = Int32(slot)
                     new_pos = untouched + rank
                 else:
                     new_pos = rank - misses
             else:
                 new_pos = untouched + misses + (i - rank)
-            next_order[unsafe_offset=new_pos] = Int16(slot)
+            next_order.unsafe_offset(new_pos)[] = Int16(slot)
         if tid == BLOCK - 1:
-            chunk_total[unsafe_offset=0] = UInt32(local + is_eligible)
+            chunk_total.unsafe_offset(0)[] = UInt32(local + is_eligible)
         barrier()
-        seen += Int(chunk_total[unsafe_offset=0])
+        seen += Int(chunk_total.unsafe_offset(0)[])
         barrier()
 
     # 5. Fill the victims and queue their copies.
     var host_row = host_table.unsafe_offset(b * lut_cols)
     for j in range(tid, misses, BLOCK):
-        var h = Int(miss_hash[unsafe_offset=j])
-        var position = Int32(keys[unsafe_offset=h] - 1)
-        var slot = Int(victims[unsafe_offset=j])
-        slot_keys[unsafe_offset=slot] = position + 1
-        vals[unsafe_offset=h] = Int32(slot)
-        var host_page = host_row[unsafe_offset=Int(position) // page_size]
+        var h = Int(miss_hash.unsafe_offset(j)[])
+        var position = Int32(keys.unsafe_offset(h)[] - 1)
+        var slot = Int(victims.unsafe_offset(j)[])
+        slot_keys.unsafe_offset(slot)[] = position + 1
+        vals.unsafe_offset(h)[] = Int32(slot)
+        var host_page = host_row.unsafe_offset(Int(position) // page_size)[]
         var src = Int32(-1)
         if host_page >= 0:
             src = host_page * Int32(page_size) + position % Int32(page_size)
-        miss_list[unsafe_offset=2 * j] = _paged_row(hot_row, slot, page_size)
-        miss_list[unsafe_offset=2 * j + 1] = src
+        miss_list.unsafe_offset(2 * j)[] = _paged_row(hot_row, slot, page_size)
+        miss_list.unsafe_offset(2 * j + 1)[] = src
     if tid == 0:
-        miss_count[unsafe_offset=0] = Int32(misses)
-        g_init[unsafe_offset=0] = 1
-        g_which[unsafe_offset=0] = UInt32(1 - which)
+        miss_count.unsafe_offset(0)[] = Int32(misses)
+        g_init.unsafe_offset(0)[] = 1
+        g_which.unsafe_offset(0)[] = UInt32(1 - which)
     barrier()
 
     # 6. Point every host-only selection at its slot.
     for i in range(tid, n, BLOCK):
-        var position = logical[unsafe_offset=first + i]
+        var position = logical.unsafe_offset(first + i)[]
         if position < 0:
             continue
         var page = Int(position) // page_size
-        if page >= lut_cols or lut_row[unsafe_offset=page] != 0:
+        if page >= lut_cols or lut_row.unsafe_offset(page)[] != 0:
             continue
-        var h = Int(physical[unsafe_offset=first + i])
-        var slot = Int(vals[unsafe_offset=h])
-        physical[unsafe_offset=first + i] = _paged_row(hot_row, slot, page_size)
+        var h = Int(physical.unsafe_offset(first + i)[])
+        var slot = Int(vals.unsafe_offset(h)[])
+        physical.unsafe_offset(first + i)[] = _paged_row(
+            hot_row, slot, page_size
+        )
 
 
 comptime GATHER_BLOCK = 256
@@ -463,14 +465,14 @@ def _hisparse_gather_kernel[
     var layer_count = Int(layer_count_arg)
     var layer_stride_bytes = Int(layer_stride_bytes_arg)
     var b = Int(block_idx.x)
-    var state_page = Int(hot_table[unsafe_offset=b * HOT_COLS + hot_pages])
+    var state_page = Int(hot_table.unsafe_offset(b * HOT_COLS + hot_pages)[])
     if state_page == 0:
         return
     var base = cache.unsafe_offset(state_page * page_stride_bytes)
     var misses = Int(
-        base.unsafe_offset(L.MISS_COUNT).unsafe_bitcast[Int32]()[
-            unsafe_offset=0
-        ]
+        base.unsafe_offset(L.MISS_COUNT)
+        .unsafe_bitcast[Int32]()
+        .unsafe_offset(0)[]
     )
     var miss_list = base.unsafe_offset(L.MISS_LIST).unsafe_bitcast[Int32]()
 
@@ -481,8 +483,8 @@ def _hisparse_gather_kernel[
     var j = Int(block_idx.y) * warps + warp
     var stride = Int(grid_dim.y) * warps
     while j < misses:
-        var dst = Int(miss_list[unsafe_offset=2 * j])
-        var src = Int(miss_list[unsafe_offset=2 * j + 1])
+        var dst = Int(miss_list.unsafe_offset(2 * j)[])
+        var src = Int(miss_list.unsafe_offset(2 * j + 1)[])
         if src >= 0:
             var dst_row = cache.unsafe_offset(
                 (dst // page_size) * page_stride_bytes

@@ -93,27 +93,27 @@ def ref_state_kernel(
     var S = Int(slots)
     if p >= P or hi >= H or slot >= S:
         return
-    var length = Int(info[unsafe_offset=S + slot])
-    var start = Int(info[unsafe_offset=slot])
+    var length = Int(info.unsafe_offset(S + slot)[])
+    var start = Int(info.unsafe_offset(slot)[])
     var gi = hi // (H // Int(g))
     var vrow = (hi * S + slot) * L
     var acc = Float32(0)
     if length > 0:
-        var last = cs[unsafe_offset=vrow + length - 1]
+        var last = cs.unsafe_offset(vrow + length - 1)[]
         for t in range(length):
             var w = (
-                exp2(last - cs[unsafe_offset=vrow + t])
-                * dt[unsafe_offset=vrow + t]
+                exp2(last - cs.unsafe_offset(vrow + t)[])
+                * dt.unsafe_offset(vrow + t)[]
             )
             var row = (start + t) * Int(ld)
             acc += (
                 w
-                * xbc[unsafe_offset=row + hi * P + p].cast[DType.float32]()
-                * xbc[unsafe_offset=row + H * P + gi * N + n].cast[
+                * xbc.unsafe_offset(row + hi * P + p)[].cast[DType.float32]()
+                * xbc.unsafe_offset(row + H * P + gi * N + n)[].cast[
                     DType.float32
                 ]()
             )
-    st[unsafe_offset=((slot * H + hi) * P + p) * N + n] = acc
+    st.unsafe_offset(((slot * H + hi) * P + p) * N + n)[] = acc
 
 
 def ref_out_kernel(
@@ -143,18 +143,18 @@ def ref_out_kernel(
     var S = Int(slots)
     var LD = Int(ld)
     var gi = hi // (H // Int(g))
-    var slot = Int(tok_slot[unsafe_offset=ti])
-    var start = Int(info[unsafe_offset=slot])
+    var slot = Int(tok_slot.unsafe_offset(ti)[])
+    var start = Int(info.unsafe_offset(slot)[])
     var i = ti - start
     var vrow = (hi * S + slot) * L
-    var csi = cs[unsafe_offset=vrow + i]
+    var csi = cs.unsafe_offset(vrow + i)[]
     var cr = xbc.unsafe_offset(ti * LD + H * P + Int(g) * N + gi * N)
     var hr = h.unsafe_offset(((slot * H + hi) * P + p) * N)
     var carry = Float32(0)
     for n in range(N):
         carry += (
-            cr[unsafe_offset=n].cast[DType.float32]()
-            * hr[unsafe_offset=n].cast[DType.float32]()
+            cr.unsafe_offset(n)[].cast[DType.float32]()
+            * hr.unsafe_offset(n)[].cast[DType.float32]()
         )
     var acc = carry * exp2(csi)
     for j in range(i + 1):
@@ -163,23 +163,24 @@ def ref_out_kernel(
         var cb = Float32(0)
         for n in range(N):
             cb += (
-                cr[unsafe_offset=n].cast[DType.float32]()
-                * br[unsafe_offset=n].cast[DType.float32]()
+                cr.unsafe_offset(n)[].cast[DType.float32]()
+                * br.unsafe_offset(n)[].cast[DType.float32]()
             )
         var w = (
-            exp2(csi - cs[unsafe_offset=vrow + j]) * dt[unsafe_offset=vrow + j]
+            exp2(csi - cs.unsafe_offset(vrow + j)[])
+            * dt.unsafe_offset(vrow + j)[]
         )
         acc += (
             cb
             * w
-            * xbc[unsafe_offset=tj * LD + hi * P + p].cast[DType.float32]()
+            * xbc.unsafe_offset(tj * LD + hi * P + p)[].cast[DType.float32]()
         )
     if has_d != 0:
         acc += (
-            d[unsafe_offset=hi].cast[DType.float32]()
-            * xbc[unsafe_offset=ti * LD + hi * P + p].cast[DType.float32]()
+            d.unsafe_offset(hi)[].cast[DType.float32]()
+            * xbc.unsafe_offset(ti * LD + hi * P + p)[].cast[DType.float32]()
         )
-    y[unsafe_offset=(ti * H + hi) * P + p] = acc
+    y.unsafe_offset((ti * H + hi) * P + p)[] = acc
 
 
 @fieldwise_init

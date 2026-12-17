@@ -46,16 +46,16 @@ from max.driver import CPU
 from max.dtype import DType
 from max.graph import Dim
 from max.nn import Module
+from max.nn.image_preprocess import (
+    image_preprocess_input_types,
+    resize_bicubic_to,
+    video_preprocess_input_types,
+)
 from max.nn.legacy.graph_groups import (
     ItemPositions,
     VisionHostMax,
     VisionRows,
     VisionSegments,
-)
-from max.nn.legacy.image_preprocess import (
-    image_preprocess_input_types,
-    resize_bicubic_to,
-    video_preprocess_input_types,
 )
 from max.pipelines.lib.graph_specs import GraphSpec
 from max.tensor import Tensor
@@ -75,8 +75,6 @@ __all__ = [
     "qwen3_5_vision_metadata",
     "video_preprocess_spec",
 ]
-
-_resize_bicubic_to = F.functional(resize_bicubic_to)
 
 
 def _linspace(side: Dim, stop: int) -> Tensor:
@@ -128,7 +126,7 @@ class Qwen3_5ImagePreprocess(Module[..., OrderedDict[str, object]]):
 
         # The tokenizer converts to RGB, which drops alpha rather than
         # compositing it.
-        frames = _resize_bicubic_to(
+        frames = resize_bicubic_to(
             image[:, :, :, :3], size.reshape([2]), patch * merge
         ).permute([1, 0, 2, 3])
         # Dividing by 127.5 in the graph lands a float32 ulp from numpy's

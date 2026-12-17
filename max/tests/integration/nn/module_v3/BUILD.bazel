@@ -155,6 +155,7 @@ modular_py_test(
         "//max/python/max/_interpreter_ops",
     ],
     precompile_mefs = True,
+    precompile_shards = 4,
     tags = [
         "gpu",
     ],
@@ -241,26 +242,46 @@ modular_py_test(
 )
 
 modular_py_test(
+    name = "grouped_silu_fused_kernel_tests",
+    size = "large",
+    srcs = ["test_grouped_silu_fused_kernel_gpu.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "1",
+    },
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),  # FIXME: MOCO-2411
+    tags = [
+        "gpu",
+    ],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/nn",
+        requirement("torch"),
+    ],
+)
+
+modular_py_test(
     name = "grouped_matmul_fp8_device_stats_tests",
     size = "large",
     srcs = ["test_grouped_matmul_fp8_device_stats_gpu.py"],
     exec_properties = {
         "test.resources:gpu-memory": "1",
     },
-    ignore_extra_deps = [
-        # lazy import
-        "//max/python/max/_interpreter_ops",
-    ],
+    # The SM100 persistent FP8 grouped matmul is validated on B200 only.
+    gpu_constraints = ["//:b200_gpu"],
+    precompile_mefs = True,
     tags = [
         "gpu",
     ],
-    # The SM100 persistent FP8 grouped matmul is validated on B200 only.
-    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max/python/max:tensor",
-        "//max/python/max/_interpreter_ops",
         "//max/python/max/driver",
         "//max/python/max/dtype",
+        "//max/python/max/graph",
         "//max/python/max/nn",
         "//max/python/max/nn:core",
         "//max/python/max/nn/_graph_ops",

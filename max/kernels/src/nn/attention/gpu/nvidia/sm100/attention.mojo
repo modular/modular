@@ -49,15 +49,6 @@ struct FA4Config[
     *,
     rope_dtype_: Optional[DType] = None,
     scale_dtype_: Optional[DType] = None,
-    # Cross-stage P TMEM placement (2Q, non-WS only): each softmax stage's P
-    # is written into the OTHER stage's free S columns instead of
-    # self-aliasing its own S, enabling early S-release. A comptime
-    # parameter, threaded from the dispatch entries, so an A/B can
-    # elaborate both arms of one executable -- one compile, one fixture
-    # fill, paired timing. Defaults ON (the measured choice); where the
-    # support matrix rejects the config, `crossp_on()` folds it to False
-    # and every consumer stays byte-identical to cross-P-off.
-    cross_p: Bool = True,
 ](TrivialRegisterPassable):
     var MMA_M: Int
     var BM: Int
@@ -1097,11 +1088,11 @@ struct FA4Config[
     ) -> Bool:
         """The cross-stage-P support matrix, in one place.
 
-        `crossp_on()` folds the knob to False wherever this is False, which
-        is what keeps every consumer outside the supported matrix
-        byte-identical to cross-P-off -- a caller may thread `cross_p=True`
-        through a dispatch that also builds 1Q / WS / MLA vehicles, and
-        those fold it silently rather than failing the build.
+        Cross-stage P TMEM placement (2Q, non-WS only) writes each softmax
+        stage's P into the OTHER stage's free S columns instead of
+        self-aliasing its own S, enabling early S-release. It is on wherever
+        this predicate holds; every other config (1Q / WS / MLA ...) keeps
+        the self-aliased layout.
 
         Deriving the matrix from the consumers' requirements is the point.
         An earlier version
@@ -1141,11 +1132,8 @@ struct FA4Config[
         derive from this, so the two can never disagree — a mismatch shows up
         as an `smem_used != smem_size` constraint failure, or worse, an
         ILLEGAL_ADDRESS at runtime.
-
-        `cross_p` defaults ON, so `crossp_supported` is what keeps
-        every other consumer byte-identical to cross-P-off.
         """
-        return Self.cross_p and Self.crossp_supported(
+        return Self.crossp_supported(
             self.num_q,
             self.use_ws,
             self.pair_cta,
@@ -1417,13 +1405,9 @@ struct FA4Config[
         # +32 only to clear row stats it keeps inplaced in TMEM — MAX keeps
         # stats in SMEM, so the base is free). 2Q + non-WS only: the 1Q
         # odd-T tail aliases s1->s0, which would collide the two P windows.
-        comptime if Self.cross_p:
-            if self.num_q == 2 and not self.use_ws:
-                self.TMEM_P0 = self.TMEM_S1
-                self.TMEM_P1 = Self.TMEM_S0
-            else:
-                self.TMEM_P0 = Self.TMEM_S0
-                self.TMEM_P1 = self.TMEM_S1
+        if self.num_q == 2 and not self.use_ws:
+            self.TMEM_P0 = self.TMEM_S1
+            self.TMEM_P1 = Self.TMEM_S0
         else:
             self.TMEM_P0 = Self.TMEM_S0
             self.TMEM_P1 = self.TMEM_S1
@@ -1710,7 +1694,7 @@ struct FA4Config[
         # needs `use_shared_kv`, which is only decided above. Same predicate
         # FA4MiscMBars.CrossP_count is threaded from, so the accounting and the
         # layout cannot drift.
-        if Self.cross_p and Self.crossp_supported(
+        if Self.crossp_supported(
             self.num_q,
             self.use_ws,
             self.pair_cta,
@@ -1720,11 +1704,6 @@ struct FA4Config[
             self.BN,
         ):
             smem_use += 10 * Self.mbar_size
-
-        # BLASST skip-vote region: must match SM100AttentionSMem.blasst_vote_bytes
-        # or the launch smem_used undershoots -> CUDA_ERROR_ILLEGAL_ADDRESS.
-        comptime if get_defined_bool["ENABLE_BLASST", False]():
-            smem_use += 2 * 2 * 4 * size_of[UInt8]()
 
         self.smem_used = smem_use
 
@@ -2203,8 +2182,6 @@ struct FA4Config[
             Self.scale_dtype_size,
             "\nuse_shared_kv = ",
             self.use_shared_kv,
-            "\ncross_p = ",
-            Self.cross_p,
         )
 
     def correction_smem_elements(self) -> Int:

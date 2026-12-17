@@ -133,19 +133,24 @@ def MOGG_SplitOp : MOGG_LowerableOp<"split", [Pure]> {
 
 def MOGG_SliceOp : MOGG_Op<"slice", [
   MO_HasDeviceInterface,
-  MO_SingleDeviceWithHostOperands<["start", "stop"]>,
+  MO_SingleDeviceWithHostOperands<["starts", "stops", "steps"]>,
   Pure,
 ]> {
-  let summary = "Contiguous zero-copy slice op lowerable to mgp.tensor.slice";
+  let summary = "Contiguous slice that the kernels reading it read in place";
   let description = [{
-    Unlike mo.slice, not lowered to a kernel by MOToMOGG. FuseViews lowers it
-    to a mogg.routine temporarily and raises it back if unfused.
+    A contiguous slice with `mo.slice`'s bounds: the first dimension whose
+    extent isn't 1 has step 1, and every other dimension starts at 0 with step
+    1 and is whole unless its extent is 1. `RaiseBackContiguousViews` creates
+    it only when every reader is a kernel, and `FuseContiguousViews` replaces
+    each read with a stride view of `input` that reads every bound at runtime.
+    It has no lowering of its own.
   }];
 
   let arguments = (ins
     MO_Tensor:$input,
-    MO_IndexScalarIfRanked:$start,
-    MO_IndexScalarIfRanked:$stop
+    MO_Rank1IndexTensor:$starts,
+    MO_Rank1IndexTensor:$stops,
+    MO_Rank1IndexTensor:$steps
   );
   let results = (outs MO_Tensor:$result);
 
@@ -1934,6 +1939,7 @@ def MOGG_CallForeachTileOp : MOGG_Op<"call.foreach.tile", [
 }
 
 def MOGG_CallViewCopyOp : MOGG_Op<"call.view_copy", [
+  DeclareOpInterfaceMethods<EmitsMojoInterface, ["isThrows"]>,
   MOGG_CallLike,
 ]> {
   let summary = "Copy a view into a tensor through the registered view-copy primitive.";
@@ -2454,6 +2460,7 @@ def MOGG_TensorCreateReshapeOp : MOGG_Op<"tensor.create.reshape", [
 def MOGG_TensorCreateCollapseOp : MOGG_Op<"tensor.create.collapse", [
   Pure,
   DeclareOpInterfaceMethods<EmitsMojoInterface>,
+  DeclareOpInterfaceMethods<MOGG_LaunchOperandInterface>,
   DeclareOpInterfaceMethods<MOGG_TensorCreateInterface>,
 ]> {
   let summary = "Build a codegen tensor that merges groups of adjacent dims of another.";
@@ -2519,11 +2526,11 @@ def MOGG_IndexSliceSelectOp : MOGG_Op<"index.slice.select", [
 ]> {
   let summary = "Run a body at a slice's output index, where the slice selects an index.";
   let description = [{
-    Lowering of `map.index.slice.select`, in place inside an epilogue functor
-    body like a store-side `mogg.index.reshape`: the body runs only where the
-    slice selects `$index`, with its one block argument bound to the matching
-    index in the slice's output. `$inShape`/`$outShape` are the slice's static
-    shapes (`dyn` where unknown) and `$staticStart`/`$staticStep` its bounds.
+    Lowering of `map.index.slice.select`, in place inside a kernel body: the
+    body runs only where the slice selects `$index`, with its one block
+    argument bound to the matching index in the slice's output.
+    `$inShape`/`$outShape` are the slice's static shapes (`dyn` where unknown)
+    and `$staticStart`/`$staticStep` its bounds.
     `$dynamicShapes` is the runtime [in-shape, out-shape] pair when either
     shape has a dynamic dim, and empty otherwise.
 

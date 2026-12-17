@@ -12,6 +12,13 @@ exports_files([
 
 _EXTRA_COPTS = {}
 
+# Tests that compile kernels for an NVIDIA GPU on every GPU host. The host
+# compiler has no NVIDIA target, so their builds load the NVPTX compiler plugin.
+_NVIDIA_CODEGEN_TESTS = [
+    "test_coord_codegen.mojo",
+    "test_new_layout_codegen.mojo",
+]
+
 _H100_TESTS = [
     "test_stmatrix.mojo",
     "test_tensor_core_sm90.mojo",
@@ -125,6 +132,7 @@ _FILECHECK_EXTRA_DEPS = {
             "test.resources:gpu-memory": "2",
         },
         main = src,
+        override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
         deps = [
@@ -156,6 +164,7 @@ _FILECHECK_EXTRA_DEPS = {
             "test_optional_device_pointer_tile.mojo",
             "test_owned_tensor_gpu_engine.mojo",
             "test_tile_layout_device_launch.mojo",
+            "test_tile_tensor_unsafe_from_uninit_shared.mojo",
             # Blackwell-only `TmemEngine` probe; dedicated target below.
             "test_tmem_engine.mojo",
             # Blackwell-only TMEM atoms; dedicated target below.
@@ -208,6 +217,7 @@ mojo_test(
         "test_optional_device_pointer_tile.mojo",
         "test_owned_tensor_gpu_engine.mojo",
         "test_tile_layout_device_launch.mojo",
+        "test_tile_tensor_unsafe_from_uninit_shared.mojo",
         "test_tensor_engine_plugin_gpu.mojo",
     ]
 ]

@@ -205,6 +205,18 @@ class _CompileTarget:
             cpu_target=driver.get_virtual_cpu_target(),
         )
 
+    @classmethod
+    def of_this_process(cls) -> _CompileTarget | None:
+        """Returns this process's virtual devices, or ``None`` for real ones."""
+        if not driver.is_virtual_device_mode():
+            return None
+        return cls(
+            api=driver.get_virtual_device_api(),
+            arch=driver.get_virtual_device_target_arch(),
+            count=driver.get_virtual_device_count(),
+            cpu_target=driver.get_virtual_cpu_target(),
+        )
+
     def enter_virtual_device_mode(self) -> None:
         """Makes this process's accelerators virtual.
 
@@ -238,16 +250,26 @@ def _start_parent_heartbeat_check() -> None:
         ).start()
 
 
+def _enter_worker(target: _CompileTarget | None) -> None:
+    """Pins this process's lifetime to its parent's and enters ``target``.
+
+    A compile worker starts this way, and so does a stage helper of a
+    pipeline-parallel export (:mod:`max._artifact.export`). A ``target``
+    makes the process's accelerators virtual.
+    """
+    _pin_to_parent_death()
+    _start_parent_heartbeat_check()
+    if target is not None:
+        target.enter_virtual_device_mode()
+
+
 def _init_worker(
     device_specs: Sequence[driver.DeviceSpec],
     target: _CompileTarget | None,
 ) -> None:
     """Pins the worker's lifetime and records its default session devices."""
     global _WORKER_DEVICE_SPECS
-    _pin_to_parent_death()
-    _start_parent_heartbeat_check()
-    if target is not None:
-        target.enter_virtual_device_mode()
+    _enter_worker(target)
     _WORKER_DEVICE_SPECS = tuple(device_specs)
 
 

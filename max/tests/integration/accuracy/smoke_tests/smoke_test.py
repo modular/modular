@@ -76,6 +76,7 @@ GPU_ARGS = {
         "--group-add", "video",
         "--security-opt", "seccomp=unconfined",
     ],
+    "cpu": [],
 }  # fmt: skip
 
 logging.basicConfig(level=logging.INFO)
@@ -105,11 +106,11 @@ MODEL_RECIPES = CaseInsensitiveDict({
     "google/gemma-4-12B-it__device_graph_synthesis": "max/pipelines/architectures/gemma4/recipes/gemma4_12b_device_graph_synthesis.yaml",
     "google/gemma-4-12B-it__dspark": "max/pipelines/architectures/gemma4/recipes/gemma4_12b_dspark.yaml",
     "google/gemma-4-26B-A4B-it__modulev3": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_26b_a4b.yaml",
-    "google/gemma-4-31B-it__cascade": "max/pipelines/architectures/gemma4/recipes/gemma4_31b_cascade.yaml",
+    "google/gemma-4-31B-it__cascade": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_31b.yaml",
     "google/gemma-4-31B-it__device_graph_synthesis_tp2": "max/pipelines/architectures/gemma4/recipes/gemma4_31b_device_graph_synthesis_tp2.yaml",
     "google/gemma-4-31B-it__modulev3": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_31b.yaml",
     "nvidia/Gemma-4-26B-A4B-NVFP4__modulev3": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_26b_a4b_nvfp4.yaml",
-    "meta-llama/Llama-3.1-8B-Instruct__dflash": "max/pipelines/architectures/llama3/recipes/llama31_8b_dflash.yaml",
+    "meta-llama/Llama-3.1-8B-Instruct__dflash": "max/pipelines/architectures/llama3_modulev3/recipes/llama31_8b_dflash.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__eagle": "max/pipelines/architectures/llama3/recipes/llama31_8b_eagle.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__modulev3": "max/pipelines/architectures/llama3_modulev3/recipes/llama31_8b.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__rust_tiered_kvconnector": "max/pipelines/architectures/llama3/recipes/llama31_8b_rust_tiered_kvconnector.yaml",
@@ -124,7 +125,6 @@ MODEL_RECIPES = CaseInsensitiveDict({
     "XiaomiMiMo/MiMo-V2.6-Flash-RL": "max/pipelines/architectures/mimo_v2_modulev3/recipes/mimo_v2_6_flash_b200.yaml",
     "XiaomiMiMo/MiMo-V2.6-Flash-RL__dflash": "max/pipelines/architectures/mimo_v2_modulev3/recipes/mimo_v2_6_flash_dflash_b200.yaml",
     "thinkingmachines/Inkling-Small-NVFP4__mtp": "max/pipelines/architectures/inkling/recipes/inkling_small_nvfp4_mtp.yaml",
-    "RadixArk/Qwen3.8-27B-NVFP4__mtp": "max/pipelines/architectures/qwen3_5/recipes/qwen38_27b_nvfp4_mtp.yaml",
     "RadixArk/Qwen3.8-27B-NVFP4__dflash2": "max/pipelines/architectures/qwen3_5/recipes/qwen38_27b_nvfp4_dflash2.yaml",
     "RadixArk/Qwen3.8-27B-NVFP4__modulev3_mtp": "max/pipelines/architectures/qwen3_5_modulev3/recipes/qwen38_27b_nvfp4_mtp.yaml",
     "RadixArk/Qwen3.8-27B-NVFP4__modulev3_dflash2": "max/pipelines/architectures/qwen3_5_modulev3/recipes/qwen38_27b_nvfp4_dflash2.yaml",
@@ -248,6 +248,7 @@ def is_vision_model(model: str) -> bool:
             "gemma-4",
             "hy4-fp8",
             "inkling",
+            "liquidai/d1-",
             "minimax-m3",
             "muse-glimmer",
             "muse-spark",
@@ -462,19 +463,36 @@ def merge_serve_extra_args(args: list[str], extra: str) -> list[str]:
 
 
 def accelerator(image: str) -> str:
-    return "amd" if "rocm" in image.lower() else "nvidia"
+    image = image.lower()
+    if "rocm" in image:
+        return "amd"
+    # vLLM's CPU image is vllm-openai-cpu; SGLang's is the -xeon tag.
+    if "-cpu" in image or "-xeon" in image:
+        return "cpu"
+    return "nvidia"
 
 
 def container_argv(image: str, env: Mapping[str, str]) -> list[str]:
-    """Build the ``docker run`` prefix that serves ``image`` on the local GPUs."""
+    """Build the ``docker run`` prefix that serves ``image`` on the local
+    GPUs, or on the host for a CPU image."""
     offline = {
         key: os.environ[key] for key in ("HF_HUB_OFFLINE",) if key in os.environ
     }
-    hf_hub_cache = Path("~/.cache/huggingface/hub").expanduser()
+    # HF_HUB_CACHE, when set, is where the runner cached the model: the CPU
+    # runners keep it under the job's work volume, which their Docker daemon
+    # shares, rather than in a home directory it cannot see.
+    # The CPU runners' Docker daemon has a 64 MiB /dev/shm, so a CPU
+    # container gets its own rather than sharing the host's.
+    ipc = (
+        ["--shm-size", "8g"] if accelerator(image) == "cpu" else ["--ipc=host"]
+    )
+    hf_hub_cache = Path(
+        os.environ.get("HF_HUB_CACHE", "~/.cache/huggingface/hub")
+    ).expanduser()
     return [
         "docker", "run", "--rm", "--name", "smoke-server",
         *GPU_ARGS[accelerator(image)],
-        "--ipc=host",
+        *ipc,
         "-p", "127.0.0.1:8000:8000",
         "-v", f"{hf_hub_cache}:/root/.cache/huggingface/hub:ro",
         *[f for k, v in {**offline, **env}.items() for f in ("-e", f"{k}={v}")],
@@ -552,6 +570,10 @@ def get_server_cmd(
     # the flag is newer than the wheels the ``max`` framework installs.
     if framework == "max-ci":
         MAX += ["--eager-usage-validator", "enabled"]
+    # A host with no GPU serves on the CPU. vLLM's CPU image needs no flag.
+    if gpu_count == 0:
+        MAX += ["--devices", "cpu"]
+        SGLANG += ["--device", "cpu"]
 
     if gpu_count > 1:
         if recipe is not None:

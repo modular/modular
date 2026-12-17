@@ -23,6 +23,7 @@
 
 #include "MLRT/Driver/DeviceContext/LaunchTraceRegistry.h"
 #include "MLRT/lib/Driver/DeviceContext/AcceleratorArch.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/DeviceContext/HostMemoryInfo.h"
 #include "MLRT/lib/Driver/DeviceContext/PinnedCompletionFlag.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
@@ -1889,13 +1890,18 @@ ErrorOrSuccess CUDADeviceContext::memAlloc(void **ptr, size_t byteSize,
 }
 
 ErrorOrSuccess CUDADeviceContext::memWrap(void **devPtr, void *hostPtr,
-                                          size_t byteSize) {
+                                          size_t byteSize,
+                                          HostRegisterFlags flags) {
   M_PROFILE_SPAN("CUDADeviceContext::memWrap", M_PROFILE_COLOR_PURPLE);
   CUDA_WITH_CTX_ERR(*this);
-  // CU_MEMHOSTREGISTER_PORTABLE (0x1): the registration is visible from every
-  // context in the process
-  constexpr unsigned int kFlags = 0x1;
-  CUDA_CHECK_ERR(driver_.cuMemHostRegister_v2(hostPtr, byteSize, kFlags));
+  // A single registration must be visible to every context in the process.
+  unsigned int registerFlags = 0x1; // CU_MEMHOSTREGISTER_PORTABLE
+  if (flags == HostRegisterFlags::IoMemory)
+    registerFlags |= 0x4; // CU_MEMHOSTREGISTER_IOMEMORY
+  else if (flags != HostRegisterFlags::None)
+    return Error("memWrap: unsupported host registration flags");
+  CUDA_CHECK_ERR(
+      driver_.cuMemHostRegister_v2(hostPtr, byteSize, registerFlags));
   // UVA gives a registered page one address; guaranteed at our CC 7.5 floor.
   *devPtr = hostPtr;
   return success();
@@ -2543,9 +2549,7 @@ bool CUDADeviceContext::flushIdleStreamViews() {
     auto &cudaView = static_cast<CUDADeviceContext &>(*view);
     if (cudaView.isGraphCapturing())
       continue;
-    // Only the ordinary free list: `graphFreeList` backs captured graphs that
-    // may still replay.
-    if (!cudaView.freeList().deferCachedToParent())
+    if (!DeviceContextInternal::releaseCachedFrees(cudaView))
       continue;
     flushed = true;
     // Sync after the defer, so the event it records on the view's stream has

@@ -17,7 +17,7 @@
 # COM:   takes a literal path, so the extension is cosmetic.
 # RUN: mkdir -p %t.dir
 # RUN: %mojo-build %s -o %t.dir/libmylib.dylib --emit shared-lib
-# RUN: $(dirname %s)/c_host %t.dir/libmylib.dylib | FileCheck %s
+# RUN: %S/c_host %t.dir/libmylib.dylib | FileCheck %s
 
 # CHECK: sum = 108
 

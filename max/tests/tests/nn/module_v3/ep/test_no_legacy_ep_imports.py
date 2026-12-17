@@ -17,7 +17,7 @@ and so do the ``pipelines/lib`` files that set it up for them. Everything
 else this test scans must not import it: the ModuleV3 architectures,
 ``max.nn`` outside ``max.nn.legacy``, ``max.pipelines.lib`` and the tests
 and fixtures of the ModuleV3 expert-parallel families. The ``internal``
-package scans ``max/mach/tools/gen-mef``, which is not public. The MiniMax-M3
+package scans ``max/mach/internal/tools/gen-mef``, which is not public. The MiniMax-M3
 ModuleV3 model in ``max_private`` stays on the legacy exchange by decision,
 so no test scans it.
 """
@@ -33,16 +33,13 @@ from legacy_ep_scan import legacy_ep_imports, scan
 
 _MODULEV2_ARCHITECTURES = frozenset(
     {
-        "deepseekV3",
         "deepseekV3_2",
-        "deepseekV3_2_nextn",
+        "deepseekV3_common",
         "deepseekV3_nextn",
-        "hy_v3",
         "kimik2_5",
         "laguna",
         "llama3",
         "minimax_m2",
-        "step3p5",
     }
 )
 """The architecture packages that build ModuleV2 models, which stay on the
@@ -61,8 +58,8 @@ ModuleV2 model. Each must still import it."""
 
 _FAMILY_TEST_DIRS = (
     "beam_modulev3",
-    "deepseekV3",
     "deepseekV3_2",
+    "deepseekV3_common",
     "deepseekV41",
     "dflash2_beam_modulev3",
     "dflash_mimo_v2_modulev3",
@@ -72,7 +69,6 @@ _FAMILY_TEST_DIRS = (
     "kimik2_5_modulev3",
     "mimo_v2_modulev3",
     "mistral_large4",
-    "mtp_deepseekV3",
     "mtp_glm5_next",
     "muse_spark",
 )

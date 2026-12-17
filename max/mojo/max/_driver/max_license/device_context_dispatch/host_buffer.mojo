@@ -221,7 +221,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         comptime guard not use_legacy_backend() else:
             return self._impl[idx]
 
-        return self.unsafe_ptr()[unsafe_offset=idx]
+        return self._untracked_ptr().unsafe_offset(idx)[]
 
     @inline(.always)
     def __setitem__(self, idx: Int, val: Scalar[Self.dtype]):
@@ -238,7 +238,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             self._impl[idx] = val
             return
 
-        self.unsafe_ptr()[unsafe_offset=idx] = val
+        self._untracked_ptr().unsafe_offset(idx)[] = val
 
     def __len__(self) -> Int:
         """Returns the number of elements in this buffer.
@@ -261,14 +261,13 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
     # Methods
     # ===-------------------------------------------------------------------===#
 
-    def unsafe_ptr(self) -> Self._HostPtr:
-        """Returns the raw host pointer without transferring ownership.
+    def _untracked_ptr(self) -> Self._HostPtr:
+        """Returns the raw host pointer with an untracked origin.
 
-        This method provides direct access to the underlying host pointer for
-        advanced use cases. The buffer retains ownership of the pointer.
+        The pointer does not keep the buffer alive.
 
         Returns:
-            The raw host pointer owned by this buffer.
+            The raw host pointer that this buffer owns.
         """
         comptime guard not use_legacy_backend() else:
             return rebind[Self._HostPtr](self._impl.unsafe_ptr())
@@ -276,6 +275,31 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         return self._impl._inner[]._host_ptr.unsafe_bitcast[
             Scalar[Self.dtype]
         ]()
+
+    def unsafe_ptr[
+        mut: Bool, //, origin: Origin[mut=mut]
+    ](ref[origin] self) -> Pointer[Scalar[Self.dtype], origin]:
+        """Returns the raw host pointer without transferring ownership.
+
+        The pointer carries the origin of this buffer, so the compiler does
+        not destroy the buffer before the last use of the pointer. A copy of
+        the address that the compiler cannot follow, such as `Int(ptr)`, a
+        pointer cast to an untracked origin, or a kernel argument, does not
+        keep the buffer alive. A new value assigned to the buffer's variable
+        destroys the old buffer even while a pointer to it is in use.
+
+        Parameters:
+            mut: Whether the returned pointer is mutable.
+            origin: The origin of the buffer reference.
+
+        Returns:
+            The raw host pointer that this buffer owns.
+        """
+        return (
+            self._untracked_ptr()
+            .unsafe_mut_cast[mut]()
+            .unsafe_origin_cast[origin]()
+        )
 
     def as_span[
         origin: Origin, //
@@ -300,7 +324,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
                 Scalar[Self.dtype],
                 origin_of(self)._get_owned_interior["buffer"],
             ](
-                to=self.unsafe_ptr()._get_ref_with_unsafe_interior_origin[
+                to=self._untracked_ptr()._get_ref_with_unsafe_interior_origin[
                     "buffer", origin_of(self)
                 ]()
             ),

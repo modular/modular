@@ -1,0 +1,1113 @@
+load("//bazel:api.bzl", "modular_py_library", "mojo_library", "requirement")
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS", "IGNORED_POINTER_DEPRECATIONS_COPTS")
+load("//plugins/dragonfly/bazel:dragonfly_py_test.bzl", "dragonfly_py_test")
+load(
+    "//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl",
+    "mojo_dragonfly_compile_suite",
+    "mojo_dragonfly_compile_test",
+    "mojo_dragonfly_test",
+)
+
+package(default_visibility = ["//visibility:private"])
+
+_KERNEL_TEST_SRCS = glob(["*.mojo"])
+
+_HMX_TEST_SRCS = glob(["hmx/test_*.mojo"])
+
+# The fused MoE kernel's stage trace. The source only does anything when built
+# with `-D FFN_STAMP=True`, so its targets are the explicit ones below, one per
+# expert format, and the generic per-file test target is skipped.
+_FFN_TRACE_BENCH = "bench_ffn_mega_trace.mojo"
+
+# The GLM-5.3-Flash decode layer's stage trace, built with
+# `-D GLM53_LAYER_STAMP=True` like the one above, on eight SoCs.
+_GLM53_LAYER_TRACE_BENCH = "bench_glm53_layer_trace.mojo"
+
+# The same for the KDA and DSA prefill layers (`GLM53_TRACE_TOKENS` sets the
+# chunk, `GLM53_TRACE_CACHE_LEN` the DSA cache before it).
+_GLM53_KDA_PREFILL_TRACE_BENCH = "bench_glm53_kda_prefill_trace.mojo"
+
+_GLM53_DSA_PREFILL_TRACE_BENCH = "bench_glm53_dsa_prefill_trace.mojo"
+
+# The DeepSeek-V4.1-Flash decode MoE partial with the same stamps, on one SoC.
+_MOE_TRACE_BENCH = "bench_moe_sqrt_softplus_trace.mojo"
+
+# The DeepSeek-V4.1-Flash shifted mHC mapping with the same stamps, on one SoC.
+_MHC_TRACE_BENCH = "bench_mhc_shifted_trace.mojo"
+
+# The one-row decode MoE partial with and without `overlap_loads`, device time
+# from the same stamps, on one SoC.
+_MOE_OVERLAP_BENCH = "bench_moe_decode_overlap.mojo"
+
+# The one-row MXFP8 GEMV at the DeepSeek-V4.1-Flash TP8 decode projections,
+# device time from the same stamps, on one SoC.
+_GEMV_MXFP8_BENCH = "bench_gemv_mxfp8_decode.mojo"
+
+# Tests that `from pre_pack_crouton_test_utils import ...` the shared pre-pack
+# helper (they build packed/crouton B inputs for their reference checks).
+_PREPACK_HELPER_CONSUMERS = [
+    _FFN_TRACE_BENCH,
+    "test_ffn_mega_moe.mojo",
+    "test_matmul_hmx.mojo",
+    "test_grouped_matmul_ragged.mojo",
+    "test_grouped_matmul_ragged_mxfp6.mojo",
+    "test_grouped_matmul_ragged_mxfp4.mojo",
+    "test_grouped_gemv_mxfp4.mojo",
+    "test_matmul_dims_overflow.mojo",
+    "test_matmul_mxfp6.mojo",
+]
+
+# Tests that `from msa_test_utils import ...` the shared MSA host oracle and
+# test-data helpers, and the indexer's inputs and host model.
+_MSA_TEST_UTILS_CONSUMERS = [
+    "test_msa_decode.mojo",
+    "test_msa_indexer.mojo",
+    "test_msa_prefill.mojo",
+]
+
+# Tests that `from resize_test_utils import ...` the shared resize run and
+# its comparison with the stock kernel.
+_RESIZE_TEST_UTILS_CONSUMERS = [
+    "test_resize_nearest.mojo",
+    "test_resize_nearest_vae.mojo",
+]
+
+# Tests that `from sparse_test_utils import ...` the shared block-sparse
+# attention setup and reference.
+_SPARSE_HELPER_CONSUMERS = [
+    "test_fa_decode_hvx_ragged_paged.mojo",
+    "test_fa_decode_kvquant.mojo",
+    "test_fa_ragged_paged.mojo",
+    "test_fa_sparse_decode_dispatch.mojo",
+]
+
+# Tests that import the stock `nn` kernels.
+_NN_CONSUMERS = [
+    "test_group_norm.mojo",
+    "test_sampler_penalties.mojo",
+]
+
+_KERNEL_TEST_DEPS = [
+    "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    "//max:layout",
+    "//max:linalg",
+]
+
+# qshmem allreduce tests rendezvous multiple ranks on real devices — same
+# constraints as the stdlib QCCL/TP tests (`qaic_plugin/test`): exclusive
+# + manual so they don't fire under `//...`, and they occupy all the devices
+# they use for the duration of the run.
+_QSHMEM4_TESTS = [
+    "test_dragonfly_allreduce_sum_4pe.mojo",
+    "test_fused_attn_mxfp6_allreduce.mojo",
+    "test_fused_batch_mxfp6_ffn.mojo",
+    "test_fused_gemv_allreduce.mojo",
+    "test_fused_norm_fold.mojo",
+    "test_qshmem_allgather_hier_4pe.mojo",
+    "test_qshmem_collectives_4pe.mojo",
+    "test_qshmem_ep_4pe.mojo",
+    "test_qshmem_ep_race_rate.mojo",
+    "test_qshmem_qccl_mixed.mojo",
+    "test_qshmem_sp_4pe.mojo",
+    "test_qshmem_put_allreduce_in_kernel.mojo",
+    "test_qshmem_two_groups.mojo",
+    "test_glm53_prefill_allreduce.mojo",
+]
+
+# Needs 8 ranks.
+_EIGHT_RANK_TESTS = [
+    "test_qshmem_put_allreduce_in_kernel.mojo",
+    "test_glm53_prefill_allreduce.mojo",
+]
+
+# The rank-generic qshmem tests, rebuilt at 8 ranks with
+# `-D QSHMEM_TEST_PES=8`. Same tags as the 4-rank targets.
+_QSHMEM8_TESTS = [
+    "test_qshmem_collectives_4pe.mojo",
+]
+
+# `test_fa_sparse_decode_fatal.mojo` aborts the device on purpose (device FATAL),
+# which leaves the device failing every open with ENODEV for a while, so a test
+# that shares a device with it can fail. It runs every case in one process and
+# waits out each reset itself. Run it alone.
+_MANUAL_TESTS = [
+    # Prints timings; nothing to check.
+    "bench_transpose.mojo",
+    "test_hvx_hmx_barrier.mojo",
+    # MXFP8 / MXFP4 GEMV leaves: block scale once per block, aligned loads (R18).
+    "test_mx_leaf_scale_once.mojo",
+    "test_fa_sparse_decode_fatal.mojo",
+    # Its host model takes 1-5 hours a dtype.
+    "test_msa_indexer.mojo",
+]
+
+# Timing benchmarks. Slow, so they are manual; run them through the
+# `timing_benches` suite below.
+_TIMING_BENCHES = [
+    "bench_attn_proj.mojo",
+    "bench_csa_compress_store.mojo",
+    "bench_csa_indexer.mojo",
+    "bench_fused_attn_mxfp6.mojo",
+    "bench_gated_delta_conv1d.mojo",
+    "bench_glm53_mla_sparse_token.mojo",
+    "bench_gated_delta_recurrence.mojo",
+    "bench_gemv.mojo",
+    "bench_matmul_mxfp8_rms_norm.mojo",
+    "bench_memcopy_dma.mojo",
+    "bench_mhc_mapping_shifted_norm.mojo",
+    _MOE_OVERLAP_BENCH,
+    _GEMV_MXFP8_BENCH,
+    "bench_glm53_token_indexer.mojo",
+    "bench_moe_softmax.mojo",
+    "bench_moe_sqrt_softplus.mojo",
+    "bench_rope_split_store.mojo",
+    "bench_sparse_two_cache.mojo",
+    "bench_ssmax_scale.mojo",
+]
+
+# Slow for what they catch; tagged `postsubmit`.
+_SLOW_TESTS = [
+    "test_matmul_dims_overflow.mojo",
+    # The FLUX.2 VAE's full shapes, up to 512 MiB of output; the small shapes
+    # in test_resize_nearest.mojo reach the same loops in presubmit.
+    "test_resize_nearest_vae.mojo",
+]
+
+# Per-target defines. The MSA indexer test's default target covers bf16
+# index-K only; the other dtypes have their own targets below, as each dtype
+# compiles every unit width its entries pick from.
+_TEST_COPTS = {
+    _FFN_TRACE_BENCH: [
+        "-D",
+        "FFN_STAMP=True",
+    ],
+    _GLM53_LAYER_TRACE_BENCH: [
+        "-D",
+        "GLM53_LAYER_STAMP=True",
+    ],
+    _GLM53_KDA_PREFILL_TRACE_BENCH: [
+        "-D",
+        "GLM53_LAYER_STAMP=True",
+        # The stamp state sits in the top-256 KiB slack the prefill bodies
+        # leave free, not 1.5 MiB below the top where a large GEMM tile lives.
+        "-D",
+        "GLM53_STATE_OFFSET=102400",
+    ],
+    _GLM53_DSA_PREFILL_TRACE_BENCH: [
+        "-D",
+        "GLM53_LAYER_STAMP=True",
+        # The stamp state sits in the top-256 KiB slack the prefill bodies
+        # leave free, not 1.5 MiB below the top where a large GEMM tile lives.
+        "-D",
+        "GLM53_STATE_OFFSET=102400",
+    ],
+    _MOE_TRACE_BENCH: [
+        "-D",
+        "GLM53_LAYER_STAMP=True",
+    ],
+    _MHC_TRACE_BENCH: [
+        "-D",
+        "GLM53_LAYER_STAMP=True",
+    ],
+    "test_msa_indexer.mojo": [
+        "-D",
+        "MSA_ENTRY_DT=0",
+    ],
+    "bench_matmul_mxfp8_rms_norm.mojo": [
+        "-D",
+        "GLM53_LAYER_STAMP=True",
+    ],
+    "bench_mhc_mapping_shifted_norm.mojo": [
+        "-D",
+        "GLM53_LAYER_STAMP=True",
+    ],
+    _MOE_OVERLAP_BENCH: [
+        "-D",
+        "GLM53_LAYER_STAMP=True",
+    ],
+    _GEMV_MXFP8_BENCH: [
+        "-D",
+        "GLM53_LAYER_STAMP=True",
+    ],
+}
+
+# GLM-5.3-Flash kernel tests: they import the numpy goldens in
+# `glm53_golden.py` through Python interop.
+_GLM53_GOLDEN_CONSUMERS = [
+    "bench_glm53_mla_sparse_token.mojo",
+    "test_glm53_absorb.mojo",
+    "test_glm53_clamped_silu.mojo",
+    "test_glm53_dsa_decode_core.mojo",
+    "test_glm53_dsa_layer_plain.mojo",
+    "test_glm53_dsa_prefill_bodies.mojo",
+    "test_glm53_kda_chunk.mojo",
+    "test_glm53_kda_conv.mojo",
+    "test_glm53_kda_decode_core.mojo",
+    "test_glm53_kda_prefill_stages.mojo",
+    "test_glm53_kda_recurrence.mojo",
+    "test_glm53_indexer.mojo",
+    "test_glm53_sparse_layer.mojo",
+    "test_glm53_mhc_mapping.mojo",
+    "test_glm53_mhc_write_back.mojo",
+    "test_glm53_mla.mojo",
+    "test_glm53_mla_sparse.mojo",
+    "test_glm53_mla_sparse_dense.mojo",
+    "test_glm53_mla_rope_ops.mojo",
+    "test_glm53_mla_sparse_token.mojo",
+    "test_glm53_mla_sparse_token_rope.mojo",
+    "test_glm53_moe_decode.mojo",
+    "test_glm53_moe_prefill_bodies.mojo",
+    "test_glm53_router_matmul.mojo",
+    "test_glm53_token_indexer.mojo",
+    "test_glm53_token_indexer_ml4.mojo",
+    "bench_mhc_mapping_shifted_norm.mojo",
+    "bench_moe_sqrt_softplus.mojo",
+    _MOE_OVERLAP_BENCH,
+    "test_mhc_mapping_shifted.mojo",
+    "test_mhc_mapping_shifted_f32.mojo",
+    "test_mhc_mapping_shifted_norm.mojo",
+    "test_moe_decode_overlap.mojo",
+    "test_moe_sqrt_softplus_decode.mojo",
+    "test_moe_sqrt_softplus_prefill.mojo",
+    "bench_moe_softmax.mojo",
+    "test_moe_softmax_decode.mojo",
+    "test_moe_softmax_prefill.mojo",
+    "test_moe_softmax_prefill_rows.mojo",
+]
+
+# Tests that import a numpy golden other than the GLM-5.3-Flash ones.
+_GOLDEN_DATA = {
+    "test_csa_compress_store.mojo": ["csa_compress_golden.py"],
+    "test_csa_indexer.mojo": ["csa_indexer_golden.py"],
+    "test_rope_tail.mojo": ["rope_tail_golden.py"],
+    "test_sparse_two_cache.mojo": ["sparse_two_cache_golden.py"],
+    "test_ssmax_scale.mojo": ["ssmax_golden.py"],
+    "bench_ssmax_scale.mojo": ["ssmax_golden.py"],
+}
+
+mojo_library(
+    name = "qshmem_test_utils",
+    srcs = ["qshmem_test_utils/__init__.mojo"],
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    validate_missing_docs = False,
+    deps = _KERNEL_TEST_DEPS,
+)
+
+mojo_library(
+    name = "resize_test_utils",
+    srcs = ["resize_test_utils/__init__.mojo"],
+    validate_missing_docs = False,
+    deps = _KERNEL_TEST_DEPS + ["//max/kernels/src/nn"],
+)
+
+mojo_library(
+    name = "sparse_test_utils",
+    srcs = ["sparse_test_utils/__init__.mojo"],
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    validate_missing_docs = False,
+    deps = _KERNEL_TEST_DEPS,
+)
+
+mojo_library(
+    name = "msa_test_utils",
+    srcs = ["msa_test_utils/__init__.mojo"],
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    validate_missing_docs = False,
+    visibility = ["//plugins/dragonfly:__subpackages__"],
+    deps = _KERNEL_TEST_DEPS,
+)
+
+mojo_library(
+    name = "ffn_moe_mtrace",
+    srcs = ["ffn_moe_mtrace/__init__.mojo"],
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    validate_missing_docs = False,
+    deps = _KERNEL_TEST_DEPS,
+)
+
+mojo_library(
+    name = "glm53_layer_mtrace",
+    srcs = ["glm53_layer_mtrace/__init__.mojo"],
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    validate_missing_docs = False,
+    deps = _KERNEL_TEST_DEPS,
+)
+
+mojo_library(
+    name = "pre_pack_crouton_test_utils",
+    srcs = ["pre_pack_crouton_test_utils/__init__.mojo"],
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    validate_missing_docs = False,
+    deps = _KERNEL_TEST_DEPS,
+)
+
+mojo_library(
+    name = "hmx",
+    srcs = ["hmx/__init__.mojo"],
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    validate_missing_docs = False,
+    deps = _KERNEL_TEST_DEPS,
+)
+
+[
+    mojo_dragonfly_test(
+        name = src.split("/")[-1] + ".test",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        deps = _KERNEL_TEST_DEPS + [":hmx"],
+    )
+    for src in _HMX_TEST_SRCS
+]
+
+[
+    mojo_dragonfly_test(
+        name = src + ".test",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _TEST_COPTS.get(src, []),
+        data = [
+            "glm53_dsa_golden.py",
+            "glm53_dsa_layer_plain_golden.py",
+            "glm53_dsa_prefill_golden.py",
+            "glm53_golden.py",
+            "glm53_indexer_golden.py",
+            "glm53_moe_golden.py",
+            "glm53_token_indexer_golden.py",
+            "ml4_token_indexer_golden.py",
+            "mhc_shifted_golden.py",
+            "moe_sqrt_softplus_golden.py",
+            "ml4_moe_softmax_golden.py",
+        ] if src in _GLM53_GOLDEN_CONSUMERS else _GOLDEN_DATA.get(src, []),
+        # The runtime only writes its device log (where the FATAL text lands)
+        # when QAIC_LOG_LEVEL is set, to a file under QAIC_DUMP_DIR.
+        env = {
+            "QAIC_LOG_LEVEL": "QL_ERROR",
+            "QAIC_DUMP_DIR": "qaic-dumps",
+        } if src == "test_fa_sparse_decode_fatal.mojo" else {},
+        # test_qshmem_qccl_mixed drives QCCL through the legacy host API
+        # (`qccl.mojo`), which the HAL DeviceContext doesn't serve.
+        # TODO(DRIV-691): run test_fa_sparse_decode_fatal under the HAL once Mojo
+        # DeviceContexts share one HAL context per device.
+        legacy_only = src in [
+            "test_fa_sparse_decode_fatal.mojo",
+            "test_qshmem_qccl_mixed.mojo",
+        ],
+        qaic_device_count = (
+            8 if src in _EIGHT_RANK_TESTS else 4 if src in _QSHMEM4_TESTS else 1
+        ),
+        tags = (
+            [
+                "exclusive",
+                "manual",
+            ] if src in _QSHMEM4_TESTS else ["manual"] if src in _MANUAL_TESTS + _TIMING_BENCHES else ["postsubmit"] if src in _SLOW_TESTS else []
+        ),
+        deps = _KERNEL_TEST_DEPS + (
+            ["//max/kernels/src/nn"] if src in _NN_CONSUMERS else []
+        ) + (
+            ["//max:builtin_primitives"] if src == "test_graph_blob_launch_config.mojo" else []
+        ) + (
+            ["//max:builtin_kernels.elementwise"] if src == "test_round.mojo" else []
+        ) + (
+            [":pre_pack_crouton_test_utils"] if src in _PREPACK_HELPER_CONSUMERS else []
+        ) + (
+            [":sparse_test_utils"] if src in _SPARSE_HELPER_CONSUMERS else []
+        ) + (
+            [":qshmem_test_utils"] if src in _QSHMEM4_TESTS else []
+        ) + (
+            [":msa_test_utils"] if src in _MSA_TEST_UTILS_CONSUMERS else []
+        ) + (
+            [":resize_test_utils"] if src in _RESIZE_TEST_UTILS_CONSUMERS else []
+        ) + (
+            [":ffn_moe_mtrace"] if src == _FFN_TRACE_BENCH else []
+        ) + (
+            [":glm53_layer_mtrace"] if src == _MOE_OVERLAP_BENCH else []
+        ) + (
+            [requirement("numpy")] if src in _GLM53_GOLDEN_CONSUMERS or src in _GOLDEN_DATA or src == _GEMV_MXFP8_BENCH else []
+        ),
+    )
+    for src in _KERNEL_TEST_SRCS
+    # Runs past the 900s timeout as one target; split into shards below.
+    if src not in [
+        "test_fa_mla_decode.mojo",
+        _FFN_TRACE_BENCH,
+        _GLM53_LAYER_TRACE_BENCH,
+        _GLM53_KDA_PREFILL_TRACE_BENCH,
+        _GLM53_DSA_PREFILL_TRACE_BENCH,
+        _MOE_TRACE_BENCH,
+        _MHC_TRACE_BENCH,
+    ]
+]
+
+# The prefill layers' stamped benches: each launch from the last
+# `GLM53_TRACE_DUMPS` leaves its ranks' slot regions in `GLM53_TRACE_DIR`.
+[
+    mojo_dragonfly_test(
+        name = bench + ".test",
+        srcs = [bench],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _TEST_COPTS[bench],
+        data = [
+            "glm53_golden.py",
+            "glm53_moe_golden.py",
+        ],
+        qaic_device_count = 8,
+        tags = [
+            "exclusive",
+            "manual",
+        ],
+        deps = _KERNEL_TEST_DEPS + [requirement("numpy")],
+    )
+    for bench in [
+        _GLM53_KDA_PREFILL_TRACE_BENCH,
+        _GLM53_DSA_PREFILL_TRACE_BENCH,
+    ]
+]
+
+# The GLM-5.3-Flash decode layer with its per-thread stamps, on eight SoCs:
+# leaves each rank's slot region in the test outputs. The `_wall` target is the
+# same bench without the stamps.
+mojo_dragonfly_test(
+    name = _GLM53_LAYER_TRACE_BENCH + ".test",
+    srcs = [_GLM53_LAYER_TRACE_BENCH],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _TEST_COPTS[_GLM53_LAYER_TRACE_BENCH],
+    data = [
+        "glm53_golden.py",
+        "glm53_moe_golden.py",
+    ],
+    qaic_device_count = 8,
+    tags = [
+        "exclusive",
+        "manual",
+    ],
+    deps = _KERNEL_TEST_DEPS + [
+        ":glm53_layer_mtrace",
+        requirement("numpy"),
+    ],
+)
+
+mojo_dragonfly_test(
+    name = "bench_glm53_layer_wall.mojo.test",
+    srcs = [_GLM53_LAYER_TRACE_BENCH],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    data = [
+        "glm53_golden.py",
+        "glm53_moe_golden.py",
+    ],
+    qaic_device_count = 8,
+    tags = [
+        "exclusive",
+        "manual",
+    ],
+    deps = _KERNEL_TEST_DEPS + [
+        ":glm53_layer_mtrace",
+        requirement("numpy"),
+    ],
+)
+
+# The DeepSeek-V4.1-Flash decode MoE partial with its per-thread stamps on one
+# SoC: leaves the slot region, plan and trace in the test outputs. The `_wall`
+# target is the same bench without the stamps.
+[
+    mojo_dragonfly_test(
+        name = name,
+        srcs = [_MOE_TRACE_BENCH],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + copts,
+        data = [
+            "glm53_moe_golden.py",
+            "moe_sqrt_softplus_golden.py",
+        ],
+        tags = ["manual"],
+        deps = _KERNEL_TEST_DEPS + [
+            ":glm53_layer_mtrace",
+            requirement("numpy"),
+        ],
+    )
+    for name, copts in [
+        (
+            _MOE_TRACE_BENCH + ".test",
+            _TEST_COPTS[_MOE_TRACE_BENCH],
+        ),
+        ("bench_moe_sqrt_softplus_wall.mojo.test", []),
+    ]
+]
+
+# The same for the shifted mHC mapping of one decode token.
+[
+    mojo_dragonfly_test(
+        name = name,
+        srcs = [_MHC_TRACE_BENCH],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + copts,
+        data = ["mhc_shifted_golden.py"],
+        tags = ["manual"],
+        deps = _KERNEL_TEST_DEPS + [
+            ":glm53_layer_mtrace",
+            requirement("numpy"),
+        ],
+    )
+    for name, copts in [
+        (
+            _MHC_TRACE_BENCH + ".test",
+            _TEST_COPTS[_MHC_TRACE_BENCH],
+        ),
+        ("bench_mhc_shifted_wall.mojo.test", []),
+    ]
+]
+
+# The fused MoE kernel with its per-thread stamps. Each target runs the kernel
+# on one device and leaves its plan dump and trace in the test outputs; see the docstring of the source for the commands.
+[
+    mojo_dragonfly_test(
+        name = "bench_ffn_mega_trace_" + fmt + ".mojo.test",
+        srcs = [_FFN_TRACE_BENCH],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _TEST_COPTS[_FFN_TRACE_BENCH],
+        env = {"FFN_TRACE_FORMAT": fmt},
+        tags = ["manual"],
+        deps = _KERNEL_TEST_DEPS + [
+            ":ffn_moe_mtrace",
+            ":pre_pack_crouton_test_utils",
+        ],
+    )
+    for fmt in [
+        "fp16",
+        "mxfp6",
+    ]
+]
+
+# test_qshmem_ep_4pe at a decode-sized config; the default target runs
+# gemma4's 2048-token prefill chunk. The shared qshmem set is built once per
+# process, so each config needs a process of its own.
+mojo_dragonfly_test(
+    name = "test_qshmem_ep_4pe_decode.mojo.test",
+    srcs = ["test_qshmem_ep_4pe.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    env = {"QSHMEM_EP_TEST_MAX_TOKENS": "2"},
+    qaic_device_count = 4,
+    tags = [
+        "exclusive",
+        "manual",
+    ],
+    deps = _KERNEL_TEST_DEPS + [":qshmem_test_utils"],
+)
+
+# The pipe-driven FA bodies with per-slot pipes, with and without the team
+# barriers that only keep the aggregate pipes' threads in one epoch (an A/B of
+# the protocol). The dense entry point has neither.
+_SLOT_PIPE_FA_TESTS = [
+    "test_fa_ragged_paged.mojo",
+    "test_fa_mc_prefill_bitident.mojo",
+]
+
+_SLOT_PIPE_VARIANTS = {
+    "_slot_only": [
+        "-D",
+        "QAIC_SLOT_PIPES=1",
+    ],
+    "_slot_pipes": [
+        "-D",
+        "QAIC_SLOT_PIPES=1",
+        "-D",
+        "FA_PIPE_LOCKSTEP=0",
+    ],
+}
+
+[
+    mojo_dragonfly_test(
+        name = src.replace(
+            ".mojo",
+            suffix + ".mojo.test",
+        ),
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + defines,
+        tags = ["manual"],
+        deps = _KERNEL_TEST_DEPS + (
+            [":sparse_test_utils"] if src in _SPARSE_HELPER_CONSUMERS else []
+        ),
+    )
+    for src in _SLOT_PIPE_FA_TESTS
+    for suffix, defines in _SLOT_PIPE_VARIANTS.items()
+]
+
+[
+    mojo_dragonfly_test(
+        name = src.replace("_4pe.mojo", "_8pe.mojo") + ".test",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+            "-D",
+            "QSHMEM_TEST_PES=8",
+        ],
+        qaic_device_count = 8,
+        tags = [
+            "exclusive",
+            "manual",
+        ],
+        deps = _KERNEL_TEST_DEPS + [":qshmem_test_utils"],
+    )
+    for src in _QSHMEM8_TESTS
+]
+
+test_suite(name = "suite")
+
+# The MSA indexer test's other index-K dtypes (`MSA_ENTRY_DT`, `KDT_*`).
+[
+    mojo_dragonfly_test(
+        name = "test_msa_indexer_%s.mojo.test" % dt,
+        srcs = ["test_msa_indexer.mojo"],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+            "-D",
+            "MSA_ENTRY_DT=%d" % i,
+        ],
+        tags = ["manual"],
+        deps = _KERNEL_TEST_DEPS + [":msa_test_utils"],
+    )
+    for i, dt in [
+        (1, "e4m3"),
+        (2, "nvfp4"),
+        (3, "f16"),
+    ]
+]
+
+# The non-causal attention test at the FLUX.2 VAE attention shapes. The default
+# target runs one D=512 case per path.
+mojo_dragonfly_test(
+    name = "test_fa_noncausal_flux.mojo.test",
+    srcs = ["test_fa_noncausal.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        "-D",
+        "FA_FLUX_SHAPES=True",
+    ],
+    tags = ["postsubmit"],
+    deps = _KERNEL_TEST_DEPS,
+)
+
+# The fused kernel's only bit-exactness check against the shipped unfused path
+# lives in its benchmark; this target runs that check without the timing.
+mojo_dragonfly_test(
+    name = "bench_fused_attn_mxfp6_check.mojo.test",
+    srcs = ["bench_fused_attn_mxfp6.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        "-D",
+        "CHECK_ONLY=1",
+    ],
+    deps = _KERNEL_TEST_DEPS,
+)
+
+# `manual` keeps the suite out of `//...`; listing the manual benchmarks by
+# name still includes them.
+test_suite(
+    name = "timing_benches",
+    tags = ["manual"],
+    tests = [":" + src + ".test" for src in _TIMING_BENCHES],
+    visibility = ["//plugins/dragonfly:__subpackages__"],
+)
+
+# The 8-rank tests, for a nightly run on a host with 8 devices. A remote
+# executor holds fewer, so `//plugins/dragonfly/ci:nightly` cannot
+# schedule them.
+test_suite(
+    name = "nightly_eight_rank",
+    tags = ["manual"],
+    tests = [":" + src + ".test" for src in _EIGHT_RANK_TESTS],
+)
+
+# Compile-only smoke coverage: `bazel test :compile` compiles every kernel test
+# (and its qaic kernel library), never runs it. The accelerator follows the
+# active config: aic100 (`--config=local-ai100`) or aic200
+# (`--config=local-ai200`).
+[
+    mojo_dragonfly_compile_test(
+        name = src + ".compile",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _TEST_COPTS.get(src, []),
+        legacy_only = src == "test_qshmem_qccl_mixed.mojo",
+        deps = _KERNEL_TEST_DEPS + (
+            ["//max/kernels/src/nn"] if src in _NN_CONSUMERS else []
+        ) + (
+            ["//max:builtin_primitives"] if src == "test_graph_blob_launch_config.mojo" else []
+        ) + (
+            ["//max:builtin_kernels.elementwise"] if src == "test_round.mojo" else []
+        ) + (
+            [":pre_pack_crouton_test_utils"] if src in _PREPACK_HELPER_CONSUMERS else []
+        ) + (
+            [":sparse_test_utils"] if src in _SPARSE_HELPER_CONSUMERS else []
+        ) + (
+            [":qshmem_test_utils"] if src in _QSHMEM4_TESTS else []
+        ) + (
+            [":msa_test_utils"] if src in _MSA_TEST_UTILS_CONSUMERS else []
+        ) + (
+            [":resize_test_utils"] if src in _RESIZE_TEST_UTILS_CONSUMERS else []
+        ) + (
+            [":ffn_moe_mtrace"] if src == _FFN_TRACE_BENCH else []
+        ) + (
+            [":glm53_layer_mtrace"] if src in [
+                _GLM53_LAYER_TRACE_BENCH,
+                _MOE_TRACE_BENCH,
+                _MHC_TRACE_BENCH,
+                _MOE_OVERLAP_BENCH,
+            ] else []
+        ),
+    )
+    for src in _KERNEL_TEST_SRCS
+]
+
+mojo_dragonfly_test(
+    name = "test_gemma4_dense_attention_batch2.mojo.test",
+    srcs = ["test_fused_attn_mxfp6_allreduce.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        "-D",
+        "BATCH2_ONLY=True",
+    ],
+    qaic_device_count = 4,
+    tags = [
+        "exclusive",
+        "manual",
+    ],
+    deps = _KERNEL_TEST_DEPS + [":qshmem_test_utils"],
+)
+
+[
+    mojo_dragonfly_compile_test(
+        name = src.split("/")[-1] + ".compile",
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        deps = _KERNEL_TEST_DEPS + [":hmx"],
+    )
+    for src in _HMX_TEST_SRCS
+]
+
+mojo_dragonfly_compile_suite(
+    name = "compile",
+    legacy_only_targets = ["test_qshmem_qccl_mixed.mojo.compile"],
+    targets = [
+        src + ".compile"
+        for src in _KERNEL_TEST_SRCS
+        if src != "test_qshmem_qccl_mixed.mojo"
+    ] + [
+        src.split("/")[-1] + ".compile"
+        for src in _HMX_TEST_SRCS
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# test_fa_mla_decode.mojo split by geometry via -D defines; the source
+# balances its geometry table across MLA_NUM_SHARDS by cost.
+_MLA_DECODE_NUM_SHARDS = 2
+
+[
+    mojo_dragonfly_test(
+        name = "test_fa_mla_decode_shard{}.mojo.test".format(shard),
+        srcs = ["test_fa_mla_decode.mojo"],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+            "-D",
+            "MLA_SHARD={}".format(shard),
+            "-D",
+            "MLA_NUM_SHARDS={}".format(_MLA_DECODE_NUM_SHARDS),
+        ],
+        tags = ["postsubmit"],
+        deps = _KERNEL_TEST_DEPS,
+    )
+    for shard in range(_MLA_DECODE_NUM_SHARDS)
+]
+
+# The GLM-5.3-Flash numpy goldens, shared by the Mojo kernel tests (through
+# Python interop, as `data`) and the graph-op test below.
+modular_py_library(
+    name = "glm53_golden",
+    srcs = ["glm53_golden.py"],
+    imports = ["."],
+    tags = ["no-mypy"],
+    deps = [requirement("numpy")],
+)
+
+# The four GLM-5.3-Flash ops through `ops.custom` / `ops.inplace_custom` on one
+# SoC: pins the names, operand order and in-place pools the pipeline calls.
+dragonfly_py_test(
+    name = "test_glm53_ops_graph",
+    # Each graph compiles the QAIC kernel sources it loads; the full set
+    # passes the default 300 s.
+    timeout = "long",
+    srcs = ["test_glm53_ops_graph.py"],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    tags = [
+        "manual",
+        "no-mypy",
+    ],
+    deps = [
+        ":glm53_golden",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# The GLM-5.3-Flash indexer goldens and the six `attention.glm53.indexer.*` ops
+# chained as the pipeline chains them, on one SoC.
+modular_py_library(
+    name = "glm53_indexer_golden",
+    srcs = ["glm53_indexer_golden.py"],
+    imports = ["."],
+    tags = ["no-mypy"],
+    deps = [
+        ":glm53_golden",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_glm53_indexer_graph",
+    timeout = "long",
+    srcs = ["test_glm53_indexer_graph.py"],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    tags = [
+        "manual",
+        "no-mypy",
+    ],
+    deps = [
+        ":glm53_indexer_golden",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# The fused DSA decode step (`attention.glm53.dsa.decode_core`) next to the separate
+# ops it replaces, in one graph, on one SoC.
+modular_py_library(
+    name = "glm53_dsa_golden",
+    srcs = ["glm53_dsa_golden.py"],
+    imports = ["."],
+    tags = ["no-mypy"],
+    deps = [
+        ":glm53_golden",
+        ":glm53_indexer_golden",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_glm53_dsa_graph",
+    timeout = "long",
+    srcs = ["test_glm53_dsa_graph.py"],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    tags = [
+        "manual",
+        "no-mypy",
+    ],
+    deps = [
+        ":glm53_dsa_golden",
+        ":glm53_golden",
+        ":glm53_indexer_golden",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# The fused MoE decode op (`moe.glm53.decode`) next to the separate ops it
+# replaces, in one graph, on one SoC.
+modular_py_library(
+    name = "glm53_moe_golden",
+    srcs = ["glm53_moe_golden.py"],
+    imports = ["."],
+    tags = ["no-mypy"],
+    deps = [requirement("numpy")],
+)
+
+# The DSA layer goldens of `test_glm53_dsa_layer_plain`, and the layer's two
+# graph ops (`attention.dsa_layer`, `attention.dsa_layer.indexed`) through
+# `ops.inplace_custom` on one SoC against them.
+modular_py_library(
+    name = "glm53_dsa_layer_plain_golden",
+    srcs = [
+        "glm53_dsa_layer_plain_golden.py",
+        "glm53_token_indexer_golden.py",
+    ],
+    imports = ["."],
+    tags = ["no-mypy"],
+    deps = [
+        ":glm53_moe_golden",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_dsa_layer_graph",
+    timeout = "long",
+    srcs = ["test_dsa_layer_graph.py"],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    tags = [
+        "manual",
+        "no-mypy",
+    ],
+    deps = [
+        ":glm53_dsa_layer_plain_golden",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_library(
+    name = "glm53_moe_graphs",
+    srcs = ["glm53_moe_graphs.py"],
+    imports = ["."],
+    tags = ["no-mypy"],
+    deps = [
+        ":glm53_moe_golden",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_glm53_moe_graph",
+    timeout = "long",
+    srcs = ["test_glm53_moe_graph.py"],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    tags = [
+        "manual",
+        "no-mypy",
+    ],
+    deps = [
+        ":glm53_golden",
+        ":glm53_moe_golden",
+        ":glm53_moe_graphs",
+        "//max/python/max/driver",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# Fused vs separate per-step time of the same graphs. A manual measurement.
+dragonfly_py_test(
+    name = "bench_glm53_moe_graph",
+    timeout = "long",
+    srcs = ["test_glm53_moe_graph_bench.py"],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    tags = [
+        "manual",
+        "no-mypy",
+    ],
+    deps = [
+        ":glm53_moe_golden",
+        ":glm53_moe_graphs",
+        "//max/python/max/driver",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# `moe.glm53.router.matmul_f32` (the MoE router's fp32 logits) through
+# `ops.custom` on one SoC.
+dragonfly_py_test(
+    name = "test_glm53_router_matmul_graph",
+    srcs = ["test_glm53_router_matmul_graph.py"],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    tags = [
+        "manual",
+        "no-mypy",
+    ],
+    deps = [
+        ":glm53_golden",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# `ops.argmax` through `mo.reduce.arg_max` on one SoC,
+# at the speculative decoder's shapes.
+dragonfly_py_test(
+    name = "test_qaic_argmax_graph",
+    timeout = "long",
+    srcs = ["test_qaic_argmax_graph.py"],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    tags = [
+        "manual",
+        "no-mypy",
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//plugins/dragonfly/max/tests/qaic:_kernel_launches",
+        requirement("numpy"),
+    ],
+)
+
+# `ops.{sum,mean,max,min}` over a non-last axis (GLM-5.3-Flash's mHC stream
+# mean) and last-axis controls, through `mo.reduce.{add,max,min}` on one SoC.
+dragonfly_py_test(
+    name = "test_qaic_reduce_axis_graph",
+    timeout = "long",
+    srcs = ["test_qaic_reduce_axis_graph.py"],
+    mojo_deps = [
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+    ],
+    tags = [
+        "manual",
+        "no-mypy",
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)

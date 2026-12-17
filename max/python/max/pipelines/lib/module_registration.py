@@ -30,7 +30,8 @@ A registered module class can also set:
   as the ``total_length`` of a
   :class:`~max.nn.legacy.graph_groups.BatchContext` group: one ``uint32``
   per device, each replica's on every device of the replica, rather than one
-  page-aligned ``int32`` ``length`` per replica;
+  page-aligned ``int32`` ``length`` per replica. A speculative pairing's
+  fused graph takes them so too;
 - ``lora_targets``, the projections it serves LoRA adapters on
   (:func:`lora_targets`);
 - ``supports_data_parallel``, when it runs one replica per device
@@ -43,6 +44,10 @@ A registered module class can also set:
   (:func:`consumes_vision`);
 - ``supports_pipeline_stages``, when its config builds one pipeline
   stage's layers (:func:`supports_pipeline_stages`);
+- ``stage_layer_prefix``, the name its layers' weights start with, when a
+  pipeline stage names its layers from zero rather than by their index in the
+  whole decoder. Stages that hold the same kinds of layers then build the
+  same graph (:func:`_stage_layer_adapter`);
 - ``scratch_types(config, *, max_batch_size, devices)``, a classmethod that
   returns the buffer types of the workspace its kernels write each step (see
   :mod:`~max.pipelines.lib.decoder_scratch`). Its batch processor must be a
@@ -100,7 +105,6 @@ from abc import ABCMeta
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -124,6 +128,7 @@ from max.engine import InferenceSession, Model
 from max.graph import BufferType, DeviceRef, StaticDim, TensorType, Type
 from max.graph.weights import (
     WeightData,
+    Weights,
     WeightsAdapter,
     load_weights,
     weights_format,
@@ -152,7 +157,7 @@ from max.nn.legacy.graph_groups import (
     vision_outputs,
 )
 from max.nn.legacy.graph_groups import DecoderOutputs as GroupedDecoderOutputs
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.context import TextContext
 from max.pipelines.lora import LoRAManagerV3, LoRATargetModule
 from max.pipelines.modeling.types import RequestID
@@ -233,14 +238,18 @@ from .vision_encoder_cache import (
 )
 from .weight_transform import (
     CheckpointRole,
+    Ignore,
     WeightEntry,
     WeightRenaming,
     WeightTransform,
 )
 
 if TYPE_CHECKING:
+    from max.pipelines.kv_cache.config import KVCacheConfig
+
     from .arch_lookup import SupportedArchitecture
     from .config import PipelineConfig
+    from .memory_plan import MemoryPlan
     from .registration_draft import RegisteredDraftBuilder, _ContextStage
 
 __all__ = [
@@ -249,6 +258,8 @@ __all__ = [
     "ModuleV3DecoderPipelineModel",
     "RegisteredDecoderBuilder",
     "VisionBatchProcessor",
+    "VisionGraph",
+    "apply_deployment",
     "bind_decoder_scratch",
     "bind_state_store",
     "construct_module",
@@ -257,6 +268,7 @@ __all__ = [
     "device_mesh",
     "graph_name",
     "module_pipeline_model",
+    "module_runtime",
     "supports_pipeline_stages",
     "token_position_type",
     "writes_draft_context",
@@ -305,10 +317,91 @@ def device_mesh(
 ) -> DeviceMesh:
     """Returns the mesh registered modules are constructed on.
 
-    It is a ``dp`` axis under data parallelism, else a ``tp`` axis.
+    It is a ``tp`` axis without data parallelism and a ``dp`` axis with one
+    replica per device. Replicas that span several devices split each
+    replica's share of the devices along a ``tp`` axis. Every module of a
+    deployment, a draft as well as its target, is constructed on this mesh.
+
+    Raises:
+        ValueError: If the replicas don't split the devices evenly.
     """
-    axis = DP if data_parallel_degree > 1 else TP
-    return DeviceMesh(tuple(devices), (len(devices),), (axis,))
+    replicas, count = data_parallel_degree, len(devices)
+    if replicas <= 1:
+        return DeviceMesh(tuple(devices), (count,), (TP,))
+    if count % replicas:
+        raise ValueError(
+            f"{replicas} replicas don't split {count} devices evenly"
+        )
+    if replicas == count:
+        return DeviceMesh(tuple(devices), (count,), (DP,))
+    return DeviceMesh(tuple(devices), (replicas, count // replicas), (DP, TP))
+
+
+_ConfigT = TypeVar("_ConfigT")
+
+
+def module_runtime(context: ModelLoadContext) -> ModuleRuntime:
+    """Returns the deployment's runtime for a module built from ``context``.
+
+    The runtime holds no expert-parallel config yet: :func:`apply_deployment`
+    starts expert parallelism.
+
+    Args:
+        context: The context the module is built from. Its KV params name
+            the module's devices.
+    """
+    assert context.kv_params is not None
+    pipeline_config = context.pipeline_config
+    data_parallel_degree = pipeline_config.model.data_parallel_degree
+    settings = pipeline_config.runtime
+    return ModuleRuntime(
+        mesh=device_mesh(
+            [ref.to_device() for ref in context.kv_params.devices],
+            data_parallel_degree,
+        ),
+        data_parallel_degree=data_parallel_degree,
+        max_batch_input_tokens=settings.max_batch_input_tokens,
+        max_batch_total_tokens=context.max_batch_total_tokens,
+        ep_size=settings.ep_size,
+        ep_use_allreduce=settings.ep_use_allreduce,
+        ep_backend=settings.ep_backend,
+        ep_node_id=settings.ep_node_id,
+        max_batch_size=context.memory_plan.planned_max_batch_size,
+    )
+
+
+def apply_deployment(
+    config: _ConfigT, context: ModelLoadContext
+) -> tuple[_ConfigT, ModuleRuntime]:
+    """Completes ``config`` with the deployment, as serving completes it.
+
+    Under expert parallelism, a config that exchanges experts first starts
+    the exchange through ``context``, which the caller may share with other
+    modules.
+
+    Args:
+        config: The finalized config.
+        context: The context the module is built from.
+
+    Returns:
+        The completed config, and the runtime it was completed with.
+
+    Raises:
+        ValueError: If the deployment asks for expert parallelism and the
+            config doesn't support it.
+    """
+    runtime = module_runtime(context)
+    if runtime.ep_size > 1 and uses_expert_parallel_exchange(config):
+        if not isinstance(config, ExpertParallelDeploymentConfig):
+            raise ValueError(
+                f"{type(config).__qualname__} doesn't support expert "
+                "parallelism"
+            )
+        ep = context.start_ep(config.expert_parallel_config(runtime))
+        runtime = dataclasses.replace(runtime, ep=ep)
+    if isinstance(config, DeploymentConfig):
+        config = config.apply_runtime(runtime)
+    return config, runtime
 
 
 def construct_module(
@@ -1098,8 +1191,9 @@ class _DecoderGraph(
     ) -> _GroupedOutputs | DecoderOutputs:
         """Runs the decoder on a stage that writes a draft's context.
 
-        Each stage adds the terms of its taps to the running sum. The last stage
-        writes the draft's KV from the sum.
+        Each stage adds the terms of its taps to the running sum, which a first
+        stage without a tap starts at zero. The last stage writes the draft's
+        KV from the sum.
         """
         assert self.draft is not None
         running: Tensor | None = None
@@ -1127,6 +1221,11 @@ class _DecoderGraph(
             assert isinstance(captures, Tensor)
             terms = self.draft.terms(captures)
             running = terms if running is None else _added(running, terms)
+        elif running is None:
+            # Mach moves the same tensors across every cut.
+            assert not self.last_stage
+            first = tree.leaves(outputs, leaf=Tensor)[0]
+            running = self.draft.zeros(first.shape[0])
         assert running is not None
         if not self.last_stage:
             assert not isinstance(outputs, (DecoderOutputs, StageOutputs))
@@ -1310,28 +1409,6 @@ def _check_data_parallel(
         )
 
 
-def _decoder_mesh(
-    decoder_cls: type[Module[..., Any]],
-    devices: Sequence[Device],
-    data_parallel_degree: int,
-) -> DeviceMesh:
-    """Returns the mesh a registered decoder is constructed on.
-
-    It splits each replica's share of the devices along a ``tp`` axis when
-    the decoder's replicas span several devices.
-    """
-    replicas, count = data_parallel_degree, len(devices)
-    if (
-        1 < replicas < count
-        and count % replicas == 0
-        and supports_multi_device_replicas(decoder_cls)
-    ):
-        return DeviceMesh(
-            tuple(devices), (replicas, count // replicas), (DP, TP)
-        )
-    return device_mesh(devices, replicas)
-
-
 def writes_draft_context(pipeline_config: PipelineConfig) -> bool:
     """Returns whether a pipeline stage writes its draft's context.
 
@@ -1405,10 +1482,6 @@ class ModuleV3DecoderPipelineModel(
     """The expert-parallel buffers the decoder takes, under expert
     parallelism."""
 
-    export_records: Mapping[str, object] = MappingProxyType({})
-    """What the completed config records for exporters, by name
-    (:meth:`~max.pipelines.lib.registration_runtime.DeploymentConfig.export_records`)."""
-
     _session: InferenceSession
     _runtime: ModuleRuntime
     _vision_module: Any = None
@@ -1424,15 +1497,53 @@ class ModuleV3DecoderPipelineModel(
 
     _state_store: RequestStateStore | None = None
 
+    def __init__(
+        self,
+        pipeline_config: PipelineConfig,
+        session: InferenceSession,
+        devices: list[Device],
+        kv_cache_config: KVCacheConfig,
+        weights: Weights,
+        *,
+        memory_plan: MemoryPlan,
+        adapter: WeightsAdapter | None = None,
+        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
+        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        max_batch_size: int = 1,
+    ) -> None:
+        super().__init__(
+            pipeline_config,
+            session,
+            devices,
+            kv_cache_config,
+            weights,
+            memory_plan=memory_plan,
+            adapter=_stage_layer_adapter(
+                type(self), adapter, pipeline_config.model.pipeline_stage
+            ),
+            return_logits=return_logits,
+            return_hidden_states=return_hidden_states,
+            max_batch_size=max_batch_size,
+        )
+
     @property
     def _data_parallel_degree(self) -> int:
         return self.pipeline_config.model.data_parallel_degree
 
     def _device_mesh(self) -> DeviceMesh:
-        """Returns the mesh the modules are constructed on."""
-        return _decoder_mesh(
-            type(self).decoder_cls, self.devices, self._data_parallel_degree
+        """Returns the mesh the modules are constructed on.
+
+        Raises:
+            ValueError: If data parallelism is on and the decoder doesn't
+                support it, or the replicas don't split the devices evenly
+                into shares the decoder supports.
+        """
+        _check_data_parallel(
+            type(self).decoder_cls,
+            self._data_parallel_degree,
+            len(self.devices),
         )
+        return device_mesh(self.devices, self._data_parallel_degree)
 
     @property
     def vision_encoding(self) -> VisionBatchProcessor | None:
@@ -1543,9 +1654,7 @@ class ModuleV3DecoderPipelineModel(
         """Finalizes the config, then completes it with the deployment.
 
         The expert-parallel buffers initialize in between, since they depend
-        on the finalized config and the modules read their node ID. What the
-        completed config records for exporters becomes
-        :attr:`export_records`.
+        on the finalized config and the modules read their node ID.
 
         Raises:
             ValueError: If the deployment asks for expert parallelism and the
@@ -1590,7 +1699,6 @@ class ModuleV3DecoderPipelineModel(
         self._runtime = runtime
         if isinstance(config, DeploymentConfig):
             config = config.apply_runtime(runtime)
-            self.export_records = config.export_records(runtime)
         return config
 
     def _decoder_ep_inputs(self, model_config: Any) -> object | None:
@@ -1660,11 +1768,9 @@ class ModuleV3DecoderPipelineModel(
                 support it, or the replicas don't split the devices evenly
                 into shares the decoder supports.
         """
-        decoder_cls = type(self).decoder_cls
-        _check_data_parallel(
-            decoder_cls, self._data_parallel_degree, len(self.devices)
+        return construct_module(
+            type(self).decoder_cls, model_config, self._device_mesh()
         )
-        return construct_module(decoder_cls, model_config, self._device_mesh())
 
     def _vision_graph_spec(
         self, model_config: Any, checkpoint: Mapping[str, Any] | None = None
@@ -1801,12 +1907,13 @@ class ModuleV3DecoderPipelineModel(
     ) -> _DraftContext | None:
         """Builds what this pipeline stage writes of a draft's context.
 
-        A stage that holds no tap passes the running sum on unchanged.
+        A stage that holds no tap passes the running sum on unchanged, or
+        starts it at zero on the first stage.
 
         Raises:
             ValueError: If the class resolves no draft, if the stage runs
-                data-parallel replicas, if the decoder config can't capture
-                the taps, or if the first stage holds no tap.
+                data-parallel replicas, or if the decoder config can't capture
+                the taps.
         """
         builder = type(self).draft_context_builder(self.pipeline_config)
         if builder is None:
@@ -1844,11 +1951,6 @@ class ModuleV3DecoderPipelineModel(
         module, held = builder.build_context_stage(
             context, stage.layers, stage.is_last, self._device_mesh()
         )
-        if stage.is_first and not held:
-            raise ValueError(
-                "The first pipeline stage must hold one of the draft's taps,"
-                " which start its context's running sum."
-            )
         if held:
             if not isinstance(model_config, DeploymentConfig):
                 raise ValueError(
@@ -2318,7 +2420,7 @@ def _vision_enabled(
     return enabled is None or bool(enabled(model_config))
 
 
-class _VisionGraph(
+class VisionGraph(
     Module[
         [Mapping[str, Mapping[str, Tensor]]],
         OrderedDict[str, VisionEmbeddings[Tensor]],
@@ -2371,12 +2473,12 @@ def _vision_spec(
     """Returns a registered ``VISION`` module's graph.
 
     An encoder whose ``input_types()`` is a named tree takes it through a
-    :class:`_VisionGraph`, which names the graph's outputs too.
+    :class:`VisionGraph`, which names the graph's outputs too.
     """
     input_types = vision.input_types()
     graph: Module[..., Any] = vision
     if isinstance(input_types, Mapping):
-        graph = _VisionGraph(vision)
+        graph = VisionGraph(vision)
         input_types = (input_types,)
     return GraphSpec(
         graph,
@@ -2386,6 +2488,50 @@ def _vision_spec(
             graph, role_weights(checkpoint, model_config, GraphRole.VISION)
         ),
     )
+
+
+def _stage_layer_adapter(
+    pipeline_model: type[ModuleV3DecoderPipelineModel],
+    adapter: WeightsAdapter | None,
+    stage: PipelineStage | None,
+) -> WeightsAdapter | None:
+    """Returns ``adapter`` with the rules that name a stage's layers from zero.
+
+    For a decoder that sets ``stage_layer_prefix``, on a pipeline stage. Each
+    weight of a layer the stage holds moves from its index in the whole
+    decoder to its index in the stage, and the other stages' layers are
+    dropped, so that two stages that hold the same kinds of layers build the
+    same graph and compile it once. The rules follow the adapter's, so they
+    see the names the decoder's role takes its weights under.
+
+    Raises:
+        ValueError: If the checkpoint doesn't load through weight rules.
+    """
+    decoder_cls = pipeline_model.decoder_cls
+    layers = getattr(decoder_cls, "stage_layer_prefix", None)
+    if layers is None or stage is None:
+        return adapter
+    if not isinstance(adapter, WeightTransform):
+        raise ValueError(
+            f"{decoder_cls.__qualname__} names a pipeline stage's layers from"
+            " zero, which needs a checkpoint that loads through weight rules"
+        )
+    prefixes = getattr(pipeline_model.model_config_cls, "weight_prefixes", {})
+    prefix = prefixes.get(GraphRole.DECODER, "") + layers
+    # Through a name no checkpoint uses, so that a layer renamed to its index
+    # in the stage cannot meet the checkpoint's own layer of that index.
+    staged = "pipeline_stage_layers."
+    rules: list[WeightRenaming | Ignore] = [
+        WeightRenaming(f"^{re.escape(prefix)}{layer}\\.", f"{staged}{index}.")
+        for index, layer in enumerate(stage.layers)
+    ]
+    rules.append(
+        Ignore(
+            f"^{re.escape(prefix)}\\d+\\.", "a layer of another pipeline stage"
+        )
+    )
+    rules.append(WeightRenaming(f"^{re.escape(staged)}", prefix))
+    return WeightTransform([*adapter.rules, *rules])
 
 
 def _registered_weight_naming(
@@ -2496,31 +2642,12 @@ class RegisteredDecoderBuilder:
         )
         if isinstance(config, DeploymentConfig):
             config = config.apply_model_load_context(context)
-        devices = [ref.to_device() for ref in context.kv_params.devices]
-        data_parallel_degree = pipeline_config.model.data_parallel_degree
-        _check_data_parallel(decoder_cls, data_parallel_degree, len(devices))
-        settings = pipeline_config.runtime
-        runtime = ModuleRuntime(
-            mesh=_decoder_mesh(decoder_cls, devices, data_parallel_degree),
-            data_parallel_degree=data_parallel_degree,
-            max_batch_input_tokens=settings.max_batch_input_tokens,
-            max_batch_total_tokens=context.max_batch_total_tokens,
-            ep_size=settings.ep_size,
-            ep_use_allreduce=settings.ep_use_allreduce,
-            ep_backend=settings.ep_backend,
-            ep_node_id=settings.ep_node_id,
-            max_batch_size=context.memory_plan.planned_max_batch_size,
+        _check_data_parallel(
+            decoder_cls,
+            pipeline_config.model.data_parallel_degree,
+            len(context.kv_params.devices),
         )
-        if runtime.ep_size > 1 and uses_expert_parallel_exchange(config):
-            if not isinstance(config, ExpertParallelDeploymentConfig):
-                raise ValueError(
-                    f"{type(config).__qualname__} doesn't support expert "
-                    "parallelism"
-                )
-            ep = context.start_ep(config.expert_parallel_config(runtime))
-            runtime = dataclasses.replace(runtime, ep=ep)
-        if isinstance(config, DeploymentConfig):
-            config = config.apply_runtime(runtime)
+        config, runtime = apply_deployment(config, context)
         with F.lazy(), default_dtype(config.dtype):
             module = construct_module(decoder_cls, config, runtime.mesh)
         self._weights = _cast_to_parameter_dtypes(
@@ -2814,16 +2941,6 @@ def module_pipeline_model(
     )
     _check_block_diffusion_registration(by_role.get(GraphRole.BLOCK_DIFFUSION))
     name = f"{decoder_cls.__name__}PipelineModel"
-    # Exporters read how tokens reach the expert dispatch off the pipeline
-    # model class, to pick the matching expert-parallel backend.
-    layout = (
-        config.ep_dispatch_token_layout
-        if issubclass(config, ExpertParallelDeploymentConfig)
-        else None
-    )
-    exporter_attrs = (
-        {} if layout is None else {"ep_dispatch_token_layout": layout}
-    )
     denoiser_cls = by_role.get(GraphRole.BLOCK_DIFFUSION)
     bases: tuple[type, ...] = (ModuleV3DecoderPipelineModel,)
     denoiser_attrs: dict[str, object] = {}
@@ -2850,7 +2967,6 @@ def module_pipeline_model(
             "decoder_cls": decoder_cls,
             "vision_cls": by_role.get(GraphRole.VISION),
             **denoiser_attrs,
-            **exporter_attrs,
             "model_config_cls": config,
             "batch_processor_cls": batching or DecoderBatchProcessor,
             "lora_modulev3": bool(lora_targets(decoder_cls)),

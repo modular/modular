@@ -183,8 +183,9 @@ least one simple code example.
 
 ### Basic docstring style
 
-- **First sentence**: Start with a present tense verb describing what the
-  function/struct does (for example, "Gets", "Converts", "Stores").
+- **First sentence**: Start function and method descriptions with a
+  third-person singular verb ("Returns", not "Return"). Type and trait
+  summaries may open with a noun phrase.
 - **Code font**: Use backticks for all API names (for example, `Int`,
   `append()`).
 - **End with periods**: All sentences and sentence fragments end with periods.

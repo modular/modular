@@ -34,18 +34,14 @@ struct SmallStr(Copyable, Movable):
 
     def __init__(out self):
         self.buf = Array[Int8, 8](uninitialized=True)
-        self.data = self.buf.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
+        self.data = self.buf.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
 
     def repoint(mut self):
-        self.data = self.buf.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
+        self.data = self.buf.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
 
     def skew(self) -> Int:
         """Distance from the self-pointer to the buffer it should target."""
-        return Int(self.data) - Int(self.buf.unsafe_ptr())
+        return Int(self.data) - Int(self.buf.ptr())
 
 
 struct Record(Copyable, Movable):
@@ -85,13 +81,11 @@ struct Nest(Copyable, Movable):
     def __init__(out self):
         self.buf = Array[Int8, 8](uninitialized=True)
         self.inner = SmallStr()
-        self.data = self.buf.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
+        self.data = self.buf.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         self.inner.repoint()
 
     def skew(self) -> Int:
-        return Int(self.data) - Int(self.buf.unsafe_ptr())
+        return Int(self.data) - Int(self.buf.ptr())
 
 
 struct Pair(Copyable, Movable):
@@ -167,9 +161,7 @@ struct Interior(Copyable, Movable):
 
     def __init__(out self):
         self.buf = Array[Int8, 8](uninitialized=True)
-        var base = self.buf.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
+        var base = self.buf.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         self.mid_a = base.unsafe_offset(3)
         self.mid_b = base.unsafe_offset(3)
 
@@ -185,10 +177,8 @@ struct BothWays(Copyable, Movable):
     def __init__(out self):
         self.lo = Array[Int8, 8](uninitialized=True)
         self.hi = Array[Int8, 8](uninitialized=True)
-        self.back = self.lo.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
-        self.fwd = self.hi.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        self.back = self.lo.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        self.fwd = self.hi.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
 
 
 struct Mixed(Copyable, Movable):
@@ -201,9 +191,7 @@ struct Mixed(Copyable, Movable):
 
     def __init__(out self):
         self.buf = Array[Int8, 8](uninitialized=True)
-        self.here = self.buf.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
+        self.here = self.buf.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         self.there = TAG.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin]()
         self.absent = MaybePtr(None)
 
@@ -232,7 +220,7 @@ struct Enclosing(Copyable, Movable):
 def skew_by_ref(ref s: SmallStr) -> Int:
     # Taking a reference keeps the object in memory as a whole, so the
     # self-pointer is materialized rather than scalarized away.
-    return Int(s.data) - Int(s.buf.unsafe_ptr())
+    return Int(s.data) - Int(s.buf.ptr())
 
 
 def main() raises:
@@ -294,23 +282,23 @@ def main() raises:
 
     comptime interior = Interior()
     var m10 = materialize[interior]()
-    var ibase = Int(m10.buf.unsafe_ptr())
+    var ibase = Int(m10.buf.ptr())
     assert_equal(Int(m10.mid_a) - ibase, 3, "unaligned interior target")
     assert_equal(Int(m10.mid_b) - ibase, 3, "second pointer, same target")
 
     comptime bw = BothWays()
     var m11 = materialize[bw]()
     assert_equal(
-        Int(m11.back) - Int(m11.lo.unsafe_ptr()), 0, "target before the pointer"
+        Int(m11.back) - Int(m11.lo.ptr()), 0, "target before the pointer"
     )
     assert_equal(
-        Int(m11.fwd) - Int(m11.hi.unsafe_ptr()), 0, "target after the pointer"
+        Int(m11.fwd) - Int(m11.hi.ptr()), 0, "target after the pointer"
     )
 
     comptime mixed = Mixed()
     var m12 = materialize[mixed]()
     assert_equal(
-        Int(m12.here) - Int(m12.buf.unsafe_ptr()),
+        Int(m12.here) - Int(m12.buf.ptr()),
         0,
         "self-pointer beside other references",
     )

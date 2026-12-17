@@ -3055,6 +3055,15 @@ class DKVConnector(KVConnector):
                     dkv_prepare_load_degraded=m["prepare_load_degraded"],
                     dkv_load_with_plan_degraded=m["load_with_plan_degraded"],
                     dkv_load_with_plan_expired=m["load_with_plan_expired"],
+                    # leases of lookups held past their deadline that the
+                    # per step poll released, which an extension predating
+                    # them reports as none
+                    dkv_expired_leases_released=m.get(
+                        "expired_leases_released", 0
+                    ),
+                    dkv_expired_lease_keys_released=m.get(
+                        "expired_lease_keys_released", 0
+                    ),
                     # What the peers covered of those fail-opens. An
                     # extension predating it reports none, read as no round.
                     dkv_peer_rounds_while_degraded=m.get(

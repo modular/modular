@@ -34,7 +34,7 @@ from std.testing import assert_equal, assert_not_equal
 def scale_kernel(data: Pointer[Float32, MutAnyOrigin], n: Int):
     var tid = global_idx.x
     if tid < n:
-        data[unsafe_offset=tid] = data[unsafe_offset=tid] * 2.0
+        data.unsafe_offset(tid)[] = data.unsafe_offset(tid)[] * 2.0
 
 
 def test_content_dedupes_across_buffers[
@@ -107,16 +107,18 @@ def test_compile_function_inline_launches[
 
     var data_addr = ctx.memory_get_address(buf)
     var n_val = Int(n)
-    var args_storage = Array[
+    var args_storage: Array[
         ImmOpaquePointer[ImmOrigin(origin_of(data_addr, n_val))], 2
-    ](uninitialized=True)
+    ] = [
+        ImmPointer(to=data_addr).unsafe_bitcast[NoneType](),
+        ImmPointer(to=n_val).unsafe_bitcast[NoneType](),
+    ]
     var args = args_storage.unsafe_ptr()
-    var arg_sizes_storage = Array[UInt64, 2](uninitialized=True)
+    var arg_sizes_storage: Array[UInt64, 2] = [
+        UInt64(size_of[UInt64]()),
+        UInt64(size_of[Int]()),
+    ]
     var arg_sizes = arg_sizes_storage.unsafe_ptr()
-    args[unsafe_offset=0] = ImmPointer(to=data_addr).unsafe_bitcast[NoneType]()
-    args[unsafe_offset=1] = ImmPointer(to=n_val).unsafe_bitcast[NoneType]()
-    arg_sizes[unsafe_offset=0] = UInt64(size_of[UInt64]())
-    arg_sizes[unsafe_offset=1] = UInt64(size_of[Int]())
 
     var queue = ctx.create_queue()
     queue.execute_raw_grid_block(

@@ -20,6 +20,11 @@ from typing import Any, NamedTuple
 
 from max.dtype import DType
 from max.graph import DeviceRef
+from max.nn._graph_ops.state_space.kimi_delta import (
+    amd_kda_chunk_eligible,
+    kda_gate_mode,
+    kda_sm100_long_rows_servable,
+)
 from max.nn.kv_cache.cache_params import (
     CacheLeafParamInterface,
     KVCacheParamInterface,
@@ -37,6 +42,8 @@ from .layers.indexer_inputs import indexer_selection_width
 from .ring import ring_len_for_window
 from .state_cache import (
     INDEXER_CACHE_KEY,
+    KDA_CHECKPOINT_GRANULARITY,
+    KDA_CHECKPOINT_SLOTS,
     MLA_CACHE_KEY,
     STATE_CACHE_KEY,
     TAIL_RING_LEAF_ID,
@@ -57,6 +64,7 @@ __all__ = [
     "linear_attn_field",
     "recurrent_state_bytes",
     "resolve_layer_types",
+    "sparse_cache_indices",
     "stage_layer_types",
     "stage_slots",
 ]
@@ -94,6 +102,35 @@ class _KdaDims(NamedTuple):
 def layer_indices(layer_types: Sequence[str], kind: str) -> tuple[int, ...]:
     """Returns the indices of the layers of type ``kind``."""
     return tuple(i for i, t in enumerate(layer_types) if t == kind)
+
+
+def sparse_cache_indices(
+    layer_types: Sequence[str], target_layers: Sequence[int]
+) -> tuple[int, ...]:
+    """Returns each target layer's slot in the sparse-family caches.
+
+    Only the sparse-MLA layers hold a KV cache, so a drafter's model-layer
+    index resolves to its ordinal among them
+    (``Glm5NextTextModel.run_layers`` addresses its layers the same way).
+
+    Raises:
+        ValueError: If a target layer is out of range or not a
+            sparse-attention layer.
+    """
+    sparse = layer_indices(layer_types, SPARSE_ATTENTION)
+    indices = []
+    for layer in target_layers:
+        if not 0 <= layer < len(layer_types):
+            raise ValueError(
+                f"no layer {layer} in a {len(layer_types)}-layer schedule"
+            )
+        if layer_types[layer] != SPARSE_ATTENTION:
+            raise ValueError(
+                f"layer {layer} is a {layer_types[layer]} layer, not a"
+                f" sparse-attention layer, so it holds no cache slot"
+            )
+        indices.append(sparse.index(layer))
+    return tuple(indices)
 
 
 def stage_layer_types(
@@ -256,6 +293,58 @@ def declared_kda_dims(text_config: AutoConfig) -> _KdaDims:
     )
 
 
+def kda_in_forward_checkpoints(
+    text_config: AutoConfig,
+    kv_cache_config: KVCacheConfig,
+    num_devices: int,
+    page_size: int,
+    staged: bool,
+    speculative: bool,
+) -> bool:
+    """Returns whether the KDA layers write prompt checkpoints in the forward.
+
+    Every path a prompt row can take must write them, or the layer raises at
+    graph build. Both need a float32 pool and the ``"safe"`` gate, and land
+    checkpoints at multiples of their chunk. The SM100 prefill writes them
+    at the head counts it is built for, a verify's prompt rows included.
+    The gfx950 chunk pipeline writes them at any head count, but a
+    speculative graph sends a draft-free prefill through the verify conv,
+    which takes none, so only a non-speculative graph checkpoints there.
+    The engine lands checkpoints on page boundaries. A pipeline stage takes
+    none, since the engine stamps no in-forward checkpoint across stages.
+
+    Args:
+        text_config: The model's text config.
+        kv_cache_config: The KV cache config, for the state pool dtype.
+        num_devices: Devices one replica splits the heads across.
+        page_size: Tokens per KV page.
+        staged: Whether this export is one pipeline stage.
+        speculative: Whether the graph verifies drafts.
+    """
+    kda_dims = declared_kda_dims(text_config)
+    gate_mode = kda_gate_mode(
+        linear_attn_field(text_config, "gate_lower_bound", -5.0)
+    )
+    pool_dtype = declared_state_dtype(kv_cache_config)
+    return (
+        not staged
+        and page_size % KDA_CHECKPOINT_GRANULARITY == 0
+        and gate_mode == "safe"
+        and pool_dtype == DType.float32
+        and (
+            kda_sm100_long_rows_servable(
+                kda_dims.num_heads // num_devices, kda_dims.head_dim
+            )
+            or (
+                not speculative
+                and amd_kda_chunk_eligible(
+                    kda_dims.head_dim, gate_mode, pool_dtype
+                )
+            )
+        )
+    )
+
+
 def linear_attn_field(text_config: AutoConfig, name: str, default: Any) -> Any:
     """Reads one field out of the nested ``linear_attn_config``."""
     linear_attn_config = getattr(text_config, "linear_attn_config", None) or {}
@@ -290,7 +379,11 @@ def construct_kv_params(
             f"layer_types resolved to {len(layer_types)} entries with none."
         )
     num_draft_layers = 0
-    if pipeline_config.speculative:
+    # The MTP layer's row is added only when the checkpoint's
+    # own MTP layer is the drafter; an external drafter owns
+    # no KV group, so the pools stay at the target's own
+    # layer count.
+    if pipeline_config.speculative and pipeline_config.draft_model is None:
         num_draft_layers = getattr(text_config, "num_nextn_predict_layers", 1)
         if num_draft_layers == 0:
             raise ValueError(
@@ -412,6 +505,19 @@ def construct_kv_params(
     num_kda_layers = stage_slots(layer_types, LINEAR_ATTENTION, stage)
     if num_kda_layers:
         kda_dims = declared_kda_dims(text_config)
+        # Each replica splits the heads over its own devices: all of them
+        # under tensor parallelism, one under data parallelism.
+        num_head_devices = len(devices) // max(
+            1, pipeline_config.model.data_parallel_degree
+        )
+        in_forward = kda_in_forward_checkpoints(
+            text_config,
+            kv_cache_config,
+            num_head_devices,
+            mla_kv_params.page_size,
+            staged=stage is not None,
+            speculative=bool(pipeline_config.speculative),
+        )
         # A leaf of zero bytes would be a page the pool cannot tile, so a
         # checkpoint with no KDA layers gets the attention children alone.
         children[STATE_CACHE_KEY] = RecurrentStateParams(
@@ -427,14 +533,12 @@ def construct_kv_params(
                 index_kpool=index_kpool,
                 index_head_dim=text_config.index_head_dim,
                 dtype=declared_state_dtype(kv_cache_config),
-                # Each replica splits the heads over its own devices: all
-                # of them under tensor parallelism, one under data
-                # parallelism.
-                num_devices=len(devices)
-                // max(1, pipeline_config.model.data_parallel_degree),
+                num_devices=num_head_devices,
+                in_forward_checkpoints=in_forward,
             ),
             devices=mla_kv_params.devices,
             data_parallel_degree=mla_kv_params.data_parallel_degree,
+            checkpoint_slots=KDA_CHECKPOINT_SLOTS if in_forward else 0,
         )
         if held_linear is not None:
             # The tail ring has a row per sparse layer, the KDA leaves one

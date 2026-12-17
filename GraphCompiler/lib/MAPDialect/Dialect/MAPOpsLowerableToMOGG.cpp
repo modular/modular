@@ -321,8 +321,8 @@ LogicalResult StoreOp::lowerToMOGGTile(MAPToMOGGState &state) {
 }
 
 // map.index.slice.select -> mogg.index.slice.select, lowered in place inside
-// the epilogue like a store-side `map.index.reshape`, and wired the same way to
-// the runtime shapes the epilogue threaded in when either shape is dynamic.
+// the kernel body and wired to the runtime shapes it built in kernel scope
+// when either shape is dynamic.
 // Starts stay as written, negative ones included. The body lowers into the new
 // op's own, its index argument mapped across.
 LogicalResult SliceSelectOp::lowerToMOGG(MAPToMOGGState &state) {
@@ -542,12 +542,6 @@ classifyEpilogueLambdaKind(IterEpilogueOp epilogueOp, MAPToMOGGState &state) {
   if (!isComputeOutputSlot)
     return Kind::Output;
 
-  // A compute lambda returns one value the kernel stores at one destination,
-  // so an epilogue writing several has to own its stores. The kernel operand
-  // stays a compute output either way.
-  if (getOutputStores(epilogueOp.getBody().front()).size() > 1)
-    return Kind::OutputLegacyForCompute;
-
   // A store-index transform (a fused reshape) needs a store lambda: a compute
   // lambda's value is stored at the kernel's own index, dropping the
   // transform.
@@ -638,9 +632,8 @@ struct IndexShapeCaptures {
 // every load-side transform, so what is left transforms a store index, which a
 // tile body cannot do: it stores at the kernel's own tile coordinates.
 static bool transformsStoreIndex(Block &body) {
-  return llvm::any_of(body, [](Operation &op) {
-    return isa<IndexTransformOpInterface, SliceSelectOp>(op);
-  });
+  return llvm::any_of(
+      body, [](Operation &op) { return isa<IndexTransformOpInterface>(op); });
 }
 
 // The tile half of `lowerToMOGG`.
@@ -733,8 +726,8 @@ LogicalResult IterEpilogueOp::lowerToMOGG(MAPToMOGGState &state) {
     moggCaptures.push_back(state.mapping.lookup(cap));
   }
 
-  // A dynamic index op (a store-index reshape, a select) needs its runtime
-  // shapes, threaded in as shape captures; the block args are added below.
+  // A dynamic store-index reshape needs its runtime shapes, threaded in as
+  // shape captures; the block args are added below.
   IndexShapeCaptures shapeCaptures =
       IndexShapeCaptures::build(getBody(), loc, state);
 
@@ -754,9 +747,6 @@ LogicalResult IterEpilogueOp::lowerToMOGG(MAPToMOGGState &state) {
                          "store index");
     if (epiBody.getArgument(0).getType() != outElemType)
       return emitOpError("a tile fused-output epilogue cannot change dtype");
-    if (kind == MOGG::KernelOutputFusionLambdaType::ComputeTile &&
-        getOutputStores(epiBody).size() != 1)
-      return emitOpError("a compute tile epilogue must store exactly once");
   }
 
   // The consuming kernel argument's trait contract.

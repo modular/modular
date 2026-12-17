@@ -563,6 +563,17 @@ def main() raises:
             num_clc_pipeline_stages=0,
             register_swiglu=True,
         )
+        # A 64-row tile the heuristic groups in pairs of K tiles; K=128 is a
+        # single group, under the two-group prefetch depth.
+        comptime two_sm_bm64_kg2 = FusedSwiGLUMatmulConfig[
+            dtype, dtype, dtype, True
+        ](
+            mma_shape=(128, 144, 16),
+            cta_group=2,
+            cluster_shape=(2, 1, 1),
+            k_group_size=2,
+            register_swiglu=True,
+        )
         comptime one_sm_swap = FusedSwiGLUMatmulConfig[
             dtype, dtype, dtype, True
         ](
@@ -591,6 +602,8 @@ def main() raises:
         test_levels[two_sm_swap, 4096, 1536](ctx, 7)
         test_levels[two_sm_swap, 1024, 192](ctx, 1)
         test_levels[one_sm_swap, 2048, 4096](ctx, 5)
+        test_levels[two_sm_bm64_kg2, 1152, 640](ctx, 333)
+        test_levels[two_sm_bm64_kg2, 1024, 128](ctx, 129)
         test_levels[one_sm, 1024, 1536](ctx, 257)
 
         print("SwiGLU -> SwiGLU, more CTAs than SMs")

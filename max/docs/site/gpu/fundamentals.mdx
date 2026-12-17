@@ -154,7 +154,7 @@ def scalar_add(
     if idx < Int(size):
         # Each thread adds the scalar to its corresponding vector element
         # This operation happens in parallel across all GPU threads
-        vector[unsafe_offset=idx] += scalar
+        vector.unsafe_offset(idx)[] += scalar
 
 
 def main() raises:
@@ -345,7 +345,7 @@ from max.gpu import block_dim, block_idx, global_idx, thread_idx
 
 
 def print_threads():
-    """Print thread block and thread indices."""
+    """Prints thread block and thread indices."""
 
     print(
         block_idx.x,
@@ -411,7 +411,7 @@ apply to NVIDIA or AMD GPUs.
 ### Writing a kernel function
 
 Kernel functions must be
-[non-raising](https://mojolang.org/docs/manual/functions/#raising-and-non-raising-functions).
+[non-raising](https://mojolang.org/docs/manual/errors/#functions-that-never-raise).
 
 :::note
 

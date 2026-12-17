@@ -1,11 +1,12 @@
 # Driver plugin conformance suite
 
-`//Target:DriverPluginTests` is the shared conformance suite for driver
-plugins: the cases in `PluginTest.cpp` and the fixtures in `Fixture.h`. It
-loads one plugin, calls its `M_driver_*` entry points directly, and checks
-them against the contracts in `SDK/include/HAL`. Each in-tree plugin's own
-test, such as `CUDAPluginTest.cpp`, adds cases for behavior only that backend
-defines and pins the optional symbol groups that plugin exports.
+`//Target:DriverPluginTests` is the shared conformance suite for driver plugins:
+the cases in `PluginTest.cpp` and `ArgumentContractTest.cpp`, and the fixtures
+in `Fixture.h`. It loads one plugin, calls its `M_driver_*` entry points
+directly, and checks them against the contracts in `SDK/include/HAL`. Each
+in-tree plugin's own test, such as `CUDAPluginTest.cpp`, adds cases for behavior
+only that backend defines and pins the optional symbol groups that plugin
+exports.
 
 ## Run the suite against a plugin
 
@@ -76,7 +77,8 @@ Other optional features are gated by what the plugin reports:
 ## Build the suite outside this repository
 
 A plugin built outside this repository can still run the suite. Compile
-`Target/test/PluginTest.cpp` into a test binary with:
+`Target/test/PluginTest.cpp` and `Target/test/ArgumentContractTest.cpp` into
+one test binary with:
 
 - C++20.
 - `SDK/include` and `MLRT/include` on the include path. The suite reads only
@@ -92,5 +94,11 @@ Then run the binary with the environment above.
 
 A pass does not cover the cases of an optional group the plugin leaves out,
 or cases its test filters out with `--gtest_filter`, such as the CPU plugin's
-code-loading cases. The suite does not launch kernels yet, so each plugin's
-own test covers `M_driver_queue_execute()`.
+code-loading cases.
+
+`ArgumentContractTest.cpp` has one case per entry point and invalid argument,
+which checks the status that the argument checks in `M_driver_common.h` name.
+Each case is named `Contract/DriverPluginArgumentTest.Rejects/<case>`, so a
+plugin that does not pass a case yet can name it in its `--gtest_filter`, with a
+`TODO(<ticket>)` that says when to remove it. The suite does not launch kernels
+yet, so each plugin's own test covers `M_driver_queue_execute()`.

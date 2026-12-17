@@ -127,7 +127,7 @@ from ..structured_kernels.tile_scheduler_splitk import (
     TileScheduler as TileSchedulerSplitK,
     splitk_tile_counters,
 )
-from linalg.structuring import SMemPtr
+from structured_kernels.smem_types import SMemPtr
 from linalg.matmul.gpu.profiler import MatmulProfileWarp
 from comm import Signal
 from comm.sync import (
@@ -1534,12 +1534,7 @@ struct BlackwellMatmulSM100Kernel[
         Engine=Self.BiasEngine,
     ]
 
-    comptime WorkIter = WorkIterator[
-        Self.num_clc_pipeline_stages,
-        Self.config.cluster_shape,
-        Self.config.raster_order,
-        Self.config.block_swizzle_size,
-    ]
+    comptime WorkIter = WorkIterator[Self.Scheduler]
 
     @staticmethod
     @inline(.always)

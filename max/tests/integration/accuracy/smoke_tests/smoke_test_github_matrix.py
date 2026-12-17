@@ -30,6 +30,7 @@ RUNNERS = {
     "4xMI355": "modrunner-mi355-4x",
     "8xB200": "modrunner-b200-efa-8x",
     "8xMI355": "modrunner-mi355-8x",
+    "CPU": "modrunner-m7i-xlarge",
 }
 
 _1xB200 = {"B200"}
@@ -40,6 +41,7 @@ _4xB200 = {"4xB200"}
 _4xMI355 = {"4xMI355"}
 _8xB200 = {"8xB200"}
 _8xMI355 = {"8xMI355"}
+_CPU = {"CPU"}
 DISABLE: set[str] = set()
 NIGHTLY = {"NIGHTLY"}
 VARIANT = {"VARIANT"}
@@ -69,11 +71,13 @@ MACH = {"MACH"}
 # Linear ticket at the end of the line, as `# TODO(PROJ-1234)`.
 # fmt: off
 MODELS: Mapping[str, set[str]] = {
+    "Amazon-FMR/Ergo": NIGHTLY | MACH | _8xB200,
     "ByteDance-Seed/academic-ds-9B": DISABLE,  # TODO(SERVOPT-1120)
     "deepseek-ai/DeepSeek-V4-Flash-0731__modulev3": NIGHTLY | VARIANT | _2xB200,
     "deepseek-ai/DeepSeek-V4-Flash-0731__tp2": NIGHTLY | VARIANT | _2xB200,
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017": NIGHTLY | MACH | _4xB200,
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": MACH | _4xB200,
     "deepseek-ai/DeepSeek-V4.1-Flash-1017__dep8": VARIANT | MACH | _8xB200,
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214": NIGHTLY | MACH | _4xB200,
     "google/diffusiongemma-26B-A4B-it": _1xB200,
     "google/gemma-4-12B-it": MACH | _1xB200,
     "google/gemma-4-12B-it__device_graph_synthesis": VARIANT | _1xB200 | _1xMI355,
@@ -98,6 +102,7 @@ MODELS: Mapping[str, set[str]] = {
     "meta-llama/Llama-3.1-8B-Instruct__eagle": VARIANT | _1xB200 | _1xMI355,  # TODO(SERVOPT-1168)
     "meta-llama/Llama-3.1-8B-Instruct__modulev3": VARIANT | _1xB200 | _1xMI355,
     "meta-llama/Llama-3.1-8B-Instruct__rust_tiered_kvconnector": VARIANT | _1xB200 | _1xMI355,
+    "meta-llama/Llama-3.2-1B-Instruct": NIGHTLY | _CPU,
     "meta-models/Muse-Glimmer-30B": NIGHTLY | _1xB200,
     "meta-models/Muse-Glimmer-30B__gpu_vision_cache": NIGHTLY | VARIANT | MACH | _1xB200,
     "meta-models/Muse-Spark-Open-816B-A42B-NVFP4": NIGHTLY | MACH | _8xB200,
@@ -138,8 +143,7 @@ MODELS: Mapping[str, set[str]] = {
     "RadixArk/Qwen3.8-27B-NVFP4": NIGHTLY | _1xB200,
     "RadixArk/Qwen3.8-27B-NVFP4__dflash2": NIGHTLY | VARIANT | _1xB200,
     "RadixArk/Qwen3.8-27B-NVFP4__modulev3_dflash2": VARIANT | _1xB200,
-    "RadixArk/Qwen3.8-27B-NVFP4__modulev3_mtp": VARIANT | _1xB200,
-    "RadixArk/Qwen3.8-27B-NVFP4__mtp": NIGHTLY | VARIANT | _1xB200,
+    "RadixArk/Qwen3.8-27B-NVFP4__modulev3_mtp": NIGHTLY | VARIANT | _1xB200,
     "RecursiveSI/flint": NIGHTLY | _1xB200 | _1xMI355,
     "RedHatAI/Meta-Llama-3.1-405B-Instruct-FP8-dynamic": _4xMI355 | _8xB200,
     "reflection/Beam-1.0-501B-A23B-NVFP4": NIGHTLY | _4xB200,
@@ -234,6 +238,7 @@ def parse_override(raw: str | None) -> list[str]:
 @click.option("--run-on-4xmi355", is_flag=True)
 @click.option("--run-on-8xb200", is_flag=True)
 @click.option("--run-on-8xmi355", is_flag=True)
+@click.option("--run-on-cpu", is_flag=True)
 def main(
     framework: str,
     models_override: str | None,
@@ -246,6 +251,7 @@ def main(
     run_on_4xmi355: bool,
     run_on_8xb200: bool,
     run_on_8xmi355: bool,
+    run_on_cpu: bool,
 ) -> None:
     flags = {
         "B200": run_on_b200,
@@ -256,6 +262,7 @@ def main(
         "4xMI355": run_on_4xmi355,
         "8xB200": run_on_8xb200,
         "8xMI355": run_on_8xmi355,
+        "CPU": run_on_cpu,
     }
     gpus = [gpu for gpu, ok in flags.items() if ok]
     models = parse_override(models_override) or tier_models(tier)

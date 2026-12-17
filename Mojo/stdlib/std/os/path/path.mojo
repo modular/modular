@@ -128,7 +128,7 @@ def expanduser[PathLike: stdPathLike, //](path: PathLike) raises -> String:
 # isdir
 # ===----------------------------------------------------------------------=== #
 def isdir[PathLike: stdPathLike, //](path: PathLike) -> Bool:
-    """Return True if path is an existing directory. This follows
+    """Returns True if path is an existing directory. This follows
     symbolic links, so both islink() and isdir() can be true for the same path.
 
     Parameters:
@@ -165,7 +165,7 @@ def isdir[PathLike: stdPathLike, //](path: PathLike) -> Bool:
 
 
 def isfile[PathLike: stdPathLike, //](path: PathLike) -> Bool:
-    """Test whether a path is a regular file.
+    """Tests whether a path is a regular file.
 
     Parameters:
         PathLike: The type conforming to the os.PathLike trait.
@@ -198,7 +198,7 @@ def isfile[PathLike: stdPathLike, //](path: PathLike) -> Bool:
 # islink
 # ===----------------------------------------------------------------------=== #
 def islink[PathLike: stdPathLike, //](path: PathLike) -> Bool:
-    """Return True if path refers to an existing directory entry that is a
+    """Returns True if path refers to an existing directory entry that is a
     symbolic link.
 
     Parameters:
@@ -326,7 +326,7 @@ def realpath[
 
 
 def exists[PathLike: stdPathLike, //](path: PathLike) -> Bool:
-    """Return True if path exists.
+    """Returns True if path exists.
 
     Parameters:
         PathLike: The type conforming to the os.PathLike trait.
@@ -358,7 +358,7 @@ def exists[PathLike: stdPathLike, //](path: PathLike) -> Bool:
 
 
 def lexists[PathLike: stdPathLike, //](path: PathLike) -> Bool:
-    """Return True if path exists or is a broken symlink.
+    """Returns True if path exists or is a broken symlink.
 
     Parameters:
         PathLike: The type conforming to the os.PathLike trait.
@@ -382,7 +382,7 @@ def lexists[PathLike: stdPathLike, //](path: PathLike) -> Bool:
 
 
 def getsize[PathLike: stdPathLike, //](path: PathLike) raises -> Int:
-    """Return the size, in bytes, of the specified path.
+    """Returns the size, in bytes, of the specified path.
 
     Parameters:
         PathLike: The type conforming to the os.PathLike trait.
@@ -405,7 +405,7 @@ def getsize[PathLike: stdPathLike, //](path: PathLike) raises -> Int:
 
 
 def is_absolute[PathLike: stdPathLike, //](path: PathLike) -> Bool:
-    """Return True if `path` is an absolute path name.
+    """Returns True if `path` is an absolute path name.
     On Unix, that means it begins with a slash.
 
     Parameters:
@@ -437,7 +437,7 @@ def is_absolute[PathLike: stdPathLike, //](path: PathLike) -> Bool:
 #   Use StringSpan here once param inference bug for empty variadic
 #   list of parameterized types is fixed.
 def join(var path: String, *paths: String) -> String:
-    """Join two or more pathname components, inserting '/' as needed.
+    """Joins two or more pathname components, inserting '/' as needed.
     If any component is an absolute path, all previous path components
     will be discarded.  An empty last part will result in a path that
     ends with a separator.
@@ -477,7 +477,7 @@ def join(var path: String, *paths: String) -> String:
 
 def split[PathLike: stdPathLike, //](path: PathLike) -> Tuple[String, String]:
     """
-    Split a given pathname into two components: head and tail. This is useful
+    Splits a given pathname into two components: head and tail. This is useful
     for separating the directory path from the filename. If the input path ends
     with a separator, the tail component will be empty. If there is no separator
     in the path, the head component will be empty, and the entire path will be

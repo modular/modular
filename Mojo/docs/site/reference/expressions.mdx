@@ -9,10 +9,13 @@ description: >
   and comprehensions.
 ---
 
-{/* VERIFIED: ParserExprs.cpp, ExprNode.h, ParserBase.h,
-     ExprNodes.h
-     Compiler verified: 2026-10-02, Mojo 1.2.0.dev2026100205 (7791487a)
-     Last updated: 2026-10-09 */}
+{/* Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+     Last updated: 2026-12-15 (DOCS-3192: 1.3 accuracy pass)
+     VERIFIED: Mojo/lib/MojoParser/ParserExprs.cpp,
+     Mojo/lib/MojoParser/ParserBase.h (precedence),
+     Mojo/stdlib/std/collections/list.mojo (slice overloads and bounds),
+     and compiler probes of each claim;
+     Mojo/docs/site/code/reference/expressions/tests.mojo. */}
 
 An *expression* is any piece of code that produces a value.
 Expressions are the building blocks of computation: you combine
@@ -61,7 +64,20 @@ not parentheses:
 ```mojo
 var a = 2, 3       # tuple without parentheses
 var b = (2, 3)     # same tuple with parentheses
+```
+
+You can destructure a tuple into individual variables:
+
+```mojo
 var x, y = b       # x is 2, y is 3
+```
+
+You can also destructure without copying the values:
+
+```mojo
+var c = "four"
+var d = "five"
+var (x, y) = (c^, d^)  # no-copy transfer
 ```
 
 Use a trailing comma to create a one-element tuple. Without it,
@@ -146,8 +162,9 @@ lists can include positional values and keyword arguments:
 
 Initializer lists are syntactic sugar for initializer calls.
 `{1, "hello"}` is equivalent to `T(1, "hello")` when the
-type `T` is known from context. Use them for passing
-initialized instances as arguments:
+type `T` is known from context. Unlike a call, an initializer
+list also accepts positional values after keyword arguments.
+Use them for passing initialized instances as arguments:
 
 ```mojo
 process({1, "hello"})  # type inferred from signature
@@ -291,9 +308,16 @@ var every_other = items[::2]   # [0, 2, 4]
 var reversed    = items[::-1]  # [5, 4, 3, 2, 1, 0]
 ```
 
-All three parts are optional. Start defaults to the beginning,
-stop defaults to the end, and stride defaults to 1. The
+All three parts are optional. With a positive stride, start
+defaults to the beginning and stop defaults to the end. With a
+negative stride, the defaults reverse, so `items[::-1]` walks
+from the last element to the first. Stride defaults to 1. The
 element at the stop position isn't included in the result.
+
+For a `List`, a `start:stop` slice returns a `Span` view of the
+list, and both bounds must be in range: `items[-2:]` and
+`items[0:10]` stop the program. A slice with a stride returns a
+new `List` and accepts negative and out-of-range bounds.
 
 ## Ternary conditional
 
@@ -443,16 +467,25 @@ def(T) -> T
 Function type expressions can include argument types with
 conventions, return types, and effects like `raises`.
 
+Without `thin`, a function type is a bound, not a concrete type. Use one
+with `Some[...]` or as a parameter bound to accept any function with that
+signature. To hold a plain function in a variable, or to pass one as a
+compile-time parameter, add `thin` after the argument list:
+`def(Int) thin -> Int`.
+
 ## Lambda expressions
 
-A `lambda` is an anonymous, single-expression function. Its arguments are
-parenthesized and typed, like a function declaration, and its body is a
-single expression with no `return`:
+A `lambda` is an anonymous, single-expression function. Its body is a
+single expression with no `return`. Argument and return types can be
+written out or inferred from context, and when no argument has a type,
+the parentheses can be dropped (`lambda x, y: x + y`):
 
 ```text
-lambda [[parameter-list]] [(argument-list)] [effects]
+lambda [[parameter-list]] [(argument-list) | bare-argument-list] [effects]
        [{capture-list}] [-> ResultType] : expression
 ```
+
+Effects can't follow a bare argument list.
 
 For example, this lambda returns its argument value incremented by 1:
 

@@ -29,6 +29,7 @@
 #include "AsyncRT/Runtime/Globals/VirtualDeviceGlobals.h"
 #include "CompilationDevice.h"
 #include "ErrorMacros.h"
+#include "HostRegisterFlags.h"
 #include "Support/AlignedAlloc.h"
 #include "Support/ErrorOr.h"
 #include "Support/RCRef.h"
@@ -800,8 +801,11 @@ public:
     return Error("getHostAccessiblePointer is not supported on this device");
   }
 
-  /// Registers a host range; device copies use the returned `ptr()`, not `ptr`.
-  ErrorOr<DeviceBufferRef> wrapHostMemory(void *ptr, size_t byteSize);
+  /// Registers a host range. Use the returned `ptr()` for device copies.
+  /// HAL rejects nonzero flags until it supports I/O registration.
+  ErrorOr<DeviceBufferRef>
+  wrapHostMemory(void *ptr, size_t byteSize,
+                 HostRegisterFlags flags = HostRegisterFlags::None);
 
   /// Runs `handler` on a later poll, once the work enqueued so far completes.
   ErrorOrSuccess enqueueEventHandler(std::function<void()> handler);

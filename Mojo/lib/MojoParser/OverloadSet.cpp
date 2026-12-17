@@ -1297,6 +1297,7 @@ TypedAttr OverloadSet::getBoundConstantAttr() const {
 /// Get a OverloadSet for a lookup of a named method on the specified type.
 /// If successful, this provides a non-null OverloadSet.
 ///
+///
 /// On failure, this returns a null OverloadSet and invokes errorHandler if
 /// the problem hasn't already been diagnosed. This does not emit an error on
 /// failure.
@@ -1305,6 +1306,7 @@ OverloadSet OverloadSet::lookup(ASTDecl &declScope, ASTType type,
                                 CallSyntax syntax,
                                 function_ref<void()> errorHandler) {
   SharedState &shared = declScope.getShared();
+  bool skipExplicitInitializers = syntax == CallSyntax::kImplicitConvert;
 
   OverloadSet result(declScope, expr, syntax, /*isErroneous=*/false, type);
   result.baseName = methodName;
@@ -1323,26 +1325,52 @@ OverloadSet OverloadSet::lookup(ASTDecl &declScope, ASTType type,
     // type it encodes.
     type = ASTType(genAttr.getBody());
 
+  auto shouldSkip = [&](ASTDecl *decl) {
+    if (!skipExplicitInitializers)
+      return false;
+
+    if (decl->resolvedness >= DeclResolvedness::signature)
+      return decl->getDeclImplicitConversionKind() ==
+             ImplicitConversionKind::None;
+
+    // The parser's hint needs no signature resolution.
+    auto *fn = dyn_cast<DefASTDecl>(decl);
+    return fn && !fn->mayBeImplicitInitializer();
+  };
+
   // For struct types, we need to look in both the struct and its extensions.
   if (sugarIsa<LIT::StructType>(type)) {
     SmallVector<ASTDecl *, 4> structAndExtensions =
         declScope.collectTypeAndExtensions(type, callLoc);
     for (ASTDecl *containerDecl : structAndExtensions) {
-      LookupResult lookup =
-          shared.lookupAndResolveDecl(methodName, callLoc, *containerDecl,
-                                      /*searchParentScopes=*/false);
+      LookupResult lookup = shared.lookupAndResolveDecl(
+          methodName, callLoc, *containerDecl, /*searchParentScopes=*/false,
+          /*resolveTarget=*/false);
       if (lookup.isErroneous()) {
         result.erroneous = true;
         return result;
       }
-      if (lookup.isSuccess()) {
-        ArrayRef<ASTDecl *> foundDecls = lookup.getIfSuccess();
-        for (ASTDecl *decl : foundDecls) {
-          if (!decl->isCallableDecl())
-            continue;
-          result.fnDecls.push_back(decl);
+      if (lookup.isFailure())
+        continue;
+
+      // Resolving a signature can invalidate the entries in the scope map, so
+      // we make a local copy of the decl list here.
+      SmallVector<ASTDecl *> foundDecls(lookup.getIfSuccess());
+      for (ASTDecl *decl : foundDecls) {
+        if (shouldSkip(decl))
+          continue;
+        if (failed(shared.getDeclResolver().resolve(
+                *decl, DeclResolvedness::signature, callLoc))) {
+          result.erroneous = true;
+          return result;
         }
       }
+
+      // Resolving an inherited default can remove its placeholder when the
+      // struct provides an override. Only rank candidates still in scope.
+      for (ASTDecl *decl : containerDecl->lookupInCurrentScope(methodName))
+        if (!shouldSkip(decl) && decl->isCallableDecl())
+          result.fnDecls.push_back(decl);
     }
   } else {
     // For non-struct types, we can just look up in the target's ASTDecl.
@@ -1368,7 +1396,8 @@ OverloadSet OverloadSet::lookup(ASTDecl &declScope, ASTType type,
           // FIXME: This seems wrong. why aren't we emitting an error??
           return result;
         }
-        result.fnDecls.push_back(decl);
+        if (!shouldSkip(decl))
+          result.fnDecls.push_back(decl);
       }
     }
   }
@@ -1794,16 +1823,21 @@ CValue IREmitter::emitConstructorCall(ASTType type,
       if (auto cValue = callOperands[0].ir.getIfCValue())
         singleOperandType = cValue.getRValueType();
 
+      // This is true if passing Int type to Int instead of Int() to Int.
+      bool isConvertingTypeValue = type.extractMetaType() == singleOperandType;
+
       auto diag = emitError(expr->getLoc());
-      if (sugarIsa<StructType>(type)) {
-        diag << "invalid implicit conversion to " << type
-             << ": no constructors found";
+      if (sugarIsa<StructType>(type) && !isConvertingTypeValue) {
+        if (singleOperandType)
+          diag << "cannot implicitly convert " << singleOperandType
+               << " value to " << type << ": no implicit constructor found";
+        else
+          diag << "invalid implicit conversion to " << type
+               << ": no implicit constructor found";
         callOperands.dest.resetForError(*this);
         return {};
       }
 
-      // This is true if passing Int type to Int instead of Int() to Int.
-      bool isConvertingTypeValue = type.extractMetaType() == singleOperandType;
       bool isImplConvert =
           callOperands.dest.getContext() != EC_CallParamValue &&
           callOperands.dest.getContext() != EC_CallArgValue;
@@ -1848,9 +1882,9 @@ FailureOr<CalleeResult> OverloadSet::canConstructType(
   requiredType = getConstructorLookupType(requiredType, declScope);
   // Bind the Self type parameters from the contextual type, since they cannot
   // be inferred from the result.
-  OverloadSet callee = OverloadSet::lookup(
-      declScope, requiredType, "__init__", operands.getExpr(), operands.syntax,
-      /*no error emission on failure */ {});
+  OverloadSet callee = OverloadSet::lookup(declScope, requiredType, "__init__",
+                                           operands.getExpr(), operands.syntax,
+                                           /*errorHandler=*/{});
 
   // If there are no viable candidates for the construction, we fail.
   if (!callee)

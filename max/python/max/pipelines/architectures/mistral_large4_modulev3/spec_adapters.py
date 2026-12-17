@@ -56,7 +56,10 @@ from max.pipelines.speculative.block_driver import (
     DraftSampler,
 )
 from max.pipelines.speculative.driver import SequentialBatch, TensorAdapter
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+    always_takes_prefill_rows,
+)
 from max.pipelines.speculative.spec_target import Verified
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
@@ -571,4 +574,8 @@ ADAPTER = TargetAdapter(
     relaxed_thinking_acceptance=False,
     # The verify scores text only, so the pairing serves no images.
     takes_vision_inputs=lambda target_config: False,
+    # A prompt chunk is one more ragged row through sparse MLA and the indexer;
+    # the drafter writes all merged rows' taps at pre-iteration lengths and
+    # attends up to each row's committed anchor (block.cache_lengths - 1).
+    verify_takes_prefill_rows=always_takes_prefill_rows,
 )

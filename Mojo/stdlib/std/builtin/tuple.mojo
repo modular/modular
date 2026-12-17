@@ -103,7 +103,7 @@ struct Tuple[*Ts: AnyType](
     def __init__(
         out self,
     ) where Self.Ts.all_conforms_to[Defaultable]():
-        """Construct a tuple with default-initialized elements.
+        """Constructs a tuple with default-initialized elements.
 
         Each element is constructed directly into the tuple's storage, so
         the element types do not need to be `Movable`.
@@ -117,7 +117,7 @@ struct Tuple[*Ts: AnyType](
     def __init__(
         out self, var *args: *Self.Ts
     ) where Self.Ts.all_conforms_to[Movable]():
-        """Construct the tuple.
+        """Constructs the tuple.
 
         Args:
             args: Initial values.
@@ -140,7 +140,7 @@ struct Tuple[*Ts: AnyType](
 
     @inline(.nodebug)
     def __init__[F: def[idx: Int]() -> Self.Ts[idx]](out self, *, init_with: F):
-        """Construct the tuple by initializing each element in place.
+        """Constructs the tuple by initializing each element in place.
 
         The value returned by `init_with[i]()` is constructed directly into
         the tuple's storage for element `i`, rather than being constructed
@@ -177,9 +177,9 @@ struct Tuple[*Ts: AnyType](
             # TODO: We should be able to write this as such once the compile
             # supports these closure conversions:
             # Pointer(to=self[i]).unsafe_write(init_with=Self.Ts[i].__init__)
-            __get_address_as_uninit_lvalue(
-                Pointer(to=self[i])._get_kgen_pointer()
-            ) = init_with[i]()
+            __unsafe_assume_referent_lifetime[
+                __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+            ](__get_mvalue_as_litref(self[i])) = init_with[i]()
 
     def __deinit__(
         deinit self,
@@ -199,7 +199,7 @@ struct Tuple[*Ts: AnyType](
     def deinit_with[
         F: def[idx: Int](var elt: Self.Ts[idx])
     ](deinit self, deinit_func: F, /):
-        """Consume the tuple, deinitializing each element with a closure.
+        """Consumes the tuple, deinitializing each element with a closure.
 
         Use this to tear down a `Tuple` whose elements are not
         `Deinitable`. Elements are visited in index order.
@@ -370,7 +370,7 @@ struct Tuple[*Ts: AnyType](
     @always_inline("builtin")
     @staticmethod
     def __len__() -> Int:
-        """Return the number of elements in the tuple.
+        """Returns the number of elements in the tuple.
 
         Returns:
             The tuple length.
@@ -379,7 +379,7 @@ struct Tuple[*Ts: AnyType](
 
     @inline(.nodebug)
     def __len__(self) -> Int:
-        """Get the number of elements in the tuple.
+        """Gets the number of elements in the tuple.
 
         Returns:
             The tuple length.
@@ -390,7 +390,7 @@ struct Tuple[*Ts: AnyType](
     def __getitem_param__[
         idx: Int
     ](ref self) -> ref[origin_of(self)._get_element[idx]] Self.Ts[idx]:
-        """Get a reference to an element in the tuple.
+        """Gets a reference to an element in the tuple.
 
         Parameters:
             idx: The element to return.
@@ -413,7 +413,7 @@ struct Tuple[*Ts: AnyType](
     def __contains__[
         T: Equatable
     ](self, value: T) -> Bool where Self.Ts.contains[T]():
-        """Return whether the tuple contains the specified value.
+        """Returns whether the tuple contains the specified value.
 
         For example:
 
@@ -458,7 +458,7 @@ struct Tuple[*Ts: AnyType](
     ](ref self) -> ref[
         origin_of(self)._get_element[Self._first_index_of[T]()]
     ] T:
-        """Get a reference to the first element whose type is `T`.
+        """Gets a reference to the first element whose type is `T`.
 
         The lookup is resolved at compile time, and it is a compile-time error
         if the tuple has no element of type `T`. For example:
@@ -486,7 +486,7 @@ struct Tuple[*Ts: AnyType](
     def __eq__(
         self, other: Self
     ) -> Bool where Self.Ts.all_conforms_to[Equatable]():
-        """Compare this tuple to another tuple using equality comparison.
+        """Compares this tuple to another tuple using equality comparison.
 
         Args:
             other: The other tuple to compare against.
@@ -517,7 +517,7 @@ struct Tuple[*Ts: AnyType](
     def _write_tuple_to[
         *, is_repr: Bool
     ](self, mut writer: Some[Writer]) where Self.Ts.all_conforms_to[Writable]():
-        """Write this tuple's elements to a writer.
+        """Writes this tuple's elements to a writer.
 
         Parameters:
             is_repr: Whether to use repr formatting for elements.
@@ -545,7 +545,7 @@ struct Tuple[*Ts: AnyType](
     def write_to(
         self, mut writer: Some[Writer]
     ) where Self.Ts.all_conforms_to[Writable]():
-        """Write this tuple's text representation to a writer.
+        """Writes this tuple's text representation to a writer.
 
         Elements are formatted using their `write_to()` representation.
         Single-element tuples include a trailing comma: `(1,)`.
@@ -561,7 +561,7 @@ struct Tuple[*Ts: AnyType](
     def write_repr_to(
         self, mut writer: Some[Writer]
     ) where Self.Ts.all_conforms_to[Writable]():
-        """Write this tuple's debug representation to a writer.
+        """Writes this tuple's debug representation to a writer.
 
         Outputs the type name and parameters followed by elements formatted
         using their `write_repr_to()` representation. For example,
@@ -595,7 +595,7 @@ struct Tuple[*Ts: AnyType](
     def __lt__(
         self, other: Self, /
     ) -> Bool where Self.Ts.all_conforms_to[Comparable]():
-        """Compare this tuple to another tuple using less than comparison.
+        """Compares this tuple to another tuple using less than comparison.
 
         Args:
             other: The other tuple to compare against.
@@ -609,7 +609,7 @@ struct Tuple[*Ts: AnyType](
     def __le__(
         self, other: Self, /
     ) -> Bool where Self.Ts.all_conforms_to[Comparable]():
-        """Compare this tuple to another tuple using less than or equal to comparison.
+        """Compares this tuple to another tuple using less than or equal to comparison.
 
         Args:
             other: The other tuple to compare against.
@@ -623,7 +623,7 @@ struct Tuple[*Ts: AnyType](
     def __gt__(
         self, other: Self, /
     ) -> Bool where Self.Ts.all_conforms_to[Comparable]():
-        """Compare this tuple to another tuple using greater than comparison.
+        """Compares this tuple to another tuple using greater than comparison.
 
         Args:
             other: The other tuple to compare against.
@@ -638,7 +638,7 @@ struct Tuple[*Ts: AnyType](
     def __ge__(
         self, other: Self, /
     ) -> Bool where Self.Ts.all_conforms_to[Comparable]():
-        """Compare this tuple to another tuple using greater than or equal to comparison.
+        """Compares this tuple to another tuple using greater than or equal to comparison.
 
         Args:
             other: The other tuple to compare against.
@@ -653,7 +653,7 @@ struct Tuple[*Ts: AnyType](
     def reverse(
         deinit self, out result: Tuple[*Self.Ts.reverse()]
     ) where Self.Ts.all_conforms_to[Movable]():
-        """Return a new tuple with the elements in reverse order.
+        """Returns a new tuple with the elements in reverse order.
 
         Returns:
             A new tuple with the elements in reverse order.
@@ -690,7 +690,7 @@ struct Tuple[*Ts: AnyType](
         Self.Ts.all_conforms_to[Movable]()
         and OtherTs.all_conforms_to[Movable]()
     ):
-        """Return a new tuple that concatenates this tuple with another.
+        """Returns a new tuple that concatenates this tuple with another.
 
         Args:
             other: The other tuple to concatenate.
@@ -731,7 +731,7 @@ struct Tuple[*Ts: AnyType](
     def consume_elements[
         F: def[idx: Int](var elt: Self.Ts[idx])
     ](deinit self, elt_handler: F, /):
-        """Consume the tuple by transferring ownership of each element into the
+        """Consumes the tuple by transferring ownership of each element into the
         provided closure one at a time.
 
         Destructuring assignment such as `a, b = t^` desugars to
@@ -767,7 +767,8 @@ struct Tuple[*Ts: AnyType](
         # destructor is trivial, so moving every element out and letting `self`
         # die leaks nothing.
         comptime for i in range(Self.__len__()):
-            var ptr = Pointer(to=self[i])
             elt_handler[i](
-                __get_address_as_owned_value(ptr._get_kgen_pointer())
+                __unsafe_assume_referent_lifetime[
+                    __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+                ](__get_mvalue_as_litref(self[i]))
             )

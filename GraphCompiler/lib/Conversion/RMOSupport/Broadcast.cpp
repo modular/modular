@@ -30,10 +30,6 @@ TensorValue reshapeAndBroadcastTo(OpBuilder &builder, Location loc,
                                   TensorValue to) {
   Type elemType = builder.getIntegerType(64, /*isSigned=*/true);
 
-  ASSERT_STREAM(
-      reshapeType.hasRank(),
-      << "reshapeType needs to be a statically ranked tensor type but it is "
-      << reshapeType);
   auto shapeType = TensorType::get({(int64_t)reshapeType.getRank()}, elemType,
                                    reshapeType.getDeviceRef());
 
@@ -79,26 +75,12 @@ TensorValue reshapeAndBroadcastTo(OpBuilder &builder, Location loc,
   return broadcastTo(builder, loc, reshapedValue, to);
 }
 
-/// Makes tensor types before and after broadcast comparable.
-[[maybe_unused]] static TensorType unifyShapeType(TensorType type) {
-  if (!type.hasRank())
-    return type;
-  SmallVector<TypedAttr> result{type.getDims()};
-  ShapeType shapeTy = type.getShape().getType();
-  auto shapeAttr = ShapeAttr::get(type.getContext(), result, shapeTy);
-  return type.cloneWith(shapeAttr);
-}
-
 /// Broadcast `x` and `y` to a common dynamic shape given by `bcastCommonShape`.
-/// All inputs must have a static rank.
 static std::pair<TensorValue, TensorValue>
 broadcastToDynamicShape(OpBuilder &builder, TensorValue x, TensorValue y,
                         ShapeAttr bcastCommonShape) {
   TensorType xType = x.getType();
-  assert(xType.hasRank());
-
   TensorType yType = y.getType();
-  assert(yType.hasRank());
 
   DeviceRefAttr deviceRef = xType.getDeviceRef();
   if (!deviceRef)
@@ -134,17 +116,13 @@ broadcastToDynamicShape(OpBuilder &builder, TensorValue x, TensorValue y,
 
 /// Broadcast `x`, `y` and `z` to a common dynamic shape given by
 /// `bcastCommonShape`.
-/// All inputs must have a static rank.
 static std::tuple<TensorValue, TensorValue, TensorValue>
 broadcastToDynamicShape(OpBuilder &builder, TensorValue x, TensorValue y,
                         TensorValue z, ShapeAttr xyCommonShape,
                         ShapeAttr bcastCommonShape) {
   TensorType xType = x.getType();
-  assert(xType.hasRank());
   TensorType yType = y.getType();
-  assert(yType.hasRank());
   TensorType zType = z.getType();
-  assert(zType.hasRank());
 
   DeviceRefAttr deviceRef = xType.getDeviceRef();
   assert(deviceRef == yType.getDeviceRef());
@@ -201,9 +179,6 @@ reifyImplicitBroadcasting(OpBuilder &builder, Location loc, TensorValue x,
   if ((xShape == yShape) && (xShape.hasStaticShape()))
     return {x, y};
 
-  ASSERT_STREAM(xShape.hasRank() && yShape.hasRank(),
-                << "broadcasting does not support dynamic rank");
-
   ErrorOr<ShapeAttr> errorOrBcastCommonShape =
       ShapeAttr::broadcastShapes(xShape.getShape(), yShape.getShape());
 
@@ -232,9 +207,6 @@ reifyImplicitBroadcasting(OpBuilder &builder, Location loc, TensorValue x,
   TensorType zShape = z.getType();
   if ((xShape == yShape) && (yShape == zShape) && (xShape.hasStaticShape()))
     return {x, y, z};
-
-  ASSERT_STREAM(xShape.hasRank() && yShape.hasRank() && zShape.hasRank(),
-                << "broadcasting does not support dynamic rank");
 
   ErrorOr<ShapeAttr> errorOrXYBcastCommonShape =
       ShapeAttr::broadcastShapes(xShape.getShape(), yShape.getShape());
@@ -271,7 +243,7 @@ TensorValue broadcastTo(OpBuilder &builder, Location loc, TensorValue x,
   auto [newX, newY] = reifyImplicitBroadcasting(builder, loc, x, y);
 
   ASSERT_STREAM(
-      newY.getType() == unifyShapeType(y.getType()),
+      newY.getType() == y.getType(),
       << "don't use this helper unless you can guarantee x broadcasts to y");
 
   return newX;

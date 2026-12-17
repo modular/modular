@@ -254,7 +254,7 @@ modular_py_test(
         "//max/python/max/experimental/cascade/serve",
         "//max/python/max/experimental/cascade/workers",
         "//max/python/max/pipelines/architectures",
-        "//max/python/max/pipelines/architectures/gemma4",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/architectures/laguna",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",

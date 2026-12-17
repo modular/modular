@@ -193,7 +193,7 @@ def call_eval(
     include_path = str(Path(__file__).parent.resolve() / "tasks")
     with TemporaryDirectory() as tempdir:
         eval_cmd = [
-            "lm_eval",
+            str(Path(__file__).parent.resolve() / "lm_eval_wrapper.py"),
             f"--tasks={task}",
             "--model=local-chat-completions",
             "--log_samples",
@@ -220,7 +220,7 @@ def call_eval(
         if lm_eval_metadata is not None:
             eval_cmd.append(f"--metadata={lm_eval_metadata}")
 
-        args = [interpreter, "-m", *eval_cmd]
+        args = [interpreter, *eval_cmd]
         logger.info(f"Running eval with:\n {' '.join(args)}")
         eval_timeout = (
             None
@@ -355,6 +355,10 @@ class EvalSummary:
     task_hash: str
     num_tokens_generated: int | None = None
     spec_decode_acceptance_length: float | None = None
+    num_truncated: int | None = None
+    num_responses: int | None = None
+    eval_time_p90: float | None = None
+    eval_time_p100: float | None = None
 
 
 def build_eval_summary(
@@ -402,6 +406,10 @@ def build_eval_summary(
                 spec_decode_acceptance_length=result.get(
                     "spec_decode_acceptance_length"
                 ),
+                num_truncated=result.get("num_truncated"),
+                num_responses=result.get("num_responses"),
+                eval_time_p90=result.get("eval_time_p90"),
+                eval_time_p100=result.get("eval_time_p100"),
             )
         )
 

@@ -45,27 +45,6 @@ modular_cc_library(
 )
 
 modular_cc_library(
-    name = "Core/IO",
-    srcs = glob([
-        "lib/Core/IO/*.cpp",
-    ]),
-    hdrs = glob([
-        "include/MLRT/Core/IO/*.h",
-    ]),
-    tags = [ALLOW_UNUSED_TAG],  # TODO: Remove once this library is used
-    deps = [
-        "//Support:ADT",
-        "//Support:Base",
-        "//Support:Filesystem",
-        "@llvm-project//llvm:Support",
-    ] + select({
-        "//:linux_x86_64": ["@libcufile_x86_64//:libcufile"],
-        "//:linux_aarch64": ["@libcufile_aarch64//:libcufile"],
-        "//conditions:default": [],
-    }),
-)
-
-modular_cc_library(
     name = "Core/Tensor",
     srcs = glob(["lib/Core/Tensor/*.cpp"]),
     hdrs = glob(["include/MLRT/Core/Tensor/*.h"]),
@@ -539,6 +518,7 @@ _DEVICE_CONTEXT_HDRS = [
     "include/MLRT/Driver/DeviceContext/DriverPluginMojoTarget.h",
     "include/MLRT/Driver/DeviceContext/ErrorMacros.h",
     "include/MLRT/Driver/DeviceContext/HALDeviceContext.h",
+    "include/MLRT/Driver/DeviceContext/HostRegisterFlags.h",
     "include/MLRT/Driver/DeviceContext/LaunchTraceEntry.h",
     "include/MLRT/Driver/DeviceContext/LaunchTraceRegistry.h",
 ]
@@ -613,6 +593,7 @@ modular_cc_library(
     # Driver/DeviceContextImplCpp comment).
     copts = ["-UMODULAR_HAL_DEVICE_CONTEXT"],
     deps = [
+        ":Core/Tensor",
         ":Driver/AcceleratorArch",
         ":Driver/DeviceContextImplCpp",
         ":Driver/KernelLoadGate",
@@ -749,6 +730,7 @@ modular_shared_library(
         "include/MLRT/Driver/DeviceContext/DeviceAPINames.h",
         "include/MLRT/Driver/DeviceContext/DeviceContext.h",
         "include/MLRT/Driver/DeviceContext/HALDeviceContext.h",
+        "include/MLRT/Driver/DeviceContext/HostRegisterFlags.h",
     ],
     dynamic_deps = [
         "//AsyncRT:RuntimeGlobals",
@@ -985,14 +967,19 @@ modular_cc_library(
 
 # The device memory allocator. It includes no driver header, so it compiles the
 # same under --config=hal-device-context. A driver supplies the memory and
-# streams through AllocatorChunks and AllocatorContext.
+# streams through AllocatorChunks and AllocatorContext, and the device and its
+# config through MemoryManagerTarget.
 modular_cc_library(
     name = "Driver/MemoryManager",
-    srcs = ["lib/Driver/MemoryManager/MemoryManager.cpp"],
+    srcs = [
+        "lib/Driver/MemoryManager/MemoryManager.cpp",
+        "lib/Driver/MemoryManager/MemoryManagerFactory.cpp",
+    ],
     hdrs = [
         "lib/Driver/MemoryManager/AllocatorBacking.h",
         "lib/Driver/MemoryManager/AllocatorContext.h",
         "lib/Driver/MemoryManager/MemoryManager.h",
+        "lib/Driver/MemoryManager/MemoryManagerFactory.h",
     ],
     visibility = ["//MLRT:__subpackages__"],
     deps = [
@@ -1001,6 +988,16 @@ modular_cc_library(
         "//Support:SymbolExport",
         "@llvm-project//llvm:Support",
     ],
+)
+
+# Access to the memory managers behind Device and DeviceContext for MLRT's own
+# code: the C interface, the backends and the driver tests. DeviceContext.h
+# does not expose them.
+modular_cc_library(
+    name = "Driver/DeviceContextInternal",
+    hdrs = ["lib/Driver/DeviceContext/DeviceContextInternal.h"],
+    visibility = ["//MLRT:__subpackages__"],
+    deps = ["//Support:SymbolExport"],
 )
 
 modular_cc_library(
@@ -1026,6 +1023,7 @@ modular_cc_library(
         "include/MLRT/Driver/DeviceContext/DeviceContext.h",
         "include/MLRT/Driver/DeviceContext/DeviceGraphBuilder.h",
         "include/MLRT/Driver/DeviceContext/ErrorMacros.h",
+        "include/MLRT/Driver/DeviceContext/HostRegisterFlags.h",
         "lib/Driver/DeviceContext/CUDA/CUDADeviceContext.h",
         "lib/Driver/DeviceContext/CUDA/CUDADeviceGraphBuilder.h",
         "lib/Driver/DeviceContext/CUDA/CUDADriver.h",
@@ -1074,6 +1072,7 @@ modular_cc_library(
         ":Driver/CompilationDeviceImpl",
         ":Driver/DeviceAffinity",
         ":Driver/DeviceContextAPI",
+        ":Driver/DeviceContextInternal",
         ":Driver/KernelLoadGate",
         ":Driver/LaunchTraceRegistry",
         ":Driver/MemoryManager",
@@ -1286,6 +1285,7 @@ modular_cc_library(
         ":Driver/CAPIHandles",
         ":Driver/ChunkedStagingRegion",
         ":Driver/DeviceContextAPI",
+        ":Driver/DeviceContextInternal",
         ":Driver/MemoryManager",
         "//Support:Base",
         "//Support:SymbolExport",

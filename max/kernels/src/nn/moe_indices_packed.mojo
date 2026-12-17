@@ -25,7 +25,7 @@ after a meet, each group's column becomes the warps' exclusive bases; after
 another, one warp scans the group totals into the starts; after the last,
 each warp places its slots at start + base + its rank among the lanes with
 the same group. The schedule and the arithmetic are the Moka component's
-(`Kernels/test/gpu/Moka/kernels/moe/moe_indices_packed_plan.mojo`), whose
+(`Kernels/moka/kernels/moka_moe/moe_indices_packed_plan.mojo`), whose
 ops call the helpers below.
 """
 
@@ -47,7 +47,7 @@ from max.gpu.primitives import warp
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
-    pdl_launch_attributes,
+    pdl_launch_config,
     wait_on_dependent_grids,
 )
 from max.gpu.sync import barrier, syncwarp
@@ -117,7 +117,7 @@ def slot_group[
     top_k: Int, local_experts: Int, poison: Int = 0
 ](a: PackedIndicesArgs, i: Int) -> Int:
     """Slot `i`'s group; other devices' experts share the last one."""
-    var e = Int(a.routing[unsafe_offset=(i // top_k) * 2 * top_k + i % top_k])
+    var e = Int(a.routing.unsafe_offset((i // top_k) * 2 * top_k + i % top_k)[])
     var g = e - Int(a.expert_offset)
     if g < 0 or g >= local_experts:
         return 0 if poison == 1 else local_experts
@@ -144,7 +144,7 @@ def count_span[
     comptime groups = local_experts + 1
     var lane = Int(lane_id())
     for g in range(lane, groups, WARP_SIZE):
-        row[unsafe_offset=g] = 0
+        row.unsafe_offset(g)[] = 0
     syncwarp()
     var slots = Int(a.tokens) * top_k
     var lo, hi = warp_span(slots, w)
@@ -153,13 +153,13 @@ def count_span[
         var on = i < hi
         var g = slot_group[top_k, local_experts, poison](a, i) if on else groups
         if on and not (poison == 3 and i == slots - 1):
-            a.weights[unsafe_offset=i] = a.routing[
-                unsafe_offset=(i // top_k) * 2 * top_k + top_k + i % top_k
-            ]
+            a.weights.unsafe_offset(i)[] = a.routing.unsafe_offset(
+                (i // top_k) * 2 * top_k + top_k + i % top_k
+            )[]
         var same = _same_group(g)
         # the lowest lane of each group adds the group's lanes
         if on and (same & _lanes_below()) == 0:
-            row[unsafe_offset=g] += UInt32(pop_count(same))
+            row.unsafe_offset(g)[] += UInt32(pop_count(same))
         syncwarp()
 
 
@@ -171,10 +171,10 @@ def column_bases[local_experts: Int](table: Smem, totals: Smem, t: Int):
     if t < groups:
         var run = UInt32(0)
         comptime for w in range(WARPS):
-            var c = table[unsafe_offset=w * groups + t]
-            table[unsafe_offset=w * groups + t] = run
+            var c = table.unsafe_offset(w * groups + t)[]
+            table.unsafe_offset(w * groups + t)[] = run
             run += c
-        totals[unsafe_offset=t] = run
+        totals.unsafe_offset(t)[] = run
 
 
 @always_inline
@@ -192,7 +192,7 @@ def scan_groups[
     var most = UInt32(0)
     comptime for j in range(per):
         if first + j < groups:
-            var c = totals[unsafe_offset=first + j]
+            var c = totals.unsafe_offset(first + j)[]
             mine += c
             mine_aligned += align_up(c, UInt32(ALIGN))
             most = max(most, c)
@@ -202,20 +202,20 @@ def scan_groups[
     comptime for j in range(per):
         var g = first + j
         if g < groups:
-            var c = totals[unsafe_offset=g]
-            starts[unsafe_offset=g] = at
-            a.start[unsafe_offset=g] = at
-            a.expert_ids[unsafe_offset=g] = Int32(g)
-            a.scales_offset[unsafe_offset=g] = at_aligned // UInt32(
+            var c = totals.unsafe_offset(g)[]
+            starts.unsafe_offset(g)[] = at
+            a.start.unsafe_offset(g)[] = at
+            a.expert_ids.unsafe_offset(g)[] = Int32(g)
+            a.scales_offset.unsafe_offset(g)[] = at_aligned // UInt32(
                 ALIGN
             ) - at // UInt32(ALIGN)
             at += c
             at_aligned += align_up(c, UInt32(ALIGN))
     if lane == WARP_SIZE - 1:
-        a.start[unsafe_offset=groups] = at
+        a.start.unsafe_offset(groups)[] = at
     if lane == 0:
-        a.usage[unsafe_offset=0] = most
-        a.usage[unsafe_offset=1] = UInt32(groups)
+        a.usage.unsafe_offset(0)[] = most
+        a.usage.unsafe_offset(1)[] = UInt32(groups)
 
 
 @always_inline
@@ -240,12 +240,12 @@ def scatter_span[
             var rank = UInt32(pop_count(same & _lanes_below()))
             if poison == 2:
                 rank = UInt32(pop_count(same & ~_lanes_below())) - 1
-            var pos = starts[unsafe_offset=g] + row[unsafe_offset=g] + rank
-            a.order[unsafe_offset=Int(pos)] = UInt32(i)
-            a.restore[unsafe_offset=i] = pos
+            var pos = starts.unsafe_offset(g)[] + row.unsafe_offset(g)[] + rank
+            a.order.unsafe_offset(Int(pos))[] = UInt32(i)
+            a.restore.unsafe_offset(i)[] = pos
         syncwarp()
         if on and (same & _lanes_below()) == 0:
-            row[unsafe_offset=g] += UInt32(pop_count(same))
+            row.unsafe_offset(g)[] += UInt32(pop_count(same))
         syncwarp()
 
 
@@ -299,8 +299,10 @@ def moe_indices_packed[
     comptime assert local_experts + 1 <= MAX_GROUPS, "too many groups"
     ctx.enqueue_function[_moe_indices_packed[top_k, local_experts, poison]](
         a,
-        grid_dim=1,
-        block_dim=THREADS,
-        shared_mem_bytes=smem_words(local_experts) * 4,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=1,
+            block_dim=THREADS,
+            shared_mem_bytes=smem_words(local_experts) * 4,
+            pdl_level=PDLLevel.ON,
+        ),
     )

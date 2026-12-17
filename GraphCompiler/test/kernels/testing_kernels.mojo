@@ -944,7 +944,7 @@ struct TraitFusedStoreHostNegative:
 # computed value and leaves the parent responsible for the store).
 # `_LegacyComputable` is the sole access form; `TileTensorable` adds only the
 # dense projection used for that final store. In the store form (the graph
-# compiler downgraded a cast, reshape, or multi-store epilogue) it calls
+# compiler downgraded a cast or reshape epilogue) it calls
 # `z.store`, which runs the whole epilogue. `x` is a plain dense input.
 # Device entry for the fused legacy compute path: one thread per element
 # computes `x[i] + 1`, applies the fused compute via `z.compute`, and stores

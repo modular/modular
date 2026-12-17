@@ -17,6 +17,7 @@ from std.math import align_down, align_up
 from std.sys import align_of, simd_width_of
 from std.sys.info import CompilationTarget
 from std.sys.intrinsics import PrefetchOptions
+from std.utils.numerics import get_accum_type
 
 from std.algorithm import unswitch
 from linalg.utils import partial_simd_load
@@ -625,6 +626,15 @@ def _pack_matmul_b_shape_func_impl[
     comptime assert b_input.rank == 2, "b must be rank 2"
     comptime assert b_input.flat_rank == 2, "b must have a non-nested layout"
 
+    # The CPU matmul runs a low-precision C through an `accum_type` scratch
+    # (see `_matmul_cpu_dispatch`), so its kernel reads B packed for
+    # `accum_type`.
+    comptime accum_type = get_accum_type[c_type]()
+    comptime if accum_type != c_type:
+        return _pack_matmul_b_shape_func_impl[
+            a_type, accum_type, transpose_in_0
+        ](b_input, kernel_type_m)
+
     var dim0 = Int(b_input.dim[0]())
     var dim1 = Int(b_input.dim[1]())
     var n = dim0 if transpose_in_0 else dim1
@@ -810,6 +820,15 @@ def _pack_b_ndbuffer_impl[
         output_buffer.flat_rank == 2
     ), "output must have a non-nested layout"
 
+    # Packs for the C dtype the matmul kernel runs with, as the shape
+    # function does.
+    comptime accum_type = get_accum_type[c_type]()
+    comptime if accum_type != c_type:
+        _pack_b_ndbuffer_impl[a_type, accum_type, transposed](
+            b_input, output_buffer, kernel_type_m
+        )
+        return
+
     var dim0 = Int(b_input.dim[0]())
     var dim1 = Int(b_input.dim[1]())
 
@@ -828,12 +847,8 @@ def _pack_b_ndbuffer_impl[
 
         comptime if use_apple_accelerate_lib[c_type, a_type, b_type]():
             comptime if not transposed:
-                var perm_storage = Array[Int, 2](uninitialized=True)
-                var perm_ptr = perm_storage.unsafe_ptr()
-                perm_ptr[0] = 1
-                perm_ptr[1] = 0
-
-                transpose(output_buffer, b_input, perm_ptr)
+                var perm: Array[Int, 2] = [1, 0]
+                transpose(output_buffer, b_input, perm.ptr())
 
             else:
                 unsafe_memcpy(

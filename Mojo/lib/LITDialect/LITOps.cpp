@@ -2098,6 +2098,38 @@ LogicalResult RefFromPointerOp::verify() {
   return success();
 }
 
+void RefAssumeReferentLifetimeOp::build(OpBuilder &builder,
+                                        OperationState &result, Value source,
+                                        StringAttr originName, StringAttr name,
+                                        ReferentLifetimeMode mode) {
+  auto sourceType = cast<RefType>(source.getType());
+  auto decl = ParamDeclAttr::get(originName, builder.getType<OriginType>(true));
+  auto refType =
+      RefType::get(sourceType.getElementType(), ParamDeclRefAttr::get(decl),
+                   sourceType.getAddressSpace());
+  build(builder, result, refType, source, name, mode, decl);
+}
+
+void RefAssumeReferentLifetimeOp::walkDefinitions(
+    function_ref<void(ParamDeclAttr, const ParamDefValue &)> walkDef) {
+  walkDef(getParamDecl(), ParamDefValue());
+}
+
+LogicalResult RefAssumeReferentLifetimeOp::verify() {
+  auto sourceType = getSource().getType();
+  auto resultType = getRef().getType();
+  if (!sourceType.isMutableKnown(true))
+    return emitOpError("expected a mutable source reference");
+  if (!resultType.isMutableKnown(true) ||
+      resultType.getOrigin() != ParamDeclRefAttr::get(getParamDecl()) ||
+      sourceType.getOrigin() == resultType.getOrigin())
+    return emitOpError("expected a mutable reference to a fresh origin");
+  if (!isEqualCanon(sourceType.getElementType(), resultType.getElementType()) ||
+      !isEqualCanon(sourceType.getAddressSpace(), resultType.getAddressSpace()))
+    return emitOpError("must preserve the pointee type and address space");
+  return success();
+}
+
 //===----------------------------------------------------------------------===//
 // RefFromKgenPtrOp
 //===----------------------------------------------------------------------===//
@@ -2160,6 +2192,40 @@ void TraitDeclOp::build(OpBuilder &builder, OperationState &result,
 TraitSymbolAttr TraitDeclOp::bindReference(ArrayRef<TypedAttr> paramValues) {
   assert(paramValues.size() == this->getInputParams().size() - 1);
   return TraitSymbolAttr::get(getFullyResolvedSymbolRef(*this), paramValues);
+}
+
+//===----------------------------------------------------------------------===//
+// AccessScopeOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult AccessScopeOp::verify() {
+  if (getReadOnlyOrigins().empty())
+    return emitOpError("requires at least one read-only origin");
+  for (TypedAttr origin : getReadOnlyOrigins())
+    if (!isa<OriginType>(origin.getType()))
+      return emitOpError("expected a read-only origin, got ") << origin;
+  return success();
+}
+
+void AccessScopeOp::getEntryTargets(
+    ArrayRef<Attribute>, SmallVectorImpl<HLCF::ControlFlowTarget> &targets) {
+  targets.emplace_back(0);
+}
+
+ValueRange AccessScopeOp::getEntryArguments(std::optional<unsigned> target) {
+  if (!target)
+    return getResults();
+  assert(*target == 0);
+  return {};
+}
+
+bool AccessYieldOp::isParentNode(Operation *op) {
+  return isa<AccessScopeOp>(op);
+}
+
+void AccessYieldOp::getBranchTargets(
+    ArrayRef<Attribute>, SmallVectorImpl<HLCF::ControlFlowTarget> &targets) {
+  targets.emplace_back(std::nullopt, getOperands());
 }
 
 //===----------------------------------------------------------------------===//

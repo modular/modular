@@ -484,6 +484,9 @@ def KGEN_FuncType : KGENType<"Func", "func", [
     /// Returns true if the argument at this index is a positional vararg.
     bool isPosVarArg(size_t index);
 
+    /// Returns the index of the positional vararg, or std::nullopt if none.
+    std::optional<size_t> findPosVarArgIndex();
+
     /// For a PosVarArg/PackVarArg, return the declared ArgConvention of the
     /// elements. For example: def x(mut *args: Int) is declared 'mut'.
     ArgConvention getVariadicConvention(size_t index);
@@ -1395,5 +1398,27 @@ class BoolSIMDOfSameSize<string operand, string value> : TypesMatchWith<
     "KGEN::SIMDType::get(llvm::cast<SIMDType>($_self).getSize(), "
     "DTypeConstantAttr::get($_self.getContext(), KGEN::KGENDType::kBool)) "
     ": Type()">;
+
+//===----------------------------------------------------------------------===//
+// AnyFnPtrType
+//===----------------------------------------------------------------------===//
+
+def KGEN_AnyFnPtrType : KGENType<"AnyFnPtr", "any_fn_ptr"> {
+  let summary = "Experimental: the type of any thin function.";
+  let description = [{
+    A `!kgen.any_fn_ptr` is the type-erased type of a thin (non-capturing)
+    function. Any thin function, including a parametric one, converts to it
+    for free with a rebind, so its value keeps the original function.
+
+    Example:
+    ```mlir
+    kgen.generator @launch<f: !kgen.any_fn_ptr>() {
+      ...
+    }
+    ```
+  }];
+
+  let assemblyFormat = "";
+}
 
 #endif // KGEN_KGENDIALECT_KGENTYPES_TD

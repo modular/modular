@@ -15771,3 +15771,297 @@ diff --git a/cpp/json_schema_converter_ext.cc b/cpp/json_schema_converter_ext.cc
    switch (format) {
      case JSONFormat::kQwenXML:
      case JSONFormat::kGlmXML:
+diff --git a/cpp/grammar_compiler.cc b/cpp/grammar_compiler.cc
+--- a/cpp/grammar_compiler.cc
++++ b/cpp/grammar_compiler.cc
+@@ -26,6 +26,8 @@
+ #include <variant>
+ #include <vector>
+ 
++#include <picojson.h>
++
+ #include "compiled_grammar_impl.h"
+ #include "earley_parser.h"
+ #include "fsm.h"
+@@ -1387,6 +1389,29 @@
+     throw std::runtime_error("FORMATSPEC_XGRAMMAR_MAX_EXPRESSIONS must be a positive integer");
+   }
+   return limit;
++}
++
++class ExpressionLimitError : public std::runtime_error {
++  using std::runtime_error::runtime_error;
++};
++
++// Turns off any_order on every json_schema format node in `value`, leaving the schemas themselves
++// alone; returns whether one had it on.
++bool EraseAnyOrder(picojson::value* value) {
++  bool erased = false;
++  if (value->is<picojson::object>()) {
++    auto& object = value->get<picojson::object>();
++    if (object.count("json_schema")) {
++      auto it = object.find("any_order");
++      if (it == object.end() || !it->second.is<bool>() || !it->second.get<bool>()) return false;
++      object.erase(it);
++      return true;
++    }
++    for (auto& [key, member] : object) erased |= EraseAnyOrder(&member);
++  } else if (value->is<picojson::array>()) {
++    for (auto& item : value->get<picojson::array>()) erased |= EraseAnyOrder(&item);
++  }
++  return erased;
+ }
+ }  // namespace
+ 
+@@ -1396,7 +1421,7 @@
+   compiled_grammar_impl->tokenizer_info = tokenizer_info_;
+   const size_t max_expressions = MaxGrammarExpressions();
+   if (static_cast<size_t>(compiled_grammar_impl->grammar->NumGrammarExprs()) > max_expressions) {
+-    throw std::runtime_error(
++    throw ExpressionLimitError(
+         "xgrammar expression count exceeds compile limit of " + std::to_string(max_expressions)
+     );
+   }
+@@ -1514,10 +1539,36 @@
+ }
+ 
+ CompiledGrammar GrammarCompilerSub::CompileStructuralTag(const std::string& structural_tag_json) {
+-  auto result = Grammar::FromStructuralTag(structural_tag_json, tokenizer_info_);
+-  XGRAMMAR_CHECK(std::holds_alternative<Grammar>(result))
+-      << GetMessageFromVariantError(std::get<1>(result));
+-  return MultiThreadCompileGrammar(std::get<0>(result));
++  auto build = [this](const std::string& json) {
++    auto result = Grammar::FromStructuralTag(json, tokenizer_info_);
++    XGRAMMAR_CHECK(std::holds_alternative<Grammar>(result))
++        << GetMessageFromVariantError(std::get<1>(result));
++    return std::get<0>(result);
++  };
++  // An any-order object adds a rule per subset of its required keys, which can tip a large tag
++  // past the limit; in declared order the tag compiles whenever it did without any_order. A
++  // grammar already past the limit before optimization skips the optimizer, its costliest step:
++  // optimizing never shrank a measured tag's count.
++  Grammar grammar = build(structural_tag_json);
++  const size_t max_expressions = MaxGrammarExpressions();
++  std::string reason;
++  if (static_cast<size_t>(grammar->NumGrammarExprs()) <= max_expressions) {
++    try {
++      return MultiThreadCompileGrammar(grammar);
++    } catch (const ExpressionLimitError& error) {
++      reason = error.what();
++    }
++  } else {
++    reason = std::to_string(grammar->NumGrammarExprs()) +
++             " expressions before optimization exceed the limit of " +
++             std::to_string(max_expressions);
++  }
++  picojson::value declared;
++  if (!picojson::parse(declared, structural_tag_json).empty() || !EraseAnyOrder(&declared)) {
++    return MultiThreadCompileGrammar(grammar);
++  }
++  XGRAMMAR_LOG(WARNING) << "structural tag compiles in declared order: " << reason;
++  return MultiThreadCompileGrammar(build(declared.serialize()));
+ }
+ 
+ CompiledGrammar GrammarCompilerSub::CompileRegex(const std::string& regex) {
+diff --git a/cpp/json_schema_converter.cc b/cpp/json_schema_converter.cc
+--- a/cpp/json_schema_converter.cc
++++ b/cpp/json_schema_converter.cc
+@@ -5296,6 +5296,10 @@
+            (upper == -1 ? "" : std::to_string(upper)) + "} ";
+   }
+ }
++
++// The most required keys an any-order object tracks by name before it falls back to declared
++// order: its rules number 2^k.
++constexpr size_t kMaxAnyOrderRequiredKeys = 8;
+ 
+ std::string JSONSchemaConverter::GetAnyOrderRuleForProperties(
+     const std::vector<ObjectSpec::Property>& properties,
+@@ -5303,8 +5307,6 @@
+     const SchemaSpecPtr& additional,
+     const std::string& rule_name,
+     const std::string& additional_suffix,
+-    int min_properties,
+-    int max_properties,
+     const GenerationContext& value_ctx,
+     const std::string& additional_prop_pattern_override
+ ) {
+@@ -5312,51 +5314,76 @@
+   std::string mid_sep = NextSeparator();
+   std::string last_sep = NextSeparator(true);
+ 
+-  // Build one "item" alternation over every property (any required/optional key) plus any
+-  // additional/pattern key; any_order does not care which key goes where.
+-  std::vector<std::string> item_patterns;
++  // Each required key is written exactly once, so the rules track which required keys are
++  // written: one rule per subset. Optional and additional keys are "free" items that may come
++  // anywhere; a reader keeps the last value of a repeated one.
++  std::vector<std::string> required_items;
++  std::string free_body;
+   for (size_t idx = 0; idx < properties.size(); ++idx) {
+     const auto& prop = properties[idx];
+     std::string value_rule = UsesValueRule(prop.schema)
+                                  ? CreateRule(prop.schema, rule_name + "_prop_" + std::to_string(idx), value_ctx)
+                                  : "";
+-    item_patterns.push_back(FormatProperty(prop.name, value_rule, rule_name, idx, prop.schema));
++    std::string item = ebnf_script_creator_.AddRule(
++        rule_name + "_item_" + std::to_string(idx),
++        FormatProperty(prop.name, value_rule, rule_name, idx, prop.schema)
++    );
++    if (required.count(prop.name)) {
++      required_items.push_back(item);
++    } else {
++      free_body += (free_body.empty() ? "" : " | ") + item;
++    }
+   }
+   if (additional != nullptr) {
+-    if (!additional_prop_pattern_override.empty()) {
+-      item_patterns.push_back(additional_prop_pattern_override);
+-    } else {
++    std::string additional_item = additional_prop_pattern_override;
++    if (additional_item.empty()) {
+       std::string add_value_rule =
+           UsesValueRule(additional)
+               ? CreateRule(additional, rule_name + "_" + additional_suffix, value_ctx)
+               : "";
+-      item_patterns.push_back(FormatOtherProperty(
++      additional_item = FormatOtherProperty(
+           GetAdditionalKeyPattern(properties, rule_name),
+           add_value_rule,
+           rule_name,
+           additional_suffix,
+           additional
+-      ));
++      );
+     }
++    free_body += (free_body.empty() ? "" : " | ") + additional_item;
+   }
++  std::string free_item = free_body.empty() ? "" : ebnf_script_creator_.AddRule(rule_name + "_free", free_body);
+ 
+-  std::string item_body;
+-  for (size_t i = 0; i < item_patterns.size(); ++i) {
+-    if (i != 0) {
+-      item_body += " | ";
+-    }
+-    item_body += item_patterns[i];
++  // rest[mask] follows an item once the required keys in `mask` are written: a separator and
++  // next[mask], one more item. Keeping the separator out of each item alternative keeps the
++  // backend from expanding its whitespace repetition per alternative.
++  const size_t full = (size_t{1} << required_items.size()) - 1;
++  std::vector<std::string> rest(full + 1);
++  for (size_t mask = 0; mask <= full; ++mask) {
++    rest[mask] = ebnf_script_creator_.AllocateRuleName(rule_name + "_rest_" + std::to_string(mask));
+   }
+-  std::string item_rule = ebnf_script_creator_.AddRule(rule_name + "_item", item_body);
+-
+-  // Repeat `item` between n = max(minProperties, #required) and m = maxProperties times; only the
+-  // count is constrained, not which keys appear.
+-  int min_count = std::max(min_properties, static_cast<int>(required.size()));
+-  std::string content =
+-      item_rule + " " +
+-      GetPropertyWithNumberConstraints(mid_sep + " " + item_rule, min_count, max_properties, 1);
+-
+-  return first_sep + " (" + content + ") " + last_sep;
++  std::string first;
++  for (size_t mask = 0; mask <= full; ++mask) {
++    std::string body;
++    if (!free_item.empty()) {
++      body = "(" + free_item + " " + rest[mask] + ")";
++    }
++    for (size_t i = 0; i < required_items.size(); ++i) {
++      if (mask & (size_t{1} << i)) continue;
++      body += std::string(body.empty() ? "" : " | ") + "(" + required_items[i] + " " +
++              rest[mask | (size_t{1} << i)] + ")";
++    }
++    if (body.empty()) {
++      ebnf_script_creator_.AddRuleWithAllocatedName(rest[mask], "\"\"");
++      continue;
++    }
++    std::string next = ebnf_script_creator_.AddRule(rule_name + "_next_" + std::to_string(mask), body);
++    if (mask == 0) first = next;
++    std::string more = mid_sep + " " + next;
++    ebnf_script_creator_.AddRuleWithAllocatedName(
++        rest[mask], mask == full ? "\"\" | (" + more + ")" : more
++    );
++  }
++  return first_sep + " " + first + " " + last_sep;
+ }
+ 
+ std::string JSONSchemaConverter::GetPartialRuleForProperties(
+@@ -5374,15 +5401,18 @@
+     return "";
+   }
+ 
+-  if (any_order_) {
++  // The any-order rule grows as 2^(required keys) and does not count entries, so it serves only
++  // objects within that bound and with no property count it cannot meet; others keep declared
++  // order.
++  if (any_order_ && max_properties == -1 &&
++      min_properties <= std::max<int>(1, static_cast<int>(required.size())) &&
++      required.size() <= kMaxAnyOrderRequiredKeys) {
+     return GetAnyOrderRuleForProperties(
+         properties,
+         required,
+         additional,
+         rule_name,
+         additional_suffix,
+-        min_properties,
+-        max_properties,
+         value_ctx,
+         additional_prop_pattern_override
+     );
+diff --git a/cpp/json_schema_converter.h b/cpp/json_schema_converter.h
+--- a/cpp/json_schema_converter.h
++++ b/cpp/json_schema_converter.h
+@@ -723,9 +723,10 @@
+       const std::string& additional_prop_pattern_override = ""
+   );
+ 
+-  /*! \brief Generate the object rule in "any order" mode: an "item" alternation over all property
+-   *  keys, repeated between max(min_properties, required.size()) and max_properties times. Only the
+-   *  entry count is bounded, not which keys appear.
++  /*! \brief Generate the object rule in "any order" mode: every required key exactly once and
++   *  optional or additional keys any number of times, in any order. Its rules number
++   *  2^required.size(); GetPartialRuleForProperties calls it only within kMaxAnyOrderRequiredKeys,
++   *  with no maxProperties and a minProperties the required keys meet.
+    *  \param value_ctx The value context whose property values are emitted.
+    */
+   std::string GetAnyOrderRuleForProperties(
+@@ -734,8 +735,6 @@
+       const SchemaSpecPtr& additional,
+       const std::string& rule_name,
+       const std::string& additional_suffix,
+-      int min_properties,
+-      int max_properties,
+       const GenerationContext& value_ctx,
+       const std::string& additional_prop_pattern_override = ""
+   );
+diff --git a/cpp/json_schema_converter_ext.cc b/cpp/json_schema_converter_ext.cc
+--- a/cpp/json_schema_converter_ext.cc
++++ b/cpp/json_schema_converter_ext.cc
+@@ -1207,8 +1207,8 @@
+       object.properties.push_back({key, SchemaSpec::Make(std::move(value))});
+       object.required.insert(key);
+     }
+-    // As with JSON literals, keep a fixed order even when any_order is enabled: the general
+-    // any-order object rule permits repeated keys and is not exact for a const.
++    // As with JSON literals, keep the const's own key order even when any_order is enabled: a
++    // const has one spelling.
+     bool saved_any_order = any_order_;
+     any_order_ = false;
+     std::string result = GenerateObject(object, rule_name, ctx, /*dummy_need_braces=*/false);
+diff --git a/cpp/json_schema_converter.cc b/cpp/json_schema_converter.cc
+--- a/cpp/json_schema_converter.cc
++++ b/cpp/json_schema_converter.cc
+@@ -4974,8 +4974,10 @@ std::string JSONSchemaConverter::WrapLiteral(
+     case GenerationContext::Framing::kBare:
+       return "\"" + escaped + "\"";
+     case GenerationContext::Framing::kTokenDelimited: {
++      // A delimited span has no escape layer. EBNF reads the JSON escapes in `inner` as the
++      // characters they stand for, so the literal matches the raw value.
+       const std::string delimiter = DelimiterTokenTerminal();
+-      return delimiter + " \"" + escaped + "\" " + delimiter;
++      return delimiter + " \"" + inner + "\" " + delimiter;
+     }
+     case GenerationContext::Framing::kQuotedJSON:
+       return "\"\\\"" + escaped + "\\\"\"";

@@ -169,7 +169,7 @@ def _round_trip(
     var back = stack_allocation[dtype=.float32](row_major[1, num_cols]())
     back.copy_from(row)
     comptime for c in range(num_cols):
-        output[unsafe_offset=out_row * num_cols + c] = back[Idx[0], Idx[c]]
+        output.unsafe_offset(out_row * num_cols + c)[] = back[Idx[0], Idx[c]]
 
 
 def _tmem_round_trip_kernel[
@@ -242,7 +242,7 @@ def tmem_async_round_trip_kernel[
         )
     TMemEngine.wait_load()
     comptime for c in range(NUM_COLS):
-        output[unsafe_offset=lane * NUM_COLS + c] = back[Idx[0], Idx[c]]
+        output.unsafe_offset(lane * NUM_COLS + c)[] = back[Idx[0], Idx[c]]
 
     barrier()
     if warp_id() == 0:
@@ -366,7 +366,7 @@ def tmem_16x256b_load_kernel[
             var cell = tmem_cell(view, cell_coord)
             if frag[cell_coord] != _expected(cell[0], cell[1]):
                 count += 1
-    mismatches[unsafe_offset=lane] = count
+    mismatches.unsafe_offset(lane)[] = count
     barrier()
     if warp_id() == 0:
         tcgen05_release_allocation_lock[1]()
@@ -408,7 +408,7 @@ def tmem_16x256b_store_kernel[
     back.copy_from(row)
     var lane = Int(warp_id()) * WARP_SIZE + Int(lane_id())
     comptime for c in range(NUM_COLS):
-        output[unsafe_offset=lane * NUM_COLS + c] = back[coord[0, c]]
+        output.unsafe_offset(lane * NUM_COLS + c)[] = back[coord[0, c]]
     barrier()
     if warp_id() == 0:
         tcgen05_release_allocation_lock[1]()

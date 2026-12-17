@@ -34,23 +34,21 @@ print(d)  # prints 2
 
 from std.os import abort
 
-from std.utils import Variant
-
 from std.builtin._enum import EnumLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.rebind import downcast, rebind, rebind_var
 from std.builtin.variadics import ParameterList, TypeList, _MLIR
 from std.format._utils import FormatStruct, TypeNames, write_to, write_repr_to
 from std.hash import Hasher
-from std.memory import MaybeUninit, MutOpaquePointer, forget_deinit
+from std.memory import MaybeUninit, MutOpaquePointer, unsafe_forget_deinit
 from std.reflection import call_location, reflect
 from std.sys import align_of, size_of
-from std.utils._nicheable import (
-    UnsafeNicheable,
-    UnsafeCustomNicheStorage,
-    NicheIndex,
+from std.traits import (
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
-from std.utils.variant import _DefaultVariantStorage
+from std.utils._nicheable import UnsafeNicheable, UnsafeCustomNicheStorage
 
 
 @fieldwise_init
@@ -69,7 +67,7 @@ struct EmptyOptionalError[T: AnyType](
     """
 
     def write_to(self, mut writer: Some[Writer]):
-        """Write the error to a `Writer`.
+        """Writes the error to a `Writer`.
 
         Args:
             writer: The `Writer` to write to.
@@ -79,12 +77,204 @@ struct EmptyOptionalError[T: AnyType](
         ).fields()
 
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the error to a `Writer`.
+        """Writes the error to a `Writer`.
 
         Args:
             writer: The `Writer` to write to.
         """
         self.write_to(writer)
+
+
+# ===-----------------------------------------------------------------------===#
+# Optional storage
+# ===-----------------------------------------------------------------------===#
+
+
+trait _OptionalStorage(Deinitable, ImplicitlyCopyable):
+    """The layout of an `Optional[T]`: either empty, or holding a `T`.
+
+    A storage is raw bits. It never copies, moves or destroys the element;
+    `Optional` does that, so each storage only decides where the element and
+    the empty state live:
+
+    - `_TaggedOptionalStorage`: an untagged union followed by a one-byte tag.
+    - `_NichedOptionalStorage`: for an `UnsafeNicheable` `T`, stores the empty
+      state as niche 0 of `T`, so the storage is no larger than `T`.
+    """
+
+    def __init__(out self):
+        """Creates empty storage."""
+        ...
+
+    # TODO: Replace this with an `init_with` initializer that writes the
+    # element, so that storage never claims an element it does not hold. The
+    # value initializer of `Optional` needs call-once (`def() deinit`) closures
+    # to move its value into such a closure, and `_to_device_type` needs a form
+    # that writes the element through a pointer.
+    def __init__(out self, *, unsafe_some_uninit: Tuple[]):
+        """Creates storage that holds an element, without writing it.
+
+        The caller must write the element through `unsafe_element_ptr()`
+        before the storage is read.
+        """
+        ...
+
+    def is_some(self) -> Bool:
+        """Returns whether the storage holds an element."""
+        ...
+
+    def unsafe_element_ptr[U: AnyType](ref self) -> Pointer[U, origin_of(self)]:
+        """Returns a pointer to the element, without checking that the storage
+        holds one.
+
+        Parameters:
+            U: The element type of the `Optional`.
+        """
+        ...
+
+
+struct _TaggedOptionalStorage[T: AnyType](
+    ImplicitlyCopyable,
+    RegisterPassable where conforms_to(T, RegisterPassable),
+    _OptionalStorage,
+):
+    """Stores the element in an untagged union, followed by a tag.
+
+    This is the layout of `!kgen.variant<_NoneType, Tuple[T]>`, the storage of
+    `OptionalReg[T]`: the element at offset 0, then a one-byte tag holding the
+    index of the active case. `Optional[T]` can therefore bitcast from
+    `OptionalReg[T]`.
+
+    The tag is a `UInt8`, not a `Bool`. A `Bool` field is an `i1` in memory,
+    and LLVM does not forward an `i1` store to the byte-sized load that
+    copying the storage through a union (an enum payload) produces, so the
+    tag of such a copy would no longer fold to a constant.
+    """
+
+    var _payload: __mlir_type[`!kgen.untagged_union<`, Tuple[Self.T], `>`]
+    var _tag: Bool
+
+    @inline(.always)
+    def __init__(out self):
+        __mlir_op.`lit.ownership.mark_initialized`(
+            __get_mvalue_as_litref(self._payload)
+        )
+        self._tag = False
+
+    @inline(.always)
+    def __init__(out self, *, unsafe_some_uninit: Tuple[]):
+        __mlir_op.`lit.ownership.mark_initialized`(
+            __get_mvalue_as_litref(self._payload)
+        )
+        self._tag = True
+
+    @inline(.always)
+    def is_some(self) -> Bool:
+        return self._tag
+
+    @inline(.always)
+    def unsafe_element_ptr[U: AnyType](ref self) -> Pointer[U, origin_of(self)]:
+        comptime assert U == Self.T
+        # SAFETY: The only member of `_payload` is a `Tuple[T]`, which has the
+        # layout of `T`. `_payload` is part of `self`, so the pointer can have
+        # the origin of `self`.
+        return (
+            Pointer(to=self._payload)
+            .unsafe_origin_cast[origin_of(self)]()
+            .unsafe_bitcast[U]()
+        )
+
+
+trait _NicheBits(Deinitable, ImplicitlyCopyable):
+    """The raw memory of a niche-optimized element."""
+
+    pass
+
+
+struct _DefaultNicheBits[T: AnyType](
+    ImplicitlyCopyable,
+    RegisterPassable where conforms_to(T, RegisterPassable),
+    _NicheBits,
+):
+    """Stores the element's bytes in an untagged union."""
+
+    var _bits: __mlir_type[`!kgen.untagged_union<`, Tuple[Self.T], `>`]
+
+
+struct _CustomNicheBits[T: UnsafeCustomNicheStorage](
+    ImplicitlyCopyable, RegisterPassable, _NicheBits
+):
+    """Stores the element's bytes as its `NicheStorage`, so the storage lowers
+    to the MLIR type the element chooses (for example `!kgen.pointer`)."""
+
+    var _bits: Self.T.NicheStorage
+
+
+comptime _NicheBitsFor[T: AnyType]: _NicheBits = _CustomNicheBits[
+    downcast[T, UnsafeCustomNicheStorage]
+] if conforms_to(T, UnsafeCustomNicheStorage) else _DefaultNicheBits[T]
+
+
+struct _NichedOptionalStorage[T: UnsafeNicheable](
+    ImplicitlyCopyable,
+    RegisterPassable where conforms_to(T, RegisterPassable),
+    _OptionalStorage,
+):
+    """Stores the empty state as niche 0 of the element, so the storage has
+    no tag and is the size of `T`."""
+
+    var _bits: _NicheBitsFor[Self.T]
+
+    @inline(.always)
+    def _memory(
+        ref self,
+    ) -> Pointer[MaybeUninit[Self.T], origin_of(self)]:
+        comptime assert (
+            size_of[_NicheBitsFor[Self.T]]() == size_of[Self.T]()
+        ), "the niche storage must be the size of the element"
+        comptime assert (
+            align_of[_NicheBitsFor[Self.T]]() == align_of[Self.T]()
+        ), "the niche storage must have the alignment of the element"
+        # SAFETY: The asserts above make `_bits` the size and alignment of `T`,
+        # and `MaybeUninit` accepts any bits. `_bits` is part of `self`, so the
+        # pointer can have the origin of `self`.
+        return (
+            Pointer(to=self._bits)
+            .unsafe_origin_cast[origin_of(self)]()
+            .unsafe_bitcast[MaybeUninit[Self.T]]()
+        )
+
+    @inline(.always)
+    def __init__(out self):
+        comptime assert (
+            Self.T.niche_count() > 0
+        ), "UnsafeNicheable must specify at least 1 invalid bit pattern"
+        __mlir_op.`lit.ownership.mark_initialized`(
+            __get_mvalue_as_litref(self._bits)
+        )
+        Self.T.write_niche[index=0](self._memory())
+
+    @inline(.always)
+    def __init__(out self, *, unsafe_some_uninit: Tuple[]):
+        # Writing the element overwrites the niche.
+        __mlir_op.`lit.ownership.mark_initialized`(
+            __get_mvalue_as_litref(self._bits)
+        )
+
+    @inline(.always)
+    def is_some(self) -> Bool:
+        return Self.T.classify_niche(self._memory()) == .not_a_niche
+
+    @inline(.always)
+    def unsafe_element_ptr[U: AnyType](ref self) -> Pointer[U, origin_of(self)]:
+        comptime assert U == Self.T
+        # SAFETY: `MaybeUninit[T]` has the layout of `T`.
+        return self._memory().unsafe_bitcast[U]()
+
+
+comptime _OptionalStorageFor[T: AnyType] = _NichedOptionalStorage[
+    downcast[T, UnsafeNicheable]
+] if conforms_to(T, UnsafeNicheable) else _TaggedOptionalStorage[T]
 
 
 # ===-----------------------------------------------------------------------===#
@@ -179,8 +369,12 @@ struct Optional[T: AnyType](
     comptime device_type: AnyType = Optional[Self._DevicePayloadType]
     """The device-side type for this optional."""
 
-    comptime _type = Variant[_NoneType, Tuple[Self.T]]
-    var _value: Self._type
+    comptime _Storage: _OptionalStorage = _OptionalStorageFor[Self.T]
+    var _storage: Self._Storage
+
+    comptime __unsafe_is_trivially_deinitable = is_trivially_deinitable[Self.T]
+    comptime __unsafe_is_trivially_copyable = is_trivially_copyable[Self.T]
+    comptime __unsafe_is_trivially_movable = is_trivially_movable[Self.T]
 
     comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
         "value"
@@ -192,7 +386,7 @@ struct Optional[T: AnyType](
 
     @stable(since="1.0")
     def __init__(out self):
-        """Construct an empty `Optional`.
+        """Constructs an empty `Optional`.
 
         Examples:
 
@@ -201,14 +395,14 @@ struct Optional[T: AnyType](
         print(instance) # Output: None
         ```
         """
-        self._value = Self._type(_NoneType())
+        self._storage = Self._Storage()
 
     @stable(since="1.0")
     @implicit
     def __init__(
         out self, var value: Self.T
     ) where conforms_to(Self.T, Movable):
-        """Construct an `Optional` containing a value.
+        """Constructs an `Optional` containing a value.
 
         Args:
             value: The value to store in the `Optional`.
@@ -220,12 +414,12 @@ struct Optional[T: AnyType](
         print(instance) # Output: 'Hello'
         ```
         """
-        self._value = Self._type(unsafe_uninitialized=())
-        self._value._unsafe_set_active[Tuple[Self.T]]()
+        # SAFETY: The new storage holds an element that is not written yet.
+        self._storage = Self._Storage(unsafe_some_uninit=())
         self._unsafe_element_ptr().unsafe_write(value^)
 
     def __init__[F: def() -> Self.T](out self, *, init_with: F):
-        """Construct an `Optional` holding a value produced in place by `call`.
+        """Constructs an `Optional` holding a value produced in place by `call`.
 
         The value returned by `call` is constructed directly into the
         `Optional`'s storage without being moved, so this is the only way to
@@ -256,9 +450,65 @@ struct Optional[T: AnyType](
         print(opt.value().value)  # Output: 7
         ```
         """
-        self._value = Self._type(unsafe_uninitialized=())
-        self._value._unsafe_set_active[Tuple[Self.T]]()
+        # SAFETY: The new storage holds an element that is not written yet.
+        self._storage = Self._Storage(unsafe_some_uninit=())
         self._unsafe_element_ptr().unsafe_write(init_with=init_with)
+
+    @stable(since="1.0")
+    @inline(.always)
+    def __init__(out self, *, copy: Self) where conforms_to(Self.T, Copyable):
+        """Copies an `Optional`, copying its value when it holds one.
+
+        Args:
+            copy: The `Optional` to copy.
+        """
+        comptime if Self.__unsafe_is_trivially_copyable:
+            self._storage = copy._storage
+        else:
+            if copy:
+                # SAFETY: `copy` holds an element, and the new storage holds an
+                # element that is not written yet.
+                self._storage = Self._Storage(unsafe_some_uninit=())
+                self._unsafe_element_ptr().unsafe_write(
+                    copy=copy._unsafe_unchecked_value()
+                )
+            else:
+                self._storage = Self._Storage()
+
+    @stable(since="1.0")
+    @inline(.always)
+    def __init__(
+        out self, *, deinit move: Self
+    ) where conforms_to(Self.T, Movable):
+        """Moves an `Optional`, moving its value when it holds one.
+
+        Args:
+            move: The `Optional` to move.
+        """
+        comptime if Self.__unsafe_is_trivially_movable:
+            self._storage = move._storage
+        else:
+            if move:
+                # SAFETY: `move` holds an element, and the new storage holds an
+                # element that is not written yet. `move` is `deinit` and its
+                # storage never destroys the element, so nothing reads or
+                # destroys the moved-from element.
+                self._storage = Self._Storage(unsafe_some_uninit=())
+                self._unsafe_element_ptr().unsafe_write_move_from(
+                    move._unsafe_element_ptr()
+                )
+            else:
+                self._storage = Self._Storage()
+
+    @stable(since="1.0")
+    @inline(.always)
+    def __deinit__(deinit self) where conforms_to(Self.T, Deinitable):
+        """Destroys the value, if the `Optional` holds one."""
+        comptime if not Self.__unsafe_is_trivially_deinitable:
+            if self:
+                # SAFETY: `self` holds an element, and the storage never
+                # destroys it, so this is the only place that does.
+                self._unsafe_element_ptr().unsafe_deinit_pointee()
 
     # TODO(MSTDL-715):
     #   This initializer should not be necessary, we should need
@@ -266,7 +516,7 @@ struct Optional[T: AnyType](
     @doc_hidden
     @implicit
     def __init__(out self, value: NoneType._mlir_type):
-        """Construct an empty `Optional`.
+        """Constructs an empty `Optional`.
 
         Args:
             value: Must be exactly `None`.
@@ -282,7 +532,7 @@ struct Optional[T: AnyType](
 
     @implicit
     def __init__(out self, value: NoneType):
-        """Construct an empty `Optional`.
+        """Constructs an empty `Optional`.
 
         Args:
             value: Must be exactly `None`.
@@ -303,9 +553,9 @@ struct Optional[T: AnyType](
         out self, optional_reg: OptionalReg[Self.T]
     ) where conforms_to(Self.T, TrivialRegisterPassable):
         """Implicitly cast an `OptionalReg[T]` to an `Optional[T]`."""
-        # SAFETY: Each `OptionalReg` storage matches the `Variant` storage
-        # that `Optional` selects for the same `T`. The asserts check size and
-        # alignment only; the discriminant order is checked by the tests.
+        # SAFETY: Each `OptionalReg` storage matches the storage that
+        # `Optional` selects for the same `T`. The asserts check size and
+        # alignment only; the tests check the tag's position and values.
         comptime assert (
             size_of[Self]() == size_of[OptionalReg[Self.T]]()
         ), "Optional and OptionalReg must have the same size"
@@ -352,7 +602,7 @@ struct Optional[T: AnyType](
     # ===-------------------------------------------------------------------===#
 
     def __is__(self, other: NoneType) -> Bool:
-        """Return `True` if the Optional has no value.
+        """Returns `True` if the Optional has no value.
 
         Args:
             other: The value to compare to (None).
@@ -367,7 +617,7 @@ struct Optional[T: AnyType](
         return not self.__bool__()
 
     def __isnot__(self, other: NoneType) -> Bool:
-        """Return `True` if the Optional has a value.
+        """Returns `True` if the Optional has a value.
 
         Args:
             other: The value to compare to (None).
@@ -382,7 +632,7 @@ struct Optional[T: AnyType](
         return self.__bool__()
 
     def __eq__(self, rhs: type_of(None)) -> Bool:
-        """Return `True` if a value is not present.
+        """Returns `True` if a value is not present.
 
         Args:
             rhs: The `None` value to compare to.
@@ -393,7 +643,7 @@ struct Optional[T: AnyType](
         return self is None
 
     def __eq__(self, rhs: Self) -> Bool where conforms_to(Self.T, Equatable):
-        """Return `True` if this is the same as another `Optional` value,
+        """Returns `True` if this is the same as another `Optional` value,
         meaning both are absent, or both are present and have the same
         underlying value.
 
@@ -413,7 +663,7 @@ struct Optional[T: AnyType](
         return not rhs
 
     def __ne__(self, rhs: type_of(None)) -> Bool:
-        """Return `True` if a value is present.
+        """Returns `True` if a value is present.
 
         Args:
             rhs: The `None` value to compare to.
@@ -428,7 +678,7 @@ struct Optional[T: AnyType](
     # ===-------------------------------------------------------------------===#
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        """Iterate over the Optional's possibly contained value.
+        """Iterates over the Optional's possibly contained value.
 
         Optionals act as a collection of size 0 or 1.
 
@@ -470,7 +720,7 @@ struct Optional[T: AnyType](
 
     @inline(.always)
     def bounds(self) -> Tuple[Int, Optional[Int]]:
-        """Return the bounds of the `Optional`, which is 0 or 1.
+        """Returns the bounds of the `Optional`, which is 0 or 1.
 
         Returns:
             A tuple containing the length (0 or 1) and an `Optional` containing the length.
@@ -496,16 +746,16 @@ struct Optional[T: AnyType](
     @stable(since="1.0")
     @inline(.always)
     def __bool__(self) -> Bool:
-        """Return true if the Optional has a value.
+        """Returns true if the Optional has a value.
 
         Returns:
             True if the `Optional` has a value and False otherwise.
         """
-        return not self._value.isa[_NoneType]()
+        return self._storage.is_some()
 
     @inline(.always)
     def __invert__(self) -> Bool:
-        """Return False if the `Optional` has a value.
+        """Returns False if the `Optional` has a value.
 
         Returns:
             False if the `Optional` has a value and True otherwise.
@@ -518,7 +768,7 @@ struct Optional[T: AnyType](
     ) raises EmptyOptionalError[Self.T] -> ref[
         Self._InteriorOrigin[origin_of(self)]
     ] Self.T:
-        """Retrieve a reference to the value inside the `Optional`.
+        """Retrieves a reference to the value inside the `Optional`.
 
         Returns:
             A reference to the value inside the `Optional`.
@@ -544,7 +794,7 @@ struct Optional[T: AnyType](
     def write_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable):
-        """Write this `Optional` to a `Writer`.
+        """Writes this `Optional` to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -554,7 +804,7 @@ struct Optional[T: AnyType](
     def write_repr_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable):
-        """Write this `Optional`'s representation to a `Writer`.
+        """Writes this `Optional`'s representation to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -602,18 +852,14 @@ struct Optional[T: AnyType](
             target: The target pointer to store the device type.
         """
         comptime DevT = Self._DevicePayloadType
-        comptime DevStorage = Variant[_NoneType, Tuple[DevT]]
-        ref dev = target.unsafe_bitcast[DevStorage]()[]
+        ref dev = target.unsafe_bitcast[Optional[DevT]]()[]
         if self:
+            dev._storage = Optional[DevT]._Storage(unsafe_some_uninit=())
             self._unsafe_unchecked_value()._to_device_type(
-                encoder,
-                Pointer(to=dev._unsafe_ptr[Tuple[DevT]]()[][0]).unsafe_bitcast[
-                    NoneType
-                ](),
+                encoder, dev._unsafe_element_ptr().unsafe_bitcast[NoneType]()
             )
-            dev._unsafe_set_active[Tuple[DevT]]()
         else:
-            dev._unsafe_set_active[_NoneType]()
+            dev._storage = Optional[DevT]._Storage()
 
     @staticmethod
     def get_type_name() -> (
@@ -621,7 +867,7 @@ struct Optional[T: AnyType](
     ) where conforms_to(Self.T, DevicePassable) and conforms_to(
         Self.T, Copyable
     ):
-        """Get the human-readable type name for this `Optional` type.
+        """Gets the human-readable type name for this `Optional` type.
 
         Returns:
             A string representation of the type, e.g. `Optional[Int]`.
@@ -634,7 +880,7 @@ struct Optional[T: AnyType](
 
     @inline(.always)
     def value(ref self) -> ref[Self._InteriorOrigin[origin_of(self)]] Self.T:
-        """Retrieve a reference to the value of the `Optional`.
+        """Retrieves a reference to the value of the `Optional`.
 
         Returns:
             A reference to the contained data of the `Optional` as a reference.
@@ -676,10 +922,10 @@ struct Optional[T: AnyType](
     @inline(.always)
     def _unsafe_element_ptr(
         ref self,
-    ) -> Pointer[Self.T, origin_of(self._value)]:
+    ) -> Pointer[Self.T, origin_of(self._storage)]:
         """Returns a pointer to the element of the `some` payload, without
         checking that the `Optional` holds one."""
-        return Pointer(to=self._value._unsafe_ptr[Tuple[Self.T]]()[][0])
+        return self._storage.unsafe_element_ptr[Self.T]()
 
     @inline(.always)
     def _unsafe_take_element(
@@ -688,7 +934,6 @@ struct Optional[T: AnyType](
         """Moves the element out of the `some` payload, without checking that
         the `Optional` holds one."""
         value = self._unsafe_element_ptr().unsafe_take_pointee()
-        forget_deinit(self._value^)
 
     # ===-------------------------------------------------------------------===#
     # EnumLike
@@ -703,7 +948,7 @@ struct Optional[T: AnyType](
 
     @inline(.always)
     def _get_enum_discriminant(self) -> Int:
-        """Return 0 for `none` and 1 for `some`."""
+        """Returns 0 for `none` and 1 for `some`."""
         return 1 if self else 0
 
     @inline(.always)
@@ -712,15 +957,15 @@ struct Optional[T: AnyType](
     ](ref self) -> ref[Self._InteriorOrigin[origin_of(self)]] TypeList[
         Trait=AnyType, Self._enum_case_types
     ]()[id]:
-        """Return a reference to the `some` payload.
+        """Returns a reference to the `some` payload.
 
         Only valid when the discriminant is `1` (`some`).
         """
         comptime assert id != 0, "cannot get payload for the none case"
         return rebind[TypeList[Trait=AnyType, Self._enum_case_types]()[id]](
-            self._value._unsafe_ptr[
-                Tuple[Self.T]
-            ]()._get_ref_with_unsafe_interior_origin["value", origin_of(self)]()
+            self._unsafe_element_ptr()
+            .unsafe_bitcast[Tuple[Self.T]]()
+            ._get_ref_with_unsafe_interior_origin["value", origin_of(self)]()
         )
 
     @inline(.always)
@@ -757,7 +1002,7 @@ struct Optional[T: AnyType](
         return self._unsafe_unchecked_value()
 
     def take(mut self) -> Self.T where conforms_to(Self.T, Movable):
-        """Move the value out of the `Optional`.
+        """Moves the value out of the `Optional`.
 
         Returns:
             The contained data of the `Optional` as an owned T value.
@@ -829,11 +1074,11 @@ struct Optional[T: AnyType](
         """
         assert self.__bool__(), "`.unsafe_take()` on empty `Optional`"
         var value = self._unsafe_element_ptr().unsafe_take_pointee()
-        self._value._unsafe_set_active[_NoneType]()
+        self._storage = Self._Storage()
         return value^
 
     def deinit_with[F: def(var Self.T)](deinit self, deinit_func: F, /):
-        """Destroy the value contained in this `Optional` in-place using a
+        """Destroys the value contained in this `Optional` in-place using a
         caller-provided deinitializer function.
 
         This method can be used to destroy `Optional` values whose element
@@ -868,11 +1113,6 @@ struct Optional[T: AnyType](
         if self:
             # SAFETY: We just checked that the `Optional` holds a `T`.
             self._unsafe_element_ptr().unsafe_deinit_pointee_with(deinit_func)
-            self._value._unsafe_set_active[_NoneType]()
-        # Retire the empty `Optional` by destroying its `_NoneType` payload
-        # through `Variant.deinit_with`. `_NoneType` is trivially
-        # destructible, so `_NoneType.__deinit__` is a no-op.
-        self._value^.deinit_with[_NoneType](_NoneType.__deinit__)
 
     def deinit_assert_empty(deinit self):
         """Destroys an empty `Optional`, asserting that it holds no value.
@@ -894,12 +1134,11 @@ struct Optional[T: AnyType](
             not self,
             "`deinit_assert_empty()` called on a non-empty `Optional`",
         )
-        self._value^.deinit_with[_NoneType](_NoneType.__deinit__)
 
     def or_else(
         deinit self, var default: Self.T
     ) -> Self.T where conforms_to(Self.T, Movable & Deinitable):
-        """Return the underlying value contained in the `Optional` or a default
+        """Returns the underlying value contained in the `Optional` or a default
         value if the `Optional`'s underlying value is not present.
 
         Args:
@@ -1017,7 +1256,7 @@ struct Optional[T: AnyType](
         else:
             # SAFETY:
             # We are `None` therefore we can safely forget self.
-            forget_deinit(self^)
+            unsafe_forget_deinit(self^)
             return None
 
     def and_then[
@@ -1078,7 +1317,7 @@ struct Optional[T: AnyType](
             # would require `T: Deinitable`, ruling out linear `T`.
             # SAFETY:
             # We are `None` therefore we can safely forget self.
-            forget_deinit(self^)
+            unsafe_forget_deinit(self^)
             return None
 
 
@@ -1132,18 +1371,22 @@ struct _OptionalIter[T: Movable & Deinitable](
 # ===-----------------------------------------------------------------------===#
 
 
+comptime _OptionalRegElement = ImplicitlyCopyable & Deinitable & RegisterPassable
+"""The payload bounds of `OptionalReg`. Its `where` clause adds triviality."""
+
+
 trait _OptionalRegStorageTraits(TrivialRegisterPassable):
     def __init__(out self):
         ...
 
-    def __init__[U: TrivialRegisterPassable](out self, value: U):
+    def __init__[U: _OptionalRegElement](out self, value: U):
         ...
 
-    def value[U: TrivialRegisterPassable](self) -> U:
+    def value[U: _OptionalRegElement](self) -> U:
         ...
 
     def _unsafe_payload_ptr[
-        U: TrivialRegisterPassable
+        U: _OptionalRegElement
     ](ref self) -> Pointer[Tuple[U], origin_of(self)]:
         ...
 
@@ -1152,12 +1395,11 @@ trait _OptionalRegStorageTraits(TrivialRegisterPassable):
 
 
 @__transparent_wrapper
-struct _DefaultOptionalRegStorage[T: TrivialRegisterPassable](
+struct _DefaultOptionalRegStorage[T: _OptionalRegElement](
     TrivialRegisterPassable, _OptionalRegStorageTraits
 ):
-    # The alternatives are in the same order as
-    # `Variant[_NoneType, Tuple[T]]`, the storage of `Optional[T]`, so that
-    # `Optional[T]` can bitcast from `OptionalReg[T]`.
+    # `_TaggedOptionalStorage[T]`, the storage of `Optional[T]`, has this
+    # union's layout, so that `Optional[T]` can bitcast from `OptionalReg[T]`.
     comptime _mlir_type = __mlir_type[
         `!kgen.variant<`, _NoneType, `, `, Tuple[Self.T], `>`
     ]
@@ -1172,14 +1414,14 @@ struct _DefaultOptionalRegStorage[T: TrivialRegisterPassable](
         ](_NoneType())
 
     @inline(.always)
-    def __init__[U: TrivialRegisterPassable](out self, value: U):
+    def __init__[U: _OptionalRegElement](out self, value: U):
         comptime assert U == Self.T
         self._value = __mlir_op.`kgen.variant.create`[
             _type=Self._mlir_type, index=Self._some_index.__mlir_index__()
         ](Tuple[Self.T](rebind[Self.T](value)))
 
     @inline(.always)
-    def value[U: TrivialRegisterPassable](self) -> U:
+    def value[U: _OptionalRegElement](self) -> U:
         comptime assert U == Self.T
         var payload = __mlir_op.`kgen.variant.get`[
             index=Self._some_index.__mlir_index__()
@@ -1188,16 +1430,18 @@ struct _DefaultOptionalRegStorage[T: TrivialRegisterPassable](
 
     @inline(.always)
     def _unsafe_payload_ptr[
-        U: TrivialRegisterPassable
+        U: _OptionalRegElement
     ](ref self) -> Pointer[Tuple[U], origin_of(self)]:
         comptime assert U == Self.T
-        comptime Payload = Tuple[Self.T]
-        comptime Storage = _DefaultVariantStorage[_NoneType, Payload]
-        var storage = rebind[Pointer[Storage._mlir_type, origin_of(self)]](
-            Pointer(to=self._value).unsafe_origin_cast[origin_of(self)]()
-        )
+        comptime Payload = Pointer[Tuple[Self.T], origin_of(self)]
+        # The op checks the payload type and index, but not the active tag.
         return rebind[Pointer[Tuple[U], origin_of(self)]](
-            Storage._unsafe_payload_ptr[Payload, Self._some_index](storage)
+            Payload(
+                kgen_pointer=__mlir_op.`pop.variant.bitcast`[
+                    _type=Payload._mlir_kgen_pointer_type,
+                    index=Self._some_index.__mlir_index__(),
+                ](Pointer(to=self._value)._get_kgen_pointer())
+            )
         )
 
     @inline(.always)
@@ -1215,16 +1459,16 @@ of a conditional type."""
 
 
 @__transparent_wrapper
-struct _TupleBits[T: TrivialRegisterPassable](TrivialRegisterPassable):
+struct _TupleBits[T: _OptionalRegElement](TrivialRegisterPassable):
     """The bits of a `Tuple[T]`, for a `TrivialRegisterPassable` struct, which
     cannot have a `Tuple` field."""
 
     var _bits: Tuple[Self.T]._mlir_type
 
 
-struct _NicheableOptionalRegStorage[
-    T: TrivialRegisterPassable & UnsafeNicheable
-](TrivialRegisterPassable, _OptionalRegStorageTraits):
+struct _NicheableOptionalRegStorage[T: _OptionalRegElement & UnsafeNicheable](
+    TrivialRegisterPassable, _OptionalRegStorageTraits
+):
     comptime StorageType: TrivialRegisterPassable = _CustomNicheStorageOf[
         downcast[Tuple[Self.T], UnsafeCustomNicheStorage]
     ] if conforms_to(Tuple[Self.T], UnsafeCustomNicheStorage) else _TupleBits[
@@ -1251,19 +1495,19 @@ struct _NicheableOptionalRegStorage[
         Tuple[Self.T].write_niche[index=0](self._payload())
 
     @inline(.always)
-    def __init__[U: TrivialRegisterPassable](out self, value: U):
+    def __init__[U: _OptionalRegElement](out self, value: U):
         comptime assert U == Self.T
         __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
         self._payload()[].unsafe_write(Tuple[Self.T](rebind[Self.T](value)))
 
     @inline(.always)
-    def value[U: TrivialRegisterPassable](self) -> U:
+    def value[U: _OptionalRegElement](self) -> U:
         comptime assert U == Self.T
         return rebind[U](self._payload()[].unsafe_ptr()[][0])
 
     @inline(.always)
     def _unsafe_payload_ptr[
-        U: TrivialRegisterPassable
+        U: _OptionalRegElement
     ](ref self) -> Pointer[Tuple[U], origin_of(self)]:
         comptime assert U == Self.T
         return rebind[Pointer[Tuple[U], origin_of(self)]](
@@ -1276,7 +1520,7 @@ struct _NicheableOptionalRegStorage[
 
 
 comptime _OptionalRegStorageFor[
-    T: TrivialRegisterPassable
+    T: _OptionalRegElement
 ]: _OptionalRegStorageTraits = _NicheableOptionalRegStorage[T] if conforms_to(
     T, UnsafeNicheable
 ) else _DefaultOptionalRegStorage[
@@ -1284,13 +1528,13 @@ comptime _OptionalRegStorageFor[
 ]
 
 
-struct OptionalReg[T: TrivialRegisterPassable](
+struct OptionalReg[T: _OptionalRegElement](
     Boolable, Defaultable, DevicePassable, EnumLike, TrivialRegisterPassable
-):
+) where (is_trivially_copyable[T] and is_trivially_deinitable[T]):
     """A register-passable optional type.
 
-    This struct optionally contains a value. It only works with trivial register
-    passable types at the moment.
+    This struct optionally contains a value. It only works with trivially
+    copyable and trivially destructible register-passable types.
 
     Parameters:
         T: The type of value stored in the Optional.
@@ -1299,12 +1543,9 @@ struct OptionalReg[T: TrivialRegisterPassable](
     comptime _Storage = _OptionalRegStorageFor[Self.T]
     var _value: Self._Storage
 
-    comptime _DevicePayloadType: TrivialRegisterPassable = downcast[
-        Self.T.device_type, TrivialRegisterPassable
-    ] if conforms_to(Self.T, DevicePassable) else Self.T
-    """The payload's `device_type`, or the payload type itself."""
-
-    comptime device_type: AnyType = OptionalReg[Self._DevicePayloadType]
+    comptime device_type: AnyType = OptionalReg[
+        downcast[Self.T.device_type, TrivialRegisterPassable]
+    ] if conforms_to(Self.T, DevicePassable) else Self
     """The device-side type for this optional register."""
 
     def _to_device_type(
@@ -1316,8 +1557,10 @@ struct OptionalReg[T: TrivialRegisterPassable](
             encoder: Target specific device type encoder.
             target: The target pointer to store the device type.
         """
-        comptime DevT = Self._DevicePayloadType
         comptime if conforms_to(Self.T, DevicePassable):
+            comptime DevT = downcast[
+                Self.T.device_type, TrivialRegisterPassable
+            ]
             var dev: OptionalReg[DevT]
             if case .some(value) = self:
                 var payload = MaybeUninit[DevT]()
@@ -1333,7 +1576,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
 
     @staticmethod
     def get_type_name() -> String:
-        """Get the human-readable type name for this `OptionalReg` type.
+        """Gets the human-readable type name for this `OptionalReg` type.
 
         Returns:
             A string representation of the type, e.g. `OptionalReg[Int]`.
@@ -1346,13 +1589,13 @@ struct OptionalReg[T: TrivialRegisterPassable](
 
     @inline(.always)
     def __init__(out self):
-        """Create an optional with a value of None."""
+        """Creates an optional with a value of None."""
         self = Self(None)
 
     @inline(.always)
     @implicit
     def __init__(out self, value: Self.T):
-        """Create an optional with a value.
+        """Creates an optional with a value.
 
         Args:
             value: The value.
@@ -1366,7 +1609,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
     @inline(.always)
     @implicit
     def __init__(out self, value: NoneType._mlir_type):
-        """Construct an empty Optional.
+        """Constructs an empty Optional.
 
         Args:
             value: Must be exactly `None`.
@@ -1376,7 +1619,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
     @inline(.always)
     @implicit
     def __init__(out self, value: NoneType):
-        """Create an optional without a value from a None literal.
+        """Creates an optional without a value from a None literal.
 
         Args:
             value: The None value.
@@ -1404,7 +1647,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
     # ===-------------------------------------------------------------------===#
 
     def __is__(self, other: NoneType) -> Bool:
-        """Return `True` if the Optional has no value.
+        """Returns `True` if the Optional has no value.
 
         It allows you to use the following syntax: `if my_optional is None:`
 
@@ -1417,7 +1660,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
         return not self.__bool__()
 
     def __isnot__(self, other: NoneType) -> Bool:
-        """Return `True` if the Optional has a value.
+        """Returns `True` if the Optional has a value.
 
         It allows you to use the following syntax: `if my_optional is not None:`
 
@@ -1435,7 +1678,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
 
     @inline(.always)
     def __bool__(self) -> Bool:
-        """Return true if the optional has a value.
+        """Returns true if the optional has a value.
 
         Returns:
             True if the optional has a value and False otherwise.
@@ -1448,7 +1691,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
 
     @inline(.always)
     def value(self) -> Self.T:
-        """Get the optional value.
+        """Gets the optional value.
 
         Returns:
             The contained value.
@@ -1457,7 +1700,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
 
     @inline(.always)
     def unsafe_value(self) -> Self.T:
-        """Get the optional value.
+        """Gets the optional value.
 
         Returns:
             The contained value.
@@ -1477,7 +1720,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
 
     @inline(.always)
     def _get_enum_discriminant(self) -> Int:
-        """Return 0 for `none` and 1 for `some`."""
+        """Returns 0 for `none` and 1 for `some`."""
         return 1 if self else 0
 
     @inline(.always)
@@ -1486,7 +1729,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
     ](ref self) -> ref[origin_of(self)._get_owned_interior["value"]] TypeList[
         Trait=AnyType, Self._enum_case_types
     ]()[id]:
-        """Return a reference to the `some` payload.
+        """Returns a reference to the `some` payload.
 
         Only valid when the discriminant is `1` (`some`).
         """
@@ -1498,7 +1741,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
         )
 
     def or_else(var self, var default: Self.T) -> Self.T:
-        """Return the underlying value contained in the Optional or a default
+        """Returns the underlying value contained in the Optional or a default
         value if the Optional's underlying value is not present.
 
         Args:

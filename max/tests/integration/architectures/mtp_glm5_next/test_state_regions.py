@@ -30,14 +30,21 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn._graph_ops.state_space.kimi_delta import kda_ring_record_elements
 from max.nn.kv_cache import (
+    CheckpointEmptyAtPageBoundary,
+    CheckpointNone,
+    CheckpointWritten,
     MultiKVCacheParams,
     RecurrentStateParams,
+    RegionCheckpoint,
     recurrent_leaf,
 )
+from max.pipelines.architectures.glm5_next import hybrid_layout
 from max.pipelines.architectures.glm5_next.model_config import Glm5NextConfig
 from max.pipelines.architectures.glm5_next.ring import RING_DTYPE
 from max.pipelines.architectures.glm5_next.state_cache import (
     CONV_LEAF_ID,
+    KDA_CHECKPOINT_GRANULARITY,
+    KDA_CHECKPOINT_SLOTS,
     RECURRENT_LEAF_ID,
     STATE_CACHE_KEY,
     TAIL_RING_LEAF_ID,
@@ -114,11 +121,117 @@ def _state(params: MultiKVCacheParams) -> RecurrentStateParams:
 
 _LIVE_LEAVES = [CONV_LEAF_ID, RECURRENT_LEAF_ID, TAIL_RING_LEAF_ID]
 
+_WRITTEN: dict[str, RegionCheckpoint] = {
+    CONV_LEAF_ID: CheckpointWritten(granularity=1),
+    RECURRENT_LEAF_ID: CheckpointWritten(
+        granularity=KDA_CHECKPOINT_GRANULARITY
+    ),
+    TAIL_RING_LEAF_ID: CheckpointEmptyAtPageBoundary(),
+}
+"""The live leaves' checkpoints where every prompt path writes them."""
+
+_CUT: dict[str, RegionCheckpoint] = {
+    CONV_LEAF_ID: CheckpointNone(),
+    RECURRENT_LEAF_ID: CheckpointNone(),
+    TAIL_RING_LEAF_ID: CheckpointEmptyAtPageBoundary(),
+}
+"""The live leaves' checkpoints where the engine cuts the prefill."""
+
+
+def _checkpoints(
+    state: RecurrentStateParams,
+) -> tuple[dict[str, RegionCheckpoint], int]:
+    """Returns each region's checkpoint and the cache's slots."""
+    regions = {r.leaf_id: r.checkpoint for r in state.regions}
+    return regions, state.checkpoint_slots
+
 
 def test_a_cache_that_does_not_speculate_declares_no_ring() -> None:
     """Checks a cache without speculation keeps its three live leaves."""
     state = _state(_cache_params(num_drafts=None))
     assert [region.leaf_id for region in state.regions] == _LIVE_LEAVES
+
+
+def test_the_kda_leaves_checkpoint_where_the_prefill_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Checks the conv and recurrent leaves take in-forward checkpoints.
+
+    The tail ring is empty at a page boundary and the verify ring is
+    scratch, so neither is written.
+    """
+    monkeypatch.setattr(
+        hybrid_layout,
+        "kda_sm100_long_rows_servable",
+        lambda heads, head_dim: heads == 8 and head_dim == HEAD_DIM,
+    )
+    state = _state(_cache_params(num_drafts=3, num_devices=8))
+    assert _checkpoints(state) == (
+        {**_WRITTEN, VERIFY_RING_LEAF_ID: CheckpointNone()},
+        KDA_CHECKPOINT_SLOTS,
+    )
+    # Two devices hold 32 heads each, which the SM100 prefill is not built
+    # for, so a prompt row there could not write its checkpoint.
+    state = _state(_cache_params(num_drafts=3, num_devices=2))
+    assert _checkpoints(state) == (
+        {**_CUT, VERIFY_RING_LEAF_ID: CheckpointNone()},
+        0,
+    )
+
+
+def test_the_kda_leaves_checkpoint_on_gfx950_without_speculation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Checks gfx950 checkpoints in the forward unless the graph speculates.
+
+    Its chunk pipeline writes them at any head count, but a speculative
+    graph's draft-free prefill runs the verify conv, which writes none.
+    """
+    monkeypatch.setattr(
+        hybrid_layout, "kda_sm100_long_rows_servable", lambda *_: False
+    )
+    monkeypatch.setattr(
+        hybrid_layout,
+        "amd_kda_chunk_eligible",
+        lambda head_dim, gate_mode, pool_dtype: (
+            head_dim == HEAD_DIM
+            and gate_mode == "safe"
+            and pool_dtype == DType.float32
+        ),
+    )
+    state = _state(_cache_params(num_drafts=None, num_devices=2))
+    assert _checkpoints(state) == (_WRITTEN, KDA_CHECKPOINT_SLOTS)
+    state = _state(_cache_params(num_drafts=3, num_devices=2))
+    assert _checkpoints(state)[1] == 0
+
+
+def test_no_leaf_checkpoints_off_the_chunk_prefills(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Checks a host with neither the SM100 prefill nor the gfx950 chunk
+    pipeline asks for no checkpoints."""
+    monkeypatch.setattr(
+        hybrid_layout, "kda_sm100_long_rows_servable", lambda *_: False
+    )
+    monkeypatch.setattr(
+        hybrid_layout, "amd_kda_chunk_eligible", lambda *_: False
+    )
+    state = _state(_cache_params(num_drafts=None, num_devices=8))
+    assert _checkpoints(state) == (_CUT, 0)
+
+
+def test_a_written_region_needs_checkpoint_slots() -> None:
+    """Checks the state refuses slots that disagree with its regions."""
+    state = _state(_cache_params(num_drafts=None))
+    written, cut = (
+        tuple(replace(r, checkpoint=modes[r.leaf_id]) for r in state.regions)
+        for modes in (_WRITTEN, _CUT)
+    )
+    with pytest.raises(ValueError, match="0 checkpoint slots"):
+        replace(state, regions=written, checkpoint_slots=0)
+    with pytest.raises(ValueError, match="no region writes"):
+        replace(state, regions=cut, checkpoint_slots=2)
+    replace(state, regions=written, checkpoint_slots=2)
 
 
 def test_the_speculative_cache_appends_the_ring() -> None:

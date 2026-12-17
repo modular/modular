@@ -1,0 +1,132 @@
+load("@llvm-project//llvm:dylib.bzl", "llvm_dylib_deps")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:api.bzl", "modular_cc_binary", "modular_shared_library")
+load("//plugins/opencl/bazel:spirv_fixture.bzl", "spirv_fixture")
+
+package(default_visibility = ["//plugins/opencl:__subpackages__"])
+
+# The Mojo compiler plugin, `dlopen`'d through `MODULAR_COMPILER_PLUGINS`. It
+# exports `M_KGEN_getTargetTraits`, `M_KGEN_getTargetLowering` and
+# `M_KGEN_getTargetBackend`, which claim SPIR-V triples and compile Mojo
+# kernels with LLVM's SPIR-V backend. It links the shared LLVM, MLIR and
+# TargetTraits libraries that `mojo` loads, so the plugin's objects and the
+# host's agree on one copy of each. SPIR-V is an optional LLVM target that
+# libLLVM lacks. The plugin links its backend statically through
+# :spirv_backend and registers it when it is loaded.
+modular_shared_library(
+    name = "mojo-compiler-plugin",
+    srcs = glob(["lib/**/*.cpp"]),
+    hdrs = glob([
+        "include/Mojo/**/*.h",
+        "lib/Compiler/**/*.h",
+    ]),
+    copts = [
+        # The `Plugin enabled` announcement is a file-static object, which the
+        # monorepo's warning set otherwise rejects.
+        "-Wno-global-constructors",
+    ],
+    defines = [
+        "MODULAR_ASYNCRT_MAX_PROFILING_LEVEL=0000000",
+    ],
+    dynamic_deps = [
+        "@llvm-project//clang:clangBasic",
+        "@llvm-project//llvm:LLVM",
+        "//AsyncRT:RuntimeGlobals",
+        "//MLRT:Driver/Compilation",
+        "//Mojo:KGENPassCLOptions",
+        "//Mojo:TargetTraitsShared",
+        "//Support:Globals",
+        "//bazel/internal:MLIR",
+    ],
+    includes = ["include"],
+    deps = [
+        ":init_gate",
+        ":spirv_backend",
+        "//Mojo:HostBackend",
+        "//Mojo:KGENToLLVM",
+        "//Mojo:Support",
+        "//Mojo:TargetBackend.headers",
+        "//Mojo:TargetLowering",
+        "//Mojo:TargetTraits",
+        "//Mojo:ToolCommon",
+        "//Support:Buffer",
+        "//Support:SymbolExport",
+        "@llvm-project//llvm:Analysis",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:Passes",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:TargetParser",
+        "@llvm-project//llvm:TransformUtils",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:LLVMDialect",
+        "@llvm-project//mlir:Support",
+    ],
+)
+
+# The plugin's one-time SPIR-V initialization: InitGate.h decides once whether
+# pinning succeeded and remembers it; SPIRVInit.h is the plugin's entry to it.
+# Headers only, so the gate's unit test links no LLVM or SPIR-V code.
+cc_library(
+    name = "init_gate",
+    hdrs = [
+        "lib/Target/OpenCL/InitGate.h",
+        "lib/Target/OpenCL/SPIRVInit.h",
+    ],
+    strip_include_prefix = "lib/Target/OpenCL",
+)
+
+# LLVM's SPIR-V backend and its four initializers. Each image that links it
+# registers its own targets and options, so it stays private: the plugin is the
+# only image in a mojo process that carries it, and spirv-llc runs as its own
+# process.
+cc_library(
+    name = "spirv_backend",
+    hdrs = ["lib/Target/OpenCL/SPIRVTargets.h"],
+    strip_include_prefix = "lib/Target/OpenCL",
+    visibility = ["//visibility:private"],
+    deps = [
+        "@llvm-project//llvm:SPIRVCodeGen",
+        "@llvm-project//llvm:SPIRVInfo",
+        "@llvm-project//llvm:SPIRVUtilsAndDesc",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+# llc with the SPIR-V target registered, for the driver's test fixtures. It
+# shares libLLVM with llc and links only the SPIR-V backend statically.
+modular_cc_binary(
+    name = "spirv-llc",
+    srcs = ["tools/spirv-llc.cpp"],
+    dynamic_deps = llvm_dylib_deps(),
+    visibility = ["//plugins/opencl:__subpackages__"],
+    deps = [
+        ":spirv_backend",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:llc-driver",
+    ],
+)
+
+[spirv_fixture(
+    name = "spirv_smoke_" + filetype,
+    testonly = True,
+    src = "tools/spirv_smoke.ll",
+    filetype = filetype,
+) for filetype in [
+    "asm",
+    "obj",
+]]
+
+sh_test(
+    name = "spirv_backend_test",
+    srcs = ["tools/check_spirv_magic.sh"],
+    args = ["$(rootpath :spirv_smoke_obj)"],
+    data = [":spirv_smoke_obj"],
+)
+
+sh_test(
+    name = "spirv_backend_asm_test",
+    srcs = ["tools/check_spirv_asm.sh"],
+    args = ["$(rootpath :spirv_smoke_asm)"],
+    data = [":spirv_smoke_asm"],
+)

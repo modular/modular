@@ -173,6 +173,7 @@ class Indexer(Module, Shardable):
         index_kpool_compress: bool = True,
         index_kpool_always_select_tail: bool = True,
         indexer_weights_fp8: bool | None = None,
+        deterministic: bool = True,
     ):
         super().__init__()
         self.dim: int = dim
@@ -260,6 +261,9 @@ class Indexer(Module, Shardable):
             index_kpool > 1 and index_kpool_compress
         )
         self.always_select_tail: bool = index_kpool_always_select_tail
+        # Whether the selection returns the same rows in the same columns on
+        # every launch; the sparse MLA sums over them in column order.
+        self.deterministic: bool = deterministic
         self.dtype: DType = weight_dtype
         if self.index_kpool_compress:
             # Per-token, per-channel gate scores; the pool's softmax runs over
@@ -362,6 +366,7 @@ class Indexer(Module, Shardable):
                 index_kpool_compress=self.index_kpool_compress,
                 index_kpool_always_select_tail=self.always_select_tail,
                 indexer_weights_fp8=self._indexer_weights_fp8,
+                deterministic=self.deterministic,
             )
             replica.wq_b = linear_shards[0][shard_idx]
             replica.wk = linear_shards[1][shard_idx]
@@ -691,6 +696,7 @@ class Indexer(Module, Shardable):
             self.quant_config.scales_granularity_mnk[2],
             mask_variant,
             kpool=self.index_kpool,
+            deterministic=self.deterministic,
         )
         return mla_kpool_expand_topk(
             pool_ids,
@@ -924,6 +930,7 @@ class Indexer(Module, Shardable):
                 self.index_topk,
                 self.quant_config.scales_granularity_mnk[2],
                 mask_variant,
+                deterministic=self.deterministic,
             )
             return topk_indices, None
         if not write_logical:
@@ -937,6 +944,7 @@ class Indexer(Module, Shardable):
                 self.index_topk,
                 self.quant_config.scales_granularity_mnk[2],
                 mask_variant,
+                deterministic=self.deterministic,
             )
         return mla_fp8_index_top_k_with_physical(
             q_fp8,
@@ -948,6 +956,7 @@ class Indexer(Module, Shardable):
             self.index_topk,
             self.quant_config.scales_granularity_mnk[2],
             mask_variant,
+            deterministic=self.deterministic,
         )
 
     @property

@@ -141,7 +141,8 @@ CValue LIT::materializeAsyncCallAsCoroutine(IREmitter &emitter,
 CValue LIT::getFunctionArgumentValue(Value bbArg, ArgConvention convention) {
   if (convention == ArgConvention::ByRefResult)
     return MLValue(bbArg);
-  if (convention == ArgConvention::ImmReg)
+  if (convention == ArgConvention::ImmReg ||
+      isOwnedRegisterArgument(convention))
     return SRValue(bbArg);
   // Everything else is passed in memory.
   return CValue::getMValueForRef(bbArg);
@@ -179,6 +180,13 @@ bool LIT::typeHasAnyOrigin(SharedState &shared, Type type) {
 //===----------------------------------------------------------------------===//
 
 bool LIT::isInternalName(StringRef name) { return name.starts_with('_'); }
+
+bool LIT::usesClosurePipeline(DefASTDecl &def) {
+  if (def.isClosureStorageMethod())
+    return true;
+  FnOp fn = def.getOp();
+  return fn->getParentOfType<FnOp>() && !fn.isOptionalSymbol();
+}
 
 StringRef LIT::getEnumOrUnionNoun(StructDeclOp structOp) {
   return structOp.isEnum() ? "enum" : "union";

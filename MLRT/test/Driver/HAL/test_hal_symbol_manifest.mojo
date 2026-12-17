@@ -50,11 +50,6 @@ from max._driver.max_license.hal.extensions.tensor_map import RawPluginTensorMap
 from max._driver.max_license.hal.extensions.trace_capture import (
     RawPluginTraceCapture,
 )
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsDevicePrintV1,
-    SupportsOccupancyV1,
-    SupportsTensorMapV1,
-)
 from max._driver.max_license.hal.extensions.vmm import RawPluginVmm
 from max._driver.max_license.hal.plugins import (
     M_DRIVER_INTERFACE_VERSION_MAJOR,
@@ -272,15 +267,15 @@ def test_extension_sets_load_their_plugins_optional_groups() raises:
     # Each extension set must load the capability its plugin's optional group
     # provides, and only that one; the C++ `OptionalGroups` tests pin which
     # groups each plugin exports.
-    comptime assert conforms_to(CUDAHALExtensions, SupportsTensorMapV1)
-    comptime assert conforms_to(CUDAHALExtensions, SupportsOccupancyV1)
-    comptime assert not conforms_to(HIPHALExtensions, SupportsTensorMapV1)
-    comptime assert conforms_to(HIPHALExtensions, SupportsOccupancyV1)
-    comptime assert not conforms_to(MetalHALExtensions, SupportsTensorMapV1)
-    comptime assert not conforms_to(MetalHALExtensions, SupportsOccupancyV1)
-    comptime assert conforms_to(MetalHALExtensions, SupportsDevicePrintV1)
-    comptime assert not conforms_to(CPUHALExtensions, SupportsTensorMapV1)
-    comptime assert not conforms_to(CPUHALExtensions, SupportsOccupancyV1)
+    comptime assert CUDAHALExtensions.has[RawPluginTensorMap]()
+    comptime assert CUDAHALExtensions.has[RawPluginOccupancy]()
+    comptime assert not HIPHALExtensions.has[RawPluginTensorMap]()
+    comptime assert HIPHALExtensions.has[RawPluginOccupancy]()
+    comptime assert not MetalHALExtensions.has[RawPluginTensorMap]()
+    comptime assert not MetalHALExtensions.has[RawPluginOccupancy]()
+    comptime assert MetalHALExtensions.has[RawPluginDevicePrint]()
+    comptime assert not CPUHALExtensions.has[RawPluginTensorMap]()
+    comptime assert not CPUHALExtensions.has[RawPluginOccupancy]()
 
 
 def main() raises:

@@ -29,7 +29,7 @@ def _init_global_runtime() -> (
 def _destroy_global_runtime(
     ptr: Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
 ):
-    """Destroy the global runtime if ever used."""
+    """Destroys the global runtime if ever used."""
     external_call["KGEN_CompilerRT_AsyncRT_ReleaseCPUDevice", NoneType](ptr)
 
 
@@ -50,7 +50,7 @@ def __wrap_and_execute_main[
     argc: Int32,
     argv: __mlir_type[`!kgen.pointer<!kgen.pointer<scalar<ui8>>>`],
 ) -> Int32:
-    """Define a C-ABI compatible entry point for non-raising main function."""
+    """Defines a C-ABI compatible entry point for non-raising main function."""
 
     # Initialize the global runtime.
     _ensure_runtime_init()
@@ -84,7 +84,7 @@ def __wrap_and_execute_raising_main[
     argc: Int32,
     argv: __mlir_type[`!kgen.pointer<!kgen.pointer<scalar<ui8>>>`],
 ) -> Int32:
-    """Define a C-ABI compatible entry point for a raising main function."""
+    """Defines a C-ABI compatible entry point for a raising main function."""
 
     # Initialize the global runtime.
     _ensure_runtime_init()

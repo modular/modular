@@ -1589,6 +1589,22 @@ TEST_F(DriverPluginContextTest, WrapResolvesGPUAndHostAddresses) {
   EXPECT_SUCCESS(memory_free_sync(owner, wrapped));
 }
 
+TEST_F(DriverPluginContextTest, WrapRejectsFreedGPUAddress) {
+  constexpr uint64_t kSize = 256;
+  M_driver_context_t owner = contexts[0];
+  M_driver_memory_t freed = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(owner, kSize, &freed));
+  uint64_t address = 0;
+  ASSERT_SUCCESS(
+      memory_property(freed, M_DRIVER_MEMORY_PROPERTY_ADDRESS, &address));
+  ASSERT_SUCCESS(memory_free_sync(owner, freed));
+
+  M_driver_memory_t wrapped = nullptr;
+  EXPECT_NE(
+      memory_wrap(owner, address + 16, kSize - 16, /*owning=*/false, &wrapped),
+      M_DRIVER_STATUS_SUCCESS);
+}
+
 static std::string printMsl = R"MSL(
 #include <metal_logging>
 #include <metal_stdlib>

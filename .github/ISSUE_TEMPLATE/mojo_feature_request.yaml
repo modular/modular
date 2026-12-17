@@ -11,53 +11,37 @@
 # limitations under the License.
 ##===----------------------------------------------------------------------===##
 
+# Filing without the web form (gh CLI, API, or an agent)? Copy the questions
+# from `value` below into the issue body and answer each one briefly.
+
 name: Mojo feature request
-description: Suggest an enhancement for Mojo
-title: "[Feature Request]"
+description: Suggest an improvement to Mojo
+title: "[Feature Request] "
 labels:
-  - "enhancement,mojo,needs: triage"
+  - enhancement
+  - mojo
+  - "needs: triage"
 body:
-  - type: markdown
-    attributes:
-      value: |
-        Thanks for taking the time to suggest a Mojo enhancement!
-
-        Please enter a concise title above and fill out the following fields.
-
   - type: checkboxes
-    id: Roadmap
+    id: roadmap
     attributes:
-      label: Review Mojo's priorities
-      description: Please take a look at our roadmap before you file a new feature request.
+      label: Roadmap
       options:
-        - label: I have read the [roadmap and priorities](https://mojolang.org/docs/roadmap.html#overall-priorities) and I believe this request falls within the priorities.
+        - label: I have read the [roadmap](https://mojolang.org/docs/roadmap/) and this request fits it.
           required: true
 
-  - type: markdown
+  - type: textarea
+    id: description
     attributes:
+      label: Description
+      description: >-
+        Answer each question briefly. If an AI tool helped, make sure it says
+        what you mean.
       value: |
-        If the request is out of the published roadmap and priorities, please start a [discussion](https://forum.modular.com/) in the Modular Forum to get feedback from the team.
+        - What is your request?
 
-  - type: textarea
-    id: Request
-    attributes:
-      label: What is your request?
-      description: Describe how you'd like us to improve Mojo.
+        - What is your motivation for this change?
+
+        - How do you work around it today?
     validations:
       required: true
-
-  - type: textarea
-    id: Motivation
-    attributes:
-      label: What is your motivation for this change?
-      description: Describe the problem that your feature seeks to address (what is the value to the product/user?).
-    validations:
-      required: true
-
-  - type: textarea
-    id: Description
-    attributes:
-      label: Any other details?
-      description: Perhaps some minimum functional attributes the implementation should include, or other context about your feature.
-    validations:
-      required: false

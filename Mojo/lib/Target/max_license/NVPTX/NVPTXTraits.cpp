@@ -17,9 +17,9 @@
 
 namespace M::KGEN {
 
-const NVPTXTraits &NVPTXTraits::get() {
-  static const NVPTXTraits instance;
-  return instance;
+const NVPTXTraits &getNVPTXTraits() {
+  static const NVPTXTraits traits;
+  return traits;
 }
 
 std::optional<unsigned>

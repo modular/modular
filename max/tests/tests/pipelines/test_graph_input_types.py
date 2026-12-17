@@ -66,8 +66,8 @@ from max.nn.legacy import graph_groups
 from max.nn.legacy.comm.ep import EPBatchManager
 from max.nn.legacy.graph_groups import BatchContext, RaggedBatch, StaticBuffers
 from max.nn.outputs import ReturnLogits
-from max.pipelines.architectures.deepseekV3.deepseekV3 import DeepseekV3
 from max.pipelines.architectures.deepseekV3_2.deepseekV3_2 import DeepseekV3_2
+from max.pipelines.architectures.deepseekV3_common.deepseekV3 import DeepseekV3
 from max.pipelines.architectures.deepseekV4_modulev3.model_config import (
     DeepseekV4Config as DeepseekV4ModuleV3Config,
 )
@@ -797,7 +797,11 @@ def _glm5_next_vision() -> _InputTree:
 
 
 def _lfm2_vl_vision() -> _InputTree:
-    config = _fake(devices=[DeviceRef.GPU(0)], vision_patch_dim=768)
+    config = _fake(
+        devices=[DeviceRef.GPU(0)],
+        vision_patch_dim=768,
+        vision_num_patches=256,
+    )
     return Lfm2VlVision.input_types(_bare(Lfm2VlVision, config=config))
 
 

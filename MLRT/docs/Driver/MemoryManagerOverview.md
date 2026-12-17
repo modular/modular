@@ -509,42 +509,28 @@ modular_py_test(
 
 ### Basic Allocation Pattern
 
-```cpp
-// Get the free list that serves the context's stream
-MemoryManagerFreeList &freeList = deviceContext->freeList();
-
-// Allocate buffer
-ErrorOr<void*> ptrResult =
-    freeList.allocate(1024, AllocatorContext::AllocMode::SYNC);
-if (ptrResult.isError()) {
-    // Handle allocation failure - may fallback to direct device allocation
-    handleError(ptrResult.takeError());
-}
-
-void* ptr = ptrResult.takeValue();
-// Use the buffer...
-useBuffer(ptr);
-
-// Free when done (critical for cache efficiency)
-ErrorOrSuccess freeResult = freeList.free(ptr);
-if (freeResult.isError()) {
-    handleError(freeResult.takeError());
-}
-```
-
-### Stream-Ordered Allocation (Recommended)
+Free lists are internal to a `DeviceContext`. Allocate through the context's
+buffer API: it serves the request from the context's stream-local free list,
+falling back to the device's `MemoryManager` and then to the driver.
 
 ```cpp
-// Allocate asynchronously on stream - more efficient
 ErrorOr<DeviceBufferRef> buffer = deviceContext->enqueueCreateBuffer(1024);
 if (buffer.isError()) {
     handleError(buffer.takeError());
 }
 
-// Buffer is ready after stream synchronization
-deviceContext->synchronize();
-// Buffer automatically freed when DeviceBufferRef goes out of scope
+DeviceBufferRef buf = buffer.takeValue();
+void *ptr = buf->ptr();
+// Use the buffer while `buf` keeps it alive...
+useBuffer(ptr);
+
+// Dropping `buf` returns the block to the free list; the buffer needs no
+// explicit free.
 ```
+
+Driver code that needs a context's cached memory back in the manager, such as
+the C interface before a budget carve-out, calls
+`DeviceContextInternal::releaseCachedFrees(ctx)` and then synchronizes.
 
 ### Host Buffer Allocation
 
@@ -552,8 +538,9 @@ deviceContext->synchronize();
 // Create host-accessible buffer for CPU/GPU transfers
 ErrorOr<DeviceBufferRef> hostBuffer = deviceContext->createHostBuffer(1024);
 if (!hostBuffer.isError()) {
-    void* hostPtr = hostBuffer.takeValue()->ptr();
-    // Can directly read/write from CPU
+    DeviceBufferRef buf = hostBuffer.takeValue();
+    void* hostPtr = buf->ptr();
+    // Can directly read/write from CPU while `buf` holds the buffer
     memcpy(hostPtr, sourceData, 1024);
     // Can also be used in GPU operations
 }

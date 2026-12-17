@@ -1,0 +1,67 @@
+load("@llvm-project//llvm:dylib.bzl", "llvm_dylib_deps")
+load("//bazel:api.bzl", "lit_tests", "modular_cc_test")
+
+package(default_visibility = ["//visibility:private"])
+
+# `plugin_enabled.mojo` proves the compiler plugin is picked up: it compiles a
+# trivial Mojo file with `MODULAR_COMPILER_PLUGINS` pointing at the plugin and
+# checks for the banner its static constructor writes to stderr.
+#
+# `registration.ll` checks that loading the plugin registers LLVM's optional
+# SPIR-V target with the host, and that without the plugin it is absent.
+#
+# `spirv-addrspace/*.ll` test the address-space pass on hand-written IR. They
+# run `kgen-llvm-opt -O0` on a `spirv64` module, so the plugin's backend adds
+# the pass at the start of the pipeline.
+lit_tests(
+    name = "kgen",
+    srcs = ["registration.ll"] + glob([
+        "*.mojo",
+        "spirv-addrspace/*.ll",
+    ]),
+    env = {
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //plugins/opencl/Mojo:mojo-compiler-plugin)",
+    },
+    # Non-empty `mojo_deps` is what makes the macro export the
+    # MODULAR_MOJO_MAX_* driver environment the `%mojo-build` substitution
+    # needs.
+    mojo_deps = ["@mojo//:std"],
+    tools = [
+        "//Mojo/tools/kgen-llvm-opt",
+        "//Mojo/tools/mojo",
+        "//plugins/opencl/Mojo:mojo-compiler-plugin",
+    ],
+)
+
+# The plugin's one-time initialization gate: a failed pin is permanent and
+# never registers; a successful one registers exactly once.
+modular_cc_test(
+    name = "InitGateTest",
+    size = "small",
+    srcs = ["InitGateTest.cpp"],
+    deps = [
+        "//plugins/opencl/Mojo:init_gate",
+    ],
+)
+
+# Loads the plugin the way the host does and checks the SPIR-V target it
+# registers: absent before loading, usable after, registered once, and still
+# valid after the plugin is closed. It links no SPIR-V code itself.
+modular_cc_test(
+    name = "PluginLifecycleTest",
+    size = "small",
+    srcs = ["PluginLifecycleTest.cpp"],
+    data = ["//plugins/opencl/Mojo:mojo-compiler-plugin"],
+    dynamic_deps = llvm_dylib_deps(),
+    env = {
+        "OPENCL_COMPILER_PLUGIN": "$(rootpath //plugins/opencl/Mojo:mojo-compiler-plugin)",
+    },
+    deps = [
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:IRReader",
+        "@llvm-project//llvm:MC",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:Target",
+        "@llvm-project//llvm:TargetParser",
+    ],
+)

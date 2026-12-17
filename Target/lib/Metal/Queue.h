@@ -39,7 +39,8 @@ struct M_driver_queue {
 
   M_driver_status_t synchronize();
 
-  // Frees `memory` once all work committed before this call has completed.
+  // Frees `memory` once all work committed to this queue before this call has
+  // completed.
   M_driver_status_t freeAsync(M_driver_memory_t memory);
 
   M_driver_status_t recordEvent(M_driver_event_t event);
@@ -63,7 +64,9 @@ struct M_driver_queue {
   M_driver_context_t context;
   NS::SharedPtr<MTL::CommandQueue> mCommandQueue;
 
-  // Fan-in on ops: they only update it; waiting ANY fence serializes ops.
+  // Every op waits on it and then updates it, so ops on one queue run in
+  // order. Kernels reach memory through raw addresses that Metal's hazard
+  // tracking cannot see, so it cannot order them.
   NS::SharedPtr<MTL::Fence> mOrderingFence;
 
   // Fan-out: waitForEvents entries, re-encoded per CB until provably done.
@@ -97,4 +100,8 @@ struct M_driver_queue {
   uint64_t mTimelineSeq = 0; // guarded by mMutex
   // Foreign command buffers on the exported queue are not on the timeline.
   std::atomic<bool> mNativeHandleExported{false};
+  // Guarded by mMutex.
+  NS::SharedPtr<MTL::CommandBuffer> mLastCommitted{};
+  // This queue's list in the context's `retireLists`. Set at registration.
+  uint64_t mRetireList = 0;
 };

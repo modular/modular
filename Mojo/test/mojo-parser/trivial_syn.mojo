@@ -111,11 +111,41 @@ struct TrivialFieldGen[T: Movable & Deinitable](Movable):
 
 
 # CHECK-LABEL: lit.struct.decl @TestTrivialRegisterPassable
-# CHECK: lit.alias.decl __unsafe_is_trivially_deinitable: !Bool = <{:scalar<bool> true}>
-# CHECK: lit.alias.decl __unsafe_is_trivially_movable: !Bool = <{:scalar<bool> true}>
-# CHECK: lit.alias.decl __unsafe_is_trivially_copyable: !Bool = <{:scalar<bool> true}>
+# CHECK: lit.alias.decl __unsafe_is_trivially_deinitable: !Bool = <#kgen.get_witness<:{{.*}} T, @{{.*}}::@Deinitable, "__unsafe_is_trivially_deinitable">>
+# CHECK: lit.alias.decl __unsafe_is_trivially_movable: !Bool = <#kgen.get_witness<:{{.*}} T, @{{.*}}::@Movable, "__unsafe_is_trivially_movable">>
+# CHECK: lit.alias.decl __unsafe_is_trivially_copyable: !Bool = <#kgen.get_witness<:{{.*}} T, @{{.*}}::@Copyable, "__unsafe_is_trivially_copyable">>
 struct TestTrivialRegisterPassable[T: TrivialRegisterPassable](Copyable):
     var _value: Self.T
+
+
+struct RegisterField[trivial: Bool](TrivialRegisterPassable):
+    comptime __unsafe_is_trivially_deinitable = Self.trivial
+    comptime __unsafe_is_trivially_copyable = Self.trivial
+    var value: Int
+
+
+# CHECK-LABEL: lit.struct.decl @RegisterFieldWrapper
+struct RegisterFieldWrapper(ImplicitlyCopyable):
+    var value: RegisterField[False]
+
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_deinitable: !Bool = <{:scalar<bool> false}>
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_movable: !Bool = <{:scalar<bool> true}>
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_copyable: !Bool = <{:scalar<bool> false}>
+
+
+struct RegisterFieldByWitness[trivial: Bool](ImplicitlyCopyable, RegisterPassable):
+    comptime __unsafe_is_trivially_deinitable = Self.trivial
+    var value: Int
+
+
+# CHECK-LABEL: lit.struct.decl @FieldwiseByWitness
+# CHECK: lit.fn @"__init__(trivial_syn::RegisterFieldByWitness[True]$,trivial_syn::RegisterFieldByWitness[False]$)"
+# CHECK-SAME: (%plain: !lit.ref<!lit.struct<#RegisterFieldByWitness <:!Bool {:scalar<bool> true}>>, mut *"plain`"> owned_in_mem,
+# CHECK-SAME: %owned: !lit.ref<!lit.struct<#RegisterFieldByWitness <:!Bool {:scalar<bool> false}>>, mut *"owned`"> owned_in_mem,
+@fieldwise_init
+struct FieldwiseByWitness:
+    var plain: RegisterFieldByWitness[True]
+    var owned: RegisterFieldByWitness[False]
 
 
 # MOCO-3862: overriding a base trait's defaulted `__init__` while conforming to

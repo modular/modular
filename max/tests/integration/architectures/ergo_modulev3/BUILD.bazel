@@ -23,3 +23,57 @@ modular_py_test(
         requirement("transformers"),
     ],
 )
+
+# RoutedSpan (pipelines/lib/reasoning.py) is shared by the parsers that route
+# by token id, so this catches a change to it splitting Ergo's output wrong.
+modular_py_test(
+    name = "test_reasoning",
+    srcs = ["test_reasoning.py"],
+    deps = ["//max/python/max/pipelines/architectures/ergo_modulev3"],
+)
+
+# TextTokenizer (pipelines/lib/tokenizer.py), whose
+# _generate_prompt_and_token_ids and _flatten_message Ergo overrides, and
+# TextGenerationRequestMessage.flatten_content are shared by every text
+# tokenizer, so this catches a change to them reaching the chat template or
+# the encoder around Ergo's control-token handling.
+modular_py_test(
+    name = "test_tokenizer",
+    srcs = ["test_tokenizer.py"],
+    # tokenizers comes with transformers and has no unversioned alias.
+    ignore_unresolved_imports = [
+        "tokenizers.AddedToken",
+        "tokenizers.Tokenizer",
+        "tokenizers.models.BPE",
+    ],
+    deps = [
+        "//max/python/max/pipelines/architectures/ergo_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
+        requirement("transformers"),
+    ],
+)
+
+# StructuralTagToolParser (pipelines/lib/tool_parsing.py), the vendored
+# xgrammar structural-tag formats, build_xgrammar_tool_grammar and
+# GrammarEnforcementState are shared, so this catches a change to them
+# breaking Ergo's calls, its grammar, or where the grammar ends reasoning.
+modular_py_test(
+    name = "test_tool_parser",
+    srcs = ["test_tool_parser.py"],
+    # tokenizers comes with transformers and has no unversioned alias.
+    ignore_unresolved_imports = [
+        "tokenizers.AddedToken",
+        "tokenizers.Tokenizer",
+        "tokenizers.models.WordLevel",
+    ],
+    deps = [
+        "//max/python/max:_core",
+        "//max/python/max/pipelines/architectures/ergo_modulev3",
+        "//max/python/max/pipelines/context",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
+        requirement("numpy"),
+        requirement("transformers"),
+    ],
+)

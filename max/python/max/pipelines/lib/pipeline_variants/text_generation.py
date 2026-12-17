@@ -198,6 +198,7 @@ def sampler_specs(
             device=device,
             needs_bitmask_input=needs_bitmask,
             unpadded_vocab_size=vocab_size,
+            deterministic=pipeline_config.model.deterministic,
         )
         # Graphs in one group need distinct names, and a name a store recorded
         # an artifact under must not move, so the suffix appears only where

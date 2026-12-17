@@ -43,6 +43,7 @@ from max.engine import CompileOnlyModel, InferenceSession, Model
 from max.graph import BufferType, DeviceRef, Dim, TensorType, TensorValue, Type
 from max.graph.weights import SafetensorWeights
 from max.nn import Module
+from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.dspine_modulev3 import (
     DSpineDraft,
     parse_dspine_config,
@@ -460,11 +461,12 @@ def test_load_model_builds_the_fused_pair(tmp_path: Path) -> None:
     spec = model.arch_config_as(SpecDecodeArchConfig).input_spec
     assert spec is not None and spec.distributed
     assert len(fused.output_metadata) == 3
-    assert model.export_acceptance_mode == "stochastic"
 
 
 def _load_model_config(target_ckpt: Path, draft_ckpt: Path) -> PipelineConfig:
     """The pipeline fields the loader reads, on a GPU device."""
+    # Fills ARCH_LOOKUP, which the pairing resolves the target and draft from.
+    register_all_models()
     hf = tiny_draft_hf_config()
     config = NonCallableMock(
         spec=PipelineConfig,

@@ -76,9 +76,15 @@ deepseekV41_arch = SupportedArchitecture(
     reasoning_parser="deepseekv4",
     tool_parser="deepseekv41",
     format_spec=Path(__file__).parent / "formatspec.json",
-    checkpoint_drafts={"dspark": "DSparkDeepseekV41DraftModel"},
+    checkpoint_drafts={
+        "dspark": "DSparkDeepseekV41DraftModel",
+        "dfly": "DFlyDeepseekV41DraftModel_ModuleV3",
+    },
     # The serving engine boots the fused graph by this name.
-    spec_decode_graph_names={"dspark": "UnifiedDSparkDeepseekV41"},
+    spec_decode_graph_names={
+        "dspark": "UnifiedDSparkDeepseekV41",
+        "dfly": "unified_dfly_deepseekV41",
+    },
     # The trunk's decoder plans the kept-row replay, the one mechanism a
     # per-row verify export cannot serve.
     plans_decoder_replay=True,

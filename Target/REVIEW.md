@@ -31,7 +31,8 @@ including the ones CI doesn't build.
   the feature goes on to call.
 - A plugin free or destroy that releases memory at once while the plugin's
   queue still runs work that can use it.
-- A plugin dependency on anything outside `//SDK`.
+- A new plugin dependency outside `//SDK` that a Driver team owner has not
+  explicitly approved. Plugins keep their dependencies to a minimum.
 
 ## Not blocking
 

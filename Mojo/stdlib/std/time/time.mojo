@@ -23,6 +23,7 @@ from std._plugin import CurrentPlugin
 from std.math import ceil, floor
 from std.ffi import external_call
 from std.sys import CompilationTarget, is_gpu
+from std.testing._ffi import CStruct
 
 # ===-----------------------------------------------------------------------===#
 # Utilities
@@ -39,6 +40,7 @@ comptime _nsec_per_sec = _nsec_per_usec * _usec_per_msec * _msec_per_sec
 
 
 @fieldwise_init
+@__annotation(CStruct(rename="timespec"))
 struct _CTimeSpec(Defaultable, TrivialRegisterPassable, Writable):
     var tv_sec: Int  # Seconds
     var tv_nsec: Int  # Nanoseconds
@@ -90,7 +92,7 @@ def _monotonic_nanoseconds() -> Int:
 
 @inline(.always)
 def perf_counter() -> Float64:
-    """Return the value (in fractional seconds) of a performance counter, i.e.
+    """Returns the value (in fractional seconds) of a performance counter, i.e.
     a clock with the highest available resolution to measure a short duration.
     It does include time elapsed during sleep and is system-wide. The reference
     point of the returned value is undefined, so that only the difference
@@ -109,7 +111,7 @@ def perf_counter() -> Float64:
 
 @inline(.always)
 def perf_counter_ns() -> Int:
-    """Return the value (in nanoseconds) of a performance counter, i.e.
+    """Returns the value (in nanoseconds) of a performance counter, i.e.
     a clock with the highest available resolution to measure a short duration.
     It does include time elapsed during sleep and is system-wide. The reference
     point of the returned value is undefined, so that only the difference

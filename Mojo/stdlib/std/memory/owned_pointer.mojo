@@ -74,7 +74,7 @@ struct OwnedPointer[T: AnyType](
     def __init__(
         out self, var value: Self.T, /
     ) where conforms_to(Self.T, Movable):
-        """Construct a new `OwnedPointer` by moving the passed value into a new backing allocation.
+        """Constructs a new `OwnedPointer` by moving the passed value into a new backing allocation.
 
         Args:
             value: The value to move into the `OwnedPointer`.
@@ -83,7 +83,7 @@ struct OwnedPointer[T: AnyType](
         self._inner.unsafe_ptr().unsafe_write(value^)
 
     def __init__(out self, *, var init_with: Some[def() -> Self.T]):
-        """Construct a new `OwnedPointer` holding the value returned by `init_with`.
+        """Constructs a new `OwnedPointer` holding the value returned by `init_with`.
 
         The value is constructed directly into the new backing allocation
         rather than being constructed elsewhere and then moved, so `T` does
@@ -114,7 +114,7 @@ struct OwnedPointer[T: AnyType](
     def __init__(
         out self, *, copy_value: Self.T
     ) where conforms_to(Self.T, Copyable):
-        """Construct a new `OwnedPointer` by explicitly copying the passed value into a new backing allocation.
+        """Constructs a new `OwnedPointer` by explicitly copying the passed value into a new backing allocation.
 
         Args:
             copy_value: The value to explicitly copy into the `OwnedPointer`.
@@ -133,7 +133,7 @@ struct OwnedPointer[T: AnyType](
     ](out self: OwnedPointer[_T], value: _T) where not conforms_to(
         _T, ImplicitlyCopyable
     ):
-        """Construct a new `OwnedPointer` by copying the passed value into a new backing allocation.
+        """Constructs a new `OwnedPointer` by copying the passed value into a new backing allocation.
 
         Parameters:
             _T: The type of the data to store.
@@ -147,7 +147,7 @@ struct OwnedPointer[T: AnyType](
         self._inner.unsafe_ptr().unsafe_write(copy=value)
 
     def __init__(out self, *, other: Self) where conforms_to(Self.T, Copyable):
-        """Construct a new `OwnedPointer` by explicitly copying the value from another `OwnedPointer`.
+        """Constructs a new `OwnedPointer` by explicitly copying the value from another `OwnedPointer`.
 
         Args:
             other: The `OwnedPointer` to copy.
@@ -159,7 +159,7 @@ struct OwnedPointer[T: AnyType](
         *,
         unsafe_from_raw_pointer: Pointer[Self.T, MutUntrackedOrigin],
     ):
-        """Construct a new `OwnedPointer` by taking ownership of the provided `Pointer`.
+        """Constructs a new `OwnedPointer` by taking ownership of the provided `Pointer`.
 
         Args:
             unsafe_from_raw_pointer: The `Pointer` to take ownership of.
@@ -177,7 +177,7 @@ struct OwnedPointer[T: AnyType](
         self._inner = ThinAllocation(unsafe_owned_ptr=unsafe_from_raw_pointer)
 
     def __init__(out self, *, unsafe_from_opaque_pointer: MutOpaquePointer[_]):
-        """Construct a new `OwnedPointer` by taking ownership of the provided `Pointer`.
+        """Constructs a new `OwnedPointer` by taking ownership of the provided `Pointer`.
 
         Args:
             unsafe_from_opaque_pointer: The `OpaquePointer` to take ownership of.
@@ -198,7 +198,7 @@ struct OwnedPointer[T: AnyType](
         )
 
     def __deinit__(deinit self) where conforms_to(Self.T, Deinitable):
-        """Destroy the `OwnedPointer`, running the destructor of its value.
+        """Destroys the `OwnedPointer`, running the destructor of its value.
 
         Constraints:
             `T` must be `Deinitable`. When it is not, the
@@ -279,7 +279,7 @@ struct OwnedPointer[T: AnyType](
         )
 
     def into_inner(deinit self) -> Self.T where conforms_to(Self.T, Movable):
-        """Move the value within the `OwnedPointer` out of it, consuming the
+        """Moves the value within the `OwnedPointer` out of it, consuming the
         `OwnedPointer` in the process.
 
         Returns:
@@ -290,7 +290,7 @@ struct OwnedPointer[T: AnyType](
         return r^
 
     def unsafe_take_allocation(deinit self) -> Allocation[Self.T]:
-        """Take ownership of the heap allocation backing this `OwnedPointer`.
+        """Takes ownership of the heap allocation backing this `OwnedPointer`.
 
         Returns:
             The `Allocation` that owns the backing storage.
@@ -323,7 +323,7 @@ struct OwnedPointer[T: AnyType](
     def write_repr_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable):
-        """Write the string representation of the `OwnedPointer`.
+        """Writes the string representation of the `OwnedPointer`.
 
         Args:
             writer: The object to write to.

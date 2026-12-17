@@ -317,7 +317,7 @@ public:
       MOGG::MojoValue rankParam = shapeResultType.getRank();
       return MOGG::kAliasDynamicCoord[{
           MOGG::kStructDType.get(MOGG::kEnumDTypeInt), rankParam}];
-    } else if (isa<MGP::OpaqueType>(mlirType)) {
+    } else if (isa<MGP::WeightsRegistryType, MGP::StringType>(mlirType)) {
       return kComptimeOpaquePointer;
     } else {
       ASSERT_STREAM(false, << "Unsupported mlir type " << mlirType);

@@ -25,7 +25,7 @@ from max._artifact.vision import (
     VisionMetadata,
 )
 from max.nn import Module
-from max.nn.legacy.image_preprocess import image_preprocess_input_types
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.pipelines.lib.config import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.graph_specs import GraphSpec
 from max.pipelines.lib.module_registration import decoder_vision_input_types

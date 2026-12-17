@@ -103,14 +103,36 @@ bool isCheapToDuplicate(IterElementwiseOp op) {
   return true;
 }
 
-bool crossesFusionBarrier(Value tensor) {
+// Whether every load in `op` is at its own loop index or reads a one-element
+// tensor, so fusing `op` through a reshape stacks no view that depends on the
+// index on top of it.
+static bool loadsOnlyAtLoopIndexOrOneElement(IterElementwiseOp op) {
+  Value index = op.getIndexArg();
+  return !op.getBody()
+              .walk([&](LoadOp load) {
+                auto type =
+                    dyn_cast<MO::TensorType>(load.getTensor().getType());
+                bool oneElement = type && type.getNumElements() == 1;
+                return load.getIndex() == index || oneElement
+                           ? WalkResult::advance()
+                           : WalkResult::interrupt();
+              })
+              .wasInterrupted();
+}
+
+bool crossesFusionBarrier(IterElementwiseOp src, Value tensor) {
+  bool unitDimReshapesFuse = loadsOnlyAtLoopIndexOrOneElement(src);
   for (Operation *user : tensor.getUsers()) {
     auto load = dyn_cast<LoadOp>(user);
     if (!load)
       continue;
     Operation *index = load.getIndex().getDefiningOp();
     if (dataflowGraphContains<WalkDirection::Producers>(
-            index, [](Operation *o) { return isa<ReshapeIndexOp>(o); }))
+            index, [&](Operation *o) {
+              auto reshape = dyn_cast<ReshapeIndexOp>(o);
+              return reshape && !(unitDimReshapesFuse &&
+                                  reshape.onlyAddsOrDropsUnitDims());
+            }))
       return true;
   }
   return false;
@@ -304,7 +326,7 @@ bool hasFusionSite(IterElementwiseOp src, Operation *dstOp,
   if (auto dst = dyn_cast<IterElementwiseOp>(dstOp)) {
     for (auto [input, arg] :
          llvm::zip(dst.getInputs(), dst.getInputBlockArgs()))
-      if (input == src.getResult(0) && crossesFusionBarrier(arg))
+      if (input == src.getResult(0) && crossesFusionBarrier(src, arg))
         return false;
     LoadOp load = firstConsumerLoad(dst, src);
     return load && config.shouldFuse(producerStoreOf(src), load);
@@ -322,7 +344,7 @@ bool hasFusionSite(IterElementwiseOp src, Operation *dstOp,
       return false;
     BlockArgument capArg =
         capture.closure.getCaptureBlockArgs()[capture.captureIdx];
-    if (capArg.use_empty() || crossesFusionBarrier(capArg))
+    if (capArg.use_empty() || crossesFusionBarrier(src, capArg))
       return false;
     auto load = dyn_cast<LoadOp>(*capArg.getUsers().begin());
     if (!load || !config.shouldFuse(producerStoreOf(src), load))

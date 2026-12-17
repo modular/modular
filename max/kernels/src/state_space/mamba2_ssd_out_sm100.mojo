@@ -45,7 +45,7 @@ through shared-memory barriers:
 Loads past a sequence's end read the next sequence's rows (or TMA's zero
 fill): they reach only rows never stored and keys the causal mask zeroes.
 
-This is the Moka component `Kernels/test/gpu/Moka/kernels/mamba2/
+This is the Moka component `Kernels/moka/kernels/moka_mamba2/
 compute_out_varlen_plan.mojo` (after Joe Todd's `compute_out_plan.mojo`),
 statement for statement, with no Moka in it.
 """
@@ -300,9 +300,9 @@ struct Bars(TrivialRegisterPassable):
     def init_ring[base: Int, depth: Int, full: Int, empty: Int](self):
         comptime for k in range(depth):
             comptime if full > 0:
-                self.base[unsafe_offset=base + k].init(Int32(full))
+                self.base.unsafe_offset(base + k)[].init(Int32(full))
             comptime if empty > 0:
-                self.base[unsafe_offset=base + depth + k].init(Int32(empty))
+                self.base.unsafe_offset(base + depth + k)[].init(Int32(empty))
 
 
 @inline(.always)
@@ -337,7 +337,7 @@ def _info(p: ParamsPtr, k: Int) -> Int:
     return Int(
         Pointer[Int32, ImmUntrackedOrigin](
             unsafe_from_address=Int(p[].info_addr)
-        )[unsafe_offset=k]
+        ).unsafe_offset(k)[]
     )
 
 
@@ -505,22 +505,22 @@ def _prep(
         comptime for k in range(L // NT):
             var j = k * NT + rt
             var g1 = j // 32 + 1
-            var cj = cs[unsafe_offset=j]
-            var dj = dt[unsafe_offset=j]
+            var cj = cs.unsafe_offset(j)[]
+            var dj = dt.unsafe_offset(j)[]
             var f = Float32(0)
             if g1 < L // 32:
-                f = exp2(cs[unsafe_offset=32 * g1] - cj) * dj
+                f = exp2(cs.unsafe_offset(32 * g1)[] - cj) * dj
             var o = hh * L + j
-            loc[unsafe_offset=LOC_V * LOC_N + o] = f
-            loc[unsafe_offset=LOC_CS * LOC_N + o] = cj
-            loc[unsafe_offset=LOC_DT * LOC_N + o] = dj
+            loc.unsafe_offset(LOC_V * LOC_N + o)[] = f
+            loc.unsafe_offset(LOC_CS * LOC_N + o)[] = cj
+            loc.unsafe_offset(LOC_DT * LOC_N + o)[] = dj
     var dd = StaticTuple[Float32, HP](fill=0)
     if p[].d_addr != 0:
         var d = Pointer[BFloat16, ImmUntrackedOrigin](
             unsafe_from_address=Int(p[].d_addr)
         )
         comptime for hh in range(HP):
-            dd[hh] = d[unsafe_offset=w.hp * HP + hh].cast[DType.float32]()
+            dd[hh] = d.unsafe_offset(w.hp * HP + hh)[].cast[DType.float32]()
     return dd
 
 
@@ -572,7 +572,7 @@ def _mask_group[
         comptime for hh in range(HP):
             var u = exp2(
                 ci[hh]
-                - loc[unsafe_offset=LOC_CS * LOC_N + hh * L + 32 * (kq + 1)]
+                - loc.unsafe_offset(LOC_CS * LOC_N + hh * L + 32 * (kq + 1))[]
             )
             var u2 = F2(u)
             var vr = loc.unsafe_offset(LOC_V * LOC_N + hh * L + 32 * kq)
@@ -613,7 +613,7 @@ def _mask_tile(
     var i = rb * ROWS + r
     var ci = StaticTuple[Float32, HP](fill=0)
     comptime for hh in range(HP):
-        ci[hh] = loc[unsafe_offset=LOC_CS * LOC_N + hh * L + Int(i)]
+        ci[hh] = loc.unsafe_offset(LOC_CS * LOC_N + hh * L + Int(i))[]
     comptime ldx = tcgen05_ld[
         datapaths=32, bits=32, repeat=32, dtype=DType.float32, pack=False
     ]
@@ -650,7 +650,7 @@ def _epi_scale(
         ](y + UInt32(P * hh))
         var e = _vec_start(p, w, hh)
         var cs = cs0.unsafe_offset(hh * VEC_ROW + Int(UInt32(e) % 4))
-        var f = exp2(cs[unsafe_offset=i])
+        var f = exp2(cs.unsafe_offset(i)[])
         tcgen05_load_wait()
         comptime for k in range(P):
             r[k] = r[k] * f

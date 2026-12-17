@@ -54,8 +54,8 @@ struct CoordBox(DevicePassable, ImplicitlyCopyable, TrivialRegisterPassable):
 # unconditionally and needs no `global_idx`.
 def _read_back_kernel(box: CoordBox, dst: Pointer[Int64, MutAnyOrigin]):
     dst[] = Int64(Int(box.dims[0]))
-    dst[unsafe_offset=1] = Int64(Int(box.dims[1]))
-    dst[unsafe_offset=2] = Int64(box.tag)
+    dst.unsafe_offset(1)[] = Int64(Int(box.dims[1]))
+    dst.unsafe_offset(2)[] = Int64(box.tag)
 
 
 def test_coord_field_survives_device_launch() raises:
@@ -85,8 +85,8 @@ def _read_back_coord_kernel[
     dst: MutPointer[Int64, MutUntrackedOrigin],
 ):
     comptime for i in range(c.rank):
-        dst[unsafe_offset=i] = Int64(Int(c[i].value()))
-    dst[unsafe_offset=c.rank] = tag
+        dst.unsafe_offset(i)[] = Int64(Int(c[i].value()))
+    dst.unsafe_offset(c.rank)[] = tag
 
 
 def _check_bare_coord_arg(c: Coord, expected: List[Int]) raises:
@@ -133,8 +133,8 @@ def test_captured_dynamic_coord() raises:
 
         def kernel() {var c, var tag, var dst}:
             comptime for i in range(rank):
-                dst[unsafe_offset=i] = Int64(Int(c[i].value()))
-            dst[unsafe_offset=rank] = tag
+                dst.unsafe_offset(i)[] = Int64(Int(c[i].value()))
+            dst.unsafe_offset(rank)[] = tag
 
         ctx.enqueue_closure(kernel, grid_dim=1, block_dim=1)
         var out_host = ctx.enqueue_create_host_buffer[.int64](rank + 1)

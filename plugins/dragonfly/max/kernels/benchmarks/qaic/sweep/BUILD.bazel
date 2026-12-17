@@ -1,0 +1,49 @@
+load("//bazel:api.bzl", "mojo_library")
+load("//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl", "mojo_dragonfly_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# The dragonfly backend of the monorepo's benchmark-sweep library
+# (`bench_sweep.backend`), plus sweep ports of the dragonfly benchmarks onto that
+# library. Like the fa/ benches these are `manual` PCYCLE sweeps run by hand
+# (`bazel test --config=local-ai100`): a long bench
+# can exceed the device's kernel timeout budget on a contended runner, which
+# the fa/ BUILD explains in full. `exports_files` keeps the sources covered
+# by lint and unreferenced-files checks.
+
+exports_files(glob(["*.mojo"]))
+
+mojo_library(
+    name = "dragonfly_sweep",
+    testonly = True,
+    srcs = glob(["dragonfly_sweep/*.mojo"]),
+    validate_missing_docs = False,
+    deps = [
+        "//max:max_mojo",
+        "//max/kernels/benchmarks/sweep/bench_sweep",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
+        "@mojo//:std",
+    ],
+)
+
+# The sweep library's fill kernels are written against the `max.gpu`
+# primitives, which do not exist on this plugin's device; its toolchain
+# compiles offload functions ahead of time, so a kernel the intrinsics do
+# not compile on fails the whole build, reachable or not. The library's
+# `-D sweep_fill_kernels=0` compiles its comptime fill branch to host fill
+# and copy only, so the kernels are never referenced and never compiled.
+mojo_dragonfly_test(
+    name = "bench_fa_decode_sweep.mojo.test",
+    srcs = ["bench_fa_decode_sweep.mojo"],
+    copts = [
+        "-D",
+        "sweep_fill_kernels=0",
+    ],
+    tags = ["manual"],
+    deps = [
+        ":dragonfly_sweep",
+        "//max:max_mojo",
+        "//max/kernels/benchmarks/sweep/bench_sweep",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)

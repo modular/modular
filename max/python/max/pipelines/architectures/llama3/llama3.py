@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Build a Llama3 model that uses continuous or paged kv-caching."""
+"""Build a Llama3 model that uses paged kv-caching."""
 
 from __future__ import annotations
 

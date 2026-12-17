@@ -185,6 +185,7 @@ class Indexer(
         rope_interleaved: bool = False,
         dcp_size: int = 1,
         dcp_interleave: int = 1,
+        deterministic: bool = True,
     ) -> None:
         super().__init__()
         self.dcp_size = dcp_size
@@ -206,6 +207,8 @@ class Indexer(
         self.q_lora_rank = q_lora_rank
         self.softmax_scale = self.head_dim**-0.5
         self.quant_config = indexer_act_quant_config(quant_config)
+        # The decode context-parallel selection has no deterministic form.
+        self.deterministic = deterministic
 
         indexer_weights_fp8 = quant_config.format == QuantFormat.BLOCKSCALED_FP8
         linear_quant_config = quant_config if indexer_weights_fp8 else None
@@ -507,6 +510,7 @@ class Indexer(
                 self.index_topk,
                 self.quant_config.scales_granularity_mnk[2],
                 mask_variant,
+                deterministic=self.deterministic,
             )
             return (
                 rows.rebind_mapping(q_fp8.mapping),
@@ -523,6 +527,7 @@ class Indexer(
                 self.index_topk,
                 self.quant_config.scales_granularity_mnk[2],
                 mask_variant,
+                deterministic=self.deterministic,
             ).rebind_mapping(q_fp8.mapping)
 
         # HiSparse rewrites the selections on host-only pages in place, so it
@@ -540,6 +545,7 @@ class Indexer(
             self.index_topk,
             self.quant_config.scales_granularity_mnk[2],
             mask_variant,
+            deterministic=self.deterministic,
         )
         return hisparse_resolve(
             physical,
@@ -671,4 +677,5 @@ class Indexer(
             self.index_topk,
             granularity,
             MHAMaskVariant.CAUSAL_MASK,
+            deterministic=self.deterministic,
         ).rebind_mapping(q_fp8.mapping)

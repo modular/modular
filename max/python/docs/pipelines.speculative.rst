@@ -74,7 +74,6 @@ Draft weights
    :template: autosummary/class.rst
 
    DraftAliases
-   DrafterExport
 
 .. autosummary::
    :nosignatures:
@@ -101,6 +100,6 @@ Block drafts
 
    ~max.pipelines.speculative.dflash.DFlashModuleV3Draft
    ~max.pipelines.speculative.dflash.DFlashModuleV3Proposer
-   ~max.pipelines.speculative.block_driver.DraftRowParameters
+   ~max.pipelines.speculative.unified_graph_ops.DraftRowParameters
    ~max.pipelines.speculative.dspark.DSparkModuleV3Draft
    ~max.pipelines.speculative.dspark.DSparkModuleV3Proposer

@@ -65,6 +65,7 @@ type CuStreamSync = unsafe extern "C" fn(u64) -> i32;
 type CuCanAccessPeer = unsafe extern "C" fn(*mut i32, i32, i32) -> i32;
 type CuEnablePeer = unsafe extern "C" fn(u64, u32) -> i32;
 type CuMemcpyPeer = unsafe extern "C" fn(u64, u64, u64, u64, usize, u64) -> i32;
+type CuMemGetAddressRange = unsafe extern "C" fn(*mut u64, *mut usize, u64) -> i32;
 
 struct CudaApi {
     device_get: CuDeviceGet,
@@ -84,40 +85,47 @@ struct CudaApi {
     can_access_peer: CuCanAccessPeer,
     enable_peer: CuEnablePeer,
     memcpy_peer: CuMemcpyPeer,
+    /// Optional: absent on a driver that does not export it.
+    mem_range: Option<CuMemGetAddressRange>,
     _lib: Library,
 }
 
 // HIP runtime API function pointer types.
 type HipSetDevice = unsafe extern "C" fn(i32) -> i32;
 type HipGetDevice = unsafe extern "C" fn(*mut i32) -> i32;
-type HipStreamCreate = unsafe extern "C" fn(*mut u64, u32) -> i32;
+type HipStreamCreateWithPriority = unsafe extern "C" fn(*mut u64, u32, i32) -> i32;
+type HipStreamPriorityRange = unsafe extern "C" fn(*mut i32, *mut i32) -> i32;
 type HipStreamDestroy = unsafe extern "C" fn(u64) -> i32;
 type HipEventCreate = unsafe extern "C" fn(*mut u64, u32) -> i32;
 type HipEventDestroy = unsafe extern "C" fn(u64) -> i32;
 type HipEventRecord = unsafe extern "C" fn(u64, u64) -> i32;
-type HipStreamWaitEvent = unsafe extern "C" fn(u64, u64, u32) -> i32;
+type HipEventSync = unsafe extern "C" fn(u64) -> i32;
 type HipMemcpyHtoD = unsafe extern "C" fn(u64, *mut c_void, usize, u64) -> i32;
 type HipMemcpyDtoH = unsafe extern "C" fn(*mut c_void, u64, usize, u64) -> i32;
 type HipStreamSync = unsafe extern "C" fn(u64) -> i32;
 type HipCanAccessPeer = unsafe extern "C" fn(*mut i32, i32, i32) -> i32;
 type HipEnablePeer = unsafe extern "C" fn(i32, u32) -> i32;
 type HipMemcpyPeer = unsafe extern "C" fn(*mut c_void, i32, *const c_void, i32, usize, u64) -> i32;
+type HipMemGetAddressRange = unsafe extern "C" fn(*mut u64, *mut usize, u64) -> i32;
 
 struct HipApi {
     set_device: HipSetDevice,
     get_device: HipGetDevice,
-    stream_create: HipStreamCreate,
+    stream_create_with_priority: HipStreamCreateWithPriority,
+    stream_priority_range: HipStreamPriorityRange,
     stream_destroy: HipStreamDestroy,
     event_create: HipEventCreate,
     event_destroy: HipEventDestroy,
     event_record: HipEventRecord,
-    stream_wait_event: HipStreamWaitEvent,
+    event_sync: HipEventSync,
     memcpy_htod: HipMemcpyHtoD,
     memcpy_dtoh: HipMemcpyDtoH,
     stream_sync: HipStreamSync,
     can_access_peer: HipCanAccessPeer,
     enable_peer: HipEnablePeer,
     memcpy_peer: HipMemcpyPeer,
+    /// Optional: absent on a driver that does not export it.
+    mem_range: Option<HipMemGetAddressRange>,
     _lib: Library,
 }
 
@@ -144,6 +152,14 @@ macro_rules! load_sym {
             ConnectorError::Config(format!("load {}: {e}", String::from_utf8_lossy($name)))
         })?;
         *sym
+    }};
+}
+
+/// Loads one symbol, `None` when the driver library does not export it.
+macro_rules! load_opt {
+    ($lib:expr, $name:literal, $t:ty) => {{
+        // SAFETY: as `load_sym`; the symbol is only called when present.
+        unsafe { $lib.get($name) }.ok().map(|sym: Symbol<$t>| *sym)
     }};
 }
 
@@ -185,6 +201,7 @@ fn load_cuda() -> Result<CudaApi> {
         can_access_peer: load_sym!(lib, b"cuDeviceCanAccessPeer\0", CuCanAccessPeer),
         enable_peer: load_sym!(lib, b"cuCtxEnablePeerAccess\0", CuEnablePeer),
         memcpy_peer: load_sym!(lib, b"cuMemcpyPeerAsync\0", CuMemcpyPeer),
+        mem_range: load_opt!(lib, b"cuMemGetAddressRange\0", CuMemGetAddressRange),
         _lib: lib,
     })
 }
@@ -204,18 +221,28 @@ fn load_hip() -> Result<HipApi> {
     Ok(HipApi {
         set_device: load_sym!(lib, b"hipSetDevice\0", HipSetDevice),
         get_device: load_sym!(lib, b"hipGetDevice\0", HipGetDevice),
-        stream_create: load_sym!(lib, b"hipStreamCreateWithFlags\0", HipStreamCreate),
+        stream_create_with_priority: load_sym!(
+            lib,
+            b"hipStreamCreateWithPriority\0",
+            HipStreamCreateWithPriority
+        ),
+        stream_priority_range: load_sym!(
+            lib,
+            b"hipDeviceGetStreamPriorityRange\0",
+            HipStreamPriorityRange
+        ),
         stream_destroy: load_sym!(lib, b"hipStreamDestroy\0", HipStreamDestroy),
         event_create: load_sym!(lib, b"hipEventCreateWithFlags\0", HipEventCreate),
         event_destroy: load_sym!(lib, b"hipEventDestroy\0", HipEventDestroy),
         event_record: load_sym!(lib, b"hipEventRecord\0", HipEventRecord),
-        stream_wait_event: load_sym!(lib, b"hipStreamWaitEvent\0", HipStreamWaitEvent),
+        event_sync: load_sym!(lib, b"hipEventSynchronize\0", HipEventSync),
         memcpy_htod: load_sym!(lib, b"hipMemcpyHtoDAsync\0", HipMemcpyHtoD),
         memcpy_dtoh: load_sym!(lib, b"hipMemcpyDtoHAsync\0", HipMemcpyDtoH),
         stream_sync: load_sym!(lib, b"hipStreamSynchronize\0", HipStreamSync),
         can_access_peer: load_sym!(lib, b"hipDeviceCanAccessPeer\0", HipCanAccessPeer),
         enable_peer: load_sym!(lib, b"hipDeviceEnablePeerAccess\0", HipEnablePeer),
         memcpy_peer: load_sym!(lib, b"hipMemcpyPeerAsync\0", HipMemcpyPeer),
+        mem_range: load_opt!(lib, b"hipMemGetAddressRange\0", HipMemGetAddressRange),
         _lib: lib,
     })
 }
@@ -397,8 +424,27 @@ pub fn new_copy_stream(ctx: &DeviceCtx) -> Result<Stream> {
             unsafe { (a.stream_create)(&mut stream, STREAM_NON_BLOCKING) }
         }
         Backend::Hip(a) => {
+            // ROCm multiplexes streams onto a few hardware queues per priority
+            // level (GPU_MAX_HW_QUEUES, default 4), and a queue runs in order.
+            // A normal-priority copy stream can land on the queue that holds
+            // MAX's compute stream, so each copy waits for the compute work
+            // queued ahead of it. Under overlap that queue never drains and
+            // offloads fall a step behind per block. The least priority draws
+            // from a separate pool that nothing else in MAX uses.
+            //
+            // Not the greatest priority: the driver applies stream priority
+            // to the hardware queue, and a high-priority queue waiting on
+            // lower-priority work is a priority inversion.
+            let (mut least, mut greatest) = (0i32, 0i32);
+            // SAFETY: bound device is current; out-params initialized.
+            let rc = unsafe { (a.stream_priority_range)(&mut least, &mut greatest) };
+            if rc != SUCCESS {
+                return Err(ConnectorError::Config(format!(
+                    "hipDeviceGetStreamPriorityRange failed: {rc}"
+                )));
+            }
             // SAFETY: bound device is current; out-param initialized.
-            unsafe { (a.stream_create)(&mut stream, STREAM_NON_BLOCKING) }
+            unsafe { (a.stream_create_with_priority)(&mut stream, STREAM_NON_BLOCKING, least) }
         }
     };
     if rc != SUCCESS {
@@ -412,54 +458,79 @@ pub fn new_copy_stream(ctx: &DeviceCtx) -> Result<Stream> {
 // The helpers below run on the transfer critical path; a GPU failure there is
 // unrecoverable, so they `fatal` (abort) rather than return `Result`.
 
-/// Records a timing-disabled event on MAX's compute stream (`main_stream`) at
-/// its current point, for an aux stream to wait on. MUST be called on the thread
-/// that enqueues the compute stream. Aborts on failure.
-pub fn record_compute_event(ctx: &DeviceCtx, main_stream: u64) -> Event {
-    // Runs on the caller's scheduler thread, so restore its context on return.
+/// [`record_compute_event`], with how long its parts took: the context switch
+/// the calling thread had to do, the event's creation, and its record.
+#[allow(clippy::type_complexity, reason = "one-shot part timings")]
+pub fn record_compute_event_parts(
+    ctx: &DeviceCtx,
+    main_stream: u64,
+    borrowed: Option<Event>,
+) -> (
+    Event,
+    (
+        std::time::Duration,
+        std::time::Duration,
+        std::time::Duration,
+    ),
+) {
+    let pushed = std::time::Instant::now();
     let _ctx_guard = ContextGuard::make_current(ctx);
-    let mut event: u64 = 0;
+    let push = pushed.elapsed();
+    let mut event: u64 = borrowed.unwrap_or(0);
+    let created = std::time::Instant::now();
     let rc_create = match require_backend() {
-        Backend::Cuda(a) => {
-            // SAFETY: context current; out-param initialized.
-            unsafe { (a.event_create)(&mut event, EVENT_DISABLE_TIMING) }
-        }
-        Backend::Hip(a) => {
-            // SAFETY: device current; out-param initialized.
-            unsafe { (a.event_create)(&mut event, EVENT_DISABLE_TIMING) }
-        }
+        // A borrowed event is already created, so there is nothing to do under
+        // the context that is now current.
+        _ if borrowed.is_some() => SUCCESS,
+        // SAFETY: context current; out-param initialized.
+        Backend::Cuda(a) => unsafe { (a.event_create)(&mut event, EVENT_DISABLE_TIMING) },
+        // SAFETY: see the CUDA arm.
+        Backend::Hip(a) => unsafe { (a.event_create)(&mut event, EVENT_DISABLE_TIMING) },
     };
     if rc_create != SUCCESS {
         fatal(format!("create event failed: {rc_create}"));
     }
+    let create = created.elapsed();
+    let recorded = std::time::Instant::now();
     let rc_record = match require_backend() {
-        Backend::Cuda(a) => {
-            // SAFETY: `event` just created; recording on MAX's compute stream.
-            unsafe { (a.event_record)(event, main_stream) }
-        }
-        Backend::Hip(a) => {
-            // SAFETY: `event` just created; recording on MAX's compute stream.
-            unsafe { (a.event_record)(event, main_stream) }
-        }
+        // SAFETY: `event` just created; recording on MAX's compute stream.
+        Backend::Cuda(a) => unsafe { (a.event_record)(event, main_stream) },
+        // SAFETY: see the CUDA arm.
+        Backend::Hip(a) => unsafe { (a.event_record)(event, main_stream) },
     };
     if rc_record != SUCCESS {
         fatal(format!(
             "record event on compute stream failed: {rc_record}"
         ));
     }
-    event
+    (event, (push, create, recorded.elapsed()))
 }
 
-/// Makes `aux` wait on `event` (an aux-stream enqueue). Aborts on failure.
-pub fn stream_wait_event(aux: Stream, event: Event) {
+/// Records a timing-disabled event on MAX's compute stream (`main_stream`) at
+/// its current point, for an aux stream to wait on. MUST be called on the thread
+/// that enqueues the compute stream. Aborts on failure.
+pub fn record_compute_event(ctx: &DeviceCtx, main_stream: u64) -> Event {
+    record_compute_event_parts(ctx, main_stream, None).0
+}
+
+/// Orders `aux`'s later work after `event`. Aborts on failure.
+///
+/// On CUDA this enqueues a wait on `aux`. On ROCm it blocks the calling lane
+/// thread until `event` completes and enqueues nothing: a stream wait there
+/// makes the copy queue wait on the compute queue, which can hang the device.
+/// The lane blocks on its copies right after this anyway, so the host wait
+/// costs one wakeup.
+pub fn order_after_event(aux: Stream, event: Event) {
     let rc = match require_backend() {
         Backend::Cuda(a) => {
             // SAFETY: valid stream + event handles; thread-safe enqueue.
             unsafe { (a.stream_wait_event)(aux, event, 0) }
         }
         Backend::Hip(a) => {
-            // SAFETY: valid stream + event handles; thread-safe enqueue.
-            unsafe { (a.stream_wait_event)(aux, event, 0) }
+            let _ = aux;
+            // SAFETY: valid event handle, recorded before the gate reached
+            // this lane; thread-safe.
+            unsafe { (a.event_sync)(event) }
         }
     };
     if rc != SUCCESS {
@@ -492,6 +563,28 @@ pub fn memcpy_htod_async(
             "memcpy H2D(dst={dst_device:#x}, len={len}) failed: {rc}"
         ));
     }
+}
+
+/// The driver's own view of the allocation that contains `ptr`: its base and
+/// its size, or `None` when the driver does not export the query.
+///
+/// This is what a copy must not run past. A driver refuses a copy that reaches
+/// outside the range it reports, whatever the arena's layout says.
+#[must_use]
+pub fn device_range(ctx: &DeviceCtx, ptr: u64) -> Option<(u64, usize)> {
+    let query = match require_backend() {
+        Backend::Cuda(a) => a.mem_range?,
+        Backend::Hip(a) => a.mem_range?,
+    };
+    // Asked on the scheduler thread, inside a run's first hit, so restore that
+    // thread's context on return: a `bind` here would repoint it at this device
+    // for the rest of the step.
+    let _ctx_guard = ContextGuard::make_current(ctx);
+    let (mut base, mut size) = (0u64, 0usize);
+    // SAFETY: the driver writes one base and one size into our locals, and both
+    // arms of `mem_range` take the same pair.
+    let rc = unsafe { query(&raw mut base, &raw mut size, ptr) };
+    (rc == 0).then_some((base, size))
 }
 
 /// Async device-to-host copy of `len` bytes on `aux`. Aborts on failure.

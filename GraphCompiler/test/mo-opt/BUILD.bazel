@@ -28,6 +28,8 @@ lit_tests(
         "%unfused_execute_invalid_pkg": "$(rlocationpath //GraphCompiler/test/kernels/unfused_execute_invalid_stubs:UnfusedExecuteInvalidStubs)",
         "%view_kernel_pkg": "$(rlocationpath //GraphCompiler/test/kernels/view_kernel_stubs:ViewKernelStubs)",
     },
+    # The NVIDIA tests here run on every host. The toolchain provides the
+    # plugin only to NVIDIA builds.
     data = [
         "//GraphCompiler/test/kernels:testing_kernels",
         "//GraphCompiler/test/kernels/declarative_invalid_stubs:DeclarativeInvalidStubs",
@@ -45,7 +47,11 @@ lit_tests(
         "//GraphCompiler/test/kernels/view_kernel_stubs:ViewKernelStubs",
         "//GraphCompiler/test/kernels/workspace_invalid_stubs:WorkspaceInvalidStubs",
         "//GraphCompiler/test/kernels/workspace_stubs:WorkspaceStubs",
+        "//Mojo:mojo-compiler-nvptx-plugin",
     ],
+    env = {
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //Mojo:mojo-compiler-nvptx-plugin)",
+    },
     mojo_deps = [
         "//max:builtin_kernels",
         "//max:builtin_primitives",

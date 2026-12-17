@@ -364,12 +364,6 @@ TEST_RESOURCES = {
             "memory": 5705,
         },
     },
-    "//max/tests/integration/architectures/mistral3:tests": {
-        "default": {
-            "cpu": 2,
-            "memory": 721,
-        },
-    },
     "//max/tests/integration/nn/kv_cache:test_block_hasher": {
         "default": {
             "cpu": 2,
@@ -1191,12 +1185,6 @@ TEST_RESOURCES = {
         "default": {
             "cpu": 2,
             "memory": 868,
-        },
-    },
-    "//max/tests/tests/serve:test_kserve_routes": {
-        "default": {
-            "cpu": 2,
-            "memory": 912,
         },
     },
     "//max/tests/tests/serve:test_llm": {

@@ -2211,7 +2211,10 @@ struct Struct_quantize_dynamic_block_scaled_mxfp6:
             1,
         ), "FP6_FORMAT must be 0 (E2M3) or 1 (E3M2)"
 
-        quantize_mxfp6_amd[FP6Format(FP6_FORMAT)](
+        comptime fp6_format = (
+            FP6Format.E2M3 if FP6_FORMAT == 0 else FP6Format.E3M2
+        )
+        quantize_mxfp6_amd[fp6_format](
             context,
             output.to_tile_tensor[.uint8](),
             scales.to_tile_tensor[.float8_e8m0fnu](),
@@ -2268,7 +2271,10 @@ struct Struct_dequant_mxfp6:
         var num_rows = Int(in_tt.dim[0]())
         var num_cols = (Int(in_tt.dim[1]()) * 8) // 6
 
-        dequant_mxfp6[FP6Format(FP6_FORMAT)](
+        comptime fp6_format = (
+            FP6Format.E2M3 if FP6_FORMAT == 0 else FP6Format.E3M2
+        )
+        dequant_mxfp6[fp6_format](
             context,
             out_tt,
             in_tt,

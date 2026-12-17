@@ -18,6 +18,7 @@
 #ifndef RUNTIME_SAFETENSOR_H
 #define RUNTIME_SAFETENSOR_H
 
+#include "GraphCompiler/Support/SafeTensor/PageCachePrefetcher.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
 #include "Support/ErrorOr.h"
 #include "Support/LLVMForwardDecls.h"
@@ -70,16 +71,46 @@ struct MODULAR_CXX_EXPORT SafeTensor {
   /// Gets metadata for a specific tensor.
   ErrorOr<SafeTensor::TensorInfo> getTensorInfo(StringRef name) const;
 
+  /// Gets the spelling the safetensors header uses for `dtype`.
+  static ErrorOr<std::string> getDTypeName(DType dtype);
+
+  /// Gets the size of the file's raw-tensor-data region, which the header's
+  /// `data_offsets` index into.
+  ErrorOr<size_t> getDataRegionSize() const;
+
+  /// Gets the file mapping every entry's memory views, for a caller that
+  /// registers or releases its pages.
+  ErrorOr<std::pair<const void *, size_t>> getMapping() const;
+
   /// Gets a tensor from given info.
   M::Driver::DeviceBufferRef getTensorMemory(const TensorInfo &info) const;
+
+  /// True when every tensor's bytes were read into device memory on load.
+  bool isDeviceResident() const { return !deviceTensors.empty(); }
 
 private:
   /// `get` for a buffer whose contents are already known: `isFileMapping` says
   /// whether `data` is a file mapping, which is what makes it worth asking the
   /// kernel for page-cache readahead while the header is parsed.
+  /// `dataRegionSize` overrides the size of the region `data_offsets` index
+  /// into, for a caller that parsed a header without holding the file's data
+  /// region.
   static ErrorOr<SafeTensor> get(M::Driver::DeviceContextRef device,
                                  M::Driver::DeviceBufferRef data,
-                                 bool isFileMapping);
+                                 bool isFileMapping,
+                                 std::optional<size_t> dataRegionSize = {});
+
+  /// Reads the file's header through a host buffer, for a device that cannot
+  /// map files.
+  static ErrorOr<SafeTensor>
+  getWithoutMapping(const std::filesystem::path &path,
+                    M::Driver::DeviceContextRef device);
+
+  /// Reads every tensor's bytes into a device buffer of its own, ahead of the
+  /// model that will read them, through a bounded set of bounce buffers: the
+  /// reads on worker threads fill a bounce buffer, a copy on the device stream
+  /// drains it, and the buffer is reused once that copy completed.
+  ErrorOrSuccess loadTensorsOntoDevice();
 
   /// Constructs a SafeTensor from parsed metadata and tensor information.
   SafeTensor(uint64_t headerLength, M::Driver::DeviceContextRef &&device,
@@ -101,6 +132,14 @@ private:
   /// both meaningful and safe. False for buffers that hold data some other
   /// way, where the same advice is at best a no-op.
   bool isFileMapping = false;
+  /// The file `parentBuffer` maps, when there is one. Device loads read it.
+  std::filesystem::path filePath;
+  /// Device memory holding each tensor's bytes, keyed by the tensor's start
+  /// offset in the file's data region. Empty for a host-resident load.
+  llvm::DenseMap<size_t, M::Driver::DeviceBufferRef> deviceTensors;
+  /// Reads a mapped file ahead of `getTensorMemory`'s faults. Null for a
+  /// device load, which reads the file itself, or when prefetching is off.
+  std::shared_ptr<PageCachePrefetcher> pageCachePrefetcher;
 };
 
 struct SafeTensorBundle {

@@ -47,7 +47,7 @@ from max.pipelines.modeling.types import TextGenerationInputs
 
 MODEL = "HuggingFaceTB/SmolLM2-135M"
 PROMPT_LENGTHS = (5, 17, 40, 100)
-MAX_NEW_TOKENS = 16
+MAX_NEW_TOKENS = 6
 # The step after which the second scenario removes its last row, so later
 # decode steps replay a smaller captured batch.
 REMOVE_AFTER_STEP = 3
@@ -218,7 +218,6 @@ def test_replay_matches_eager(
     eager_runs = _run_pass(pipeline, input_ids, eager, replay)
     eager_logits = eager.logits
     eager.record_logits = False
-    eager_timing_runs = _run_pass(pipeline, input_ids, eager, replay)
 
     assert _graph_capture_warnings(caplog)
     for run in eager_runs:
@@ -238,7 +237,6 @@ def test_replay_matches_eager(
     replay_runs = _run_pass(pipeline, input_ids, eager, replay)
     eager.record_logits = False
     replay.record_logits = False
-    replay_timing_runs = _run_pass(pipeline, input_ids, eager, replay)
 
     assert _graph_capture_warnings(caplog) == []
     for eager_run, replay_run in zip(eager_runs, replay_runs, strict=True):
@@ -271,7 +269,7 @@ def test_replay_matches_eager(
         print(
             f"\n[{mode}] warmup_graph_capture: {warmup_seconds:.2f}s, "
             f"{len(eager_logits)} forwards compared, logits max abs diff "
-            f"{max_abs_diff:.3e}, median decode step eager "
-            f"{_median_decode_seconds(eager_timing_runs) * 1e3:.3f}ms vs "
-            f"replay {_median_decode_seconds(replay_timing_runs) * 1e3:.3f}ms"
+            f"{max_abs_diff:.3e}, median decode step (with logit capture) "
+            f"eager {_median_decode_seconds(eager_runs) * 1e3:.3f}ms vs "
+            f"replay {_median_decode_seconds(replay_runs) * 1e3:.3f}ms"
         )

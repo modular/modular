@@ -452,6 +452,10 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
     (``deepseekV3_2_modulev3``'s ``resolve_dcp_q_replicate``).
     """
 
+    deterministic: bool = True
+    """Whether the gated DSA layers' indexer top-k is deterministic, from
+    :attr:`~max.pipelines.MAXModelConfig.deterministic`."""
+
     def finalize(
         self,
         huggingface_config: AutoConfig,
@@ -985,7 +989,14 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             else 0
         )
         max_requests = runtime.max_batch_size or floor
-        return charged + num_speculative_tokens * max_requests
+        # A mixed verify step carries a full prefill chunk alongside decode
+        # rows of width (num_speculative_tokens + 1) each (base + drafts).
+        spec_overhead = (
+            (num_speculative_tokens + 1) * max_requests
+            if num_speculative_tokens > 0
+            else 0
+        )
+        return charged + spec_overhead
 
     def validate_tensor_parallel_split(self) -> None:
         """Raises unless every split axis divides by the device count.
@@ -1111,6 +1122,7 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             dcp_q_replicate=resolve_dcp_q_replicate(
                 model_config.dcp_q_replicate
             ),
+            deterministic=model_config.deterministic,
             vision_config=vision_config,
         )
         config_instance = replace(

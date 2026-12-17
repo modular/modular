@@ -26,10 +26,13 @@ from max.nn.legacy.transformer.transformer import (
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.speculative.block_driver import BlockBatch
 from max.pipelines.speculative.driver import SequentialBatch
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+    always_takes_prefill_rows,
+)
 from max.pipelines.speculative.spec_target import DistributedVerify, Verified
 
-from ..deepseekV3.spec_adapters import ep_input_tree
+from ..deepseekV3_common.spec_adapters import ep_input_tree
 
 if TYPE_CHECKING:
     from max.pipelines.speculative.spec_adapters import VerifyFn
@@ -47,15 +50,23 @@ def verify(
 ) -> VerifyFn:
     """Returns the verify of a Kimi K2.5 language model, on every device.
 
-    Prefill merges no draft tokens into a row, so the images' merge
-    positions hold in the merged sequence; decode brings no new images. A
+    The images' scatter indices arrive in merged-sequence positions: a
+    verify step merges drafts into every row, a prompt row's too, and the
+    engine moves each index past the drafts of the rows ahead of it. A
     block draft reads each device's captured layers fused into one tensor.
 
     Raises:
         ValueError: If the target wasn't built to return the layers its
-            draft names.
+            draft names, or it serves data-parallel replicas.
     """
-    del target_config, draft_config
+    del draft_config
+    if target_config.data_parallel_degree > 1:
+        raise ValueError(
+            "A Kimi K2.5 target speculates only with data_parallel_degree=1:"
+            " under data parallelism the speculative drivers judge each"
+            " replica's drafts on its own device, from logits this target"
+            " joins onto device 0."
+        )
     if hidden_states != ReturnHiddenStates.SELECTED_LAYERS:
         raise ValueError(
             "A Kimi K2.5 target verifies only for drafts that read its"
@@ -112,5 +123,8 @@ def _verify(
 
 
 ADAPTER = TargetAdapter(
-    primary_kv=PRIMARY_KV, ep_input_tree=ep_input_tree, verify=verify
+    primary_kv=PRIMARY_KV,
+    ep_input_tree=ep_input_tree,
+    verify=verify,
+    verify_takes_prefill_rows=always_takes_prefill_rows,
 )

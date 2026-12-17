@@ -7,10 +7,12 @@ description: >
   delimiters, and token separation.
 ---
 
-{/* VERIFIED: Lexer.cpp lexToken(), skipComment(), formToken();
-     TokenKinds.def; ParserBase.cpp
-     Compiler verified: 2026-10-09, Mojo 1.2.0.dev2026100705 (9a7787ee)
-     Last updated: 2026-10-09 (initial draft) */}
+{/* Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+     Last updated: 2026-12-15 (DOCS-3191: 1.3 accuracy pass)
+     VERIFIED: Mojo/lib/MojoParser/Lexer.cpp (lexToken, skipComment,
+     formToken), Mojo/include/Mojo/MojoParser/TokenKinds.def,
+     Mojo/lib/MojoParser/ParserBase.cpp, and compiler probes of each claim.
+     No test suite: most examples are fragments or compile errors. */}
 
 Mojo divides source text into tokens:
 [identifiers](/docs/reference/keywords/#identifiers),
@@ -62,8 +64,9 @@ Indentation groups statements into blocks. A
 first line indented to the header's level or less.
 
 Mojo measures indentation by counting the spaces and tabs at the start of
-a line. A tab counts as one column, the same as a space. Use spaces or
-tabs, not both.
+a line. A tab counts as one column, the same as a space. Within a block,
+use spaces or tabs, not both. Separate top-level declarations in a file
+can use different styles.
 
 Each line's leading whitespace must match the previous line's, character
 for character, over their shared length.
@@ -71,7 +74,7 @@ for character, over their shared length.
 ```mojo
 def main():
     var width = 3
-    var height = 4    # Error: tab-indented after space-indented
+    var height = 4    # Error if this line starts with a tab
   var depth = 2 # Error: 2-spaces used after 4-spaces
 ```
 
@@ -242,7 +245,7 @@ characters also serve as operators; see the
 | `=`          | Assignment, default values, keyword arguments                        | [Simple statements](/docs/reference/simple-statements)                                                                       |
 | `:=`         | Walrus assignment                                                    | [Expressions](/docs/reference/expressions#walrus-operator)                                                                   |
 | `/` `*` `//` | Positional-only, keyword-only, and infer-only markers in a signature | [Function declarations](/docs/reference/function-declarations)                                                               |
-| `^`          | Transfer, after a name                                               | [Ownership](/docs/manual/values/ownership)                                                                                   |
+| `^`          | Transfer, after a name                                               | [Ownership](/docs/manual/values/)                                                                                            |
 | `_`          | Discard pattern                                                      | [Literals](/docs/reference/literals#discard-pattern)                                                                         |
 | `...`        | Ellipsis                                                             | [Literals](/docs/reference/literals#ellipsis-literal)                                                                        |
 | `` ` ``      | Escaped identifier                                                   | [Identifiers](/docs/reference/keywords#escaped-identifiers)                                                                  |

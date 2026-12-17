@@ -43,13 +43,13 @@ from max.engine import InferenceSession
 from max.graph import BufferType, DeviceRef, TensorType
 from max.nn.ep import EPBuffers
 from max.nn.ep_config import EPConfig
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.nn.kv_cache import KVCacheInputs, MultiKVCacheParams
 from max.nn.legacy.graph_groups import (
     BatchContext,
     GraphGroup,
     StaticBuffers,
 )
-from max.nn.legacy.image_preprocess import image_preprocess_input_types
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.context import (
     ImageMetadata,
@@ -195,8 +195,6 @@ class RegisteredDeepseekV41Config(
     DeepseekV41Config, ExpertParallelDeploymentConfig
 ):
     """Completes the registered decoder's checkpoint and deployment inputs."""
-
-    ep_dispatch_token_layout: ClassVar[str] = "tp_sharded"
 
     pipeline_config: PipelineConfig | None = field(default=None, repr=False)
     text_config: AutoConfig | None = field(default=None, repr=False)

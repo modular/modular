@@ -264,61 +264,6 @@ def TensorExtractTensorSpecOp : MGP_Op<"tensor.extract.tensor_spec", [
 }
 
 //===----------------------------------------------------------------------===//
-// TensorSliceOp
-//===----------------------------------------------------------------------===//
-
-def TensorSliceOp : MGP_Op<"tensor.slice", [
-  DeclareOpInterfaceMethods<EmitsMojoInterface, ["isThrows"]>,
-  DeclareOpInterfaceMethods<GRTExtendsLifetimeInterface>,
-  DeclareOpInterfaceMethods<GRTMayAliasInterface>,
-  InferTypeOpAdaptor,
-  Pure,
-]> {
-  let summary = "Zero-copy contiguous slice of a tensor along one dimension.";
-  let description = [{
-    Returns a view into the input tensor starting at the given offset. No data
-    is copied; the output tensor borrows from the input. The sliced dimension
-    k, the stride in elements, and the start offset are all computed at runtime
-    inside the Mojo primitive from the input shape and the start buffer.
-
-    The input tensor may reside on any device. The start tensor must be on the
-    host (cpu) since it is metadata; no device data is read from it.
-
-    The device context must be on the same device as the input; backends whose
-    runtime only accepts registered pointers register the slice through it.
-
-    Example:
-    ```mlir
-    %input : !mgp.tensor<5xf32, <"gpu", 0>>
-    %spec  : !mgp.tensor_spec<3xf32>
-    %start : !mgp.tensor<1xsi64, <"cpu", 0>>
-    %ctx   : !mgp.device_context<<"gpu", 0>>
-    %out = mgp.tensor.slice %input, %spec, %start, %ctx
-             : !mgp.tensor<5xf32, <"gpu", 0>>, !mgp.tensor_spec<3xf32>,
-               !mgp.tensor<1xsi64, <"cpu", 0>>,
-               !mgp.device_context<<"gpu", 0>>
-    ```
-  }];
-
-  let arguments = (ins
-    MGP_DeviceTensorType:$input,
-    MGP_TensorSpecType:$outputSpec,
-    MGP_DeviceTensorType:$start,
-    MGP_DeviceContextType:$deviceContext
-  );
-
-  let results = (outs MGP_DeviceTensorType:$output);
-
-  let assemblyFormat = [{
-    $input `,` $outputSpec `,` $start `,` $deviceContext attr-dict `:`
-    type($input) `,` type($outputSpec) `,` type($start) `,`
-    qualified(type($deviceContext))
-  }];
-
-  let hasVerifier = 1;
-}
-
-//===----------------------------------------------------------------------===//
 // TensorSpecCreateOp
 //===----------------------------------------------------------------------===//
 
@@ -432,7 +377,9 @@ def AssertOp : MGP_Op<"assert", [
 // ExecuteGenericOp
 //===----------------------------------------------------------------------===//
 
-def ExecuteGenericOp : MGP_Op<"generic.execute"> {
+def ExecuteGenericOp : MGP_Op<"generic.execute", [
+  DeclareOpInterfaceMethods<MGP_HasStateSlotOpInterface>,
+]> {
   let summary = "Executes a function loaded into the CPU Runtime";
   let description = [{
     Executes a function already loaded into the compiled kernel context at the
@@ -454,6 +401,11 @@ def ExecuteGenericOp : MGP_Op<"generic.execute"> {
     ArrayAttr:$fConstantResource  // 5
   );
   let results = (outs Variadic<AnyType>:$outResults);
+
+  let extraClassDefinition = [{
+    uint64_t ExecuteGenericOp::getSlot() { return getARuntimeSlot(); }
+    void ExecuteGenericOp::setSlot(uint64_t slot) { setARuntimeSlot(slot); }
+  }];
 }
 
 //===----------------------------------------------------------------------===//
@@ -541,10 +493,8 @@ def ModelOp : MGP_Op<"model", [
     The 'init' and 'execute' entry points are single-block regions.
 
     The 'init' entry point has the implicit signature:
-      (!mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>, ...) ->
-      (!mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>, ...)
-    where:
-      mgp.opaques are the weights registry and device contexts.
+      (!mgp.weights_registry, !mgp.device_context<<"cpu", 0>>, ...) ->
+      (!mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>, ...)
 
     The 'execute' entry point has the implicit signature:
       (!mef.chain, !mgp.context, weights_registry, dev0, ... devn, in1, ..., inn) ->
@@ -569,12 +519,12 @@ def ModelOp : MGP_Op<"model", [
     ```mlir
     // At the top-level
     mgp.model @example_model { attr="value" }
-      init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+      init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
         %ch = mef.chain.new
         %ctx = mgp.context.create 0
-        mef.output %ch, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque, !mgp.opaque
+        mef.output %ch, %ctx, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
       }
-      execute (%ch: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque, %cpu: mgp.opaque, %arg: tensor<?x4x16xf32>)
+      execute (%ch: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>, %arg: tensor<?x4x16xf32>)
               -> (!mef.chain, tensor<?x10xf32>) {
         mef.output %ch, %arg : !mef.chain, tensor<?x4x16xf32>
       }
@@ -677,7 +627,7 @@ def ModelOp : MGP_Op<"model", [
 //===----------------------------------------------------------------------===//
 
 def RuntimeCreateOp : MGP_Op<"runtime.create", [
-  DeclareOpInterfaceMethods<MGP_HasRuntimeSlotOpInterface>,
+  DeclareOpInterfaceMethods<MGP_HasStateSlotOpInterface>,
 ]> {
   let summary = "Creates a runtime to coordinate execution.";
   let description = [{
@@ -710,6 +660,7 @@ def RuntimeCreateOp : MGP_Op<"runtime.create", [
 
   let extraClassDefinition = [{
     uint64_t RuntimeCreateOp::getSlot() { return getARuntimeSlot(); }
+    void RuntimeCreateOp::setSlot(uint64_t slot) { setARuntimeSlot(slot); }
 
   }];
 }
@@ -768,6 +719,7 @@ def BufferGetCachedOp : MGP_Op<"buffer.get_cached", [
 
 def IntCacheOp : MGP_Op<"int.cache", [
   DeclareOpInterfaceMethods<EmitsMojoInterface>,
+  DeclareOpInterfaceMethods<MGP_HasStateSlotOpInterface>,
 ]> {
   let summary = "Stores an integer value into a dedicated state slot.";
   let description = [{
@@ -793,6 +745,11 @@ def IntCacheOp : MGP_Op<"int.cache", [
   let results = (outs ChainType:$outChain);
   let assemblyFormat = [{
     $inChain `,` $theContext `[` $bIntSlot `]` `,` $value attr-dict
+  }];
+
+  let extraClassDefinition = [{
+    uint64_t IntCacheOp::getSlot() { return getBIntSlot(); }
+    void IntCacheOp::setSlot(uint64_t slot) { setBIntSlot(slot); }
   }];
 }
 
@@ -952,7 +909,7 @@ def MGP_CallOp : MGP_Op<"call", [
       init (...) {
         // ...
       }
-      execute (%ch: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque, %cpu: mgp.opaque, %arg: tensor<?x4x16xf32>)
+      execute (%ch: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>, %arg: tensor<?x4x16xf32>)
               -> (!mef.chain, tensor<?x10xf32>) {
         // ...
       }
@@ -962,7 +919,7 @@ def MGP_CallOp : MGP_Op<"call", [
       init (...) {
         // ...
       }
-      execute (%ch: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque, %cpu: mgp.opaque, %arg: tensor<?x4x16xf32>)
+      execute (%ch: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>, %arg: tensor<?x4x16xf32>)
               -> (!mef.chain, tensor<?x10xf32>) {
         %sub_res = mgp.call @subgraph(%ch, %ctx, %weights, %cpu, %arg)
       }
@@ -1026,17 +983,16 @@ def MGP_CallOp : MGP_Op<"call", [
 def StringCreateOp : MGP_Op<"string.create", [Pure]> {
   let summary = "Creates a Mojo String from a string attribute.";
   let description = [{
-    Returns an opaque pointer to a Mojo `String`, created from a Mojo
-    `Pointer[String]`.
+    Returns a Mojo `String`, created from a Mojo `Pointer[String]`.
 
     Example:
     ```mlir
-    %str = mgp.string.create "abcd" : !mgp.opaque<"mojo_string">
+    %str = mgp.string.create "abcd" : !mgp.string
     ```
   }];
 
   let arguments = (ins StrAttr:$value);
-  let results = (outs MGP_OpaqueType:$result);
+  let results = (outs MGP_StringType:$result);
   let assemblyFormat = [{
     $value attr-dict `:` qualified(type($result))
   }];
@@ -1049,20 +1005,20 @@ def StringCreateOp : MGP_Op<"string.create", [Pure]> {
 def StringConcatOp : MGP_Op<"string.concat", [Pure]> {
   let summary = "Concatenates two Mojo Strings.";
   let description = [{
-    Returns a new Mojo String. Both inputs must be opaque pointers to Mojo
-    `String` values (as created by `mgp.string.create`).
+    Returns a new Mojo String. Both inputs are Mojo `String` values (as created
+    by `mgp.string.create`).
 
     Example:
     ```mlir
-    %prefix = mgp.string.create "hello " : !mgp.opaque<"mojo_string">
-    %end = mgp.string.create "world" : !mgp.opaque<"mojo_string">
-    %result = mgp.string.concat %prefix, %end : (!mgp.opaque<"mojo_string">, !mgp.opaque<"mojo_string">) -> !mgp.opaque<"mojo_string">
+    %prefix = mgp.string.create "hello " : !mgp.string
+    %end = mgp.string.create "world" : !mgp.string
+    %result = mgp.string.concat %prefix, %end : (!mgp.string, !mgp.string) -> !mgp.string
     // %result contains "hello world"
     ```
   }];
 
-  let arguments = (ins MGP_OpaqueType:$prefix, MGP_OpaqueType:$end);
-  let results = (outs MGP_OpaqueType:$result);
+  let arguments = (ins MGP_StringType:$prefix, MGP_StringType:$end);
+  let results = (outs MGP_StringType:$result);
   let assemblyFormat = [{
     $prefix `,` $end attr-dict `:` functional-type(operands, results)
   }];
@@ -1154,7 +1110,7 @@ def DeviceContextProfileEndOp : MGP_DeviceOp<"device.context.profile.end"> {
 //===----------------------------------------------------------------------===//
 
 def ModuleLoadOp : MGP_DeviceOp<"module.load", [
-  DeclareOpInterfaceMethods<MGP_HasRuntimeSlotOpInterface>,
+  DeclareOpInterfaceMethods<MGP_HasStateSlotOpInterface>,
 ]> {
   let summary = "Loads functions and constants for device from compiled module.";
   let description = [{
@@ -1210,6 +1166,7 @@ def ModuleLoadOp : MGP_DeviceOp<"module.load", [
 
   let extraClassDefinition = [{
     uint64_t ModuleLoadOp::getSlot() { return getARuntimeSlot(); }
+    void ModuleLoadOp::setSlot(uint64_t slot) { setARuntimeSlot(slot); }
 
     M::DeviceRefAttr ModuleLoadOp::getDevice() { return getEDevice(); }
   }];
@@ -1245,20 +1202,20 @@ def BufferConstantExternalOp : MGP_DeviceOp<"buffer.constant.external", [
   let description = [{
     Returns an `!mgp.buffer` on the given device, backed at runtime by the
     pointer a weights registry (a map from names to pointers) holds for `name`.
-    The name is an `!mgp.opaque<"mojo_string">`, typically from
+    The name is an `!mgp.string`, typically from
     `mgp.string.create` (and optionally `mgp.string.concat` for prefixes).
     The pointer must respect the op's alignment. Like mgp.buffer.constant, the
     buffer's lifetime is untracked and assumed to outlive graph execution.
 
     Example:
     ```mlir
-    %weights : !mgp.opaque<"weights_registry">
+    %weights : !mgp.weights_registry
     %ch : !mef.chain
-    %name = mgp.string.create "foo" : !mgp.opaque<"mojo_string">
+    %name = mgp.string.create "foo" : !mgp.string
     // Return a buffer corresponding to the named weight "foo" in the
     // weights registry.
     %buf = mgp.buffer.constant.external %ch, %weights[%name, 16384, align 16]
-      : !mgp.opaque<"weights_registry">, !mgp.opaque<"mojo_string"> -> !mgp.buffer
+      : !mgp.weights_registry, !mgp.string -> !mgp.buffer
     ```
   }];
 
@@ -1266,8 +1223,8 @@ def BufferConstantExternalOp : MGP_DeviceOp<"buffer.constant.external", [
   // names.
   let arguments = (ins
     ChainType:$inChain,
-    MGP_OpaqueType:$weightsRegistry,
-    MGP_OpaqueType:$name,
+    MGP_WeightsRegistryType:$weightsRegistry,
+    MGP_StringType:$name,
     UI64Attr:$aSize,  // 0
     UI64Attr:$bAlign,  // 1
     MGP_OptDeviceRefAttr:$cDevice,  // 2
@@ -1370,7 +1327,9 @@ def BufferAllocOp : MGP_DeviceOp<"buffer.alloc", [
 // BufferCacheOp
 //===----------------------------------------------------------------------===//
 
-def BufferCacheOp : MGP_Op<"buffer.cache"> {
+def BufferCacheOp : MGP_Op<"buffer.cache", [
+  DeclareOpInterfaceMethods<MGP_HasStateSlotOpInterface>,
+]> {
   let summary = "Moves an `!mgp.buffer` into a dedicated state slot.";
   let description = [{
     Stores the given `!mgp.buffer` into the state slot at the given index.
@@ -1409,6 +1368,11 @@ def BufferCacheOp : MGP_Op<"buffer.cache"> {
   let assemblyFormat = [{
     $inChain `,` $theContext `[` $bBufferSlot `]` `,`
     $buffer attr-dict `:` functional-type(operands, results)
+  }];
+
+  let extraClassDefinition = [{
+    uint64_t BufferCacheOp::getSlot() { return getBBufferSlot(); }
+    void BufferCacheOp::setSlot(uint64_t slot) { setBBufferSlot(slot); }
   }];
 }
 

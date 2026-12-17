@@ -710,7 +710,7 @@ struct Bool(EnumLike, TrivialRegisterPassable):
     @implicit
     @always_inline("builtin")
     def __init__(out self, mlir_value: __mlir_type.`!kgen.scalar<bool>`):
-        """Construct a Bool value given a `!kgen.scalar<bool>` value.
+        """Constructs a Bool value given a `!kgen.scalar<bool>` value.
 
         Args:
             mlir_value: The initial value.
@@ -1613,8 +1613,12 @@ struct Pointer[
         and Self.address_space == .generic
         and conforms_to(Self.T, Movable)
     ):
-        return __get_address_as_owned_value(
-            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
+        return __unsafe_assume_referent_lifetime[
+            __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+        ](
+            self.unsafe_mut_cast[True]()
+            .unsafe_address_space_cast[.generic]()
+            ._mlir_value
         )
 
     @always_inline("nodebug")

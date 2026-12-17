@@ -38,7 +38,7 @@ from max.gpu.compute.arch.tcgen05 import (
 
 from max.gpu.primitives.cluster import block_rank_in_cluster
 from layout.tma_async import SharedMemBarrier
-from linalg.structuring import SMemArray
+from structured_kernels.smem_types import SMemArray
 from structured_kernels.pipeline import SM100_PIPELINE_WAIT_TICKS
 from .config import OutputPipelineConfig
 

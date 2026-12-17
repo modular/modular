@@ -32,6 +32,10 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/Support/SMLoc.h"
 
+namespace mlir {
+class ImplicitLocOpBuilder;
+}
+
 /// The universal parametric closure traits, one per `self` argument convention.
 #define UNI_CLOSURE_TRAIT_IMM_NAME "##__mojo_closure_imm__##"
 #define UNI_CLOSURE_TRAIT_MUT_NAME "##__mojo_closure_mut__##"
@@ -62,6 +66,9 @@ enum class PassingKind : uint32_t;
 enum class VariadicKind : uint32_t;
 
 namespace LIT {
+
+/// Mark locally held deinit arguments destroyed on a function exit.
+void markDeinitArgumentsDestroyed(FnOp fn, mlir::ImplicitLocOpBuilder &builder);
 class ImplicitOriginRefAttr;
 
 /// The `ArgConvention` values a closure's `self` may take, in trait order.
@@ -447,6 +454,34 @@ TypedAttr conjoinAssumptions(TypedAttr assumptions,
 
 /// Returns true if `assumptions` prove that `proposition` cannot hold.
 bool isPropositionPrecluded(TypedAttr proposition, TypedAttr assumptions);
+
+/// The operands of a boolean `cond(condition, thenValue, elseValue)`.
+struct BooleanConditional {
+  TypedAttr condition, thenValue, elseValue;
+};
+
+/// Recover a boolean conditional even when the scalar proposition is extracted
+/// from a conditional returning the builtin `Bool` struct.
+std::optional<BooleanConditional> getBooleanConditional(TypedAttr value);
+
+/// Rewrite cond(a, b, a) patterns to and(a, b) for constraint propositions.
+/// This breaks the "short-circuit" pattern of `and`/`or` operators, so is only
+/// legal during constraint checking.
+TypedAttr deShortCircuitCond(TypedAttr value);
+
+/// Build a branch assumption from a comptime boolean condition `cond`,
+/// canonicalizing short-circuit `and`/`or` into `&`/`|` (via
+/// `deShortCircuitCond`) and optionally inverting it for the `else`/negated
+/// branch. A `conforms_to(T, Trait)` guard then refines `T` inside the
+/// corresponding branch. `loc` is attached to the constraint.
+ConstraintAttr buildBranchAssumption(TypedAttr cond, bool invertCondition,
+                                     Location loc);
+
+/// Append the assumptions that hold in `block` because it is nested inside an
+/// arm of an enclosing `hlcf.comptime.if`: the arm's condition and the negation
+/// of each earlier arm's condition. Walks enclosing ops up to `stopAt`.
+void appendComptimeBranchAssumptions(Block *block, Operation *stopAt,
+                                     SmallVectorImpl<ConstraintAttr> &result);
 
 /// Visit each `TypeConformsToTraitAttr` found in a constraint proposition.
 /// Canonical AND is already flattened to a single n-ary node, so a single

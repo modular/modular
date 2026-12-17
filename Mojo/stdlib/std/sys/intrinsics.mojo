@@ -23,6 +23,7 @@ import std.math
 from std.collections.string.string_span import _get_kgen_string
 from std.memory._poison import _check_not_poison_masked
 from std.sys.info import is_gpu
+from std.traits import is_trivially_copyable, is_trivially_deinitable
 from std._plugin import CurrentPlugin
 
 
@@ -37,7 +38,7 @@ from .info import size_of
 @inline(.nodebug)
 def llvm_intrinsic[
     intrin: StaticString,
-    ReturnType: TrivialRegisterPassable,
+    ReturnType: RegisterPassable,
     *Ts: AnyType,
     has_side_effect: Bool = True,
 ](*args: *Ts) -> ReturnType:
@@ -69,7 +70,7 @@ def llvm_intrinsic[
             hasSideEffects=has_side_effect.__mlir_i1__(),
             expandPackOperandIdx=__mlir_attr.`0 : index`,
         ](loaded_pack)
-        return rebind[ReturnType](None)
+        return rebind_var[ReturnType](None)
 
     else:
         return __mlir_op.`pop.call_llvm_intrinsic`[
@@ -794,15 +795,22 @@ def strided_store[
 # ===----------------------------------------------------------------------=== #
 
 
+comptime _is_trivial_register_value[
+    T: ImplicitlyCopyable & Deinitable & RegisterPassable
+] = is_trivially_copyable[T] and is_trivially_deinitable[T]
+
+
 @__transparent_wrapper
-struct _RegisterPackType[*Ts: TrivialRegisterPassable](TrivialRegisterPassable):
+struct _RegisterPackType[
+    *Ts: ImplicitlyCopyable & Deinitable & RegisterPassable
+](TrivialRegisterPassable) where Ts.all[_is_trivial_register_value]():
     comptime _mlir_type = __mlir_type[`!kgen.struct<`, ~Self.Ts.values, `>`]
 
     var _mlir_value: Self._mlir_type
 
     @inline(.nodebug)
     def __getitem_param__[i: Int](self) -> Self.Ts[i]:
-        """Get the element.
+        """Gets the element.
 
         Parameters:
             i: The element index.
@@ -821,7 +829,9 @@ struct _RegisterPackType[*Ts: TrivialRegisterPassable](TrivialRegisterPassable):
 
 
 @inline(.nodebug)
-def expect[T: TrivialRegisterPassable, //, expected_val: T](val: T) -> T:
+def expect[
+    T: ImplicitlyCopyable & Deinitable & RegisterPassable, //, expected_val: T
+](val: T) -> T where _is_trivial_register_value[T]:
     """Provides information about expected (the most probable) value of `val`,
     which can be used by optimizers.
 

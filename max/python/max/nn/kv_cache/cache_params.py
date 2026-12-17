@@ -27,6 +27,7 @@ from typing import (
     ClassVar,
     Literal,
     Protocol,
+    TypeAlias,
     TypeGuard,
     TypeVar,
     runtime_checkable,
@@ -283,45 +284,35 @@ class KVConnectorType(str, Enum):
     """Identifies which off-device backing store the KV cache uses.
 
     Set on the connector config's ``type`` field to control whether evicted
-    cache pages stay on device only, tier across host and disk, or route
+    cache pages stay on device only, tier across host memory and disk, or route
     through a distributed block store. MAX currently supports only
-    :attr:`null`.
+    :attr:`null`, the default.
     """
 
     null = "null"
     """No off-device backing store. Pages live on device only."""
 
     tiered = "tiered"
-    """Tiers evicted pages across host memory and disk.
+    """Tiers evicted pages across host memory and disk, as an alias for
+    :attr:`rust_tiered`.
 
     MAX currently doesn't support this connector type.
 
-    Requires ``enable_prefix_caching``.
-
-    .. deprecated::
-        A backward-compatible alias for :attr:`rust_tiered`; the Python
-        implementation was removed.
+    .. deprecated:: 26.6
+        Use :attr:`rust_tiered` instead.
     """
 
     rust_tiered = "rust_tiered"
-    """Tiers evicted pages across host memory and disk, backed by the Rust
-    ``kv_tier_connector`` extension.
+    """Tiers evicted pages across host memory and disk.
 
-    MAX currently doesn't support this connector type.
-
-    The only host/disk tiered implementation, and what :attr:`tiered` now
-    resolves to: it runs its copies and disk I/O on Rust threads (no GIL
-    contention) and overlaps onloads with GPU compute via asynchronous
-    transfer handles. Requires ``enable_prefix_caching``. Raises on
-    non-CUDA/HIP devices.
+    MAX currently doesn't support this connector type. If you set it,
+    ``max serve`` fails at startup.
     """
 
     dkv = "dkv"
     """Routes pages through a distributed KV block store.
 
-    MAX currently doesn't support this connector type.
-
-    Requires a ``block_store_endpoint`` on the connector config.
+    Not available in open-source MAX.
     """
 
     @classmethod
@@ -359,7 +350,7 @@ class KVConnectorConfigInterface(Protocol):
 
     @property
     def host_offload_max_gb(self) -> float | None:
-        """Host budget in GiB; ``None`` sizes it from the device pool."""
+        """Host budget in GiB."""
         ...
 
     @property
@@ -399,12 +390,18 @@ class KVConnectorConfigInterface(Protocol):
 
     @property
     def block_store_endpoint(self) -> str | None:
-        """Endpoint for the co-located dKV service."""
+        """Endpoint for the co-located dKV service.
+
+        Not available in open-source MAX.
+        """
         ...
 
     @property
     def sequence_major_striping(self) -> bool:
-        """Whether dKV keeps a sequence's blocks in the same region."""
+        """Whether dKV keeps a sequence's blocks in the same region.
+
+        Not available in open-source MAX.
+        """
         ...
 
 
@@ -1221,6 +1218,52 @@ class PagedKVLeafRegion(KVLeafRegion):
 
 
 @dataclass(frozen=True)
+class CheckpointNone:
+    """A state the engine can publish only where a forward ends.
+
+    To land a checkpoint at a page boundary inside a prompt, the engine cuts
+    the prefill forward there.
+    """
+
+
+@dataclass(frozen=True)
+class CheckpointEmptyAtPageBoundary:
+    """A state that is empty at every page boundary.
+
+    A zeroed page is its checkpoint there, as for an indexer's tail ring
+    that a page boundary flushes, so the engine zeroes the page instead of
+    asking the graph to write it.
+    """
+
+
+@dataclass(frozen=True)
+class CheckpointWritten:
+    """A state the graph writes at page boundaries inside a forward.
+
+    The region takes ``checkpoint_row_ids`` beside its live rows, and its
+    cache takes ``checkpoint_tokens``. Every kernel that runs a prompt row
+    through the state writes each requested checkpoint or traps: a skipped
+    write would publish a stale state.
+    """
+
+    granularity: int
+    """Tokens every checkpoint offset is a multiple of, counted from the
+    row's first token in the forward. The engine refuses to boot when a page
+    is not a multiple of it."""
+
+
+RegionCheckpoint: TypeAlias = (
+    CheckpointNone | CheckpointEmptyAtPageBoundary | CheckpointWritten
+)
+"""What a recurrent state holds at a page boundary inside a forward.
+
+Temporary: the declaration exists only while recurrent-state kernels move
+to writing checkpoints inside the forward. Once every one writes them, it
+goes away with the engine's page-boundary cut.
+"""
+
+
+@dataclass(frozen=True)
 class RecurrentStateRegion:
     """Shape and dtype of one kind of recurrent state, for one pool leaf."""
 
@@ -1236,6 +1279,14 @@ class RecurrentStateRegion:
     invisible to prefix hits, to eviction order and to an external tier, and
     its block does not rotate at a page boundary. Its rows are addressed
     exactly like a published state's, so a kernel reads it the same way.
+    """
+    checkpoint: RegionCheckpoint = CheckpointNone()
+    """What the state holds at a page boundary inside a forward.
+
+    Temporary, as :data:`RegionCheckpoint` says. Within one recurrent group
+    the engine refuses to mix :class:`CheckpointWritten` and
+    :class:`CheckpointNone`, and it refuses a plan where some groups write
+    checkpoints and others do not.
     """
     held_layers: int | None = None
     """As :attr:`KVCacheParams.held_layers`, for this state's layers."""
@@ -1254,6 +1305,21 @@ class RecurrentStateRegion:
     def pool_key(self) -> str:
         """Key the leaf's flat pool view is staged under."""
         return f"{self.leaf_id}/pool"
+
+    @property
+    def writes_checkpoints(self) -> bool:
+        """Whether the graph writes this state inside a forward."""
+        return isinstance(self.checkpoint, CheckpointWritten)
+
+    @property
+    def checkpoint_rows_key(self) -> str:
+        """Key the leaf's in-forward checkpoint rows are staged under."""
+        return f"{self.leaf_id}/checkpoint_rows"
+
+    @property
+    def checkpoint_tokens_key(self) -> str:
+        """Key the in-forward checkpoint offsets are staged under."""
+        return f"{self.leaf_id}/checkpoint_tokens"
 
     @property
     def bytes_per_page(self) -> int:
@@ -1288,6 +1354,9 @@ class RecurrentKVLeafRegion(KVLeafRegion):
     region: RecurrentStateRegion
     """The state region that names this leaf and sizes its rows."""
 
+    checkpoint_slots: int = 0
+    """As :attr:`RecurrentStateParams.checkpoint_slots`."""
+
     def blocks_to_reserve(
         self, num_blocks: int, *, enable_prefix_caching: bool
     ) -> int:
@@ -1308,7 +1377,19 @@ class RecurrentKVLeafRegion(KVLeafRegion):
         row, not by block.
         """
         rows = (self.region.num_layers, batch_size)
-        return {self.region.leaf_id: (rows, DType.uint32)}
+        shapes: dict[str, tuple[tuple[int, ...], DType]] = {
+            self.region.leaf_id: (rows, DType.uint32)
+        }
+        if self.region.writes_checkpoints:
+            shapes[self.region.checkpoint_rows_key] = (
+                (*rows, self.checkpoint_slots),
+                DType.uint32,
+            )
+            shapes[self.region.checkpoint_tokens_key] = (
+                (batch_size, self.checkpoint_slots),
+                DType.int32,
+            )
+        return shapes
 
     def write_staged_inputs(
         self,
@@ -1316,11 +1397,22 @@ class RecurrentKVLeafRegion(KVLeafRegion):
         into: Mapping[str, np.ndarray],
         null_bid: int,
     ) -> None:
-        """Folds each request's block into the rows its layers index."""
+        """Folds each request's block into the rows its layers index.
+
+        This manager schedules no checkpoint inside a forward, so a region
+        that takes them gets every slot unused: offset -1, the null block's
+        rows.
+        """
         live = into[self.region.leaf_id]
         for batch_idx, blocks in enumerate(plans):
             (block,) = blocks
             live[:, batch_idx] = self.region.rows_of(block)
+        if self.region.writes_checkpoints:
+            null_rows = np.asarray(self.region.rows_of(null_bid), np.uint32)
+            into[self.region.checkpoint_rows_key][...] = null_rows[
+                :, None, None
+            ]
+            into[self.region.checkpoint_tokens_key].fill(-1)
 
     def bound_row_copies(
         self, src: int, dst: int
@@ -1788,14 +1880,16 @@ class KVCacheParams(KVCacheParamInterface):
     caching off there."""
 
     replayed_window: bool = False
-    """Whether this window cache is a drafter's, which a prefix hit rebuilds
-    exactly by replaying the target below the hit: the draft's KV at a
-    position is a function of the target's state there. The window never
-    limits a hit. Needs :attr:`window_size` and excludes
+    """Whether this window cache is a drafter's, which the drafter fills from
+    the target's state at each position and reads only from the prompt end
+    on. A prefix hit then needs only the part of the window that ends at the
+    prompt end and lies below the hit, and stops where that part starts when
+    its pages are gone. Needs :attr:`window_size` and excludes
     :attr:`request_private`.
 
-    A pipeline artifact records it for the Mach engine. MAX's own KV manager
-    shares every window's pages."""
+    A pipeline artifact records it for the Mach engine: the speculative
+    decoding pipeline sets it on a block draft's window caches when it
+    exports. MAX's own KV manager shares every window's pages."""
 
     v_head_dim: int | None = None
     """Dimensionality of each value head.
@@ -3485,6 +3579,11 @@ class RecurrentStateParams(CacheLeafParamInterface):
     speculative_method: SpeculativeMethod | None = None
     num_draft_tokens: int = 0
     """Read only from the leaf a tree takes its pool configuration off."""
+    checkpoint_slots: int = 0
+    """Checkpoints a forward writes per row at most, into the regions whose
+    checkpoint is :class:`CheckpointWritten`: the last dimension of
+    ``checkpoint_tokens`` and ``checkpoint_row_ids``. Nonzero exactly when
+    a region is written. Temporary, as :data:`RegionCheckpoint` says."""
 
     def __post_init__(self) -> None:
         if not self.regions:
@@ -3493,6 +3592,20 @@ class RecurrentStateParams(CacheLeafParamInterface):
         if len(set(leaf_ids)) != len(leaf_ids):
             raise ValueError(f"Region leaf ids must be unique, got: {leaf_ids}")
         self.regions = tuple(self.regions)
+        written = any(region.writes_checkpoints for region in self.regions)
+        if written != (self.checkpoint_slots > 0):
+            raise ValueError(
+                f"{self.checkpoint_slots} checkpoint slots, but"
+                f" {'a' if written else 'no'} region writes checkpoints"
+            )
+        for region in self.regions:
+            if region.scratch and not isinstance(
+                region.checkpoint, CheckpointNone
+            ):
+                raise ValueError(
+                    f"scratch region {region.leaf_id!r} is never published,"
+                    f" so it declares no checkpoint, got {region.checkpoint}"
+                )
 
     @property
     def n_devices(self) -> int:
@@ -3621,11 +3734,17 @@ class RecurrentStateParams(CacheLeafParamInterface):
             pool_shape: list[str | int] = [region.rows_dim]
             pool_shape.extend(region.row_shape)
             rows_shape: list[str | int] = [region.num_layers, batch_dim]
+            checkpoint_shape = [*rows_shape, self.checkpoint_slots]
             return RecurrentLeafInputs(
                 pool=BufferType(region.dtype, shape=pool_shape, device=device),
                 live_row_ids=TensorType(
                     DType.uint32, shape=rows_shape, device=device
                 ),
+                checkpoint_row_ids=TensorType(
+                    DType.uint32, shape=checkpoint_shape, device=device
+                )
+                if region.writes_checkpoints
+                else None,
             )
 
         per_device: list[
@@ -3640,6 +3759,13 @@ class RecurrentStateParams(CacheLeafParamInterface):
                             leaf(region, device, batch_dim)
                             for region in self.regions
                         ),
+                        checkpoint_tokens=TensorType(
+                            DType.int32,
+                            shape=[batch_dim, self.checkpoint_slots],
+                            device=device,
+                        )
+                        if self.checkpoint_slots
+                        else None,
                     )
                 )
         return tuple(per_device)
@@ -3677,25 +3803,36 @@ class RecurrentStateParams(CacheLeafParamInterface):
         for replica_idx, assignment in enumerate(assignments):
             for staged in assignment.staged_by_device:
                 leaves: list[RecurrentLeafInputs[Buffer, Buffer]] = []
+                tokens: Buffer | None = None
                 for region in self.regions:
-                    missing = [
-                        key
-                        for key in (region.leaf_id, region.pool_key)
-                        if key not in staged
-                    ]
+                    keys = [region.leaf_id, region.pool_key]
+                    if region.writes_checkpoints:
+                        keys += [
+                            region.checkpoint_rows_key,
+                            region.checkpoint_tokens_key,
+                        ]
+                    missing = [key for key in keys if key not in staged]
                     if missing:
                         raise ValueError(
                             f"Replica {replica_idx} staged no {missing} for"
                             f" state leaf {region.leaf_id!r}"
                         )
+                    checkpoint_rows = None
+                    if region.writes_checkpoints:
+                        checkpoint_rows = staged[region.checkpoint_rows_key]
+                        if tokens is None:
+                            tokens = staged[region.checkpoint_tokens_key]
                     leaves.append(
                         RecurrentLeafInputs(
                             pool=staged[region.pool_key],
                             live_row_ids=staged[region.leaf_id],
+                            checkpoint_row_ids=checkpoint_rows,
                         )
                     )
                 inputs.append(
-                    RecurrentStateInputsPerDevice(leaves=tuple(leaves))
+                    RecurrentStateInputsPerDevice(
+                        leaves=tuple(leaves), checkpoint_tokens=tokens
+                    )
                 )
         return tuple(inputs)
 
@@ -3732,6 +3869,7 @@ class RecurrentStateParams(CacheLeafParamInterface):
                 group_id=group_id,
                 bytes_per_page=region.bytes_per_page,
                 region=region,
+                checkpoint_slots=self.checkpoint_slots,
             )
 
         return {region.leaf_id: leaf(region) for region in self.regions}

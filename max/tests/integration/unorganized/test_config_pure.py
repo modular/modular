@@ -42,7 +42,6 @@ from max.pipelines.lib.config.config import (
     _resolve_default_structured_output_backend,
     _resolve_default_tool_parser,
     _resolve_overlap_and_device_graph_capture,
-    _resolve_spec_decode_mixed_batches,
     _validate_kv_cache_format,
 )
 from max.pipelines.lib.config.model_config import (
@@ -73,7 +72,6 @@ def _serve_optimization_arch(
     *,
     supports_overlap_scheduler: bool = True,
     supports_device_graph_capture: bool = True,
-    supports_spec_decode_mixed_batches: bool = False,
     task: PipelineTask = PipelineTask.TEXT_GENERATION,
 ) -> SimpleNamespace:
     """Minimal architecture stub for serve-optimization resolution tests."""
@@ -82,7 +80,6 @@ def _serve_optimization_arch(
         task=task,
         supports_overlap_scheduler=supports_overlap_scheduler,
         supports_device_graph_capture=supports_device_graph_capture,
-        supports_spec_decode_mixed_batches=supports_spec_decode_mixed_batches,
     )
 
 
@@ -419,12 +416,8 @@ class TestToolCallPolicy:
 
 
 class TestSpeculativeArchitectureOverride:
-    """Tests for ``_apply_speculative_target_architecture``.
-
-    The override must rewrite ``model.huggingface_config.architectures[0]`` to
-    the unified spec-decode target arch. The registry applies it *before*
-    resolving ``arch`` so memory estimation / scheduler / parser resolution all
-    see the overridden arch (regression guard for #88511).
+    """Tests for ``_apply_speculative_target_architecture``, which leaves
+    ``model.huggingface_config.architectures[0]`` as the checkpoint names it.
     """
 
     @staticmethod
@@ -515,28 +508,6 @@ class TestSpeculativeArchitectureOverride:
                 "NemotronHForCausalLM", draft_arch=draft_arch
             )
             assert self._resolved_arch(cfg) == "NemotronHForCausalLM"
-
-    def test_minimax_m3_dspark(self) -> None:
-        cfg = self._make_config(
-            "MiniMaxM3SparseForConditionalGeneration",
-            is_dspark=True,
-            draft_arch="DSparkMiniMaxDraftModel",
-        )
-        assert (
-            self._resolved_arch(cfg)
-            == "UnifiedDSparkMiniMaxM3SparseForConditionalGeneration"
-        )
-
-    def test_minimax_m3_dspark_rejects_other_methods(self) -> None:
-        """The DSpark graph only runs a DSpark draft step."""
-        for kwargs in ({}, {"is_dflash": True}, {"is_dflash2": True}):
-            cfg = self._make_config(
-                "MiniMaxM3SparseForConditionalGeneration",
-                draft_arch="DSparkMiniMaxDraftModel",
-                **kwargs,
-            )
-            with pytest.raises(ValueError, match="dspark"):
-                self._resolved_arch(cfg)
 
     def test_no_speculative_is_noop(self) -> None:
         cfg = self._make_config(
@@ -663,6 +634,48 @@ class TestDraftModelDefaultsInheritance:
 
         # quantization_encoding should NOT be inherited
         assert "quantization_encoding" not in draft_kwargs
+
+    @mock_hf_repo_access
+    def test_draft_subfolder_reads_from_target_model_path(self) -> None:
+        """A draft subfolder without a draft model path uses the target's."""
+        args = PipelineArgs.from_flat_kwargs(
+            model_path="test/model", draft_subfolder="draft"
+        )
+
+        assert args.draft_model is not None
+        assert args.draft_model.model_path == "test/model"
+        assert args.draft_model.subfolder == "draft"
+
+    @mock_hf_repo_access
+    def test_draft_subfolder_keeps_explicit_draft_model_path(self) -> None:
+        """An explicit draft model path wins over the target's."""
+        args = PipelineArgs.from_flat_kwargs(
+            model_path="test/model",
+            draft_model_path="test/draft",
+            draft_subfolder="draft",
+        )
+
+        assert args.draft_model is not None
+        assert args.draft_model.model_path == "test/draft"
+        assert args.draft_model.subfolder == "draft"
+
+    @mock_hf_repo_access
+    def test_draft_model_section_subfolder_reads_from_target_model_path(
+        self,
+    ) -> None:
+        """A config file's draft_model section can name only a subfolder."""
+        args = PipelineArgs.from_flat_kwargs(
+            model_path="test/model", draft_model={"subfolder": "draft"}
+        )
+
+        assert args.draft_model is not None
+        assert args.draft_model.model_path == "test/model"
+        assert args.draft_model.subfolder == "draft"
+
+    def test_draft_subfolder_without_any_model_path_raises(self) -> None:
+        """A draft subfolder with no model path to read it from is an error."""
+        with pytest.raises(ValueError, match="needs a model path"):
+            PipelineArgs._inherit_draft_model_path({"subfolder": "draft"}, None)
 
 
 class TestDraftModelQuantizationEncoding:
@@ -1531,50 +1544,6 @@ def test_validate_and_resolve_overlap_scheduler__auto_enable_device_graph_captur
     assert device_graph_capture is expected_device_graph_capture
     if expected_device_graph_capture:
         assert enable_overlap_scheduler is True
-
-
-@pytest.mark.parametrize(
-    (
-        "requested",
-        "user_in_flight",
-        "supported",
-        "expected_mixed",
-        "expected_in_flight",
-    ),
-    [
-        (False, False, True, False, False),
-        (False, True, True, False, True),
-        (True, False, True, True, True),
-        (True, True, True, True, True),
-        (True, False, False, False, True),
-        (True, True, False, False, True),
-    ],
-)
-def test_resolve_spec_decode_mixed_batches(
-    requested: bool,
-    user_in_flight: bool,
-    supported: bool,
-    expected_mixed: bool,
-    expected_in_flight: bool,
-) -> None:
-    """Requesting mixed batches turns in-flight batching on either way.
-
-    An architecture that cannot commit per row loses draft verification but
-    still gets the in-flight batching the flag implies, so the resolved pair
-    is the effective one and nothing downstream has to re-derive it.
-    """
-    runtime = PipelineRuntimeConfig(
-        enable_spec_decode_mixed_batches=requested,
-        enable_in_flight_batching=user_in_flight,
-    )
-    arch = _serve_optimization_arch(
-        "test-arch", supports_spec_decode_mixed_batches=supported
-    )
-
-    mixed, in_flight = _resolve_spec_decode_mixed_batches(runtime, arch)
-
-    assert mixed is expected_mixed
-    assert in_flight is expected_in_flight
 
 
 @mock_pipeline_config_resolve

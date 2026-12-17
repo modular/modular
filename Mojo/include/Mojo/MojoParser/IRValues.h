@@ -469,11 +469,13 @@ public:
   FnTypeGeneratorType getPartialSignature() const;
   /// Resolves the partial signature of a lambda with no contextual type by
   /// filling each unresolved entry with its default with the given result type.
+  /// A lambda with no written effects raises `bodyErrorType`, or does not raise
+  /// when that is null.
   ///
   /// NOTE:This function assumes that all parameters/arguments types are fully
   /// specified in the lambda expression, it returns nullptr if not.
-  FnTypeGeneratorType finalizeWithoutCtxSig(IREmitter &emitter,
-                                            Type resultType) const;
+  FnTypeGeneratorType finalizeWithoutCtxSig(IREmitter &emitter, Type resultType,
+                                            ASTType bodyErrorType = {}) const;
 
   ArrayRef<ParsedArgument> getParams() const;
   ArrayRef<ParsedArgument> getArgs() const;

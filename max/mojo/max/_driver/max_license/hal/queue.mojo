@@ -153,8 +153,9 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         host and device.
 
         The MAX plugin's `ArgPacker` packs the arguments and its `enqueue`
-        launches them. The default `enqueue` takes grid/block configs whose
-        dimensions are all in `[1, Int32.max]`; a plugin's own `enqueue`
+        launches them. Converting the config for the plugin raises for a grid
+        or block dimension outside `[1, Int32.max]` or a near-compute
+        scratchpad usage outside `[0, UInt32.max]`; a plugin's `enqueue`
         decides what else it takes, and a config it can't launch fails to
         compile. A grid/block config that can hold constant memory mappings
         is a compile-time error too, since they don't reach the launch, and
@@ -178,7 +179,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 caller's location by default.
 
         Raises:
-            If an argument can't be packed or the launch fails.
+            If a launch dimension or the scratchpad usage is out of range, an
+            argument can't be packed, or the launch fails.
         """
         comptime assert Ts.length == declared_arg_types.length, String(
             "the kernel takes ",
@@ -351,7 +353,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
     ) raises HALError:
         """
-        Enqueue an execution of the passed function as a kernel on this queue.
+        Enqueues an execution of the passed function as a kernel on this queue.
 
         Totally ordered with respect to other operations within this queue
         if backed by a stream.
@@ -383,7 +385,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         args: UntypedKernelArgsSpan,
     ) raises HALError:
         """
-        Enqueue an execution of the passed function as a kernel on this queue.
+        Enqueues an execution of the passed function as a kernel on this queue.
 
         Totally ordered with respect to other operations within this queue
         if backed by a stream.
@@ -517,7 +519,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         value: UInt8,
     ) raises HALError:
         """
-        Set every byte of `dst` to `value`. Enqueues on this queue. Sets
+        Sets every byte of `dst` to `value`. Enqueues on this queue. Sets
         `dst.byte_size` bytes.
         """
         if dst.byte_size() == 0:
@@ -531,7 +533,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         value_size: UInt64,
     ) raises HALError:
         """
-        Fill `dst` with a repeated `value_size`-byte `value`. Enqueues on this
+        Fills `dst` with a repeated `value_size`-byte `value`. Enqueues on this
         queue. Fills `dst.byte_size` bytes. `value_size` must be one of 1, 2, 4,
         or 8; a `value_size` of 1 is equivalent to `set_memory`.
         """

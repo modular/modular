@@ -11,35 +11,45 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.ffi import c_char, external_call
+from std.ffi import CStringSpan, external_call
+from std.testing._ffi import CField, CStruct
 
-from .pwd import Passwd
+from .pwd import Passwd, _string_or_empty
 
-comptime uid_t = Int32
-comptime gid_t = Int32
-comptime char = Pointer[c_char, MutUntrackedOrigin]
+comptime uid_t = UInt32
+comptime gid_t = UInt32
 
 
-struct _CPasswd(TrivialRegisterPassable):
-    var pw_name: char
-    var pw_passwd: char
+@__annotation(CStruct(rename="passwd"))
+struct _CPasswd(ImplicitlyCopyable, RegisterPassable):
+    @__annotation(CField(c_type="char *"))
+    var pw_name: Optional[CStringSpan[ImmUntrackedOrigin]]
+
+    @__annotation(CField(c_type="char *"))
+    var pw_passwd: Optional[CStringSpan[ImmUntrackedOrigin]]
     var pw_uid: uid_t
     var pw_gid: gid_t
-    var pw_gecos: char
-    var pw_dir: char
-    var pw_shell: char
+
+    @__annotation(CField(c_type="char *"))
+    var pw_gecos: Optional[CStringSpan[ImmUntrackedOrigin]]
+
+    @__annotation(CField(c_type="char *"))
+    var pw_dir: Optional[CStringSpan[ImmUntrackedOrigin]]
+
+    @__annotation(CField(c_type="char *"))
+    var pw_shell: Optional[CStringSpan[ImmUntrackedOrigin]]
 
 
 def _build_pw_struct(passwd_ptr: ImmPointer[_CPasswd, _]) -> Passwd:
     var c_pwuid = passwd_ptr[]
     return Passwd(
-        pw_name=String(unsafe_from_utf8_ptr=c_pwuid.pw_name),
-        pw_passwd=String(unsafe_from_utf8_ptr=c_pwuid.pw_passwd),
+        pw_name=_string_or_empty(c_pwuid.pw_name),
+        pw_passwd=_string_or_empty(c_pwuid.pw_passwd),
         pw_uid=Int(c_pwuid.pw_uid),
         pw_gid=Int(c_pwuid.pw_gid),
-        pw_gecos=String(unsafe_from_utf8_ptr=c_pwuid.pw_gecos),
-        pw_dir=String(unsafe_from_utf8_ptr=c_pwuid.pw_dir),
-        pw_shell=String(unsafe_from_utf8_ptr=c_pwuid.pw_shell),
+        pw_gecos=_string_or_empty(c_pwuid.pw_gecos),
+        pw_dir=_string_or_empty(c_pwuid.pw_dir),
+        pw_shell=_string_or_empty(c_pwuid.pw_shell),
     )
 
 

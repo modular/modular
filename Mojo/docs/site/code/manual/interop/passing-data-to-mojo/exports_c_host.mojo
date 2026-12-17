@@ -32,6 +32,9 @@
 #      the zero byte                                         -> greet
 #   5. An export calls a C callback with the caller's context, which comes
 #      back unchanged                                        -> integrate_sin
+#   6. data-types.mdx: exported functions return structs with floating-point
+#      `Array` fields by value, and a union passed by value arrives intact
+#                                           -> floats, doubles, union
 #
 # Not tested:
 #   - The C++ (`unique_ptr`, `std::vector`) and Rust callers: they make the
@@ -43,7 +46,7 @@
 # COM:   takes a literal path, so the extension is cosmetic.
 # RUN: mkdir -p %t.dir
 # RUN: %mojo-build %s -o %t.dir/libexports.dylib --emit shared-lib
-# RUN: $(dirname %s)/c_host %t.dir/libexports.dylib | FileCheck %s
+# RUN: %S/c_host %t.dir/libexports.dylib | FileCheck %s
 
 # CHECK: stats mean = 3.0000
 # CHECK-NEXT: distance = 5.0000
@@ -57,6 +60,9 @@
 # CHECK-NEXT: 75%
 # CHECK-NEXT: 100%
 # CHECK-NEXT: area = 2.0523, calls = 4
+# CHECK-NEXT: floats = 1.0 1.5 2.0 2.5
+# CHECK-NEXT: doubles = 3.0 6.0
+# CHECK-NEXT: union = 2.5
 
 from std.ffi import (
     CStringSpan,
@@ -90,13 +96,14 @@ def stats_new() abi(.c) -> Handle:
 
 
 @export("stats_free")
+# `mojo format` reflows this call; keep the page's form.
+# fmt: off
 def stats_free(handle: Handle) abi(.c):
-    dealloc(
-        Allocation(
-            unsafe_owned_ptr=handle.unsafe_bitcast[Stats](),
-            layout=Layout[Stats].single(),
-        )
-    )
+    dealloc(Allocation(
+        unsafe_owned_ptr=handle.unsafe_bitcast[Stats](),
+        layout=Layout[Stats].single(),
+    ))
+# fmt: on
 
 
 # end-handles
@@ -139,14 +146,14 @@ def point_order(a: Point, b: Point) abi(.c) -> Float64:
 # `Array` isn't `RegisterPassable`, so neither is `Label`, and it still
 # crosses by value.
 @fieldwise_init
-struct Label(Movable):
+struct Label:
     var id: c_int
     var name: Array[c_char, 16]
 
 
 @export("label_id_plus_length")
 def label_id_plus_length(label: Label) abi(.c) -> c_int:
-    var length = Int(external_call["strlen", c_size_t](label.name.unsafe_ptr()))
+    var length = Int(external_call["strlen", c_size_t](label.name.ptr()))
     return label.id * 100 + c_int(length)
 
 
@@ -228,3 +235,42 @@ def integrate_sin(
 
 
 # end-callbacks
+
+
+# --- C ABI checks for data-types.mdx (not page blocks) ---
+
+from std.ffi import UnsafeUnion, c_double
+
+
+@fieldwise_init
+struct Floats:  # struct { float values[4]; }
+    var values: Array[Float32, 4]
+
+
+@export("make_floats")
+def make_floats(start: Float32) abi(.c) -> Floats:
+    var values = Array[Float32, 4](fill=0)
+    for index in range(4):
+        values[index] = start + Float32(index) * 0.5
+    return Floats(values=values^)
+
+
+@fieldwise_init
+struct Doubles:  # struct { double values[2]; }
+    var values: Array[Float64, 2]
+
+
+@export("make_doubles")
+def make_doubles(start: Float64) abi(.c) -> Doubles:
+    var values = Array[Float64, 2](fill=0)
+    values[0] = start
+    values[1] = start * 2
+    return Doubles(values=values^)
+
+
+comptime Number = UnsafeUnion[c_int, c_double]  # union { int i; double d; }
+
+
+@export("union_double")
+def union_double(number: Number) abi(.c) -> c_double:
+    return number.unsafe_get[c_double]()

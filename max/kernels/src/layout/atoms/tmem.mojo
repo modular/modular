@@ -52,7 +52,9 @@ from layout.atoms import (
     registers_map,
     StoreAtom,
     same_engine,
+    _log2,
 )
+from layout.atoms.engine_ids import ENGINE_TCGEN05_LD, ENGINE_TCGEN05_ST
 from layout.bit_layout import BitLayout, bits
 from layout.tensor_engine import TensorEngine
 from layout.layout import TensorLayout
@@ -60,14 +62,8 @@ from layout.tmem_engine import TMemEngine
 
 from max.gpu.compute.arch.tcgen05 import tcgen05_load_wait, tcgen05_store_wait
 
-from std.bit import count_trailing_zeros
-
 comptime _WARP_LANE_BITS = 5
 comptime _MAX_ASYNC_COLS = 64
-
-
-def _log2(n: Int) -> Int:
-    return Int(count_trailing_zeros(UInt64(n)))
 
 
 def tmem_32x32b_map(cols: Int) -> OperandMap:
@@ -148,6 +144,9 @@ struct Tcgen05LdEngine(HasCount):
     """The unit that runs `tcgen05.ld`. Its loads complete out of order, and
     only the issuing thread waits on them."""
 
+    comptime ID = ENGINE_TCGEN05_LD
+    """This engine's id in the atom catalogs' rows."""
+
     comptime in_order = False
     """Loads may complete in any order."""
 
@@ -158,6 +157,9 @@ struct Tcgen05LdEngine(HasCount):
 struct Tcgen05StEngine(HasCount):
     """The unit that runs `tcgen05.st`. Its stores complete out of order,
     and only the issuing thread waits on them."""
+
+    comptime ID = ENGINE_TCGEN05_ST
+    """This engine's id in the atom catalogs' rows."""
 
     comptime in_order = False
     """Stores may complete in any order."""

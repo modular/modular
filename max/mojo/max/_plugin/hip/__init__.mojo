@@ -25,7 +25,7 @@ from max.gpu.sync.sync import (
 )
 
 from .._shuffle import shuffle_words
-from .._trait import MaxPlugin, MaxPluginHooks, _check_dims_in_range
+from .._trait import MaxPlugin, MaxPluginHooks
 from max._driver.max_license.hal.extensions.hip import HIPHALExtensions
 from max._driver.max_license.hal.execution_config.gpu_execution_config import (
     GPUExecutionConfiguration,
@@ -121,13 +121,7 @@ struct HipMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
         args: Args,
         execution_config: Self.ExecutionConfigType,
     ) raises HALError:
-        """Launches `func` as a grid/block kernel.
-
-        A launch whose grid or block has a component outside
-        `[1, Int32.max]` raises.
-        """
-        _check_dims_in_range(execution_config.get_grid_dim(), "grid_dim")
-        _check_dims_in_range(execution_config.get_block_dim(), "block_dim")
+        """Launches `func` as a grid/block kernel."""
         var slots = args.slots()
         queue.execute_grid_block(
             func,
