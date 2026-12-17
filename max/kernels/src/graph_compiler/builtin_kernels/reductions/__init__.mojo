@@ -531,7 +531,18 @@ struct ReduceGroupNorm:
         )
 
 
-@extensibility.register("mo.composite.rms_norm_residual_add")
+# Names the GPU APIs rather than using `ACCELERATOR`, which also matches
+# accelerators that have no kernel for this op.
+comptime _CPU_OR_GPU = (
+    extensibility.CPU
+    | extensibility.CUDA
+    | extensibility.HIP
+    | extensibility.METAL
+)
+"""Holds for CPUs and GPUs, the only devices `RMSNormResidualAdd` handles."""
+
+
+@extensibility.register("mo.composite.rms_norm_residual_add", _CPU_OR_GPU)
 struct RMSNormResidualAdd:
     """Fused single-norm residual-add + RMSNorm.
 
