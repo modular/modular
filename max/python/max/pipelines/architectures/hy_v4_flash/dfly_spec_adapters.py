@@ -70,6 +70,7 @@ from max.pipelines.speculative.driver import (
 )
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
+    always_takes_prefill_rows,
 )
 from max.pipelines.speculative.spec_target import (
     TapBlockTarget,
@@ -412,4 +413,5 @@ ADAPTER = TargetAdapter(
     trailing_input_tree=trailing_input_tree,
     trailing_buffers=trailing_buffers,
     extra=extra,
+    verify_takes_prefill_rows=always_takes_prefill_rows,
 )

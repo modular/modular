@@ -131,6 +131,18 @@ and serve as without it, `--no-overlap` included. The artifact records a block
 proposer at K = 5: every verify step checks five drafts in six rows, and the
 scheduler reserves the block's six positions past them.
 
+Mixed verify is opt-in: add `--enable-in-flight-batching`. At TP4 the decode
+rows verify their drafts in the same step as a prompt chunk, with overlap off as
+the Engram lookback requires
+([mixed verify](../speculative-decoding.md#in-flight-batching--spec)). Boot
+refuses the flag, overlap or not, on an artifact whose `engine_config` does not
+record `verify_takes_prefill_rows`: re-export it to a new `--output`, or with
+`--overwrite`, before adding the flag. Without the flag, such an artifact
+serves as before. The export's 8,192-token batch context cap also counts the
+decode rows' context before a prompt chunk joins, so with the flag on prompts
+wait longer to start: on the 1k agentic load at 10 concurrent requests, TTFT
+p50 rises from 55 ms to 4.1 s.
+
 At TP4 on four B200s, with the serve smoke test's export (8,192 tokens, batch
 64, 4,096 batch input tokens) and capture on:
 
