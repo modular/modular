@@ -16,6 +16,7 @@
 
 #include "Mojo/Interpreter/InterpreterState.h"
 #include "mlir/IR/OpDefinition.h"
+#include <limits>
 
 namespace M {
 
@@ -87,9 +88,13 @@ public:
 /// the costs of directly interpreting the IR.
 class BytecodeInterpreter : public InterpreterState {
 public:
-  /// Initialize the interpreter with a target and a bytecode compiler instance.
-  BytecodeInterpreter(TargetInfoAttr target, BytecodeCompiler *bcCompiler)
+  /// Initialize the interpreter with a target, a bytecode compiler instance and
+  /// the maximum call depth. Pass 0 for no limit.
+  BytecodeInterpreter(TargetInfoAttr target, BytecodeCompiler *bcCompiler,
+                      unsigned maxDepth)
       : InterpreterState(target), bcCompiler(bcCompiler),
+        maxDepth(maxDepth == 0 ? std::numeric_limits<unsigned>::max()
+                               : maxDepth),
         // Aggressively reserve memory to reduce memory pressure.
         operands(/*initialSize=*/32) {
     stack.reserve(256);
@@ -139,6 +144,9 @@ private:
 
   /// The bytecode compiler instance to use.
   BytecodeCompiler *bcCompiler;
+
+  /// The maximum number of nested calls.
+  unsigned maxDepth;
 
   /// These are the stack frames kept by the interpreter.
   SoftPopStack<StackFrame> stack;

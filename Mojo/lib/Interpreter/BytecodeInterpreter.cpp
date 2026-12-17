@@ -344,6 +344,14 @@ FunctionIRBytecode::compile(Region &entry, TargetInfoAttr target) {
 ErrorTreeOrSuccess
 BytecodeInterpreter::callFunctionBody(Region &body,
                                       ArrayRef<Attribute> arguments) {
+  if (LLVM_UNLIKELY(stack.size() > maxDepth)) {
+    return ErrorTree(body.getLoc(),
+                     "interpreter is " + Twine(maxDepth + 1) +
+                         " levels deep - infinite recursion? If the recursion "
+                         "is intended, raise the limit with "
+                         "--elaboration-max-depth");
+  }
+
   if constexpr (KGEN::kIsTracingEnabled) {
     KGEN::InterpreterProfilerEntry::createAndPush(
         "Interpret", [&]() -> std::string {

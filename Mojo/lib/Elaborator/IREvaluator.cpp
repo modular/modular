@@ -624,7 +624,8 @@ ImplNodeBase *IREvaluator::getParentNode() { return parent; }
 IREvaluator::IREvaluator(Elaborator &elaborator, ImplNode *parent)
     : IREvaluatorContext(elaborator.env, elaborator.getTarget().getContext(),
                          this),
-      BytecodeInterpreter(elaborator.getTarget(), &elaborator),
+      BytecodeInterpreter(elaborator.getTarget(), &elaborator,
+                          elaborator.getOptions().maxDepth),
       elaborator(&elaborator), parent(parent) {
   evaluator.setEvaluationContext(this);
 }
@@ -632,7 +633,8 @@ IREvaluator::IREvaluator(Elaborator &elaborator, ImplNode *parent)
 IREvaluator::IREvaluator(const IREvaluator &other)
     : IREvaluatorContext(other.elaborator->env, other.getTarget().getContext(),
                          this),
-      BytecodeInterpreter(other.getTarget(), other.elaborator),
+      BytecodeInterpreter(other.getTarget(), other.elaborator,
+                          other.elaborator->getOptions().maxDepth),
       evaluator(other.evaluator), elaborator(other.elaborator),
       parent(other.parent) {
   evaluator.setEvaluationContext(this);

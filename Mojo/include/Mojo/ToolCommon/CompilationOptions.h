@@ -126,7 +126,7 @@ public:
       std::string targetAccelerator = "", int elaborationErrorLimit = 20,
       bool elaborationErrorIncludePrelude = false,
       ErrorVerboseLevel elaborationErrorVerbose = kSimpleParams,
-      unsigned elaborationMaxDepth = std::numeric_limits<unsigned>::max(),
+      unsigned elaborationMaxDepth = 100'000,
       DebugInfoLanguage debugInfoLanguage = kLangMojo);
 
   /// Return the corresponding codegen optimization level for the current option
@@ -224,7 +224,9 @@ public:
 
   ErrorVerboseLevel elaborationErrorVerbose = kSimpleParams;
 
-  unsigned elaborationMaxDepth = std::numeric_limits<unsigned>::max();
+  /// Maximum depth for elaborator instantiations and interpreter call stacks.
+  /// 0 means no limit (the default before this option was added).
+  unsigned elaborationMaxDepth = 100'000;
 
   bool elaborationStats = false;
 
