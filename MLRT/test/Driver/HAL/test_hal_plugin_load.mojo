@@ -19,6 +19,7 @@ process covers every case.
 
 from std.ffi import OwnedDLHandle
 from std.os import getenv, setenv, unsetenv
+from std.sys import CompilationTarget
 from max._driver import Driver
 from max._driver.max_license.hal.extensions.completion_flag import (
     RawPluginCompletionFlag,
@@ -290,7 +291,7 @@ def _open_with_required_groups(
     _ = setenv("MODULAR_DRIVER_REQUIRED_GROUPS", spec)
     var error: Optional[HALError] = None
     try:
-        _ = driver.get_device[Int64(0)]()
+        _ = driver.get_device[Int64(0), CompilationTarget._unknown()]()
     except e:
         error = e^
     _ = unsetenv("MODULAR_DRIVER_REQUIRED_GROUPS")

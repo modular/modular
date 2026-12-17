@@ -260,26 +260,6 @@ struct AcceleratorArchitectureFamily(TrivialRegisterPassable):
 
 
 # ===-----------------------------------------------------------------------===#
-# no_gpu
-# ===-----------------------------------------------------------------------===#
-
-comptime no_gpu = GPUInfo(
-    name="NoGPU",
-    api="none",
-    arch_name="no_gpu",
-    compute=0,
-    version="",
-    sm_count=0,
-    warp_size=0,
-    threads_per_multiprocessor=0,
-    shared_memory_per_multiprocessor=0,
-    max_registers_per_block=0,
-    max_thread_block_size=0,
-)
-"""Placeholder for when no GPU is available."""
-
-
-# ===-----------------------------------------------------------------------===#
 # GPUInfo
 # ===-----------------------------------------------------------------------===#
 
@@ -300,7 +280,7 @@ struct GPUInfo(Copyable, Equatable, Movable, RegisterPassable, Writable):
     """The graphics/compute API the GPU is programmed through.
 
     Each vendor has its own API, so this also identifies the vendor: `"cuda"`
-    for NVIDIA, `"hip"` for AMD, `"metal"` for Apple, and `"none"` for `no_gpu`.
+    for NVIDIA, `"hip"` for AMD, and `"metal"` for Apple.
     A stdlib plugin contributes its own name for hardware the stdlib has no
     built-in knowledge of. Comparisons must use these exact spellings.
     """

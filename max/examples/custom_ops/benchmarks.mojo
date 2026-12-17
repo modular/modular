@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.random import rand
-from std.sys import argv
+from std.sys import CompilationTarget, argv
 
 from std.benchmark import (
     Bench,
@@ -25,10 +25,21 @@ from std.bit import log2_floor
 from std.math import isclose
 from max.benchmark import bencher_iter_custom
 from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
+from max.gpu.host.info import try_default_accelerator_succeeds
 from kernels.matrix_multiplication import MatrixMultiplication
 from kernels.tensor_core_mma import TensorCoreMMA
 from kernels.top_k import TopK
 from layout import TileTensor, row_major
+
+# A build with no accelerator benchmarks only the CPU path, so it takes the
+# unknown target, whose GPU queries are all false.
+comptime _TARGET = CompilationTarget[
+    _mlir_value=(
+        default_accelerator()
+        ._mlir_value if try_default_accelerator_succeeds() else CompilationTarget._unknown()
+        ._mlir_value
+    )
+]()
 
 
 def random_buffer[
@@ -90,7 +101,7 @@ def top_k() raises:
 
     b.bench_function(top_k_cpu, BenchId("top_k_custom", "cpu"), metrics)
 
-    comptime if default_accelerator().is_nvidia_gpu():
+    comptime if _TARGET.is_nvidia_gpu():
         var gpu_ctx = DeviceContext()
 
         var out_vals_dev_buf = random_buffer[val_dtype](gpu_ctx, els)
@@ -163,7 +174,7 @@ def matmul() raises:
         ThroughputMeasure(BenchMetric.elements, M * N),
     ]
 
-    comptime target = default_accelerator()
+    comptime target = _TARGET
 
     comptime if (
         target.is_amd_gpu() or target.is_apple_gpu() or target.is_nvidia_gpu()
@@ -216,7 +227,7 @@ def matmul() raises:
     print(bench)
 
 
-def _is_amd_cdna(target: type_of(default_accelerator())) -> Bool:
+def _is_amd_cdna(target: CompilationTarget) -> Bool:
     # The same list as `_is_amd_cdna()` in `std.sys.info`. RDNA GPUs have no
     # MFMA instructions, so TensorCore's loads and `mma()` don't compile there.
     return (
@@ -227,7 +238,7 @@ def _is_amd_cdna(target: type_of(default_accelerator())) -> Bool:
     )
 
 
-def _supports_tensor_cores(target: type_of(default_accelerator())) -> Bool:
+def _supports_tensor_cores(target: CompilationTarget) -> Bool:
     return target.is_nvidia_gpu() or _is_amd_cdna(target)
 
 
@@ -254,7 +265,7 @@ def tensor_core_mma() raises:
         bench.config.num_repetitions = 1
 
     # TODO: Add NVIDIA GPU support
-    comptime if _is_amd_cdna(default_accelerator()):
+    comptime if _is_amd_cdna(_TARGET):
         var gpu_ctx = DeviceContext()
         var a_dev_buf = random_buffer[dtype](gpu_ctx, M * K)
         var b_dev_buf = random_buffer[dtype](gpu_ctx, K * N)

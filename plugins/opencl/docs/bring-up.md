@@ -240,9 +240,9 @@ on each device.
 ## Registration overlays
 
 As in the template. `TARGETS` in `max/mojo/max/_plugin/_overlay.mojo`
-appends `OpenCLTargetCollection` after the base collections, with
-`DefaultTargets` first. `MAX_PLUGINS` keeps its base value, because each target
-carries its MAX plugin in its payload.
+appends `OpenCLTargetCollection` after the base collections. `MAX_PLUGINS`
+keeps its base value, because each target carries its MAX plugin in its
+payload.
 
 ## Hardware tests
 

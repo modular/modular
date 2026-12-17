@@ -655,9 +655,7 @@ matches it, so a missing or duplicate entry fails (`_LookupTargetAccelerator` in
 driver reads them from your MAX hooks.
 
 The plugin's copy replaces the base file; it does not extend it. Keep every
-base entry, add yours, and update the copy when the base file changes. Keep
-`DefaultTargets` first in `TARGETS`, as the base file does: code that lists
-targets skips its empty sentinel entry only at position zero.
+base entry, add yours, and update the copy when the base file changes.
 
 ## Hardware tests
 

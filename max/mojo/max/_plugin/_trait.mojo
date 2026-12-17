@@ -19,12 +19,6 @@ from std.builtin.rebind import downcast
 from std.reflection import SourceLocation
 from std.utils.coord import Coord
 from std._gpu import lane_id
-from std._gpu.host.info import (
-    no_gpu,
-    TargetAccelerator,
-    TargetAcceleratorCollection,
-    TargetAcceleratorType,
-)
 from std._plugin.selector import Plugin
 from std.sys.info import CompilationTarget, _accelerator_arch
 
@@ -763,32 +757,3 @@ def _accelerator_warp_size() -> Int:
         return 0
     else:
         return get_gpu_info().warp_size
-
-
-struct DefaultTargets(TargetAcceleratorCollection):
-    """Holds the placeholder target that stands for "no accelerator".
-
-    `default_accelerator()` still has to resolve when no
-    `--target-accelerator` is given, so this collection maps the empty
-    architecture to `no_gpu`. It stays first in `TARGETS`.
-    """
-
-    comptime vendor_name: String = "<none>"
-
-    # TODO(MSTDL-3241): Refactor to avoid needing this dummy value.
-    comptime RAW_TARGETS = TypeList.Of[
-        Trait=TargetAcceleratorType,
-        TargetAccelerator[
-            no_gpu, CompilationTarget._unknown()
-        ]._with_cli_values[[""]],
-    ]().values
-
-    @staticmethod
-    def normalize_target_arch(target_arch0: StaticString) -> String:
-        return String(target_arch0)
-
-    @staticmethod
-    def supported_archs_message() -> String:
-        # The placeholder isn't a supported architecture, so the
-        # unsupported-arch error doesn't list it.
-        return ""

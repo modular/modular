@@ -26,7 +26,6 @@ from std.sys.info import _TargetType, _accelerator_arch, _current_target
 from std._gpu.host.info import (
     AcceleratorArchitectureFamily,
     GPUInfo,
-    no_gpu,
     TargetAccelerator,
     is_accelerator,
     is_cpu,
@@ -220,9 +219,8 @@ def try_default_accelerator_succeeds() -> Bool:
 
     The default accelerator is looked up in the built-in target table. A plugin
     target that is not in the table is not found, and `default_accelerator()`
-    fails to compile for it. A build with no accelerator finds the table's
-    placeholder entry, which is not an accelerator. Guard its use with this
-    function to take another path instead:
+    fails to compile for it. A build with no accelerator finds no entry
+    either. Guard its use with this function to take another path instead:
 
     ```mojo
     comptime if try_default_accelerator_succeeds():
@@ -233,20 +231,12 @@ def try_default_accelerator_succeeds() -> Bool:
     ```
 
     Returns:
-        True if the table has exactly one entry for the default accelerator,
-        and that entry is an accelerator.
+        True if the table has exactly one entry for the default accelerator.
     """
     comptime lookup = _LookupTargetAccelerator[_, TARGETS].ByTargetArch[
         _accelerator_arch()
     ]
-    comptime if lookup.results.length == 1:
-        # The match is not an accelerator only for the empty "no accelerator"
-        # placeholder entry, which a build with no accelerator finds.
-        return CompilationTarget[
-            _mlir_value=lookup.results[0].mlir_target
-        ]().is_accelerator()
-    else:
-        return False
+    return lookup.results.length == 1
 
 
 def get_gpu_info[target_arch: StaticString = _accelerator_arch()]() -> GPUInfo:
