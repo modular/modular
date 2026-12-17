@@ -10905,6 +10905,7 @@ def fused_silu_nvfp4_kernel[
     offsets_layout: TensorLayout,
     scales_offsets_layout: TensorLayout,
     input_scales_layout: TensorLayout,
+    expert_ids_layout: TensorLayout,
     num_threads: Int,
     num_sms: Int,
     activation: swiglu_activation_type = swiglu[0.0],
@@ -10917,6 +10918,7 @@ def fused_silu_nvfp4_kernel[
     RowOffsetsEngine: TensorEngine = DefaultEngine[element_width=1],
     ScalesOffsetsEngine: TensorEngine = DefaultEngine[element_width=1],
     InputScalesEngine: TensorEngine = DefaultEngine[element_width=1],
+    ExpertIdsEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     output_tensor: TileTensor[
         fp4_dtype, output_layout, MutUntrackedOrigin, Engine=OutputEngine
@@ -10942,6 +10944,9 @@ def fused_silu_nvfp4_kernel[
         ImmUntrackedOrigin,
         Engine=InputScalesEngine,
     ],
+    expert_ids: TileTensor[
+        .int32, expert_ids_layout, ImmUntrackedOrigin, Engine=ExpertIdsEngine
+    ],
 ):
     """
     This kernel performs the gated activation for all the MLPs in the EP MoE
@@ -10961,6 +10966,7 @@ def fused_silu_nvfp4_kernel[
         row_offsets: The row offsets to determine the actual number of received tokens.
         scales_offsets: The offsets to determine the position of the scales tiles.
         input_scales: Per-expert input scale factors.
+        expert_ids: The expert id of each group.
     """
     comptime accum_dtype = DType.float32
     comptime assert (
@@ -10973,6 +10979,7 @@ def fused_silu_nvfp4_kernel[
     comptime assert row_offsets.flat_rank == 1, "row_offsets must be 1D"
     comptime assert scales_offsets.flat_rank == 1, "scales_offsets must be 1D"
     comptime assert input_scales.flat_rank == 1, "input_scales must be 1D"
+    comptime assert expert_ids.flat_rank == 1, "expert_ids must be 1D"
     comptime input_dim = input_tensor.static_shape[1]
     comptime output_dim = output_tensor.static_shape[1]
     comptime hidden_size = output_dim * 2
@@ -10996,9 +11003,10 @@ def fused_silu_nvfp4_kernel[
     # several groups in turn; otherwise each group gets its own SMs.
     comptime n_sms_per_group = max(num_sms // n_groups, 1)
     comptime group_stride = num_sms // n_sms_per_group
-    comptime assert (
-        input_scales.static_shape[0] == n_groups
-    ), "input_scales must match number of expert groups."
+    comptime if expert_ids_layout.shape_known:
+        comptime assert (
+            expert_ids.static_shape[0] == n_groups
+        ), "expert_ids must have one entry per expert group."
 
     var tid = thread_idx.x
     var sm_id = block_idx.x
@@ -11016,6 +11024,10 @@ def fused_silu_nvfp4_kernel[
             var expert_start = Int(row_offsets[group_id])
             var expert_end = Int(row_offsets[group_id + 1])
             var expert_m = expert_end - expert_start
+            # Groups need not be in expert order, so the scale is read by id.
+            var expert_id = Int(expert_ids[group_id])
+            if expert_m == 0 or expert_id < 0:
+                continue
             var scales_block_id = expert_start // SF_MN_GROUP_SIZE + Int(
                 scales_offsets[group_id]
             )
@@ -11029,7 +11041,11 @@ def fused_silu_nvfp4_kernel[
                 layout=scales_tensor.layout,
             )
 
-            var tensor_sf = rebind[Float32](input_scales[group_id])
+            debug_assert(
+                expert_id < Int(input_scales.dim[0]()),
+                "expert id is out of range of input_scales",
+            )
+            var tensor_sf = rebind[Float32](input_scales[expert_id])
 
             for group_linear in range(
                 tid_in_group,
@@ -11119,6 +11135,7 @@ def fused_silu_nvfp4_interleaved_kernel[
     offsets_layout: TensorLayout,
     scales_offsets_layout: TensorLayout,
     input_scales_layout: TensorLayout,
+    expert_ids_layout: TensorLayout,
     num_threads: Int,
     num_sms: Int,
     activation: swiglu_activation_type = swiglu[0.0],
@@ -11131,6 +11148,7 @@ def fused_silu_nvfp4_interleaved_kernel[
     RowOffsetsEngine: TensorEngine = DefaultEngine[element_width=1],
     ScalesOffsetsEngine: TensorEngine = DefaultEngine[element_width=1],
     InputScalesEngine: TensorEngine = DefaultEngine[element_width=1],
+    ExpertIdsEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     output_tensor: TileTensor[
         fp4_dtype, output_layout, MutUntrackedOrigin, Engine=OutputEngine
@@ -11155,6 +11173,9 @@ def fused_silu_nvfp4_interleaved_kernel[
         input_scales_layout,
         ImmUntrackedOrigin,
         Engine=InputScalesEngine,
+    ],
+    expert_ids: TileTensor[
+        .int32, expert_ids_layout, ImmUntrackedOrigin, Engine=ExpertIdsEngine
     ],
 ):
     """SwiGLU + NVFP4 quantization for interleaved gate/up layout.
@@ -11185,6 +11206,7 @@ def fused_silu_nvfp4_interleaved_kernel[
     comptime assert row_offsets.flat_rank == 1, "row_offsets must be 1D"
     comptime assert scales_offsets.flat_rank == 1, "scales_offsets must be 1D"
     comptime assert input_scales.flat_rank == 1, "input_scales must be 1D"
+    comptime assert expert_ids.flat_rank == 1, "expert_ids must be 1D"
     comptime input_dim = input_tensor.static_shape[1]
     comptime output_dim = output_tensor.static_shape[1]
     comptime hidden_size = output_dim * 2
@@ -11208,9 +11230,10 @@ def fused_silu_nvfp4_interleaved_kernel[
     comptime assert (
         n_groups <= num_sms
     ), "num_sms must be >= number of expert groups."
-    comptime assert (
-        input_scales.static_shape[0] == n_groups
-    ), "input_scales must match number of expert groups."
+    comptime if expert_ids_layout.shape_known:
+        comptime assert (
+            expert_ids.static_shape[0] == n_groups
+        ), "expert_ids must have one entry per expert group."
 
     var tid = thread_idx.x
     var sm_id = block_idx.x
@@ -11227,6 +11250,9 @@ def fused_silu_nvfp4_interleaved_kernel[
         var expert_start = Int(row_offsets[group_id])
         var expert_end = Int(row_offsets[group_id + 1])
         var expert_m = expert_end - expert_start
+        var expert_id = Int(expert_ids[group_id])
+        if expert_m == 0 or expert_id < 0:
+            return
         var scales_block_id = expert_start // SF_MN_GROUP_SIZE + Int(
             scales_offsets[group_id]
         )
@@ -11240,7 +11266,11 @@ def fused_silu_nvfp4_interleaved_kernel[
             layout=scales_tensor.layout,
         )
 
-        var tensor_sf = rebind[Float32](input_scales[group_id])
+        debug_assert(
+            expert_id < Int(input_scales.dim[0]()),
+            "expert id is out of range of input_scales",
+        )
+        var tensor_sf = rebind[Float32](input_scales[expert_id])
 
         for group_linear in range(
             tid_in_group,
