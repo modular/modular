@@ -113,9 +113,6 @@ def test_the_declared_pairings_replay_a_successor() -> None:
 def test_the_engine_registry_pairs_all_declare_prefill_rows() -> None:
     """Every mixed-verify pairing the registry serves declares a prefill
     row."""
-    # The trunk adapter declares no fact at this base; MAX's layout-blind
-    # pairing flag is a separate divergence, tracked.
-    exempt = {("DeepseekV41ForCausalLM", "dspark")}
     register_all_models()
     for arch in PIPELINE_REGISTRY.all_architectures():
         if not arch.supports_spec_decode_mixed_batches:
@@ -128,8 +125,6 @@ def test_the_engine_registry_pairs_all_declare_prefill_rows() -> None:
             if method in proposers.BLOCK_METHODS
         }
         for method in methods:
-            if (arch.name, method) in exempt:
-                continue
             assert spec_adapters.verify_takes_prefill_rows(
                 arch.name, method, _target_config()
             ), (
@@ -180,15 +175,21 @@ def _registered_pairs() -> set[tuple[str, str]]:
     return pairs
 
 
-@pytest.mark.parametrize("dp", [1, 4])
-def test_the_data_parallel_degree_decides_prefill_rows(dp: int) -> None:
-    """Only the data-parallel (DEP) layout declares a prefill row."""
+@pytest.mark.parametrize("dp", [1, 4, 8])
+@pytest.mark.parametrize("method", ["dspark", "dfly"])
+def test_deepseek_v41_takes_prefill_rows_at_every_layout(
+    dp: int, method: str
+) -> None:
+    """Both of its methods commit a prompt row on the trunk verify."""
     config = SimpleNamespace(
         decode_context_parallel_degree=1, data_parallel_degree=dp
     )
-    assert spec_adapters.verify_takes_prefill_rows(
-        "DeepseekV41ForCausalLM", "dspark", config
-    ) is (dp > 1)
+    assert (
+        spec_adapters.verify_takes_prefill_rows(
+            "DeepseekV41ForCausalLM", method, config
+        )
+        is True
+    )
 
 
 @pytest.mark.parametrize("dp", [1, 4])

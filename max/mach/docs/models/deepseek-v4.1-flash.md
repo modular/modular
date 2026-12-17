@@ -52,9 +52,12 @@ boot's prefill budget is that less a full batch of K + 1 verify tokens.
   `--scheduling-strategy sjf`, `import` with `--disagg-import-reuse`) all
   serve. An export leg passes `--no-device-graph-capture`: the artifact boot
   captures unless told.
-- `--enable-in-flight-batching` serves mixed verify steps, and under
-  overlap the boot overlaps them with the artifact's mixed-step feed; no
-  flag names a helper.
+- `--enable-in-flight-batching` serves mixed verify steps with `DSpark` at
+  TP4, DP4/EP4 and DP8/EP8 and with DFly2 at TP4, and under overlap the boot
+  overlaps them with the artifact's mixed-step feed; no flag names a helper.
+  A tensor-parallel artifact whose `engine_config` records
+  `verify_takes_prefill_rows: false` predates mixed verify at TP, and the
+  engine refuses the flag on it: re-export it.
 - `--device-graph-capture` captures decode steps.
 - DP8: export with `--devices gpu:0,...,7 --data-parallel-degree 8 --ep-size
   8` and the same per-replica batch. Each replica drafts and verifies on its
@@ -127,7 +130,9 @@ inputs as the graph declares. The profile and the encoder are in
   verifies its decode rows' drafts, and staging moves the image indices past
   the drafts of the rows ahead. A per-row (adaptive) verify graph picks each
   row's draft count on the device, so there an image prompt row keeps the
-  step a context step (`mixed_vision`).
+  step a context step (`mixed_vision`). Mixed steps with an image prompt row
+  were tested only at DP4; at TP4 the scheduler does not hold them back, and
+  that path has no image run.
 - The feed sets `image_token_mask` at the image rows, so the router selects
   their experts with `gate.bias_vl`. The Engram dead flags come from the
   image positions.
