@@ -25,18 +25,38 @@ from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable
 from .extensions.completion_flag import FlagCondition, RawPluginCompletionFlag
 from .plugins import FlagHandle
 from .status import STATUS_SUCCESS, STATUS_UNKNOWN_SYMBOL, HALError
-from std.collections import OptionalReg
+from std.atomic import Atomic
+from std.ffi import _Global
 from std.memory import (
     ArcPointer,
     Pointer,
     MaybeUninit,
 )
+from std.os import abort
 from std.reflection import SourceLocation, call_location
 from max.gpu.host import (
     ExecutionConfig,
     LaunchAttribute,
 )
 from max.gpu.host._launch_args import DeviceFunctionWrapper
+
+
+def _new_stream_id_counter() -> Int64:
+    return 0
+
+
+comptime _NEXT_STREAM_ID = _Global[
+    "MODULAR_HAL_NEXT_STREAM_ID", _new_stream_id_counter
+]
+
+
+def _next_stream_id() -> Int:
+    try:
+        return Int(
+            Atomic[Int64].fetch_add(_NEXT_STREAM_ID.get_or_create_ptr(), 1)
+        )
+    except e:
+        abort(t"failed to allocate a HAL stream id: {e}")
 
 
 struct Stream[target: CompilationTarget](Deinitable, Movable):
@@ -64,6 +84,8 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     var _queue: Queue[Self.target]
     var _chain_event: Optional[Event[EVENT_FLAG_NONE]]
     var _queue_is_stream: Bool
+    # Unlike the stream's address, the process never reuses an id.
+    var _id: Int
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
@@ -94,6 +116,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             )
         self._queue_is_stream = is_stream.unsafe_assume_init()
         self._chain_event = None
+        self._id = _next_stream_id()
 
     # ===-------------------------------------------------------------------===#
     # Methods

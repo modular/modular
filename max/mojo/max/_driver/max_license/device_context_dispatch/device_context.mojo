@@ -1140,14 +1140,38 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         For the AsyncRT calls that the shared kernel-load and capture helpers
         make on the context directly.
 
+        Legacy backend only: a HAL build that calls it does not compile.
+
         Returns:
-            The handle of the backend context this wrapper holds, or null for
-            the HAL backend, which has no native context handle.
+            The handle of the backend context this wrapper holds.
         """
         comptime if use_legacy_backend():
             return self._impl._handle
         else:
+            # The HAL backend has no native context handle. An AsyncRT call
+            # given null fails far from its cause, or reads freed state.
+            comptime assert use_legacy_backend(), (
+                "DeviceContext._handle_ptr: the HAL backend has no native"
+                " context handle; use a HAL API instead"
+            )
             return None
+
+    @doc_hidden
+    def _identity(self) -> Int:
+        """Returns a value that identifies this context.
+
+        Copies of a context share its identity. Use it to key per-context
+        state.
+
+        Returns:
+            On the HAL backend, the id the context's stream got when it was
+            created, which the process never reuses. On the legacy backend,
+            the native handle's address, which a later context can reuse.
+        """
+        comptime if use_legacy_backend():
+            return Int(self._impl._handle.value())
+        else:
+            return self._impl._stream[]._id
 
     # ===-------------------------------------------------------------------===#
     # Operator dunders
