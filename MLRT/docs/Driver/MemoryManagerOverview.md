@@ -261,7 +261,12 @@ We want to allocate a 1.8MB block on the pictured DeviceContext:
   found to lie outside. A device default of 100% effectively disables
   incremental chunking (the whole pool is one chunk); the smaller host default
   keeps the pinned-memory cache from allocating its full capacity on the first
-  allocation.
+  allocation. No chunk is larger than the backend's largest single
+  allocation, which on Metal is the device's `maxBufferLength`.
+- **`MODULAR_DEVICE_CONTEXT_METAL_MEMORY_MANAGER`**: Turns on the device memory
+  manager for the legacy Metal driver (default: off). It is off until its
+  effect on Metal serving is measured (DRIV-870). The host memory manager
+  stays off on Metal (GEX-2688).
 
 #### Defragmenting Allocator (CUDA VMM)
 

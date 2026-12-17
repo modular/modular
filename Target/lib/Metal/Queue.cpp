@@ -480,7 +480,7 @@ M_driver_queue::execute(M_driver_function_t function,
     if (argSizes[i] == 0)
       return context->device->driver->status.create(
           "Unknown argument size at index " + std::to_string(i));
-    if (argSizes[i] >= maxBufferLength)
+    if (argSizes[i] > maxBufferLength)
       return context->device->driver->status.create(
           "Failed to allocate MTL Buffer of a size " +
           std::to_string(argSizes[i]) + " bytes which is larger than allowed " +

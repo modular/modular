@@ -84,12 +84,22 @@ modular_cc_test(
         # alignment); pin VMM off so the NVIDIA default-on does not reroute it
         # through the single-arena VMM path (which ignores chunk_percent).
         "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM": "False",
-    },
-    gpu_constraints = select({
-        "//:apple_gpu": ["@platforms//:incompatible"],
-        "//conditions:default": [],
+    } | select({
+        # Metal keeps the manager off unless asked. Size it explicitly: on
+        # unified memory the default takes most of the host's free memory.
+        "//:apple_gpu": {
+            "MODULAR_DEVICE_CONTEXT_METAL_MEMORY_MANAGER": "True",
+            "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE": "1073741824",
+        },
+        "//conditions:default": {},
     }),
     tags = ["gpu"],
+    # Tests the legacy device's memory manager, which the HAL device context
+    # does not have.
+    target_compatible_with = select({
+        "//:hal_device_context_enabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
@@ -1284,6 +1294,28 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+    ],
+)
+
+# The legacy Metal driver's checks that launch no kernels, which
+# MetalDeviceContextTest's GEX-3391 exclusion would otherwise keep out of CI.
+modular_cc_test(
+    name = "MetalChunkAllocTest",
+    size = "small",
+    srcs = ["MetalChunkAllocTest.cpp"],
+    gpu_constraints = ["//:apple_gpu"],
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "//:asan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + select({
+        "//:hal_device_context_enabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":TestUtils",
+        "//MLRT:Driver/DeviceContextImpl",
+        "@metal-cpp//:metal-cpp",
     ],
 )
 

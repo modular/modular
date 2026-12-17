@@ -74,6 +74,7 @@ public:
   MetalDevice(int id, NS::SharedPtr<MTL::Device> device, std::string name,
               Device::MemInfo memInfo, size_t allocAlignment,
               bool useMemoryManager);
+  ~MetalDevice() override;
 
   ErrorOr<int> getApiVersion() const override;
   ErrorOr<DriverVersion &> getDriverVersion() const override;

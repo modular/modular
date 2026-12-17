@@ -135,7 +135,7 @@ TEST_F(DriverPluginQueueTest, ReportsNativeHandle) {
   }
 }
 
-// Allocating a buffer at or above the device's maxBufferLength must be
+// Allocating a buffer above the device's maxBufferLength must be
 // rejected with a descriptive error rather than an opaque out-of-memory
 // result. Before the maxBufferLength guard was ported from the device context,
 // an oversized request fell through to newBuffer(), which returns null and

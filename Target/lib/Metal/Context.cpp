@@ -269,12 +269,12 @@ void M_driver_context::attachResidency(MTL::CommandQueue *queue) {
 DriverResult<M_driver_memory_t> M_driver_context::alloc(uint64_t size) {
   auto autoreleasePool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
 
-  // Reject allocations at or above the device's per-buffer size limit with a
+  // Reject allocations above the device's per-buffer size limit with a
   // descriptive error. Otherwise newBuffer() returns null and the caller sees
   // only an opaque out-of-memory result with no hint that the request simply
   // exceeded maxBufferLength.
   size_t maxBufferLength = device->mDevice->maxBufferLength();
-  if (size >= maxBufferLength)
+  if (size > maxBufferLength)
     return tl::unexpected(device->driver->status.create(
         "Failed to allocate MTL Buffer of a size " + std::to_string(size) +
         " bytes which is larger than allowed " +
