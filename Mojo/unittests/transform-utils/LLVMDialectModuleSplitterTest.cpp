@@ -333,12 +333,18 @@ SplitSymbol makeMutableGlobal() {
   return symbol;
 }
 
-TEST(PlanSplitPerFunctionTest, KeepsUserOfMutableGlobalWithItsCaller) {
+SplitSymbol makeConstant(SmallVector<unsigned, 4> dependencies) {
+  SplitSymbol symbol;
+  symbol.dependencies = std::move(dependencies);
+  return symbol;
+}
+
+TEST(PlanSplitPerFunctionTest, DeclaresUserOfMutableGlobalInItsCaller) {
   // 1 is a leaf, 2 uses the global 0, and 3 calls both.
   std::vector<SplitSymbol> symbols = {makeMutableGlobal(), makeFunction({}),
                                       makeFunction({0}), makeFunction({1, 2})};
   SplitPlan plan = planSplitPerFunction(symbols);
-  EXPECT_EQ(plan.slices, (Slices{{1}, {0, 2, 3}}));
+  EXPECT_EQ(plan.slices, (Slices{{1}, {0, 2}, {3}}));
   EXPECT_TRUE(plan.outlineRoots.empty());
 }
 
@@ -347,6 +353,24 @@ TEST(PlanSplitPerFunctionTest, GivesRecursiveUserOfMutableGlobalItsOwnSlice) {
   std::vector<SplitSymbol> symbols = {makeMutableGlobal(), makeFunction({0, 1}),
                                       makeFunction({})};
   EXPECT_EQ(planSplitPerFunction(symbols).slices, (Slices{{0, 1}, {2}}));
+}
+
+TEST(PlanSplitPerFunctionTest, DefinesEachFunctionOfCycleWithMutableGlobal) {
+  // 1 uses the global 0 and calls 2, which calls 1 back. 3 and 4 are leaves
+  // that 1 calls.
+  std::vector<SplitSymbol> symbols = {
+      makeMutableGlobal(), makeFunction({0, 2, 3, 4}), makeFunction({1}),
+      makeFunction({}), makeFunction({})};
+  EXPECT_EQ(planSplitPerFunction(symbols).slices,
+            (Slices{{0, 1}, {2}, {3}, {4}}));
+}
+
+TEST(PlanSplitPerFunctionTest, TiesUsersOfConstantThatReferencesMutableGlobal) {
+  // The constant 1 references the global 0. 2 and 3 use 1, and 4 calls 2.
+  std::vector<SplitSymbol> symbols = {makeMutableGlobal(), makeConstant({0}),
+                                      makeFunction({1}), makeFunction({1}),
+                                      makeFunction({2})};
+  EXPECT_EQ(planSplitPerFunction(symbols).slices, (Slices{{0, 1, 2, 3}, {4}}));
 }
 
 } // namespace
