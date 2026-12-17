@@ -963,19 +963,28 @@ struct Deque[ElementType: Movable](
         If `n` is positive, rotates to the right.
         If `n` is negative, rotates to the left.
 
+        Rotating by `size` steps results in no-op, so reduce `n` to the shortest
+        equivalent rotation in (-size/2, size/2]. Rotating an empty or one-element deque does nothing.
+
         Args:
             n: Number of steps to rotate the deque
                 (defaults to 1).
         """
-        if n < 0:
-            for _ in range(-n):
+        var size = len(self)
+        if size <= 1:
+            return
+        var k = n % size
+        if k > size // 2:
+            k -= size
+        if k < 0:
+            for _ in range(-k):
                 (self._data.unsafe_offset(self._tail)).unsafe_write_move_from(
                     self._data.unsafe_offset(self._head)
                 )
                 self._tail = self._physical_index(self._tail + 1)
                 self._head = self._physical_index(self._head + 1)
         else:
-            for _ in range(n):
+            for _ in range(k):
                 self._tail = self._physical_index(self._tail - 1)
                 self._head = self._physical_index(self._head - 1)
                 (self._data.unsafe_offset(self._head)).unsafe_write_move_from(
