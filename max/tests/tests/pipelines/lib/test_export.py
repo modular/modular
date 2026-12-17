@@ -483,22 +483,24 @@ def _export_helpers(
 
 
 def _export_helpers_for(
-    config: PipelineConfig, monkeypatch: pytest.MonkeyPatch
+    config: PipelineConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    out_dtypes: tuple[DType, ...] = (DType.int64, DType.int32, DType.int32),
 ) -> tuple[dict[str, CompiledCallable[..., object]], list[str]]:
     """Compiles the overlap helpers an export of ``config`` ships.
 
-    The spec decoder returns int32 next drafts over two attention caches
-    on two devices.
+    The spec decoder returns ``out_dtypes`` (by default int64 accepted
+    counts, int32 next tokens and int32 next drafts) over two attention
+    caches on two devices.
 
     Returns:
         The compiled helpers, keyed by role, and the name of each graph
         they hold.
     """
-    # A spec decoder that returns int32 next drafts and takes no positions.
     signature: tuple[list[object], tree.TreeDef] = ([], tree.flatten({})[1])
     # The fake stands in for a compiled callable the helpers only introspect.
     spec_decoder: CompiledCallable[..., object] = _fake(
-        out_layouts=[_fake(dtype=DType.int32)] * 3,
+        out_layouts=[_fake(dtype=dtype) for dtype in out_dtypes],
         graph_signature=lambda: signature,
     )
     kv_params = MagicMock(spec=MultiKVCacheParams)
@@ -536,9 +538,7 @@ def test_a_per_row_export_ships_the_scores_feed(
     plain, _ = _export_helpers(False, monkeypatch)
     role = HelperRole.OVERLAP_FEED.value
     assert scored_names == [
-        spec_realize_mixed_inplace_graph_name(
-            2, 2, DType.int32, draft_scores=True
-        )
+        spec_realize_mixed_inplace_graph_name(2, 2, draft_scores=True)
     ]
     assert len(scored[role].in_layouts) == len(plain[role].in_layouts) + 2
 
@@ -553,7 +553,31 @@ def test_a_non_per_row_export_keeps_today_s_feed(
     the boot refuses by name, breaking every re-exported non-per-row
     overlapped artifact, so only a per-row export scores."""
     _, names = _export_helpers(per_row_verify, monkeypatch)
-    assert names == [spec_realize_mixed_inplace_graph_name(2, 2, DType.int32)]
+    assert names == [spec_realize_mixed_inplace_graph_name(2, 2)]
+
+
+@pytest.mark.parametrize(
+    ("out_dtypes", "name"),
+    [
+        ((DType.int64, DType.int64, DType.int32), "next_tokens as int64"),
+        ((DType.int64, DType.int32, DType.int64), "next_draft_tokens as int64"),
+        ((DType.int32, DType.int32, DType.int32), "num_accepted as int32"),
+    ],
+)
+def test_a_spec_decoder_whose_outputs_the_feeds_cannot_read_is_refused(
+    out_dtypes: tuple[DType, ...],
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The export refuses the feed sources the engine's boot would refuse."""
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=SpeculativeConfig(
+            speculative_method="mtp", num_speculative_tokens=3
+        ),
+    )
+    with pytest.raises(ArtifactError, match=name):
+        _export_helpers_for(config, monkeypatch, out_dtypes)
 
 
 def test_a_sampled_export_ships_the_token_feed(

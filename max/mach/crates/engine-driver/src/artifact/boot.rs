@@ -2320,8 +2320,7 @@ fn spec_feed_geometry(
         ));
     }
     let replicas = engine.replicas();
-    // The helper reads the drafts at the dtype the decoder emits them.
-    check_feed_sources(plan, true)?;
+    check_feed_sources(plan)?;
     if replicas > 1 {
         check_replicas(plan, devices, replicas)?;
     }
@@ -2366,40 +2365,27 @@ fn check_replicas(plan: &DecoderPlan, devices: usize, replicas: usize) -> Result
 }
 
 /// Whether the outputs the feed reads from the step in flight are the ones
-/// the helper declares: int64 on device 0, a value per row and a row of
-/// drafts. The data-parallel build also takes int32 drafts, which it widens
-/// itself. The runtime rejects any other input, and a spec boot exits on a
-/// failed step.
-///
-/// Returns whether the drafts are int32.
-fn check_feed_sources(plan: &DecoderPlan, data_parallel: bool) -> Result<bool, String> {
-    let mut int32_drafts = false;
-    for (field, rank) in [
-        (Field::NumAccepted, 1),
-        (Field::NextTokens, 1),
-        (Field::NextDraftTokens, 2),
+/// the helper declares: on device 0, an int64 value per row for the accepted
+/// counts, an int32 value per row for the next tokens, and int32 drafts, a row
+/// of them per row. The runtime rejects any other input, and a spec boot exits
+/// on a failed step.
+fn check_feed_sources(plan: &DecoderPlan) -> Result<(), String> {
+    for (field, rank, expected) in [
+        (Field::NumAccepted, 1, "int64"),
+        (Field::NextTokens, 1, "int32"),
+        (Field::NextDraftTokens, 2, "int32"),
     ] {
-        let narrow_ok = data_parallel && field == Field::NextDraftTokens;
         let dtype = plan.output(field).and_then(|slot| {
             let slot = &plan.outputs[slot];
             (slot.device == engine_batch::Device::Gpu(0)).then_some(slot.dtype.as_str())
         });
-        let fits = match dtype {
-            Some("int64") => true,
-            Some("int32") if narrow_ok => {
-                int32_drafts = true;
-                true
-            }
-            _ => false,
-        } && plan.output_rank(field) == Some(rank);
-        if !fits {
-            let dtypes = if narrow_ok { "int64 or int32" } else { "int64" };
+        if dtype != Some(expected) || plan.output_rank(field) != Some(rank) {
             return Err(format!(
-                "its {field} output is not the rank-{rank} {dtypes} tensor on gpu:0 the feed reads"
+                "its {field} output is not the rank-{rank} {expected} tensor on gpu:0 the feed reads"
             ));
         }
     }
-    Ok(int32_drafts)
+    Ok(())
 }
 
 /// The refusals and the unrecorded-mode warning that need only the artifact

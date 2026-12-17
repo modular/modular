@@ -2629,7 +2629,8 @@ class _DriverCall:
         """Names the driver's outputs in one ``spec`` group.
 
         A per-row verify's driver emits the drafts' scores and each row's
-        verify length after the drafts, and a watermark its state last.
+        verify length after the drafts, and a watermark its state last. The
+        drivers emit the drafts as int32.
         """
         per_row = self.driver.input_spec.include_per_row_verify
         return spec_decode_outputs(

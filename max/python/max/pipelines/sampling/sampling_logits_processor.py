@@ -395,7 +395,7 @@ class FusedSamplingProcessor:
         # Record event after copy so we can wait for it specifically
         self._d2h_copy_event = self.device.default_queue.record_event()
 
-    def get_new_tokens_numpy(self) -> npt.NDArray[np.int64]:
+    def get_new_tokens_numpy(self) -> npt.NDArray[np.int32]:
         """Wait for D2H copy and return the new tokens as numpy array.
 
         If async copy was started via start_async_token_copy(), this waits for

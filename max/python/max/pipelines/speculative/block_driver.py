@@ -2004,16 +2004,16 @@ class BlockDriver(
             if not getattr(self._proposer, "confidence_outputs", False):
                 return (
                     accepted.num_accepted,
-                    accepted.next_tokens,
-                    self._pad_skipped_rows(batch, headed),
+                    accepted.next_tokens.cast(DType.int32),
+                    self._pad_draft_ids(batch, headed),
                     *self._verify_length_outputs(batch),
                 )
             # A row with no real proposal carries no score to read.
             drafts, scores = headed
             return (
                 accepted.num_accepted,
-                accepted.next_tokens,
-                self._pad_skipped_rows(batch, drafts),
+                accepted.next_tokens.cast(DType.int32),
+                self._pad_draft_ids(batch, drafts),
                 self._pad_skipped_rows(batch, scores, fill=0),
                 *self._verify_length_outputs(batch),
             )
@@ -2059,17 +2059,15 @@ class BlockDriver(
             )
             return (
                 accepted.num_accepted,
-                accepted.next_tokens,
-                self._pad_skipped_rows(
-                    batch, next_draft_tokens.rebind([rows, n])
-                ),
+                accepted.next_tokens.cast(DType.int32),
+                self._pad_draft_ids(batch, next_draft_tokens.rebind([rows, n])),
                 *dists,
                 *self._watermark_outputs(watermarks),
             )
         return (
             accepted.num_accepted,
-            accepted.next_tokens,
-            self._pad_skipped_rows(batch, next_draft_tokens.rebind([rows, n])),
+            accepted.next_tokens.cast(DType.int32),
+            self._pad_draft_ids(batch, next_draft_tokens.rebind([rows, n])),
             # A skipped row proposes the invalid-draft sentinel, so it carries
             # no distribution: the verdict reads ``q == 0`` as none and never
             # divides by it.
@@ -2375,6 +2373,16 @@ class BlockDriver(
                 for i, replica in enumerate(batch.replica_of)
             ]
         return block_ids_flat, offsets
+
+    def _pad_draft_ids(
+        self, batch: BlockBatch, draft_ids: TensorValue
+    ) -> TensorValue:
+        """Returns a block's draft token ids as the graph's int32 output.
+
+        Draft tokens leave the graph as int32, whatever dtype the head
+        proposed them in, padded like any other draft output.
+        """
+        return self._pad_skipped_rows(batch, draft_ids.cast(DType.int32))
 
     def _pad_skipped_rows(
         self,

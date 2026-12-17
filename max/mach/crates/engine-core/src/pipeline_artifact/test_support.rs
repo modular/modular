@@ -843,6 +843,19 @@ pub fn set_in_layouts(dir: &Path, role: &str, layouts: &[serde_json::Value]) {
     });
 }
 
+/// Replaces the output layouts of `role` in the artifact at `dir`, returned
+/// as a tuple.
+///
+/// # Panics
+/// On any filesystem error: this is test scaffolding.
+pub fn set_out_layouts(dir: &Path, role: &str, layouts: &[serde_json::Value]) {
+    let leaves = vec![serde_json::json!({"kind": "leaf"}); layouts.len()];
+    edit_graph(dir, role, |graph| {
+        graph["out_layouts"] = serde_json::Value::Array(layouts.to_vec());
+        graph["out_tree"] = serde_json::json!({"kind": "tuple", "children": leaves});
+    });
+}
+
 /// Names the inputs of `role`'s graph in the artifact at `dir`, with `tree`.
 ///
 /// # Panics

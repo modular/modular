@@ -746,6 +746,8 @@ impl PipelineArtifact {
             sampling.enable_min_tokens,
         )
         .map_err(|e| format!("pipeline artifact {dir}: {e}"))?;
+        check_sampler_tokens(&sampler.outputs)
+            .map_err(|e| format!("pipeline artifact {dir}: {e}"))?;
         Ok(sampler)
     }
 }
@@ -822,6 +824,20 @@ fn check_sampler_inputs(
         }
     }
     Ok(())
+}
+
+/// Refuse a sampler graph whose tokens are not int32. The engine reads every
+/// sampled token as int32, so a sampler that returns another dtype would boot
+/// and then yield only unusable tokens.
+fn check_sampler_tokens(outputs: &[Layout]) -> Result<(), String> {
+    match outputs.first() {
+        Some(tokens) if tokens.dtype != "int32" => Err(format!(
+            "the sampler graph returns its tokens as {}, but the engine reads int32; \
+             re-export the artifact",
+            tokens.dtype
+        )),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -1164,6 +1180,30 @@ mod tests {
         test_support::set_in_layouts(&dir, "sampler_bitmask", &layouts);
         let err = sampler(&dir).expect_err("a misread sampler must refuse");
         assert!(err.contains("input 9"), "{err}");
+        std::fs::remove_dir_all(&dir).expect("remove artifact");
+    }
+
+    /// A sampler that returns int64 tokens is refused at load rather than
+    /// served.
+    #[test]
+    fn refuses_a_sampler_whose_tokens_are_not_int32() {
+        let sampler = |dir: &Path| {
+            PipelineArtifact::load(dir)
+                .expect("load artifact")
+                .sampler()
+                .map(|_| ())
+        };
+        let dir = write_artifact(
+            &temp_artifact("int64-tokens"),
+            &graphs(),
+            &serde_json::json!({}),
+        );
+        test_support::set_out_layouts(&dir, "sampler", &[test_support::layout("int64", 1, false)]);
+        let err = sampler(&dir).expect_err("int64 tokens must refuse");
+        assert!(err.contains("returns its tokens as int64"), "{err}");
+
+        test_support::set_out_layouts(&dir, "sampler", &[test_support::layout("int32", 1, false)]);
+        sampler(&dir).expect("int32 tokens serve");
         std::fs::remove_dir_all(&dir).expect("remove artifact");
     }
 

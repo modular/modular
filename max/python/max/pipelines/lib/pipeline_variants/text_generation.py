@@ -494,7 +494,7 @@ class TextGenerationPipeline(
         ):
             self._pinned_new_tokens = Buffer(
                 shape=(max_batch_size,),
-                dtype=DType.int64,
+                dtype=DType.int32,
                 device=self._sampler_device,
                 usage=Usage.STAGING | Usage.UNTRACKED,
             )

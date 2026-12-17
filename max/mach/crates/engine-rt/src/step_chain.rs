@@ -1801,7 +1801,9 @@ fn enqueue_token_readback(
 ) -> TokenReadback {
     let dtype = rt.tensor_dtype(tokens);
     let elems = rt.tensor_num_elements(tokens);
-    let Some(width) = token_dtype_width(dtype) else {
+    // Wider than the sampler's int32 tokens: a spec chain reads its int64
+    // accepted counts through the same pads.
+    let Some(width) = dtype_width(dtype) else {
         return TokenReadback::Blocking;
     };
     let Some(pad) = take_token_pad(rt, pool, elems * width) else {

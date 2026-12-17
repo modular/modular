@@ -1284,15 +1284,17 @@ impl Sampler for FakeSampler {
     }
 }
 
-/// Scripts the sampler's `output0` as int64 `tokens` under tensor `id`.
+/// Scripts the sampler's `output0` as int32 `tokens` under tensor `id`.
 fn serve_tokens(rt: &FakeBridge, id: u32, tokens: &[i64]) {
     rt.set_map_lookup("output0", id);
     rt.set_tensor_meta(
         id,
         FakeTensorMeta {
-            dtype: Dtype::Int64,
+            dtype: Dtype::Int32,
             num_elements: tokens.len(),
-            data: tokens.iter().flat_map(|v| v.to_ne_bytes()).collect(),
+            data: (tokens.iter())
+                .flat_map(|v| i32::try_from(*v).expect("an i32 token").to_ne_bytes())
+                .collect(),
         },
     );
 }

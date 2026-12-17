@@ -1426,6 +1426,12 @@ mod tests {
                 .flat_map(|v| v.to_ne_bytes())
                 .collect::<Vec<_>>()
         };
+        let i32s = |values: &[i64]| {
+            values
+                .iter()
+                .flat_map(|v| i32::try_from(*v).expect("an i32 token").to_ne_bytes())
+                .collect::<Vec<_>>()
+        };
         let rows_i64 = i64::try_from(rows).expect("rows fit");
         let width_i64 = i64::try_from(width).expect("width fits");
         script(
@@ -1440,9 +1446,9 @@ mod tests {
             rt,
             "output1",
             9002,
-            Dtype::Int64,
+            Dtype::Int32,
             vec![rows_i64],
-            i64s(
+            i32s(
                 &(0..rows)
                     .map(|row| 100 + i64::try_from(row).expect("row fits"))
                     .collect::<Vec<_>>(),
@@ -1455,9 +1461,9 @@ mod tests {
             rt,
             "output2",
             9003,
-            Dtype::Int64,
+            Dtype::Int32,
             vec![rows_i64, width_i64],
-            i64s(&drafts),
+            i32s(&drafts),
         );
     }
 

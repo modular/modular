@@ -1009,42 +1009,31 @@ fn a_feed_refuses_outputs_the_helper_does_not_declare() {
         plan_with_outputs(
             false,
             false,
-            Some(&outputs(accepted, tokens_device, "int64", drafts)),
+            Some(&outputs(accepted, tokens_device, "int32", drafts)),
         )
     };
     let rows = || serde_json::json!(["batch_size", "k"]);
-    for data_parallel in [false, true] {
-        assert_eq!(
-            check_feed_sources(&plan("int64", "gpu:0", &rows()), data_parallel),
-            Ok(false)
-        );
-        let narrow = check_feed_sources(&plan("int32", "gpu:0", &rows()), data_parallel)
-            .expect_err("the helper reads int64 accepted counts");
-        assert!(narrow.contains("num_accepted"), "{narrow}");
-        let elsewhere = check_feed_sources(&plan("int64", "gpu:1", &rows()), data_parallel)
-            .expect_err("the helper reads device 0");
-        assert!(elsewhere.contains("next_tokens"), "{elsewhere}");
-        let flat = check_feed_sources(
-            &plan("int64", "gpu:0", &serde_json::json!(["n"])),
-            data_parallel,
-        )
+    assert_eq!(check_feed_sources(&plan("int64", "gpu:0", &rows())), Ok(()));
+    let narrow = check_feed_sources(&plan("int32", "gpu:0", &rows()))
+        .expect_err("the helper reads int64 accepted counts");
+    assert!(narrow.contains("num_accepted"), "{narrow}");
+    let elsewhere = check_feed_sources(&plan("int64", "gpu:1", &rows()))
+        .expect_err("the helper reads device 0");
+    assert!(elsewhere.contains("next_tokens"), "{elsewhere}");
+    let flat = check_feed_sources(&plan("int64", "gpu:0", &serde_json::json!(["n"])))
         .expect_err("the helper reads a row of drafts");
-        assert!(flat.contains("rank-2"), "{flat}");
-        let unrecorded = check_feed_sources(&spec_plan(false), data_parallel)
-            .expect_err("a graph that records no outputs cannot be checked");
-        assert!(unrecorded.contains("num_accepted"), "{unrecorded}");
-    }
-    // Only the data-parallel build has an int32-draft variant, which
-    // widens the drafts itself.
-    let int32_drafts = plan_with_outputs(
+    assert!(flat.contains("rank-2"), "{flat}");
+    let unrecorded = check_feed_sources(&spec_plan(false))
+        .expect_err("a graph that records no outputs cannot be checked");
+    assert!(unrecorded.contains("num_accepted"), "{unrecorded}");
+    // Draft tokens leave the graph as int32; an int64 graph is refused.
+    let int64_drafts = plan_with_outputs(
         false,
         false,
-        Some(&outputs("int64", "gpu:0", "int32", &rows())),
+        Some(&outputs("int64", "gpu:0", "int64", &rows())),
     );
-    assert_eq!(check_feed_sources(&int32_drafts, true), Ok(true));
-    let tp = check_feed_sources(&int32_drafts, false)
-        .expect_err("the tensor-parallel build reads int64 drafts");
-    assert!(tp.contains("next_draft_tokens"), "{tp}");
+    let refused = check_feed_sources(&int64_drafts).expect_err("the helper reads int32 drafts");
+    assert!(refused.contains("next_draft_tokens"), "{refused}");
 }
 
 /// A fused speculative graph's three outputs: the accepted counts at
@@ -1060,7 +1049,7 @@ fn outputs(
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             {"name": "num_accepted", "dtype": accepted,
                 "shape": ["batch_size"], "device": "gpu:0"},
-            {"name": "next_tokens", "dtype": "int64",
+            {"name": "next_tokens", "dtype": "int32",
                 "shape": ["batch_size"], "device": tokens_device},
             {"name": "next_draft_tokens", "dtype": drafts,
                 "shape": shape, "device": "gpu:0"}
@@ -1224,7 +1213,7 @@ fn a_data_parallel_decoder_takes_the_dp_feed_of_its_replica_split() {
         }),
         ..engine()
     };
-    let feed = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, true, "int64"), 4)
+    let feed = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, true, "int32"), 4)
         .expect("an even split that takes its row bounds");
     assert_eq!(feed, SpecFeed::artifact(2 + 4, 2, false));
     assert_eq!(check_destinations(&feed, Some(2 + 4)), Ok(()));
@@ -1239,10 +1228,10 @@ fn a_data_parallel_decoder_takes_the_dp_feed_of_its_replica_split() {
     spec_feed_geometry(&config(4), &data_parallel_plan(4, 4, true, "int32"), 4)
         .expect("the helper reads int32 drafts");
 
-    let unsplit = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, false, "int64"), 4)
+    let unsplit = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, false, "int32"), 4)
         .expect_err("no row bounds to slice by");
     assert!(unsplit.contains("replica row bounds"), "{unsplit}");
-    let uneven = spec_feed_geometry(&config(3), &data_parallel_plan(4, 3, true, "int64"), 4)
+    let uneven = spec_feed_geometry(&config(3), &data_parallel_plan(4, 3, true, "int32"), 4)
         .expect_err("three replicas over four devices");
     assert!(uneven.contains("evenly"), "{uneven}");
 }
@@ -1389,8 +1378,8 @@ fn the_feed_is_the_same_over_mha_mla_and_hybrid_trees() {
     let outputs: engine_batch::Node = serde_json::from_value(json!([
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             input("num_accepted", "int64", json!(["batch_size"]), "gpu:0"),
-            input("next_tokens", "int64", json!(["batch_size"]), "gpu:0"),
-            input("next_draft_tokens", "int64", json!(["batch_size", "k"]), "gpu:0"),
+            input("next_tokens", "int32", json!(["batch_size"]), "gpu:0"),
+            input("next_draft_tokens", "int32", json!(["batch_size", "k"]), "gpu:0"),
         ]}
     ]))
     .expect("the decoder's outputs");
@@ -1431,8 +1420,8 @@ fn the_offered_count_and_the_feed_agree_on_the_scores_view() {
     let outputs: engine_batch::Node = serde_json::from_value(json!([
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             input("num_accepted", "int64", json!(["batch_size"]), "gpu:0"),
-            input("next_tokens", "int64", json!(["batch_size"]), "gpu:0"),
-            input("next_draft_tokens", "int64", json!(["batch_size", "k"]), "gpu:0"),
+            input("next_tokens", "int32", json!(["batch_size"]), "gpu:0"),
+            input("next_draft_tokens", "int32", json!(["batch_size", "k"]), "gpu:0"),
         ]}
     ]))
     .expect("the decoder's outputs");
@@ -1616,8 +1605,8 @@ fn fed_plan(positions: bool) -> DecoderPlan {
     let outputs: engine_batch::Node = serde_json::from_value(serde_json::json!([
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             {"name": "num_accepted", "dtype": "int64", "shape": ["batch_size"], "device": "gpu:0"},
-            {"name": "next_tokens", "dtype": "int64", "shape": ["batch_size"], "device": "gpu:0"},
-            {"name": "next_draft_tokens", "dtype": "int64", "shape": ["batch_size", "k"],
+            {"name": "next_tokens", "dtype": "int32", "shape": ["batch_size"], "device": "gpu:0"},
+            {"name": "next_draft_tokens", "dtype": "int32", "shape": ["batch_size", "k"],
              "device": "gpu:0"}
         ]}
     ]))
@@ -1726,9 +1715,9 @@ fn per_row_feed_artifact(test: &str) -> (PathBuf, PipelineArtifact, DecoderPlan)
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             {"name": "num_accepted", "dtype": "int64", "shape": ["batch_size"],
              "device": "gpu:0"},
-            {"name": "next_tokens", "dtype": "int64", "shape": ["batch_size"],
+            {"name": "next_tokens", "dtype": "int32", "shape": ["batch_size"],
              "device": "gpu:0"},
-            {"name": "next_draft_tokens", "dtype": "int64", "shape": ["batch_size", "k"],
+            {"name": "next_draft_tokens", "dtype": "int32", "shape": ["batch_size", "k"],
              "device": "gpu:0"},
             {"name": "next_draft_scores", "dtype": "float32", "shape": ["batch_size", "k"],
              "device": "gpu:0"},

@@ -522,6 +522,15 @@ def captured_host_inputs(
     }
 
 
+_SPEC_FEED_SOURCES: tuple[tuple[str, DType], ...] = (
+    ("num_accepted", DType.int64),
+    ("next_tokens", DType.int32),
+    ("next_draft_tokens", DType.int32),
+)
+"""The name and dtype of each ``spec_decoder`` output the spec feeds read,
+in output order."""
+
+
 def pipeline_overlap_helpers(
     pipeline_config: PipelineConfig,
     pipeline_model: PipelineModel[Any, Any, Any],
@@ -533,9 +542,8 @@ def pipeline_overlap_helpers(
     The feed is sized from the pipeline's devices, its data-parallel
     degree, the attention caches in its KV tree, and whether its forward
     takes 3-axis positions. A speculative pipeline's feed also lands the
-    drafts its ``spec_decoder`` graph returns, at their dtype, and, when it
-    verifies a per-row prefix, their scores; a sampled decoder's lands
-    tokens only.
+    int32 drafts its ``spec_decoder`` graph returns and, when it verifies a
+    per-row prefix, their scores; a sampled decoder's lands tokens only.
 
     Args:
         pipeline_config: The pipeline's configuration.
@@ -552,16 +560,22 @@ def pipeline_overlap_helpers(
     spec_decoder = modules.roles.get(GraphRole.SPEC_DECODER.value)
     forward = spec_decoder or modules.roles[GraphRole.DECODER.value]
     outputs = forward.out_layouts
+    # The spec feeds read a speculative graph's first three outputs at
+    # these dtypes.
+    if spec_decoder is not None:
+        for slot, (name, dtype) in enumerate(_SPEC_FEED_SOURCES):
+            if slot < len(outputs) and outputs[slot].dtype != dtype:
+                raise ArtifactError(
+                    f"the spec_decoder graph returns {name} as"
+                    f" {outputs[slot].dtype.name}, but the artifact's spec"
+                    f" feeds read {dtype.name}"
+                )
     feed = SpecFeed(
         tp=len(pipeline_model.devices),
         kv_groups=attention_cache_count(kv_params)
         if kv_params is not None
         else 0,
         dp=pipeline_config.model.data_parallel_degree,
-        # A speculative graph returns its next drafts third.
-        next_draft_dtype=outputs[2].dtype
-        if spec_decoder is not None and len(outputs) > 2
-        else DType.int64,
         positions=_takes_mrope_positions(forward),
         drafts=spec_decoder is not None,
     )
