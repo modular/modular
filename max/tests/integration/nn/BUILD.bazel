@@ -178,8 +178,8 @@ modular_py_test(
     },
     precompile_mefs = True,
     precompile_shards = {
-        "test_mx_dequant_gpu.py": 9,
-        "test_nvfp4_dequant_gpu.py": 5,
+        "test_mx_dequant_gpu.py": 2,
+        "test_nvfp4_dequant_gpu.py": 2,
     },
     tags = [
         "gpu",
