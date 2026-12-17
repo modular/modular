@@ -216,12 +216,12 @@ def _run[
         var graph_prompt = _graph_input[.uint32, 1, 1](prompt)
         var graph_maximum = _graph_input[.uint32, 1, 1](maximum)
         var collection = generic_get_paged_cache(
-            graph_blocks,
-            graph_stride,
-            graph_lengths,
-            graph_lookup,
-            graph_prompt,
-            graph_maximum,
+            graph_blocks.to_tile_tensor(),
+            graph_stride.to_tile_tensor().as_imm(),
+            graph_lengths.to_tile_tensor().as_imm(),
+            graph_lookup.to_tile_tensor().as_imm(),
+            graph_prompt.to_tile_tensor().as_imm(),
+            graph_maximum.to_tile_tensor().as_imm(),
         )
         expected = _check[is_mla, padded, scaled, separate_lut](
             collection, scales
