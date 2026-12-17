@@ -104,7 +104,6 @@ _OVERLAID_MODULES = [
     "kernels",
     "linalg_ops",
     "reductions",
-    "rowwise_reductions",
 ]
 
 [
