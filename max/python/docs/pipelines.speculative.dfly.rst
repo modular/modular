@@ -41,6 +41,7 @@ Functions
    :template: autosummary/function.rst
 
    block_sparse_rows
+   checkpoint_dfly_keys
    mlp_hidden_correction
    narrow_draft_config
    serial_corrected_head

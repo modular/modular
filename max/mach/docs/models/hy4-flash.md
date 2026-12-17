@@ -113,6 +113,7 @@ at TP4, and 152,674 MiB on one B200, which leaves a 10.6 GB KV pool.
 The checkpoint ships a DFly drafter, `model.dfly_layers.*`: five dense DSA
 layers that draft a block of six, the committed token and five mask slots, in
 one pass, and a head that corrects each slot with the token drawn before it.
+The drafter runs on the shared DFly2 module, as the other DFly2 models do.
 Each draft layer reads one target DSA layer's latent cache (layers 25, 29, 33,
 37 and 41) at the positions that layer's indexer selected for the last
 committed token. The drafter keeps no cache of its own: it writes its block

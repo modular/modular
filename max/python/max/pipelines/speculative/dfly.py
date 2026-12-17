@@ -68,6 +68,7 @@ __all__ = [
     "ReplicaDraw",
     "block_sparse_rows",
     "capturing_taps",
+    "checkpoint_dfly_keys",
     "flatten_requests",
     "gather_source_selections",
     "layer_slot",
@@ -126,6 +127,15 @@ _DFLY_SUPPORT_KEYS = tuple(
 )
 """The ``dfly_*`` keys the shared graph hard-assumes, in declaration
 order."""
+
+
+def checkpoint_dfly_keys(huggingface_config: object) -> dict[str, object]:
+    """Returns the checkpoint's ``dfly_*`` values, by their unprefixed key."""
+    return {
+        field.name: getattr(huggingface_config, f"dfly_{field.name}")
+        for field in dataclasses.fields(DFlySupport)
+        if hasattr(huggingface_config, f"dfly_{field.name}")
+    }
 
 
 def refuse_unsupported_dfly_keys(

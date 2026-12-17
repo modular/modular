@@ -12,32 +12,59 @@
 # ===----------------------------------------------------------------------=== #
 """Registers the DFly drafter of Hy4-flash."""
 
-from max.graph.weights import WeightsFormat
+from __future__ import annotations
+
+from dataclasses import dataclass
+
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.context import TextContext
-from max.pipelines.lib import (
-    GraphRole,
-    SupportedArchitecture,
+from max.pipelines.lib import MAXModelConfig, PipelineConfig
+from max.pipelines.lib.interfaces.arch_config import (
+    ArchConfigWithBoundedMaxSeqLen,
 )
-from max.pipelines.lib.registration_draft import (
-    DraftRegistration,
-    TargetHiddenStates,
+from max.pipelines.lib.registration_dfly import (
+    NoOwnKvDraftConfig,
+    dfly_draft_arch,
 )
-from max.pipelines.modeling.types import PipelineTask
+from max.pipelines.lib.registration_draft import TargetHiddenStates
 from max.pipelines.speculative import SpeculativeConfig
 
 from ..hy_v4.tokenizer import HYV4Tokenizer
-from ..hy_v4_flash.model_config import HYV4FlashConfig
-from .dfly import HYV4FlashDFly
-from .model_config import (
-    DFlyHYV4FlashDraftArchConfig,
+from .dfly import (
+    HYV4FlashDFly,
     HYV4FlashDFlyConfig,
     configure_dfly_draft,
     dfly_draft_width,
 )
-from .weight_adapters import dfly_weight_rules
+from .model_config import HYV4FlashConfig
+from .weight_adapters import hy_v4_flash_dfly_weight_rules
 
-__all__ = ["dfly_draft_registration", "dfly_hy_v4_flash_draft_arch"]
+__all__ = ["hy_v4_flash_dfly_draft_arch"]
+
+
+@dataclass
+class DFlyHYV4FlashDraftArchConfig(
+    NoOwnKvDraftConfig, ArchConfigWithBoundedMaxSeqLen
+):
+    """The draft architecture's config: its sequence bound, and no KV leaf.
+
+    The drafter writes its block into the target's ``dsa_latent`` leaf, at
+    the positions the next verify overwrites.
+    """
+
+    max_seq_len: int
+
+    @classmethod
+    def initialize(
+        cls,
+        pipeline_config: PipelineConfig,
+        model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
+    ) -> DFlyHYV4FlashDraftArchConfig:
+        """Records the sequence length the pipeline resolved."""
+        del pipeline_config, model_config
+        return cls(max_seq_len=max_seq_len)
 
 
 def _target_reads(
@@ -51,31 +78,19 @@ def _target_reads(
     )
 
 
-dfly_draft_registration = DraftRegistration[HYV4FlashDFly, HYV4FlashDFlyConfig](
-    method="dfly",
-    configure=configure_dfly_draft,
-    target_hidden_states=_target_reads,
-)
-
 # The drafter ships in the target's checkpoint, which has no config of its
 # own, so spec decoding names this architecture from the target's.
-dfly_hy_v4_flash_draft_arch = SupportedArchitecture(
+hy_v4_flash_dfly_draft_arch = dfly_draft_arch(
     name="DFlyHYV4FlashDraftModel",
-    task=PipelineTask.TEXT_GENERATION,
-    example_repo_ids=["tencent/Hy4-flash"],
+    drafter=HYV4FlashDFly,
+    config=DFlyHYV4FlashDraftArchConfig,
+    configure=configure_dfly_draft,
+    target_hidden_states=_target_reads,
+    weight_rules=hy_v4_flash_dfly_weight_rules,
     default_encoding=HYV4FlashConfig.DEFAULT_ENCODING,
     supported_encodings=HYV4FlashConfig.SUPPORTED_ENCODINGS,
-    # It runs on its target's mesh, splitting attention by head and the MLP
-    # by width as the target does.
-    multi_gpu_supported=True,
-    modules={GraphRole.DRAFT: HYV4FlashDFly},
-    draft=dfly_draft_registration,
-    tokenizer=HYV4Tokenizer,
+    example_repo_ids=["tencent/Hy4-flash"],
     context_type=TextContext,
-    default_weights_format=WeightsFormat.safetensors,
-    weight_rules=dfly_weight_rules,
-    use_weight_rules=True,
-    config=DFlyHYV4FlashDraftArchConfig,
+    tokenizer=HYV4Tokenizer,
     checkpoint_draft_width=dfly_draft_width,
-    mach_only=True,
 )

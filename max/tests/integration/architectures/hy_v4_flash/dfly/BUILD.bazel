@@ -13,9 +13,9 @@ filegroup(
 
 # The weight rules, the module's parameter names and the config read the
 # published checkpoint's names and config, so this catches a rename on
-# either side. The pairing goes through spec_decode_pipeline_model and the
-# spec adapter registry, and the trailing inputs through the target's spec
-# adapter.
+# either side. The load checks read the checkpoint's dfly_* keys. The
+# pairing goes through spec_decode_pipeline_model and the spec adapter
+# registry, and the trailing inputs through the target's spec adapter.
 modular_py_test(
     name = "test_dfly_draft",
     size = "small",
@@ -30,12 +30,13 @@ modular_py_test(
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
+        "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/nn/legacy",
         "//max/python/max/pipelines/architectures",
-        "//max/python/max/pipelines/architectures/dfly_hy_v4_flash",
         "//max/python/max/pipelines/architectures/hy_v4_flash",
         "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
         requirement("numpy"),
         requirement("transformers"),
     ],
