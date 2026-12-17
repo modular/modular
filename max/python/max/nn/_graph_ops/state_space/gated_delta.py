@@ -83,6 +83,8 @@ from max.graph import (
     ops,
 )
 
+from .checkpoints import checkpoint_operands
+
 
 class GatedDeltaReplayInputs(NamedTuple):
     """One layer's per-token inputs to the two state kernels.
@@ -163,6 +165,8 @@ def gated_delta_conv1d_fwd(
     *,
     write_state: bool = True,
     silu: bool = False,
+    checkpoint_tokens: TensorValue | None = None,
+    checkpoint_rows: TensorValue | None = None,
 ) -> TensorValue:
     """Applies a depthwise causal 1D convolution to ragged sequences.
 
@@ -173,6 +177,16 @@ def gated_delta_conv1d_fwd(
     kernel_size - 1]`` and the kernel reads and writes slot
     ``slot_idx[batch_item]`` directly. The op returns no updated state: the
     pool is mutated in place.
+
+    With ``checkpoint_tokens`` and ``checkpoint_rows`` (see
+    :mod:`~max.nn._graph_ops.state_space.checkpoints`) the op also writes,
+    for each requested ``t``, the window the row would leave had it ended at
+    token ``t`` into the checkpoint's pool slot: the ``kernel_size - 1``
+    inputs before ``t``, oldest first, carrying the stored window forward
+    when ``t < kernel_size - 1``. Any ``t`` with ``0 < t < len_b`` works;
+    the op traps on the device on any other. The output and the rows' own
+    windows are unchanged. A checkpoint slot must be no row's ``slot_idx``
+    slot nor another checkpoint's slot.
 
     Args:
         qkv_input_ragged: The ``[total_seq_len, conv_dim]`` projected QKV
@@ -191,9 +205,18 @@ def gated_delta_conv1d_fwd(
         silu: Whether the kernel applies SiLU to each output, as
             :func:`~max.graph.ops.silu` computes it on the fp32 sum, so the
             caller needs no separate SiLU launch. Defaults to ``False``.
+        checkpoint_tokens: The int32 ``[batch_size, C]`` token offsets of
+            each row's checkpoints, relative to the row's first token in
+            this call, ``-1`` for none. Needs ``checkpoint_rows``.
+        checkpoint_rows: The uint32 ``[batch_size, C]`` pool slots that take
+            the checkpoint windows. Needs ``checkpoint_tokens``.
 
     Returns:
         The float32 conv output, ``[total_seq_len, conv_dim]``.
+
+    Raises:
+        ValueError: If only one checkpoint operand is given, or the two
+            are not int32 and uint32 ``[batch_size, C]`` tensors.
 
     The following example convolves a ragged batch of two sequences, of
     lengths 3 and 2, on a GPU. The sequences read and update conv-state
@@ -311,8 +334,15 @@ def gated_delta_conv1d_fwd(
         else slot_idx.cast(DType.uint32)
     )
 
-    results = ops.inplace_custom(
+    checkpoint_inputs = checkpoint_operands(
         "gated_delta_conv1d_fwd",
+        checkpoint_tokens,
+        checkpoint_rows,
+        slot_idx.shape[0],
+    )
+
+    results = ops.inplace_custom(
+        "gated_delta_conv1d_fwd" + ("_checkpoint" if checkpoint_inputs else ""),
         device,
         [
             qkv_input_ragged,
@@ -320,6 +350,7 @@ def gated_delta_conv1d_fwd(
             conv_state,
             slot_idx_uint32,
             offsets_uint32,
+            *checkpoint_inputs,
         ],
         [conv_output_ragged_type],
         parameters=_conv_parameters({"write_state": write_state}, silu),

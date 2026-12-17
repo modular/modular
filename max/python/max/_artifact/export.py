@@ -40,6 +40,7 @@ from max.driver import CPU, Device, load_devices
 from max.dtype import DType
 from max.engine import InferenceSession, MefStore
 from max.graph import SymbolicDim
+from max.nn import kv_cache as nn_kv_cache
 from max.nn.common_layers.context_parallel import (
     PCP_MAX_BATCH_CONTEXT,
     PCP_MIN_ROWS_PER_REQUEST,
@@ -135,6 +136,9 @@ from .engine_config import (
 from .format_spec import FormatSpec
 from .kv_cache import (
     CacheDispatch,
+    CheckpointEmptyAtPageBoundary,
+    CheckpointNone,
+    CheckpointWritten,
     ContextParallel,
     KVCache,
     KVCacheLayout,
@@ -145,6 +149,7 @@ from .kv_cache import (
     MSAIndexKVCache,
     MSAKVCache,
     RecurrentStateCache,
+    RegionCheckpoint,
     SparseKVForm,
     StateRegion,
 )
@@ -1257,17 +1262,31 @@ def _caches(
                     row_shape=tuple(region.row_shape),
                     dtype=region.dtype,
                     scratch=region.scratch,
+                    checkpoint=_region_checkpoint(region.checkpoint),
                     held_layers=region.held_layers,
                 )
                 for region in params.regions
             ),
             leaves=leaves,
+            checkpoint_slots=params.checkpoint_slots,
         )
     else:
         raise ArtifactError(
             f"cannot record the {path!r} KV cache: the kv_cache component"
             f" has no kind for a {type(params).__name__}"
         )
+
+
+def _region_checkpoint(
+    checkpoint: nn_kv_cache.RegionCheckpoint,
+) -> RegionCheckpoint:
+    match checkpoint:
+        case nn_kv_cache.CheckpointNone():
+            return CheckpointNone()
+        case nn_kv_cache.CheckpointEmptyAtPageBoundary():
+            return CheckpointEmptyAtPageBoundary()
+        case nn_kv_cache.CheckpointWritten(granularity=granularity):
+            return CheckpointWritten(granularity=granularity)
 
 
 def _pool_leaf(

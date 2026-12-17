@@ -66,12 +66,14 @@ Thread mapping (GPU)
 """
 
 from std.bit import count_leading_zeros, next_power_of_two
+from std.os import abort
 from std.sys.info import is_nvidia_gpu
 
 import max.gpu.primitives.warp as warp
 from max.gpu import (
     WARP_SIZE,
     block_idx,
+    grid_dim,
     lane_id,
     thread_idx,
 )
@@ -84,6 +86,11 @@ from state_space.gated_delta import pdl_enter, pdl_exit
 # Upper bound on the runtime `tokens_per_block`; the host shrinks it to the
 # average row length so short rows do not serialize on one thread.
 comptime CONV1D_TOKENS_PER_BLOCK: Int = 8
+
+comptime _I32Ptr = ImmPointer[Scalar[DType.int32], ImmAnyOrigin]
+"""Checkpoint tokens, int32 `[batch_size, C]`, by address."""
+comptime _U32Ptr = ImmPointer[Scalar[DType.uint32], ImmAnyOrigin]
+"""Checkpoint pool rows, uint32 `[batch_size, C]`, by address."""
 
 
 # ===----------------------------------------------------------------------=== #
@@ -144,7 +151,50 @@ def _row_of_token[
     )
 
 
-def gated_delta_conv1d_fwd_gpu[
+@always_inline
+def _checkpoint_tokens_ok(
+    tokens: _I32Ptr, row: Int, slots: Int, length: Int
+) -> Bool:
+    """Returns whether row `row`'s checkpoint tokens are well formed: each
+    used slot `0 < t < length` and after the previous one, unused slots
+    (-1) last."""
+    var prev = 0
+    var ended = False
+    for c in range(slots):
+        var t = Int(tokens.unsafe_load(row * slots + c))
+        if t == -1:
+            ended = True
+            continue
+        if ended or t <= prev or t >= length:
+            return False
+        prev = t
+    return True
+
+
+comptime CHECKPOINTS_NONE_THREADS = 32
+"""Block size of `gated_delta_conv1d_checkpoints_none_gpu`."""
+
+
+def gated_delta_conv1d_checkpoints_none_gpu(tokens: _I32Ptr, count: Int32):
+    """Traps when any of the first `count` checkpoint tokens asks for a
+    checkpoint: the launch for a batch of no tokens, which writes none."""
+    var i = block_idx.x * CHECKPOINTS_NONE_THREADS + thread_idx.x
+    while i < Int(count):
+        if tokens.unsafe_load(i) != -1:
+            print(
+                "gated_delta_conv1d_fwd: checkpoint entry ",
+                i,
+                " asks for t = ",
+                tokens.unsafe_load(i),
+                " in a batch of no tokens",
+                sep="",
+            )
+            abort()
+        i += grid_dim.x * CHECKPOINTS_NONE_THREADS
+
+
+@always_inline
+def _gated_delta_conv1d_fwd_body[
     work_dtype: DType,  # for qkv_input_ragged / conv_weight / conv_output_ragged
     state_dtype: DType,  # for the conv_state pool (typically bf16)
     KERNEL_SIZE: Int,
@@ -160,6 +210,7 @@ def gated_delta_conv1d_fwd_gpu[
     CAPTURE_INPUT: Bool = False,
     qkv_window_LT: TensorLayout = conv_output_ragged_LT,
     APPLY_SILU: Bool = False,
+    CHECKPOINT: Bool = False,
 ](
     batch_size: Int32,
     total_seq_len: Int32,
@@ -188,31 +239,48 @@ def gated_delta_conv1d_fwd_gpu[
     qkv_window: TileTensor[
         work_dtype, qkv_window_LT, MutUntrackedOrigin, Engine=Engine
     ],
+    checkpoint_slots: Int32,
+    checkpoint_rows: Optional[_U32Ptr],
+    checkpoint_tokens: Optional[_I32Ptr],
 ):
-    """Slot-indexed causal depthwise conv1d over a ragged batch.
-
-    The thread owning a sequence's first token computes the outputs that
-    see the old conv window and then rewrites the window; later tokens read
-    only the ragged input. With `WRITE_STATE` False the window is left
-    unchanged.
-
-    With `CAPTURE_INPUT` (a verify's forward launch) every thread of a row
-    of at most `window_row_len` tokens also copies the input it owns to that
-    row's slot of `qkv_window`, for the rollback to replay. A longer row is
-    not copied: its head thread writes the window ending at the row's last
-    real token, before the `num_draft_tokens` drafts every verify row ends
-    with, so the rollback replays none of it. Both arguments are read only
-    under `CAPTURE_INPUT`.
-
-    With `APPLY_SILU` every output is `silu(conv_sum)`, the graph's SiLU on
-    the fp32 sum, before the store rounds it to `work_dtype`.
-
-    Every thread waits for the preceding grid before it reads any operand,
-    since each of them (the input, the weight, the offsets) can be that
-    grid's output. The launch must carry `pdl_launch_attributes`; the grid
-    releases its dependent after the last store.
-    """
+    """The body of `gated_delta_conv1d_fwd_gpu` and
+    `gated_delta_conv1d_fwd_checkpoint_gpu`; the checkpoint operands are
+    read only under `CHECKPOINT`."""
     pdl_enter()
+
+    comptime if CHECKPOINT:
+        # The first column of blocks checks every row, the empty ones too,
+        # since a requested checkpoint must never go unwritten silently.
+        if block_idx.y == 0:
+            var row = block_idx.x * CONV1D_BLOCK_DIM + thread_idx.x
+            while row < Int(batch_size):
+                var length = Int(
+                    input_row_offsets.load[width=1]((row + 1,))
+                ) - Int(input_row_offsets.load[width=1]((row,)))
+                if not _checkpoint_tokens_ok(
+                    checkpoint_tokens.value(),
+                    row,
+                    Int(checkpoint_slots),
+                    length,
+                ):
+                    # Every rejecting thread reports: `abort` prints only
+                    # from the grid's first thread.
+                    print(
+                        "gated_delta_conv1d_fwd: row ",
+                        row,
+                        " of ",
+                        length,
+                        (
+                            " tokens asks for a checkpoint outside it, or out"
+                            " of order; first t = "
+                        ),
+                        checkpoint_tokens.value().unsafe_load(
+                            row * Int(checkpoint_slots)
+                        ),
+                        sep="",
+                    )
+                    abort()
+                row += grid_dim.x * CONV1D_BLOCK_DIM
 
     comptime KERNEL_SIZE_MINUS_ONE = KERNEL_SIZE - 1
 
@@ -483,6 +551,60 @@ def gated_delta_conv1d_fwd_gpu[
                     Scalar[work_dtype](_activate[APPLY_SILU](conv_sum)),
                 )
 
+        comptime if CHECKPOINT:
+            # Each window the row would leave had it ended at a checkpoint
+            # token: written before the row's own window, whose old entries
+            # it may read.
+            var slots = Int(checkpoint_slots)
+            for checkpoint_c in range(slots):
+                var checkpoint_end = Int(
+                    checkpoint_tokens.value().unsafe_load(
+                        batch_item_idx * slots + checkpoint_c
+                    )
+                )
+                # The check above traps on any other token; this keeps such
+                # a token from addressing memory before the trap lands.
+                if checkpoint_end <= 0 or checkpoint_end >= sequence_length:
+                    continue
+                var checkpoint_row = Int(
+                    checkpoint_rows.value().unsafe_load(
+                        batch_item_idx * slots + checkpoint_c
+                    )
+                )
+                comptime for state_slot_j in range(KERNEL_SIZE_MINUS_ONE):
+                    var source_position_in_sequence = (
+                        checkpoint_end - KERNEL_SIZE_MINUS_ONE + state_slot_j
+                    )
+                    var state_value: Scalar[state_dtype] = 0
+                    if source_position_in_sequence >= 0:
+                        state_value = Scalar[state_dtype](
+                            rebind[Scalar[work_dtype]](
+                                qkv_input_flat.load(
+                                    (
+                                        UInt32(
+                                            sequence_start_flat_idx
+                                            + source_position_in_sequence
+                                        )
+                                        * input_row_stride
+                                        + input_channel_offset,
+                                    )
+                                )
+                            )
+                        )
+                    else:
+                        var old_window_idx = (
+                            KERNEL_SIZE_MINUS_ONE + source_position_in_sequence
+                        )
+                        if old_window_idx >= 0:
+                            state_value = conv_state.load[width=1](
+                                (slot, channel_read_idx, old_window_idx)
+                            )
+                    if active:
+                        conv_state.store(
+                            (checkpoint_row, conv_channel_idx, state_slot_j),
+                            state_value,
+                        )
+
         var writes_state = WRITE_STATE
         var state_end = sequence_length
         comptime if CAPTURE_INPUT:
@@ -529,3 +651,206 @@ def gated_delta_conv1d_fwd_gpu[
                     )
 
     pdl_exit()
+
+
+def gated_delta_conv1d_fwd_gpu[
+    work_dtype: DType,  # for qkv_input_ragged / conv_weight / conv_output_ragged
+    state_dtype: DType,  # for the conv_state pool (typically bf16)
+    KERNEL_SIZE: Int,
+    CONV1D_BLOCK_DIM: Int,
+    WRITE_STATE: Bool,
+    qkv_input_ragged_LT: TensorLayout,
+    conv_weight_LT: TensorLayout,
+    conv_state_LT: TensorLayout,
+    slot_idx_LT: TensorLayout,
+    input_row_offsets_LT: TensorLayout,
+    conv_output_ragged_LT: TensorLayout,
+    Engine: TensorEngine,
+    CAPTURE_INPUT: Bool = False,
+    qkv_window_LT: TensorLayout = conv_output_ragged_LT,
+    APPLY_SILU: Bool = False,
+](
+    batch_size: Int32,
+    total_seq_len: Int32,
+    conv_dim: Int32,
+    tokens_per_block: Int32,
+    window_row_len: Int32,
+    num_draft_tokens: Int32,
+    qkv_input_ragged: TileTensor[
+        work_dtype, qkv_input_ragged_LT, ImmUntrackedOrigin, Engine=Engine
+    ],
+    conv_weight: TileTensor[
+        work_dtype, conv_weight_LT, ImmUntrackedOrigin, Engine=Engine
+    ],
+    conv_state: TileTensor[
+        state_dtype, conv_state_LT, MutUntrackedOrigin, Engine=Engine
+    ],
+    slot_idx: TileTensor[
+        .uint32, slot_idx_LT, ImmUntrackedOrigin, Engine=Engine
+    ],
+    input_row_offsets: TileTensor[
+        .uint32, input_row_offsets_LT, ImmUntrackedOrigin, Engine=Engine
+    ],
+    conv_output_ragged: TileTensor[
+        work_dtype, conv_output_ragged_LT, MutUntrackedOrigin, Engine=Engine
+    ],
+    qkv_window: TileTensor[
+        work_dtype, qkv_window_LT, MutUntrackedOrigin, Engine=Engine
+    ],
+):
+    """Slot-indexed causal depthwise conv1d over a ragged batch.
+
+    The thread owning a sequence's first token computes the outputs that
+    see the old conv window and then rewrites the window; later tokens read
+    only the ragged input. With `WRITE_STATE` False the window is left
+    unchanged.
+
+    With `CAPTURE_INPUT` (a verify's forward launch) every thread of a row
+    of at most `window_row_len` tokens also copies the input it owns to that
+    row's slot of `qkv_window`, for the rollback to replay. A longer row is
+    not copied: its head thread writes the window ending at the row's last
+    real token, before the `num_draft_tokens` drafts every verify row ends
+    with, so the rollback replays none of it. Both arguments are read only
+    under `CAPTURE_INPUT`.
+
+    With `APPLY_SILU` every output is `silu(conv_sum)`, the graph's SiLU on
+    the fp32 sum, before the store rounds it to `work_dtype`.
+
+    Every thread waits for the preceding grid before it reads any operand,
+    since each of them (the input, the weight, the offsets) can be that
+    grid's output. The launch must carry `pdl_launch_attributes`; the grid
+    releases its dependent after the last store.
+    """
+    _gated_delta_conv1d_fwd_body[
+        work_dtype,
+        state_dtype,
+        KERNEL_SIZE,
+        CONV1D_BLOCK_DIM,
+        WRITE_STATE,
+        qkv_input_ragged_LT,
+        conv_weight_LT,
+        conv_state_LT,
+        slot_idx_LT,
+        input_row_offsets_LT,
+        conv_output_ragged_LT,
+        Engine,
+        CAPTURE_INPUT,
+        qkv_window_LT,
+        APPLY_SILU,
+        CHECKPOINT=False,
+    ](
+        batch_size,
+        total_seq_len,
+        conv_dim,
+        tokens_per_block,
+        window_row_len,
+        num_draft_tokens,
+        qkv_input_ragged,
+        conv_weight,
+        conv_state,
+        slot_idx,
+        input_row_offsets,
+        conv_output_ragged,
+        qkv_window,
+        0,
+        None,
+        None,
+    )
+
+
+def gated_delta_conv1d_fwd_checkpoint_gpu[
+    work_dtype: DType,  # for qkv_input_ragged / conv_weight / conv_output_ragged
+    state_dtype: DType,  # for the conv_state pool (typically bf16)
+    KERNEL_SIZE: Int,
+    CONV1D_BLOCK_DIM: Int,
+    WRITE_STATE: Bool,
+    qkv_input_ragged_LT: TensorLayout,
+    conv_weight_LT: TensorLayout,
+    conv_state_LT: TensorLayout,
+    slot_idx_LT: TensorLayout,
+    input_row_offsets_LT: TensorLayout,
+    conv_output_ragged_LT: TensorLayout,
+    Engine: TensorEngine,
+    CAPTURE_INPUT: Bool = False,
+    qkv_window_LT: TensorLayout = conv_output_ragged_LT,
+    APPLY_SILU: Bool = False,
+](
+    batch_size: Int32,
+    total_seq_len: Int32,
+    conv_dim: Int32,
+    tokens_per_block: Int32,
+    window_row_len: Int32,
+    num_draft_tokens: Int32,
+    qkv_input_ragged: TileTensor[
+        work_dtype, qkv_input_ragged_LT, ImmUntrackedOrigin, Engine=Engine
+    ],
+    conv_weight: TileTensor[
+        work_dtype, conv_weight_LT, ImmUntrackedOrigin, Engine=Engine
+    ],
+    conv_state: TileTensor[
+        state_dtype, conv_state_LT, MutUntrackedOrigin, Engine=Engine
+    ],
+    slot_idx: TileTensor[
+        .uint32, slot_idx_LT, ImmUntrackedOrigin, Engine=Engine
+    ],
+    input_row_offsets: TileTensor[
+        .uint32, input_row_offsets_LT, ImmUntrackedOrigin, Engine=Engine
+    ],
+    conv_output_ragged: TileTensor[
+        work_dtype, conv_output_ragged_LT, MutUntrackedOrigin, Engine=Engine
+    ],
+    qkv_window: TileTensor[
+        work_dtype, qkv_window_LT, MutUntrackedOrigin, Engine=Engine
+    ],
+    checkpoint_slots: Int32,
+    checkpoint_rows: _U32Ptr,
+    checkpoint_tokens: _I32Ptr,
+):
+    """`gated_delta_conv1d_fwd_gpu` that also writes checkpoint windows.
+
+    For each of row b's `checkpoint_slots` slots c with `t =
+    checkpoint_tokens[b, c]` not -1, pool slot `checkpoint_rows[b, c]` gets
+    the window the row would leave had it ended at token `t`: the
+    `KERNEL_SIZE - 1` inputs before it, oldest first, carrying the old
+    window forward when `t < KERNEL_SIZE - 1`. Used slots come first, in
+    ascending `t`, each `0 < t < len_b`; the kernel traps otherwise. The
+    row's own window and the outputs are those of
+    `gated_delta_conv1d_fwd_gpu`. A checkpoint slot must be no row's
+    `slot_idx` slot, nor another checkpoint's slot. Both operands are
+    `[batch_size, checkpoint_slots]`, dense.
+    """
+    _gated_delta_conv1d_fwd_body[
+        work_dtype,
+        state_dtype,
+        KERNEL_SIZE,
+        CONV1D_BLOCK_DIM,
+        WRITE_STATE,
+        qkv_input_ragged_LT,
+        conv_weight_LT,
+        conv_state_LT,
+        slot_idx_LT,
+        input_row_offsets_LT,
+        conv_output_ragged_LT,
+        Engine,
+        CAPTURE_INPUT,
+        qkv_window_LT,
+        APPLY_SILU,
+        CHECKPOINT=True,
+    ](
+        batch_size,
+        total_seq_len,
+        conv_dim,
+        tokens_per_block,
+        window_row_len,
+        num_draft_tokens,
+        qkv_input_ragged,
+        conv_weight,
+        conv_state,
+        slot_idx,
+        input_row_offsets,
+        conv_output_ragged,
+        qkv_window,
+        checkpoint_slots,
+        checkpoint_rows,
+        checkpoint_tokens,
+    )

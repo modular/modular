@@ -51,6 +51,9 @@ from max._artifact.engine_config import (
 from max._artifact.format_spec import FormatSpec
 from max._artifact.kv_cache import (
     CacheDispatch,
+    CheckpointEmptyAtPageBoundary,
+    CheckpointNone,
+    CheckpointWritten,
     ContextParallel,
     KVCacheLayout,
     KVPoolLeaf,
@@ -1515,6 +1518,23 @@ KV_CACHE = KVCacheLayout(
                     row_shape=(4, 8),
                     dtype=DType.float32,
                     scratch=False,
+                    checkpoint=CheckpointWritten(granularity=32),
+                ),
+                StateRegion(
+                    leaf_id="tail",
+                    num_layers=2,
+                    row_shape=(4, 8),
+                    dtype=DType.float32,
+                    scratch=False,
+                    checkpoint=CheckpointEmptyAtPageBoundary(),
+                ),
+                StateRegion(
+                    leaf_id="ring",
+                    num_layers=2,
+                    row_shape=(4, 8),
+                    dtype=DType.float32,
+                    scratch=True,
+                    checkpoint=CheckpointNone(),
                 ),
             ),
             leaves=(
@@ -1525,7 +1545,22 @@ KV_CACHE = KVCacheLayout(
                     bytes_per_page=256,
                     stride_alignment=None,
                 ),
+                KVPoolLeaf(
+                    leaf_id="tail",
+                    group="recurrent",
+                    window_size=None,
+                    bytes_per_page=256,
+                    stride_alignment=None,
+                ),
+                KVPoolLeaf(
+                    leaf_id="ring",
+                    group="scratch",
+                    window_size=None,
+                    bytes_per_page=256,
+                    stride_alignment=None,
+                ),
             ),
+            checkpoint_slots=2,
         ),
         MSAIndexKVCache(
             **_attention_fields("indexer", "full_group"),
@@ -1587,10 +1622,31 @@ def test_kv_cache_round_trip(tmp_path: Path) -> None:
         "kv_dtype": 1,
         "flags": 2,
     }
+    # Each region's checkpoint mode, and the slots of the written ones, as
+    # the engine's boot reads them.
+    assert caches[3]["checkpoint_slots"] == 2
+    assert [region["checkpoint"] for region in caches[3]["regions"]] == [
+        {"written": {"granularity": 32}},
+        "empty_at_page_boundary",
+        "none",
+    ]
     assert deserialize(dest).kv_cache == KV_CACHE
     # A whole decoder's slots all hold layers, so it records no count.
     assert all("held_layers" not in cache for cache in caches)
     assert "held_layers" not in caches[3]["regions"][0]
+
+
+def test_kv_cache_refuses_an_unknown_region_checkpoint() -> None:
+    layout = json.loads(json.dumps(KV_CACHE.__serialize__()))
+    checkpoints: list[ArtifactType] = [
+        "sometimes",
+        {"written": {}},
+        {"cut": {}},
+    ]
+    for checkpoint in checkpoints:
+        layout["caches"][3]["regions"][0]["checkpoint"] = checkpoint
+        with pytest.raises(ArtifactError, match="caches"):
+            KVCacheLayout.__deserialize__(layout)
 
 
 def test_a_stage_records_the_layers_its_slots_hold(tmp_path: Path) -> None:

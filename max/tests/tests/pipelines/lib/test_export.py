@@ -78,6 +78,7 @@ from max._artifact.export import (
 )
 from max._artifact.kv_cache import (
     CacheDispatch,
+    CheckpointNone,
     ContextParallel,
     KVCacheLayout,
     KVCacheQuantization,
@@ -3111,6 +3112,7 @@ def test_kv_cache_records_every_cache_in_graph_order() -> None:
                 row_shape=(64, 3),
                 dtype=DType.bfloat16,
                 scratch=False,
+                checkpoint=CheckpointNone(),
             ),
         ),
         leaves=(
@@ -3122,6 +3124,7 @@ def test_kv_cache_records_every_cache_in_graph_order() -> None:
                 stride_alignment=None,
             ),
         ),
+        checkpoint_slots=0,
     )
 
 

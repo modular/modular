@@ -148,7 +148,10 @@ from nn.sampling import (
 from nn.toppminp import min_p_sampling as min_p_sampling_cpu
 from nn.toppminp_gpu import min_p_sampling_gpu
 from state_space.gated_delta_conv1d import (
+    CHECKPOINTS_NONE_THREADS,
     CONV1D_TOKENS_PER_BLOCK,
+    gated_delta_conv1d_checkpoints_none_gpu,
+    gated_delta_conv1d_fwd_checkpoint_gpu,
     gated_delta_conv1d_fwd_gpu,
 )
 from state_space.gated_delta import (
@@ -4711,6 +4714,7 @@ struct GatedDeltaConv1dFwd[write_state: Bool = True, silu: Bool = False]:
         state_dtype: DType,
         //,
         capture_input: Bool,
+        checkpoint: Bool = False,
     ](
         conv_output_ragged: TileTensor[mut=True, work_dtype, ...],
         qkv_input_ragged: TileTensor[work_dtype, ...],
@@ -4721,14 +4725,28 @@ struct GatedDeltaConv1dFwd[write_state: Bool = True, silu: Bool = False]:
         qkv_window: TileTensor[mut=True, work_dtype, ...],
         num_draft_tokens: Int,
         ctx: DeviceContext,
+        checkpoint_slots: Int = 0,
+        checkpoint_rows: Optional[
+            ImmPointer[Scalar[DType.uint32], ImmAnyOrigin]
+        ] = None,
+        checkpoint_tokens: Optional[
+            ImmPointer[Scalar[DType.int32], ImmAnyOrigin]
+        ] = None,
     ) raises:
         """Launches the conv. With `capture_input`, a verify's forward
         launch at `num_draft_tokens` drafts, it copies each row that fits a
         slot of `qkv_window` to that slot and writes the window of every
         longer row at the row's last real token (see
         `gated_delta_conv1d_fwd_gpu`). `qkv_window` holds `batch_size` slots
-        of equal length and is otherwise never touched.
+        of equal length and is otherwise never touched. With `checkpoint`,
+        `gated_delta_conv1d_fwd_checkpoint_gpu` runs instead and also writes
+        each row's checkpoint windows from `checkpoint_rows` and
+        `checkpoint_tokens` (`[batch_size, checkpoint_slots]` each, required
+        then).
         """
+        comptime assert not (
+            checkpoint and capture_input
+        ), "gated_delta_conv1d_fwd: a verify's launch takes no checkpoint"
         comptime assert conv_output_ragged.rank == 2
         comptime assert qkv_input_ragged.rank == 2
         comptime assert conv_weight.rank == 2
@@ -4782,6 +4800,23 @@ struct GatedDeltaConv1dFwd[write_state: Bool = True, silu: Bool = False]:
         ), "gated_delta_conv1d_fwd is only supported on GPU."
 
         if batch_size == 0 or total_seq_len == 0:
+            comptime if checkpoint:
+                # Every row is empty, so any requested checkpoint is out of
+                # range: trap on the device rather than skip it.
+                if batch_size > 0 and checkpoint_slots > 0:
+                    if not checkpoint_tokens:
+                        raise Error(
+                            "gated_delta_conv1d_fwd: a checkpoint launch"
+                            " needs checkpoint_tokens"
+                        )
+                    ctx.enqueue_function[
+                        gated_delta_conv1d_checkpoints_none_gpu
+                    ](
+                        checkpoint_tokens.value(),
+                        Int32(batch_size * checkpoint_slots),
+                        grid_dim=(1,),
+                        block_dim=(CHECKPOINTS_NONE_THREADS,),
+                    )
             return
 
         var window_row_len = 0
@@ -4832,7 +4867,57 @@ struct GatedDeltaConv1dFwd[write_state: Bool = True, silu: Bool = False]:
         # NOTE: Only kernel_size=4 is currently compiled (Qwen3.5 default).
         # To support a new model with a different kernel size, add a further
         # elif branch here following the same pattern.
-        if kernel_size == 4:
+        if kernel_size == 4 and checkpoint:
+            # Compiled only for the checkpoint op.
+            comptime if checkpoint:
+                comptime kKernelSize = 4
+                if not checkpoint_rows or not checkpoint_tokens:
+                    raise Error(
+                        "gated_delta_conv1d_fwd: a checkpoint launch needs"
+                        " checkpoint_rows and checkpoint_tokens"
+                    )
+                gpu_ctx.enqueue_function[
+                    gated_delta_conv1d_fwd_checkpoint_gpu[
+                        work_dtype,
+                        state_dtype,
+                        kKernelSize,
+                        CONV1D_BLOCK_DIM,
+                        Self.write_state,
+                        qkv_input_ragged.LayoutType,
+                        conv_weight.LayoutType,
+                        conv_state.LayoutType,
+                        slot_idx.LayoutType,
+                        input_row_offsets.LayoutType,
+                        conv_output_ragged.LayoutType,
+                        qkv_input_ragged.Engine,
+                        capture_input,
+                        qkv_window.LayoutType,
+                        Self.silu,
+                    ]
+                ](
+                    Int32(batch_size),
+                    Int32(total_seq_len),
+                    Int32(conv_dim),
+                    Int32(tokens_per_block),
+                    Int32(window_row_len),
+                    Int32(num_draft_tokens),
+                    qkv_input_ragged,
+                    conv_weight,
+                    conv_state,
+                    slot_idx,
+                    input_row_offsets,
+                    conv_output_ragged,
+                    qkv_window,
+                    Int32(checkpoint_slots),
+                    checkpoint_rows.value(),
+                    checkpoint_tokens.value(),
+                    execution_config=pdl_launch_config(
+                        grid_dim=(grid_dim_tokens, grid_dim_channels),
+                        block_dim=(CONV1D_BLOCK_DIM,),
+                        pdl_level=PDLLevel.ON,
+                    ),
+                )
+        elif kernel_size == 4:
             comptime kKernelSize = 4
             gpu_ctx.enqueue_function[
                 gated_delta_conv1d_fwd_gpu[
@@ -4923,6 +5008,141 @@ def gated_delta_conv1d_fwd_shape(
         type_of(input_row_offsets).dtype == .uint32
     ), "input_row_offsets dtype must be uint32"
     # conv_output_ragged has same shape as qkv_input_ragged
+    return qkv_input_ragged.shape()
+
+
+@extensibility.register("gated_delta_conv1d_fwd_checkpoint")
+struct GatedDeltaConv1dFwdCheckpoint[
+    write_state: Bool = True, silu: Bool = False
+]:
+    """`gated_delta_conv1d_fwd` that also writes rows' windows at given
+    tokens.
+
+    Takes `gated_delta_conv1d_fwd`'s tensors, then two more, `[batch_size,
+    C]` each:
+
+    - checkpoint_tokens: int32. Row b's slot c asks for the window as it
+      stands after the row's first `t = checkpoint_tokens[b, c]` tokens in
+      this call, or for none with -1. Used slots come first, in ascending
+      `t`, each `0 < t < len_b`; the kernel traps otherwise.
+    - checkpoint_rows: uint32. The pool slot, in `slot_idx`'s space, that
+      takes that window.
+
+    A requested slot gets the `kernel_size - 1` conv inputs before token
+    `t`, oldest first: the window the final-state write would leave had the
+    row ended at `t`, carrying the old window forward when `t <
+    kernel_size - 1`. The output and every other pool slot are those of
+    `gated_delta_conv1d_fwd`. A checkpoint slot must be no row's `slot_idx`
+    slot, nor another checkpoint's slot.
+
+    Parameters:
+        write_state: As `gated_delta_conv1d_fwd`'s.
+        silu: As `gated_delta_conv1d_fwd`'s.
+    """
+
+    @staticmethod
+    def execute(
+        conv_output_ragged: Some[Output & Tensor],
+        qkv_input_ragged: Some[Input & Tensor],
+        conv_weight: Some[Input & Tensor],
+        conv_state: Some[MutableInput & Tensor],
+        slot_idx: Some[Input & Tensor],
+        input_row_offsets: Some[Input & Tensor],
+        checkpoint_tokens: Some[Input & Tensor],
+        checkpoint_rows: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(conv_output_ragged), TileTensorable)
+        comptime assert conforms_to(type_of(qkv_input_ragged), TileTensorable)
+        comptime assert conforms_to(type_of(conv_weight), TileTensorable)
+        comptime assert conforms_to(type_of(conv_state), TileTensorable)
+        comptime assert conforms_to(type_of(slot_idx), TileTensorable)
+        comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(checkpoint_tokens), TileTensorable)
+        comptime assert conforms_to(type_of(checkpoint_rows), TileTensorable)
+        comptime work_dtype = type_of(conv_output_ragged).dtype
+        comptime assert type_of(conv_output_ragged).rank == 2
+        comptime assert type_of(qkv_input_ragged).rank == 2
+        comptime assert type_of(conv_weight).rank == 2
+        comptime assert type_of(conv_state).rank == 3
+        comptime assert type_of(slot_idx).rank == 1
+        comptime assert type_of(input_row_offsets).rank == 1
+        comptime assert type_of(checkpoint_tokens).rank == 2
+        comptime assert type_of(checkpoint_rows).rank == 2
+        comptime assert type_of(checkpoint_tokens).dtype == DType.int32
+        comptime assert type_of(checkpoint_rows).dtype == DType.uint32
+        var batch_size = Int(slot_idx.shape()[0].value())
+        var tokens_tt = checkpoint_tokens.to_tile_tensor[.int32]()
+        var rows_tt = checkpoint_rows.to_tile_tensor[.uint32]()
+        var slots = Int(tokens_tt.dim[1]())
+        if (
+            Int(tokens_tt.dim[0]()) != batch_size
+            or Int(rows_tt.dim[0]()) != batch_size
+            or Int(rows_tt.dim[1]()) != slots
+        ):
+            raise Error(
+                t"gated_delta_conv1d_fwd_checkpoint: checkpoint_tokens and"
+                t" checkpoint_rows must be [{batch_size}, C] each, got"
+                t" [{Int(tokens_tt.dim[0]())}, {slots}] and"
+                t" [{Int(rows_tt.dim[0]())}, {Int(rows_tt.dim[1]())}]"
+            )
+        if (
+            batch_size > 0
+            and slots > 0
+            and not (
+                Int(tokens_tt.dynamic_stride(1)) == 1
+                and Int(tokens_tt.dynamic_stride(0)) == slots
+                and Int(rows_tt.dynamic_stride(1)) == 1
+                and Int(rows_tt.dynamic_stride(0)) == slots
+            )
+        ):
+            raise Error(
+                "gated_delta_conv1d_fwd_checkpoint: checkpoint_tokens and"
+                " checkpoint_rows must be dense"
+            )
+        GatedDeltaConv1dFwd[Self.write_state, Self.silu].launch[
+            capture_input=False, checkpoint=True
+        ](
+            conv_output_ragged.to_tile_tensor(),
+            qkv_input_ragged.to_tile_tensor[work_dtype](),
+            conv_weight.to_tile_tensor[work_dtype](),
+            conv_state.to_tile_tensor(),
+            slot_idx.to_tile_tensor[.uint32](),
+            input_row_offsets.to_tile_tensor[.uint32](),
+            conv_output_ragged.to_tile_tensor(),
+            0,
+            ctx,
+            checkpoint_slots=slots,
+            checkpoint_rows=rows_tt.as_imm()
+            .unsafe_ptr()
+            .as_unsafe_any_origin(),
+            checkpoint_tokens=tokens_tt.as_imm()
+            .unsafe_ptr()
+            .as_unsafe_any_origin(),
+        )
+
+
+@extensibility.register_shape_function("gated_delta_conv1d_fwd_checkpoint")
+def gated_delta_conv1d_fwd_checkpoint_shape(
+    qkv_input_ragged: Some[Tensor],
+    conv_weight: Some[Tensor],
+    conv_state: Some[Tensor],
+    slot_idx: Some[Tensor],
+    input_row_offsets: Some[Tensor],
+    checkpoint_tokens: Some[Tensor],
+    checkpoint_rows: Some[Tensor],
+) -> type_of(qkv_input_ragged.shape()):
+    """Computes the output shape for `gated_delta_conv1d_fwd_checkpoint`: as
+    `gated_delta_conv1d_fwd`'s, `qkv_input_ragged`'s shape."""
+    comptime assert (
+        type_of(qkv_input_ragged).rank == 2
+    ), "qkv_input_ragged must be rank 2"
+    comptime assert (
+        type_of(checkpoint_tokens).rank == 2
+    ), "checkpoint_tokens must be rank 2"
+    comptime assert (
+        type_of(checkpoint_rows).rank == 2
+    ), "checkpoint_rows must be rank 2"
     return qkv_input_ragged.shape()
 
 
