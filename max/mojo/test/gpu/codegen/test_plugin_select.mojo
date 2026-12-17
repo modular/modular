@@ -19,7 +19,7 @@ from std.collections.string.string_span import _get_kgen_string
 from std.compile import compile_info
 from std.sys import llvm_intrinsic
 from std.sys.info import CompilationTarget
-from std.testing import TestSuite, assert_false, assert_true
+from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
 from std._gpu.host.info import TargetAcceleratorCollection
 
@@ -223,6 +223,21 @@ def test_builtin_warp_sizes_match_target_tables() raises:
     _assert_warp_sizes_match_table[CudaTargets]()
     _assert_warp_sizes_match_table[HipTargets]()
     _assert_warp_sizes_match_table[MetalTargets]()
+
+
+def _assert_gpu_info_matches_table[C: TargetAcceleratorCollection]() raises:
+    comptime for idx in range(C.TARGETS.length):
+        comptime entry = C.TARGETS[idx]
+        # B100 shares its target with B200, whose info the target carries.
+        comptime if entry.gpu_info.name != "B100":
+            comptime target = CompilationTarget[_mlir_value=entry.mlir_target]()
+            assert_equal(target.gpu_info(), materialize[entry.gpu_info]())
+
+
+def test_builtin_targets_carry_their_gpu_info() raises:
+    _assert_gpu_info_matches_table[CudaTargets]()
+    _assert_gpu_info_matches_table[HipTargets]()
+    _assert_gpu_info_matches_table[MetalTargets]()
 
 
 def test_unlisted_stdlib_plugin_gets_default() raises:

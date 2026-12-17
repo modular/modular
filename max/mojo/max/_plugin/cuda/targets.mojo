@@ -268,15 +268,24 @@ comptime _a10_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_86", `,
         `features = "+ptx81,+sm_86", `,
         `tune_cpu = "sm_86", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaAmpereWorkstationFamily,
+                name="A10",
+                api="cuda",
+                arch_name="ampere",
+                compute=8.6,
+                version="sm_86",
+                sm_count=72,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -284,15 +293,7 @@ comptime _a10_target = CompilationTarget[
 
 
 comptime A10 = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaAmpereWorkstationFamily,
-        name="A10",
-        api="cuda",
-        arch_name="ampere",
-        compute=8.6,
-        version="sm_86",
-        sm_count=72,
-    ),
+    _a10_target.gpu_info(),
     _a10_target,
 ]()
 """NVIDIA A10 GPU configuration."""
@@ -306,15 +307,24 @@ comptime _orin_nano_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_87", `,
         `features = "+ptx81,+sm_87", `,
         `tune_cpu = "sm_87", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaAmpereEmbeddedFamily,
+                name="Orin Nano",
+                api="cuda",
+                arch_name="ampere",
+                compute=8.7,
+                version="sm_87",
+                sm_count=8,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -322,15 +332,7 @@ comptime _orin_nano_target = CompilationTarget[
 
 
 comptime OrinNano = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaAmpereEmbeddedFamily,
-        name="Orin Nano",
-        api="cuda",
-        arch_name="ampere",
-        compute=8.7,
-        version="sm_87",
-        sm_count=8,
-    ),
+    _orin_nano_target.gpu_info(),
     _orin_nano_target,
 ]()
 """NVIDIA Orin Nano GPU configuration."""
@@ -344,15 +346,24 @@ comptime _jetson_thor_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_110", `,
         `features = "+ptx90,+sm_110", `,
         `tune_cpu = "sm_110", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `simd_bit_width = 128,`,
-        `index_bit_width = 64`,
+        `index_bit_width = 64,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaBlackwellFamily,
+                name="Jetson Thor",
+                api="cuda",
+                arch_name="blackwell",
+                compute=11.0,
+                version="sm_110",
+                sm_count=20,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -360,15 +371,7 @@ comptime _jetson_thor_target = CompilationTarget[
 
 
 comptime JetsonThor = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaBlackwellFamily,
-        name="Jetson Thor",
-        api="cuda",
-        arch_name="blackwell",
-        compute=11.0,
-        version="sm_110",
-        sm_count=20,
-    ),
+    _jetson_thor_target.gpu_info(),
     _jetson_thor_target,
 ]()
 """NVIDIA Jetson Thor GPU configuration."""
@@ -382,15 +385,24 @@ comptime _dgx_spark_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_121a", `,
         `features = "+ptx88,+sm_121a", `,
         `tune_cpu = "sm_121a", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaBlackwellConsumerFamily,
+                name="DGX Spark",
+                api="cuda",
+                arch_name="blackwell",
+                compute=12.1,
+                version="sm_121",
+                sm_count=48,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -398,15 +410,7 @@ comptime _dgx_spark_target = CompilationTarget[
 
 
 comptime DGXSpark = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaBlackwellConsumerFamily,
-        name="DGX Spark",
-        api="cuda",
-        arch_name="blackwell",
-        compute=12.1,
-        version="sm_121",
-        sm_count=48,
-    ),
+    _dgx_spark_target.gpu_info(),
     _dgx_spark_target,
 ]()
 """NVIDIA DGX Spark GPU configuration."""
@@ -420,15 +424,24 @@ comptime _l4_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_89", `,
         `features = "+ptx81,+sm_89", `,
         `tune_cpu = "sm_89", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaAdaFamily,
+                name="L4",
+                api="cuda",
+                arch_name="ada",
+                compute=8.9,
+                version="sm_89",
+                sm_count=58,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -436,15 +449,7 @@ comptime _l4_target = CompilationTarget[
 
 
 comptime L4 = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaAdaFamily,
-        name="L4",
-        api="cuda",
-        arch_name="ada",
-        compute=8.9,
-        version="sm_89",
-        sm_count=58,
-    ),
+    _l4_target.gpu_info(),
     _l4_target,
 ]()
 """NVIDIA L4 GPU configuration."""
@@ -458,15 +463,24 @@ comptime _rtx4080super_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_89", `,
         `features = "+ptx81,+sm_89", `,
         `tune_cpu = "sm_90a", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaAdaFamily,
+                name="RTX4080SUPER",
+                api="cuda",
+                arch_name="ada lovelace",
+                compute=8.9,
+                version="sm_89",
+                sm_count=80,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -474,15 +488,7 @@ comptime _rtx4080super_target = CompilationTarget[
 
 
 comptime RTX4080SUPER = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaAdaFamily,
-        name="RTX4080SUPER",
-        api="cuda",
-        arch_name="ada lovelace",
-        compute=8.9,
-        version="sm_89",
-        sm_count=80,
-    ),
+    _rtx4080super_target.gpu_info(),
     _rtx4080super_target,
 ]()
 """NVIDIA RTX 4080 SUPER GPU configuration."""
@@ -497,15 +503,24 @@ comptime _rtx4090m_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_89", `,
         `features = "+ptx81,+sm_89", `,
         `tune_cpu = "sm_90a", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaAdaFamily,
+                name="RTX4090m",
+                api="cuda",
+                arch_name="ada lovelace",
+                compute=8.9,
+                version="sm_89",
+                sm_count=76,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -513,15 +528,7 @@ comptime _rtx4090m_target = CompilationTarget[
 
 
 comptime RTX4090m = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaAdaFamily,
-        name="RTX4090m",
-        api="cuda",
-        arch_name="ada lovelace",
-        compute=8.9,
-        version="sm_89",
-        sm_count=76,
-    ),
+    _rtx4090m_target.gpu_info(),
     _rtx4090m_target,
 ]()
 """NVIDIA RTX 4090 Mobile GPU configuration."""
@@ -535,15 +542,24 @@ comptime _rtx4090_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_89", `,
         `features = "+ptx81,+sm_89", `,
         `tune_cpu = "sm_90a", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaAdaFamily,
+                name="RTX4090",
+                api="cuda",
+                arch_name="ada lovelace",
+                compute=8.9,
+                version="sm_89",
+                sm_count=128,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -551,15 +567,7 @@ comptime _rtx4090_target = CompilationTarget[
 
 
 comptime RTX4090 = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaAdaFamily,
-        name="RTX4090",
-        api="cuda",
-        arch_name="ada lovelace",
-        compute=8.9,
-        version="sm_89",
-        sm_count=128,
-    ),
+    _rtx4090_target.gpu_info(),
     _rtx4090_target,
 ]()
 """NVIDIA RTX 4090 GPU configuration."""
@@ -574,15 +582,24 @@ comptime _h100_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_90a", `,
         `features = "+ptx85,+sm_90a", `,
         `tune_cpu = "sm_90a", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaHopperFamily,
+                name="H100",
+                api="cuda",
+                arch_name="hopper",
+                compute=9.0,
+                version="sm_90a",
+                sm_count=132,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -591,15 +608,7 @@ comptime _h100_target = CompilationTarget[
 
 # https://resources.nvidia.com/en-us-tensor-core/gtc22-whitepaper-hopper
 comptime H100 = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaHopperFamily,
-        name="H100",
-        api="cuda",
-        arch_name="hopper",
-        compute=9.0,
-        version="sm_90a",
-        sm_count=132,
-    ),
+    _h100_target.gpu_info(),
     _h100_target,
 ]()
 """NVIDIA H100 GPU configuration."""
@@ -613,15 +622,24 @@ comptime _b100_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_100a", `,
         `features = "+ptx88,+sm_100a", `,
         `tune_cpu = "sm_100a", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaBlackwellFamily,
+                name="B200",
+                api="cuda",
+                arch_name="blackwell",
+                compute=10.0,
+                version="sm_100a",
+                sm_count=148,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -645,15 +663,7 @@ comptime B100 = TargetAccelerator[
 """NVIDIA B100 GPU configuration."""
 
 comptime B200 = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaBlackwellFamily,
-        name="B200",
-        api="cuda",
-        arch_name="blackwell",
-        compute=10.0,
-        version="sm_100a",
-        sm_count=148,
-    ),
+    _b100_target.gpu_info(),
     # FIXME (KERN-1814): Unlike H100 and H200, blackwell devices (B100 vs B200)
     # architecture wise are different. We need to differentiate between them here.
     _b100_target,
@@ -669,15 +679,24 @@ comptime _b300_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_103a", `,
         `features = "+ptx88,+sm_103a", `,
         `tune_cpu = "sm_103a", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaBlackwellFamily,
+                name="B300",
+                api="cuda",
+                arch_name="blackwell",
+                compute=10.3,
+                version="sm_103a",
+                sm_count=160,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -685,15 +704,7 @@ comptime _b300_target = CompilationTarget[
 
 
 comptime B300 = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaBlackwellFamily,
-        name="B300",
-        api="cuda",
-        arch_name="blackwell",
-        compute=10.3,
-        version="sm_103a",
-        sm_count=160,
-    ),
+    _b300_target.gpu_info(),
     _b300_target,
 ]()
 """NVIDIA B300 GPU configuration."""
@@ -707,15 +718,28 @@ comptime _rubin_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_107a", `,
         `features = "+ptx94,+sm_107a", `,
         `tune_cpu = "sm_107a", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            # Rubin is in the sm_10x family with B200 and B300 and keeps
+            # their 228 KiB default shared memory per SM.
+            # TODO(HWABS-544): Confirm the SM count and shared memory on
+            # hardware.
+            GPUInfo.from_family(
+                family=NvidiaBlackwellFamily,
+                name="Rubin",
+                api="cuda",
+                arch_name="rubin",
+                compute=10.7,
+                version="sm_107a",
+                sm_count=224,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -723,18 +747,7 @@ comptime _rubin_target = CompilationTarget[
 
 
 comptime Rubin = TargetAccelerator[
-    # Rubin is in the sm_10x family with B200 and B300 and keeps their 228 KiB
-    # default shared memory per SM.
-    # TODO(HWABS-544): Confirm the SM count and shared memory on hardware.
-    GPUInfo.from_family(
-        family=NvidiaBlackwellFamily,
-        name="Rubin",
-        api="cuda",
-        arch_name="rubin",
-        compute=10.7,
-        version="sm_107a",
-        sm_count=224,
-    ),
+    _rubin_target.gpu_info(),
     _rubin_target,
 ]()
 """NVIDIA Rubin GPU configuration."""
@@ -786,15 +799,24 @@ comptime _rtx5090_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_120a", `,
         `features = "+ptx87,+sm_120a", `,
         `tune_cpu = "sm_120a", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaBlackwellConsumerFamily,
+                name="RTX5090",
+                api="cuda",
+                arch_name="blackwell",
+                compute=12.0,
+                version="sm_120a",
+                sm_count=170,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -803,15 +825,7 @@ comptime _rtx5090_target = CompilationTarget[
 
 # https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5090/
 comptime RTX5090 = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaBlackwellConsumerFamily,
-        name="RTX5090",
-        api="cuda",
-        arch_name="blackwell",
-        compute=12.0,
-        version="sm_120a",
-        sm_count=170,
-    ),
+    _rtx5090_target.gpu_info(),
     _rtx5090_target,
 ]()
 """NVIDIA RTX 5090 GPU configuration."""
@@ -826,15 +840,24 @@ comptime _rtx3090_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_86", `,
         `features = "+ptx63,+sm_86", `,
         `tune_cpu = "sm_86", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaAmpereWorkstationFamily,
+                name="NVIDIA GeForce RTX 3090",
+                api="cuda",
+                arch_name="ampere",
+                compute=8.6,
+                version="sm_86",
+                sm_count=82,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -843,15 +866,7 @@ comptime _rtx3090_target = CompilationTarget[
 
 # https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3090-3090ti/
 comptime RTX3090 = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaAmpereWorkstationFamily,
-        name="NVIDIA GeForce RTX 3090",
-        api="cuda",
-        arch_name="ampere",
-        compute=8.6,
-        version="sm_86",
-        sm_count=82,
-    ),
+    _rtx3090_target.gpu_info(),
     _rtx3090_target,
 ]()
 """NVIDIA GeForce RTX 3090 GPU configuration."""
@@ -868,12 +883,21 @@ comptime _gtx1080ti_target = CompilationTarget[
     __mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_61", `,
         `features = "+ptx63,+sm_61", `,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaPascalFamily,
+                name="NVIDIA GeForce GTX 1080 Ti",
+                api="cuda",
+                arch_name="pascal",
+                compute=6.1,
+                version="sm_61",
+                sm_count=28,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -881,15 +905,7 @@ comptime _gtx1080ti_target = CompilationTarget[
 
 
 comptime GTX1080Ti = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaPascalFamily,
-        name="NVIDIA GeForce GTX 1080 Ti",
-        api="cuda",
-        arch_name="pascal",
-        compute=6.1,
-        version="sm_61",
-        sm_count=28,
-    ),
+    _gtx1080ti_target.gpu_info(),
     _gtx1080ti_target,
 ]()
 """NVIDIA GeForce GTX 1080 Ti GPU configuration."""
@@ -904,15 +920,24 @@ comptime _gtx1060_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_61", `,
         `features = "+ptx63,+sm_61", `,
         `tune_cpu = "sm_61", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-i64:64-i128:128-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaPascalFamily,
+                name="NVIDIA GeForce GTX 1060",
+                api="cuda",
+                arch_name="pascal",
+                compute=6.1,
+                version="sm_61",
+                sm_count=10,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -920,15 +945,7 @@ comptime _gtx1060_target = CompilationTarget[
 
 
 comptime GTX1060 = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaPascalFamily,
-        name="NVIDIA GeForce GTX 1060",
-        api="cuda",
-        arch_name="pascal",
-        compute=6.1,
-        version="sm_61",
-        sm_count=10,
-    ),
+    _gtx1060_target.gpu_info(),
     _gtx1060_target,
 ]()
 """NVIDIA GeForce GTX 1060 GPU configuration."""
@@ -945,12 +962,21 @@ comptime _gtx970_target = CompilationTarget[
     __mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_52", `,
         `features = "+ptx63,+sm_52", `,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaMaxwellFamily,
+                name="NVIDIA GeForce GTX 970",
+                api="cuda",
+                arch_name="maxwell",
+                compute=5.2,
+                version="sm_52",
+                sm_count=13,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -958,15 +984,7 @@ comptime _gtx970_target = CompilationTarget[
 
 
 comptime GTX970 = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaMaxwellFamily,
-        name="NVIDIA GeForce GTX 970",
-        api="cuda",
-        arch_name="maxwell",
-        compute=5.2,
-        version="sm_52",
-        sm_count=13,
-    ),
+    _gtx970_target.gpu_info(),
     _gtx970_target,
 ]()
 """NVIDIA GeForce GTX 970 GPU configuration."""
@@ -981,15 +999,24 @@ comptime _teslap100_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_60", `,
         `features = "+ptx63,+sm_60", `,
         `tune_cpu = "sm_60", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaPascalFamily,
+                name="NVIDIA Tesla P100",
+                api="cuda",
+                arch_name="pascal",
+                compute=6.0,
+                version="sm_60",
+                sm_count=56,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -997,15 +1024,7 @@ comptime _teslap100_target = CompilationTarget[
 
 
 comptime TeslaP100 = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaPascalFamily,
-        name="NVIDIA Tesla P100",
-        api="cuda",
-        arch_name="pascal",
-        compute=6.0,
-        version="sm_60",
-        sm_count=56,
-    ),
+    _teslap100_target.gpu_info(),
     _teslap100_target,
 ]()
 """NVIDIA Tesla P100 GPU configuration."""
@@ -1020,15 +1039,24 @@ comptime _rtx2060_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
-        `opaque_plugin = `,
-        CUDA_PLUGINS,
-        `,`,
         `arch = "sm_75", `,
         `features = "+ptx63,+sm_75", `,
         `tune_cpu = "sm_75", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
         `index_bit_width = 64,`,
-        `simd_bit_width = 128`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _cuda_plugins_with[
+            GPUInfo.from_family(
+                family=NvidiaTuringFamily,
+                name="RTX2060",
+                api="cuda",
+                arch_name="turing",
+                compute=7.5,
+                version="sm_75",
+                sm_count=30,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -1036,15 +1064,7 @@ comptime _rtx2060_target = CompilationTarget[
 
 
 comptime RTX2060 = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaTuringFamily,
-        name="RTX2060",
-        api="cuda",
-        arch_name="turing",
-        compute=7.5,
-        version="sm_75",
-        sm_count=30,
-    ),
+    _rtx2060_target.gpu_info(),
     _rtx2060_target,
 ]()
 """NVIDIA RTX 2060 GPU configuration."""
