@@ -1314,12 +1314,13 @@ modular_cc_library(
 modular_cc_library(
     name = "TargetTraits",
     # TargetLowering.{cpp,h} live in this same directory but belong to the
-    # separate :TargetLowering target, and NVPTX belongs to :NVPTXTraits, so
-    # exclude them from this recursive glob.
+    # separate :TargetLowering target, NVPTX belongs to :NVPTXTraits, and AMDGPU
+    # belongs to :AMDGPUTraits, so exclude them from this recursive glob.
     srcs = glob(
         ["lib/Target/**/*.cpp"],
         exclude = [
             "lib/Target/TargetLowering.cpp",
+            "lib/Target/max_license/AMDGPU/**",
             "lib/Target/max_license/NVPTX/**",
         ],
     ),
@@ -1327,6 +1328,7 @@ modular_cc_library(
         ["lib/Target/**/*.h"],
         exclude = [
             "lib/Target/TargetLowering.h",
+            "lib/Target/max_license/AMDGPU/**",
             "lib/Target/max_license/NVPTX/**",
         ],
     ),
@@ -1384,6 +1386,39 @@ modular_shared_library(
     ],
 )
 
+# AMDGPU is built outside the per-target globs so a compiler plugin can link it
+# too. :ObjectCompiler links :AMDGPULowering, :AMDGPUBackend and
+# :AMDGPUTraitsRegistration, so every binary with a codegen stack keeps AMDGPU.
+modular_cc_library(
+    name = "AMDGPUTraits",
+    srcs = glob(
+        ["lib/Target/max_license/AMDGPU/*.cpp"],
+        # Owned by :AMDGPUTraitsRegistration.
+        exclude = ["lib/Target/max_license/AMDGPU/RegisterAMDGPUTraits.cpp"],
+    ),
+    hdrs = glob(["lib/Target/max_license/AMDGPU/*.h"]),
+    strip_include_prefix = "lib",
+    deps = [
+        ":TargetTraits",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:TargetParser",
+    ],
+)
+
+# Registers the AMDGPU target that the compiler links. A compiler plugin links
+# :AMDGPUTraits but not this, because the plugin loader registers the traits a
+# plugin hands back.
+modular_cc_library(
+    name = "AMDGPUTraitsRegistration",
+    srcs = ["lib/Target/max_license/AMDGPU/RegisterAMDGPUTraits.cpp"],
+    deps = [
+        ":AMDGPUTraits",
+        ":TargetTraits",
+    ],
+    # Self-registered via static initializer, never referenced directly.
+    alwayslink = True,
+)
+
 # NVPTX is built outside the per-target globs because only
 # :mojo-compiler-nvptx-plugin links it.
 modular_cc_library(
@@ -1409,16 +1444,24 @@ modular_cc_library(
             "lib/KGENToLLVM/*.cpp",
             "lib/KGENToLLVM/Target/**/*.cpp",
         ],
-        # Owned by :NVPTXLowering.
-        exclude = ["lib/KGENToLLVM/Target/max_license/NVPTX/**"],
+        exclude = [
+            # Owned by :AMDGPULowering.
+            "lib/KGENToLLVM/Target/max_license/AMDGPU/**",
+            # Owned by :NVPTXLowering.
+            "lib/KGENToLLVM/Target/max_license/NVPTX/**",
+        ],
     ),
     hdrs = glob(
         [
             "lib/KGENToLLVM/*.h",
             "lib/KGENToLLVM/Target/**/*.h",
         ],
-        # Owned by :NVPTXLowering.
-        exclude = ["lib/KGENToLLVM/Target/max_license/NVPTX/**"],
+        exclude = [
+            # Owned by :AMDGPULowering.
+            "lib/KGENToLLVM/Target/max_license/AMDGPU/**",
+            # Owned by :NVPTXLowering.
+            "lib/KGENToLLVM/Target/max_license/NVPTX/**",
+        ],
     ),
     strip_include_prefix = "lib",
     visibility = [
@@ -1442,6 +1485,28 @@ modular_cc_library(
     # TargetLowering implementations self-register via a static initializer and
     # aren't referenced directly, so the linker would drop them. Force them to
     # be linked.
+    alwayslink = True,
+)
+
+modular_cc_library(
+    name = "AMDGPULowering",
+    srcs = glob(["lib/KGENToLLVM/Target/max_license/AMDGPU/*.cpp"]),
+    strip_include_prefix = "lib",
+    deps = [
+        ":AMDGPUTraits",
+        ":KGENToLLVM",
+        ":POPDialect",
+        ":TargetLowering",
+        "//Support:Compiler",
+        "//Support:MDialect",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:TargetParser",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:LLVMDialect",
+        "@llvm-project//mlir:ROCDLDialect",
+        "@llvm-project//mlir:TransformUtils",
+    ],
+    # Self-registered via static initializer, never referenced directly.
     alwayslink = True,
 )
 
@@ -1588,6 +1653,8 @@ modular_cc_library(
             "lib/Compiler/ObjectCompiler/LLVM/Transforms/SetFunctionAttributes.h",
             # Owned by :HostBackend.
             "lib/Compiler/ObjectCompiler/Target/Host/HostBackend.h",
+            # Owned by :AMDGPUBackend.
+            "lib/Compiler/ObjectCompiler/Target/max_license/AMDGPU/**",
             # Owned by :NVPTXBackend.
             "lib/Compiler/ObjectCompiler/Target/max_license/NVPTX/**",
         ],
@@ -1670,6 +1737,24 @@ modular_cc_library(
 )
 
 modular_cc_library(
+    name = "AMDGPUBackend",
+    srcs = glob(["lib/Compiler/ObjectCompiler/Target/max_license/AMDGPU/*.cpp"]),
+    strip_include_prefix = "lib/Compiler/ObjectCompiler",
+    deps = [
+        ":AMDGPUTraits",
+        ":HostBackend",
+        ":ToolCommon",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:TargetParser",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:ROCDLDialect",
+        "@llvm-project//mlir:ROCDLTarget",
+    ],
+    # Self-registered via static initializer, never referenced directly.
+    alwayslink = True,
+)
+
+modular_cc_library(
     name = "NVPTXBackend",
     srcs = glob(["lib/Compiler/ObjectCompiler/Target/max_license/NVPTX/*.cpp"]),
     hdrs = glob(["lib/Compiler/ObjectCompiler/Target/max_license/NVPTX/*.h"]),
@@ -1711,11 +1796,16 @@ modular_cc_library(
             "lib/Compiler/ObjectCompiler/Target/TargetBackend.cpp",
             "lib/Compiler/ObjectCompiler/Target/Host/HostBackend.cpp",
             "lib/Compiler/ObjectCompiler/Target/Host/HostBackend.h",
+            # Owned by :AMDGPUBackend.
+            "lib/Compiler/ObjectCompiler/Target/max_license/AMDGPU/**",
             # Owned by :NVPTXBackend.
             "lib/Compiler/ObjectCompiler/Target/max_license/NVPTX/**",
         ],
     ),
     deps = [
+        ":AMDGPUBackend",
+        ":AMDGPULowering",
+        ":AMDGPUTraitsRegistration",
         ":BuildInfo",
         ":Compiler",
         ":HostBackend",

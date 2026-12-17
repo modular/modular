@@ -56,11 +56,4 @@ AMDGPUTraits::supportedAcceleratorArchs() const {
   return kAMDGPUAcceleratorArchs;
 }
 
-namespace {
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wglobal-constructors"
-RegisterTargetTraits<AMDGPUTraits> registerAMDGPUTraits;
-#pragma GCC diagnostic pop
-} // namespace
-
 } // namespace M::KGEN
