@@ -16050,3 +16050,18 @@ diff --git a/cpp/json_schema_converter_ext.cc b/cpp/json_schema_converter_ext.cc
      bool saved_any_order = any_order_;
      any_order_ = false;
      std::string result = GenerateObject(object, rule_name, ctx, /*dummy_need_braces=*/false);
+diff --git a/cpp/json_schema_converter.cc b/cpp/json_schema_converter.cc
+--- a/cpp/json_schema_converter.cc
++++ b/cpp/json_schema_converter.cc
+@@ -4974,8 +4974,10 @@ std::string JSONSchemaConverter::WrapLiteral(
+     case GenerationContext::Framing::kBare:
+       return "\"" + escaped + "\"";
+     case GenerationContext::Framing::kTokenDelimited: {
++      // A delimited span has no escape layer. EBNF reads the JSON escapes in `inner` as the
++      // characters they stand for, so the literal matches the raw value.
+       const std::string delimiter = DelimiterTokenTerminal();
+-      return delimiter + " \"" + escaped + "\" " + delimiter;
++      return delimiter + " \"" + inner + "\" " + delimiter;
+     }
+     case GenerationContext::Framing::kQuotedJSON:
+       return "\"\\\"" + escaped + "\\\"\"";
