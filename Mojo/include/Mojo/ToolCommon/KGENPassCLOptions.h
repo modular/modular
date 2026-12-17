@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 
 namespace M {
 namespace KGEN {
@@ -81,6 +82,7 @@ public:
   DEFINE_CL_OPTION_GETTER(size_t, stackReusePromoteToGlobalThreshold);
   DEFINE_CL_OPTION_GETTER(size_t, kgenVerifierMaxErrors);
   DEFINE_CL_OPTION_GETTER(size_t, rotateLoopsMaxOps);
+  DEFINE_CL_OPTION_GETTER(std::string, filterPrintFuncs);
 
 private:
   struct PassOptions {
@@ -120,6 +122,11 @@ private:
                                   "pass duplicates to move a loop's test to "
                                   "the top of its body.",
                                   16)
+
+    DEFINE_CL_OPTION(std::string, filterPrintFuncs, "kgen-filter-print-funcs",
+                     "Restrict every --mlir-print-ir-* dump to the symbols "
+                     "whose name this regex matches. A pass that reaches no "
+                     "matching symbol prints nothing.")
   };
 
   // One copy per process: the host and every `dlopen`'d compiler plugin
