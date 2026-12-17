@@ -316,7 +316,7 @@ The template keeps the target and its hooks in
    in `opaque_plugin`. The template's triple is fictional; use the one your
    compiler plugin targets. Give the target an `arch` that no other target
    uses: a real processor name such as `sm_80` reports 0 devices, because
-   `DeviceContext` looks up `GPUInfo` by arch (`get_gpu_info`). Arch names are
+   the target is found by its arch (`get_gpu_target`). Arch names are
    global: every collection's `normalize_target_arch` sees every arch string,
    and exactly one entry must match. Avoid a name that contains `sm` or starts
    with `mi`, which existing collections claim, and make an alias name the same

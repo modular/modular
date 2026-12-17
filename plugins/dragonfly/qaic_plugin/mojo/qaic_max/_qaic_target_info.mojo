@@ -68,7 +68,7 @@ struct QualcommTargetCollection(TargetAcceleratorCollection):
     # fmt: off
     comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
-        # The Hexagon arch names are listed too because `get_gpu_info`
+        # The Hexagon arch names are listed too because `get_gpu_target`
         # looks up by the target's `arch` field. AIC080 shares its target with
         # AIC100, so a target alone resolves to AIC100.
         TargetAccelerator[QAIC_AIC080, _qaic_aic100_target, ["aic080"]],
