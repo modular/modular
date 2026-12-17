@@ -52,22 +52,29 @@ To call the endpoint, install the OpenAI Python client:
 <Tabs>
   <TabItem value="dflash" label="DFlash" default>
 
-Serve `Llama 3.1 8B Instruct` with a pretrained DFlash checkpoint as
-the draft:
+Serve `Gemma 4 31B` with a pretrained DFlash checkpoint as the draft:
 
 ```sh
 max serve \
-  --model meta-llama/Llama-3.1-8B-Instruct \
+  --model google/gemma-4-31B-it \
   --speculative-method dflash \
-  --draft-model-path z-lab/LLaMA3.1-8B-Instruct-DFlash-UltraChat \
+  --draft-model-path z-lab/gemma-4-31B-it-DFlash \
+  --no-prefer-module-v3 \
   --devices gpu
 ```
+
+:::note
+
+This DFlash draft for Gemma 4 currently requires the graph API implementation
+of the target. The `--no-prefer-module-v3` flag selects that implementation.
+
+:::
 
 DFlash drafts are trained at a fixed block size, and MAX sets
 `--num-speculative-tokens` to the trained width, one less than the
 block size. If you pass a different single width, MAX overrides it and logs
-a warning such as `DFlash draft was trained at block_size=10, so
-num_speculative_tokens is being overridden from 2 to 9`. If you pass a list
+a warning such as `DFlash draft was trained at block_size=16, so
+num_speculative_tokens is being overridden from 2 to 15`. If you pass a list
 of adaptive widths, its largest width must match the trained width.
 
 DSpark drafts are block drafts too. Serve them with
@@ -91,7 +98,7 @@ client = OpenAI(
 )
 
 response = client.chat.completions.create(
-    model="meta-llama/Llama-3.1-8B-Instruct",
+    model="google/gemma-4-31B-it",
     messages=[
         {"role": "system", "content": "You are a helpful assistant."},
         {"role": "user", "content": "What are the benefits of speculative decoding?"},
@@ -271,8 +278,9 @@ declared architecture:
 
 ## Monitor acceptance rates
 
-Once you send traffic, the scheduler logs per-batch acceptance stats in
-this format:
+If you start the server with the `--legacy` flag, the scheduler logs
+per-batch acceptance stats once you send traffic. Each log line uses this
+format:
 
 ```output
 Draft Tokens: 145/160 (90.62%) accepted, Acceptance Len: 1.45 / 2 toks (accepted drafts/step; 2.45 toks/step incl bonus), Per-Pos: [p0=95%, p1=86%] |

@@ -100,27 +100,27 @@ The response includes the model's reasoning in the `reasoning` field:
 
 ```json
 {
-  "id": "d6e82eae158f40d0bef7c012af3ef994",
+  "id": "chatcmpl-19031986f5fc43b2beb385dfcefd109c",
   "choices": [
     {
       "finish_reason": "stop",
       "index": 0,
       "message": {
-        "content": "\n\nIt stores the attention key and value tensors for previously processed tokens, so each new token can attend to the past without recomputing them.",
+        "content": "A KV cache stores previously computed key and value tensors for earlier tokens, allowing the model to avoid recomputing attention for the same sequence prefix during generation.",
         "role": "assistant",
-        "reasoning": "We need answer user: \"In one sentence, what does a KV cache store during LLM inference?\" Need concise one sentence. Need final one sentence. Content: KV cache stores key and value vectors from attention for previous tokens/positions so model doesn't recompute them for each new token. Ensure one sentence. Maybe: \"It stores the per-token attention key and value tensors (usually across layers/heads) computed for previously generated tokens so new tokens can attend to the past without recomputation.\" That's one sentence. Need final only one sentence.\n"
+        "reasoning": "We need to answer user's request: \"In one sentence, what does a KV cache store during LLM inference?\" Need one sentence. Simple. Need final only one sentence."
       }
     }
   ],
-  "created": 1796920121,
+  "created": 1797003401,
   "model": "Qwen/Qwen3.8-27B",
   "object": "chat.completion",
   "usage": {
-    "completion_tokens": 143,
+    "completion_tokens": 71,
     "prompt_tokens": 67,
-    "total_tokens": 210,
+    "total_tokens": 138,
     "completion_tokens_details": {
-      "reasoning_tokens": 113
+      "reasoning_tokens": 36
     },
     "prompt_tokens_details": {
       "cached_tokens": 0
@@ -138,19 +138,20 @@ of completion tokens the model used for reasoning.
 
 When you stream a response, MAX sends the reasoning in the `reasoning` field of
 each chunk's `delta`. Chunks with `reasoning` come first, followed by chunks
-with `content`. For example, the stream for the question "What is 2+2?" looks
-like this:
+with `content`, and the last chunk sets `finish_reason`. For example, the
+stream for the question "What is 2+2?" looks like this:
 
 ```output
-data: {"id":"6208856f2d37410d815f0eedb318db65","choices":[{"delta":{"role":"assistant","reasoning":"We"},"index":0}],"created":1796750903,"model":"Qwen/Qwen3.8-27B","object":"chat.completion.chunk"}
+data: {"id":"chatcmpl-a00c18889fcf40d388f5b256dfd696f0","choices":[{"delta":{"role":"assistant","reasoning":"We"},"index":0}],"created":1797003401,"model":"Qwen/Qwen3.8-27B","object":"chat.completion.chunk"}
 
-data: {"id":"6208856f2d37410d815f0eedb318db65","choices":[{"delta":{"role":"assistant","reasoning":" need answer simple. Then final concise. User asks"},"index":0}],"created":1796750904,"model":"Qwen/Qwen3.8-27B","object":"chat.completion.chunk"}
+data: {"id":"chatcmpl-a00c18889fcf40d388f5b256dfd696f0","choices":[{"delta":{"reasoning":" need"},"index":0}],"created":1797003401,"model":"Qwen/Qwen3.8-27B","object":"chat.completion.chunk"}
 
-data: {"id":"6208856f2d37410d815f0eedb318db65","choices":[{"delta":{"role":"assistant","reasoning":" What is 2+2? Answer 4"},"index":0}],"created":1796750904,"model":"Qwen/Qwen3.8-27B","object":"chat.completion.chunk"}
+data: {"id":"chatcmpl-a00c18889fcf40d388f5b256dfd696f0","choices":[{"delta":{"reasoning":" answer"},"index":0}],"created":1797003401,"model":"Qwen/Qwen3.8-27B","object":"chat.completion.chunk"}
 
-data: {"id":"6208856f2d37410d815f0eedb318db65","choices":[{"delta":{"role":"assistant","reasoning":".\n"},"index":0}],"created":1796750904,"model":"Qwen/Qwen3.8-27B","object":"chat.completion.chunk"}
+data: {"id":"chatcmpl-a00c18889fcf40d388f5b256dfd696f0","choices":[{"delta":{"reasoning":" simple"},"index":0}],"created":1797003401,"model":"Qwen/Qwen3.8-27B","object":"chat.completion.chunk"}
 
-data: {"id":"6208856f2d37410d815f0eedb318db65","choices":[{"delta":{"content":"\n\n4","role":"assistant"},"index":0,"finish_reason":"stop"}],"created":1796750904,"model":"Qwen/Qwen3.8-27B","object":"chat.completion.chunk"}
+data: {"id":"chatcmpl-a00c18889fcf40d388f5b256dfd696f0","choices":[{"delta":{"reasoning":" arithmetic"},"index":0}],"created":1797003401,"model":"Qwen/Qwen3.8-27B","object":"chat.completion.chunk"}
+...
 
 data: [DONE]
 ```
@@ -216,31 +217,6 @@ You can also specify the effort inside the `reasoning` object:
 
 Setting `reasoning_effort` to `"none"` disables reasoning entirely.
 
-### Set the thinking temperature
-
-By default, the model uses the same sampling temperature for both reasoning
-tokens and answer tokens. To use a different temperature for tokens inside
-`<think>...</think>` blocks, set `thinking_temperature` in the request:
-
-```json
-{
-  "model": "Qwen/Qwen3.8-27B",
-  "messages": [
-    {"role": "user", "content": "Explain quantum entanglement."}
-  ],
-  "reasoning": { "enabled": true },
-  "thinking_temperature": 0.2
-}
-```
-
-You can also set a server-level default with `--thinking-temperature`:
-
-```bash
-max serve --model Qwen/Qwen3.8-27B --thinking-temperature 0.2
-```
-
-The request-level setting takes precedence over the server-level setting.
-
 ### Override the reasoning parser
 
 Each model architecture declares a default reasoning parser that extracts
@@ -252,14 +228,15 @@ Defaulting reasoning parser to 'qwen3_5' for architecture Qwen3_5ForConditionalG
 ```
 
 You can override the default with the `--reasoning-parser` flag. To disable
-reasoning parsing entirely, pass `"none"`:
+reasoning parsing entirely, pass `"none"` with the `--legacy` flag:
 
 ```bash
-max serve --model Qwen/Qwen3.8-27B --reasoning-parser none
+max serve --model Qwen/Qwen3.8-27B --legacy --reasoning-parser none
 ```
 
 When you disable reasoning parsing, any thinking markup the model produces
-stays inline in the `content` field.
+stays inline in the `content` field. Without `--legacy`, the server still
+returns the reasoning in its own field.
 
 ### Rename the reasoning field
 

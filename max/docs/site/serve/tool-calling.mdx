@@ -130,9 +130,9 @@ print(completion.choices[0].message.tool_calls)
 
 ```js
 [ChatCompletionMessageFunctionToolCall(
-  id='call_f95e554ca19f41ff',
+  id='call_7963afb6981c243bd3326af7',
   function=Function(
-    arguments='{"location": "San Francisco, USA"}',
+    arguments='{"location":"San Francisco, USA"}',
     name='get_weather'
   ),
   type='function'
@@ -340,9 +340,9 @@ locally-hosted endpoint:
     ```json
     "tool_calls": [
       {
-        "id": "call_89ce8b7cf87e4714",
+        "id": "call_45666c837ee0ac58b9592fe1",
         "function": {
-          "arguments": "{\"location\": \"Boston, MA\"}",
+          "arguments": "{\"location\":\"Boston, MA\"}",
           "name": "get_weather"
         },
         "type": "function"

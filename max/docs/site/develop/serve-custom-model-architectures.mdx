@@ -53,6 +53,9 @@ A typical `arch.py` builds a `SupportedArchitecture` from
 [`max.pipelines.modeling.types`](/api/python/pipelines.modeling.types/):
 
 <!-- invisible-code-block: python
+from max.pipelines.architectures.llama3_modulev3.batch_processor import (
+    Llama3ModuleV3BatchProcessor,
+)
 from max.pipelines.architectures.llama3_modulev3.model import Llama3Model
 from max.pipelines.architectures.llama3_modulev3.model_config import (
     Llama3Config,
@@ -60,6 +63,7 @@ from max.pipelines.architectures.llama3_modulev3.model_config import (
 from max.pipelines.architectures.llama3_modulev3 import weight_adapters
 fake_module("mypkg")
 fake_module("mypkg.weight_adapters", **vars(weight_adapters))
+fake_module("mypkg.batch_processor", MyBatchProcessor=Llama3ModuleV3BatchProcessor)
 fake_module("mypkg.model", MyModel=Llama3Model)
 fake_module("mypkg.model_config", MyModelConfig=Llama3Config)
 __name__, __package__ = "mypkg.arch", "mypkg"
@@ -67,14 +71,12 @@ __name__, __package__ = "mypkg.arch", "mypkg"
 
 ```python title="arch.py"
 from max.graph.weights import WeightsFormat
-from max.pipelines.architectures.llama3_modulev3.batch_processor import (
-    Llama3ModuleV3BatchProcessor,
-)
 from max.pipelines.context import TextContext
 from max.pipelines.lib import SupportedArchitecture, TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
 
 from . import weight_adapters
+from .batch_processor import MyBatchProcessor
 from .model import MyModel
 from .model_config import MyModelConfig
 
@@ -92,7 +94,7 @@ my_arch = SupportedArchitecture(
     tokenizer=TextTokenizer,
     context_type=TextContext,
     config=MyModelConfig,
-    batching=Llama3ModuleV3BatchProcessor,
+    batching=MyBatchProcessor,
     supports_overlap_scheduler=False,
     supports_device_graph_capture=False,
 )
@@ -113,6 +115,16 @@ raises an error at startup when it's unset. MAX reads the `config` field in
 `batching` field names the batch processor that prepares each batch's inputs.
 You don't estimate memory yourself: at startup the model worker measures peak
 memory during warmups and sizes the KV cache from it.
+
+If your decoder implements the role contract (`DecoderInputs` to
+`DecoderOutputs`), you can skip `model.py` and `batch_processor.py` and
+register `modules={GraphRole.DECODER: MyDecoder}` (importing `GraphRole`
+from `max.pipelines.lib`) instead of `pipeline_model` and `batching`.
+Likewise, when your checkpoint only needs key renames, register
+`weight_rules=weight_adapters.my_weight_rules` with `use_weight_rules=True`
+instead of a `weight_adapters` function. See [Model bring-up
+workflow](/develop/model-bringup-workflow/#expose-the-architecture)
+and [Write a weight adapter](/develop/weight-adapters/).
 
 When you pass your package to `max serve` with `--custom-architectures`, MAX
 imports it, reads the `ARCHITECTURES` list, and registers every entry. When the
@@ -168,7 +180,7 @@ Only use this flag with model repositories you trust.
 When the server is ready to accept requests, you'll see:
 
 ```output
-Server ready on http://0.0.0.0:8000 (Press CTRL+C to quit)
+🚀 Server ready on http://0.0.0.0:8000 (Press CTRL+C to quit)
 ```
 
 The server exposes an [OpenAI-compatible API](/rest-api/). Send a chat
@@ -231,8 +243,10 @@ these errors, check that:
 
 - `supported_encodings` includes every encoding your checkpoint declares.
 
-- `weight_adapters` has an entry for each weight format you want to load. For
-  example, a `.safetensors` checkpoint needs a
+- `weight_adapters` has an entry for each weight format you want to load, or
+  `weight_rules` is registered with `use_weight_rules=True` for safetensors
+  key renames. For example, a `.safetensors` checkpoint needs either
+  `weight_rules` or a
   [`WeightsFormat.safetensors`](/api/python/generated/max.graph.weights.WeightsFormat/#max.graph.weights.WeightsFormat.safetensors)
   entry, and a `.gguf` checkpoint needs a `WeightsFormat.gguf` entry.
 

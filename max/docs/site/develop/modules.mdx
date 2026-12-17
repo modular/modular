@@ -170,7 +170,7 @@ load_state_dict did not use some weights: {'bias'}
 ```
 
 A shape mismatch raises `ValueError` too, and so does a dtype mismatch. Pass
-`auto_cast=True` to cast between `float32` and `bfloat16` on load.
+`auto_cast=True` to cast between `float32`, `bfloat16`, and `float16` on load.
 
 A checkpoint's names often differ from a module's parameter names. A [weight
 adapter](/develop/weight-adapters/) renames checkpoint keys to the module's

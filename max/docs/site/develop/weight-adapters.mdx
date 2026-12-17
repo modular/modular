@@ -166,8 +166,9 @@ for name, param in model.parameters:
 `F.lazy()` defers tensor realization, so constructing the module doesn't
 materialize its initial parameter values.
 [`default_dtype()`](/api/python/generated/max.tensor.default_dtype/)
-sets the dtype for parameters that don't declare one, as `load_model()` does
-with the model config's `dtype`.
+sets the dtype for parameters that don't declare one. `graph_specs()` applies
+it with the dtype `_module_default_dtype()` returns, which is the model
+config's `dtype`.
 
 For an OLMo 3 model, the output may look similar to the following:
 
@@ -267,8 +268,9 @@ you construct the `Module`, matching the dtype that the MAX kernel consuming
 the weight requires. A checkpoint might store the same weight in a different
 dtype than the kernel expects.
 
-A pipeline model casts each weight your adapter returns between `float32` and
-`bfloat16` to its parameter's dtype, unless `MODULAR_AUTO_CAST_WEIGHTS` is
+A pipeline model casts each weight your adapter returns between `float32`,
+`bfloat16`, and `float16` to its parameter's dtype, unless
+`MODULAR_AUTO_CAST_WEIGHTS` is
 `false` ([environment variables](/environment-variables/)). Cast any other
 dtype mismatch in your adapter. Otherwise `compile()` raises a `ValueError` that
 reports the loaded tensor's shape and dtype next to the parameter's. `compile()`
@@ -545,8 +547,50 @@ weight_adapters={
 ```
 
 An architecture that loads more than one format registers one adapter per
-format. For example, `llama3_modulev3/arch.py` also maps `WeightsFormat.gguf`
-to `convert_gguf_state_dict()`.
+format. For example, `olmo_modulev3/arch.py` maps both
+`WeightsFormat.safetensors` and `WeightsFormat.gguf` to their adapters.
+
+### Register weight rules for key renames
+
+When a safetensors checkpoint only needs regex key renames (no splits,
+transposes, or dtype casts), declare a `weight_rules` function that returns a
+sequence of `WeightRenaming` rules instead of writing a Python adapter function.
+The
+[OLMo 3 architecture](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/olmo3/weight_adapters.py)
+defines its rules in `weight_adapters.py`:
+
+```python title="weight_adapters.py"
+from collections.abc import Sequence
+
+from max.pipelines.lib import WeightRenaming, WeightRule
+from transformers import PretrainedConfig
+
+
+def olmo3_weight_rules(
+    huggingface_config: PretrainedConfig,
+) -> Sequence[WeightRule]:
+    del huggingface_config
+    return (
+        WeightRenaming(r"^model\.", "language_model."),
+        WeightRenaming(r"^lm_head\.", "language_model.lm_head."),
+    )
+```
+
+Register the function on `SupportedArchitecture` with `use_weight_rules=True`
+in `arch.py`:
+
+<!-- invisible-code-block: python
+from max.pipelines.architectures.olmo3.weight_adapters import olmo3_weight_rules
+-->
+
+```python title="arch.py"
+weight_rules=olmo3_weight_rules,
+use_weight_rules=True,
+```
+
+An architecture can combine both when it supports multiple formats:
+`llama3_modulev3/arch.py` registers `weight_rules` with `use_weight_rules=True`
+for safetensors and keeps a `WeightsFormat.gguf` entry in `weight_adapters`.
 
 ## Next steps
 

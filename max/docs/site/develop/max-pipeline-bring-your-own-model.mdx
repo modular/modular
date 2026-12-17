@@ -132,8 +132,9 @@ max serve \
   --no-enable-prefix-caching
 ```
 
-LoRA serving requires a ModuleV3 architecture, so you must pass
-`--prefer-module-v3` to select the ModuleV3 variant of the model.
+LoRA serving requires a ModuleV3 architecture. MAX prefers the ModuleV3 variant
+by default: `prefer_module_v3` defaults to `True`, so `--prefer-module-v3` is
+redundant unless a config file sets `prefer_module_v3 = false`.
 Prefix caching is enabled by default and is incompatible with LoRA
 serving, so you must pass `--no-enable-prefix-caching`. LoRA serving currently
 supports Llama 3 base models with PEFT-trained adapters in safetensors format;

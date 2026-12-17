@@ -283,45 +283,35 @@ class KVConnectorType(str, Enum):
     """Identifies which off-device backing store the KV cache uses.
 
     Set on the connector config's ``type`` field to control whether evicted
-    cache pages stay on device only, tier across host and disk, or route
+    cache pages stay on device only, tier across host memory and disk, or route
     through a distributed block store. MAX currently supports only
-    :attr:`null`.
+    :attr:`null`, the default.
     """
 
     null = "null"
     """No off-device backing store. Pages live on device only."""
 
     tiered = "tiered"
-    """Tiers evicted pages across host memory and disk.
+    """Tiers evicted pages across host memory and disk, as an alias for
+    :attr:`rust_tiered`.
 
     MAX currently doesn't support this connector type.
 
-    Requires ``enable_prefix_caching``.
-
-    .. deprecated::
-        A backward-compatible alias for :attr:`rust_tiered`; the Python
-        implementation was removed.
+    .. deprecated:: 26.6
+        Use :attr:`rust_tiered` instead.
     """
 
     rust_tiered = "rust_tiered"
-    """Tiers evicted pages across host memory and disk, backed by the Rust
-    ``kv_tier_connector`` extension.
+    """Tiers evicted pages across host memory and disk.
 
-    MAX currently doesn't support this connector type.
-
-    The only host/disk tiered implementation, and what :attr:`tiered` now
-    resolves to: it runs its copies and disk I/O on Rust threads (no GIL
-    contention) and overlaps onloads with GPU compute via asynchronous
-    transfer handles. Requires ``enable_prefix_caching``. Raises on
-    non-CUDA/HIP devices.
+    MAX currently doesn't support this connector type. If you set it,
+    ``max serve`` fails at startup.
     """
 
     dkv = "dkv"
     """Routes pages through a distributed KV block store.
 
-    MAX currently doesn't support this connector type.
-
-    Requires a ``block_store_endpoint`` on the connector config.
+    Not available in open-source MAX.
     """
 
     @classmethod
@@ -359,7 +349,7 @@ class KVConnectorConfigInterface(Protocol):
 
     @property
     def host_offload_max_gb(self) -> float | None:
-        """Host budget in GiB; ``None`` sizes it from the device pool."""
+        """Host budget in GiB."""
         ...
 
     @property
@@ -399,12 +389,18 @@ class KVConnectorConfigInterface(Protocol):
 
     @property
     def block_store_endpoint(self) -> str | None:
-        """Endpoint for the co-located dKV service."""
+        """Endpoint for the co-located dKV service.
+
+        Not available in open-source MAX.
+        """
         ...
 
     @property
     def sequence_major_striping(self) -> bool:
-        """Whether dKV keeps a sequence's blocks in the same region."""
+        """Whether dKV keeps a sequence's blocks in the same region.
+
+        Not available in open-source MAX.
+        """
         ...
 
 

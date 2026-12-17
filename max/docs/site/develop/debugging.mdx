@@ -103,8 +103,7 @@ outputs = model.execute(inputs_a)
 InferenceSession.debug.device_sync_mode = False
 outputs = model.execute(inputs_b)
 
-# Clear every option set through the Python API
-# Values from MODULAR_DEBUG remain in effect
+# Clear every option, including the ones MODULAR_DEBUG set
 InferenceSession.debug.reset()
 ```
 
