@@ -740,6 +740,26 @@ DeviceContext::wrapHostMemory(void *ptr, size_t byteSize,
   return DeviceBufferRef::take(wrapped);
 }
 
+ErrorOr<std::optional<size_t>>
+DeviceContext::bytesToAllocationEnd(const DeviceBuffer &buffer, size_t offset) {
+  // A CPU context is boxed as the accelerator's Mojo context, so never ask the
+  // plugin on its behalf.
+  if (device_->isVirtual() || device_->api() == Device::cpuAPI)
+    return std::nullopt;
+  if (offset >= buffer.byteSize())
+    return Error("bytesToAllocationEnd: the offset is past the buffer's end");
+  // Only a device box holds a plugin allocation the query can name.
+  if (buffer.isHost() || buffer.kind_ != DeviceBuffer::BoxKind::Device)
+    return Error("bytesToAllocationEnd: the buffer must be device memory");
+  uint64_t bytes = 0;
+  if (const char *err = MojoHAL_DeviceContext_bytesToAllocationEnd(
+          &bytes, mojoCtx_, buffer.mojoBox_, offset))
+    return takeError(err);
+  if (bytes == 0)
+    return std::nullopt;
+  return static_cast<size_t>(bytes);
+}
+
 ErrorOr<DeviceBufferRef>
 DeviceContext::memmapFile(const std::filesystem::path &filename) {
   if (device_->isVirtual())

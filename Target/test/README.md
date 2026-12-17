@@ -62,6 +62,8 @@ the rest:
   condition outside the mask `M_driver_flag_conditions()` reports.
 - `peer_access`: peer queries and enabling peer access.
 - `trace_capture`: argument checks and a start and stop round trip.
+- `allocation_range`: the bytes from an offset to the end of its allocation,
+  and, with `vmm`, to the end of the mapping that holds the offset.
 
 The shared suite has no cases for `occupancy` and `tensor_map`; the CUDA and
 HIP tests cover them.

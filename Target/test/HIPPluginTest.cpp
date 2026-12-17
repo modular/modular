@@ -38,6 +38,7 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_TRUE(completion_flag_reset_group.present());
   EXPECT_TRUE(completion_flag_address_group.present());
   EXPECT_FALSE(vmm_group.present());
+  EXPECT_TRUE(allocation_range_group.present());
 }
 
 TEST_F(DriverPluginTest, CustomStatusMessage) {
@@ -370,5 +371,24 @@ TEST_F(DriverPluginContextTest, HostReachableAllocations) {
     ASSERT_SUCCESS(memory_property(
         device, M_DRIVER_MEMORY_PROPERTY_HOST_REACHABLE, &reachable));
     EXPECT_EQ(reachable, false);
+  }
+}
+
+// hipMalloc gives each buffer an allocation of its own, so the count stops at
+// the buffer's end.
+TEST_F(DriverPluginContextTest, BytesToAllocationEndIsTheBuffersEnd) {
+  ASSERT_TRUE(allocation_range_group.present());
+  constexpr uint64_t size = 3 * 4096;
+  for (M_driver_context_t context : contexts) {
+    M_driver_memory_t memory = nullptr;
+    ASSERT_SUCCESS(memory_alloc_sync(context, size, &memory));
+    auto cleanup = llvm::scope_exit([&] { memory_free_sync(context, memory); });
+
+    for (uint64_t offset : {uint64_t{0}, size / 2 + 7, size - 1}) {
+      uint64_t bytes = 0;
+      ASSERT_SUCCESS(
+          memory_bytes_to_allocation_end(context, memory, offset, &bytes));
+      EXPECT_EQ(bytes, size - offset) << "offset " << offset;
+    }
   }
 }

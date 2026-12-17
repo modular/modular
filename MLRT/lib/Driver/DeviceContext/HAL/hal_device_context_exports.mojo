@@ -59,6 +59,9 @@ from max._driver.max_license.device_context_dispatch.device_context import (
 )
 from max.gpu.host.info import try_default_accelerator_succeeds
 from max._driver.max_license.hal.extensions.traits import try_extension
+from max._driver.max_license.hal.extensions.allocation_range import (
+    RawPluginAllocationRange,
+)
 from max._driver.max_license.hal.extensions.host_register import (
     RawPluginHostRegister,
 )
@@ -646,6 +649,51 @@ def MojoHAL_DeviceContext_canAccess(
             return False
     else:
         return False
+
+
+@export
+def MojoHAL_DeviceContext_bytesToAllocationEnd(
+    out_bytes: _OutPtr[UInt64],
+    ctx: _DeviceContextBoxPtr,
+    buf: _DeviceBufferBoxPtr,
+    offset: UInt64,
+) abi(.c) -> _CString[]:
+    comptime assert not use_legacy_backend(), "HAL backend only"
+    out_bytes[] = 0
+    comptime if try_default_accelerator_succeeds():
+        # Another target's device, such as the host CPU, cannot answer.
+        if ctx[].api() != DeviceContext[]._default_api():
+            return None
+        var hal: DeviceContext[]._HAL
+        try:
+            hal = DeviceContext[](try_cast_target=ctx[]).unwrap_hal()
+        except e:
+            return _err_cstr(String(e))
+        comptime Ext = type_of(hal._context[].extensions())
+        comptime if Ext.has[RawPluginAllocationRange]():
+            ref hal_ctx = hal._context[]
+            if case .some(group) = try_extension[RawPluginAllocationRange](
+                hal_ctx.extensions()
+            ):
+                var hal_buf = buf[].unwrap_hal()
+                try:
+                    out_bytes[] = group.bytes_to_allocation_end(
+                        hal_ctx.raw_driver()[],
+                        hal_ctx.handle(),
+                        hal_buf._inner[]._buffer._core._handle,
+                        offset,
+                    )
+                except e:
+                    return _err_cstr(String(e))
+                # Zero means "cannot answer" to the caller, so a plugin that
+                # answers zero is broken, not unsupported.
+                if out_bytes[] == 0:
+                    return _err_cstr(
+                        String(
+                            "the plugin reported no bytes to the allocation end"
+                        )
+                    )
+    return None
 
 
 @export

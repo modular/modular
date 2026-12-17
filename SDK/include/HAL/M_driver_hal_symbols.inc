@@ -171,5 +171,9 @@ M_DRIVER_HAL_SYMBOL(vmm, memory_map)
 M_DRIVER_HAL_SYMBOL(vmm, memory_unmap)
 M_DRIVER_HAL_SYMBOL(vmm, memory_set_access)
 
+// M_driver_allocation_range.h
+M_DRIVER_HAL_GROUP(allocation_range, 0)
+M_DRIVER_HAL_SYMBOL(allocation_range, memory_bytes_to_allocation_end)
+
 #undef M_DRIVER_HAL_GROUP
 #undef M_DRIVER_HAL_SYMBOL

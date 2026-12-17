@@ -24,6 +24,9 @@ from std.os import getenv
 from std.reflection import reflect
 from std.testing import TestSuite, assert_equal
 
+from max._driver.max_license.hal.extensions.allocation_range import (
+    RawPluginAllocationRange,
+)
 from max._driver.max_license.hal.extensions.completion_flag import (
     RawPluginCompletionFlag,
     RawPluginCompletionFlagAddress,
@@ -101,6 +104,7 @@ def _bound_entries() -> Set[String]:
     _add_bindings[RawPluginHostRegister](entries)
     _add_bindings[RawPluginDevicePrint](entries)
     _add_bindings[RawPluginVmm](entries)
+    _add_bindings[RawPluginAllocationRange](entries)
     return entries^
 
 

@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 from ..plugins import OptionalGroup
+from .allocation_range import RawPluginAllocationRange
 from .completion_flag import (
     FlagCondition,
     FlagConditionSet,
@@ -44,3 +45,4 @@ struct CUDAHALExtensions(
     var occupancy: OptionalGroup[RawPluginOccupancy]
     var tensor_map: OptionalGroup[RawPluginTensorMap]
     var host_register: OptionalGroup[RawPluginHostRegister]
+    var allocation_range: OptionalGroup[RawPluginAllocationRange]

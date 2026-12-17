@@ -172,9 +172,8 @@ TEST(DriverCApi, RejectsNullAndOutOfRangeArguments) {
   EXPECT_EQ(M_DriverCopyHostToBuffer(nullptr, {}, nullptr),
             M_DRIVER_INVALID_ARGUMENT);
   EXPECT_EQ(M_DriverMappingDestroySync(nullptr), M_DRIVER_INVALID_ARGUMENT);
-  EXPECT_EQ(
-      M_DriverDeviceAllocationRange(device.get(), nullptr, nullptr, nullptr),
-      M_DRIVER_INVALID_ARGUMENT);
+  EXPECT_EQ(M_DriverBufferBytesToAllocationEnd(nullptr, 0, nullptr),
+            M_DRIVER_INVALID_ARGUMENT);
   EXPECT_EQ(M_DriverStreamFromContextHandle(nullptr, nullptr),
             M_DRIVER_INVALID_ARGUMENT);
 
@@ -590,6 +589,118 @@ TEST(DriverCApi, AcceleratorPinnedHostAllocationIsHostMemory) {
   DeviceHandle device;
   ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, device.receive()), M_DRIVER_OK);
   expectPinnedHostAllocation(device.get());
+}
+
+// TODO(DRIV-211): drop this name list with the legacy driver. It mirrors the
+// legacy branch and the CUDA and HIP plugins, which export `allocation_range`.
+// `CpuDeviceHasNoAllocationEnd` checks NOT_SUPPORTED without it.
+static bool answersAllocationEnd(const M_DriverDevice *device) {
+  char api[32] = {};
+  if (M_DriverDeviceApi(device, api, sizeof(api)) == 0)
+    return false;
+  return std::strcmp(api, "cuda") == 0 || std::strcmp(api, "hip") == 0;
+}
+
+static M_DriverStatus bytesToAllocationEnd(const M_DriverBuffer *buffer,
+                                           uint64_t offset, uint64_t &bytes) {
+  bytes = 0;
+  return M_DriverBufferBytesToAllocationEnd(buffer, offset, &bytes);
+}
+
+TEST(DriverCApi, AcceleratorBytesToAllocationEnd) {
+  if (M_DriverAcceleratorCount() == 0)
+    GTEST_SKIP() << "no accelerator on this host";
+  DeviceHandle device;
+  ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, device.receive()), M_DRIVER_OK)
+      << lastError();
+  constexpr uint64_t kBytes = 2 << 20;
+  BufferHandle buffer;
+  ASSERT_EQ(M_DriverBufferAllocate(device.get(), kBytes, /*pinned_host=*/false,
+                                   buffer.receive()),
+            M_DRIVER_OK)
+      << lastError();
+  uint64_t bytes = 0;
+  BufferHandle host;
+  ASSERT_EQ(M_DriverBufferAllocate(device.get(), 4096, /*pinned_host=*/true,
+                                   host.receive()),
+            M_DRIVER_OK)
+      << lastError();
+  EXPECT_EQ(bytesToAllocationEnd(host.get(), 0, bytes),
+            M_DRIVER_INVALID_ARGUMENT)
+      << lastError();
+
+  if (!answersAllocationEnd(device.get())) {
+    EXPECT_EQ(bytesToAllocationEnd(buffer.get(), 0, bytes),
+              M_DRIVER_NOT_SUPPORTED)
+        << lastError();
+    EXPECT_FALSE(lastError().empty());
+    return;
+  }
+
+  for (uint64_t offset : {uint64_t{0}, kBytes / 2, kBytes - 1}) {
+    ASSERT_EQ(bytesToAllocationEnd(buffer.get(), offset, bytes), M_DRIVER_OK)
+        << "offset " << offset << ": " << lastError();
+    EXPECT_GE(bytes, 1u) << "offset " << offset;
+#if MODULAR_HAL_DEVICE_CONTEXT
+    // Only the HAL gives each buffer its own allocation; legacy sub-allocates.
+    EXPECT_EQ(bytes, kBytes - offset) << "offset " << offset;
+#endif
+  }
+  EXPECT_EQ(bytesToAllocationEnd(buffer.get(), kBytes, bytes),
+            M_DRIVER_INVALID_ARGUMENT);
+}
+
+// The view's own handle ends long before its allocation, so an answer that
+// stopped at the view's end would be 4 KiB.
+TEST(DriverCApi, AcceleratorViewCountsToTheEndOfItsAllocation) {
+  if (M_DriverAcceleratorCount() == 0)
+    GTEST_SKIP() << "no accelerator on this host";
+  DeviceHandle device;
+  ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, device.receive()), M_DRIVER_OK)
+      << lastError();
+  if (!answersAllocationEnd(device.get()))
+    GTEST_SKIP() << "this accelerator reports no allocation ends";
+  constexpr uint64_t kBytes = 2 << 20;
+  constexpr uint64_t kOffset = 64 << 10;
+  BufferHandle buffer;
+  ASSERT_EQ(M_DriverBufferAllocate(device.get(), kBytes, /*pinned_host=*/false,
+                                   buffer.receive()),
+            M_DRIVER_OK)
+      << lastError();
+  void *address = nullptr;
+  ASSERT_EQ(M_DriverBufferPointer(buffer.get(), &address), M_DRIVER_OK);
+  BufferHandle view;
+  ASSERT_EQ(M_DriverBufferFromPointer(device.get(),
+                                      static_cast<char *>(address) + kOffset,
+                                      4096, /*is_host=*/false, view.receive()),
+            M_DRIVER_OK)
+      << lastError();
+
+  uint64_t fromParent = 0;
+  ASSERT_EQ(bytesToAllocationEnd(buffer.get(), kOffset, fromParent),
+            M_DRIVER_OK)
+      << lastError();
+  uint64_t fromView = 0;
+  ASSERT_EQ(bytesToAllocationEnd(view.get(), 0, fromView), M_DRIVER_OK)
+      << lastError();
+  EXPECT_EQ(fromView, fromParent);
+#if MODULAR_HAL_DEVICE_CONTEXT
+  EXPECT_EQ(fromView, kBytes - kOffset);
+#endif
+}
+
+TEST(DriverCApi, CpuDeviceHasNoAllocationEnd) {
+  DeviceHandle device;
+  ASSERT_TRUE(makeCpuDevice(device));
+  BufferHandle buffer;
+  ASSERT_EQ(M_DriverBufferAllocate(device.get(), 64, /*pinned_host=*/false,
+                                   buffer.receive()),
+            M_DRIVER_OK)
+      << lastError();
+  uint64_t bytes = 0;
+  EXPECT_EQ(bytesToAllocationEnd(buffer.get(), 0, bytes),
+            M_DRIVER_NOT_SUPPORTED);
+  EXPECT_FALSE(lastError().empty());
 }
 
 TEST(DriverCApi, BorrowedBufferWrapsCallerMemoryWithoutOwningIt) {

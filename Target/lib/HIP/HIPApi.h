@@ -51,6 +51,7 @@
   HIP_FN(hipHostRegister)                                                      \
   HIP_FN(hipHostUnregister)                                                    \
   HIP_FN(hipHostGetDevicePointer)                                              \
+  HIP_FN(hipMemGetAddressRange)                                                \
   HIP_FN(hipModuleLoadData)                                                    \
   HIP_FN(hipModuleGetFunction)                                                 \
   HIP_FN(hipModuleLaunchKernel)                                                \

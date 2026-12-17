@@ -1065,6 +1065,51 @@ TEST_F(DriverPluginContextTest, HostReachableAgreesWithHostAddress) {
   }
 }
 
+TEST_F(DriverPluginContextTest, BytesToAllocationEndCountsFromTheOffset) {
+  if (!allocation_range_group.present())
+    GTEST_SKIP() << "plugin does not export the allocation_range group";
+  constexpr uint64_t size = 3 * 4096;
+  for (M_driver_context_t context : contexts) {
+    M_driver_memory_t memory = nullptr;
+    ASSERT_SUCCESS(memory_alloc_sync(context, size, &memory));
+    auto cleanup = llvm::scope_exit([&] { memory_free_sync(context, memory); });
+
+    uint64_t atStart = 0;
+    ASSERT_SUCCESS(
+        memory_bytes_to_allocation_end(context, memory, 0, &atStart));
+    EXPECT_GE(atStart, size);
+    for (uint64_t offset : {size / 2 + 7, size - 1}) {
+      uint64_t bytes = 0;
+      ASSERT_SUCCESS(
+          memory_bytes_to_allocation_end(context, memory, offset, &bytes));
+      EXPECT_EQ(bytes, atStart - offset) << "offset " << offset;
+    }
+  }
+}
+
+TEST_F(DriverPluginContextTest, BytesToAllocationEndBadArgs) {
+  if (!allocation_range_group.present())
+    GTEST_SKIP() << "plugin does not export the allocation_range group";
+  M_driver_context_t context = contexts[0];
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(context, 64, &memory));
+  auto cleanup = llvm::scope_exit([&] { memory_free_sync(context, memory); });
+  M_driver_memory_t pinned = nullptr;
+  ASSERT_SUCCESS(memory_alloc_pinned(context, 64, &pinned));
+  auto freePinned =
+      llvm::scope_exit([&] { memory_free_pinned(context, pinned); });
+
+  uint64_t bytes = 0;
+  EXPECT_EQ(memory_bytes_to_allocation_end(nullptr, memory, 0, &bytes),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(memory_bytes_to_allocation_end(context, nullptr, 0, &bytes),
+            M_DRIVER_STATUS_BAD_MEMORY);
+  EXPECT_EQ(memory_bytes_to_allocation_end(context, memory, 0, nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(memory_bytes_to_allocation_end(context, pinned, 0, &bytes),
+            M_DRIVER_STATUS_INVALID_ARG);
+}
+
 // Code loading. Every plugin loads code, so its conformance run names a kernel
 // the plugin loads; see `TestKernel`.
 struct DriverPluginBundleTest : DriverPluginContextTest {
@@ -1489,6 +1534,25 @@ struct AlignedHostRange {
   void *data = nullptr;
 };
 } // namespace
+
+TEST_F(DriverPluginContextTest, BytesToAllocationEndRefusesRegisteredHost) {
+  if (!allocation_range_group.present())
+    GTEST_SKIP() << "plugin does not export the allocation_range group";
+  auto [host_register, host_unregister] = lookupHostRegister(soHandle);
+  if (host_register == nullptr)
+    GTEST_SKIP() << "plugin does not export host registration";
+  M_driver_context_t context = contexts[0];
+  AlignedHostRange range;
+  ASSERT_NE(range.data, nullptr);
+  M_driver_memory_t registered = nullptr;
+  ASSERT_SUCCESS(
+      host_register(context, range.data, kHostRegisterBytes, &registered));
+  auto cleanup =
+      llvm::scope_exit([&] { host_unregister(context, registered); });
+  uint64_t bytes = 0;
+  EXPECT_EQ(memory_bytes_to_allocation_end(context, registered, 0, &bytes),
+            M_DRIVER_STATUS_INVALID_ARG);
+}
 
 TEST_F(DriverPluginContextTest, HostRegisterRefusesOverlap) {
   auto [host_register, host_unregister] = lookupHostRegister(soHandle);
@@ -2285,5 +2349,27 @@ TEST_F(DriverPluginVmmTest, NullArgs) {
   EXPECT_EQ(memory_unmap(nullptr, nullptr, 0, granularity),
             M_DRIVER_STATUS_BAD_CONTEXT);
   EXPECT_EQ(memory_set_access(contexts[0], nullptr, 0, granularity),
+            M_DRIVER_STATUS_INVALID_ARG);
+}
+
+TEST_F(DriverPluginVmmTest, BytesToAllocationEndStopsAtTheMapping) {
+  if (!allocation_range_group.present())
+    GTEST_SKIP() << "plugin does not export the allocation_range group";
+  M_driver_memory_t range = reserve(2 * granularity);
+  ASSERT_NE(range, nullptr);
+  for (uint64_t offset : {uint64_t{0}, granularity}) {
+    M_driver_physical_t physical = create();
+    ASSERT_NE(physical, nullptr);
+    ASSERT_SUCCESS(mapAndGrant(range, offset, physical));
+  }
+
+  uint64_t bytes = 0;
+  ASSERT_SUCCESS(memory_bytes_to_allocation_end(contexts[0], range, 0, &bytes));
+  EXPECT_EQ(bytes, granularity);
+  ASSERT_SUCCESS(memory_bytes_to_allocation_end(contexts[0], range,
+                                                granularity + 64, &bytes));
+  EXPECT_EQ(bytes, granularity - 64);
+  EXPECT_EQ(memory_bytes_to_allocation_end(contexts[0], range, 2 * granularity,
+                                           &bytes),
             M_DRIVER_STATUS_INVALID_ARG);
 }
