@@ -142,7 +142,7 @@ mojo_test(
         copts = copts,
         # The host compiler has no NVIDIA target, so a test that compiles for an
         # NVIDIA GPU loads the NVPTX compiler plugin in its build.
-        override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin" if src in [
+        override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in [
             "test_dump_forms.mojo",
             "test_dump_kernel.mojo",
         ] else None,

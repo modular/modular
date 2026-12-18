@@ -261,7 +261,7 @@ toolchain(
 # that target gets only the CPU driver plugin. A target that also opens a device
 # runs on an NVIDIA GPU, so this toolchain names no other GPU's driver plugin.
 mojo_toolchain(
-    name = "mojo_toolchain_with_nvptx_plugin",
+    name = "nvptx_mojo_toolchain_target",
     compiler_plugin = "//Mojo:mojo-compiler-nvptx-plugin",
     driver_plugins = select({
         ":hal_device_context_nvidia": _HAL_CUDA_PLUGINS,
@@ -276,7 +276,7 @@ toolchain(
     name = "nvptx_mojo_toolchain",
     tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
     target_compatible_with = ["//:nvidia_gpu"],
-    toolchain = ":mojo_toolchain_with_nvptx_plugin",
+    toolchain = ":nvptx_mojo_toolchain_target",
     toolchain_type = "@rules_mojo//:toolchain_type",
 )
 
