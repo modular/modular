@@ -22,7 +22,7 @@ mo.graph @ops_without_params_dce<D0>(%arg0: !mo.tensor<[D0], si32>, %sh: !mo.ten
   %0 = mo.rebind(%arg0) : !mo.tensor<[D0], si32> -> !mo.tensor<[D0], si32>
   %1 = mo.broadcast_to(%arg0, %sh) : (
     !mo.tensor<[D0], si32>, !mo.tensor<[2], si64>
-  )-> !mo.tensor<[?, ?], si32>
+  )-> !mo.tensor<[3, 4], si32>
   %2 = mo.reshape(%arg0, %arg0) : (
     !mo.tensor<[D0], si32>, !mo.tensor<[D0], si32>
   )-> !mo.tensor<[D0], si32>

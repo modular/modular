@@ -27,6 +27,7 @@
 
 #include "MLRT/Driver/CAPI/DriverCAPI.h"
 
+#include "AsyncRT/Runtime/Globals/VirtualDeviceGlobals.h"
 #include "MLRT/Driver/CAPI/ArchitectureVersion.h"
 #include "MLRT/Driver/CAPI/DriverCAPIHandles.h"
 #include "MLRT/Driver/DeviceContext/ChunkedStagingRegion.h"
@@ -648,24 +649,6 @@ M_DriverStatus M_DriverDeviceGetAttribute(const M_DriverDevice *device,
   return succeed();
 }
 
-M_DriverStatus M_DriverDeviceAllocationRange(const M_DriverDevice *device,
-                                             const void *address,
-                                             void **out_base,
-                                             uint64_t *out_size) {
-  if (device == nullptr || out_base == nullptr || out_size == nullptr)
-    return fail(M_DRIVER_INVALID_ARGUMENT,
-                "device, out_base or out_size is null");
-  if (address == nullptr)
-    return fail(M_DRIVER_INVALID_ARGUMENT, "address is null");
-  ErrorOr<Device::AllocationRange> range =
-      contextOf(*device).device().allocationRange(const_cast<void *>(address));
-  if (range.isError())
-    return fail(range, "M_DriverDeviceAllocationRange");
-  *out_base = range.get().base;
-  *out_size = static_cast<uint64_t>(range.get().size);
-  return succeed();
-}
-
 M_DriverStatus M_DriverEnableAllPeerAccess(void) {
   return reportIfError(Device::enableAllPeerAccess(),
                        "M_DriverEnableAllPeerAccess");
@@ -1270,16 +1253,63 @@ M_DriverStatus M_DriverBufferIsHost(const M_DriverBuffer *buffer, bool *out) {
   return succeed();
 }
 
+M_DriverStatus M_DriverBufferBytesToAllocationEnd(const M_DriverBuffer *buffer,
+                                                  uint64_t offset,
+                                                  uint64_t *out_bytes) {
+  if (buffer == nullptr || out_bytes == nullptr || !buffer->buffer.getPointer())
+    return fail(M_DRIVER_INVALID_ARGUMENT, "buffer or out_bytes is null");
+  DeviceBuffer &memory = *buffer->buffer;
+  if (offset >= memory.byteSize())
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                "M_DriverBufferBytesToAllocationEnd: offset is not inside the "
+                "buffer");
+  // Both builds refuse host memory before asking, so neither reaches the
+  // vendor.
+  if (memory.isHost())
+    return fail(
+        M_DRIVER_INVALID_ARGUMENT,
+        "M_DriverBufferBytesToAllocationEnd: the buffer is host memory");
+#if MODULAR_HAL_DEVICE_CONTEXT
+  ErrorOr<std::optional<size_t>> bytes =
+      memory.context().bytesToAllocationEnd(memory, offset);
+  if (bytes.isError())
+    return fail(bytes, "M_DriverBufferBytesToAllocationEnd");
+  if (!bytes.get().has_value())
+    return fail(M_DRIVER_NOT_SUPPORTED,
+                "M_DriverBufferBytesToAllocationEnd: this device cannot report "
+                "the allocation that holds a buffer");
+  *out_bytes = static_cast<uint64_t>(*bytes.get());
+#else
+  const Device &device = memory.context().device();
+  // TODO(DRIV-211): this name list must track the legacy devices that override
+  // `allocationRange`; it goes away with the legacy driver. Virtual mode makes
+  // every accelerator a virtual device that reports the API it emulates.
+  if (M::AsyncRT::isVirtualDeviceMode() ||
+      (device.api() != Device::cudaAPI && device.api() != Device::hipAPI))
+    return fail(M_DRIVER_NOT_SUPPORTED,
+                "M_DriverBufferBytesToAllocationEnd: this device cannot report "
+                "the allocation that holds a buffer");
+  const uintptr_t at = reinterpret_cast<uintptr_t>(memory.ptr()) + offset;
+  ErrorOr<Device::AllocationRange> range =
+      device.allocationRange(reinterpret_cast<void *>(at));
+  if (range.isError())
+    return fail(range, "M_DriverBufferBytesToAllocationEnd");
+  const uintptr_t end =
+      reinterpret_cast<uintptr_t>(range.get().base) + range.get().size;
+  if (end <= at)
+    return fail(M_DRIVER_RUNTIME_ERROR,
+                "M_DriverBufferBytesToAllocationEnd: the driver reported an "
+                "allocation that does not hold the offset");
+  *out_bytes = end - at;
+#endif
+  return succeed();
+}
+
 M_DriverStatus M_DriverBufferExportDmaBuf(const M_DriverBuffer *buffer,
                                           int *fd) {
   if (buffer == nullptr || fd == nullptr || !buffer->buffer.getPointer())
     return fail(M_DRIVER_INVALID_ARGUMENT, "buffer or fd is null");
   *fd = -1;
-#if MODULAR_HAL_DEVICE_CONTEXT
-  return fail(M_DRIVER_NOT_SUPPORTED,
-              "M_DriverBufferExportDmaBuf is not available in a HAL device "
-              "context build");
-#else
   DeviceBuffer &memory = *buffer->buffer;
   const uintptr_t page = llvm::sys::Process::getPageSizeEstimate();
   if (memory.isHost() || reinterpret_cast<uintptr_t>(memory.ptr()) % page ||
@@ -1296,7 +1326,6 @@ M_DriverStatus M_DriverBufferExportDmaBuf(const M_DriverBuffer *buffer,
                 "dma-bufs");
   *fd = *exported.get();
   return succeed();
-#endif
 }
 
 //===----------------------------------------------------------------------===//

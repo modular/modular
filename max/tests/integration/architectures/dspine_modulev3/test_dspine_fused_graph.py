@@ -125,6 +125,9 @@ def _proposal_steps(graph: FusedGraph, field: str) -> list[mlir.Operation]:
     output = graph.graph._mlir_op.regions[0].blocks[0].operations[-1]
     slot = graph.out_tree.leaf_paths.index(field)
     stack = _defining_op(_producer_value(output.operands[slot]))
+    # The graph returns its drafts as int32, so a cast follows the stack.
+    if stack.name in {"mo.cast", "rmo.cast"}:
+        stack = _defining_op(_producer_value(stack.operands[0]))
     assert stack.name in {"mo.concat", "rmo.concat"}
     return [_defining_op(_producer_value(step)) for step in stack.operands]
 
@@ -176,8 +179,8 @@ def test_narrow_proposals_keep_full_block_writes(
     batch = Dim("batch_size")
     assert _outputs(graph) == {
         "spec.num_accepted": (DType.int64, (batch,)),
-        "spec.next_tokens": (DType.int64, (batch,)),
-        "spec.next_draft_tokens": (DType.int64, (batch, Dim(width))),
+        "spec.next_tokens": (DType.int32, (batch,)),
+        "spec.next_draft_tokens": (DType.int32, (batch, Dim(width))),
     }
     steps = _proposal_steps(graph, "spec.next_draft_tokens")
     assert [step.name for step in steps] == ["mo.gather_nd"] * width
@@ -332,7 +335,7 @@ def test_sampled_proposals_follow_the_emitted_sender(
     outputs = _outputs(graph)
     batch = Dim("batch_size")
     assert outputs["spec.next_draft_tokens"] == (
-        DType.int64,
+        DType.int32,
         (batch, Dim(width)),
     )
     assert outputs["spec.next_draft_probs"] == (

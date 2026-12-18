@@ -56,7 +56,7 @@ def _hal_enqueue_external[
     *args: *Ts,
     grid_dim: Dim,
     block_dim: Dim,
-    cluster_dim: OptionalReg[Dim],
+    cluster_dim: Optional[Dim],
     shared_mem_bytes: OptionalReg[Int],
     var attributes: List[LaunchAttribute],
     var constant_memory: List[ConstantMemoryMapping],

@@ -20,7 +20,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <dlfcn.h>
 #include <fstream>
 #include <iostream>
@@ -29,6 +31,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 using std::cerr;
@@ -505,4 +508,47 @@ struct DriverPluginVmmTest : DriverPluginQueueTest {
   std::vector<M_driver_memory_t> ranges;
   std::vector<M_driver_physical_t> granules;
   std::vector<Mapping> mappings;
+};
+
+struct DriverPluginDmaBufTest : DriverPluginQueueTest {
+  void SetUp() override {
+    DriverPluginQueueTest::SetUp();
+    if (this->HasFatalFailure() || this->IsSkipped())
+      return;
+    if (!dmabuf_export_group.present())
+      GTEST_SKIP() << "plugin does not export dma-buf export";
+    page = sysconf(_SC_PAGESIZE);
+    // A whole allocation, which every exporting plugin accepts.
+    constexpr uint64_t size = 2 << 20;
+    M_driver_memory_t probe = nullptr;
+    ASSERT_SUCCESS(memory_alloc_sync(contexts[0], size, &probe));
+    int fd = -1;
+    M_driver_status_t exported = exportSpan(probe, 0, size, &fd);
+    if (fd >= 0)
+      close(fd);
+    ASSERT_SUCCESS(memory_free_sync(contexts[0], probe));
+    if (exported == M_DRIVER_STATUS_UNSUPPORTED)
+      GTEST_SKIP() << "device cannot export dma-bufs";
+    ASSERT_SUCCESS(exported);
+  }
+
+  M_driver_status_t exportSpan(M_driver_memory_t memory, uint64_t offset,
+                               uint64_t size, int *fd) {
+    M_driver_memory_view span{memory, offset, size};
+    return memory_export_dmabuf(contexts[0], &span, fd);
+  }
+
+  static void expectDmaBufAndClose(int fd, uint64_t size) {
+    ASSERT_GE(fd, 0);
+    char link[64];
+    std::snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    char target[256] = {};
+    ASSERT_GT(readlink(link, target, sizeof(target) - 1), 0);
+    EXPECT_NE(std::strstr(target, "dmabuf"), nullptr) << target;
+    // A dma-buf reports its size through lseek(SEEK_END).
+    EXPECT_EQ(lseek(fd, 0, SEEK_END), static_cast<off_t>(size));
+    EXPECT_EQ(close(fd), 0);
+  }
+
+  uint64_t page = 0;
 };

@@ -31,14 +31,12 @@ from max.nn.common_layers.quant_tensor import NVFP4Tensor
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
 from max.nn.outputs import ReturnLogits
 from max.nn.quant_config import QuantConfig
+from max.nn.rope_scaling import ProportionalScalingParams
 from max.pipelines.architectures.gemma4_modulev3.gemma4 import Gemma4TextModel
 from max.pipelines.architectures.gemma4_modulev3.layers import moe as moe_layers
 from max.pipelines.architectures.gemma4_modulev3.layers.moe import (
     Gemma4MoE,
     Gemma4StackedExperts,
-)
-from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import (
-    ProportionalScalingParams,
 )
 from max.pipelines.architectures.gemma4_modulev3.layers.transformer_block import (
     Gemma4TransformerBlock,

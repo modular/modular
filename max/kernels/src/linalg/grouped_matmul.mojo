@@ -810,7 +810,7 @@ def grouped_matmul[
     # feature existed).
     comptime a_plane_select_on = a_plane_splits[0] > 0
     comptime is_sm90_kernel_applicable = (
-        ctx.default_device_info == H100
+        ctx.default_device_info == H100.gpu_info()
         and is_expert_shape_static
         and not c_is_fp32
         and not a_plane_select_on

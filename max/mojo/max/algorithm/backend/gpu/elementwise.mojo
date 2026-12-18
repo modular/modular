@@ -870,14 +870,16 @@ def _elementwise_impl_gpu[
     comptime warp_size = hw_info.warp_size
     comptime default_block_size = (
         128 if ctx.default_device_info
-        == B200 else block_size_unrounded - (block_size_unrounded % warp_size)
+        == B200.gpu_info() else block_size_unrounded
+        - (block_size_unrounded % warp_size)
     )
     comptime block_size = get_defined_int[
         "MOJO_ELEMENTWISE_BLOCK_SIZE", default_block_size
     ]()
     comptime short_row_block_size = get_defined_int[
         "MOJO_ELEMENTWISE_SHORT_ROW_BLOCK_SIZE",
-        64 if ctx.default_device_info == B200 else default_block_size,
+        64 if ctx.default_device_info
+        == B200.gpu_info() else default_block_size,
     ]()
     comptime elems_per_thread = get_defined_int[
         "MOJO_ELEMENTWISE_ELEMS_PER_THREAD",
@@ -1043,7 +1045,8 @@ def _dual_elementwise_impl_gpu[
     comptime warp_size = hw_info.warp_size
     comptime default_block_size = (
         128 if ctx.default_device_info
-        == B200 else block_size_unrounded - (block_size_unrounded % warp_size)
+        == B200.gpu_info() else block_size_unrounded
+        - (block_size_unrounded % warp_size)
     )
     comptime block_size = get_defined_int[
         "MOJO_ELEMENTWISE_BLOCK_SIZE", default_block_size

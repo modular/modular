@@ -49,8 +49,8 @@ import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-# The default of eval_common.MAX_ERROR_RATE, which this stdlib-only script
-# can't import.
+# The verifier runs its own harness, so it keeps its own error budget rather
+# than eval_common's.
 MAX_ERROR_RATE = 0.10
 
 

@@ -112,11 +112,22 @@ def ContextuallyEvaluatedAttrInterface :
 
   let methods = [
     InterfaceMethod<[{
-      Evaluate this attribute using the provided context. Returns the evaluated
-      result on success, or failure() if evaluation cannot proceed (e.g., if
-      required information is not yet available). A null TypedAttr result with
-      success indicates async evaluation was triggered and the caller should
-      retry later.
+      Evaluate this attribute using the provided context. There are three
+      outcomes:
+
+      - failure(): the attribute cannot be folded, for example because an
+        operand is still symbolic. This is normal in every context; the
+        caller keeps the attribute unevaluated.
+      - A non-null result: the folded value.
+      - A null result: the enclosing evaluation must stop, and
+        `ParameterEvaluator::replace` returns null to the caller that started
+        it. Either a dependency is still being materialized and the caller
+        retries later, or an error was already reported.
+
+      Only a materialization context may produce a null result, since only it
+      can defer work or report errors; other contexts return failure() instead.
+      A null result from a nested evaluation must be forwarded unchanged:
+      turning it into failure() would replace a retry with an unfolded value.
 
       The default implementation returns failure(), indicating the attribute
       does not support generalized contextual evaluation.

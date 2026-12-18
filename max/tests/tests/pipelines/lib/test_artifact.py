@@ -875,6 +875,7 @@ def test_engine_config_round_trip(tmp_path: Path) -> None:
                 "enable_variable_logits": False,
                 "enable_penalties": False,
                 "enable_min_tokens": False,
+                "label_scores": False,
             },
             "speculative": {
                 "speculative_method": "mtp",
@@ -1972,6 +1973,24 @@ def test_sampling_defaults_without_min_new_tokens_load_as_zero() -> None:
         }
     )
     assert defaults.min_new_tokens == 0
+    assert defaults.top_k_synthesized is None
+
+
+@pytest.mark.parametrize("synthesized", [False, True])
+def test_sampling_defaults_top_k_synthesized_round_trip(
+    tmp_path: Path, synthesized: bool
+) -> None:
+    defaults = SamplingDefaults(
+        temperature=0.0,
+        top_k=1,
+        top_p=1.0,
+        repetition_penalty=1.0,
+        top_k_synthesized=synthesized,
+    )
+    dest = serialize(ModelArtifact(sampling_defaults=defaults), tmp_path / "a")
+    sections = json.loads((dest / "artifact.json").read_text())
+    assert sections["sampling_defaults"]["top_k_synthesized"] is synthesized
+    assert deserialize(dest).sampling_defaults == defaults
 
 
 @pytest.mark.parametrize(
@@ -2010,6 +2029,13 @@ def test_sampling_defaults_without_min_new_tokens_load_as_zero() -> None:
             "top_p": 1.0,
             "repetition_penalty": 1.0,
             "min_new_tokens": -1,
+        },
+        {
+            "temperature": 0.0,
+            "top_k": 1,
+            "top_p": 1.0,
+            "repetition_penalty": 1.0,
+            "top_k_synthesized": 1,
         },
     ],
 )

@@ -23,97 +23,98 @@ mo.graph @mean_middle_axis(%input: !mo.tensor<[2, 3, 5], f32>) -> (!mo.tensor<[2
   mo.output %output : !mo.tensor<[2, 1, 5], f32>
 }
 
-// CHECK: mo.graph @reduce_mul(%[[INPUT:.*]]: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32> {
-mo.graph @reduce_mul(%input: !mo.tensor<[?, ?, 5], f32>) -> (!mo.tensor<[?, ?, 1], f32>) {
-  // CHECK-NEXT: mo.reduce.mul(%[[INPUT]]) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  %output = mo.reduce.mul(%input) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  mo.output %output : !mo.tensor<[?, ?, 1], f32>
+// CHECK: mo.graph @reduce_mul<A, B>(%[[INPUT:.*]]: !mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32> {
+mo.graph @reduce_mul<A, B>(%input: !mo.tensor<[A, B, 5], f32>) -> (!mo.tensor<[A, B, 1], f32>) {
+  // CHECK-NEXT: mo.reduce.mul(%[[INPUT]]) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32>
+  %output = mo.reduce.mul(%input) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32>
+  mo.output %output : !mo.tensor<[A, B, 1], f32>
 }
 
-// CHECK: mo.graph @reduce_mul_fold(%[[INPUT:.*]]: !mo.tensor<[?, ?, 1], f32>) -> !mo.tensor<[?, ?, 1], f32> {
-mo.graph @reduce_mul_fold(%input: !mo.tensor<[?, ?, 1], f32>) -> (!mo.tensor<[?, ?, 1], f32>) {
-  // CHECK: mo.output %[[INPUT:.*]] : !mo.tensor<[?, ?, 1], f32>
-  %output = mo.reduce.mul(%input) : (!mo.tensor<[?, ?, 1], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  mo.output %output : !mo.tensor<[?, ?, 1], f32>
+// CHECK: mo.graph @reduce_mul_fold<A, B>(%[[INPUT:.*]]: !mo.tensor<[A, B, 1], f32>) -> !mo.tensor<[A, B, 1], f32> {
+mo.graph @reduce_mul_fold<A, B>(%input: !mo.tensor<[A, B, 1], f32>) -> (!mo.tensor<[A, B, 1], f32>) {
+  // CHECK: mo.output %[[INPUT:.*]] : !mo.tensor<[A, B, 1], f32>
+  %output = mo.reduce.mul(%input) : (!mo.tensor<[A, B, 1], f32>) -> !mo.tensor<[A, B, 1], f32>
+  mo.output %output : !mo.tensor<[A, B, 1], f32>
 }
 
-// CHECK: mo.graph @reduce_add(%[[INPUT:.*]]: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32> {
-mo.graph @reduce_add(%input: !mo.tensor<[?, ?, 5], f32>) -> (!mo.tensor<[?, ?, 1], f32>) {
-  // CHECK-NEXT: mo.reduce.add(%[[INPUT]]) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  %output = mo.reduce.add(%input) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  mo.output %output : !mo.tensor<[?, ?, 1], f32>
+// CHECK: mo.graph @reduce_add<A, B>(%[[INPUT:.*]]: !mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32> {
+mo.graph @reduce_add<A, B>(%input: !mo.tensor<[A, B, 5], f32>) -> (!mo.tensor<[A, B, 1], f32>) {
+  // CHECK-NEXT: mo.reduce.add(%[[INPUT]]) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32>
+  %output = mo.reduce.add(%input) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32>
+  mo.output %output : !mo.tensor<[A, B, 1], f32>
 }
 
-// CHECK: mo.graph @reduce_add_negative_index_canonicalization(%[[INPUT:.*]]: !mo.tensor<[5, ?, ?], f32>) -> !mo.tensor<[1, ?, ?], f32> {
-mo.graph @reduce_add_negative_index_canonicalization(%input: !mo.tensor<[5, ?, ?], f32>) -> (!mo.tensor<[1, ?, ?], f32>) {
-  // CHECK-NEXT: mo.reduce.add(%[[INPUT]]) : (!mo.tensor<[5, ?, ?], f32>) -> !mo.tensor<[1, ?, ?], f32>
-  %output = mo.reduce.add(%input) : (!mo.tensor<[5, ?, ?], f32>) -> !mo.tensor<[1, ?, ?], f32>
-  mo.output %output : !mo.tensor<[1, ?, ?], f32>
+// CHECK: mo.graph @reduce_add_negative_index_canonicalization<A, B>(%[[INPUT:.*]]: !mo.tensor<[5, A, B], f32>) -> !mo.tensor<[1, A, B], f32> {
+mo.graph @reduce_add_negative_index_canonicalization<A, B>(%input: !mo.tensor<[5, A, B], f32>) -> (!mo.tensor<[1, A, B], f32>) {
+  // CHECK-NEXT: mo.reduce.add(%[[INPUT]]) : (!mo.tensor<[5, A, B], f32>) -> !mo.tensor<[1, A, B], f32>
+  %output = mo.reduce.add(%input) : (!mo.tensor<[5, A, B], f32>) -> !mo.tensor<[1, A, B], f32>
+  mo.output %output : !mo.tensor<[1, A, B], f32>
 }
 
-// CHECK: mo.graph @reduce_add_fold(%[[INPUT:.*]]: !mo.tensor<[?, ?, 1], f32>) -> !mo.tensor<[?, ?, 1], f32> {
-mo.graph @reduce_add_fold(%input: !mo.tensor<[?, ?, 1], f32>) -> (!mo.tensor<[?, ?, 1], f32>) {
-  // CHECK: mo.output %[[INPUT:.*]] : !mo.tensor<[?, ?, 1], f32>
-  %output = mo.reduce.add(%input) : (!mo.tensor<[?, ?, 1], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  mo.output %output : !mo.tensor<[?, ?, 1], f32>
+// CHECK: mo.graph @reduce_add_fold<A, B>(%[[INPUT:.*]]: !mo.tensor<[A, B, 1], f32>) -> !mo.tensor<[A, B, 1], f32> {
+mo.graph @reduce_add_fold<A, B>(%input: !mo.tensor<[A, B, 1], f32>) -> (!mo.tensor<[A, B, 1], f32>) {
+  // CHECK: mo.output %[[INPUT:.*]] : !mo.tensor<[A, B, 1], f32>
+  %output = mo.reduce.add(%input) : (!mo.tensor<[A, B, 1], f32>) -> !mo.tensor<[A, B, 1], f32>
+  mo.output %output : !mo.tensor<[A, B, 1], f32>
 }
 
-// CHECK: mo.graph @reduce_add_no_fold(%[[INPUT:.*]]: !mo.tensor<[?, ?, 10], f32>) -> !mo.tensor<[?, ?, 1], f32> {
-mo.graph @reduce_add_no_fold(%input: !mo.tensor<[?, ?, 10], f32>) -> (!mo.tensor<[?, ?, 1], f32>) {
+// CHECK: mo.graph @reduce_add_no_fold<A, B>(%[[INPUT:.*]]: !mo.tensor<[A, B, 10], f32>) -> !mo.tensor<[A, B, 1], f32> {
+mo.graph @reduce_add_no_fold<A, B>(%input: !mo.tensor<[A, B, 10], f32>) -> (!mo.tensor<[A, B, 1], f32>) {
   // Make sure the reduction is not removed since the input reduction dimension is not 1
-  // CHECK: mo.reduce.add(%[[INPUT]]) : (!mo.tensor<[?, ?, 10], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  %output = mo.reduce.add(%input) : (!mo.tensor<[?, ?, 10], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  mo.output %output : !mo.tensor<[?, ?, 1], f32>
+  // CHECK: mo.reduce.add(%[[INPUT]]) : (!mo.tensor<[A, B, 10], f32>) -> !mo.tensor<[A, B, 1], f32>
+  %output = mo.reduce.add(%input) : (!mo.tensor<[A, B, 10], f32>) -> !mo.tensor<[A, B, 1], f32>
+  mo.output %output : !mo.tensor<[A, B, 1], f32>
 }
 
-// CHECK: mo.graph @reduce_min(%[[INPUT:.*]]: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32> {
-mo.graph @reduce_min(%input: !mo.tensor<[?, ?, 5], f32>) -> (!mo.tensor<[?, ?, 1], f32>) {
-  // CHECK-NEXT: mo.reduce.min(%[[INPUT]]) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  %output = mo.reduce.min(%input) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  mo.output %output : !mo.tensor<[?, ?, 1], f32>
+// CHECK: mo.graph @reduce_min<A, B>(%[[INPUT:.*]]: !mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32> {
+mo.graph @reduce_min<A, B>(%input: !mo.tensor<[A, B, 5], f32>) -> (!mo.tensor<[A, B, 1], f32>) {
+  // CHECK-NEXT: mo.reduce.min(%[[INPUT]]) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32>
+  %output = mo.reduce.min(%input) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32>
+  mo.output %output : !mo.tensor<[A, B, 1], f32>
 }
 
-// CHECK: mo.graph @reduce_min_negative_index_canonicalization(%[[INPUT:.*]]: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32> {
-mo.graph @reduce_min_negative_index_canonicalization(%input: !mo.tensor<[?, ?, 5], f32>) -> (!mo.tensor<[?, ?, 1], f32>) {
-  // CHECK-NEXT: mo.reduce.min(%[[INPUT]]) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  %output = mo.reduce.min(%input) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  mo.output %output : !mo.tensor<[?, ?, 1], f32>
+// CHECK: mo.graph @reduce_min_negative_index_canonicalization<A, B>(%[[INPUT:.*]]: !mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32> {
+mo.graph @reduce_min_negative_index_canonicalization<A, B>(%input: !mo.tensor<[A, B, 5], f32>) -> (!mo.tensor<[A, B, 1], f32>) {
+  // CHECK-NEXT: mo.reduce.min(%[[INPUT]]) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32>
+  %output = mo.reduce.min(%input) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32>
+  mo.output %output : !mo.tensor<[A, B, 1], f32>
 }
 
-// CHECK: mo.graph @reduce_max(%[[INPUT:.*]]: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32> {
-mo.graph @reduce_max(%input: !mo.tensor<[?, ?, 5], f32>) -> (!mo.tensor<[?, ?, 1], f32>) {
-  // CHECK-NEXT: mo.reduce.max(%[[INPUT]]) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  %output = mo.reduce.max(%input) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  mo.output %output : !mo.tensor<[?, ?, 1], f32>
+// CHECK: mo.graph @reduce_max<A, B>(%[[INPUT:.*]]: !mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32> {
+mo.graph @reduce_max<A, B>(%input: !mo.tensor<[A, B, 5], f32>) -> (!mo.tensor<[A, B, 1], f32>) {
+  // CHECK-NEXT: mo.reduce.max(%[[INPUT]]) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32>
+  %output = mo.reduce.max(%input) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32>
+  mo.output %output : !mo.tensor<[A, B, 1], f32>
 }
 
-// CHECK: mo.graph @reduce_max_negative_index_canonicalization(%[[INPUT:.*]]: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32> {
-mo.graph @reduce_max_negative_index_canonicalization(%input: !mo.tensor<[?, ?, 5], f32>) -> (!mo.tensor<[?, ?, 1], f32>) {
-  // CHECK-NEXT: mo.reduce.max(%[[INPUT]]) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  %output = mo.reduce.max(%input) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f32>
-  mo.output %output : !mo.tensor<[?, ?, 1], f32>
+// CHECK: mo.graph @reduce_max_negative_index_canonicalization<A, B>(%[[INPUT:.*]]: !mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32> {
+mo.graph @reduce_max_negative_index_canonicalization<A, B>(%input: !mo.tensor<[A, B, 5], f32>) -> (!mo.tensor<[A, B, 1], f32>) {
+  // CHECK-NEXT: mo.reduce.max(%[[INPUT]]) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32>
+  %output = mo.reduce.max(%input) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f32>
+  mo.output %output : !mo.tensor<[A, B, 1], f32>
 }
 
-// CHECK: mo.graph @arg_max(%[[INPUT:.*]]: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], si64> {
-mo.graph @arg_max(%input: !mo.tensor<[?, ?, 5], f32>) -> (!mo.tensor<[?, ?, 1], si64>) {
-  // CHECK-NEXT: mo.reduce.arg_max(%[[INPUT]]) [axis = 2] : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], si64>
-  %output = mo.reduce.arg_max(%input) [axis = 2] : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], si64>
-  mo.output %output : !mo.tensor<[?, ?, 1], si64>
+// CHECK: mo.graph @arg_max<A, B>(%[[INPUT:.*]]: !mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], si64> {
+mo.graph @arg_max<A, B>(%input: !mo.tensor<[A, B, 5], f32>) -> (!mo.tensor<[A, B, 1], si64>) {
+  // CHECK-NEXT: mo.reduce.arg_max(%[[INPUT]]) [axis = 2] : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], si64>
+  %output = mo.reduce.arg_max(%input) [axis = 2] : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], si64>
+  mo.output %output : !mo.tensor<[A, B, 1], si64>
 }
 
-// COM: Reducing an axis of length 1 keeps the shape.
-// CHECK: mo.graph @arg_max_unit_axis(%[[INPUT:.*]]: !mo.tensor<[?, 1], f32>) -> !mo.tensor<[?, 1], si64> {
-mo.graph @arg_max_unit_axis(%input: !mo.tensor<[?, 1], f32>) -> (!mo.tensor<[?, 1], si64>) {
-  // CHECK-NEXT: mo.reduce.arg_max(%[[INPUT]]) [axis = 1] : (!mo.tensor<[?, 1], f32>) -> !mo.tensor<[?, 1], si64>
-  %output = mo.reduce.arg_max(%input) [axis = 1] : (!mo.tensor<[?, 1], f32>) -> !mo.tensor<[?, 1], si64>
-  mo.output %output : !mo.tensor<[?, 1], si64>
+// COM: Reducing an axis of length 1 keeps the shape, and folds to a broadcast zero.
+// CHECK: mo.graph @arg_max_unit_axis<A>(%[[INPUT:.*]]: !mo.tensor<[A, 1], f32>) -> !mo.tensor<[A, 1], si64> {
+mo.graph @arg_max_unit_axis<A>(%input: !mo.tensor<[A, 1], f32>) -> (!mo.tensor<[A, 1], si64>) {
+  // CHECK-NOT: mo.reduce.arg_max
+  // CHECK: mo.static.broadcast_to({{.*}}) : !mo.tensor<[1], si64> -> !mo.tensor<[A, 1], si64>
+  %output = mo.reduce.arg_max(%input) [axis = 1] : (!mo.tensor<[A, 1], f32>) -> !mo.tensor<[A, 1], si64>
+  mo.output %output : !mo.tensor<[A, 1], si64>
 }
 
-// CHECK: mo.graph @arg_min(%[[INPUT:.*]]: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], si64> {
-mo.graph @arg_min(%input: !mo.tensor<[?, ?, 5], f32>) -> (!mo.tensor<[?, ?, 1], si64>) {
-  // CHECK-NEXT: mo.reduce.arg_min(%[[INPUT]]) [axis = 2] : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], si64>
-  %output = mo.reduce.arg_min(%input) [axis = 2] : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], si64>
-  mo.output %output : !mo.tensor<[?, ?, 1], si64>
+// CHECK: mo.graph @arg_min<A, B>(%[[INPUT:.*]]: !mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], si64> {
+mo.graph @arg_min<A, B>(%input: !mo.tensor<[A, B, 5], f32>) -> (!mo.tensor<[A, B, 1], si64>) {
+  // CHECK-NEXT: mo.reduce.arg_min(%[[INPUT]]) [axis = 2] : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], si64>
+  %output = mo.reduce.arg_min(%input) [axis = 2] : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], si64>
+  mo.output %output : !mo.tensor<[A, B, 1], si64>
 }
 
 // CHECK: mo.graph @reduce_mean_var(%[[INPUT:.*]]: !mo.tensor<[4, 3, 5], f32>)

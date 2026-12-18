@@ -448,7 +448,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -599,7 +599,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -1391,12 +1391,11 @@ struct DeviceContextArray[
         """
         self.device_contexts = {uninitialized = True}
         var ptr = self.device_contexts.unsafe_ptr()
-        comptime for i in range(__literal_size__):
-            ptr.unsafe_offset(i).unsafe_write_move_from(
-                Pointer(to=device_contexts[i])
-            )
-        # Do not destroy the elements when their backing storage goes away.
-        device_contexts^._annihilate()
+
+        def init_elt(idx: Int, var elt: DeviceContext[Self.target]) {ptr}:
+            ptr.unsafe_offset(idx).unsafe_write(elt^)
+
+        device_contexts^.consume_elements(init_elt)
 
     def __getitem_param__[index: Int](self) -> DeviceContext[Self.target]:
         """Returns the context at a compile-time index.

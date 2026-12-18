@@ -43,7 +43,6 @@ Target: NVIDIA SM100 (B200); the cluster, `st.async` and `griddepcontrol` need
 SM90 or newer.
 """
 
-from std.collections.optional import OptionalReg
 from std.math import ceildiv, fma, rsqrt
 from std.memory import bitcast
 from std.sys import inlined_assembly
@@ -891,7 +890,7 @@ def ihc_fused[
             # A cluster past 8 CTAs (12 at hidden 3072) is non-portable. It
             # needs no attribute here: the driver sets
             # NON_PORTABLE_CLUSTER_SIZE_ALLOWED on every function it loads.
-            cluster_dim=OptionalReg(Dim(cluster, 1, 1)),
+            cluster_dim=Optional(Dim(cluster, 1, 1)),
             shared_mem_bytes=smem,
             func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
                 UInt32(smem)

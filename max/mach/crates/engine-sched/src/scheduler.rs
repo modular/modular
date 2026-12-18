@@ -5978,10 +5978,9 @@ impl Scheduler {
         let mut overrun_rows: SmallVec<[usize; 4]> = SmallVec::new();
         for (i, seq) in result.batch.sequences.iter().enumerate() {
             if self.takes_discarded_step(seq.id, result.batch.batch_id) {
-                if seq.is_prefilling {
-                    // Its first token was sampled without its mask, and only
-                    // its prompt's last position samples another: recompute
-                    // the prompt rather than commit it.
+                if seq.is_prefilling || seq.watermark.is_some() {
+                    // Replay the prompt to resample its first token or rebuild
+                    // a watermark the device advanced past discarded tokens.
                     self.unified_preempt_for_recompute(seq.id);
                 } else if self.config.speculation.enabled {
                     // The runtime saved this step's next proposal probabilities
@@ -6146,6 +6145,7 @@ impl Scheduler {
 
             match outcome {
                 AdvanceOutcome::Recycled => self.unified_commit_row(seq.id),
+                AdvanceOutcome::Recompute => self.unified_preempt_for_recompute(seq.id),
                 AdvanceOutcome::Terminated => {
                     terminated_this_step += 1;
                     if let Some(before) = generated_before {
@@ -6850,6 +6850,10 @@ impl Scheduler {
                     // grammar masks re-dispatch grammar rows) ran past the tail
                     // dropped here, so none of it stands.
                     self.discard_unmasked_step_in_flight(seq.id);
+                    // A step in flight triggers replay when it retires.
+                    if seq.watermark.is_some() && !self.awaits_discarded_step(seq.id) {
+                        return AdvanceOutcome::Recompute;
+                    }
                     break;
                 }
             }
@@ -7141,12 +7145,18 @@ impl Scheduler {
         batch.row_offsets.clear();
         batch.row_offsets.push(0);
 
-        for seq in &batch.sequences {
+        for seq in &mut batch.sequences {
+            seq.watermark = self
+                .requests
+                .get(seq.id)
+                .and_then(|req| self.unified.watermark_row(req, seq));
             batch.tokens.extend_from_slice(&seq.active_tokens);
             batch
                 .row_offsets
                 .push(u32::try_from(batch.tokens.len()).expect("token count fits in u32"));
         }
+        // After the rows, which can start a request's watermark state.
+        batch.watermarked = Some(self.unified.watermarked());
 
         // M-RoPE positions, only for a model whose graph declares the input —
         // every other model's batches keep the field empty (byte-identical).
@@ -7342,6 +7352,7 @@ fn make_sequence_info(
         // `Arc` bump; `None` for text-only requests and non-M-RoPE models.
         mrope: req.mrope.clone(),
         label_scoring: None,
+        watermark: None,
     };
     let active = req.active_tokens();
     if prefilling {
@@ -7595,6 +7606,8 @@ struct AdvanceLifecycle {
 enum AdvanceOutcome {
     Active,
     Recycled,
+    /// The device consumed a suffix the request did not commit.
+    Recompute,
     Terminated,
     /// A grammar matcher rejected the sampled token. The sequence must be
     /// force-terminated with a `GrammarEnforcementFailed` error rather than

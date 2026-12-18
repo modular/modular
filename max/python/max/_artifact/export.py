@@ -85,6 +85,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
 )
 from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
+    scores_labels,
 )
 from max.pipelines.lib.registration_draft import (
     method_has_separate_checkpoint_drafter,
@@ -522,6 +523,15 @@ def captured_host_inputs(
     }
 
 
+_SPEC_FEED_SOURCES: tuple[tuple[str, DType], ...] = (
+    ("num_accepted", DType.int64),
+    ("next_tokens", DType.int32),
+    ("next_draft_tokens", DType.int32),
+)
+"""The name and dtype of each ``spec_decoder`` output the spec feeds read,
+in output order."""
+
+
 def pipeline_overlap_helpers(
     pipeline_config: PipelineConfig,
     pipeline_model: PipelineModel[Any, Any, Any],
@@ -533,9 +543,8 @@ def pipeline_overlap_helpers(
     The feed is sized from the pipeline's devices, its data-parallel
     degree, the attention caches in its KV tree, and whether its forward
     takes 3-axis positions. A speculative pipeline's feed also lands the
-    drafts its ``spec_decoder`` graph returns, at their dtype, and, when it
-    verifies a per-row prefix, their scores; a sampled decoder's lands
-    tokens only.
+    int32 drafts its ``spec_decoder`` graph returns and, when it verifies a
+    per-row prefix, their scores; a sampled decoder's lands tokens only.
 
     Args:
         pipeline_config: The pipeline's configuration.
@@ -552,16 +561,22 @@ def pipeline_overlap_helpers(
     spec_decoder = modules.roles.get(GraphRole.SPEC_DECODER.value)
     forward = spec_decoder or modules.roles[GraphRole.DECODER.value]
     outputs = forward.out_layouts
+    # The spec feeds read a speculative graph's first three outputs at
+    # these dtypes.
+    if spec_decoder is not None:
+        for slot, (name, dtype) in enumerate(_SPEC_FEED_SOURCES):
+            if slot < len(outputs) and outputs[slot].dtype != dtype:
+                raise ArtifactError(
+                    f"the spec_decoder graph returns {name} as"
+                    f" {outputs[slot].dtype.name}, but the artifact's spec"
+                    f" feeds read {dtype.name}"
+                )
     feed = SpecFeed(
         tp=len(pipeline_model.devices),
         kv_groups=attention_cache_count(kv_params)
         if kv_params is not None
         else 0,
         dp=pipeline_config.model.data_parallel_degree,
-        # A speculative graph returns its next drafts third.
-        next_draft_dtype=outputs[2].dtype
-        if spec_decoder is not None and len(outputs) > 2
-        else DType.int64,
         positions=_takes_mrope_positions(forward),
         drafts=spec_decoder is not None,
     )
@@ -603,7 +618,11 @@ def batch_processor_dims(
         for dim in per_step_dims(decoder.in_layouts)
         if dim not in _BOOT_BOUND_DIMS
     ]
-    return BatchProcessorDims(processor.max_dims(dims, model.kv_params))
+    bounds = dict(processor.max_dims(dims, model.kv_params))
+    # A text watermark whose state layout depends on an export-time size
+    # names that size, which the engine reads to lay the state out.
+    bounds.update(getattr(model, "watermark_dims", None) or {})
+    return BatchProcessorDims(bounds)
 
 
 # The engine binds the HiSparse host mirror once at boot, at the size
@@ -870,6 +889,7 @@ def pipeline_engine_config(
     host_inputs: Mapping[str, CapturedHostInput] | None = None,
     pipeline_partition: Sequence[int] | None = None,
     step_limits: StepLimits | None = None,
+    label_scores: bool = False,
 ) -> EngineConfig:
     """Returns the settings a pipeline is built with, for its artifact.
 
@@ -910,6 +930,8 @@ def pipeline_engine_config(
         step_limits: The steps the pipeline model's graphs run, as its
             ``step_limits`` declares, or ``None`` for graphs that run any
             step. A graph with step limits captures nothing.
+        label_scores: Whether the pipeline's sampler role scores labels
+            (:func:`scores_labels`) instead of sampling tokens.
 
     Returns:
         The artifact's ``engine_config`` component.
@@ -922,7 +944,6 @@ def pipeline_engine_config(
     if max_length is None:
         raise ArtifactError("the memory plan sets no maximum length")
     runtime = pipeline_config.runtime
-    sampling = pipeline_config.sampling
     devices = memory_plan.require_device_specs()
     max_batch_size = memory_plan.planned_max_batch_size
     capacity = runtime.max_batch_input_tokens
@@ -959,12 +980,7 @@ def pipeline_engine_config(
             else min(prefill_capture_tokens, prefill_tokens),
             host_inputs=dict(host_inputs or {}),
         ),
-        sampling=EngineSamplingConfig(
-            needs_bitmask_constraints=pipeline_config.needs_bitmask_constraints,
-            enable_variable_logits=sampling.enable_variable_logits,
-            enable_penalties=sampling.enable_penalties,
-            enable_min_tokens=sampling.enable_min_tokens,
-        ),
+        sampling=_engine_sampling(pipeline_config, label_scores),
         prefix_caching=prefix_caching,
         speculative=pipeline_speculative_config(
             pipeline_config, max_batch_size, verify_facts
@@ -979,6 +995,31 @@ def pipeline_engine_config(
         watermark=None
         if verify_facts is None or verify_facts.watermark_profile is None
         else EngineWatermarkConfig(profile=verify_facts.watermark_profile),
+    )
+
+
+def _engine_sampling(
+    pipeline_config: PipelineConfig, label_scores: bool
+) -> EngineSamplingConfig:
+    """Returns the optional inputs the pipeline's sampling graphs take.
+
+    A label-scoring sampler (``label_scores``) takes none of a token
+    sampler's.
+    """
+    if label_scores:
+        return EngineSamplingConfig(
+            needs_bitmask_constraints=False,
+            enable_variable_logits=False,
+            enable_penalties=False,
+            enable_min_tokens=False,
+            label_scores=True,
+        )
+    sampling = pipeline_config.sampling
+    return EngineSamplingConfig(
+        needs_bitmask_constraints=pipeline_config.needs_bitmask_constraints,
+        enable_variable_logits=sampling.enable_variable_logits,
+        enable_penalties=sampling.enable_penalties,
+        enable_min_tokens=sampling.enable_min_tokens,
     )
 
 
@@ -1356,19 +1397,31 @@ def pipeline_sampling_defaults(
         The artifact's ``sampling_defaults`` component.
     """
     runtime = pipeline_config.runtime
+    sampling_params_defaults = pipeline_config.model.sampling_params_defaults
     params = SamplingParams.from_input_and_generation_config(
         SamplingParamsInput(
             temperature=runtime.temperature, top_k=runtime.top_k
         ),
-        sampling_params_defaults=pipeline_config.model.sampling_params_defaults,
+        sampling_params_defaults=sampling_params_defaults,
+    )
+    # Not params.top_k: SamplingParams turns it into 1 at temperature 0, which
+    # would give a request that sets a temperature a top-k of 1.
+    top_k = (
+        runtime.top_k
+        if runtime.top_k is not None
+        else sampling_params_defaults.top_k
     )
     return SamplingDefaults(
         temperature=float(params.temperature),
         # MAX spells "no top-k limit" as a non-positive top_k.
-        top_k=params.top_k if params.top_k > 0 else None,
+        top_k=top_k if top_k is not None and top_k > 0 else None,
         top_p=float(params.top_p),
         repetition_penalty=float(params.repetition_penalty),
         min_new_tokens=params.min_new_tokens,
+        # The top-k above is the --top-k flag's or the checkpoint's, never one
+        # this export made up, so the engine keeps it, even a 1 beside a
+        # temperature of 0.
+        top_k_synthesized=False,
     )
 
 
@@ -1612,6 +1665,36 @@ def _with_padding_masked(
         update={"enable_structured_output": True}
     )
     return pipeline_config.model_copy(update={"sampling": sampling})
+
+
+def _check_label_scoring(pipeline_config: PipelineConfig) -> None:
+    """Refuses a decider export whose graphs return no logits row to score.
+
+    A decider checkpoint's artifact scores labels in its sampler role
+    (:func:`scores_labels`), which reads each request's last logits row.
+
+    Raises:
+        ArtifactError: If the decider is exported with speculative decoding,
+            cut into pipeline stages or with variable logits.
+    """
+    model = pipeline_config.model
+    speculative = pipeline_config.speculative
+    if (
+        (speculative is not None and speculative.speculative_method is not None)
+        or model.pipeline_stage is not None
+        or pipeline_config.sampling.enable_variable_logits
+    ):
+        raise ArtifactError(
+            f"{model.model_path} ships decider_config.json, so its artifact"
+            " scores each request's last logits row, which an export with"
+            " speculative decoding, pipeline stages or variable logits does"
+            " not return"
+        )
+    logger.info(
+        "%s ships decider_config.json, so the artifact's sampler scores"
+        " candidate labels instead of sampling tokens.",
+        model.model_path,
+    )
 
 
 def pipeline_weight_census(
@@ -1964,6 +2047,8 @@ class _Build:
         naming: The entries that name its graphs' weights, by role.
         verify_facts: Its fused spec-decode graph's verify facts, if it
             builds one that states them.
+        label_scores: Whether its sampler role scores labels
+            (:func:`scores_labels`).
     """
 
     config: PipelineConfig
@@ -1977,6 +2062,7 @@ class _Build:
     dims: Mapping[str, int] | None
     naming: Mapping[str, Sequence[WeightEntry]]
     verify_facts: SpecGraphFacts | None
+    label_scores: bool
 
 
 def _build(pipeline_config: PipelineConfig) -> _Build:
@@ -1991,7 +2077,12 @@ def _build(pipeline_config: PipelineConfig) -> _Build:
     _check_per_row_verify(pipeline_config)
     architecture = pipeline_config.models.main_architecture_name
     task = PIPELINE_REGISTRY.retrieve_pipeline_task(architecture)
-    pipeline_config = _with_padding_masked(pipeline_config, task)
+    label_scores = scores_labels(pipeline_config)
+    if label_scores:
+        # The label-gather graph masks the lm_head padding rows itself.
+        _check_label_scoring(pipeline_config)
+    else:
+        pipeline_config = _with_padding_masked(pipeline_config, task)
     spec = pipeline_config.speculative
     if spec is not None and spec.synthetic_acceptance_rate is not None:
         if spec.adaptive_verify_widths is not None:
@@ -2130,6 +2221,7 @@ def _build(pipeline_config: PipelineConfig) -> _Build:
             if pipeline_config.speculative is not None
             else None,
         ),
+        label_scores=label_scores,
     )
 
 
@@ -2225,6 +2317,7 @@ def _assemble(
         step_limits=None
         if last.pipeline_model is None
         else last.pipeline_model.step_limits,
+        label_scores=last.label_scores,
     )
     return model_artifact(
         graphs,

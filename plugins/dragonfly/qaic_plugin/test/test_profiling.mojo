@@ -36,10 +36,10 @@ def test_disabled_profile() raises:
 
 def test_qaic_profile_codegen() raises:
     var enabled_ir = String(
-        compile_info_npu[_profile_kernel[True], emission_kind="llvm"]().asm
+        compile_info_npu[_profile_kernel[True], emission_kind=.llvm]().asm
     )
     var disabled_ir = String(
-        compile_info_npu[_profile_kernel[False], emission_kind="llvm"]().asm
+        compile_info_npu[_profile_kernel[False], emission_kind=.llvm]().asm
     )
     for symbol in [
         "qshimProfilingEntryStart",
@@ -69,10 +69,10 @@ def test_disabled_scope() raises:
 
 def test_qaic_scope_codegen() raises:
     var enabled_ir = String(
-        compile_info_npu[_scoped_kernel[True], emission_kind="llvm"]().asm
+        compile_info_npu[_scoped_kernel[True], emission_kind=.llvm]().asm
     )
     var disabled_ir = String(
-        compile_info_npu[_scoped_kernel[False], emission_kind="llvm"]().asm
+        compile_info_npu[_scoped_kernel[False], emission_kind=.llvm]().asm
     )
     for symbol in ["qshimProfilingEntryStart", "qshimProfilingEntryEnd"]:
         assert_true(symbol in enabled_ir)

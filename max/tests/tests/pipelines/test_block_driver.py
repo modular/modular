@@ -1054,7 +1054,7 @@ def test_the_greedy_arm_returns_three_outputs_when_no_proposer_declares_confiden
     outputs = _run_head("drafts", declared=False)
     assert len(outputs) == 3
     assert outputs[2].type == TensorType(
-        DType.int64, [1, NUM_DRAFTS], device=DeviceRef.CPU()
+        DType.int32, [1, NUM_DRAFTS], device=DeviceRef.CPU()
     )
 
 
@@ -1064,8 +1064,9 @@ def test_the_greedy_arm_unpacks_the_declared_score_outputs() -> None:
     line up with the score contract."""
     scored = _run_head(("drafts", "scores"), declared=True)
     assert len(scored) == 4
+    # The driver returns the drafts as int32, whatever the stub head drafted.
     assert scored[2].type == TensorType(
-        DType.float32, [1, NUM_DRAFTS], device=DeviceRef.CPU()
+        DType.int32, [1, NUM_DRAFTS], device=DeviceRef.CPU()
     )
     assert scored[3].type == TensorType(
         DType.float32, [1, NUM_DRAFTS], device=DeviceRef.CPU()

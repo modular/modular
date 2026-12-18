@@ -168,7 +168,8 @@ public:
   /// The plugin's `max_allocation_size` property, else total device memory.
   ErrorOr<size_t> maxSingleAllocationSize() const;
   /// Mirrors `M::Driver::Device::AllocationRange`. The HAL plugin ABI has no
-  /// allocation-range query, so `allocationRange` always errors.
+  /// query by address, so `allocationRange` always errors; see
+  /// `DeviceContext::bytesToAllocationEnd`.
   struct AllocationRange {
     void *base;
     size_t size;
@@ -808,6 +809,16 @@ public:
   ErrorOr<DeviceBufferRef>
   wrapHostMemory(void *ptr, size_t byteSize,
                  HostRegisterFlags flags = HostRegisterFlags::None);
+
+  /// Returns the bytes from `offset` in `buffer` to the end of the vendor
+  /// allocation that holds that byte, or nothing where the device cannot
+  /// answer. The count can pass the end of `buffer`.
+  ErrorOr<std::optional<size_t>>
+  bytesToAllocationEnd(const DeviceBuffer &buffer, size_t offset);
+
+  /// Returns a dma-buf fd the caller owns, or nothing where the device cannot
+  /// export. `buffer` is page-aligned device memory that outlives every import.
+  ErrorOr<std::optional<int>> exportDmaBuf(const DeviceBuffer &buffer);
 
   /// Runs `handler` on a later poll, once the work enqueued so far completes.
   ErrorOrSuccess enqueueEventHandler(std::function<void()> handler);

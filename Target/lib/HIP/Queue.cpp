@@ -319,3 +319,14 @@ M_driver_queue::waitFlag(M_driver_flag_t flag, uint64_t value,
     return hipErrorStatus(&driver, r, "hipStreamWaitValue64");
   return M_DRIVER_STATUS_SUCCESS;
 }
+
+M_driver_status_t M_driver_queue::signalFlag(M_driver_flag_t flag,
+                                             uint64_t value) {
+  M_driver_driver &driver = context.getDevice().getDriver();
+  if (hipError_t r = driver.hip().hipStreamWriteValue64(
+          stream, reinterpret_cast<void *>(flag->deviceAddress()), value,
+          /*flags=*/0);
+      r != hipSuccess)
+    return hipErrorStatus(&driver, r, "hipStreamWriteValue64");
+  return M_DRIVER_STATUS_SUCCESS;
+}

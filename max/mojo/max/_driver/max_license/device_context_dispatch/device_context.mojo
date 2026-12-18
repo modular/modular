@@ -125,7 +125,7 @@ from max.gpu.host._driver_common import (
     _check_dim_in_range,
 )
 from max.gpu.host._driver_handles import _DeviceContextPtr
-from max.gpu.host.info import default_accelerator, get_gpu_info
+from max.gpu.host.info import default_accelerator
 from max.gpu.host.launch_config import (
     ExecutionConfig,
     GridBlockExecutionConfig,
@@ -589,7 +589,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         target: The accelerator targeted by this device context.
 
     The device context can be used as a
-    [context manager](/docs/manual/errors/context-managers/). For example:
+    [context manager](https://mojolang.org/docs/manual/errors/context-managers/).
+    For example:
 
     ```mojo
     from max.gpu.host import DeviceContext
@@ -666,7 +667,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     ```
     """
 
-    comptime default_device_info = get_gpu_info[Self.target._arch()]()
+    comptime default_device_info = Self.target.gpu_info()
     """`GPUInfo` object for the default accelerator."""
 
     comptime _PluginExecutionConfigType: ExecutionConfig = (
@@ -1140,14 +1141,38 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         For the AsyncRT calls that the shared kernel-load and capture helpers
         make on the context directly.
 
+        Legacy backend only: a HAL build that calls it does not compile.
+
         Returns:
-            The handle of the backend context this wrapper holds, or null for
-            the HAL backend, which has no native context handle.
+            The handle of the backend context this wrapper holds.
         """
         comptime if use_legacy_backend():
             return self._impl._handle
         else:
+            # The HAL backend has no native context handle. An AsyncRT call
+            # given null fails far from its cause, or reads freed state.
+            comptime assert use_legacy_backend(), (
+                "DeviceContext._handle_ptr: the HAL backend has no native"
+                " context handle; use a HAL API instead"
+            )
             return None
+
+    @doc_hidden
+    def _identity(self) -> Int:
+        """Returns a value that identifies this context.
+
+        Copies of a context share its identity. Use it to key per-context
+        state.
+
+        Returns:
+            On the HAL backend, the id the context's stream got when it was
+            created, which the process never reuses. On the legacy backend,
+            the native handle's address, which a later context can reuse.
+        """
+        comptime if use_legacy_backend():
+            return Int(self._impl._handle.value())
+        else:
+            return self._impl._stream[]._id
 
     # ===-------------------------------------------------------------------===#
     # Operator dunders
@@ -1831,7 +1856,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
         Pinned memory is guaranteed to remain resident in the host's RAM, not be
         paged/swapped out to disk. Memory allocated normally (for example, using
-        [`alloc()`](/docs/std/memory/alloc/alloc/))
+        [`alloc()`](https://mojolang.org/docs/std/memory/alloc/alloc/))
         is pageable—individual pages of memory can be moved to secondary storage
         (disk/SSD) when main memory fills up.
 
@@ -2625,7 +2650,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -2726,7 +2751,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -2887,7 +2912,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -3065,7 +3090,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 " ClusterAttributeLaunchConfig"
             )
 
-            var cluster_dim = OptionalReg[Dim](None)
+            var cluster_dim = Optional[Dim](None)
             comptime if conforms_to(ConfigType, ClusterExecutionConfig):
                 comptime assert conforms_to(
                     Self.ContextExecutionConfigType, ClusterExecutionConfig
@@ -3177,7 +3202,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         func: FuncType,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -3298,7 +3323,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         func: FuncType,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -3380,7 +3405,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         *,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim],
+        cluster_dim: Optional[Dim],
         shared_mem_bytes: OptionalReg[Int],
         var attributes: List[LaunchAttribute],
         var constant_memory: List[ConstantMemoryMapping],
@@ -3778,12 +3803,14 @@ struct _DeviceContextScope[target: CompilationTarget]:
         comptime if use_legacy_backend():
             return DeviceContext[Self.target](_impl=self._impl.__enter__())
         else:
-            self._impl._prev_driver_ctx = (
-                self._impl._device_context._impl._context[].get_current_driver_context()
-            )
-            self._impl._device_context._impl._context[].set_current()
-            self._impl._active = True
-            return self._impl._device_context.copy()
+            # TODO(https://github.com/modular/modular/issues/7978): Use `ref`;
+            # a plain `=` to a field of `self._impl` destroys its old value.
+            ref impl = self._impl
+            ref context = impl._device_context._impl._context
+            impl._prev_driver_ctx = context.get_current_driver_context()
+            context.set_current()
+            impl._active = True
+            return impl._device_context.copy()
 
     def __exit__(mut self) raises:
         """Restores the previous driver context.
@@ -3794,19 +3821,22 @@ struct _DeviceContextScope[target: CompilationTarget]:
         comptime if use_legacy_backend():
             self._impl.__exit__()
         else:
-            if self._impl._active:
-                self._impl._device_context._impl._context[].set_current_driver_context(
-                    self._impl._prev_driver_ctx
+            # See the TODO in `__enter__`.
+            ref impl = self._impl
+            if impl._active:
+                impl._device_context._impl._context.set_current_driver_context(
+                    impl._prev_driver_ctx
                 )
-                self._impl._active = False
+                impl._active = False
 
     def __deinit__(deinit self):
         # Ensure restoration in all cases.
         comptime if not use_legacy_backend():
-            if self._impl._active:
+            ref impl = self._impl
+            if impl._active:
                 try:
-                    self._impl._device_context._impl._context[].set_current_driver_context(
-                        self._impl._prev_driver_ctx
+                    impl._device_context._impl._context.set_current_driver_context(
+                        impl._prev_driver_ctx
                     )
                 except e:
                     print("warning: restoring driver context failed:", e)

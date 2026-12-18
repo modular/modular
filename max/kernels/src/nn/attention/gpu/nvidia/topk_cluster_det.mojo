@@ -75,12 +75,11 @@ these are read as the tool not modelling cluster barriers.
 
 from std.atomic import Atomic, Ordering
 from std.bit import log2_floor
-from std.collections.optional import OptionalReg
 from std.math import ceildiv
 from std.memory import bitcast, unsafe_stack_allocation
 from std.utils.static_tuple import StaticTuple
 
-from shmem.ep_comm import BLOCK_SCOPE
+from max.gpu.sync import BLOCK_SCOPE
 
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
@@ -1217,9 +1216,9 @@ def topk_cluster_det[
 
     @inline(.always)
     def launch[CS: Int, COMPACT: Bool, BY_COLUMN: Bool]() raises {imm}:
-        var cluster = OptionalReg[Dim]()
+        var cluster = Optional[Dim]()
         comptime if CS > 1:
-            cluster = OptionalReg[Dim](Dim(1, CS, 1))
+            cluster = Optional[Dim](Dim(1, CS, 1))
         comptime smem = _dtopk_list_bytes[CS]() if COMPACT else 0
         ctx.enqueue_function[
             _topk_cluster_det_bounded_kernel[CS, RB, COMPACT, BY_COLUMN]

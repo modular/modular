@@ -29,7 +29,8 @@
       "needs_bitmask_constraints": false,
       "enable_variable_logits": false,
       "enable_penalties": false,
-      "enable_min_tokens": false
+      "enable_min_tokens": false,
+      "label_scores": false
     },
     "speculative": null
   },

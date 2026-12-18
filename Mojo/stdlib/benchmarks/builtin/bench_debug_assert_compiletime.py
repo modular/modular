@@ -133,7 +133,7 @@ def main():
         String(
             compile_info[
                 sites,
-                emission_kind="asm",{target_arg}
+                emission_kind=.asm,{target_arg}
             ]().asm
         )
     )

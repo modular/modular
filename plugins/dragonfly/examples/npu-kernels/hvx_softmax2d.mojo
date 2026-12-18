@@ -669,7 +669,7 @@ def main() raises:
         print("Step 2: Compiling multi-threaded kernel for", dtype, "...")
         var elf = compile_info[
             kernel,
-            emission_kind="object",
+            emission_kind=.object,
             target=default_qaic_accelerator(),
         ]()
         print("  ELF size:", elf.asm.byte_length(), "bytes")
@@ -678,14 +678,14 @@ def main() raises:
         print("Compiling smax kernel... for asm")
         var smax_asm = compile_info[
             kernel,
-            emission_kind="asm",
+            emission_kind=.asm,
             target=default_qaic_accelerator(),
         ]()
         print("  smax Assembly size:", smax_asm.asm.byte_length(), "bytes")
 
         var llvm_ir = compile_info[
             kernel,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=default_qaic_accelerator(),
         ]()
 

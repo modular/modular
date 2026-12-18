@@ -333,7 +333,7 @@ struct DeviceFunction[
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -396,7 +396,7 @@ struct DeviceFunction[
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -460,7 +460,7 @@ struct DeviceFunction[
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -571,7 +571,7 @@ struct DeviceFunction[
                     # kernel to PTX to look for the wait.
                     var ptx = _compile_code[
                         Self._HAL._wrapped_func,
-                        emission_kind="asm",
+                        emission_kind=.asm,
                         target=Self.target,
                     ]().asm
                     if "griddepcontrol.wait" not in ptx:
@@ -599,7 +599,7 @@ struct DeviceFunction[
         *,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim],
+        cluster_dim: Optional[Dim],
         shared_mem_bytes: OptionalReg[Int],
         var attributes: List[LaunchAttribute],
         var constant_memory: List[ConstantMemoryMapping],
@@ -987,7 +987,7 @@ struct DeviceExternalFunction[
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],

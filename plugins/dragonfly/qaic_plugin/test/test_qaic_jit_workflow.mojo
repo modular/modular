@@ -270,7 +270,7 @@ def run_compile_produces_elf() raises:
     print("Compiling vector_add_kernel with default_qaic_accelerator...")
     var elf = compile_info[
         vector_add_kernel,
-        emission_kind="object",
+        emission_kind=.object,
         target=default_qaic_accelerator(),
     ]()
 
@@ -292,7 +292,7 @@ def run_load_function_elf_detection() raises:
     print("Compiling and loading function...")
     var elf = compile_info[
         vector_add_kernel,
-        emission_kind="object",
+        emission_kind=.object,
         target=default_qaic_accelerator(),
     ]()
     var jit_func = qaic_load_jit_function(
@@ -371,7 +371,7 @@ def run_full_execution_workflow() raises:
     print("\n[Step 1] Compiling vector_add_kernel...")
     var elf = compile_info[
         vector_add_kernel,
-        emission_kind="object",
+        emission_kind=.object,
         target=default_qaic_accelerator(),
     ]()
     var jit_func = qaic_load_jit_function(
@@ -533,7 +533,7 @@ def run_scalar_multiply() raises:
     print("\n[Step 1] Compiling scalar_multiply_kernel...")
     var elf = compile_info[
         scalar_multiply_kernel,
-        emission_kind="object",
+        emission_kind=.object,
         target=default_qaic_accelerator(),
     ]()
     var jit_func = qaic_load_jit_function(

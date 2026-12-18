@@ -23,8 +23,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use engine_batch::{Binding, Device, Dim, Field, Kind, Node, Slot};
 use engine_core::{
-    DeclaredTensor, Dtype, LOOKBACK_DEPTH, mixed_step_split::MIXED_STEP_SPLIT_SIZE,
+    DeclaredTensor, Dtype, LOOKBACK_DEPTH,
+    mixed_step_split::MIXED_STEP_SPLIT_SIZE,
     tree_signature::check_leaves,
+    watermark::{WatermarkLayout, WatermarkProfileId},
 };
 
 /// The devices the engine runs a decoder on, which the plan checks each leaf
@@ -46,6 +48,8 @@ pub struct DecoderPlan {
     pub outputs: Vec<Slot>,
     /// The leaf shapes the graph declares, by input slot.
     pub shapes: Vec<Vec<Dim>>,
+    /// Profile-specific bindings, checked before allocating any state.
+    pub watermark: Option<WatermarkLayout>,
     /// The trees the plan came from, kept to check against the compiled graph.
     input_tree: Node,
     output_tree: Option<Node>,
@@ -53,7 +57,7 @@ pub struct DecoderPlan {
 
 impl DecoderPlan {
     /// Plans `inputs` (and `outputs`, if recorded) and checks the plan against
-    /// what the engine allocates for it.
+    /// what the engine allocates for it, for a decoder without a watermark.
     ///
     /// # Errors
     /// A message naming the leaf the engine cannot feed, or the first leaf
@@ -64,7 +68,22 @@ impl DecoderPlan {
         dims: &BTreeMap<String, i64>,
         resources: &Resources,
     ) -> Result<Self, String> {
-        let slots =
+        Self::with_watermark(inputs, output_tree, dims, resources, None)
+    }
+
+    /// [`Self::new`] for a decoder whose artifact records `watermark`.
+    ///
+    /// # Errors
+    /// As [`Self::new`], or the decoder's watermark inputs disagree with the
+    /// recorded profile.
+    pub fn with_watermark(
+        inputs: &Node,
+        output_tree: Option<&Node>,
+        dims: &BTreeMap<String, i64>,
+        resources: &Resources,
+        watermark: Option<WatermarkProfileId>,
+    ) -> Result<Self, String> {
+        let mut slots =
             engine_batch::plan_on(inputs, dims, resources.compute).map_err(|e| e.to_string())?;
         let outputs = match output_tree {
             Some(node) => {
@@ -72,11 +91,19 @@ impl DecoderPlan {
             }
             None => Vec::new(),
         };
-        let shapes = engine_batch::tree::leaves(inputs)
+        let shapes: Vec<_> = engine_batch::tree::leaves(inputs)
             .into_iter()
             .map(|(_, t)| t.shape.clone())
             .collect();
         let plan = Self {
+            watermark: WatermarkLayout::from_inputs(
+                &mut slots,
+                &shapes,
+                dims,
+                resources.data_parallel_degree,
+                resources.n_devices,
+                watermark,
+            )?,
             inputs: slots,
             outputs,
             shapes,
@@ -91,15 +118,15 @@ impl DecoderPlan {
     /// device list, which is the accelerator it feeds even when the leaf
     /// itself lives on the host. A workspace buffer is on the device it
     /// declares, since a decoder may declare several per device, and so is a
-    /// device batch-context leaf or a draft distributions input, whose list
-    /// position is its replica rather than a device, and a pipeline stage's
-    /// boundary input, whose list position is its order in the hand-off. A
-    /// host batch-context leaf (`length`, `total_length`) is listed per
-    /// device, so its position is its device.
+    /// device batch-context leaf, a draft distributions or watermark input,
+    /// whose list position is its replica rather than a device, and a pipeline
+    /// stage's boundary input, whose list position is its order in the
+    /// hand-off. A host batch-context leaf (`length`, `total_length`) is
+    /// listed per device, so its position is its device.
     #[must_use]
     pub fn device_of(slot: &Slot) -> usize {
         let declared = match slot.kind {
-            Kind::EpPayload | Kind::DecoderScratch | Kind::StageBoundary => true,
+            Kind::EpPayload | Kind::DecoderScratch | Kind::StageBoundary | Kind::Watermark => true,
             Kind::BatchContext => matches!(slot.device, Device::Gpu(_)),
             _ => slot.field == Field::DraftProbs,
         };
@@ -422,6 +449,7 @@ fn narrow_dtype(field: Field) -> Option<Dtype> {
 /// The dtype [`crate::artifact::planned_input_set`] stages for a per-step `field`, or
 /// `None` for one bound from a resource the engine owns.
 #[must_use]
+#[allow(clippy::too_many_lines)] // Keep the staging decision exhaustive over Field.
 pub fn staged_dtype(field: Field) -> Option<Dtype> {
     Some(match field {
         Field::Tokens
@@ -517,11 +545,13 @@ pub fn staged_dtype(field: Field) -> Option<Dtype> {
         | Field::NextDraftScores
         | Field::VerifyLengths
         | Field::NextDraftProbs
+        | Field::NextWatermarkState
         | Field::BlockDiffusionTokens
         | Field::BlockDiffusionRowOffsets
         | Field::BlockDiffusionScLogits
         | Field::BlockDiffusionScEnabled
-        | Field::BlockDiffusionTemperature => return None,
+        | Field::BlockDiffusionTemperature
+        | Field::WatermarkInput => return None,
     })
 }
 
@@ -613,24 +643,27 @@ mod tests {
         );
     }
 
-    /// A per-replica draft distributions input is indexed by its replica and
-    /// lives on the device it declares, the replica's first.
+    /// A per-replica draft distributions or watermark input is indexed by its
+    /// replica and lives on the device it declares, the replica's first.
     #[test]
-    fn a_replicas_draft_distributions_live_on_their_declared_device() {
-        let slot = Slot {
-            path: "spec.draft_probs_full.1".into(),
-            kind: Kind::SpecDecode,
-            group: "spec".into(),
-            group_path: "spec".into(),
-            field: Field::DraftProbs,
-            name: "draft_probs_full".into(),
+    fn a_replicas_inputs_live_on_their_declared_device() {
+        let slot = |kind: Kind, group: &str, field: Field| Slot {
+            path: format!("{group}.{}.1", field.as_str()),
+            kind,
+            group: group.into(),
+            group_path: group.into(),
+            field,
+            name: field.as_str().into(),
             index: vec![1],
             device: Device::Gpu(4),
             dtype: "float32".into(),
             binding: Binding::DeviceView,
             max_shape: None,
         };
-        assert_eq!(DecoderPlan::device_of(&slot), 4);
+        let draft_probs = slot(Kind::SpecDecode, "spec", Field::DraftProbs);
+        assert_eq!(DecoderPlan::device_of(&draft_probs), 4);
+        let watermark_input = slot(Kind::Watermark, "watermark", Field::WatermarkInput);
+        assert_eq!(DecoderPlan::device_of(&watermark_input), 4);
     }
 
     /// A paged-KV leaf may declare `float16`: the check refuses a dtype the

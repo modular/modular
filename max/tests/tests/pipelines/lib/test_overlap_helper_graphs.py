@@ -47,13 +47,14 @@ def test_helper_graphs_compile_and_export() -> None:
 
 def test_helper_graph_abi_is_stable() -> None:
     """Pin the producer↔consumer ABI (the engine consumer wires to exactly this
-    signature). int64 throughout, 1D scalar-per-row for plain decode. A change
+    signature). 1D scalar-per-row for plain decode. A change
     here is a deliberate ABI break that must be coordinated with the engine-rt
     consumer."""
     device_ref = DeviceRef.from_device(CPU())
 
     # (dest_tokens[curr_batch], prev_generated_tokens[prev_batch],
-    #  prev_to_curr_map[prev_batch]), all int64, rank 1. The destination buffer
+    #  prev_to_curr_map[prev_batch]), rank 1. The previous tokens are the
+    # sampler's int32 output; the rest are int64. The destination buffer
     # is also the base and there is no tensor output, so slot 0 is a buffer.
     # The engine wires slot 0 to the persistent token buffer the forward reads.
     inplace = _build_realize_future_tokens_inplace(device_ref)
@@ -61,8 +62,9 @@ def test_helper_graph_abi_is_stable() -> None:
     assert len(inplace.inputs) == 3
     assert inplace.inputs[0].buffer.dtype == DType.int64
     assert inplace.inputs[0].buffer.rank == 1
+    assert inplace.inputs[1].tensor.dtype == DType.int32
+    assert inplace.inputs[2].tensor.dtype == DType.int64
     for inp in inplace.inputs[1:]:
-        assert inp.tensor.dtype == DType.int64
         assert inp.tensor.rank == 1
 
 
@@ -109,8 +111,8 @@ def test_spec_realize_inplace_dp_bumps_each_replicas_rows_only(
         for i in range(16)
     ]
     accepted = np.array([0, 2, 3, 1], dtype=np.int64)
-    next_tokens = np.array([11, 12, 13, 14], dtype=np.int64)
-    next_drafts = np.arange(12, dtype=np.int64).reshape(4, 3)
+    next_tokens = np.array([11, 12, 13, 14], dtype=np.int32)
+    next_drafts = np.arange(12, dtype=np.int32).reshape(4, 3)
     mapping = np.array([2, 0, 3, 1], dtype=np.int64)
     splits = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
     model.execute(
@@ -148,7 +150,6 @@ def test_spec_realize_inplace_dp_places_a_mixed_step_token_by_offset() -> None:
         [DeviceRef.from_device(device)] * 4,
         dp,
         kv_groups=1,
-        next_draft_dtype=DType.int32,
     )
     assert graph.name == spec_realize_mixed_inplace_graph_name(dp, 1)
     # 2 dev0 destinations + 1 group * 4 devices + 4 prev inputs + the offsets
@@ -162,7 +163,7 @@ def test_spec_realize_inplace_dp_places_a_mixed_step_token_by_offset() -> None:
     splits = np.array([0, 2, 3], dtype=np.int64)
     caches = [np.full(rows, 10, dtype=np.uint32) for rows in (2, 2, 1, 1)]
     accepted = np.array([0, 2, 1], dtype=np.int64)
-    next_tokens = np.array([41, 42, 43], dtype=np.int64)
+    next_tokens = np.array([41, 42, 43], dtype=np.int32)
     next_drafts = np.arange(12, dtype=np.int32).reshape(4, 3)[:3]
     # Previous row 0 left the batch; rows 1 and 2 are current rows 1 and 2.
     mapping = np.array([3, 1, 2], dtype=np.int64)
@@ -205,7 +206,6 @@ def test_spec_realize_mixed_inplace_scores_scatter_the_prev_rows_scores() -> (
         [DeviceRef.from_device(device)] * 4,
         dp,
         kv_groups=1,
-        next_draft_dtype=DType.int32,
         draft_scores=True,
     )
     session = InferenceSession(devices=[device])
@@ -217,7 +217,7 @@ def test_spec_realize_mixed_inplace_scores_scatter_the_prev_rows_scores() -> (
     splits = np.array([0, 2, 3], dtype=np.int64)
     caches = [np.full(rows, 10, dtype=np.uint32) for rows in (2, 2, 1, 1)]
     accepted = np.array([0, 2, 1], dtype=np.int64)
-    next_tokens = np.array([41, 42, 43], dtype=np.int64)
+    next_tokens = np.array([41, 42, 43], dtype=np.int32)
     next_drafts = np.arange(12, dtype=np.int32).reshape(3, 4)
     prev_scores = np.add.outer(
         np.arange(3, dtype=np.float32) * 10.0,
@@ -258,10 +258,9 @@ def test_spec_realize_mixed_inplace_scores_abi_is_stable() -> None:
         devs,
         2,
         kv_groups=1,
-        next_draft_dtype=DType.int32,
         draft_scores=True,
     )
-    assert graph.name == "spec_realize_mixed_inplace_dp2_kv1_i32drafts_scores"
+    assert graph.name == "spec_realize_mixed_inplace_dp2_kv1_scores"
     # 3 dev0 destinations + 1 group * 4 devices + 5 prev inputs + the
     # offsets + the CPU replica bounds.
     assert len(graph.inputs) == 3 + 4 + 5 + 1 + 1
@@ -283,10 +282,9 @@ def test_spec_realize_inplace_dp_without_scores_builds_the_base_graph() -> None:
         devs,
         2,
         kv_groups=1,
-        next_draft_dtype=DType.int32,
         draft_scores=False,
     )
-    assert mixed_default.name == "spec_realize_mixed_inplace_dp2_kv1_i32drafts"
+    assert mixed_default.name == "spec_realize_mixed_inplace_dp2_kv1"
     # 2 dev0 destinations + 1 group * 4 devices + 4 prev inputs + the
     # offsets + the CPU replica bounds.
     assert len(mixed_default.inputs) == 2 + 4 + 4 + 1 + 1
@@ -305,7 +303,7 @@ def test_spec_realize_inplace_dp_without_scores_builds_the_base_graph() -> None:
     row_splits = np.array([0, 2, 3], dtype=np.int64)
     caches = [np.full(rows, 10, dtype=np.uint32) for rows in (2, 2, 1, 1)]
     accepted = np.array([0, 2, 1], dtype=np.int64)
-    bonus_tokens = np.array([41, 42, 43], dtype=np.int64)
+    bonus_tokens = np.array([41, 42, 43], dtype=np.int32)
     next_drafts = np.arange(12, dtype=np.int32).reshape(3, 4)[:3]
     mapping = np.array([3, 1, 2], dtype=np.int64)
     offsets = np.array([len(tokens), 2, 3], dtype=np.int64)

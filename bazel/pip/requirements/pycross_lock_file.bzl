@@ -125,7 +125,7 @@ PINS = {
     "pygithub": "pygithub@2.8.1",
     "pygments": "pygments@2.18.0",
     "pytest": "pytest@8.2.2",
-    "pytest-asyncio": "pytest-asyncio@0.23.7",
+    "pytest-asyncio": "pytest-asyncio@0.26.0",
     "pytest-benchmark": "pytest-benchmark@4.0.0",
     "pytest-mock": "pytest-mock@3.14.0",
     "python-json-logger": "python-json-logger@2.0.7",
@@ -13802,19 +13802,20 @@ def targets():
         testonly = "pytest" in _TESTONLY_DEPS,
     )
 
-    _pytest_asyncio_0_23_7_deps = [
+    _pytest_asyncio_0_26_0_deps = [
         ":pytest@8.2.2",
+        ":typing-extensions@4.16.0",
     ]
 
     native.alias(
-        name = "_wheel_pytest-asyncio@0.23.7",
-        actual = "@pycross_lock_file_wheel_pytest_asyncio_0.23.7_py3_none_any//file",
+        name = "_wheel_pytest-asyncio@0.26.0",
+        actual = "@pycross_lock_file_wheel_pytest_asyncio_0.26.0_py3_none_any//file",
     )
 
     pycross_wheel_library(
-        name = "pytest-asyncio@0.23.7",
-        deps = _pytest_asyncio_0_23_7_deps,
-        wheel = ":_wheel_pytest-asyncio@0.23.7",
+        name = "pytest-asyncio@0.26.0",
+        deps = _pytest_asyncio_0_26_0_deps,
+        wheel = ":_wheel_pytest-asyncio@0.26.0",
         testonly = "pytest-asyncio" in _TESTONLY_DEPS,
     )
 
@@ -34963,12 +34964,12 @@ def repositories():
 
     maybe(
         http_file,
-        name = "pycross_lock_file_wheel_pytest_asyncio_0.23.7_py3_none_any",
+        name = "pycross_lock_file_wheel_pytest_asyncio_0.26.0_py3_none_any",
         urls = [
-            "https://files.pythonhosted.org/packages/e5/98/947690b1a79af83e584143cb904497caff05bb6016614b38326a81076357/pytest_asyncio-0.23.7-py3-none-any.whl",
+            "https://files.pythonhosted.org/packages/20/7f/338843f449ace853647ace35870874f69a764d251872ed1b4de9f234822c/pytest_asyncio-0.26.0-py3-none-any.whl",
         ],
-        sha256 = "009b48127fbe44518a547bddd25611551b0e43ccdbf1e67d12479f569832c20b",
-        downloaded_file_path = "pytest_asyncio-0.23.7-py3-none-any.whl",
+        sha256 = "7b51ed894f4fbea1340262bdae5135797ebbe21d8638978e35d31c6d19f72fb0",
+        downloaded_file_path = "pytest_asyncio-0.26.0-py3-none-any.whl",
     )
 
     maybe(

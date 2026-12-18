@@ -310,10 +310,7 @@ class KVConnectorType(str, Enum):
     """
 
     dkv = "dkv"
-    """Routes pages through a distributed KV block store.
-
-    Not available in open-source MAX.
-    """
+    """Routes pages through a distributed KV block store."""
 
     @classmethod
     def _missing_(cls, value: object) -> KVConnectorType | None:
@@ -390,18 +387,12 @@ class KVConnectorConfigInterface(Protocol):
 
     @property
     def block_store_endpoint(self) -> str | None:
-        """Endpoint for the co-located dKV service.
-
-        Not available in open-source MAX.
-        """
+        """Endpoint for the co-located dKV service."""
         ...
 
     @property
     def sequence_major_striping(self) -> bool:
-        """Whether dKV keeps a sequence's blocks in the same region.
-
-        Not available in open-source MAX.
-        """
+        """Whether dKV keeps a sequence's blocks in the same region."""
         ...
 
 

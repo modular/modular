@@ -107,6 +107,10 @@ pub enum EngineError {
     /// as a penalty on a graph that applies none. The client can resend the
     /// request without it.
     RequestNotSupported(String),
+    /// A `watermark` object the deployment's profile refuses. The message
+    /// names the rule and never quotes a key or payload. Maps to
+    /// `INVALID_ARGUMENT`.
+    InvalidWatermark(&'static str),
     /// An encoder-only engine was handed images that still need its vision
     /// tower, as `(content_key, reason)`. Maps to `FAILED_PRECONDITION` with
     /// the keys, as an unpulled image refused at ingest does.
@@ -250,6 +254,7 @@ impl std::fmt::Display for EngineError {
                 write!(f, "execution path does not support {feature}")
             }
             Self::InvalidGrammar(message) => f.write_str(message),
+            Self::InvalidWatermark(message) => f.write_str(message),
             Self::MediaUnpulled(items) => {
                 write!(
                     f,
@@ -291,6 +296,8 @@ pub fn check_queue_depth(queued: usize, max_queue_size: usize) -> Result<(), Eng
 /// prompt, its per-request tracker, and what to do with it.
 pub struct Submission<'a> {
     pub tokens: &'a [i64],
+    /// Where the engine records what the server reports on the wire: the
+    /// finish reason, the prefix-cache hit and the watermark decision.
     pub tracker: Option<Arc<RequestTracker>>,
     pub kind: SubmitKind,
 }
@@ -384,6 +391,8 @@ pub struct TextSubmit {
     /// and holds the prompt's KV and reports a handle on the stream's
     /// completion; an import reads the KV through a handle, then decodes.
     pub disaggregation: Option<Disaggregation>,
+    /// The request's explicit choice, before deployment defaults.
+    pub watermark: Option<crate::watermark::WatermarkRequest>,
 }
 
 impl SubmitKind {

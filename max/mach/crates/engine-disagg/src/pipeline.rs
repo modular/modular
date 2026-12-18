@@ -927,7 +927,7 @@ impl PipelineImportConnector {
         }
         if setup.kv_layout.n_devices != 1 {
             return Err(
-                "a pipeline import's KV geometry is one device's, as every stage is TP1; \
+                "a pipeline hand-off uses one device's KV layout regardless of stage width; \
                  a DCP decoder passes one rank's"
                     .into(),
             );

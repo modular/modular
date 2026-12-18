@@ -10,6 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+from std.ffi import CStringSpan
 from std.memory import MaybeUninit
 
 from ..plugin import RawDriver, raise_on_error
@@ -25,7 +26,11 @@ from ..status import HALError
 
 
 struct RawPluginPeerAccess(HALSymbolGroup):
-    """Peer-access entry points of `M_driver_peer.h`, shared by CUDA and HIP."""
+    """Peer-access entry points of `M_driver_peer.h`, shared by CUDA and HIP.
+
+    The plugin defines `can_access_peer`: CUDA needs access and native
+    atomics, HIP needs access only. `peer_property` reports each fact.
+    """
 
     comptime manifest_group = "peer_access"
     comptime manifest_required = False
@@ -44,6 +49,16 @@ struct RawPluginPeerAccess(HALSymbolGroup):
         def(
             context: ContextHandle,
             peer: ContextHandle,
+        ) thin abi(.c) -> PluginResultCode,
+        required=True,
+    ]
+    var device_peer_property: HALFunction[
+        "M_driver_device_peer_property",
+        def(
+            device: DeviceHandle,
+            peer: DeviceHandle,
+            property_name: CStringSpan[_],
+            value: OutParam[Int64, _],
         ) thin abi(.c) -> PluginResultCode,
         required=True,
     ]
@@ -116,3 +131,46 @@ struct RawPluginPeerAccess(HALSymbolGroup):
             ),
             "enable peer access",
         )
+
+    def peer_property[
+        device_origin: ImmOrigin,
+        peer_origin: ImmOrigin,
+        //,
+        name: StaticString,
+    ](
+        self,
+        driver: RawDriver,
+        device: Pointer[DeviceHandle.T, device_origin],
+        peer: Pointer[DeviceHandle.T, peer_origin],
+    ) raises HALError -> Int64:
+        """Returns the property `name` of the ordered pair (`device`, `peer`).
+
+        Parameters:
+            device_origin: The origin of the device handle.
+            peer_origin: The origin of the peer handle.
+            name: One of the C `M_DRIVER_PEER_PROPERTY_*` names.
+
+        Args:
+            driver: The driver, for status messages.
+            device: The device that would access the memory.
+            peer: The device that owns the memory.
+
+        Returns:
+            The property value.
+
+        Raises:
+            If `device` is `peer`, if the plugin does not know `name`, or if
+            the plugin fails the query.
+        """
+        var value = MaybeUninit[Int64]()
+        raise_on_error(
+            driver,
+            self.device_peer_property.get()(
+                rebind[DeviceHandle](device),
+                rebind[DeviceHandle](peer),
+                name.as_c_string_span(),
+                OutParam[Int64](to=value),
+            ),
+            "query peer property",
+        )
+        return value.unsafe_assume_init()

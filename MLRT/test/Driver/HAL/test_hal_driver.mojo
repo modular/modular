@@ -159,6 +159,56 @@ def test_completion_flag_round_trip[target: CompilationTarget]() raises:
         print("extension set has no completion flags; skipping")
 
 
+def test_stream_signal_flag[target: CompilationTarget]() raises:
+    """Stream A's flag signal releases stream B's wait on the device, and
+    publishes A's earlier writes to B. A host-signaled gate holds A back, so
+    the signal must also wait for the work before it."""
+    var host = Host()
+    var dev = host.driver(0)[].get_device[0, target]()
+    comptime Ext = type_of(dev[].extensions())
+    comptime if Ext.has[RawPluginCompletionFlag]():
+        guard case .some(flags) = try_extension[RawPluginCompletionFlag](
+            dev[].extensions()
+        ) else:
+            raise Error("in-tree plugin lacks completion flags")
+        var raw = dev[].raw_driver()
+        var ctx = dev[].get_context()
+        comptime n = 4096
+        var buffer = ctx[].alloc_sync(UInt64(n))
+        var out = List(length=n, fill=UInt8(0))
+        var gate = flags.create(raw[], ctx[].handle())
+        var timeline = flags.create(raw[], ctx[].handle())
+
+        var stream_a = ctx[].create_stream()
+        var stream_b = ctx[].create_stream()
+        # Before the gate: on Metal a memset behind a pending wait can block
+        # the host.
+        stream_a.set_memory(buffer.view(), value=UInt8(0x5A))
+        stream_a.wait_flag(gate, 1, FlagCondition.geq)
+        stream_a.signal_flag(timeline, 1)
+        stream_b.wait_flag(timeline, 1, FlagCondition.geq)
+
+        # Open the gate before any assert, so a failure cannot leave the
+        # streams blocked.
+        var before_gate = flags.load(raw[], timeline)
+        flags.signal(raw[], gate, 1)
+        # A pageable copy can wait on the host for the stream. Only a stream
+        # signals `timeline`, so the wait cannot deadlock this thread.
+        stream_b.copy_from_device(out.unsafe_ptr(), buffer.view())
+        stream_b.synchronize()
+        stream_a.synchronize()
+        assert_equal(before_gate, 0, "the stream signaled before its work")
+        assert_equal(flags.load(raw[], timeline), 1)
+        for i in range(n):
+            assert_equal(out[i], UInt8(0x5A))
+
+        flags.destroy(raw[], ctx[].handle(), timeline)
+        flags.destroy(raw[], ctx[].handle(), gate)
+        ctx[].free_sync(buffer^)
+    else:
+        print("extension set has no completion flags; skipping")
+
+
 def run_hal_driver_tests[target: CompilationTarget]() raises:
     """Runs the HAL driver tests against the devices of `target`."""
     try:
@@ -169,3 +219,4 @@ def run_hal_driver_tests[target: CompilationTarget]() raises:
     test_peer_access[target]()
     test_completion_flag_tiers()
     test_completion_flag_round_trip[target]()
+    test_stream_signal_flag[target]()

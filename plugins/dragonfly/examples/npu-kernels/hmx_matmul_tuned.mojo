@@ -97,12 +97,12 @@ def main() raises:
         print("Step 3: Emitting asm and llvm ir...")
     var asm = compile_info[
         kernel,
-        emission_kind="asm",
+        emission_kind=.asm,
         target=default_qaic_accelerator(),
     ]()
     var llvm = compile_info[
         kernel,
-        emission_kind="llvm",
+        emission_kind=.llvm,
         target=default_qaic_accelerator(),
     ]()
 

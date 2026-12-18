@@ -64,6 +64,8 @@ link_hack(
 
 register_toolchains(
     "//bazel/internal:nvptx_mojo_toolchain",
+    "//bazel/internal:amdgpu_mojo_toolchain",
+    "//bazel/internal:metal_mojo_toolchain",
     "//bazel/internal:mojo_toolchain",
     "//bazel/internal/cc-toolchain:all",
     "//bazel/internal:mojo_copts_toolchain",

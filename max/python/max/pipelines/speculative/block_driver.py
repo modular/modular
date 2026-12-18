@@ -42,6 +42,7 @@ from max.graph import (
     DeviceRef,
     Dim,
     DimLike,
+    StaticDim,
     TensorType,
     TensorValue,
     Value,
@@ -308,6 +309,42 @@ _BlockHiddenT = TypeVar("_BlockHiddenT")
 Handed from :meth:`BlockProposer.forward_block` straight to
 :meth:`BlockProposer.head`.
 """
+
+
+def _pad_draft_vocab(dists: TensorValue, vocab_size: int) -> TensorValue:
+    """Widens draft distributions to the target's padded vocabulary.
+
+    A drafter whose vocabulary stops at the model's real tokens never
+    proposes the ids the target pads its logits with, so their draft
+    probability is zero.
+
+    Args:
+        dists: The ``[..., drafter_vocab]`` draft distributions.
+        vocab_size: The target's logits width.
+
+    Returns:
+        The distributions, zero-padded to ``vocab_size`` when narrower.
+
+    Raises:
+        ValueError: If the drafter's width is not static or is wider than
+            ``vocab_size``. The caller labels the result ``vocab_size`` wide,
+            so passing such a tensor through would mislabel it.
+    """
+    width = dists.shape[-1]
+    if not isinstance(width, StaticDim):
+        raise ValueError(
+            f"draft distributions need a static vocabulary width to pad to"
+            f" {vocab_size}, got {width}"
+        )
+    if int(width) > vocab_size:
+        raise ValueError(
+            f"draft distributions are {int(width)} wide, wider than the"
+            f" target's {vocab_size}"
+        )
+    if int(width) == vocab_size:
+        return dists
+    missing = vocab_size - int(width)
+    return ops.pad(dists, [0, 0] * (dists.rank - 1) + [0, missing])
 
 
 @tree.dataclass(frozen=True)
@@ -2004,16 +2041,16 @@ class BlockDriver(
             if not getattr(self._proposer, "confidence_outputs", False):
                 return (
                     accepted.num_accepted,
-                    accepted.next_tokens,
-                    self._pad_skipped_rows(batch, headed),
+                    accepted.next_tokens.cast(DType.int32),
+                    self._pad_draft_ids(batch, headed),
                     *self._verify_length_outputs(batch),
                 )
             # A row with no real proposal carries no score to read.
             drafts, scores = headed
             return (
                 accepted.num_accepted,
-                accepted.next_tokens,
-                self._pad_skipped_rows(batch, drafts),
+                accepted.next_tokens.cast(DType.int32),
+                self._pad_draft_ids(batch, drafts),
                 self._pad_skipped_rows(batch, scores, fill=0),
                 *self._verify_length_outputs(batch),
             )
@@ -2059,23 +2096,23 @@ class BlockDriver(
             )
             return (
                 accepted.num_accepted,
-                accepted.next_tokens,
-                self._pad_skipped_rows(
-                    batch, next_draft_tokens.rebind([rows, n])
-                ),
-                *dists,
+                accepted.next_tokens.cast(DType.int32),
+                self._pad_draft_ids(batch, next_draft_tokens.rebind([rows, n])),
+                *(_pad_draft_vocab(dist, self._vocab_size) for dist in dists),
                 *self._watermark_outputs(watermarks),
             )
         return (
             accepted.num_accepted,
-            accepted.next_tokens,
-            self._pad_skipped_rows(batch, next_draft_tokens.rebind([rows, n])),
+            accepted.next_tokens.cast(DType.int32),
+            self._pad_draft_ids(batch, next_draft_tokens.rebind([rows, n])),
             # A skipped row proposes the invalid-draft sentinel, so it carries
             # no distribution: the verdict reads ``q == 0`` as none and never
             # divides by it.
             self._pad_skipped_rows(
                 batch,
-                sampler.distributions().rebind([rows, n, self._vocab_size]),
+                _pad_draft_vocab(
+                    sampler.distributions(), self._vocab_size
+                ).rebind([rows, n, self._vocab_size]),
                 fill=0,
             ),
             *self._watermark_outputs(watermarks),
@@ -2375,6 +2412,16 @@ class BlockDriver(
                 for i, replica in enumerate(batch.replica_of)
             ]
         return block_ids_flat, offsets
+
+    def _pad_draft_ids(
+        self, batch: BlockBatch, draft_ids: TensorValue
+    ) -> TensorValue:
+        """Returns a block's draft token ids as the graph's int32 output.
+
+        Draft tokens leave the graph as int32, whatever dtype the head
+        proposed them in, padded like any other draft output.
+        """
+        return self._pad_skipped_rows(batch, draft_ids.cast(DType.int32))
 
     def _pad_skipped_rows(
         self,

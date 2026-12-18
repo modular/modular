@@ -23,15 +23,15 @@ from std.collections.string.string_span import StaticString, _get_kgen_string
 from std.compile.compile import _OffloadResult
 from max.gpu.compute.mma import mma
 from std.sys.info import _TargetType
-from max._plugin.hip.targets import _7900_target, _9070_target
+from max._plugin.hip.targets import Radeon7900, Radeon9070
 
 
 def gfx1201_target() -> _TargetType:
-    return _9070_target._mlir_value
+    return Radeon9070._mlir_value
 
 
 def gfx1100_target() -> _TargetType:
-    return _7900_target._mlir_value
+    return Radeon7900._mlir_value
 
 
 @always_inline

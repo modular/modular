@@ -378,7 +378,7 @@ def mha_sm90_dispatch[
                 decoding=decoding,
             ]
             var schedule = ctx.enqueue_create_buffer[.uint32](1)
-            schedule.enqueue_fill(UInt32(H100.sm_count))
+            schedule.enqueue_fill(UInt32(H100.gpu_info().sm_count))
             ctx.synchronize()
             var scheduler: SchedulerType = SchedulerType(
                 schedule.unsafe_ptr().as_unsafe_any_origin()
@@ -528,7 +528,7 @@ def mha_sm90_dispatch[
                 decoding=decoding,
             ]
             var schedule = ctx.enqueue_create_buffer[.uint32](1)
-            schedule.enqueue_fill(UInt32(H100.sm_count))
+            schedule.enqueue_fill(UInt32(H100.gpu_info().sm_count))
             ctx.synchronize()
             var scheduler: SchedulerType = SchedulerType(
                 schedule.unsafe_ptr().as_unsafe_any_origin()

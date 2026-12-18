@@ -295,7 +295,7 @@ def run_case[
         host_diff = max(host_diff, abs(Float64(c_ref[i]) - want))
     var host_tol = max(max_want, 1.0) * 0.01
 
-    var counts = _bodies(compile_info_npu[kernel, emission_kind="asm"]().asm)
+    var counts = _bodies(compile_info_npu[kernel, emission_kind=.asm]().asm)
     var passed = (
         mismatches == 0
         and ref_unwritten == 0

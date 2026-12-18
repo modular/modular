@@ -124,8 +124,7 @@ typedef enum M_DriverStatus {
   /// The driver reported a failure, the operation was rejected by the
   /// driver's own state (busy peer, mismatched device, etc.), or a backend
   /// lacks the operation where this layer cannot tell that apart from a
-  /// driver failure, such as the allocation range on the CPU device or the
-  /// elapsed time between two CPU events.
+  /// driver failure, such as the elapsed time between two CPU events.
   M_DRIVER_RUNTIME_ERROR = 3,
   /// An allocation failed. The message says whether the device was out of
   /// memory, because a pending error taken from the shared context (see the
@@ -441,19 +440,6 @@ typedef enum M_DriverDeviceAttribute {
 M_DRIVER_API M_DriverStatus
 M_DriverDeviceGetAttribute(const M_DriverDevice *device,
                            M_DriverDeviceAttribute attribute, int64_t *out);
-
-/// Resolves the driver allocation that contains `address`: writes its base to
-/// `*out_base` and its byte size to `*out_size`.
-///
-/// This is the extent a transport may register or export as one unit (CUDA:
-/// `cuMemGetAddressRange`, HIP: `hipMemGetAddressRange`); the same boundaries
-/// UCX exports. `address` must be inside an allocation of this device, and a
-/// null one is `M_DRIVER_INVALID_ARGUMENT`. CUDA and HIP answer; a backend
-/// without the query, such as the CPU device, returns `M_DRIVER_RUNTIME_ERROR`
-/// with a message saying so.
-M_DRIVER_API M_DriverStatus
-M_DriverDeviceAllocationRange(const M_DriverDevice *device, const void *address,
-                              void **out_base, uint64_t *out_size);
 
 /// Enables bidirectional peer access between every pair of accelerators in the
 /// process. Idempotent.
@@ -905,6 +891,19 @@ M_DRIVER_API M_DriverStatus M_DriverBufferByteSize(const M_DriverBuffer *buffer,
 M_DRIVER_API M_DriverStatus M_DriverBufferIsHost(const M_DriverBuffer *buffer,
                                                  bool *out);
 
+/// Writes to `*out_bytes` the bytes from `offset` in `buffer` to the end of the
+/// driver allocation that holds that byte, the extent a transport such as UCX
+/// registers as one unit (CUDA: `cuMemGetAddressRange`, HIP:
+/// `hipMemGetAddressRange`). The count can pass the end of `buffer`, which can
+/// be part of a larger allocation.
+///
+/// A host buffer, or an `offset` not less than the buffer's size, is
+/// `M_DRIVER_INVALID_ARGUMENT`. A device that cannot answer, such as the CPU
+/// device or a HAL plugin without the `allocation_range` group, returns
+/// `M_DRIVER_NOT_SUPPORTED`. A driver failure returns `M_DRIVER_RUNTIME_ERROR`.
+M_DRIVER_API M_DriverStatus M_DriverBufferBytesToAllocationEnd(
+    const M_DriverBuffer *buffer, uint64_t offset, uint64_t *out_bytes);
+
 /// Exports the buffer as a dma-buf, which another driver imports to access the
 /// memory directly, for example `ibv_reg_dmabuf_mr` with an RDMA NIC. Writes
 /// the fd, which the caller owns and closes, to `*fd`. The dma-buf covers
@@ -912,7 +911,10 @@ M_DRIVER_API M_DriverStatus M_DriverBufferIsHost(const M_DriverBuffer *buffer,
 ///
 /// The buffer must be device memory that starts and ends on host page
 /// boundaries; anything else is `M_DRIVER_INVALID_ARGUMENT`. A device or
-/// platform that cannot export dma-bufs returns `M_DRIVER_NOT_SUPPORTED`.
+/// platform that cannot export dma-bufs returns `M_DRIVER_NOT_SUPPORTED`. HIP
+/// exports only whole allocations and fails part of one with
+/// `M_DRIVER_RUNTIME_ERROR`, since this layer cannot tell that from a driver
+/// failure.
 M_DRIVER_API M_DriverStatus
 M_DriverBufferExportDmaBuf(const M_DriverBuffer *buffer, int *fd);
 

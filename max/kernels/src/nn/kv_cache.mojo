@@ -60,7 +60,7 @@ from nn.attention.cpu.mha import (
 )
 from nn.fused_qk_rope import get_safetensors_idx, rope_value
 from nn.attention.gpu.mha import flash_attention as gpu_flash_attention
-from nn.attention.gpu.nvidia.common import ImmutTileTensor1D
+from nn.attention.mha_utils import ImmutTileTensor1D
 from nn.attention.mha_mask import MHAMask
 from nn.attention.mha_utils import (
     dispatch_mask,

@@ -26,6 +26,8 @@ plugins:
       # Emits FILE_DESCRIPTOR_SET for tonic-reflection, so it rides the same
       # no-diff check as the rest of src/gen/ rather than a separate artifact.
       - file_descriptor_set=true
+      # Even a parent request's Debug must omit key material and payloads.
+      - skip_debug=.modular.mach.v1.WatermarkRequest
   # Client and server stubs for the InferenceEngine service. This version emits
   # the tonic 0.14 shape (codec through tonic_prost, not tonic::codec), which is
   # what this crate depends on -- a plugin and tonic bump have to agree, so

@@ -46,6 +46,7 @@ use engine_core::{
     ready_batch::{ExecutionResult, ReadyBatch},
     request::{PrefixCachePolicy, Request, RequestId},
     test_util::FakeBridge,
+    watermark::{RowWatermark, WatermarkSession, binomial, dual_key},
 };
 use engine_host_tier::{BlockHash, Counter, HostTierStore, PlaneTransfer, TierPlane};
 use engine_kv::{
@@ -2404,6 +2405,101 @@ impl Rig {
         )))));
         self.sched.request_mgr.enqueue(req);
     }
+}
+
+#[test]
+fn a_watermarked_import_starts_once_under_speculative_overlap() {
+    let mut opts = RigOpts::new(4, 128, 40);
+    opts.spec_k = Some(2);
+    let mut rig = opts.build();
+    rig.sched.set_overlap_active(true);
+    let transfer = Arc::new(TestTransfer::default());
+    rig.kv.attach_transfer(transfer.clone());
+    for (id, marker) in [(1, None), (2, Some(9))] {
+        rig.submit_edited(id, &prompt(21, 0, id, 3), 24, |req| {
+            req.watermark = Some(WatermarkSession::DualKey(dual_key::Session { marker }));
+            req.disaggregation = Some(Disaggregation::Import(Arc::new(KvImport::new(Arc::from(
+                &b"handle"[..],
+            )))));
+        });
+        assert!(rig.sched.construct_batch().is_none());
+        transfer.landed.lock().unwrap().push(RequestId(id));
+        let first = rig.sched.construct_batch().expect("landed import");
+        let row = &first.sequences[0];
+        assert!(!row.is_prefilling);
+        let Some(RowWatermark::DualKey(watermark)) = row.watermark.as_deref() else {
+            panic!("first decode starts the state");
+        };
+        assert_eq!(
+            first.watermarked.as_deref(),
+            Some(&[RequestId(id)][..]),
+            "a finished request leaves the watermarked set"
+        );
+        assert_eq!(watermark.marker, marker);
+        let start = match marker {
+            Some(_) => dual_key::Start::Waiting,
+            None => dual_key::Start::History(Arc::from([])),
+        };
+        assert_eq!(watermark.start, Some(start));
+
+        let second = rig.sched.construct_batch().expect("overlapped verify");
+        let Some(RowWatermark::DualKey(next)) = second.sequences[0].watermark.as_deref() else {
+            panic!("overlap keeps the state");
+        };
+        assert_eq!(second.watermarked, first.watermarked);
+        assert_eq!(next.start, None);
+        rig.retire(first);
+        rig.retire(second);
+        rig.drain_overlap(100);
+    }
+    rig.assert_all_correct();
+}
+
+#[test]
+fn only_the_final_prefill_chunk_starts_the_watermark() {
+    let mut opts = RigOpts::new(4, 128, 40);
+    opts.budget = 2 * PAGE;
+    let mut rig = opts.build();
+    rig.submit_edited(1, &prompt(21, 0, 1, 3), 2, |req| {
+        req.watermark = Some(WatermarkSession::DualKey(dual_key::Session::default()));
+    });
+    let first = rig.sched.construct_batch().expect("intermediate chunk");
+    assert!(first.sequences[0].watermark.is_none());
+    rig.retire(first);
+    let last = rig.sched.construct_batch().expect("final chunk");
+    let Some(RowWatermark::DualKey(row)) = last.sequences[0].watermark.as_deref() else {
+        panic!("expected a dual-key row");
+    };
+    assert_eq!(row.start, Some(dual_key::Start::History(Arc::from([]))));
+    rig.retire(last);
+    rig.drain(100);
+    rig.assert_all_correct();
+}
+
+#[test]
+fn a_watermarked_prefill_rebuilds_history_after_preemption() {
+    let mut rig = RigOpts::new(4, 128, 40).build();
+    rig.submit_edited(1, &prompt(21, 0, 1, 3), 6, |req| {
+        req.watermark = Some(WatermarkSession::DualKey(dual_key::Session::default()));
+    });
+    let first = rig.sched.construct_batch().expect("prefill");
+    let Some(RowWatermark::DualKey(row)) = first.sequences[0].watermark.as_deref() else {
+        panic!("expected a dual-key row");
+    };
+    assert_eq!(row.start, Some(dual_key::Start::History(Arc::from([]))));
+    rig.retire(first);
+    rig.sched.preempt_for_test(RequestId(1));
+    let replay = rig.sched.construct_batch().expect("replay");
+    let Some(RowWatermark::DualKey(row)) = replay.sequences[0].watermark.as_deref() else {
+        panic!("expected a dual-key row");
+    };
+    assert_eq!(
+        row.start,
+        Some(dual_key::Start::History(Arc::from([sampled(1, 0)])))
+    );
+    rig.retire(replay);
+    rig.drain(100);
+    rig.assert_all_correct();
 }
 
 #[test]
@@ -5582,5 +5678,58 @@ fn a_bypass_prompt_is_sized_from_nothing_over_a_resident_prefix() {
         .expect("the shared follow-up's first chunk");
     assert_eq!(seq.cached_token_count, 4 * PAGE);
     assert_eq!(seq.active_tokens.len(), 2 * PAGE);
+    rig.assert_all_correct();
+}
+
+#[test]
+fn a_binomial_watermark_row_rebuilds_its_hashes_after_preemption() {
+    let dims = binomial::Dims {
+        window: 2,
+        capacity: 16,
+    };
+    let session = binomial::Config::new(dims).session([7, 1, 1, 0, 0x104, 2, u64::MAX, u64::MAX]);
+    let mut rig = RigOpts::new(4, 128, 40).build();
+    let tokens = prompt(21, 0, 1, 3);
+    rig.submit_edited(1, &tokens, 8, |req| {
+        req.sampling.temperature = 1.0;
+        req.sampling.top_k = 8;
+        req.watermark = Some(WatermarkSession::Binomial(session.clone()));
+    });
+    let start = |batch: &engine_core::ReadyBatch| {
+        let Some(RowWatermark::Binomial(row)) = batch.sequences[0].watermark.as_deref() else {
+            panic!("expected a binomial row");
+        };
+        row.start.clone()
+    };
+    let first = rig.sched.construct_batch().expect("prefill");
+    let seeded = start(&first).expect("the first sample seeds the slot");
+    let tail = &tokens[tokens.len() - 2..];
+    assert_eq!(&seeded.tail()[..], tail);
+    assert!(seeded.hashes().is_empty());
+    rig.retire(first);
+    for _ in 0..2 {
+        let step = rig.sched.construct_batch().expect("decode");
+        assert_eq!(start(&step), None, "a decode step keeps the slot");
+        rig.retire(step);
+    }
+    rig.sched.preempt_for_test(RequestId(1));
+    let replay = rig.sched.construct_batch().expect("replay");
+    let restored = start(&replay).expect("a preempted row restarts its slot");
+    let all: Vec<i64> = tokens
+        .iter()
+        .map(|&t| i64::from(t))
+        .chain((0..3).map(|k| sampled(1, k)))
+        .collect();
+    let hashes: Vec<u32> = (tokens.len()..all.len())
+        .map(|p| binomial::context_hash(&all[p - 2..p]))
+        .collect();
+    assert_eq!(&restored.hashes()[..], hashes.as_slice());
+    let tail: Vec<u32> = all[all.len() - 2..]
+        .iter()
+        .map(|&t| u32::try_from(t).unwrap())
+        .collect();
+    assert_eq!(&restored.tail()[..], tail.as_slice());
+    rig.retire(replay);
+    rig.drain(100);
     rig.assert_all_correct();
 }

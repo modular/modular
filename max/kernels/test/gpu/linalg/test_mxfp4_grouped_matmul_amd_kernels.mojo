@@ -511,7 +511,7 @@ def main() raises:
     seed(0)
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "test_mxfp4_grouped_matmul_amd_kernels currently requires MI355X"
 
     print("===> preshuffled-B grouped MXFP4 — exhaustive kernel-level tests")

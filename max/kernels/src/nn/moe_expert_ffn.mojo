@@ -29,11 +29,10 @@ from layout import (
     row_major,
 )
 from linalg.grouped_matmul import grouped_matmul
-from linalg.swiglu_activation import swiglu_activation_type
+from linalg.swiglu_activation import fused_silu_kernel, swiglu_activation_type
 from max.algorithm import elementwise
 from max.gpu.host import DeviceContext
 from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
-from shmem.ep_comm import fused_silu_kernel
 
 from nn.moe import moe_finalize
 

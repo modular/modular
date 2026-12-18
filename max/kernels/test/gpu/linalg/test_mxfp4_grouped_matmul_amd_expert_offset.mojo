@@ -378,7 +378,7 @@ def main() raises:
         print("-- decode tile (BM=64, BK_ELEMS=512) --")
         test_expert_offset_beyond_int32[64](routed, ctx)
 
-        comptime if ctx.default_device_info == MI355X:
+        comptime if ctx.default_device_info == MI355X.gpu_info():
             print("-- preshuffled B, persistent kernel --")
             test_expert_offset_beyond_int32[
                 128, preshuffled=True, persistent=True

@@ -42,7 +42,7 @@ def MOSH_ShapeAttr : KGEN_ExprAttr<"Shape", "ape"> {
 
     ```mlir
     kgen.param.declare N = <3>
-    #mosh<ape[1, ?, N]> : !mosh.ape
+    #mosh<ape[1, N, 42]> : !mosh.ape
     #mosh<ape[3, -1, 42]> : !mosh.ape
     ```
   }];
@@ -103,19 +103,19 @@ def MOSH_ShapeAttr : KGEN_ExprAttr<"Shape", "ape"> {
     bool isStatic() const { return isConstant(); }
 
     /// Returns the shape as integer values, using mlir::ShapedType::kDynamic
-    /// for unknown dimensions.
+    /// for non-static dimensions.
     SmallVector<int64_t> getIntDims() const;
 
     /// Returns a dimension as an integer, using mlir::ShapedType::kDynamic for
-    /// unknown dimensions.
+    /// a non-static dimension.
     int64_t getIntDim(size_t n) const;
 
     /// Returns the number of elements as a symbolic expression.
     TypedAttr getSymbolicNumElements() const;
 
     /// Computes the common broadcast shape of the given shapes. Supports
-    /// parametric and unknown shapes, as long as they can be broadcasted
-    /// without constraints.
+    /// parametric shapes, as long as they can be broadcasted without
+    /// constraints.
     static ErrorOr<ShapeAttr> broadcastShapes(ShapeAttr xSh, ShapeAttr ySh);
 
     /// Calculate the minimal common shape that all the input shape attributes

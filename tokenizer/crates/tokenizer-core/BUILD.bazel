@@ -104,6 +104,7 @@ rust_library(
     edition = "2024",
     visibility = [
         "//formatspec/crates/formatspec-serve:__pkg__",
+        "//max_private:__subpackages__",
         "//max_private/minimax_m3/tokenizer_family:__pkg__",
         "//orchestrator:__subpackages__",
         "//tokenizer:__subpackages__",

@@ -83,7 +83,7 @@ from std.utils.static_tuple import StaticTuple
 from ..info import _encoder_target_for
 from max._plugin import MaxPluginForTarget
 
-from ..info import get_gpu_info, default_accelerator
+from ..info import default_accelerator
 
 from ..compile import _compile_code, _cross_compilation
 from .._dump import _dump_forms, _KernelDumps
@@ -2677,7 +2677,7 @@ struct LegacyDeviceFunction[
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -2754,7 +2754,7 @@ struct LegacyDeviceFunction[
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -3169,7 +3169,7 @@ struct LegacyDeviceExternalFunction[
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],

@@ -39,6 +39,7 @@ use engine_core::{
     phase::Phase,
     pipeline_artifact::{CaptureConfig, HostInputMode},
     ready_batch::SpecStepPlan,
+    watermark::{StepInput, WatermarkBinding, WatermarkLayout},
 };
 use engine_kv::{InputSource, KvInput};
 use engine_rt::{
@@ -136,9 +137,9 @@ struct Input {
     row_leaf: Option<LeafId>,
     /// The attention replica whose rows a per-step slot takes.
     replica: usize,
-    /// The static width a score input declares — the scores' `[rows, width]`
-    /// width, the coefficients' `[width + 1]` — 0 on an input that is none.
-    score_width: usize,
+    /// The exported width of the draft scores or their coefficients.
+    static_width: usize,
+    watermark: Option<StepInput>,
     dtype: Dtype,
     store: Store,
 }
@@ -318,6 +319,7 @@ impl PlannedInputSet {
         let mut bitmask_flag = None;
         let derived = kv.cache().derived();
         let replica_devices = (derived.n_devices / derived.replicas.max(1)).max(1);
+        let carried = (plan.watermark.as_ref()).map_or_else(Vec::new, WatermarkLayout::carried);
         for (i, (slot, shape)) in plan.inputs.iter().zip(&plan.shapes).enumerate() {
             if is_kv(slot.kind) {
                 let input = fed.next().expect("the cache feeds every KV slot");
@@ -362,9 +364,9 @@ impl PlannedInputSet {
                     engine_batch::Dim::Symbolic(_) => None,
                 })
                 .collect();
-            // The score inputs carry the static width the export fixed,
-            // which every step stages at; a symbolic width refuses.
-            let score_width = match slot.field {
+            // The score inputs carry the static width the export
+            // fixed, which every step stages at; a symbolic width refuses.
+            let static_width = match slot.field {
                 Field::DraftScores => static_score_width(shape, 2).ok_or_else(|| {
                     fail(
                         "declares draft_scores at no static width: a per-row verify's scores \
@@ -398,7 +400,8 @@ impl PlannedInputSet {
                             kv: None,
                             row_leaf: None,
                             replica,
-                            score_width: 0,
+                            static_width: 0,
+                            watermark: None,
                             dtype,
                             store: Store::Fixed(Some(tensor)),
                         });
@@ -432,14 +435,10 @@ impl PlannedInputSet {
                             rt.wire_slot(&mut map, i, &t);
                             Some(t)
                         }
-                        // Wired once the initializer has run, once the boot
-                        // has allocated the mirror, or once the collective
-                        // group exists
-                        // ([`PlannedInputSet::with_static_buffers`],
-                        // [`PlannedInputSet::with_hisparse_mirror`],
-                        // [`PlannedInputSet::with_collective_regions`]).
+                        // Boot binds these fields once their buffers exist.
                         Field::StaticBuffer
                         | Field::HiSparseHostMirror
+                        | Field::WatermarkInput
                         | Field::CollectiveRegionData
                         | Field::CollectiveRegionSignal
                         | Field::CollectiveRegionTcm => None,
@@ -509,7 +508,8 @@ impl PlannedInputSet {
                                 kv: None,
                                 row_leaf: None,
                                 replica,
-                                score_width: 0,
+                                static_width: 0,
+                                watermark: None,
                                 dtype,
                                 store: Store::Host {
                                     buf,
@@ -548,7 +548,8 @@ impl PlannedInputSet {
                                 kv: None,
                                 row_leaf: None,
                                 replica,
-                                score_width: 0,
+                                static_width: 0,
+                                watermark: None,
                                 dtype,
                                 store: Store::Host {
                                     buf,
@@ -564,7 +565,7 @@ impl PlannedInputSet {
                     };
                     Store::Fixed(owned)
                 }
-                Binding::DeviceView if is_scratch(slot) => {
+                Binding::DeviceView if is_scratch(slot) || carried.contains(&i) => {
                     let max_shape = slot.max_shape.clone().expect("a device view has a maximum");
                     let tensor = if let Some(Store::Scratch {
                         tensor,
@@ -576,6 +577,16 @@ impl PlannedInputSet {
                     {
                         assert_eq!(&max_shape, shared_shape, "shared scratch maximum shape");
                         rt.create_view(tensor, &max_shape, dtype)
+                    } else if carried.contains(&i) {
+                        // Filled before each forward from what the rows'
+                        // requests' last steps returned, as the draft
+                        // distributions are.
+                        rt.alloc_zeroed_gpu_tensor_on(
+                            "_plan_watermark_state",
+                            &max_shape,
+                            dtype,
+                            device,
+                        )
                     } else {
                         rt.alloc_gpu_tensor_on(&format!("_plan_{i}"), &max_shape, dtype, device)
                     };
@@ -656,7 +667,8 @@ impl PlannedInputSet {
                 kv: None,
                 row_leaf: None,
                 replica,
-                score_width,
+                static_width,
+                watermark: None,
                 dtype,
                 store,
             });
@@ -666,7 +678,7 @@ impl PlannedInputSet {
             GraphInputStager::new(rt, "_plan", described, DeviceBacking::Stable).with_peer_fanout();
         let per_row_width = (inputs.iter())
             .find(|input| input.field == Field::DraftScores)
-            .map(|input| input.score_width);
+            .map(|input| input.static_width);
         Ok(Self {
             map,
             stager,
@@ -735,6 +747,43 @@ impl PlannedInputSet {
         }
         self.static_buffers = Some(buffers);
         Ok(self)
+    }
+
+    /// Binds the profile's inputs before measuring KV capacity.
+    pub(crate) fn with_watermark(
+        mut self,
+        rt: &mut dyn RuntimeBridge,
+        plan: &DecoderPlan,
+        bindings: Vec<(usize, WatermarkBinding<'_>)>,
+    ) -> Self {
+        for (at, binding) in bindings {
+            let input = &mut self.inputs[at];
+            let device = DecoderPlan::device_of(&plan.inputs[at]);
+            let tensor = match binding {
+                WatermarkBinding::Constant { shape, bytes } => rt.upload_to_gpu_on(
+                    "_plan_watermark_constant",
+                    bytes,
+                    &shape,
+                    input.dtype,
+                    device,
+                ),
+                // The set made it a scratch when it was built.
+                WatermarkBinding::Carried => {
+                    assert!(
+                        matches!(input.store, Store::Scratch { .. }),
+                        "a carried watermark input is a scratch"
+                    );
+                    continue;
+                }
+                WatermarkBinding::PerStep(step) => {
+                    input.watermark = Some(step);
+                    continue;
+                }
+            };
+            rt.wire_slot(&mut self.map, at, &tensor);
+            input.store = Store::Fixed(Some(tensor));
+        }
+        self
     }
 
     /// Wires `plan`'s Hybrid `HiSparse` host mirror slot to `mirror`, which
@@ -972,38 +1021,38 @@ impl PlannedInputSet {
             .collect()
     }
 
-    /// This step's view of the `n`th draft distributions input a sampled
-    /// proposal's acceptance reads (a per-replica graph takes one per
-    /// replica), `None` when the step verifies no drafts.
+    /// This step's view of the input at `slot` that the executor fills from
+    /// an earlier step's outputs: a sampled proposal's draft distributions,
+    /// or a watermark's state. `None` when the step reads none of it, as a
+    /// step that verifies no drafts reads no distributions.
     #[must_use]
-    pub fn draft_probs_at(&self, n: usize) -> Option<&TensorHandle> {
-        let input = (self.inputs.iter())
-            .filter(|input| input.field == Field::DraftProbs)
-            .nth(n)?;
+    pub fn carried_at(&self, slot: usize) -> Option<&TensorHandle> {
+        let input = self.inputs.iter().find(|input| input.slot == slot)?;
         match &input.store {
-            Store::Scratch { view, wired, .. } if wired.get(1).is_some_and(|&k| k > 0) => {
+            Store::Scratch { view, wired, .. }
+                if !wired.is_empty() && wired.iter().all(|&dim| dim > 0) =>
+            {
                 Some(view)
             }
             _ => None,
         }
     }
 
-    /// Wires this step's `n`th draft distributions input to `output`, the output of
-    /// the step that drafted for exactly this step's rows, in place of its own
-    /// buffer, which the next staging wires back. The caller keeps `output`
-    /// alive until then.
-    pub fn point_draft_probs_at(
+    /// Wires this step's input at `slot` to `output`, the kept output of the
+    /// step that wrote exactly this step's rows, in place of its own buffer,
+    /// which the next staging wires back. The caller keeps `output` alive
+    /// until then.
+    pub fn point_carried_at(
         &mut self,
         rt: &mut dyn RuntimeBridge,
-        n: usize,
+        slot: usize,
         output: &TensorHandle,
     ) {
         let input = (self.inputs.iter_mut())
-            .filter(|input| input.field == Field::DraftProbs)
-            .nth(n)
-            .expect("a step that verifies drafts takes their distributions");
+            .find(|input| input.slot == slot)
+            .expect("a carried input");
         let Store::Scratch { wired, .. } = &mut input.store else {
-            unreachable!("draft distributions are a device scratch");
+            unreachable!("a carried input is a device scratch");
         };
         rt.wire_slot(&mut self.map, input.slot, output);
         wired.clear();
@@ -1692,6 +1741,20 @@ impl Input {
                         let rows = i64::try_from(boundary_rows(batch)).expect("rows fit i64");
                         SmallVec::from_slice(&[rows, max_shape[1]])
                     }
+                    // The only watermark input kept in a device scratch is
+                    // its carried state, over the replica's rows.
+                    Field::WatermarkInput => {
+                        let splits = &batch.data_parallel_splits;
+                        let rows = if splits.len() > self.replica + 1 {
+                            splits[self.replica + 1] - splits[self.replica]
+                        } else if self.replica > 0 {
+                            0
+                        } else {
+                            batch.batch_size()
+                        };
+                        let rows = i64::try_from(rows).expect("rows fit i64");
+                        SmallVec::from_slice(&[rows, max_shape[1]])
+                    }
                     _ => bitmask_shape(batch, max_shape, drafts_width + 1),
                 };
                 assert_fits(self.slot, self.field, &shape, max_shape);
@@ -1985,7 +2048,8 @@ fn fed_input(
         kv: group,
         row_leaf,
         replica: device / replica_devices,
-        score_width: 0,
+        static_width: 0,
+        watermark: None,
         dtype,
         store,
     }
@@ -2124,6 +2188,13 @@ fn stage<'a>(
         | Field::DeviceBitmaskScratch
         | Field::DraftProbs
         | Field::StageBoundaryInputs => return None,
+        Field::WatermarkInput => {
+            let (shape, bytes) = input.watermark?.stage(&batch.sequences[replica_rows()]);
+            Staged {
+                shape: SmallVec::from_slice(&shape),
+                bytes: Bytes::Owned(bytes),
+            }
+        }
         Field::WindowStart => device_values(&derived().window_start),
         Field::WriteFloor => device_values(&derived().write_floor),
         Field::WindowRows => extent(derived().window_rows),
@@ -2477,11 +2548,12 @@ fn stage<'a>(
         | Field::NextDraftTokens
         | Field::NextDraftScores
         | Field::VerifyLengths
-        | Field::NextDraftProbs => unreachable!("an output field in an input plan"),
+        | Field::NextDraftProbs
+        | Field::NextWatermarkState => unreachable!("an output field in an input plan"),
         // The previous step's draft scores, staged at the width the export
         // fixed; a step without a carrier stages zeros at that width.
         Field::DraftScores => {
-            let width = input.score_width;
+            let width = input.static_width;
             let rows = batch.batch_size();
             let scores: SmallVec<[u8; 32]> = match &batch.spec_per_row {
                 Some(carrier) => {
@@ -2505,7 +2577,7 @@ fn stage<'a>(
         // The calibrator's coefficients over the draft positions, one past
         // the scores' width, which the same carrier holds.
         Field::DraftScoreCoeffs => {
-            let width = input.score_width;
+            let width = input.static_width;
             let coeffs: SmallVec<[u8; 32]> = match &batch.spec_per_row {
                 Some(carrier) => {
                     assert_eq!(
@@ -3263,7 +3335,8 @@ mod tests {
                     kv: group,
                     row_leaf: None,
                     replica: device / 4,
-                    score_width: 0,
+                    static_width: 0,
+                    watermark: None,
                     dtype,
                     store: Store::Staged {
                         device,
@@ -3400,7 +3473,8 @@ mod tests {
                     kv: Some(0),
                     row_leaf: None,
                     replica: 0,
-                    score_width: 0,
+                    static_width: 0,
+                    watermark: None,
                     dtype: Dtype::Int64,
                     store: Store::Staged {
                         device,
@@ -4272,7 +4346,7 @@ mod tests {
         set.update(&mut rt, &batch);
         let views = rt.create_view_calls();
         let view_of = |n: usize| {
-            let view = set.draft_probs_at(n).expect("a verify step's view");
+            let view = set.carried_at(slots[n]).expect("a verify step's view");
             (views.iter())
                 .find(|v| Some(v.view_id) == rt.sentinel_id_of(view))
                 .map(|v| v.new_shape.clone())

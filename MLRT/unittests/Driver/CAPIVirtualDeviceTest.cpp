@@ -26,6 +26,10 @@
 #include <cstdint>
 #include <string>
 
+#ifndef MODULAR_HAL_DEVICE_CONTEXT
+#define MODULAR_HAL_DEVICE_CONTEXT 0
+#endif
+
 namespace {
 
 // `--target amdgpu:mi355x` hands the virtual device this alias unchanged.
@@ -68,6 +72,30 @@ TEST_F(CAPIVirtualDeviceTest, UnreadableArchitectureNameIsNotSupported) {
   EXPECT_EQ(major, 1234u);
   EXPECT_NE(lastError().find(kAliasTarget), std::string::npos) << lastError();
 
+  EXPECT_EQ(M_DriverDeviceDestroy(device), M_DRIVER_OK);
+}
+
+// A virtual device reports the API it emulates, but has no driver to ask.
+TEST_F(CAPIVirtualDeviceTest, BytesToAllocationEndIsNotSupported) {
+#if MODULAR_HAL_DEVICE_CONTEXT
+  GTEST_SKIP() << "the HAL build wraps no memory on a virtual device";
+#endif
+  M_DriverDevice *device = nullptr;
+  ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, &device), M_DRIVER_OK)
+      << lastError();
+  // A virtual device allocates nothing, but the legacy build wraps any address.
+  M_DriverBuffer *buffer = nullptr;
+  ASSERT_EQ(M_DriverBufferFromPointer(device, reinterpret_cast<void *>(0x10000),
+                                      4096, /*is_host=*/false, &buffer),
+            M_DRIVER_OK)
+      << lastError();
+
+  uint64_t bytes = 0;
+  EXPECT_EQ(M_DriverBufferBytesToAllocationEnd(buffer, 0, &bytes),
+            M_DRIVER_NOT_SUPPORTED)
+      << lastError();
+
+  EXPECT_EQ(M_DriverBufferDestroy(buffer), M_DRIVER_OK);
   EXPECT_EQ(M_DriverDeviceDestroy(device), M_DRIVER_OK);
 }
 

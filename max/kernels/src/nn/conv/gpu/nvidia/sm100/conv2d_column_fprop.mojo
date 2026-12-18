@@ -1157,7 +1157,7 @@ def conv2d_column_dispatch[
         has_residual and has_compute_fn
     ), "the residual kernel has no compute epilogue"
     comptime if (
-        not (ctx.default_device_info == B200)
+        not (ctx.default_device_info == B200.gpu_info())
         or not filter_is_fcrs
         or input_type != output_type
         or input_type != filter_type

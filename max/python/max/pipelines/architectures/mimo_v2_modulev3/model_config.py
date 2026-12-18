@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Any, ClassVar
 
 from max.driver import DeviceSpec, load_devices
@@ -39,6 +40,7 @@ from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
     _select_quantization_encoding,
 )
+from max.pipelines.lib.graph_specs import GraphRole
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
@@ -262,6 +264,67 @@ def check_split_verify_rows(
         )
 
 
+_COLUMN_ORDER = 1
+"""The ``vit_window_attn_types`` value of a block that runs in column order."""
+
+
+@dataclass(frozen=True)
+class MiMoVisionConfig:
+    """The MiMo vision tower's geometry."""
+
+    dtype: DType
+    hidden_size: int
+    intermediate_size: int
+    depth: int
+    num_heads: int
+    num_key_value_heads: int
+    head_dim: int
+    out_hidden_size: int
+    in_channels: int
+    patch_size: int
+    temporal_patch_size: int
+    spatial_merge_size: int
+    window: int
+    """The patches a window block's query sees on either side."""
+    fullatt_block_indexes: Sequence[int]
+    column_order_blocks: Sequence[int]
+    """The blocks that attend over the patches in column order."""
+
+    @classmethod
+    def from_huggingface(
+        cls, vision_config: Mapping[str, Any], dtype: DType = DType.bfloat16
+    ) -> MiMoVisionConfig:
+        """Reads the checkpoint's ``vision_config``.
+
+        Args:
+            vision_config: The ``vision_config`` entry of ``config.json``.
+            dtype: The dtype of the tower's weights.
+        """
+        attn_types = vision_config["vit_window_attn_types"]
+        # The tower hands the merger the patches in row order.
+        assert attn_types[-1] != _COLUMN_ORDER
+        return cls(
+            dtype=dtype,
+            hidden_size=vision_config["hidden_size"],
+            intermediate_size=vision_config["intermediate_size"],
+            depth=vision_config["depth"],
+            num_heads=vision_config["num_heads"],
+            num_key_value_heads=vision_config["num_key_value_heads"],
+            # No released checkpoint sets it; the reference defaults it too.
+            head_dim=vision_config.get("qk_channels", 64),
+            out_hidden_size=vision_config["out_hidden_size"],
+            in_channels=vision_config["in_chans"],
+            patch_size=vision_config["patch_size"],
+            temporal_patch_size=vision_config["temporal_patch_size"],
+            spatial_merge_size=vision_config["spatial_merge_size"],
+            window=vision_config["visual_token_window_size"],
+            fullatt_block_indexes=tuple(vision_config["fullatt_block_indexes"]),
+            column_order_blocks=tuple(
+                i for i, kind in enumerate(attn_types) if kind == _COLUMN_ORDER
+            ),
+        )
+
+
 @dataclass(kw_only=True)
 class MiMoV2Config(
     ArchConfigWithStoredKVParams,
@@ -276,6 +339,11 @@ class MiMoV2Config(
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float4_e2m1fnx2"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"float4_e2m1fnx2"}
+    # The decoder binds its own names out of the whole checkpoint; the tower
+    # takes the weights under its prefix.
+    weight_prefixes: ClassVar[Mapping[str, str]] = MappingProxyType(
+        {GraphRole.VISION: "vision_encoder."}
+    )
 
     vocab_size: int
     hidden_size: int
@@ -345,6 +413,9 @@ class MiMoV2Config(
 
     chunked_prefill: bool = True
     """Whether chunked prefill is on, which the EP dispatch buffers need."""
+
+    vision_config: MiMoVisionConfig | None = None
+    """The vision tower's geometry, for a checkpoint that ships one."""
 
     def finalize(
         self,
@@ -638,4 +709,9 @@ class MiMoV2Config(
             devices=devices,
             kv_params=kv_params,
             max_seq_len=max_seq_len,
+            vision_config=(
+                MiMoVisionConfig.from_huggingface(hf.vision_config)
+                if getattr(hf, "vision_config", None)
+                else None
+            ),
         )

@@ -572,6 +572,18 @@ Attribute ParameterEvaluator::doReplace(Attribute attr, size_t depth) {
       result = replaceImpl(op.getOperands()[1], depth);
     if (!result)
       return nullptr;
+  } else if (auto chain = dyn_cast<PropositionChainAttr>(attr)) {
+    // Like `cond`, stop at a deciding operand and leave the rest unevaluated.
+    SmallVector<TypedAttr> operands;
+    for (TypedAttr operand : chain.getOperands()) {
+      auto newOperand = cast_if_present<TypedAttr>(replaceImpl(operand, depth));
+      if (!newOperand)
+        return nullptr;
+      if (PropositionChainAttr::isDecidingConstant(chain.getKind(), newOperand))
+        return newOperand;
+      operands.push_back(newOperand);
+    }
+    result = PropositionChainAttr::get(chain.getKind(), operands);
   } else if (auto bindParams = dyn_cast<BindParamsAttr>(attr)) {
     bool changed = false;
     // BindParamsAttr must always be re-created using an Evaluation Context.

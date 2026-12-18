@@ -345,16 +345,16 @@ fn a_host_sampler_samples_every_batch_size_from_waited_host_logits() {
     );
     bridge.set_map_lookup("output0", tokens_id);
     let token_bytes = |n: usize| -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(n * 8);
+        let mut bytes = Vec::with_capacity(n * 4);
         for i in 0..n {
-            bytes.extend_from_slice(&i64::try_from(i).unwrap().to_ne_bytes());
+            bytes.extend_from_slice(&i32::try_from(i).unwrap().to_ne_bytes());
         }
         bytes
     };
     bridge.set_tensor_meta(
         tokens_id,
         FakeTensorMeta {
-            dtype: Dtype::Int64,
+            dtype: Dtype::Int32,
             num_elements: 64,
             data: token_bytes(64),
         },
@@ -525,9 +525,9 @@ fn a_host_sampler_rewires_penalties_on_consecutive_steps_at_one_size() {
     bridge.set_tensor_meta(
         tokens_id,
         FakeTensorMeta {
-            dtype: Dtype::Int64,
+            dtype: Dtype::Int32,
             num_elements: 2,
-            data: vec![0; 2 * 8],
+            data: vec![0; 2 * 4],
         },
     );
     let mut sampler = GPUSampler::new(

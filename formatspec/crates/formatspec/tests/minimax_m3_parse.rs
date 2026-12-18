@@ -24,7 +24,7 @@ use formatspec::{
     classify,
     events::{Event, Piece},
     marker_ids, parser_for, spec_from_json,
-    specs::MINIMAX_M3,
+    specs::{MINIMAX_M3, MINIMAX_M4},
     testing::holding_schemas,
 };
 use serde_json::{Value, json};
@@ -203,13 +203,23 @@ fn namespace_as_special(pieces: &[Piece]) -> Vec<Piece> {
 /// The shipped document with the namespace token marked `special`, as a
 /// checkpoint whose vocabulary does so would describe it.
 fn namespace_special_spec() -> FormatSpec {
-    let marked = MINIMAX_M3.replacen(
+    namespace_special(MINIMAX_M3)
+}
+
+fn namespace_special(document: &str) -> FormatSpec {
+    let marked = document.replacen(
         "\"id\": 200058,\n        \"special\": false",
         "\"id\": 200058,\n        \"special\": true",
         1,
     );
-    assert_ne!(marked, MINIMAX_M3, "the namespace is marked special");
+    assert_ne!(marked, document, "the namespace is marked special");
     spec_from_json(&marked).expect("valid")
+}
+
+/// The MiniMax-M4 document, which reads a section opener without its
+/// namespace.
+fn m4() -> FormatSpec {
+    spec_from_json(MINIMAX_M4).expect("the shipped MiniMax-M4 spec is valid")
 }
 
 /// The fixture tools, reasoning off: the turn most tests read.
@@ -240,6 +250,10 @@ fn adaptive() -> Turn {
 
 fn parse_as(output: &str, chunk: usize, turn: &Turn) -> Vec<Event> {
     turn.run(&shipped(), &pieces(output, chunk))
+}
+
+fn parse_m4_as(output: &str, chunk: usize, turn: &Turn) -> Vec<Event> {
+    turn.run(&m4(), &pieces(output, chunk))
 }
 
 fn parse(output: &str, chunk: usize) -> Vec<Event> {
@@ -1307,9 +1321,10 @@ fn a_missing_nested_required_member_surfaces_the_call_partial() {
     );
 }
 
-/// A section marker with no namespace in front opens no section: inside the
-/// channel it is reasoning text, and in content it is the text it spells,
-/// as vLLM reads both (its tool parser starts at the namespace).
+/// A section marker with no namespace in front opens no section by itself:
+/// inside the channel it is reasoning text, and in content it is the text it
+/// spells unless a namespaced invoke head follows it, as vLLM reads both (its
+/// tool parser starts at the namespace).
 #[test]
 fn a_section_marker_without_its_namespace_is_text() {
     for chunk in [0, 3] {
@@ -1343,6 +1358,155 @@ fn a_section_marker_without_its_namespace_is_text() {
             },
             "chunk {chunk}"
         );
+    }
+}
+
+/// M4 can drop the namespace from the section's opener alone. A namespaced
+/// invoke head right after the bare opener shows the section is open, so the
+/// call reads, with or without declared tools.
+#[test]
+fn a_bare_section_opener_before_a_namespaced_invoke_opens_the_section() {
+    let weather = invoke("get_weather", &element("city", "SF"));
+    let declared = format!("Checking.<tool_call>\n{weather}\n{NS}</tool_call>");
+    // The shape a no-tools turn writes when the history names the tool.
+    let undeclared = format!(
+        "<tool_call>\n{}\n{NS}</tool_call>",
+        invoke("list_skills", "")
+    );
+    for chunk in [0, 1, 3] {
+        assert_eq!(
+            surfaced(&parse_m4_as(&declared, chunk, &turn())),
+            Surfaced {
+                content: "Checking.".to_string(),
+                calls: one_call("get_weather", json!({"city": "SF"})),
+                ..Default::default()
+            },
+            "declared, chunk {chunk}"
+        );
+        assert_eq!(
+            surfaced(&parse_m4_as(&undeclared, chunk, &Turn::default())),
+            Surfaced {
+                calls: one_call("list_skills", json!({})),
+                ..Default::default()
+            },
+            "undeclared, chunk {chunk}"
+        );
+        // The same, with the namespace delivered as its own special id.
+        assert_eq!(
+            surfaced(&Turn::default().run(
+                &namespace_special(MINIMAX_M4),
+                &namespace_as_special(&pieces(&undeclared, chunk)),
+            )),
+            Surfaced {
+                calls: one_call("list_skills", json!({})),
+                ..Default::default()
+            },
+            "undeclared, special namespace, chunk {chunk}"
+        );
+    }
+}
+
+/// M3's document does not read a bare opener, so the section it would open
+/// stays the text it spells, with or without declared tools.
+#[test]
+fn m3_reads_a_bare_section_opener_as_text() {
+    let output = format!(
+        "<tool_call>\n{}\n{NS}</tool_call>",
+        invoke("get_weather", &element("city", "SF"))
+    );
+    for (name, case) in [("no tools", Turn::default()), ("tools", turn())] {
+        for chunk in [0, 1, 3] {
+            assert_eq!(
+                surfaced(&parse_as(&output, chunk, &case)),
+                Surfaced {
+                    content: output.clone(),
+                    ..Default::default()
+                },
+                "{name} chunk {chunk}"
+            );
+        }
+    }
+}
+
+/// Each shipped MiniMax document under a no-tools and a tools turn.
+fn both_specs() -> Vec<(String, Turn, FormatSpec)> {
+    let mut out = Vec::new();
+    for (doc, spec) in [("m3", shipped()), ("m4", m4())] {
+        for (name, case) in [("no tools", Turn::default()), ("tools", turn())] {
+            out.push((format!("{doc} {name}"), case, spec.clone()));
+        }
+    }
+    out
+}
+
+/// A bare opener that no namespaced invoke head follows is the text it
+/// spells, together with what follows it: JSON in the opener, a turn that
+/// ends behind it, a later marker, or too much whitespace before the head.
+/// After a call, the released text takes the same path as other text that
+/// follows a call, so only the call surfaces. M3 reads each the same way.
+#[test]
+fn a_bare_section_opener_without_a_namespaced_head_is_text() {
+    let weather = invoke("get_weather", &element("city", "SF"));
+    let call = tool_block(std::slice::from_ref(&weather));
+    let far = format!("<tool_call>{}{weather}", " ".repeat(9));
+    for (name, case, spec) in both_specs() {
+        for chunk in [0, 1, 3] {
+            for output in [
+                "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {}}\n</tool_call>",
+                "Wrap it in <tool_call>",
+                "<tool_call></tool_call> is the pair.",
+                "<tool_call>\n<invoke name=\"get_weather\"></invoke>",
+                far.as_str(),
+            ] {
+                assert_eq!(
+                    surfaced(&case.run(&spec, &pieces(output, chunk))),
+                    Surfaced {
+                        content: output.to_string(),
+                        ..Default::default()
+                    },
+                    "{output:?} {name} chunk {chunk}"
+                );
+                assert_eq!(
+                    surfaced(&case.run(&spec, &pieces(&format!("{call}\n{output}"), chunk))),
+                    Surfaced {
+                        calls: one_call("get_weather", json!({"city": "SF"})),
+                        ..Default::default()
+                    },
+                    "after a call, {output:?} {name} chunk {chunk}"
+                );
+            }
+        }
+    }
+}
+
+/// A marker right after a bare opener releases it as text, and the marker
+/// then reads as it would anywhere else in content, as M3 reads it.
+#[test]
+fn a_marker_after_a_bare_section_opener_releases_it() {
+    let call = tool_block(&[invoke("get_weather", &element("city", "SF"))]);
+    for (name, case, spec) in both_specs() {
+        for chunk in [0, 1, 3] {
+            assert_eq!(
+                surfaced(&case.run(&spec, &pieces(&format!("<tool_call>\n{call}"), chunk))),
+                Surfaced {
+                    content: "<tool_call>\n".to_string(),
+                    calls: one_call("get_weather", json!({"city": "SF"})),
+                    ..Default::default()
+                },
+                "namespaced opener, {name} chunk {chunk}"
+            );
+            for output in ["<tool_call></mm:think>after", "<tool_call>[e~["] {
+                let content = output.strip_suffix("[e~[").unwrap_or(output);
+                assert_eq!(
+                    surfaced(&case.run(&spec, &pieces(output, chunk))),
+                    Surfaced {
+                        content: content.to_string(),
+                        ..Default::default()
+                    },
+                    "{output:?} {name} chunk {chunk}"
+                );
+            }
+        }
     }
 }
 

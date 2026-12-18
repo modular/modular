@@ -40,6 +40,18 @@ This version is still a work in progress.
 
 ## Library stabilizations
 
+<!-- rumdl-disable MD013 -->
+- `Span.__init__(out self, *, unsafe_ptr: Pointer[Self.T, Self.origin, address_space=Self.address_space], length: Int)`
+- `Span.__bool__(self) -> Bool`
+- `Span.__eq__(self, rhs_exact: Self, /) -> Bool`
+- `Span.__eq__(self, rhs: ImmSpan[Self.T, _], /) -> Bool`
+- `Span.__ne__(self, rhs_exact: Self, /) -> Bool`
+- `Span.__ne__(self, rhs: ImmSpan[Self.T, _], /) -> Bool`
+- `Span.unsafe_ptr(self) -> Pointer[Self.T, Self.origin, address_space=Self.address_space]`
+- `Span.copy_from(self, other: ImmSpan[Self.T, _], /)`
+- `Span.fill(self, value: Self.T, /)`
+<!-- rumdl-enable MD013 -->
+
 ## Library performance improvements
 
 ## Library changes
@@ -48,6 +60,9 @@ This version is still a work in progress.
   `enum`s and conform to `Equatable` and `Hashable`. Their `value` field and
   integer constructor are gone, so build them from their cases, such as
   `PrefetchLocality.high`, or through the `PrefetchOptions` methods.
+
+- `Span.as_ref()` is deprecated. Use `Span.unsafe_ptr()`, which returns the
+  same pointer.
 
 - `compile_info()` now takes its `emission_kind` parameter as the new
   `EmissionKind` enum from `std.compile`, with cases `asm`, `llvm`,

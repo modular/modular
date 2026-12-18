@@ -619,11 +619,11 @@ def test_array_batched_copy_and_move_llvm_ir() raises:
         assert_true("initializes((0, 512))" in ir)
 
     var move_info = compile_info[
-        _return_batched_array[copy=False], emission_kind="llvm-opt"
+        _return_batched_array[copy=False], emission_kind=.llvm_opt
     ]()
     _test(move_info.asm)
     var copy_info = compile_info[
-        _return_batched_array[copy=True], emission_kind="llvm-opt"
+        _return_batched_array[copy=True], emission_kind=.llvm_opt
     ]()
     _test(copy_info.asm)
 
@@ -634,11 +634,11 @@ def test_array_copy_and_move_llvm_ir() raises:
         assert_false('asm sideeffect "nop"' in ir)
 
     var move_info = compile_info[
-        _return_array[copy=False], emission_kind="llvm-opt"
+        _return_array[copy=False], emission_kind=.llvm_opt
     ]()
     _test(move_info.asm)
     var copy_info = compile_info[
-        _return_array[copy=True], emission_kind="llvm-opt"
+        _return_array[copy=True], emission_kind=.llvm_opt
     ]()
     _test(copy_info.asm)
 

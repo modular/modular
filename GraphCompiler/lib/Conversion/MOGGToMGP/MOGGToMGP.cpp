@@ -183,6 +183,7 @@ public:
   LogicalResult lower(MO::MutableStoreOp op);
   LogicalResult lower(MO::MutableLoadOp op);
   LogicalResult lower(MO::BufferCreateOp op);
+  LogicalResult lower(MO::SignalBuffersCreateOp op);
   LogicalResult lower(MO::BufferTransferOp op);
   LogicalResult lower(MO::CallOp op);
   LogicalResult lower(MO::ParallelOp op);
@@ -264,8 +265,7 @@ CompileDiagnosticOrSuccess MOGraphLowering::setupBufferBuildersForAllDevices() {
     } else {
       hostBufferBuilder = &loweringState.getBufferBuilder(hostDevice);
     }
-    auto inChain =
-        cast<TypedValue<MLRT::MEF::ChainType>>(loweringState.getInitChain());
+    auto inChain = loweringState.getInitChain();
     auto chain = bufferBuilder->setupForModel(
         loweringState.getModelOp(), hostBufferBuilder,
         loweringState.getInitOpBuilder(), loweringState.getGraph()->getLoc(),
@@ -1247,8 +1247,7 @@ LogicalResult MOGraphLowering::lower(MO::BufferCreateOp bufferCreateOp) {
       loweringState.getInitMgpContext().getResult();
   TypedValue<MGP::DeviceContextType> initDevCtx =
       loweringState.getInitDevice(device);
-  auto initChain =
-      cast<TypedValue<MLRT::MEF::ChainType>>(loweringState.getInitChain());
+  auto initChain = loweringState.getInitChain();
 
   // Match the alignment logic in MOOpLoweringState::createBuffer.
   uint64_t alignment =
@@ -1292,6 +1291,85 @@ LogicalResult MOGraphLowering::lower(MO::BufferCreateOp bufferCreateOp) {
 
   opLoweringState.createOutputTensor(bufferCreateOp.getResult(), execChain,
                                      cachedBuffer, *tensorSpecOr);
+
+  return success();
+}
+
+// Like a persistent `mo.buffer.create`, each signal buffer is allocated,
+// initialized and cached once in 'init', and retrieved on every 'execute'.
+LogicalResult MOGraphLowering::lower(MO::SignalBuffersCreateOp createOp) {
+  using MO::SignalBuffersCreateOp;
+  MGP::MOOpLoweringState opLoweringState(loweringState, createOp);
+  Location loc = createOp.getLoc();
+
+  OpBuilder &initBuilder = loweringState.getInitOpBuilder();
+  TypedValue<MGP::ContextType> initContext =
+      loweringState.getInitMgpContext().getResult();
+  Value numBytes = mlir::index::ConstantOp::create(
+      initBuilder, loc, SignalBuffersCreateOp::kNumBytes);
+  Value lamportOffset = mlir::index::ConstantOp::create(
+      initBuilder, loc, SignalBuffersCreateOp::kLamportRegionOffset);
+  Value lamportBytes = mlir::index::ConstantOp::create(
+      initBuilder, loc, SignalBuffersCreateOp::kLamportRegionBytes);
+
+  OpBuilder &execBuilder = loweringState.getExecuteOpBuilder();
+  Value execChain = loweringState.getCurrentExecuteChain();
+  execChain = opLoweringState.getGuardChain(execChain);
+
+  for (Value result : createOp.getBuffers()) {
+    auto resTensorType = MO::castFromTensorLike(result.getType());
+    DeviceRefAttr device = MO::getDeviceOrDefault(resTensorType);
+    MGP::MGPBufferBuilder &bufferBuilder =
+        loweringState.getBufferBuilder(device);
+
+    //===--- Init region: alloc -> zero -> Lamport sentinel -> cache. ---===//
+    TypedValue<MGP::DeviceContextType> initDevCtx =
+        loweringState.getInitDevice(device);
+    auto initChain = loweringState.getInitChain();
+    uint64_t alignment =
+        M::Driver::getPreferredAlignment(device.getLabel().str());
+
+    Value buffer = bufferBuilder.bufferAlloc(
+        initBuilder, loc, initContext, /*inChain=*/initChain,
+        /*size=*/numBytes, /*deviceContext=*/initDevCtx, alignment);
+
+    // Zero is the right initial value for the barrier counters.
+    auto zeroChain = MGP::BufferMemsetOp::create(
+                         initBuilder, loc, /*inChain=*/initChain,
+                         /*buffer=*/buffer, /*deviceContext=*/initDevCtx,
+                         /*valueBits=*/0, /*elemSize=*/1)
+                         .getOutChain();
+
+    Value lamportRegion =
+        bufferBuilder.bufferSlice(initBuilder, loc, buffer, lamportOffset,
+                                  lamportBytes, /*deviceContext=*/initDevCtx);
+    auto sentinelChain =
+        MGP::BufferMemsetOp::create(
+            initBuilder, loc, /*inChain=*/zeroChain, /*buffer=*/lamportRegion,
+            /*deviceContext=*/initDevCtx,
+            /*valueBits=*/SignalBuffersCreateOp::kLamportSentinel,
+            /*elemSize=*/sizeof(uint32_t))
+            .getOutChain();
+
+    auto [cacheChain, slot] = bufferBuilder.cache(
+        initBuilder, loc, initContext, /*inChain=*/sentinelChain,
+        /*contextCreateOp=*/loweringState.getInitMgpContext(),
+        /*buffer=*/buffer);
+    loweringState.setInitChain(cacheChain);
+
+    //===--- Execute region: retrieve the cached buffer. ---===//
+    Value cachedBuffer = bufferBuilder.getCached(
+        execBuilder, loc, /*context=*/loweringState.getExecuteMgpContext(),
+        /*inChain=*/cast<TypedValue<MLRT::MEF::ChainType>>(execChain), slot,
+        /*expectedBufferType=*/buffer.getType());
+
+    auto tensorSpecOr = opLoweringState.createTensorSpec(resTensorType);
+    if (failed(tensorSpecOr))
+      return failure();
+
+    opLoweringState.createOutputTensor(result, execChain, cachedBuffer,
+                                       *tensorSpecOr);
+  }
 
   return success();
 }
@@ -1607,7 +1685,7 @@ LogicalResult MOGraphLowering::lowerOp(Operation &op, Region *parentRegion) {
             MO::TensorUnbundleOp, MO::ParallelOp, MO::SequenceOp, MO::YieldOp,
             MO::WhileConditionOp, MO::GuardOp, MO::ChainCreateOp,
             MO::MutableStoreOp, MO::MutableLoadOp, MO::BufferCreateOp,
-            MO::BufferTransferOp, MO::CallOp>(
+            MO::SignalBuffersCreateOp, MO::BufferTransferOp, MO::CallOp>(
           [this](auto op) { return lower(op); })
       // Externally-defined ops, e.g. `mogg.routine`.
       .Case<MGP::LowerableToMGPInterface>(

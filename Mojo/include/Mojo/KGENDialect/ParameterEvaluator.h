@@ -166,7 +166,9 @@ public:
   ///
   /// If the attribute is not evaluatable, returns failure(). This does not
   /// indicate an unexpected situation, but rather no further evaluation was
-  /// possible.
+  /// possible. A null result stops the enclosing evaluation; see
+  /// `ContextuallyEvaluatedAttrInterface::evaluateWithContext` for when one
+  /// may be produced and how callers must forward it.
   FailureOr<TypedAttr>
   evaluateExpression(ContextuallyEvaluatedAttrInterface attr);
 
@@ -212,7 +214,8 @@ public:
 
   /// Handle context-specific attributes that aren't covered by the base class.
   /// Returns failure() if the attribute cannot be evaluated, which is the
-  /// normal case for unsupported attributes.
+  /// normal case for unsupported attributes. Results follow the contract of
+  /// `ContextuallyEvaluatedAttrInterface::evaluateWithContext`.
   virtual FailureOr<TypedAttr>
   evaluateContextSpecific(ContextuallyEvaluatedAttrInterface attr);
 

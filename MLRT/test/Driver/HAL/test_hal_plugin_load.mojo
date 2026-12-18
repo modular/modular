@@ -358,6 +358,7 @@ def test_part_of_an_optional_group_is_refused() raises:
         assert_true(
             "M_driver_context_enable_peer_access" in e.message, e.message
         )
+        assert_true("M_driver_device_peer_property" in e.message, e.message)
         assert_true(path in e.message, e.message)
     # `borrow()` does not keep the library loaded, and macOS unmaps it at
     # `dlclose`, after which every lookup finds nothing.

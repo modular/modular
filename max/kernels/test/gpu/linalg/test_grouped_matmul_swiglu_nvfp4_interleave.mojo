@@ -142,8 +142,8 @@ def _test_swiglu_interleave[
     # Non-trivial, non-uniform per-expert input scales so the SwiGLU
     # quant math actually depends on the per-expert path.
     var input_scales_host_ptr = List[Float32](
-        length=num_active_experts,
-        fill_with=lambda i: 1.0 + Float32(i + 1) * 0.01,
+        length=num_experts,
+        fill_with=lambda i: 1.0 + Float32(i + 1) * 0.125,
     )
 
     var a_offsets_device = ctx.enqueue_create_buffer[.uint32](
@@ -168,12 +168,10 @@ def _test_swiglu_interleave[
         row_major(Idx[num_active_experts]),
     )
     var expert_scales_device = ctx.enqueue_create_buffer[.float32](num_experts)
-    var input_scales_device = ctx.enqueue_create_buffer[.float32](
-        num_active_experts
-    )
+    var input_scales_device = ctx.enqueue_create_buffer[.float32](num_experts)
     var input_scales_tensor = TileTensor(
         input_scales_device,
-        row_major(Idx[num_active_experts]),
+        row_major(Idx[num_experts]),
     )
 
     var a_scale_dim0 = 0
@@ -522,6 +520,7 @@ def _test_swiglu_interleave[
     var a_offsets_immut = a_offsets_tensor.as_imm()
     var a_scale_offsets_immut = a_scale_offsets_tensor.as_imm()
     var input_scales_immut = input_scales_tensor.as_imm()
+    var expert_ids_immut = expert_ids_tensor.as_imm()
 
     comptime fused_silu_nvfp4 = fused_silu_nvfp4_kernel[
         fp4_dtype,
@@ -533,6 +532,7 @@ def _test_swiglu_interleave[
         a_offsets_immut.LayoutType,
         a_scale_offsets_immut.LayoutType,
         input_scales_immut.LayoutType,
+        expert_ids_immut.LayoutType,
         hw_info.max_thread_block_size,
         hw_info.sm_count,
         OutputEngine=type_of(O_ref_tensor).Engine,
@@ -541,6 +541,7 @@ def _test_swiglu_interleave[
         RowOffsetsEngine=type_of(a_offsets_immut).Engine,
         ScalesOffsetsEngine=type_of(a_scale_offsets_immut).Engine,
         InputScalesEngine=type_of(input_scales_immut).Engine,
+        ExpertIdsEngine=type_of(expert_ids_immut).Engine,
     ]
     ctx.enqueue_function[fused_silu_nvfp4](
         O_ref_tensor,
@@ -549,6 +550,7 @@ def _test_swiglu_interleave[
         a_offsets_immut,
         a_scale_offsets_immut,
         input_scales_immut,
+        expert_ids_immut,
         grid_dim=hw_info.sm_count,
         block_dim=hw_info.max_thread_block_size,
         attributes=pdl_launch_attributes(PDLLevel.ON),
@@ -564,6 +566,7 @@ def _test_swiglu_interleave[
         a_offsets_immut.LayoutType,
         a_scale_offsets_immut.LayoutType,
         input_scales_immut.LayoutType,
+        expert_ids_immut.LayoutType,
         hw_info.max_thread_block_size,
         hw_info.sm_count,
         OutputEngine=type_of(O_perm_tensor).Engine,
@@ -572,6 +575,7 @@ def _test_swiglu_interleave[
         RowOffsetsEngine=type_of(a_offsets_immut).Engine,
         ScalesOffsetsEngine=type_of(a_scale_offsets_immut).Engine,
         InputScalesEngine=type_of(input_scales_immut).Engine,
+        ExpertIdsEngine=type_of(expert_ids_immut).Engine,
     ]
     ctx.enqueue_function[fused_silu_nvfp4_interleaved](
         O_perm_tensor,
@@ -580,6 +584,7 @@ def _test_swiglu_interleave[
         a_offsets_immut,
         a_scale_offsets_immut,
         input_scales_immut,
+        expert_ids_immut,
         grid_dim=hw_info.sm_count,
         block_dim=hw_info.max_thread_block_size,
         attributes=pdl_launch_attributes(PDLLevel.ON),

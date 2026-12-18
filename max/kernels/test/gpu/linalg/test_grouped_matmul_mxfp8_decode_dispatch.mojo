@@ -16,10 +16,12 @@ hidden 6144 and moe_dim 2048 runs it.
 
 Inputs are small integers with power-of-two scales, so every fp32 sum is
 exact and the bf16 output must equal the host sum rounded to bf16, bit for
-bit. Each case runs at its decode estimate (the swapped 32-token tile) and
-at a prefill estimate (the 128-token tile). Rows past the grouped output
-hold a sentinel that must survive. Edge cases: one row, ragged experts, a
-partial second token tile, padded (-1) slots and no rows at all.
+bit. Each case runs at its decode estimate (the swapped 32-token tile), at
+one row per slot and at a prefill estimate (the 128-token tile). Rows past
+the grouped output hold a sentinel that must survive. Edge cases: one row,
+ragged experts, a partial second token tile, padded (-1) slots, no rows at
+all, and empty slots with real ids before, between and after the slots
+with rows.
 """
 
 from std.math import ceildiv
@@ -42,6 +44,9 @@ from max.gpu.host import DeviceBuffer, DeviceContext
 from std.memory.unsafe import bitcast
 
 comptime E = 32
+# Group slots. More than two warps' worth, so the warp scan over the slots
+# takes more than one round.
+comptime G = 96
 comptime N = 6144
 comptime K = 2048
 comptime VEC = MXFP8_SF_VECTOR_SIZE
@@ -123,7 +128,9 @@ struct _Weights(Movable):
             ctx.synchronize()
 
 
-def _run_case(
+def _run_case[
+    groups: Int = G
+](
     ctx: DeviceContext,
     wts: _Weights,
     name: String,
@@ -131,20 +138,25 @@ def _run_case(
     ids: List[Int],
     decode_est: Int,
 ) raises:
-    """Checks one routing at its decode estimate and at a prefill one."""
+    """Checks one routing at its decode estimate, at one row per slot and at
+    a prefill estimate.
+
+    A decode estimate below the slot count takes the warp-scan first tile,
+    and the other two take the walk over the slots.
+    """
     var active = len(rows)
     var L = 0
     for r in rows:
         L += r
     var cap = L + GUARD
 
-    var off_h = ctx.enqueue_create_host_buffer[DType.uint32](E + 1)
-    var soff_h = ctx.enqueue_create_host_buffer[DType.uint32](E)
-    var ids_h = ctx.enqueue_create_host_buffer[DType.int32](E)
+    var off_h = ctx.enqueue_create_host_buffer[DType.uint32](groups + 1)
+    var soff_h = ctx.enqueue_create_host_buffer[DType.uint32](groups)
+    var ids_h = ctx.enqueue_create_host_buffer[DType.int32](groups)
     ctx.synchronize()
     var sdim0 = 0
     off_h[0] = 0
-    for i in range(E):
+    for i in range(groups):
         var r = rows[i] if i < active else 0
         soff_h[i] = (
             UInt32(sdim0 - Int(off_h[i]) // SF_MN_GROUP_SIZE) if i
@@ -193,6 +205,12 @@ def _run_case(
     var want = List[UInt16](length=max(L, 1) * N, fill=0)
     for e in range(active):
         var x = ids[e]
+        if x < 0:
+            # A slot with no expert is not computed. Its rows keep the
+            # sentinel.
+            for i in range(Int(off_h[e]) * N, Int(off_h[e + 1]) * N):
+                want[i] = SENTINEL
+            continue
         for row in range(Int(off_h[e]), Int(off_h[e + 1])):
             for n in range(N):
                 var acc = 0
@@ -216,14 +234,14 @@ def _run_case(
         for i in range(active):
             ids_h[i] = Int32((ids[i] + 1) % E)
     comptime if POISON == 2:
-        for i in range(active, E + 1):
+        for i in range(active, groups + 1):
             off_h[i] = off_h[i] - 1 if L > 0 else off_h[i]
 
     var a_d = ctx.enqueue_create_buffer[DType.float8_e4m3fn](max(L, 1) * K)
     var asf_d = ctx.enqueue_create_buffer[MXFP8_SF_DTYPE](asf_n)
-    var off_d = ctx.enqueue_create_buffer[DType.uint32](E + 1)
-    var soff_d = ctx.enqueue_create_buffer[DType.uint32](E)
-    var ids_d = ctx.enqueue_create_buffer[DType.int32](E)
+    var off_d = ctx.enqueue_create_buffer[DType.uint32](groups + 1)
+    var soff_d = ctx.enqueue_create_buffer[DType.uint32](groups)
+    var ids_d = ctx.enqueue_create_buffer[DType.int32](groups)
     var esc_d = ctx.enqueue_create_buffer[DType.float32](E)
     var c_d = ctx.enqueue_create_buffer[DType.bfloat16](cap * N)
     var c_h = ctx.enqueue_create_host_buffer[DType.bfloat16](cap * N)
@@ -258,7 +276,7 @@ def _run_case(
             Idx[SF_ATOM_K],
         ),
     )
-    for est in [decode_est, 4096]:
+    for est in [decode_est, groups, 4096]:
         ctx.enqueue_memset(c_d, bitcast[DType.bfloat16, 1](SENTINEL))
         grouped_matmul_block_scaled_sm100_dispatch[transpose_b=True](
             c_t,
@@ -266,11 +284,11 @@ def _run_case(
             w_t,
             asf_tt,
             wsf_tt,
-            TileTensor(off_d, row_major(Idx[E + 1])),
-            TileTensor(soff_d, row_major(Idx[E])),
-            TileTensor(ids_d, row_major(Idx[E])),
+            TileTensor(off_d, row_major(Idx[groups + 1])),
+            TileTensor(soff_d, row_major(Idx[groups])),
+            TileTensor(ids_d, row_major(Idx[groups])),
             TileTensor(esc_d, row_major(Idx[E])),
-            E,
+            groups,
             est,
             ctx,
         )
@@ -298,6 +316,66 @@ def _run_case(
     _ = c_d^
 
 
+def _gap_case[
+    groups: Int
+](ctx: DeviceContext, wts: _Weights, name: String, placed: List[Int]) raises:
+    """Checks a routing over `groups` slots whose walk passes empty slots.
+
+    `placed` lists (slot, rows) pairs; the other slots are empty and keep a
+    real expert id. Negative rows place that many rows on a slot with no
+    expert (id -1).
+    """
+    var rows = List[Int](length=groups, fill=0)
+    var ids = List[Int]()
+    for g in range(groups):
+        ids.append((g * 7) % E)
+    for i in range(0, len(placed), 2):
+        rows[placed[i]] = abs(placed[i + 1])
+        if placed[i + 1] < 0:
+            ids[placed[i]] = -1
+    _run_case[groups](
+        ctx, wts, String(t"{name}_{groups}"), rows, ids, groups // 2
+    )
+
+
+def _gap_cases[groups: Int](ctx: DeviceContext, wts: _Weights) raises:
+    """Checks the layouts of empty slots that a grouped GEMM sees.
+
+    With 96 slots the scheduler warp serves sparse launches from its warp
+    lookup and dense ones by walking the slots in global memory; with 32
+    slots it walks them in shared memory.
+    """
+    # The `moe_create_indices` order. Slots with rows, then empty slots,
+    # then the last slot.
+    _gap_case[groups](ctx, wts, "compact", [0, 2, 1, 1, groups - 1, 3])
+    _gap_case[groups](ctx, wts, "compact_empty_last", [0, 2, 1, 1])
+    # The EP dispatch order. Id order, with empty slots between.
+    _gap_case[groups](ctx, wts, "id_order", [3, 1, 10, 2, 17, 1, groups - 1, 2])
+    # A slot with no expert but with rows, before the empty slots and
+    # between full ones.
+    _gap_case[groups](ctx, wts, "inactive_tail", [0, 2, 1, -2, groups - 1, 3])
+    _gap_case[groups](
+        ctx, wts, "inactive_between", [0, 1, 4, -3, 9, 2, groups - 1, 1]
+    )
+    # Every slot before the last is empty, so the last starts at 0.
+    _gap_case[groups](ctx, wts, "all_on_last", [groups - 1, 3])
+    _gap_case[groups](ctx, wts, "all_empty", List[Int]())
+    # Enough rows that the scheduler warp walks the slots at 96 slots.
+    var dense = List[Int]()
+    var spread = List[Int]()
+    for g in range(groups // 4):
+        dense.append(g)
+        dense.append(2)
+        spread.append(2 * g)
+        spread.append(2)
+    dense.append(groups - 1)
+    dense.append(2)
+    spread.append(groups - 1)
+    spread.append(2)
+    _gap_case[groups](ctx, wts, "dense_compact", dense)
+    _gap_case[groups](ctx, wts, "dense_id_order", spread)
+
+
 def main() raises:
     with DeviceContext() as ctx:
         var wts = _Weights(ctx)
@@ -321,3 +399,5 @@ def main() raises:
         # One expert past one 32-token tile, at a decode estimate.
         _run_case(ctx, wts, "two_token_tiles", [33, 2], [4, 30], 256)
         _run_case(ctx, wts, "no_rows", List[Int](), List[Int](), 0)
+        _gap_cases[G](ctx, wts)
+        _gap_cases[E](ctx, wts)

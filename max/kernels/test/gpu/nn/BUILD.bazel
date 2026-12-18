@@ -701,6 +701,12 @@ _EXTRA_CONSTRAINTS = {
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    # SM100 ragged attention with the two-sided sliding-window band mask
+    # against a host reference. B200-only.
+    "attention/test_mha_sm100_band_mask.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     # The SM100 attention kernel must wait for its PDL predecessor before it
     # reads the ragged row offsets. B200-only.
     "attention/test_mha_sm100_pdl_row_offsets.mojo": select({

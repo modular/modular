@@ -45,6 +45,37 @@ comptime MaxHardwareBarriers = 16
 """Maximum number of hardware barriers available per block."""
 
 
+@inline(.always)
+def _block_scope() -> StaticString:
+    comptime if is_nvidia_gpu():
+        return "block"
+    elif is_amd_gpu():
+        return "workgroup"
+    else:
+        CompilationTarget.unsupported_target_error[
+            operation=__get_current_function_name()
+        ]()
+
+
+@inline(.always)
+def _device_scope() -> StaticString:
+    comptime if is_nvidia_gpu():
+        return "device"
+    elif is_amd_gpu():
+        return "agent"
+    else:
+        CompilationTarget.unsupported_target_error[
+            operation=__get_current_function_name()
+        ]()
+
+
+comptime BLOCK_SCOPE = _block_scope()
+"""Atomic memory scope covering threads within a thread block or workgroup."""
+
+comptime DEVICE_SCOPE = _device_scope()
+"""Atomic memory scope covering all threads on the current GPU device."""
+
+
 @inline(.nodebug)
 def named_barrier[
     num_threads: Int32,

@@ -23,7 +23,7 @@ from max.graph import DeviceRef
 from max.nn._graph_ops.state_space.kimi_delta import (
     amd_kda_chunk_eligible,
     kda_gate_mode,
-    kda_sm100_long_rows_servable,
+    kda_sm100_checkpoints_servable,
 )
 from max.nn.kv_cache.cache_params import (
     CacheLeafParamInterface,
@@ -306,12 +306,14 @@ def kda_in_forward_checkpoints(
     Every path a prompt row can take must write them, or the layer raises at
     graph build. Both need a float32 pool and the ``"safe"`` gate, and land
     checkpoints at multiples of their chunk. The SM100 prefill writes them
-    at the head counts it is built for, a verify's prompt rows included.
-    The gfx950 chunk pipeline writes them at any head count, but a
-    speculative graph sends a draft-free prefill through the verify conv,
-    which takes none, so only a non-speculative graph checkpoints there.
-    The engine lands checkpoints on page boundaries. A pipeline stage takes
-    none, since the engine stamps no in-forward checkpoint across stages.
+    at the head counts it is built for, a verify's prompt rows included;
+    the fused fallback it runs at any other count writes none, so those
+    layouts keep the engine's cut. The gfx950 chunk pipeline writes them at
+    any head count, but a speculative graph sends a draft-free prefill
+    through the verify conv, which takes none, so only a non-speculative
+    graph checkpoints there. The engine lands checkpoints on page
+    boundaries. A pipeline stage takes none, since the engine stamps no
+    in-forward checkpoint across stages.
 
     Args:
         text_config: The model's text config.
@@ -332,7 +334,7 @@ def kda_in_forward_checkpoints(
         and gate_mode == "safe"
         and pool_dtype == DType.float32
         and (
-            kda_sm100_long_rows_servable(
+            kda_sm100_checkpoints_servable(
                 kda_dims.num_heads // num_devices, kda_dims.head_dim
             )
             or (

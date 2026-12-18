@@ -5239,6 +5239,7 @@ struct Struct_ep_fused_silu_nvfp4:
         row_offsets: Some[Input & Tensor],
         scales_offsets: Some[Input & Tensor],
         input_scales: Some[Input & Tensor],
+        expert_ids: Some[Input & Tensor],
         context: DeviceContext,
     ) raises:
         """Execute the Expert Parallelism fused SILU kernel with NVFP4
@@ -5262,6 +5263,7 @@ struct Struct_ep_fused_silu_nvfp4:
         comptime assert conforms_to(type_of(row_offsets), TileTensorable)
         comptime assert conforms_to(type_of(scales_offsets), TileTensorable)
         comptime assert conforms_to(type_of(input_scales), TileTensorable)
+        comptime assert conforms_to(type_of(expert_ids), TileTensorable)
         comptime fp4_dtype = type_of(output).dtype
         comptime scales_dtype = type_of(scales).dtype
         comptime input_dtype = type_of(input).dtype
@@ -5271,6 +5273,7 @@ struct Struct_ep_fused_silu_nvfp4:
         comptime assert type_of(row_offsets).rank == 1
         comptime assert type_of(scales_offsets).rank == 1
         comptime assert type_of(input_scales).rank == 1
+        comptime assert type_of(expert_ids).rank == 1
         # Ensure this kernel only runs on GPU targets
         comptime assert context.target.is_gpu(), "EP is only supported on GPU."
 
@@ -5286,6 +5289,14 @@ struct Struct_ep_fused_silu_nvfp4:
         var input_scales_tensor = input_scales.to_tile_tensor[
             .float32, mut=False
         ]()
+        var expert_ids_tensor = expert_ids.to_tile_tensor[.int32]().as_imm()
+        if Int(expert_ids_tensor.dim[0]()) != Int(
+            scales_offsets_tensor.dim[0]()
+        ):
+            raise Error(
+                "ep.fused_silu.nvfp4: expert_ids must have one entry per"
+                " expert group"
+            )
 
         var gpu_ctx = context
         comptime hw_info = gpu_ctx.default_device_info
@@ -5306,6 +5317,7 @@ struct Struct_ep_fused_silu_nvfp4:
             row_offsets_tensor.LayoutType,
             scales_offsets_tensor.LayoutType,
             input_scales_tensor.LayoutType,
+            expert_ids_tensor.LayoutType,
             hw_info.max_thread_block_size,
             hw_info.sm_count,
             activation=act,
@@ -5315,6 +5327,7 @@ struct Struct_ep_fused_silu_nvfp4:
             RowOffsetsEngine=row_offsets_tensor.Engine,
             ScalesOffsetsEngine=scales_offsets_tensor.Engine,
             InputScalesEngine=input_scales_tensor.Engine,
+            ExpertIdsEngine=expert_ids_tensor.Engine,
         ]
 
         @inline(.always)
@@ -5340,6 +5353,7 @@ struct Struct_ep_fused_silu_nvfp4:
                 row_offsets_tensor,
                 scales_offsets_tensor,
                 input_scales_tensor,
+                expert_ids_tensor,
                 execution_config=pdl_launch_config(
                     grid_dim=hw_info.sm_count,
                     block_dim=hw_info.max_thread_block_size,

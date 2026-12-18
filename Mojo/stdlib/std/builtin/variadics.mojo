@@ -1316,10 +1316,6 @@ struct VariadicList[
                 ](ptr.unsafe_mut_cast[True]()._mlir_value),
             )
 
-    # FIXME: This is a hack to work around a miscompile, do not use.
-    def _annihilate(deinit self):
-        pass
-
     # ===-------------------------------------------------------------------===#
     # Trait implementations
     # ===-------------------------------------------------------------------===#

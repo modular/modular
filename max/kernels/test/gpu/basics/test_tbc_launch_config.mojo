@@ -11,7 +11,6 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.collections import OptionalReg
 
 from max.gpu.primitives.cluster import block_rank_in_cluster
 from max.gpu.host import DeviceContext, Dim
@@ -37,7 +36,7 @@ def test_tbc_launch_config_2x1x1(ctx: DeviceContext) raises:
     ctx.enqueue_function[kernel](
         grid_dim=(2, 2),
         block_dim=(1),
-        cluster_dim=OptionalReg[Dim]((2, 1, 1)),
+        cluster_dim=Optional[Dim]((2, 1, 1)),
     )
     ctx.synchronize()
 
@@ -53,7 +52,7 @@ def test_tbc_launch_config_1x2x1(ctx: DeviceContext) raises:
     ctx.enqueue_function[kernel](
         grid_dim=(2, 2),
         block_dim=(1),
-        cluster_dim=OptionalReg[Dim]((1, 2, 1)),
+        cluster_dim=Optional[Dim]((1, 2, 1)),
     )
     ctx.synchronize()
 
@@ -97,7 +96,7 @@ def test_tbc_launch_config_2x2x2(ctx: DeviceContext) raises:
     ctx.enqueue_function[kernel](
         grid_dim=(4, 4, 2),
         block_dim=(1),
-        cluster_dim=OptionalReg[Dim]((2, 2, 2)),
+        cluster_dim=Optional[Dim]((2, 2, 2)),
     )
     ctx.synchronize()
 

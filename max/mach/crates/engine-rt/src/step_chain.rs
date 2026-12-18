@@ -141,11 +141,13 @@ pub struct ContextOutputs {
     pub num_accepted: String,
     pub next_tokens: String,
     pub next_draft_tokens: String,
-    /// The distributions a draft that samples its proposals drew them from,
-    /// which stay on the device for the step that verifies them: one output
-    /// for the whole batch, or one per data-parallel replica in replica
-    /// order. Empty for a draft that proposes by argmax.
-    pub next_draft_probs: Vec<String>,
+    /// The outputs that stay on the device for the steps after this one, in
+    /// the order the executor keeps them: the distributions a draft that
+    /// samples its proposals drew them from, and a watermarked graph's
+    /// state, each one output for the whole batch or one per data-parallel
+    /// replica in replica order. Empty for a draft that proposes by argmax,
+    /// which a watermark cannot use.
+    pub carried: Vec<String>,
     /// The per-position confidence scores the graph emits beside its
     /// drafts (the ABI's fourth output): `None` on a graph that emits no
     /// scores, whose steps retire without them.
@@ -164,7 +166,7 @@ impl ContextOutputs {
             num_accepted: "output0".to_owned(),
             next_tokens: "output1".to_owned(),
             next_draft_tokens: "output2".to_owned(),
-            next_draft_probs: Vec::new(),
+            carried: Vec::new(),
             draft_scores: None,
             verify_lengths: None,
         }
@@ -310,9 +312,9 @@ struct FusedStep {
     /// The per-row verified lengths a per-row step's graph chose on the
     /// device, and their readback; `None` on a step that verified nothing.
     verify_lengths: Option<(TensorHandle, ConfidenceReadback)>,
-    /// Its draft distributions on the device, one per name
-    /// [`ContextOutputs::next_draft_probs`] gives, until the caller takes them.
-    next_draft_probs: Vec<TensorHandle>,
+    /// Its carried outputs on the device, one per name
+    /// [`ContextOutputs::carried`] gives, until the caller takes them.
+    carried: Vec<TensorHandle>,
 }
 
 /// What a retired step's outputs read, handed straight to the commit.
@@ -481,13 +483,13 @@ impl ChainStep {
         &self.fed_rows
     }
 
-    /// Its draft distributions on the device, one per name the graph gives
-    /// them ([`ContextOutputs::next_draft_probs`]), empty after the first
+    /// Its carried outputs on the device, one per name the graph gives
+    /// them ([`ContextOutputs::carried`]), empty after the first
     /// take. An eager step's are copies of their own, which outlive its
     /// forward's block; a replayed step's are its capture's.
-    pub fn take_next_draft_probs(&mut self) -> Vec<TensorHandle> {
+    pub fn take_carried(&mut self) -> Vec<TensorHandle> {
         match &mut self.state {
-            State::Fused(step) => std::mem::take(&mut step.next_draft_probs),
+            State::Fused(step) => std::mem::take(&mut step.carried),
             _ => Vec::new(),
         }
     }
@@ -1277,7 +1279,7 @@ impl StepChain {
         let accepted = rt.get_tensor_from_map(map, &names.num_accepted);
         let next_tokens = rt.get_tensor_from_map(map, &names.next_tokens);
         let next_drafts = rt.get_tensor_from_map(map, &names.next_draft_tokens);
-        let next_draft_probs: Vec<TensorHandle> = (names.next_draft_probs.iter())
+        let carried: Vec<TensorHandle> = (names.carried.iter())
             .map(|name| rt.get_tensor_from_map(map, name))
             .collect();
         let draft_scores = names
@@ -1292,7 +1294,7 @@ impl StepChain {
         if next_tokens.is_null()
             || next_drafts.is_null()
             || accepted.is_null()
-            || next_draft_probs.iter().any(TensorHandle::is_null)
+            || carried.iter().any(TensorHandle::is_null)
             || draft_scores.as_ref().is_some_and(TensorHandle::is_null)
             || verify_lengths.as_ref().is_some_and(TensorHandle::is_null)
             || draft_scores
@@ -1309,7 +1311,7 @@ impl StepChain {
             accepted,
             next_tokens,
             next_drafts,
-            next_draft_probs,
+            carried,
             draft_scores,
             verify_lengths,
         ))
@@ -1401,7 +1403,7 @@ impl StepChain {
             mut accepted,
             mut next_tokens,
             mut next_drafts,
-            mut next_draft_probs,
+            mut carried,
             mut draft_scores,
             mut verify_lengths,
         ) = Self::context_output_tensors(rt, map, names, verified)?;
@@ -1417,7 +1419,7 @@ impl StepChain {
             let mut held: Vec<&mut TensorHandle> =
                 [&mut accepted, &mut next_tokens, &mut next_drafts]
                     .into_iter()
-                    .chain(next_draft_probs.iter_mut())
+                    .chain(carried.iter_mut())
                     .chain(draft_scores.iter_mut())
                     .chain(verify_lengths.iter_mut())
                     .collect();
@@ -1480,7 +1482,7 @@ impl StepChain {
             next_drafts,
             draft_scores,
             verify_lengths,
-            next_draft_probs,
+            carried,
         })
     }
 
@@ -1501,9 +1503,9 @@ impl StepChain {
             draft_scores,
             verify_lengths,
             replayed: step_replayed,
-            next_draft_probs,
+            carried,
         } = step;
-        self.release_later(next_draft_probs);
+        self.release_later(carried);
         {
             phase!(Phase::ExecGpuWait);
             rt.event_synchronize(&event);
@@ -1801,7 +1803,9 @@ fn enqueue_token_readback(
 ) -> TokenReadback {
     let dtype = rt.tensor_dtype(tokens);
     let elems = rt.tensor_num_elements(tokens);
-    let Some(width) = token_dtype_width(dtype) else {
+    // Wider than the sampler's int32 tokens: a spec chain reads its int64
+    // accepted counts through the same pads.
+    let Some(width) = dtype_width(dtype) else {
         return TokenReadback::Blocking;
     };
     let Some(pad) = take_token_pad(rt, pool, elems * width) else {

@@ -172,6 +172,26 @@ M_driver_status_t M_driver_context::hostUnregister(M_driver_memory_t memory) {
   return M_DRIVER_STATUS_SUCCESS;
 }
 
+M_driver_status_t
+M_driver_context::bytesToAllocationEnd(M_driver_memory_t memory,
+                                       uint64_t offset, uint64_t *bytes) {
+  if (memory->registeredHost || memory->hostAccessible ||
+      (memory->reservedSize != 0 && offset >= memory->reservedSize))
+    return M_DRIVER_STATUS_INVALID_ARG;
+  ScopedContext scope(primaryCtx, device.driver.rawCuda);
+  QUICK_RETURN_IF_ERROR(scope.status);
+  const CUdeviceptr address =
+      reinterpret_cast<CUdeviceptr>(memory->ptr) + offset;
+  CUdeviceptr base = 0;
+  size_t size = 0;
+  if (CUresult r =
+          device.driver.rawCuda.cuMemGetAddressRange(&base, &size, address);
+      r != CUDA_SUCCESS)
+    return cudaErrorStatus(&device.driver, r, "cuMemGetAddressRange");
+  *bytes = base + size - address;
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
 M_driver_status_t M_driver_context::copyToDeviceSync(M_driver_memory_t dst,
                                                      uint64_t dstOffset,
                                                      const void *src,

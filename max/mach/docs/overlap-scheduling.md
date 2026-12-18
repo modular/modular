@@ -349,9 +349,10 @@ with overlap off.
     the token offsets and the replica bounds. A mismatched feed, one that takes
     a media item's position ids (computed from host lengths a step behind), or
     one whose token, draft and cache-length inputs are not staged where the feed
-    writes them, or whose accepted counts, next tokens and drafts are not int64
-    on device 0 (drafts one row per request) refuses the boot under overlap,
-    defaulted or named, with the reason; `--no-overlap` serves it synchronously.
+    writes them, or whose accepted counts are not int64, or next tokens and
+    drafts not int32, on device 0 (drafts one row per request) refuses the boot
+    under overlap, defaulted or named, with the reason; `--no-overlap` serves it
+    synchronously.
   - **Per-cache inputs.** The feed knows nothing about attention kinds, as
     MAX Serve's `RealizeFutureTokenProcessor` does not: it corrects every KV
     group's `cache_lengths` on the device alike, and every other per-cache
@@ -379,8 +380,8 @@ with overlap off.
     batch without bounds for every replica fails its launch. The boot also
     requires the replicas to split the devices evenly and the decoder to take
     `data_parallel_splits`, which orders a batch's rows by replica; otherwise
-    overlap refuses the boot. The data-parallel build alone widens int32
-    drafts.
+    overlap refuses the boot. The feed widens the graph's int32 next tokens and
+    drafts into the int64 inputs.
   - Every step rides the chain. A verify step the feed cannot serve (a
     mixed step on an engine that schedules none, a batch without replica
     bounds, or images) is a launch error

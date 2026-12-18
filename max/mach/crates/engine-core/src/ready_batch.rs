@@ -436,6 +436,9 @@ pub struct SequenceInfo {
     /// prompt's last: the one row a scorer reads. Earlier prefill chunks and
     /// every decode row, including a resumed recompute, carry `None`.
     pub label_scoring: Option<Arc<LabelScoring>>,
+    /// The profile's controls and any state needed to start this slot.
+    /// Share the payload so cloning a batch does not copy recovery data.
+    pub watermark: Option<Arc<crate::watermark::RowWatermark>>,
 }
 
 impl SequenceInfo {
@@ -491,6 +494,7 @@ impl Default for SequenceInfo {
             diffusion: None,
             mrope: None,
             label_scoring: None,
+            watermark: None,
         }
     }
 }
@@ -613,6 +617,11 @@ pub struct ReadyBatch {
     /// decoder takes the M-RoPE position input; empty everywhere else,
     /// keeping other models' batches byte-identical.
     pub decoder_position_ids: Vec<i64>,
+    /// The seated requests that hold watermark state, sorted. The executor
+    /// carries the state of these requests from step to step and drops any
+    /// other's. `None` on a batch the scheduler did not build, which drops
+    /// nothing.
+    pub watermarked: Option<Arc<[RequestId]>>,
 }
 
 impl Default for ReadyBatch {
@@ -635,6 +644,7 @@ impl Default for ReadyBatch {
             spec_plan: SpecStepPlan::Plain,
             vision: None,
             decoder_position_ids: Vec::new(),
+            watermarked: None,
         }
     }
 }
@@ -1217,7 +1227,7 @@ mod tests {
     #[test]
     fn ready_batch_stays_small_enough_to_move_by_value() {
         let size = std::mem::size_of::<ReadyBatch>();
-        assert!(size <= 32 * 1024, "ReadyBatch is {size} bytes");
+        assert!(size <= 33 * 1024, "ReadyBatch is {size} bytes");
     }
 
     #[test]

@@ -535,6 +535,59 @@ def test_single_turn_run_sends_the_first_num_prompts_requests() -> None:
     assert list(run.call_args.kwargs["input_requests"]) == requests[:8]
 
 
+@pytest.mark.parametrize("reuse_fraction", [0.0, 0.5])
+def test_the_image_pool_is_primed_before_the_baseline_metrics(
+    reuse_fraction: float,
+) -> None:
+    """Priming requests land before the baseline, so they count in neither
+    the results nor the server metric deltas."""
+    args = parse_args(
+        [
+            "--model",
+            "myorg/model",
+            "--tokenizer",
+            "myorg/tokenizer",
+            "--endpoint",
+            "/v1/chat/completions",
+            "--num-prompts",
+            "8",
+            "--skip-test-prompt",
+            "--image-fraction",
+            "0.5",
+            "--image-reuse-fraction",
+            str(reuse_fraction),
+        ]
+    )
+    session = _text_generation_session(
+        RequestSamples(requests=[make_sampled_request() for _ in range(8)]),
+        endpoint="/v1/chat/completions",
+    )
+    events: list[str] = []
+    module = "max.benchmark.benchmark_serving"
+
+    async def prime(**kwargs: object) -> None:
+        assert kwargs["samples"] is session.samples
+        events.append("prime")
+
+    def baseline(*_: object) -> dict[str, object]:
+        events.append("baseline")
+        return {}
+
+    with (
+        patch(f"{module}.prime_image_pool", side_effect=prime),
+        patch(f"{module}._settle_server_metrics"),
+        patch(f"{module}.collect_benchmark_metrics", side_effect=baseline),
+        patch(f"{module}.fetch_spec_decode_metrics", return_value=None),
+        patch(f"{module}.run_single_turn_benchmark", side_effect=_Sent),
+        pytest.raises(_Sent),
+    ):
+        asyncio.run(
+            _benchmark_with_client(args, session, None, 1.0, MagicMock())
+        )
+
+    assert events == (["prime", "baseline"] if reuse_fraction else ["baseline"])
+
+
 def test_single_turn_request_total_is_capped_by_the_level() -> None:
     """The progress bar counts only the requests a level sends."""
     samples = RequestSamples(

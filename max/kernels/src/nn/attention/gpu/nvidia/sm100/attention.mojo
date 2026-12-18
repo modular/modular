@@ -151,7 +151,8 @@ struct FA4Config[
 
     comptime MMA_K: Int = 16 if Self.qkv_dtype.is_half_float() else 32
     comptime sm100_smem_carveout = (
-        B200.shared_memory_per_multiprocessor - SM100_RESERVED_SMEM_BYTES
+        B200.gpu_info().shared_memory_per_multiprocessor
+        - SM100_RESERVED_SMEM_BYTES
     )
     comptime sm100_tmem_cols = 512
     comptime mbar_size = size_of[DType.int64]()

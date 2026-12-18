@@ -74,9 +74,6 @@ from max.nn.legacy.transformer.distributed_transformer import (
 )
 from max.nn.outputs import ReturnHiddenStates
 from max.nn.parallelism import ParallelismMode
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    ProportionalScalingParams,
-)
 from max.tree import Tree
 
 from .layers.attention import MiniMaxM2Attention
@@ -442,9 +439,7 @@ class MiniMaxM2(DistributedLogitsPostprocessMixin, Module):
             max_seq_len=config.max_seq_len,
             head_dim=config.kv_params.head_dim,
             interleaved=False,
-            scaling_params=ProportionalScalingParams(
-                partial_rotary_factor=config.partial_rotary_factor,
-            ),
+            partial_rotary_factor=config.partial_rotary_factor,
         )
         self.rope = rope
 

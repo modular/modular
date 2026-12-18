@@ -44,7 +44,9 @@ from collections.abc import Sequence
 from typing import Any
 
 #: Datasets this module can normalize.
-DATASETS = ("gpqa_diamond", "taubench_airline", "vgi_bench")
+#: tau3_banking is tau2 output too: Sierra's banking_knowledge domain, which
+#: tau3_banking_report.py scores but writes no rows for.
+DATASETS = ("gpqa_diamond", "taubench_airline", "tau3_banking", "vgi_bench")
 
 #: Share of questions that may share one correct-answer letter before the score
 #: stops measuring knowledge. Four options, so chance is 0.25; anything past
@@ -294,8 +296,10 @@ def parse_openbench_log(
 #: chance — an API or harness failure, not the agent losing. ``max_steps`` is
 #: deliberately absent: an agent that loops until the step cap has genuinely
 #: failed the task, and OpenRouter scores that 0 rather than discarding it.
+#: ``infrastructure_error`` is tau3's simulation that tau2 gave up on; airline
+#: never ends that way.
 TAU2_ERROR_TERMINATIONS = frozenset(
-    {"too_many_errors", "agent_error", "user_error"}
+    {"too_many_errors", "agent_error", "user_error", "infrastructure_error"}
 )
 
 
@@ -441,6 +445,12 @@ def _agent_turns(turns: list[dict[str, Any]]) -> AgentTurns:
     )
 
 
+def _task_index(task_id: str) -> int | None:
+    """Returns the number in a tau2 task id, ``7`` or ``task_007``."""
+    digits = task_id.removeprefix("task_")
+    return int(digits) if digits.isdigit() else None
+
+
 def parse_tau2_log(
     log: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -497,9 +507,9 @@ def parse_tau2_log(
         task_id = str(sim.get("task_id"))
         rows.append(
             {
-                # Airline task ids number the domain's tasks from 0; a split
-                # runs them in its own order.
-                "prompt_index": int(task_id) if task_id.isdigit() else None,
+                # Airline task ids number the domain's tasks from 0, and
+                # banking's are task_<n>; a split runs them in its own order.
+                "prompt_index": _task_index(task_id),
                 "repeat_index": sim.get("trial"),
                 "task_id": sim.get("task_id"),
                 "trial": sim.get("trial"),
@@ -632,7 +642,9 @@ def format_score_line(dataset: str, summary: dict[str, Any]) -> str:
 # documents. Key names are kept identical so downstream consumers (the workflow
 # job summary, collect_scores) cannot tell the difference.
 
-#: Mirrors ``eval_common.MAX_ERROR_RATE``.
+#: The error budget when ``EVAL_MAX_ERROR_RATE`` is unset. This eval runs its
+#: own harness, with its own error rules, so it keeps a looser default than
+#: eval_common's 0.
 DEFAULT_MAX_ERROR_RATE = 0.10
 
 
@@ -801,8 +813,9 @@ def _enforce_error_budget(summary: dict[str, Any]) -> None:
     """Exits nonzero when too many samples errored to trust the score.
 
     Mirrors :func:`eval_common.enforce_error_budget`, including the
-    ``EVAL_MAX_ERROR_RATE`` override, so an endpoint that rejects most requests
-    cannot report a passing-looking 0.0.
+    ``EVAL_MAX_ERROR_RATE`` override (0 fails on one error, 1 turns the check
+    off), so an endpoint that rejects most requests cannot report a
+    passing-looking 0.0.
 
     Requests the server rejected are held to the same budget. They score 0 in
     the accuracy, as the harness scores them, so they never reach ``errors``;
@@ -815,8 +828,10 @@ def _enforce_error_budget(summary: dict[str, Any]) -> None:
     budget = float(
         os.environ.get("EVAL_MAX_ERROR_RATE") or DEFAULT_MAX_ERROR_RATE
     )
-    if budget <= 0:
-        return
+    if not 0 <= budget <= 1:
+        raise ValueError(
+            f"EVAL_MAX_ERROR_RATE must be between 0 and 1, not {budget}."
+        )
     errors = summary.get("errors")
     if isinstance(errors, int) and errors / total > budget:
         print(

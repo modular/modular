@@ -140,7 +140,7 @@ def test_empty_conversation_with_tools_refuses_invalid_effort(
 ) -> None:
     encode = _chat(generic)
     for kwargs in (
-        {"reasoning_effort": "medium"},
+        {"reasoning_effort": "brutal"},
         {"reasoning_effort": "None"},
         {"reasoning_effort": " none "},
     ):
@@ -152,7 +152,7 @@ def test_empty_conversation_with_tools_refuses_invalid_effort(
             None,
             True,
             {
-                "reasoning_effort": "medium",
+                "reasoning_effort": "brutal",
                 "response_format": {"type": "object"},
             },
         )

@@ -714,12 +714,14 @@ fn engine() -> EngineConfig {
             enable_variable_logits: false,
             enable_penalties: false,
             enable_min_tokens: false,
+            label_scores: false,
         },
         speculative: None,
         prefill_context_parallel: None,
         prefix_caching: true,
         step_limits: None,
         pipeline_partition: None,
+        watermark: None,
     }
 }
 
@@ -979,11 +981,14 @@ fn overlap_serves_a_speculative_artifact_whose_draft_samples() {
 
 /// The KV memory plan counts one widest step of a sampled draft's
 /// distributions, on the device they live on, beside the forward's own:
-/// the step in flight's, which the step behind it reads.
+/// the step in flight's, which the step behind it reads. It counts a
+/// watermark's state once per seat, since each seated request can hold the
+/// copy of a different step, the last one that ran it.
 #[test]
-fn the_memory_plan_counts_one_widest_step_of_draft_distributions() {
-    assert_eq!(draft_probs_layout(&spec_plan(false), 3), Ok(Vec::new()));
-    let layouts = draft_probs_layout(&spec_plan(true), 3).expect("a layout this path carries");
+fn the_memory_plan_counts_draft_distributions_once_and_watermark_state_per_seat() {
+    assert_eq!(carried_layouts(&spec_plan(false), 3), Ok(Vec::new()));
+    let plan = spec_plan(true);
+    let layouts = carried_layouts(&plan, 3).expect("a layout this path carries");
     let [layout] = layouts.as_slice() else {
         panic!("one store of a sampled draft's distributions: {layouts:?}");
     };
@@ -991,13 +996,31 @@ fn the_memory_plan_counts_one_widest_step_of_draft_distributions() {
     // `spec_plan` declares [batch_size, k, 32] float32, batch_size at most 64.
     assert_eq!(
         layout,
-        DraftProbsLayout {
+        CarriedLayout {
+            carry: Carry::DraftProbs,
+            slot: (plan.inputs.iter())
+                .position(|slot| slot.field == Field::DraftProbs)
+                .expect("the draft distributions input"),
             row_bytes: 3 * 32 * 4,
             max_rows: 64,
             device: 0,
         }
     );
     assert_eq!(layout.max_bytes(), 64 * 3 * 32 * 4);
+    let state = CarriedLayout {
+        carry: Carry::Watermark,
+        row_bytes: 8 * 4,
+        ..layout
+    };
+    let mut ledger = Ledger::new(1);
+    claim_held_carried(&mut ledger, &[layout, state], 5);
+    let claimed: Vec<_> = (ledger.claims().iter())
+        .map(|claim| (claim.device, claim.bytes))
+        .collect();
+    assert_eq!(
+        claimed,
+        [(Some(0), 64 * 3 * 32 * 4), (Some(0), 5 * 64 * 8 * 4)]
+    );
 }
 
 /// The feed reads the step in flight's three outputs as the helper
@@ -1009,42 +1032,31 @@ fn a_feed_refuses_outputs_the_helper_does_not_declare() {
         plan_with_outputs(
             false,
             false,
-            Some(&outputs(accepted, tokens_device, "int64", drafts)),
+            Some(&outputs(accepted, tokens_device, "int32", drafts)),
         )
     };
     let rows = || serde_json::json!(["batch_size", "k"]);
-    for data_parallel in [false, true] {
-        assert_eq!(
-            check_feed_sources(&plan("int64", "gpu:0", &rows()), data_parallel),
-            Ok(false)
-        );
-        let narrow = check_feed_sources(&plan("int32", "gpu:0", &rows()), data_parallel)
-            .expect_err("the helper reads int64 accepted counts");
-        assert!(narrow.contains("num_accepted"), "{narrow}");
-        let elsewhere = check_feed_sources(&plan("int64", "gpu:1", &rows()), data_parallel)
-            .expect_err("the helper reads device 0");
-        assert!(elsewhere.contains("next_tokens"), "{elsewhere}");
-        let flat = check_feed_sources(
-            &plan("int64", "gpu:0", &serde_json::json!(["n"])),
-            data_parallel,
-        )
+    assert_eq!(check_feed_sources(&plan("int64", "gpu:0", &rows())), Ok(()));
+    let narrow = check_feed_sources(&plan("int32", "gpu:0", &rows()))
+        .expect_err("the helper reads int64 accepted counts");
+    assert!(narrow.contains("num_accepted"), "{narrow}");
+    let elsewhere = check_feed_sources(&plan("int64", "gpu:1", &rows()))
+        .expect_err("the helper reads device 0");
+    assert!(elsewhere.contains("next_tokens"), "{elsewhere}");
+    let flat = check_feed_sources(&plan("int64", "gpu:0", &serde_json::json!(["n"])))
         .expect_err("the helper reads a row of drafts");
-        assert!(flat.contains("rank-2"), "{flat}");
-        let unrecorded = check_feed_sources(&spec_plan(false), data_parallel)
-            .expect_err("a graph that records no outputs cannot be checked");
-        assert!(unrecorded.contains("num_accepted"), "{unrecorded}");
-    }
-    // Only the data-parallel build has an int32-draft variant, which
-    // widens the drafts itself.
-    let int32_drafts = plan_with_outputs(
+    assert!(flat.contains("rank-2"), "{flat}");
+    let unrecorded = check_feed_sources(&spec_plan(false))
+        .expect_err("a graph that records no outputs cannot be checked");
+    assert!(unrecorded.contains("num_accepted"), "{unrecorded}");
+    // Draft tokens leave the graph as int32; an int64 graph is refused.
+    let int64_drafts = plan_with_outputs(
         false,
         false,
-        Some(&outputs("int64", "gpu:0", "int32", &rows())),
+        Some(&outputs("int64", "gpu:0", "int64", &rows())),
     );
-    assert_eq!(check_feed_sources(&int32_drafts, true), Ok(true));
-    let tp = check_feed_sources(&int32_drafts, false)
-        .expect_err("the tensor-parallel build reads int64 drafts");
-    assert!(tp.contains("next_draft_tokens"), "{tp}");
+    let refused = check_feed_sources(&int64_drafts).expect_err("the helper reads int32 drafts");
+    assert!(refused.contains("next_draft_tokens"), "{refused}");
 }
 
 /// A fused speculative graph's three outputs: the accepted counts at
@@ -1060,7 +1072,7 @@ fn outputs(
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             {"name": "num_accepted", "dtype": accepted,
                 "shape": ["batch_size"], "device": "gpu:0"},
-            {"name": "next_tokens", "dtype": "int64",
+            {"name": "next_tokens", "dtype": "int32",
                 "shape": ["batch_size"], "device": tokens_device},
             {"name": "next_draft_tokens", "dtype": drafts,
                 "shape": shape, "device": "gpu:0"}
@@ -1224,7 +1236,7 @@ fn a_data_parallel_decoder_takes_the_dp_feed_of_its_replica_split() {
         }),
         ..engine()
     };
-    let feed = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, true, "int64"), 4)
+    let feed = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, true, "int32"), 4)
         .expect("an even split that takes its row bounds");
     assert_eq!(feed, SpecFeed::artifact(2 + 4, 2, false));
     assert_eq!(check_destinations(&feed, Some(2 + 4)), Ok(()));
@@ -1239,10 +1251,10 @@ fn a_data_parallel_decoder_takes_the_dp_feed_of_its_replica_split() {
     spec_feed_geometry(&config(4), &data_parallel_plan(4, 4, true, "int32"), 4)
         .expect("the helper reads int32 drafts");
 
-    let unsplit = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, false, "int64"), 4)
+    let unsplit = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, false, "int32"), 4)
         .expect_err("no row bounds to slice by");
     assert!(unsplit.contains("replica row bounds"), "{unsplit}");
-    let uneven = spec_feed_geometry(&config(3), &data_parallel_plan(4, 3, true, "int64"), 4)
+    let uneven = spec_feed_geometry(&config(3), &data_parallel_plan(4, 3, true, "int32"), 4)
         .expect_err("three replicas over four devices");
     assert!(uneven.contains("evenly"), "{uneven}");
 }
@@ -1389,8 +1401,8 @@ fn the_feed_is_the_same_over_mha_mla_and_hybrid_trees() {
     let outputs: engine_batch::Node = serde_json::from_value(json!([
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             input("num_accepted", "int64", json!(["batch_size"]), "gpu:0"),
-            input("next_tokens", "int64", json!(["batch_size"]), "gpu:0"),
-            input("next_draft_tokens", "int64", json!(["batch_size", "k"]), "gpu:0"),
+            input("next_tokens", "int32", json!(["batch_size"]), "gpu:0"),
+            input("next_draft_tokens", "int32", json!(["batch_size", "k"]), "gpu:0"),
         ]}
     ]))
     .expect("the decoder's outputs");
@@ -1431,8 +1443,8 @@ fn the_offered_count_and_the_feed_agree_on_the_scores_view() {
     let outputs: engine_batch::Node = serde_json::from_value(json!([
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             input("num_accepted", "int64", json!(["batch_size"]), "gpu:0"),
-            input("next_tokens", "int64", json!(["batch_size"]), "gpu:0"),
-            input("next_draft_tokens", "int64", json!(["batch_size", "k"]), "gpu:0"),
+            input("next_tokens", "int32", json!(["batch_size"]), "gpu:0"),
+            input("next_draft_tokens", "int32", json!(["batch_size", "k"]), "gpu:0"),
         ]}
     ]))
     .expect("the decoder's outputs");
@@ -1616,8 +1628,8 @@ fn fed_plan(positions: bool) -> DecoderPlan {
     let outputs: engine_batch::Node = serde_json::from_value(serde_json::json!([
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             {"name": "num_accepted", "dtype": "int64", "shape": ["batch_size"], "device": "gpu:0"},
-            {"name": "next_tokens", "dtype": "int64", "shape": ["batch_size"], "device": "gpu:0"},
-            {"name": "next_draft_tokens", "dtype": "int64", "shape": ["batch_size", "k"],
+            {"name": "next_tokens", "dtype": "int32", "shape": ["batch_size"], "device": "gpu:0"},
+            {"name": "next_draft_tokens", "dtype": "int32", "shape": ["batch_size", "k"],
              "device": "gpu:0"}
         ]}
     ]))
@@ -1726,9 +1738,9 @@ fn per_row_feed_artifact(test: &str) -> (PathBuf, PipelineArtifact, DecoderPlan)
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             {"name": "num_accepted", "dtype": "int64", "shape": ["batch_size"],
              "device": "gpu:0"},
-            {"name": "next_tokens", "dtype": "int64", "shape": ["batch_size"],
+            {"name": "next_tokens", "dtype": "int32", "shape": ["batch_size"],
              "device": "gpu:0"},
-            {"name": "next_draft_tokens", "dtype": "int64", "shape": ["batch_size", "k"],
+            {"name": "next_draft_tokens", "dtype": "int32", "shape": ["batch_size", "k"],
              "device": "gpu:0"},
             {"name": "next_draft_scores", "dtype": "float32", "shape": ["batch_size", "k"],
              "device": "gpu:0"},
@@ -3383,4 +3395,72 @@ fn hisparse_hot_pages_come_from_the_hot_table() {
     )
     .expect_err("a mirror without tables");
     assert!(untabled.contains("takes no HiSparse tables"), "{untabled}");
+}
+
+/// A binomial-only flag is refused unless the artifact records the binomial
+/// profile, as `--watermark-thinking-enabled` is without any profile: either
+/// would otherwise boot and serve every request unmarked.
+#[test]
+fn binomial_flags_need_the_binomial_profile() {
+    use engine_batch::{Binding, Device, Dim, Field, Kind, Slot};
+    use engine_core::watermark::{
+        WatermarkProfileId,
+        binomial::{CAPACITY_DIM, Dims, Mode, Settings},
+    };
+
+    let config = |mode, delta, thinking_enabled| WatermarkConfig {
+        thinking_enabled,
+        binomial: Settings::new(mode, delta, !thinking_enabled).unwrap(),
+    };
+    // A binomial layout: per-step words and the carried state, one replica.
+    let width = i64::try_from(
+        Dims {
+            window: 4,
+            capacity: 4096,
+        }
+        .slot_words(),
+    )
+    .unwrap();
+    let mut slots: Vec<Slot> = [("binomial_words", "uint64"), ("state", "int32")]
+        .into_iter()
+        .map(|(name, dtype)| Slot {
+            path: format!("watermark.{name}.0"),
+            group: "watermark".into(),
+            group_path: "watermark".into(),
+            kind: Kind::Watermark,
+            field: Field::WatermarkInput,
+            name: name.into(),
+            index: vec![0],
+            device: Device::Gpu(0),
+            dtype: dtype.into(),
+            binding: Binding::Persistent,
+            max_shape: None,
+        })
+        .collect();
+    let shapes = vec![
+        vec![Dim::Symbolic("rows".into()), Dim::Static(8)],
+        vec![Dim::Symbolic("rows".into()), Dim::Static(width)],
+    ];
+    let dims = [("rows".to_owned(), 4), (CAPACITY_DIM.to_owned(), 4096)].into();
+    let binomial = WatermarkLayout::from_inputs(
+        &mut slots,
+        &shapes,
+        &dims,
+        1,
+        1,
+        Some(WatermarkProfileId::Binomial),
+    )
+    .unwrap()
+    .unwrap();
+
+    let defaults = config(Mode::PerRequest, 0.0, false);
+    assert!(check_watermark_flags(&defaults, None).is_ok());
+    let enforced = config(Mode::EnforceAll, 2.0, true);
+    assert!(check_watermark_flags(&enforced, Some(&binomial)).is_ok());
+    let why = check_watermark_flags(&config(Mode::EnforceAll, 2.0, false), None).unwrap_err();
+    assert!(why.contains("--watermark-mode"), "{why}");
+    let why = check_watermark_flags(&config(Mode::PerRequest, 0.5, false), None).unwrap_err();
+    assert!(why.contains("--watermark-delta"), "{why}");
+    let why = check_watermark_flags(&config(Mode::PerRequest, 0.0, true), None).unwrap_err();
+    assert!(why.contains("--watermark-thinking-enabled"), "{why}");
 }

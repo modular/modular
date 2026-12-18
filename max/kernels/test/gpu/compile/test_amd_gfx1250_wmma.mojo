@@ -539,7 +539,7 @@ def _check_combo[
     var label = String(t"{opcode} with a_reuse={a_reuse}, b_reuse={b_reuse}")
 
     var ir = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind="llvm"
+        kernel, target=MI455X_TARGET, emission_kind=.llvm
     ]().asm
     assert_true(
         intrinsic_name in ir,
@@ -547,7 +547,7 @@ def _check_combo[
     )
 
     var asm = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind="asm"
+        kernel, target=MI455X_TARGET, emission_kind=.asm
     ]().asm
     var count = asm.count(opcode)
     assert_true(
@@ -849,7 +849,7 @@ def _check_scale_combo[
     )
 
     var ir = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind="llvm"
+        kernel, target=MI455X_TARGET, emission_kind=.llvm
     ]().asm
     assert_true(
         intrinsic_name in ir,
@@ -857,7 +857,7 @@ def _check_scale_combo[
     )
 
     var asm = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind="asm"
+        kernel, target=MI455X_TARGET, emission_kind=.asm
     ]().asm
     var count = asm.count(opcode)
     assert_true(
@@ -1092,7 +1092,7 @@ def test_generic_mma_lowers_to_wmma() raises:
     comptime ASM_OPCODE = "v_wmma_f32_16x16x32_bf16"
 
     var ir = _compile_code[
-        _mma_kernel, target=MI455X_TARGET, emission_kind="llvm"
+        _mma_kernel, target=MI455X_TARGET, emission_kind=.llvm
     ]().asm
     assert_true(
         INTRINSIC_NAME in ir,
@@ -1100,7 +1100,7 @@ def test_generic_mma_lowers_to_wmma() raises:
     )
 
     var asm = _compile_code[
-        _mma_kernel, target=MI455X_TARGET, emission_kind="asm"
+        _mma_kernel, target=MI455X_TARGET, emission_kind=.asm
     ]().asm
     assert_true(
         asm.count(ASM_OPCODE) == 1,

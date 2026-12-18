@@ -33,10 +33,10 @@ from max.driver import (
 from max.engine import InferenceSession, Model
 from max.graph.weights import SafetensorWeights
 from max.nn import Module
-from max.pipelines.architectures.gemma4.weight_adapters import (
+from max.pipelines.architectures.gemma4_modulev3.model import Gemma4Model
+from max.pipelines.architectures.gemma4_modulev3.weight_adapters import (
     GEMMA4_WEIGHT_RULES,
 )
-from max.pipelines.architectures.gemma4_modulev3.model import Gemma4Model
 from max.pipelines.architectures.granite_modulev3 import granite_modulev3_arch
 from max.pipelines.architectures.llama3_modulev3.model import Llama3Model
 from max.pipelines.architectures.llama3_modulev3.weight_adapters import (

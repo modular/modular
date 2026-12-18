@@ -1256,7 +1256,7 @@ def _batched_matmul_gpu_impl[
 
     comptime use_A100_kernels = (
         ctx.target.is_nvidia_gpu()
-        and ctx.default_device_info.compute >= A100.compute
+        and ctx.default_device_info.compute >= A100.gpu_info().compute
     )
 
     comptime if has_static_NK and use_A100_kernels and multistage_gemm_cond:
@@ -2787,7 +2787,7 @@ def _batched_matmul_dynamic_scaled_fp8_impl[
     """
     comptime assert (
         _is_sm10x_gpu(ctx.default_device_info)
-        or ctx.default_device_info == H100
+        or ctx.default_device_info == H100.gpu_info()
         or ctx.target.is_amd_gpu()
     ), "Only support SM100, SM90, or AMD GPUs"
     comptime assert (
@@ -2837,7 +2837,7 @@ def _batched_matmul_dynamic_scaled_fp8_impl[
         return 1
 
     elif (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
         and type_of(c).static_shape[2] > 0
         and type_of(a).static_shape[2] > 0
     ):

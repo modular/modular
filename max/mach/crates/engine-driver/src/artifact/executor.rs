@@ -629,7 +629,7 @@ impl ModelExecutor {
                 // that verifies them; a step that waits for its masks keeps
                 // them once it finishes.
                 if launched.finished() {
-                    let probs = launched.take_next_draft_probs();
+                    let probs = launched.take_carried();
                     forward.spec.keep_launched(rt, &batch, probs);
                 }
                 launched
@@ -1384,7 +1384,7 @@ impl engine_core::Executor for ModelExecutor {
             (Tokens::Speculative(spec), Some(steps)) => {
                 (chained.chain).finish(rt, launched, Outputs::Fused(&steps.outputs), None)?;
                 let probs = (ChainStep::of_mut(launched))
-                    .map(ChainStep::take_next_draft_probs)
+                    .map(ChainStep::take_carried)
                     .unwrap_or_default();
                 spec.keep_launched(rt, &launched.batch, probs);
                 Ok(())
@@ -1564,18 +1564,18 @@ pub(crate) mod tests {
         }
         let captured = executor.graph_captured_count();
         assert_eq!(captured > 0, hit);
-        for (name, id, n) in [
-            ("output0", 91000, 2),
-            ("output1", 91001, 2),
-            ("output2", 91002, 14),
+        for (name, id, n, dtype) in [
+            ("output0", 91000, 2, Dtype::Int64),
+            ("output1", 91001, 2, Dtype::Int32),
+            ("output2", 91002, 14, Dtype::Int32),
         ] {
             rt.set_map_lookup(name, id);
             rt.set_tensor_meta(
                 id,
                 FakeTensorMeta {
-                    dtype: Dtype::Int64,
+                    dtype,
                     num_elements: n,
-                    data: vec![0; n * 8],
+                    data: vec![0; n * dtype.size_bytes()],
                 },
             );
         }
@@ -1652,18 +1652,18 @@ pub(crate) mod tests {
         let vision = Vision::fake(Box::new(NoVisionMisses), weights("settle-encoder"), 64);
         let cache = Arc::clone(vision.cache());
         let mut executor = ModelExecutor::new(model, Some(vision), inputs, None, kv.clone(), false);
-        for (name, id, n) in [
-            ("output0", 91000, 2),
-            ("output1", 91001, 2),
-            ("output2", 91002, 14),
+        for (name, id, n, dtype) in [
+            ("output0", 91000, 2, Dtype::Int64),
+            ("output1", 91001, 2, Dtype::Int32),
+            ("output2", 91002, 14, Dtype::Int32),
         ] {
             rt.set_map_lookup(name, id);
             rt.set_tensor_meta(
                 id,
                 FakeTensorMeta {
-                    dtype: Dtype::Int64,
+                    dtype,
                     num_elements: n,
-                    data: vec![0; n * 8],
+                    data: vec![0; n * dtype.size_bytes()],
                 },
             );
         }
@@ -2147,21 +2147,32 @@ pub(crate) mod tests {
         ]
     }
 
-    /// The graph's outputs for a step: each row's accepted draft count, its
-    /// next token, and the drafts it proposes, row after row.
+    /// The graph's outputs for a step: each row's accepted draft count (int64),
+    /// its next token and the drafts it proposes (int32), row after row.
     fn serve_spec(rt: &FakeBridge, accepted: &[i64], tokens: &[i64], drafts: &[i64]) {
-        for (name, id, values) in [
-            ("output0", 9_100, accepted),
-            ("output1", 9_101, tokens),
-            ("output2", 9_102, drafts),
+        let int32 = |values: &[i64]| -> Vec<u8> {
+            (values.iter())
+                .flat_map(|v| i32::try_from(*v).expect("an i32 token").to_ne_bytes())
+                .collect()
+        };
+        for (name, id, dtype, num_elements, data) in [
+            (
+                "output0",
+                9_100,
+                Dtype::Int64,
+                accepted.len(),
+                accepted.iter().flat_map(|v| v.to_ne_bytes()).collect(),
+            ),
+            ("output1", 9_101, Dtype::Int32, tokens.len(), int32(tokens)),
+            ("output2", 9_102, Dtype::Int32, drafts.len(), int32(drafts)),
         ] {
             rt.set_map_lookup(name, id);
             rt.set_tensor_meta(
                 id,
                 FakeTensorMeta {
-                    dtype: Dtype::Int64,
-                    num_elements: values.len(),
-                    data: values.iter().flat_map(|v| v.to_ne_bytes()).collect(),
+                    dtype,
+                    num_elements,
+                    data,
                 },
             );
         }
@@ -2230,24 +2241,24 @@ pub(crate) mod tests {
             rt,
             "output1",
             9002,
-            Dtype::Int64,
+            Dtype::Int32,
             vec![rows_i64],
-            i64s(
+            i32s(
                 &(0..rows)
-                    .map(|row| 100 + i64::try_from(row).expect("row fits"))
+                    .map(|row| 100 + i32::try_from(row).expect("row fits"))
                     .collect::<Vec<_>>(),
             ),
         );
-        let drafts: Vec<i64> = (0..rows * width)
-            .map(|i| i64::try_from(i).expect("draft fits"))
+        let drafts: Vec<i32> = (0..rows * width)
+            .map(|i| i32::try_from(i).expect("draft fits"))
             .collect();
         script(
             rt,
             "output2",
             9003,
-            Dtype::Int64,
+            Dtype::Int32,
             vec![rows_i64, width_i64],
-            i64s(&drafts),
+            i32s(&drafts),
         );
         let scores: Vec<f32> = (0..rows)
             .flat_map(|row| {
@@ -2419,9 +2430,11 @@ pub(crate) mod tests {
         rt.set_tensor_meta(
             TOKENS,
             FakeTensorMeta {
-                dtype: Dtype::Int64,
+                dtype: Dtype::Int32,
                 num_elements: tokens.len(),
-                data: tokens.iter().flat_map(|t| t.to_ne_bytes()).collect(),
+                data: (tokens.iter())
+                    .flat_map(|t| i32::try_from(*t).expect("an i32 token").to_ne_bytes())
+                    .collect(),
             },
         );
     }
@@ -3780,8 +3793,8 @@ pub(crate) mod tests {
         };
         for (name, id, dtype, data) in [
             ("output0", base, Dtype::Int64, i64s(accepted)),
-            ("output1", base + 1, Dtype::Int64, i64s(tokens)),
-            ("output2", base + 2, Dtype::Int64, i64s(drafts)),
+            ("output1", base + 1, Dtype::Int32, i32s(tokens)),
+            ("output2", base + 2, Dtype::Int32, i32s(drafts)),
             (
                 "output3",
                 base + 3,

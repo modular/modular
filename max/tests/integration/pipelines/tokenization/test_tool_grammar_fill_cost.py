@@ -48,7 +48,9 @@ from _grammar_fill_harness import (
 )
 from _grammar_harness import MARKERS
 from max import _xgrammar as xgr
-from max.pipelines.architectures.gemma4.tool_parser import Gemma4ToolParser
+from max.pipelines.architectures.gemma4_modulev3.tool_parser import (
+    Gemma4ToolParser,
+)
 from max.pipelines.architectures.glm5_1_modulev3.tool_parser import (
     GlmToolParser,
 )

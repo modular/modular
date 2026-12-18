@@ -496,14 +496,10 @@ Elaborator::getConcreteFunction(ImplNode *parent, Location loc,
   // If this doesn't reference anything in the existing module, then it must
   // refer to a concrete function in the new module.
   if (!gen) {
-    ImplNode *implNode = concreteNodes.read([name](auto &insts) -> ImplNode * {
-      auto iter = insts.find(name);
-      return iter == insts.end() ? nullptr : iter->second;
-    });
-    if (!implNode) {
-      return ErrorTree(loc, "no concrete function for symbol '@" +
-                                name.getValue().str() + "'");
-    }
+    ErrorTreeOr<ImplNode *> found = lookupConcreteFunctionNode(loc, name);
+    if (found.isError())
+      return found.takeError();
+    ImplNode *implNode = found.takeValue();
     // A generator instance is registered under its concrete name before it
     // has elaborated (or failed), so it must go through the same
     // readiness/error protocol as a call by generator name. Only an instance
@@ -537,6 +533,96 @@ Elaborator::concretizeCallee(ImplNode *parent, ParamNode *node, Location loc) {
     return ErrorTree(loc, "failed to elaborate callee function");
   }
   return node->getFirstConcreteFunc();
+}
+
+ErrorTreeOr<ImplNode *>
+Elaborator::lookupConcreteFunctionNode(Location loc, StringAttr name) {
+  ImplNode *implNode = concreteNodes.read([name](auto &insts) -> ImplNode * {
+    auto iter = insts.find(name);
+    return iter == insts.end() ? nullptr : iter->second;
+  });
+  if (!implNode)
+    return ErrorTree(loc, "no concrete function for symbol '@" +
+                              name.getValue().str() + "'");
+  return implNode;
+}
+
+ErrorTree Elaborator::getMaxDepthError(ParamNode *node) {
+  return ErrorTree(node->gen.getLoc(),
+                   "elaborator expansion is " + Twine(config.maxDepth + 1) +
+                       " levels deep - infinite recursion?");
+}
+
+//===----------------------------------------------------------------------===//
+// Elaborator::getConcreteFunctionReference
+//===----------------------------------------------------------------------===//
+
+/// Wrap a concrete function lookup as a reference to the function, keeping its
+/// error and its "not ready yet" result.
+static ErrorTreeOr<FuncSymbolGenerator>
+toFunctionReference(ErrorTreeOr<FuncOp> func) {
+  if (func.isError())
+    return func.takeError();
+  if (!*func)
+    return FuncSymbolGenerator();
+  return FuncSymbolGenerator::get(func.takeValue());
+}
+
+void Elaborator::addNonblockingDependency(ImplNode *parent, Location loc,
+                                          ParamNode *node) {
+  assert(parent->numDependencies >= 1 && "impossible for impl to be done");
+  parent->dependencies.emplace_back(loc, node);
+  callInstantiationGraph.modify(
+      [&](auto &map) { map[node][parent->parent].push_back(loc); });
+  if (node->state.addWaiter()) {
+    ++parent->numDependencies;
+    node->andThenAsync([this, parent] { completeImplNodeProcessing(parent); });
+  }
+}
+
+ErrorTreeOr<FuncSymbolGenerator>
+Elaborator::getConcreteFunctionReference(ImplNode *parent, Location loc,
+                                         FuncSymbolGenerator symbol) {
+  StringAttr name = cast<FlatSymbolRefAttr>(symbol.getSymbol()).getAttr();
+  ParamNode *node;
+  if (auto gen = oldSymTab.lookup<GeneratorOpInterface>(name)) {
+    // A function value can name a deeper instance of its own generator, as a
+    // call can, so it is subject to the same depth limit.
+    if (parent->parent->depth > config.maxDepth)
+      return getMaxDepthError(parent->parent);
+    auto vals =
+        ParameterExprArrayAttr::get(loc.getContext(), symbol.getParamValues());
+    node = getOrCreateNode(vals, gen, parent->parent->depth + 1);
+  } else {
+    // A concrete name refers to an instance that may still be elaborating,
+    // unless it has no expansion node and is already a concrete function.
+    ErrorTreeOr<ImplNode *> found = lookupConcreteFunctionNode(loc, name);
+    if (found.isError())
+      return found.takeError();
+    ImplNode *implNode = found.takeValue();
+    if (!implNode->parent)
+      return FuncSymbolGenerator::get(cast<FuncOp>(implNode->inst));
+    node = implNode->parent;
+  }
+
+  // Dispatch the elaboration but do not wait on it.
+  ElaborationState result =
+      specializeGenerator(parent, node, loc, /*addWaiter=*/false);
+  if (result.shouldSkipNode()) {
+    addNonblockingDependency(parent, loc, node);
+    return FuncSymbolGenerator::getParamLess(
+        FlatSymbolRefAttr::get(node->getMangledName()),
+        symbol.getInstantiatedType(), {});
+  }
+
+  // The callee is already done. Report its failure as a call does, so the
+  // error is the same whichever of the two finished first.
+  ErrorTreeOr<ImplNode *> concrete = node->getFirstConcreteNode();
+  if (concrete.isError())
+    return getCallExpansionError(loc, node, concrete.takeError());
+  if (result.isError())
+    return ErrorTree(loc, "failed to elaborate callee function");
+  return FuncSymbolGenerator::get(cast<FuncOp>(concrete.takeValue()->inst));
 }
 
 ErrorTreeOr<StructInstanceOp>
@@ -576,16 +662,7 @@ Elaborator::getConcreteStructTypeReference(ImplNode *parent, Location loc,
   if (result.shouldSkipNode()) {
     // The callee node is not done yet, but we just need to track the dependency
     // and move on.
-    assert(parent->numDependencies >= 1 && "impossible for impl to be done");
-    parent->dependencies.emplace_back(loc, calleeNode);
-    callInstantiationGraph.modify(
-        [&](auto &map) { map[calleeNode][parent->parent].push_back(loc); });
-
-    if (calleeNode->state.addWaiter()) {
-      ++parent->numDependencies;
-      calleeNode->andThenAsync(
-          [this, parent] { completeImplNodeProcessing(parent); });
-    }
+    addNonblockingDependency(parent, loc, calleeNode);
   } else if (result.isError()) {
     return ErrorTree(gen.getLoc(), "struct type instantiation failed");
   }
@@ -595,9 +672,9 @@ Elaborator::getConcreteStructTypeReference(ImplNode *parent, Location loc,
       genref.getType());
 }
 
-ErrorTreeOr<Attribute> Elaborator::concretizeSymbolsWithin(Attribute value,
-                                                           ImplNode *parent,
-                                                           Location loc) {
+ErrorTreeOr<Attribute>
+Elaborator::concretizeSymbolsWithin(Attribute value, ImplNode *parent,
+                                    Location loc, bool waitForFunctions) {
   mlir::AttrTypeReplacer replacer;
   std::optional<ErrorTree> error;
   replacer.addReplacement(
@@ -607,16 +684,17 @@ ErrorTreeOr<Attribute> Elaborator::concretizeSymbolsWithin(Attribute value,
         auto symbol = FuncSymbolGenerator::dynCast(gen);
         if (!symbol || !symbol.isFullyBound())
           return std::nullopt;
-        ErrorTreeOr<FuncOp> func = getConcreteFunction(parent, loc, symbol);
-        if (func.isError()) {
-          error = func.takeError();
+        ErrorTreeOr<FuncSymbolGenerator> ref =
+            waitForFunctions
+                ? toFunctionReference(getConcreteFunction(parent, loc, symbol))
+                : getConcreteFunctionReference(parent, loc, symbol);
+        if (ref.isError()) {
+          error = ref.takeError();
           return std::make_pair(Attribute(gen), WalkResult::interrupt());
         }
-        if (!*func)
+        if (!*ref)
           return std::make_pair(Attribute(gen), WalkResult::interrupt());
-        return std::make_pair(
-            Attribute(FuncSymbolGenerator::get(func.takeValue())),
-            WalkResult::skip());
+        return std::make_pair(Attribute(ref.takeValue()), WalkResult::skip());
       });
   if (Attribute result = replacer.replace(value))
     return result;
@@ -654,9 +732,12 @@ ElaborationState Elaborator::processParamConstantOp(ImplNode *parent, OpT op) {
   auto value = cast<TypedAttr>(attr);
 
   // Root elaboration at the constant value and concretize any generator
-  // references inside it. Multi-versioning is disallowed.
-  ErrorTreeOr<Attribute> concrete =
-      concretizeSymbolsWithin(value, parent, op.getLoc());
+  // references inside it. Multi-versioning is disallowed. The value only needs
+  // the names of the functions it references, so do not wait on them. This
+  // generator still completes only after they do, and interpreting it waits
+  // for its completion.
+  ErrorTreeOr<Attribute> concrete = concretizeSymbolsWithin(
+      value, parent, op.getLoc(), /*waitForFunctions=*/false);
   if (concrete.isError()) {
     parent->setToError(concrete.takeError());
     return ElaborationState::error();
@@ -706,10 +787,7 @@ Elaborator::instantiateGeneratorReference(
 
     // Check for excessive instantiation depth.
     if (parent->parent->depth > config.maxDepth) {
-      parent->setToError(ErrorTree(parent->parent->gen.getLoc(),
-                                   "elaborator expansion is " +
-                                       Twine(config.maxDepth + 1) +
-                                       " levels deep - infinite recursion?"));
+      parent->setToError(getMaxDepthError(parent->parent));
       return {ElaborationState::error(), nullptr};
     }
 
@@ -738,22 +816,24 @@ Elaborator::collectConcreteImplementations(Location loc, ImplNode *parent,
   // Get all valid implementations of the callee node.
   ErrorTreeOr<ImplNode *> concrete = calleeNode->getFirstConcreteNode();
   if (concrete.isError()) {
-    std::string str = printSimpleParamAttrValues(
-        calleeNode->gen.getInputParams(), calleeNode->inputParams,
-        options.elaborationErrorVerbose);
-
-    if (str.empty()) {
-      parent->setToError(
-          ErrorTree(loc, "call expansion failed", concrete.takeError()));
-    } else {
-      parent->setToError(ErrorTree(
-          loc, Twine("call expansion failed with parameter value(s): " + str),
-          concrete.takeError()));
-    }
+    parent->setToError(
+        getCallExpansionError(loc, calleeNode, concrete.takeError()));
     return failure();
   }
 
   return concrete.takeValue();
+}
+
+ErrorTree Elaborator::getCallExpansionError(Location loc, ParamNode *calleeNode,
+                                            ErrorTree cause) {
+  std::string str = printSimpleParamAttrValues(calleeNode->gen.getInputParams(),
+                                               calleeNode->inputParams,
+                                               options.elaborationErrorVerbose);
+  if (str.empty())
+    return ErrorTree(loc, "call expansion failed", std::move(cause));
+  return ErrorTree(
+      loc, Twine("call expansion failed with parameter value(s): " + str),
+      std::move(cause));
 }
 
 //===----------------------------------------------------------------------===//
@@ -833,17 +913,7 @@ Elaborator::processGeneratorUser(GeneratorUserOpInterface user,
   if (result.shouldSkipNode()) {
     // The callee node is not done yet, but `isBlocking` is false, which means
     // we just need to track the dependency and move on.
-    assert(parent->numDependencies >= 1 && "impossible for impl to be done");
-    parent->dependencies.emplace_back(user->getLoc(), calleeNode);
-    callInstantiationGraph.modify([&](auto &map) {
-      map[calleeNode][parent->parent].push_back(user->getLoc());
-    });
-
-    if (calleeNode->state.addWaiter()) {
-      ++parent->numDependencies;
-      calleeNode->andThenAsync(
-          [this, parent] { completeImplNodeProcessing(parent); });
-    }
+    addNonblockingDependency(parent, user->getLoc(), calleeNode);
     concreteSymName = calleeNode->getMangledName();
   } else {
     // This resolved to a direct function call.

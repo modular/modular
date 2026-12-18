@@ -32,6 +32,7 @@ from max.graph import TensorValue
 from max.nn.common_layers.lm_head import mask_padded_tail
 from max.nn.ep import init as ep_init
 from max.nn.outputs import ReturnHiddenStates
+from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.speculative._tensor_compat import (
     as_graph_values,
     as_tensors,
@@ -44,6 +45,7 @@ from max.pipelines.speculative.spec_adapters.target_adapter import (
 )
 from max.pipelines.speculative.spec_target import Verified
 from max.tensor import Tensor
+from max.tensor.sharding import DeviceMapping
 
 from .dflash import DFlashMiMoV2
 from .dflash.proposer import DFlashMiMoV2Proposer
@@ -130,6 +132,7 @@ class MiMoV2BlockTarget:
                 batch.verify_lengths,
                 batch.merged_live_ends,
                 batch.data_parallel_degree,
+                vision=self._vision(batch),
             )
             replica_logits = [
                 self._sampleable(logits) for logits in per_replica
@@ -144,6 +147,7 @@ class MiMoV2BlockTarget:
                 ep=ep,
                 verify_lengths=batch.verify_lengths,
                 merged_live_ends=batch.merged_live_ends,
+                vision=self._vision(batch),
             )
             logits = self._sampleable(joined.local_shards[0])
         n_devices = batch.n_devs
@@ -164,6 +168,24 @@ class MiMoV2BlockTarget:
         """``logits`` with the ids past the sampleable vocabulary masked."""
         return mask_padded_tail(
             logits, self.vocab_size, self.sampleable_vocab_size
+        )
+
+    def _vision(self, batch: _Batch) -> VisionInputs[Tensor] | None:
+        """The step's media rows and their positions, replicated.
+
+        Returns:
+            ``None`` when the graph takes no media rows.
+        """
+        if not batch.vision_embeddings:
+            return None
+        replicated = DeviceMapping.replicated(self.target.norm.weight.mesh)
+        return VisionInputs(
+            embeddings=Tensor.from_shard_values(
+                batch.vision_embeddings, replicated
+            ),
+            scatter_indices=Tensor.from_shard_values(
+                batch.vision_scatter_indices, replicated
+            ),
         )
 
 
@@ -222,6 +244,15 @@ def block_proposer(
     return proposer
 
 
+def _takes_vision_inputs(target_config: Any) -> bool:
+    """Returns whether the target takes image inputs.
+
+    It takes them only with a vision tower, as the registered decoder does,
+    so a text-only checkpoint's export keeps the text-only signature.
+    """
+    return target_config.vision_config is not None
+
+
 ADAPTER = TargetAdapter(
     primary_kv=FULL,
     verify=verify,
@@ -233,4 +264,5 @@ ADAPTER = TargetAdapter(
     # The per-row width read needs the merged-rows host marker to pin
     # merged_seq_len.
     merged_rows_marker_methods=frozenset({"dflash"}),
+    takes_vision_inputs=_takes_vision_inputs,
 )

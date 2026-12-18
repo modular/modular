@@ -229,6 +229,8 @@
 /max/tests/integration/serve/ @modular/max-serve
 /max/tests/integration/cascade_contract/ @modular/max-serve
 /max/tests/integration/tensor @modular/max-sdk
+/max/tests/integration/test_common/endpoint_behavior/ @modular/max-serve
+/max/tests/integration/test_common/endpoint_client/ @modular/max-serve
 /max/tests/integration/unorganized/sampling @modular/max-serve
 /max/tests/integration/xarch_warm/ @modular/max-sdk
 /max/tests/tests/benchmark/ @modular/max-sdk

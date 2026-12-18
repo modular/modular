@@ -76,7 +76,12 @@ from .glm5_next import (
 )
 from .layers.indexer import PooledIndexer, TailDeferral
 from .layers.indexer_inputs import KpoolTailReplayInputs
-from .layers.kda import KdaVerify, KimiDeltaAttention, verify_width_operand
+from .layers.kda import (
+    KdaVerify,
+    KimiDeltaAttention,
+    carries_prompt_row,
+    verify_width_operand,
+)
 from .layers.kda_replay import KdaReplayInputs
 from .layers.sparse_mla import Glm5NextSparseMLA
 from .state_cache import (
@@ -338,6 +343,7 @@ class Glm5NextSpecState:
         state: _StateInputs,
         num_draft_tokens: Dim,
         row_offsets: Tensor,
+        total_tokens: Sequence[Dim],
         mixed_step_split: Tensor | None = None,
     ) -> Iterator[None]:
         """Binds the target's state capture for the verify inside.
@@ -351,6 +357,10 @@ class Glm5NextSpecState:
             row_offsets: The verified window's offsets on the target's
                 mesh: the whole batch's on every device, or each replica's
                 own under data parallelism.
+            total_tokens: The window's token count on each device, which
+                decides with ``row_offsets`` whether the verify carries a
+                prompt row. Every KDA layer reads the one predicate: built
+                per layer, it would be host work on every prefill step.
             mixed_step_split: The step's host split record on the target's
                 mesh, which names a mixed verify's prompt rows; ``None`` for
                 none.
@@ -366,6 +376,14 @@ class Glm5NextSpecState:
             )
         self._start_verify(num_draft_tokens)
         assert self.verify_width is not None
+        prompt_row = [
+            carries_prompt_row(
+                self.verify_width.shape[0], total, offsets.shape[0] - 1
+            )
+            for total, offsets in zip(
+                total_tokens, row_offsets.local_shards, strict=True
+            )
+        ]
         ring_pool, ring_rows = state_leaf(
             list(state), VERIFY_RING_LEAF_ID, self.rows, head_sharded=True
         )
@@ -376,6 +394,7 @@ class Glm5NextSpecState:
             ring_rows=cast_per_device(ring_rows, DType.int32),
             verify_width=self.verify_width,
             captures=self.kda_captures,
+            carries_prompt_row=prompt_row,
             mixed_step_split=mixed_step_split,
         )
         tail = TailDeferral(

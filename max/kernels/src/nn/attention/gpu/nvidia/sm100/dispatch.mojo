@@ -1769,7 +1769,7 @@ def mha_sm100_dispatch[
         # The last-wave rule's 1Q/2Q ratio is measured at d64 on B200 only,
         # and `_visible_keys` is host-safe only for a mask with a known range.
         comptime one_q_tail_measured = (
-            ctx.default_device_info.compute == B200.compute
+            ctx.default_device_info.compute == B200.gpu_info().compute
             and config.depth == 64
             and (
                 MaskType.nonfull_sets[

@@ -72,6 +72,7 @@ pub mod verify_width;
 pub mod vision_compat;
 pub mod vision_embedding_cache;
 pub mod vision_plan;
+pub mod watermark;
 
 pub use async_exec::{
     ArenaCopy, AsyncExecToken, DeviceEventToken, DeviceFence, FenceState, HostCopy, HostPadToken,
@@ -157,4 +158,7 @@ pub use verify_cost::{
 pub use vision_embedding_cache::{
     CachedEmbedding, EmbeddingBytes, PinnedOutput, PinnedRows, VisionCacheLease,
     VisionEmbeddingCache,
+};
+pub use watermark::{
+    RowWatermark, WatermarkConfig, WatermarkProfile, WatermarkProfileId, WatermarkSession,
 };

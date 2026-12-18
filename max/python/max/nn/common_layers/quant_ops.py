@@ -1748,6 +1748,7 @@ def grouped_matmul_silu(
         scales_offset=offset,
         activation=activation,
         swiglu_limit=swiglu_limit,
+        expert_ids=expert_ids,
     )
     # An unquantized down weight takes the SwiGLU back in the activation
     # dtype, as DeepSeek-V3.2 does (``.type_as(x)``). The grouped matmul has
@@ -1946,16 +1947,19 @@ def grouped_silu(
     scales_offset: Tensor | None = None,
     activation: GatedActivation | None = None,
     swiglu_limit: float = 0.0,
+    expert_ids: Tensor | None = None,
 ) -> QuantAwareTensor:
     """SiLU-gate a grouped gate/up output.
 
     A non-zero ``swiglu_limit`` clamps the gate from above and the up
-    projection on both sides before the activation.
+    projection on both sides before the activation. An NVFP4 ``out_weight``
+    needs ``expert_ids``, since its input scales are read by expert id.
     """
     if activation is None and swiglu_limit:
         activation = GatedActivation("silu", limit=swiglu_limit)
     if isinstance(out_weight, NVFP4Tensor):
         assert quant_config is not None and scales_offset is not None
+        assert expert_ids is not None
         data, scales = fused_silu_quantized(
             x,
             expert_start_indices,
@@ -1964,6 +1968,7 @@ def grouped_silu(
             input_scales=out_weight.input_scale,
             scales_offsets=scales_offset,
             activation=activation,
+            expert_ids=expert_ids,
         )
         return NVFP4Activation(
             data=data.rebind_mapping(x.mapping),

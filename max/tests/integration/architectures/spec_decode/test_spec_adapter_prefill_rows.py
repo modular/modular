@@ -52,6 +52,7 @@ PREFILL_ROW_PAIRS = {
     ("MiMoV2ForCausalLM", "dflash"),
     ("LagunaForCausalLM_ModuleV3", "dflash"),
     ("HYV4VLForConditionalGeneration_ModuleV3", "dfly"),
+    ("HYV4FlashForConditionalGeneration_ModuleV3", "dfly"),
     ("LlamaForCausalLM", "eagle"),
     ("KimiK25ForConditionalGeneration", "dflash"),
     ("InklingForConditionalGeneration", "mtp"),
@@ -209,9 +210,9 @@ def test_a_glm_dcp_target_takes_prefill_rows(dcp: int, dp: int) -> None:
     [
         (8, -5.0, DType.float32, True, True),
         (4, -5.0, DType.float32, True, True),
-        (2, -5.0, DType.float32, True, False),
+        (2, -5.0, DType.float32, True, True),
         # Data parallelism: every head on one device.
-        (1, -5.0, DType.float32, True, False),
+        (1, -5.0, DType.float32, True, True),
         (8, -5.0, DType.float32, False, False),
         # The K-group verify, the only one with a mixed branch, serves the
         # bounded gate over a float32 pool only.
@@ -227,8 +228,8 @@ def test_glm_5_3_flash_takes_prefill_rows_where_the_sm100_prefill_runs(
     tcgen05: bool,
     takes: bool,
 ) -> None:
-    """Its KDA layers commit a prompt row on the SM100 prefill, which is built
-    for 8 and 16 heads a device: TP8 and TP4 of 64 heads, on tcgen05."""
+    """Its KDA layers commit a prompt row on the SM100 prefill at every head
+    count a device runs: TP8, TP4, TP2 and DP of 64 heads, on tcgen05."""
     monkeypatch.setattr(kimi_delta, "accelerator_api", lambda: "cuda")
     monkeypatch.setattr(kimi_delta, "has_blackwell_tcgen05", lambda: tcgen05)
     config = SimpleNamespace(

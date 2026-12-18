@@ -84,11 +84,47 @@ pub use v1::inference_engine_client;
 pub use v1::inference_engine_server;
 pub use v1::*;
 
+impl std::fmt::Debug for WatermarkRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WatermarkRequest(..)")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use prost::Message as _;
 
     use super::*;
+
+    #[test]
+    fn watermark_wire_fields_preserve_explicit_false_and_empty_parameters() {
+        // Both tags must survive decoding so admission can reject a conflict.
+        let request = GenerateRequest::decode(&[0xa8, 0x01, 0, 0xb2, 0x01, 0][..]).unwrap();
+        assert_eq!(request.watermark_request_enabled, Some(false));
+        assert_eq!(request.watermark, Some(WatermarkRequest::default()));
+    }
+
+    #[test]
+    fn watermark_roundtrips_presence_without_printing_secrets() {
+        let request = GenerateRequest {
+            watermark: Some(WatermarkRequest {
+                enabled: Some(false),
+                key: Some("abcdef0123456789".into()),
+                hash_key: Some(u64::MAX),
+                message: Some("0001010111".into()),
+                delta: Some(0.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let decoded = GenerateRequest::decode(request.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(decoded, request);
+        let debug = format!("{decoded:?}");
+        assert!(debug.contains("WatermarkRequest(..)"));
+        for secret in ["abcdef0123456789", "0001010111", &u64::MAX.to_string()] {
+            assert!(!debug.contains(secret));
+        }
+    }
 
     #[test]
     fn pipeline_domain_aliases_preserve_wire_encoding() {
@@ -284,6 +320,7 @@ mod tests {
             supports_label_scoring: true,
             pulled_video_contract: 0,
             accepts_pulled_images: true,
+            watermark_profile: "synthid_dual_key".to_string(),
         };
         let bytes = resp.encode_to_vec();
         let decoded = GetModelInfoResponse::decode(bytes.as_slice()).unwrap();

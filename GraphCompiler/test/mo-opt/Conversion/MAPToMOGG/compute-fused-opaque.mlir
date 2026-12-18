@@ -1,6 +1,9 @@
 // RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" --mo-to-map --map-fuse-kernels --map-to-mogg | FileCheck %s
 // RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" --mo-to-map --map-fuse-kernels --map-to-mogg="enable-compute-lambdas=false" | FileCheck %s --check-prefix=NOCOMPUTE
 
+// `mo.matmul` has a GPU kernel only for a GPU whose API is known.
+module attributes {mo.device_info_mapping = {gpu = #M.device_info<"gpu", "cuda", "sm_90a", "">}} {
+
 // The GPU matmul declares its output as a `_LegacyComputeOutput` slot, so an
 // epilogue fused into it can be a COMPUTE lambda: the body yields the value the
 // store would have written and the kernel performs the one store itself. The
@@ -58,4 +61,6 @@ mo.graph @plain_store(%a: !mo.tensor<[4], f32>, %b: !mo.tensor<[4], f32>) -> !mo
   %c = mo.custom [symbol = "map_lower_one_fused_output", device = #M.device_ref<"cpu", 0>](%a) : (!mo.tensor<[4], f32>) -> !mo.tensor<[4], f32>
   %out = mo.add(%c, %b) : !mo.tensor<[4], f32>
   mo.output %out : !mo.tensor<[4], f32>
+}
+
 }

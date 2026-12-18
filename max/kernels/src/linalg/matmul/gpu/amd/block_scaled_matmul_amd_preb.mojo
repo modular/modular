@@ -1359,7 +1359,7 @@ struct BlockScaledMatmulAMD_PreB[
         comptime assert (
             Self.num_a_slots * Self.BM * Self.A_SMEM_ROW_BYTES
             + scale_stage_rows * Self.MmaOpType.SCALE_ATOM_BYTES
-            <= MI355X.shared_memory_per_multiprocessor
+            <= MI355X.gpu_info().shared_memory_per_multiprocessor
         ), (
             "preb LDS budget exceeded; reduce scale_group, num_a_slots or the"
             " tile"

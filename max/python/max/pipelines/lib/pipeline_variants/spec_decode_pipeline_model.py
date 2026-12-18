@@ -1092,13 +1092,18 @@ def _pairing_stage_error(pipeline_config: PipelineConfig) -> str | None:
 
     Returns ``None`` if it can. Its target must build stages, and its target
     adapter must verify from a previous stage's hidden states with a draft
-    that reads only what the last stage holds.
+    that reads only what the last stage holds. No stage binds a text
+    watermark's inputs.
     """
     pairing = _Pairing.from_pipeline_config(pipeline_config)
     speculative = pipeline_config.speculative
     assert speculative is not None
     method = speculative.speculative_method
     assert method is not None
+    if speculative.watermark:
+        return (
+            "A watermarked fused graph does not speculate on a pipeline stage"
+        )
     if issubclass(
         _pipeline_model(pairing.target), PipelinedModel
     ) and spec_adapters.speculates_on_last_stage(pairing.adapter_arch, method):
@@ -2054,6 +2059,24 @@ class SpecDecodePipelineModel(
         assert watermark is not None, "the block driver refuses this export"
         return watermark.profile
 
+    @property
+    def watermark_dims(self) -> Mapping[str, int]:
+        """The artifact dims the fused graph's watermark records, if any.
+
+        A watermark whose state layout depends on an export-time size names
+        it here, through an optional ``artifact_dims()``, so the engine can
+        lay the state out; the export adds it to the per-step dims.
+        """
+        speculative = self.pipeline_config.speculative
+        if speculative is None or not speculative.watermark:
+            return {}
+        assert speculative.speculative_method is not None
+        watermark = spec_adapters.watermark(
+            self.pairing.adapter_arch, speculative.speculative_method
+        )
+        artifact_dims = getattr(watermark, "artifact_dims", None)
+        return dict(artifact_dims()) if callable(artifact_dims) else {}
+
     @cached_property
     def takes_signal_buffers(self) -> bool:
         """Returns whether the graph takes signal buffers.
@@ -2629,7 +2652,8 @@ class _DriverCall:
         """Names the driver's outputs in one ``spec`` group.
 
         A per-row verify's driver emits the drafts' scores and each row's
-        verify length after the drafts, and a watermark its state last.
+        verify length after the drafts, and a watermark its state last. The
+        drivers emit the drafts as int32.
         """
         per_row = self.driver.input_spec.include_per_row_verify
         return spec_decode_outputs(

@@ -28,7 +28,7 @@ def test_is_sm_9x() raises:
         "ret i1 true"
         in _compile_code[
             check_sm,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=get_gpu_target["sm_90"](),
         ]()
     )
@@ -36,7 +36,7 @@ def test_is_sm_9x() raises:
         "ret i1 true"
         in _compile_code[
             check_sm,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=get_gpu_target["sm_90a"](),
         ]()
     )

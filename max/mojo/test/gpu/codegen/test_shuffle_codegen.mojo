@@ -35,7 +35,7 @@ def _compile_shuffle_kernel[target: CompilationTarget]() raises -> String:
         data.unsafe_offset(2)[] = shuffle_down(val, 1)
         data.unsafe_offset(3)[] = shuffle_xor(val, 1)
 
-    return String(compile_info[kernel, emission_kind="llvm", target=target]())
+    return String(compile_info[kernel, emission_kind=.llvm, target=target]())
 
 
 def _assert_nvidia_shuffle(
@@ -95,7 +95,7 @@ def _count_word_shuffles[
         data[] = shuffle_idx(data[], 1)
 
     var llvm = String(
-        compile_info[kernel, emission_kind="llvm", target=target]()
+        compile_info[kernel, emission_kind=.llvm, target=target]()
     )
     return llvm.count(call)
 

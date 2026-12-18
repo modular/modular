@@ -24,8 +24,8 @@ from std.benchmark import (
 from std.bit import log2_floor
 from std.math import isclose
 from max.benchmark import bencher_iter_custom
-from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
-from max.gpu.host.info import try_default_accelerator_succeeds
+from max.gpu.host import DeviceBuffer, DeviceContext
+from max.gpu.host.info import default_accelerator_or_unknown
 from kernels.matrix_multiplication import MatrixMultiplication
 from kernels.tensor_core_mma import TensorCoreMMA
 from kernels.top_k import TopK
@@ -33,13 +33,7 @@ from layout import TileTensor, row_major
 
 # A build with no accelerator benchmarks only the CPU path, so it takes the
 # unknown target, whose GPU queries are all false.
-comptime _TARGET = CompilationTarget[
-    _mlir_value=(
-        default_accelerator()
-        ._mlir_value if try_default_accelerator_succeeds() else CompilationTarget._unknown()
-        ._mlir_value
-    )
-]()
+comptime _TARGET = default_accelerator_or_unknown()
 
 
 def random_buffer[

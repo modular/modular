@@ -186,7 +186,7 @@ STRUCTURAL_LEAK_MARKERS: tuple[str, ...] = (
     "<|tool_call_end|>",
     "<|tool_call_argument_begin|>",
     "<|im_end|>",
-    # Gemma 4 — architectures/gemma4/{tokenizer,reasoning}.py (SpecialToken)
+    # Gemma 4 — architectures/gemma4_modulev3/{tokenizer,reasoning}.py (SpecialToken)
     "<|tool_call>",
     "<tool_call|>",
     "<|tool>",

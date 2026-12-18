@@ -50,13 +50,13 @@ def main() raises:
 
         _ = compile_info[
             _is_nvidia_in_offload,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=default_accelerator(),
         ]()
     elif expect == "default_accelerator_in_offload_match":
         _ = compile_info[
             lambda () -> Bool: default_accelerator().is_nvidia_gpu(),
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=get_gpu_target["sm_90"](),
         ]()
     elif expect == "error_default_accelerator_in_offload_mismatch":
@@ -68,7 +68,7 @@ def main() raises:
         # The explicit AMD target differs from `--target-accelerator sm_90`.
         _ = compile_info[
             lambda () -> Bool: default_accelerator().is_nvidia_gpu(),
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=get_gpu_target["gfx950"](),
         ]()
     else:

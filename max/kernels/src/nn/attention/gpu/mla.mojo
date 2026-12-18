@@ -33,7 +33,7 @@ from std.sys import (
     is_amd_gpu,
 )
 
-from nn.attention.gpu.nvidia.common import ImmutTileTensor1D
+from nn.attention.mha_utils import ImmutTileTensor1D
 from nn.attention.gpu.mha import mha_splitk_reduce
 from nn.attention.gpu.mha_decode_partition_heuristic import (
     AMD_MLA_BF16_DECODE_BLOCK_M,
@@ -2086,7 +2086,7 @@ struct LegacyNVMLA(MLAKernels):
         )
 
         # only A100 or H100 have the enough smem to store the full BM * head_dim Q tensor.
-        comptime has_enough_smem = ctx.default_device_info == A100 or ctx.default_device_info == H100
+        comptime has_enough_smem = ctx.default_device_info == A100.gpu_info() or ctx.default_device_info == H100.gpu_info()
 
         @inline(.always)
         def launch_with_BM[

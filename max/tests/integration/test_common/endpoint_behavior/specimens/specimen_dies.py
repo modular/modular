@@ -10,19 +10,30 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# The proportional RoPE scaling dataclass, kept on its own so the config and
-# the rotary embedding can read it without the layer module.
-"""Proportional RoPE scaling parameters, shared by the config and layers."""
+"""Specimen tests for a run whose process dies in the second test."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import os
+
+from test_common.endpoint_behavior.gate import ResultType
+from test_common.endpoint_behavior.markers import behavior_test
+from test_common.endpoint_behavior.plugin import Report
 
 
-@dataclass
-class ProportionalScalingParams:
-    """Scaling parameters for proportional RoPE frequency scaling."""
+@behavior_test(
+    description="A test that finishes before the process dies",
+    result=ResultType.VERDICT,
+    default=True,
+)
+async def test_finishes(report: Report) -> None:
+    report.verdict(True)
 
-    partial_rotary_factor: float
-    """If less than 1.0, inverse frequencies will be returned for the first
-    fraction of the head_dim. Defaults to 1.0."""
+
+@behavior_test(
+    description="A test that takes the process down",
+    result=ResultType.VERDICT,
+    default=True,
+)
+async def test_kills_the_process(report: Report) -> None:
+    os._exit(3)

@@ -777,7 +777,7 @@ def test_pdl_release_sites() raises:
         False,
         PDLLevel.OFF,
     ]
-    var off_asm = _compile_code[kernel_off, emission_kind="asm"]().asm
+    var off_asm = _compile_code[kernel_off, emission_kind=.asm]().asm
     assert_true(wait not in off_asm)
     assert_true(release not in off_asm)
 
@@ -796,7 +796,7 @@ def test_pdl_release_sites() raises:
         False,
         PDLLevel.OVERLAP_AT_END,
     ]
-    var end_asm = _compile_code[kernel_end, emission_kind="asm"]().asm
+    var end_asm = _compile_code[kernel_end, emission_kind=.asm]().asm
     assert_true(mma in end_asm)
 
     comptime kernel_beginning = multistage_qgemm_kernel[
@@ -815,7 +815,7 @@ def test_pdl_release_sites() raises:
         PDLLevel.OVERLAP_AT_BEGINNING,
     ]
     var beginning_asm = _compile_code[
-        kernel_beginning, emission_kind="asm"
+        kernel_beginning, emission_kind=.asm
     ]().asm
     assert_true(mma in beginning_asm)
 

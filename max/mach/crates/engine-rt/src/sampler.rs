@@ -437,14 +437,10 @@ fn read_host_token_bytes(
     parse_sampled_tokens(bytes, dtype, batch_size, what)
 }
 
-/// Byte width of a sampled-token dtype the parsers accept: the sampler MEF emits
-/// `int64`, and `int32` is widened.
+/// Byte width of the sampled-token dtype the parsers accept: the sampler MEF
+/// emits `int32`.
 pub(crate) fn token_dtype_width(dtype: Dtype) -> Option<usize> {
-    match dtype {
-        Dtype::Int64 => Some(8),
-        Dtype::Int32 => Some(4),
-        _ => None,
-    }
+    (dtype == Dtype::Int32).then_some(4)
 }
 
 /// Parse host-resident sampled-token bytes into one token per batch row.
@@ -459,26 +455,17 @@ pub(crate) fn parse_sampled_tokens(
     batch_size: usize,
     what: &'static str,
 ) -> SmallVec<[SampledToken; 32]> {
-    let ids: SmallVec<[i64; 32]> = match dtype {
-        Dtype::Int64 => bytes
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .take(batch_size)
-            .map(|c| i64::from_ne_bytes(*c))
-            .collect(),
-        Dtype::Int32 => bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .take(batch_size)
-            .map(|c| i64::from(i32::from_ne_bytes(*c)))
-            .collect(),
-        other => {
-            warn!(dtype = ?other, "{what}: unexpected token dtype");
-            return SmallVec::from_elem(SampledToken::unusable(), batch_size);
-        }
-    };
+    if dtype != Dtype::Int32 {
+        warn!(dtype = ?dtype, "{what}: unexpected token dtype");
+        return SmallVec::from_elem(SampledToken::unusable(), batch_size);
+    }
+    let ids: SmallVec<[i64; 32]> = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .take(batch_size)
+        .map(|c| i64::from(i32::from_ne_bytes(*c)))
+        .collect();
 
     let mut out: SmallVec<[SampledToken; 32]> = ids.into_iter().map(SampledToken::new).collect();
     out.resize(batch_size, SampledToken::unusable());
@@ -1633,9 +1620,9 @@ mod tests {
         bridge.set_tensor_meta(
             1,
             FakeTensorMeta {
-                dtype: Dtype::Int64,
+                dtype: Dtype::Int32,
                 num_elements: 1,
-                data: 7_i64.to_ne_bytes().to_vec(),
+                data: 7_i32.to_ne_bytes().to_vec(),
             },
         );
         assert_eq!(
@@ -1643,21 +1630,23 @@ mod tests {
             [Some(7), None, None],
         );
 
-        // Unreadable dtype.
-        let mut bridge = CoreFakeBridge::new();
-        bridge.set_map_lookup("output0", 1);
-        bridge.set_tensor_meta(
-            1,
-            FakeTensorMeta {
-                dtype: Dtype::Float32,
-                num_elements: 2,
-                data: vec![0_u8; 8],
-            },
-        );
-        assert_eq!(
-            ids(&decode_sampler_output(&mut bridge, &mut map, 2, "test")),
-            [None, None],
-        );
+        // Unreadable dtype, int64 included: the sampler emits int32.
+        for dtype in [Dtype::Float32, Dtype::Int64] {
+            let mut bridge = CoreFakeBridge::new();
+            bridge.set_map_lookup("output0", 1);
+            bridge.set_tensor_meta(
+                1,
+                FakeTensorMeta {
+                    dtype,
+                    num_elements: 2,
+                    data: vec![0_u8; 16],
+                },
+            );
+            assert_eq!(
+                ids(&decode_sampler_output(&mut bridge, &mut map, 2, "test")),
+                [None, None],
+            );
+        }
     }
 
     #[test]
@@ -1667,12 +1656,12 @@ mod tests {
         let mut bridge = CoreFakeBridge::new();
         let mut map = TensorMapHandle::null();
         bridge.set_map_lookup("output0", 1);
-        let mut data = 5_i64.to_ne_bytes().to_vec();
-        data.extend_from_slice(&(-3_i64).to_ne_bytes());
+        let mut data = 5_i32.to_ne_bytes().to_vec();
+        data.extend_from_slice(&(-3_i32).to_ne_bytes());
         bridge.set_tensor_meta(
             1,
             FakeTensorMeta {
-                dtype: Dtype::Int64,
+                dtype: Dtype::Int32,
                 num_elements: 2,
                 data,
             },

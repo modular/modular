@@ -39,6 +39,23 @@ enum FinishReason {
   FINISH_REASON_LENGTH = 2;
 }
 
+// Whether a request's text carries the deployment's watermark.
+enum WatermarkStatus {
+  // The engine does not watermark this response: the replica has no
+  // watermark profile, or the request is a KV export.
+  WATERMARK_STATUS_UNSPECIFIED = 0;
+
+  // The request asked for the watermark and reached its watermarked segment.
+  WATERMARK_STATUS_WATERMARKED = 1;
+
+  // The request asked for the watermark but none was applied: it decodes
+  // greedily, or it ended before its watermarked segment started.
+  WATERMARK_STATUS_SKIPPED = 2;
+
+  // The request did not ask for the watermark.
+  WATERMARK_STATUS_NOT_WATERMARKED = 3;
+}
+
 // Token-streaming text generation service. A replica booted with a diffusion
 // bundle serves image generation (GenerateImage) instead of text; clients
 // route by the GetModelInfo capability booleans.
@@ -536,6 +553,11 @@ message GetModelInfoResponse {
   // True only when the engine can generate audio+video clips. Clients must
   // verify this before sending GenerateAudioVideo and fail loud on mismatch.
   bool supports_audio_video_generation = 16;
+
+  // The text watermark profile the replica applies, as its artifact's
+  // engine_config names it, such as synthid_dual_key. Empty when the replica
+  // watermarks nothing, as an export-only replica does.
+  string watermark_profile = 17;
 }
 
 // How a replica uses the disaggregated encoder MediaItem.encoder_endpoint
@@ -562,6 +584,27 @@ message ResetPrefixCacheResponse {
   // Cached pages dropped, summed across allocation classes. Zero is a normal
   // answer: the cache may be cold, prefix caching off, or every page still held.
   uint64 pages_dropped = 1;
+}
+
+// Request parameters for an artifact that supports per-request watermarks.
+// The engine resolves omitted fields. Never log keys or the message.
+message WatermarkRequest {
+  // Explicit opt-in or opt-out.
+  optional bool enabled = 1;
+  // Version of the request format.
+  optional string version = 2;
+  // Payload as bits in message order, preserving leading zeroes.
+  optional string message = 3;
+  // Hexadecimal key.
+  optional string key = 4;
+  // Integer key, including the two's complement bits of a signed key.
+  optional uint64 hash_key = 5;
+  // Watermark strength before conversion to the profile's precision.
+  optional double delta = 6;
+  // Whether to watermark reasoning tokens.
+  optional bool reasoning = 7;
+  // Number of preceding tokens used to select a watermark.
+  optional uint64 context_window = 8;
 }
 
 // Prompt and generation constraints for a single inference call.
@@ -659,6 +702,15 @@ message GenerateRequest {
   // samples at temperature. The engine refuses the field with
   // INVALID_ARGUMENT on a model that names no reasoning tokens.
   optional float thinking_temperature = 20;
+
+  // Asks for the deployment's watermark on the generated text. Absent or false
+  // never watermarks, and a greedy request (temperature 0 or top-k 1) is never
+  // watermarked. An engine whose deployment does not watermark ignores it.
+  optional bool watermark_request_enabled = 21;
+
+  // Mutually exclusive with watermark_request_enabled, even when it is false.
+  // An unsupported profile rejects this object instead of ignoring it.
+  WatermarkRequest watermark = 22;
 }
 
 // The candidate tokens whose next-token log-probabilities a request wants.
@@ -719,6 +771,12 @@ message GenerateResponse {
 
   // The scores of a score_labels request. Set on the terminal message only.
   LabelScores label_scores = 7;
+
+  // Whether the request's text up to this message carries the deployment's
+  // watermark. A watermarking engine sets it on each text response so a
+  // caller stopping early can read the last status. KV exports and engines
+  // without watermarking leave it WATERMARK_STATUS_UNSPECIFIED.
+  WatermarkStatus watermark_status = 8;
 }
 
 // Prompt and geometry for a single text-to-image generation call.

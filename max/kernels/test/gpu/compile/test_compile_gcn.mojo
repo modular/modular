@@ -135,7 +135,7 @@ def test_shuffle_compile() raises:
         _compile_code[
             kernel_shuffle_down[MutUntrackedOrigin],
             target=MI300X_TARGET,
-            emission_kind="llvm-opt",
+            emission_kind=.llvm_opt,
         ]()
     )
 
@@ -151,7 +151,7 @@ def test_shuffle_compile() raises:
         _compile_code[
             kernel_shuffle_up[MutUntrackedOrigin],
             target=MI300X_TARGET,
-            emission_kind="llvm-opt",
+            emission_kind=.llvm_opt,
         ]()
     )
 
@@ -167,7 +167,7 @@ def test_shuffle_compile() raises:
         _compile_code[
             kernel_shuffle_xor[MutUntrackedOrigin],
             target=MI300X_TARGET,
-            emission_kind="llvm-opt",
+            emission_kind=.llvm_opt,
         ]()
     )
 
@@ -178,7 +178,7 @@ def test_shuffle_compile() raises:
         _compile_code[
             kernel_shuffle_idx[MutUntrackedOrigin],
             target=MI300X_TARGET,
-            emission_kind="llvm-opt",
+            emission_kind=.llvm_opt,
         ]()
     )
 
@@ -197,7 +197,7 @@ def test_cast_fp32_bf16_compile() raises:
                 .float32, .bfloat16, ImmUntrackedOrigin, MutUntrackedOrigin
             ],
             target=MI300X_TARGET,
-            emission_kind="llvm-opt",
+            emission_kind=.llvm_opt,
         ]()
     )
 
@@ -211,7 +211,7 @@ def test_exp_f32_compile() raises:
         _compile_code[
             kernel_exp[.float32, MutUntrackedOrigin],
             target=MI300X_TARGET,
-            emission_kind="llvm-opt",
+            emission_kind=.llvm_opt,
         ]()
     )
 
@@ -225,7 +225,7 @@ def test_exp_f16_compile() raises:
         _compile_code[
             kernel_exp[.float16, MutUntrackedOrigin],
             target=MI300X_TARGET,
-            emission_kind="llvm-opt",
+            emission_kind=.llvm_opt,
         ]()
     )
 
@@ -240,7 +240,7 @@ def test_laneid_compile() raises:
         _compile_code[
             kernel_laneid[MutUntrackedOrigin],
             target=MI300X_TARGET,
-            emission_kind="llvm-opt",
+            emission_kind=.llvm_opt,
         ]()
     )
 
@@ -253,7 +253,7 @@ def test_barrier_compile() raises:
     # CHECK: tail call void @llvm.amdgcn.s.barrier()
     # CHECK: syncscope("workgroup") acquire
     print(
-        _compile_code[barrier, target=MI300X_TARGET, emission_kind="llvm-opt"]()
+        _compile_code[barrier, target=MI300X_TARGET, emission_kind=.llvm_opt]()
     )
 
 
@@ -278,7 +278,7 @@ def test_threadid_compile() raises:
         _compile_code[
             parametric[MutUntrackedOrigin, kernel[MutUntrackedOrigin]],
             target=MI300X_TARGET,
-            emission_kind="llvm",
+            emission_kind=.llvm,
         ]()
     )
 
@@ -290,7 +290,7 @@ def test_threadid_compile() raises:
         _compile_code[
             load_store[ImmUntrackedOrigin, MutUntrackedOrigin],
             target=MI300X_TARGET,
-            emission_kind="llvm-opt",
+            emission_kind=.llvm_opt,
         ]()
     )
 
@@ -331,7 +331,7 @@ def test_schedule_barrier_compile() raises:
     # CHECK: tail call void @llvm.amdgcn.sched.barrier(i32 1024)
     print(
         _compile_code[
-            schedule_kernel, target=MI300X_TARGET, emission_kind="llvm-opt"
+            schedule_kernel, target=MI300X_TARGET, emission_kind=.llvm_opt
         ]()
     )
 
@@ -352,7 +352,7 @@ def test_schedule_group_barrier_compile() raises:
     # CHECK: tail call void @llvm.amdgcn.sched.group.barrier(i32 1024, i32 11, i32 10)
     print(
         _compile_code[
-            schedule_kernel, target=MI300X_TARGET, emission_kind="llvm-opt"
+            schedule_kernel, target=MI300X_TARGET, emission_kind=.llvm_opt
         ]()
     )
 

@@ -26,6 +26,18 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+/// What the deployment's watermark decided for a request at admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatermarkAdmission {
+    /// The request did not ask for the watermark.
+    NotRequested,
+    /// It asked, but decodes greedily, so it is not watermarked.
+    Greedy,
+    /// It is watermarked from its first generated token after `marker`, or
+    /// from its first generated token when there is none.
+    Applied { marker: Option<i64> },
+}
+
 /// Per-request tracker for timing metrics.
 ///
 /// Captures information throughout the request lifecycle:
@@ -70,6 +82,10 @@ pub struct RequestTracker {
     /// grammar, `Length` for the token budget or the context length. Unset
     /// for a request that ended any other way, such as a cancel.
     finish_reason: OnceLock<crate::metrics::RequestFinishReason>,
+
+    /// The deployment watermark's decision for this request at admission.
+    /// Unset when the engine does not watermark.
+    watermark: OnceLock<WatermarkAdmission>,
 
     /// Output sequence length in tokens — updated as tokens stream back.
     osl_tokens: AtomicU64,
@@ -147,6 +163,7 @@ impl RequestTracker {
             cached_prompt_tokens: Mutex::new(None),
             imported_prompt_tokens: Mutex::new(None),
             finish_reason: OnceLock::new(),
+            watermark: OnceLock::new(),
             osl_tokens: AtomicU64::new(0),
             streamed_chunk: Mutex::new(None),
             trace_id: OnceLock::new(),
@@ -275,6 +292,11 @@ impl RequestTracker {
         let _ = self.finish_reason.set(reason);
     }
 
+    /// Record the watermark's decision at admission (first-write-wins).
+    pub fn record_watermark(&self, admission: WatermarkAdmission) {
+        let _ = self.watermark.set(admission);
+    }
+
     /// Record the current output sequence length in tokens.
     pub fn record_osl(&self, osl: usize) {
         self.osl_tokens.store(osl as u64, Ordering::Relaxed);
@@ -370,6 +392,13 @@ impl RequestTracker {
     #[must_use]
     pub fn finish_reason(&self) -> Option<crate::metrics::RequestFinishReason> {
         self.finish_reason.get().copied()
+    }
+
+    /// The watermark's decision at admission, `None` when the engine does not
+    /// watermark.
+    #[must_use]
+    pub fn watermark(&self) -> Option<WatermarkAdmission> {
+        self.watermark.get().copied()
     }
 
     /// Output sequence length in tokens.

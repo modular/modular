@@ -39,6 +39,17 @@
 //! spell `<tool_call>`, and a tokenizer that has a single token for it will
 //! use that token. Only a section end right after a namespace is structural,
 //! since no value can contain the namespace itself.
+//!
+//! A spec that [parses a section opener without its namespace](
+//! crate::FormatSpec::parses_section_opener_without_namespace) has a section
+//! begin written without its namespace, in content, open the section once a
+//! namespaced `<invoke name="` head follows it, past at most [`MAX_BARE_SEAM`]
+//! bytes of whitespace. Some checkpoints drop the opener's namespace alone,
+//! mostly on a call that the conversation history names but the request does
+//! not declare, and the model vendor's API reads that turn as a call. The
+//! opener is held until the head shows; other text after it releases the
+//! opener as the text it spells, so prose that mentions `<tool_call>` stays
+//! content. Any other spec reads the bare opener as that text at once.
 
 use formatspec_wire::TokenId;
 
@@ -60,10 +71,18 @@ use crate::{
 /// capped at 64 characters by the APIs that carry them, and escaping spends at
 /// most 6 bytes on a character (`&quot;`), so a name fits in 384 of the 512.
 const MAX_HEAD_LEN: usize = 512;
+/// The most whitespace a section begin without its namespace may leave before
+/// the namespaced invoke head that makes it the section's opener. The
+/// template writes one newline.
+const MAX_BARE_SEAM: usize = 8;
 #[derive(Clone, Copy)]
 enum State {
     /// Outside any section.
     Content,
+    /// After a section begin with no namespace in front, in content: the
+    /// opener is [`SectionWalker::bare_opener`], held until what follows shows
+    /// whether it opens a section.
+    BareOpen,
     /// Inside the section, between invokes.
     InSection,
     /// Inside an invoke's body. `scan` is where the tag scan resumes; the
@@ -109,6 +128,11 @@ pub struct SectionWalker {
     open: Vec<String>,
     /// The current invoke's streamed arguments, when they can stream.
     stream: Option<ArgStream>,
+    /// Whether a section begin with no namespace in front is held to see if
+    /// it opens the section.
+    reads_bare_opener: bool,
+    /// The spelling of a held section begin that had no namespace in front.
+    bare_opener: String,
 }
 
 impl SectionWalker {
@@ -118,6 +142,7 @@ impl SectionWalker {
         seed: ParserSeed,
         literals: Literals,
         replay: Option<ReplayRule>,
+        reads_bare_opener: bool,
     ) -> Self {
         let head = format!("{}{}", envelope.ns_text, envelope.call.invoke_prefix);
         // A replay after a second reasoning close is dropped (AGENT-923).
@@ -144,7 +169,26 @@ impl SectionWalker {
             call_name: String::new(),
             open: Vec::new(),
             stream: None,
+            reads_bare_opener,
+            bare_opener: String::new(),
         }
+    }
+
+    /// Holds a section begin that had no namespace in front: what came before
+    /// it is content, and what follows decides whether it opens a section.
+    fn hold_bare_opener(&mut self, spelling: &str, out: &mut Vec<Event>) {
+        let before = std::mem::take(&mut self.buf);
+        self.calls.content(&before, out);
+        self.bare_opener = spelling.to_string();
+        self.state = State::BareOpen;
+    }
+
+    /// Gives up a held opener: it and what followed it read as content again.
+    fn release_bare_opener(&mut self) {
+        let held = std::mem::take(&mut self.buf);
+        self.buf = std::mem::take(&mut self.bare_opener);
+        self.buf.push_str(&held);
+        self.state = State::Content;
     }
 
     fn open_section(&mut self, out: &mut Vec<Event>) {
@@ -282,6 +326,22 @@ impl SectionWalker {
                     }
                     return;
                 }
+                State::BareOpen => {
+                    let rest = self.buf.trim_start();
+                    let seam = self.buf.len() - rest.len();
+                    if seam <= MAX_BARE_SEAM && rest.starts_with(&self.head) {
+                        // Only the opener lost its namespace: the section is
+                        // open, and the head is read as its first invoke's.
+                        self.buf.drain(..seam);
+                        self.bare_opener.clear();
+                        self.state = State::InSection;
+                        continue;
+                    }
+                    if seam <= MAX_BARE_SEAM && self.head.starts_with(rest) {
+                        return;
+                    }
+                    self.release_bare_opener();
+                }
                 State::InSection => {
                     let seam = self.buf.len() - self.buf.trim_start().len();
                     self.buf.drain(..seam);
@@ -384,19 +444,38 @@ impl SectionWalker {
             self.drain(out);
             return;
         }
+        // Any other marker after a held opener shows no head follows it.
+        if matches!(self.state, State::BareOpen) {
+            self.release_bare_opener();
+            self.drain(out);
+        }
         let after_ns = self.buf.ends_with(self.ns.as_str());
         let structural = if self.begin.matches_id(id) {
             match self.state {
-                // The namespace leads every section; without it the id is the
-                // text it spells.
+                // The namespace leads every section.
                 State::Content if !self.calls.schema_locked() && after_ns => {
                     self.open_section(out);
                     true
                 }
+                // Without it the id is held until a namespaced invoke head
+                // shows it opens the section, or else is the text it spells.
+                State::Content if self.reads_bare_opener && !self.calls.schema_locked() => {
+                    match self.literals.spelling(id) {
+                        Some(spelling) => {
+                            let spelling = spelling.to_string();
+                            self.hold_bare_opener(&spelling, out);
+                            true
+                        }
+                        None => false,
+                    }
+                }
                 // A repeated opener between invokes is still the section's.
                 State::InSection => true,
                 // A value's text, or the schema branch's JSON.
-                State::Content | State::InInvoke { .. } | State::Discarding { .. } => false,
+                State::Content
+                | State::BareOpen
+                | State::InInvoke { .. }
+                | State::Discarding { .. } => false,
             }
         } else if self.end.matches_id(id) {
             match self.state {
@@ -422,7 +501,10 @@ impl SectionWalker {
                     true
                 }
                 // Inside a value, or with no section open.
-                State::Content | State::InInvoke { .. } | State::Discarding { .. } => false,
+                State::Content
+                | State::BareOpen
+                | State::InInvoke { .. }
+                | State::Discarding { .. } => false,
             }
         } else {
             false
@@ -453,8 +535,12 @@ impl StreamingParser for SectionWalker {
 
     fn finish(mut self: Box<Self>) -> Vec<Event> {
         let mut out = Vec::new();
+        // An opener the turn ended behind opened nothing.
+        if matches!(self.state, State::BareOpen) {
+            self.release_bare_opener();
+        }
         match self.state {
-            State::Content => {
+            State::Content | State::BareOpen => {
                 let text = std::mem::take(&mut self.buf);
                 self.calls.content(&text, &mut out);
             }

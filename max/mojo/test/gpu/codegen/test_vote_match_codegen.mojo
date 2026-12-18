@@ -33,7 +33,7 @@ def _compile_vote_match_kernel[target: CompilationTarget]() raises -> String:
         data.unsafe_offset(4)[] = match_any(wide_key).cast[.uint32]()
         data.unsafe_offset(5)[] = match_all(wide_key).cast[.uint32]()
 
-    return String(compile_info[kernel, emission_kind="llvm", target=target]())
+    return String(compile_info[kernel, emission_kind=.llvm, target=target]())
 
 
 def _assert_nvidia_vote_match(llvm: String) raises:
@@ -91,7 +91,7 @@ def test_apple_match_any() raises:
 
     var llvm = String(
         compile_info[
-            kernel, emission_kind="llvm", target=get_gpu_target["apple-m4"]()
+            kernel, emission_kind=.llvm, target=get_gpu_target["apple-m4"]()
         ]()
     )
     # The default loops once per distinct value rather than unrolling a
@@ -107,7 +107,7 @@ def test_apple_match_all() raises:
 
     var llvm = String(
         compile_info[
-            kernel, emission_kind="llvm", target=get_gpu_target["apple-m4"]()
+            kernel, emission_kind=.llvm, target=get_gpu_target["apple-m4"]()
         ]()
     )
     # The default broadcasts lane 0's bits once and ballots the rest.

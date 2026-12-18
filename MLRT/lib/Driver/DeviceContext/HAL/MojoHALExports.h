@@ -99,6 +99,10 @@ const char *MojoHAL_DeviceContext_wrapHostMemory(MojoHALBufferBox **out_buf,
                                                  uint64_t byte_size);
 // Frees the box even when the unregister fails.
 const char *MojoHAL_HostRegisterBuffer_release(MojoHALBufferBox *buf);
+// Leaves `*out_fd` at -1, with no error, where the device cannot export.
+const char *MojoHAL_DeviceContext_exportDmaBuf(int32_t *out_fd,
+                                               MojoHALContextBox *ctx,
+                                               MojoHALBufferBox *buf);
 
 // ===-- Copies / memset -------------------------------------------------=== //
 
@@ -139,6 +143,11 @@ const char *MojoHAL_DeviceContext_getApi(char **out_api,
 int64_t MojoHAL_DeviceContext_id(MojoHALContextBox *ctx);
 bool MojoHAL_DeviceContext_canAccess(MojoHALContextBox *ctx,
                                      MojoHALContextBox *peer);
+// Leaves `*out_bytes` at 0, with no error, where the device cannot answer.
+const char *MojoHAL_DeviceContext_bytesToAllocationEnd(uint64_t *out_bytes,
+                                                       MojoHALContextBox *ctx,
+                                                       MojoHALBufferBox *buf,
+                                                       uint64_t offset);
 const char *MojoHAL_DeviceContext_getMemoryInfo(uint64_t *out_free,
                                                 uint64_t *out_total,
                                                 MojoHALContextBox *ctx);

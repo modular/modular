@@ -6182,7 +6182,7 @@ def conv_gpu[
             # residual reaches it as a store epilogue, folded by
             # `_conv_gpu_with_residual_epilogue`.
             comptime if (
-                ctx.default_device_info == B200
+                ctx.default_device_info == B200.gpu_info()
                 and input_type == .float32
                 and filter_type == .float32
                 and output_type == .float32
@@ -6247,7 +6247,7 @@ def conv_gpu[
             # compute epilogues; a residual reaches them already folded into
             # the store epilogue.
             comptime if (
-                ctx.default_device_info == B200
+                ctx.default_device_info == B200.gpu_info()
                 and input_type == .float32
                 and filter_type == .float32
                 and output_type == .float32
@@ -6443,7 +6443,7 @@ def conv_gpu[
         # filter layout; they fuse the store and compute epilogues in the
         # kernel's own store, and decline every convolution they were not
         # measured on.
-        comptime if ctx.default_device_info == B200:
+        comptime if ctx.default_device_info == B200.gpu_info():
             if dispatch_conv3d_sm100[
                 filter_is_fcrs,
                 has_epilogue_fn=has_epilogue_fn,

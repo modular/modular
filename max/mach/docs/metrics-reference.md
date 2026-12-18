@@ -1106,12 +1106,15 @@ process, records `max.dkv.tier.attached` (1 attached on every replica, 0 not)
 and counts `max.dkv.tier.bring_up` tagged `outcome` (`attached`, `deferred`,
 `refused`, `failed`) and `reason` (`attached`, `late` and `not-admitted` with a
 `replica` tag, `prefix-caching-off`, `unkeyed-identity`, `no-unified-cache`,
+`stage-devices`,
 `arena-memory`, `store-shards`, `replica-buffers` and `replica-mirrors` with a
 `replica` tag, `fabric`, `handshake`, `mirror-copier`, `mirrors`,
 `pipeline-stage`). An engine without a dKV endpoint records neither, so absence
 means the tier was never asked for. Stages past stage 0 run in processes
 without an exporter, so their outcome is only in their boot log
-(`pipeline stage dKV bring-up failed`).
+(`pipeline stage dKV bring-up failed`). A pipeline stage of several devices
+skips the tier and records `refused` with `stage-devices`
+(`pipeline stage dKV tier skipped`).
 
 When dKV has no room for a replica at boot, as when the node has no free slice
 yet, the engine serves from its own cache at once. It records

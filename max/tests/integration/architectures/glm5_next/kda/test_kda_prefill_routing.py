@@ -151,6 +151,7 @@ def _core_mlir(
             )
             for value in graph.inputs
         ]
+        verify_width = kda.verify_width_operand(RING_LEN - 1)
         out = kda.kda_core(
             q=i[0],
             k=i[1],
@@ -175,11 +176,16 @@ def _core_mlir(
             gate_mode=gate_mode,
             ring_pool=i[17] if verify else None,
             ring_rows=i[15] if verify else None,
-            verify_width=(
-                kda.verify_width_operand(RING_LEN - 1) if verify else None
-            ),
+            verify_width=verify_width if verify else None,
             capture=kda.CaptureSink([]) if verify else None,
             mixed_step_split=i[18] if split_record else None,
+            carries_prompt_row=(
+                kda.carries_prompt_row(
+                    verify_width.shape[0], i[0].shape[0], i[16].shape[0] - 1
+                )
+                if verify
+                else None
+            ),
         )
         graph.output(TensorValue(out))
     return str(graph)
@@ -428,7 +434,8 @@ def test_nvidia_verify_without_the_conv_op_keeps_the_conv_launch(
     [
         ("sm_100a", 8, True),
         ("sm_100a", 16, True),
-        ("sm_100a", HEADS, False),
+        ("sm_100a", HEADS, True),
+        ("sm_100a", 64, True),
         ("sm_90a", 8, False),
     ],
 )
@@ -438,8 +445,9 @@ def test_a_mixed_verify_takes_the_sm100_prefill(
     """A verify that carries a prompt row leaves the K-group ring, which takes
     none, for the mixed conv and the mixed ring: the decode rows run the ring
     on float32 operands and the prompt rows the SM100 prefill on bf16 ones.
-    That prefill is built for 8 and 16 heads a device; at any other count, or
-    without tcgen05, the layer builds no such branch."""
+    The prefill takes every head count on tcgen05, the split kernel at 8 and
+    16 heads a device and the fused kernel at any other count; without
+    tcgen05 the layer builds no such branch."""
     _patch_accelerator(monkeypatch, "cuda", architecture)
     mlir = _core_mlir(verify=True, heads=heads)
     assert _ops(mlir, "kda_verify_ring_kgroup_conv") == 1

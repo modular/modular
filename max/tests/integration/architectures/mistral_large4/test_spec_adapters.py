@@ -226,14 +226,12 @@ def test_forward_block_takes_the_first_half_as_anchors_and_the_second_as_rows(
     ]
 
 
-def test_the_head_leaves_the_block_as_int64_drafts() -> None:
-    """The head exports int64 tokens, whatever dtype the chain drafted in.
+def test_the_head_leaves_the_block_as_int32_drafts() -> None:
+    """The head returns the block as the chain drafted it, in int32.
 
     The chain's own tokens are int32 -- the Markov gather indexes with the
-    token it drafted -- but the engine's draft-token slot, and the overlap
-    feed that stages it, read int64. The head is where a block leaves the
-    drafter, so it is the one place the exported dtype is chosen: a narrower
-    exit fails the engine's boot rather than being widened at runtime.
+    token it drafted -- and draft tokens leave the graph as int32, so the head
+    adds no cast of its own.
     """
     # One rank's graph value: the whole block, flattened request-major.
     drafts = np.arange(BATCH * DEPTH, dtype=np.int32)
@@ -251,7 +249,7 @@ def test_the_head_leaves_the_block_as_int64_drafts() -> None:
             cast(Any, None),
         )
 
-    assert head_tokens.dtype == DType.int64
+    assert head_tokens.dtype == DType.int32
     assert list(head_tokens.shape) == [BATCH, DEPTH]
     np.testing.assert_array_equal(
         head_tokens.to_numpy(), drafts.reshape(BATCH, DEPTH)

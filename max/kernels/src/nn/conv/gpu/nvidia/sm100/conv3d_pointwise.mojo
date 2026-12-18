@@ -284,7 +284,7 @@ def dispatch_conv3d_pointwise_sm100[
     comptime if (
         # A bf16 QRSCF filter already runs the matmul route in the same time.
         (input_type == .bfloat16 and not filter_is_fcrs)
-        or not (ctx.default_device_info == B200)
+        or not (ctx.default_device_info == B200.gpu_info())
         or input_type != output_type
         or filter_type != input_type
         or not input.is_row_major

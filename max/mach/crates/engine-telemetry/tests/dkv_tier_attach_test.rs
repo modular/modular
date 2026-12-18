@@ -47,6 +47,7 @@ async fn a_refused_bring_up_records_the_level_and_the_gate() {
 
     record_dkv_tier_bring_up(DkvTierOutcome::Refused(DkvTierRefusal::UnkeyedIdentity));
     record_dkv_tier_bring_up(DkvTierOutcome::Refused(DkvTierRefusal::PrefixCachingOff));
+    record_dkv_tier_bring_up(DkvTierOutcome::Refused(DkvTierRefusal::StageDevices));
     record_dkv_tier_bring_up(DkvTierOutcome::Failed(DkvTierFailure::ReplicaBuffers {
         replica: 3,
     }));
@@ -56,7 +57,7 @@ async fn a_refused_bring_up_records_the_level_and_the_gate() {
         Some(0.0),
         "a boot that never attached reads 0 rather than no-data"
     );
-    for reason in ["unkeyed-identity", "prefix-caching-off"] {
+    for reason in ["unkeyed-identity", "prefix-caching-off", "stage-devices"] {
         assert_eq!(
             sample(
                 registry,

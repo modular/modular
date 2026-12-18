@@ -162,6 +162,22 @@ def test_the_graph_names_its_inputs_and_outputs(
     }
 
 
+def test_the_sampled_and_draft_tokens_leave_the_graph_as_int32(
+    staged: tuple[StagedGraph[Any, Any], str, set[str]],
+) -> None:
+    """The block driver emits its drafts and committed tokens as int32
+    itself, with no cast added where the outputs are named."""
+    graph, _, _ = staged
+    dtypes = {
+        path: layout.dtype
+        for path, layout in zip(
+            graph.out_tree.leaf_paths, graph.out_layouts, strict=True
+        )
+    }
+    assert dtypes["spec.next_draft_tokens"] == DType.int32
+    assert dtypes["spec.next_tokens"] == DType.int32
+
+
 def test_the_drafter_binds_its_checkpoint_names(
     staged: tuple[StagedGraph[Any, Any], str, set[str]],
 ) -> None:

@@ -291,7 +291,7 @@ class ModelOutputs:
     """Next-token logits for text generation, shape ``[B, V]`` when present."""
 
     next_tokens: Buffer | None = None
-    """Greedy next tokens the model sampled itself, int64 of shape ``[B]``.
+    """Greedy next tokens the model sampled itself, int32 of shape ``[B]``.
 
     Set only for a batch where ``greedy_argmax_suffices`` holds; the pipeline
     then uses these tokens instead of running the sampler and does not read

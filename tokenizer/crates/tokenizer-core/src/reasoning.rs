@@ -648,13 +648,17 @@ impl ReasoningSpec {
         // template without one can still be told not to think.
         if let Some(raw) = kwargs.get(keys::REASONING_EFFORT).and_then(Value::as_str) {
             if raw.trim().eq_ignore_ascii_case(NO_REASONING) {
-                if either {
-                    // V4.1's resolver returns chat before it looks at a flag.
-                    request.enabled = Some(false);
-                } else if !toggle_spoken_for {
-                    request.enabled.get_or_insert(false);
+                // A renderer that maps `none` onto a level of its own, and has
+                // no switch to close instead, gets the word as written.
+                if !self.reads_none_itself() {
+                    if either {
+                        // V4.1's resolver returns chat before it looks at a flag.
+                        request.enabled = Some(false);
+                    } else if !toggle_spoken_for {
+                        request.enabled.get_or_insert(false);
+                    }
+                    kwargs.remove(keys::REASONING_EFFORT);
                 }
-                kwargs.remove(keys::REASONING_EFFORT);
             } else if let Some(effort) = Effort::parse(raw)
                 && !self.effort.is_verbatim()
             {
@@ -680,6 +684,14 @@ impl ReasoningSpec {
         }
 
         request
+    }
+
+    /// Whether the renderer reads `reasoning_effort: "none"` as one of its own
+    /// levels: a verbatim renderer with no switch, such as Inkling 2's
+    /// template, which renders it as effort 0. Everywhere else `none` closes
+    /// thinking.
+    fn reads_none_itself(&self) -> bool {
+        matches!(self.effort, EffortContract::Verbatim) && !self.toggle.can_switch()
     }
 
     /// Whether a `Suffix` switch is asked to close thinking by the switch or a
@@ -1436,6 +1448,41 @@ mod tests {
                 "{word} must leave the template's own default in place"
             );
         }
+    }
+
+    /// A verbatim renderer with no switch gets `none` as written, since it
+    /// reads it as a level of its own; with a switch, `none` still closes
+    /// thinking.
+    #[test]
+    fn a_verbatim_renderer_without_a_switch_reads_none_itself() {
+        const NO_SWITCH: ReasoningSpec = ReasoningSpec {
+            toggle: Toggle::None,
+            accepts: &[],
+            effort: EffortContract::Verbatim,
+        };
+        for word in ["none", " none ", "None"] {
+            let mut kwargs = Map::new();
+            kwargs.insert(
+                keys::REASONING_EFFORT.to_owned(),
+                Value::String(word.to_owned()),
+            );
+            let request = NO_SWITCH.take_request(&mut kwargs);
+            assert_eq!(request.enabled, None, "{word:?}");
+            NO_SWITCH.resolve(&request).write_kwargs(&mut kwargs);
+            assert_eq!(
+                kwargs.get(keys::REASONING_EFFORT),
+                Some(&Value::String(word.to_owned())),
+                "{word:?} must reach the renderer as written"
+            );
+        }
+        let mut kwargs = Map::new();
+        kwargs.insert(
+            keys::REASONING_EFFORT.to_owned(),
+            Value::String(NO_REASONING.to_owned()),
+        );
+        let request = EITHER.take_request(&mut kwargs);
+        assert_eq!(request.enabled, Some(false));
+        assert!(!kwargs.contains_key(keys::REASONING_EFFORT));
     }
 
     /// Only the listed words are served; `none` is refused as an unknown level.
