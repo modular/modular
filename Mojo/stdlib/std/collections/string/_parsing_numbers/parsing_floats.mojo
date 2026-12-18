@@ -53,12 +53,14 @@ struct UInt128Decomposed(ImplicitlyCopyable, RegisterPassable):
 
 
 def strip_unused_characters(x: StringSpan[_]) -> type_of(x):
-    return x.strip().removeprefix("+").removesuffix("f").removesuffix("F")
+    return x.strip().removesuffix("f").removesuffix("F")
 
 
 def get_sign(x: StringSpan[_]) -> Tuple[Float64, type_of(x)]:
     if x.startswith("-"):
         return (-1.0, x[byte=1:])
+    if x.startswith("+"):
+        return (1.0, x[byte=1:])
     return (1.0, x)
 
 
