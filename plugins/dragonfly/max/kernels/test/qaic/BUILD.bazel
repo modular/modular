@@ -110,6 +110,7 @@ _QSHMEM4_TESTS = [
     "test_qshmem_qccl_mixed.mojo",
     "test_qshmem_sp_4pe.mojo",
     "test_qshmem_put_allreduce_in_kernel.mojo",
+    "test_qshmem_put_mixed_entry_round.mojo",
     "test_qshmem_two_groups.mojo",
     "test_glm53_prefill_allreduce.mojo",
 ]
