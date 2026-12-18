@@ -317,6 +317,17 @@ def test_tanh_16bit_comptime() raises:
     assert_equal(bf16, 1)
 
 
+def test_tanh_nan_comptime() raises:
+    comptime f64 = tanh(nan[.float64]())
+    comptime f32 = tanh(nan[.float32]())
+    comptime f16 = tanh(nan[.float16]())
+    comptime bf16 = tanh(nan[.bfloat16]())
+    assert_true(isnan(f64))
+    assert_true(isnan(f32))
+    assert_true(isnan(f16))
+    assert_true(isnan(bf16))
+
+
 def test_tanh_float16_exhaustive() raises:
     _check_16bit_exhaustive[.float16]()
 

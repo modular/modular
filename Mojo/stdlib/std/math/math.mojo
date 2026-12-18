@@ -1136,9 +1136,11 @@ def _tanh_impl[
 @inline(.always)
 def _clamp_keep_nan[
     dtype: DType, width: SIMDLength, //
-](x: SIMD[dtype, width], lo: type_of(x), hi: type_of(x)) -> type_of(x):
-    # Unlike `clamp`, keeps NaN lanes: NaN compares false, so both selects
-    # leave it alone.
+](x: SIMD[dtype, width], lo: type_of(x), hi: type_of(x)) -> type_of(
+    x
+) where dtype.is_floating_point():
+    """Clamps `x` to `[lo, hi]` like `clamp`, but keeps NaN lanes as NaN."""
+    # NaN compares false, so both selects leave it alone.
     var y = x.gt(hi).select(hi, x)
     return y.lt(lo).select(lo, y)
 
