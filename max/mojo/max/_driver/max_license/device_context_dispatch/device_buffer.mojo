@@ -50,6 +50,7 @@ from max._driver.max_license.device_context_dispatch.device_context import (
 from max._driver.max_license.device_context_dispatch.host_buffer import (
     HostBuffer,
     _HostBufferInner,
+    _write_elements,
 )
 
 
@@ -946,15 +947,31 @@ struct DeviceBuffer[dtype: DType](
     def write_to(self, mut writer: Some[Writer]):
         """Writes a string representation of this buffer to the provided writer.
 
-        Only the legacy backend prints buffer contents.
+        A large buffer is written in a compact form: its first and last
+        three elements around an ellipsis.
 
         Args:
             writer: The writer to output the formatted string to.
         """
-        comptime assert (
-            use_legacy_backend()
-        ), "write_to is only available on the legacy DeviceContext"
-        self._impl.write_to(writer)
+        comptime guard not use_legacy_backend() else:
+            self._impl.write_to(writer)
+            return
+
+        comptime assert not is_gpu(), "DeviceBuffer is not supported on GPUs"
+        try:
+            # Printing only reads, so copy one way. `map_to_host` would also
+            # copy the snapshot back over the device memory.
+            var ctx = self.context_unknown()
+            var host_buffer = ctx.enqueue_create_host_buffer[Self.dtype](
+                len(self)
+            )
+            self.enqueue_copy_to(host_buffer)
+            ctx.synchronize()
+            writer.write("DeviceBuffer(")
+            _write_elements(host_buffer, writer)
+            writer.write(")")
+        except e:
+            abort(t"failed to write DeviceBuffer:{e}")
 
 
 struct _HostMappedBuffer[dtype: DType]:
