@@ -45,8 +45,7 @@ from qaic_max.host.qaic import (
     qaic_launch,
 )
 
-from qaic_std.target import npu_core_idx, npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.target import NPU_ALL_THREADS, npu_core_idx, npu_thread_idx
 
 from max.gpu.host import DeviceBuffer, DeviceContextArray
 
@@ -182,7 +181,7 @@ def _launch_put[
     region in the dispatch as the fused layers carry them."""
     comptime kernel = put_kernel[entry_round, num_cores]
     var index = Int(rank)
-    var set = _qshmem_allreduce_state_for_rank[DTYPE](ctx, rank, n_ranks)
+    var set = _qshmem_allreduce_state_for_rank(ctx, rank, n_ranks)
     var data_buf = set[].data_bufs[index]
     var tcm_buf = set[].tcm_bufs[index]
     var signal_buf = set[].signal_bufs[index]
