@@ -1728,24 +1728,32 @@ void ClosureEmitter::createClosureStorage(PendingClosure &closure,
   SmallVector<StringAttr> paramNames = llvm::map_to_vector(
       concreteParams,
       [](ParamDeclAttr declAttr) -> StringAttr { return declAttr.getName(); });
+  // Closures with the same name in different blocks of one function would get
+  // the same storage struct name, so number all but the first.
+  std::string baseClosureName =
+      (Twine(getFlattenedSymbolName(parentSymbolRef)) + "::" + name.getValue())
+          .str();
+  auto getStorageName = [&](StringRef closureName) {
+    return StringAttr::get(ctx, Twine(kClosurePrefix) + closureName +
+                                    "::__storage");
+  };
+  std::string closureName = baseClosureName;
+  StringAttr structName = getStorageName(closureName);
+  for (unsigned i = 1; !moduleDecl.lookupInCurrentScope(structName).empty();
+       ++i) {
+    closureName = (Twine(baseClosureName) + "_" + Twine(i)).str();
+    structName = getStorageName(closureName);
+  }
+
   StructInstanceType structInstType = StructInstanceType::get(
-      StringAttr::get(ctx, Twine(getFlattenedSymbolName(parentSymbolRef))
-                               .concat("::")
-                               .concat(name.getValue())),
-      paramNames, selfRefParamValues, concreteFieldDecls,
+      StringAttr::get(ctx, closureName), paramNames, selfRefParamValues,
+      concreteFieldDecls,
       BoolAttr::get(ctx, convention == TypeConvention::MemoryOnly));
   KGEN::StructType kgenStructType =
       getMlirType(ctx, structInstType, concreteParams,
                   closure.structParamBindings, convention);
   SmallVector<Type> selfBoundFieldTypes = getConcreteStructFieldTypes(
       structInstType, concreteParams, selfRefParamValues);
-
-  auto structName =
-      StringAttr::get(ctx, Twine(kClosurePrefix)
-                               .concat(getFlattenedSymbolName(parentSymbolRef))
-                               .concat("::")
-                               .concat(name.getValue())
-                               .concat("::__storage"));
 
   // Create a StructType to serve as the self. The __call__ method will become
   // a method on the struct

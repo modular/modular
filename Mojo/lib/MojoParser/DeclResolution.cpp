@@ -2557,7 +2557,28 @@ LogicalResult DefASTDecl::resolveSignature(Lexer &lexer) {
                                 shared);
 
   // Set the symbol and notice if we are redeclaring something.
-  if (Operation *existing = resolver.finalizeFuncSignature(funcOp, *this)) {
+  StringAttr mangledName = funcOp.getSymNameAttr();
+  Operation *existing = resolver.finalizeFuncSignature(funcOp, *this);
+  if (existing && funcOp->getParentOfType<FnOp>()) {
+    // Nested functions share their parent function's symbol table, but name
+    // lookup gives each block its own scope. `existing` is the first function
+    // with this name in any block, so look for one declared in the same block.
+    existing = nullptr;
+    for (ASTDecl *decl : getParentDecl()->lookupInCurrentScope(baseName)) {
+      auto *previous = dyn_cast<DefASTDecl>(decl);
+      // A function whose signature failed to resolve has no symbol name.
+      if (!previous || previous == this ||
+          !previous->getOp()->hasAttr(SymbolTable::getSymbolAttrName()))
+        continue;
+      if (DeclResolver::getMangledName(baseName, *getParentDecl(),
+                                       previous->getSignature()) ==
+          mangledName) {
+        existing = previous->getOp();
+        break;
+      }
+    }
+  }
+  if (existing) {
     const char *errorMessage = nullptr;
     auto existingFunc = cast<FnOp>(existing);
 
