@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Any, ClassVar
 
 from max.driver import DeviceSpec, load_devices
@@ -39,6 +40,7 @@ from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
     _select_quantization_encoding,
 )
+from max.pipelines.lib.graph_specs import GraphRole
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
@@ -337,6 +339,11 @@ class MiMoV2Config(
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float4_e2m1fnx2"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"float4_e2m1fnx2"}
+    # The decoder binds its own names out of the whole checkpoint; the tower
+    # takes the weights under its prefix.
+    weight_prefixes: ClassVar[Mapping[str, str]] = MappingProxyType(
+        {GraphRole.VISION: "vision_encoder."}
+    )
 
     vocab_size: int
     hidden_size: int
@@ -406,6 +413,9 @@ class MiMoV2Config(
 
     chunked_prefill: bool = True
     """Whether chunked prefill is on, which the EP dispatch buffers need."""
+
+    vision_config: MiMoVisionConfig | None = None
+    """The vision tower's geometry, for a checkpoint that ships one."""
 
     def finalize(
         self,
@@ -699,4 +709,9 @@ class MiMoV2Config(
             devices=devices,
             kv_params=kv_params,
             max_seq_len=max_seq_len,
+            vision_config=(
+                MiMoVisionConfig.from_huggingface(hf.vision_config)
+                if getattr(hf, "vision_config", None)
+                else None
+            ),
         )

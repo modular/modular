@@ -21,18 +21,35 @@ one row per merged patch, as wide as the decoder's hidden state.
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from typing import ClassVar
+
 from max import functional as F
+from max._artifact.vision import VisionMetadata
 from max.dtype import DType
-from max.graph import Dim
+from max.graph import DeviceRef, Dim, TensorType
 from max.nn import LayerNorm, Linear, Module, RMSNorm, as_subgraph
+from max.nn.legacy.graph_groups import (
+    VisionHostMax,
+    VisionRows,
+    VisionSegments,
+    VisionSelfIndex,
+)
 from max.nn.sequential import ModuleList, Sequential
-from max.tensor import Tensor
+from max.pipelines.lib import PipelineConfig
+from max.pipelines.lib.graph_specs import GraphSpec
+from max.tensor import Tensor, default_dtype
 
 from ..layers.linear import BiasedLinear
-from ..model_config import MiMoVisionConfig
+from ..model_config import MiMoV2Config, MiMoVisionConfig
 from .attention import VisionAttention
+from .preprocess import (
+    image_preprocess_spec,
+    load_preprocessor_config,
+    mimo_v2_vision_metadata,
+)
 
-__all__ = ["MiMoVisionTransformer"]
+__all__ = ["MiMoVisionEncoder", "MiMoVisionTransformer"]
 
 _ROTARY_THETA = 10000.0
 _NORM_EPS = 1e-6
@@ -274,3 +291,88 @@ class MiMoVisionTransformer(Module[..., Tensor]):
                 h, cos, sin, cu_seqlens, max_seqlen
             )
         return self.merger(h).cast(self.embedding_dtype)
+
+
+class MiMoVisionEncoder(MiMoVisionTransformer):
+    """The vision tower, registered for the ``VISION`` role.
+
+    Its graph takes the inputs named as a serving engine packs them, one
+    group per packing rule, and runs on the config's first device.
+    """
+
+    graph_name: ClassVar[str] = "mimo_v2_vision"
+
+    @classmethod
+    def is_enabled(cls, config: MiMoV2Config) -> bool:
+        """Builds the tower only for a checkpoint that ships one."""
+        return config.vision_config is not None
+
+    def __init__(self, config: MiMoV2Config) -> None:
+        vision_config = config.vision_config
+        assert vision_config is not None
+        with default_dtype(vision_config.dtype):
+            super().__init__(vision_config, config.dtype)
+        self.device_ref = config.devices[0]
+        self.embedding_dim = vision_config.out_hidden_size
+
+    def input_types(self) -> OrderedDict[str, object]:
+        """Returns the tower's inputs, grouped as a serving engine packs them.
+
+        The fields are :meth:`forward`'s arguments, in its graph's order.
+        ``vision_seq_len`` counts the batch's patches.
+        """
+        device = self.device_ref
+        cpu = DeviceRef.CPU()
+        return OrderedDict(
+            patches=VisionRows(
+                pixel_values=TensorType(
+                    DType.float32,
+                    ["vision_seq_len", self.patch_embed.patch_dim],
+                    device,
+                ),
+                rot_pos_ids=TensorType(
+                    DType.int32, ["vision_seq_len", 2], device
+                ),
+            ),
+            grid_bound=VisionHostMax(
+                max_grid_size=TensorType(DType.int32, [], cpu)
+            ),
+            windows=VisionSelfIndex(
+                col_index=TensorType(DType.int64, ["vision_seq_len"], device)
+            ),
+            segments=VisionSegments(
+                cu_seqlens=TensorType(DType.uint32, ["n_seqlens"], device)
+            ),
+            segment_bound=VisionHostMax(
+                max_seqlen=TensorType(DType.uint32, [1], cpu)
+            ),
+        )
+
+    @classmethod
+    def vision_metadata(
+        cls, pipeline_config: PipelineConfig, config: MiMoV2Config
+    ) -> VisionMetadata | None:
+        """Returns the media layout the checkpoint is served with."""
+        del config
+        model = pipeline_config.model
+        return mimo_v2_vision_metadata(
+            model.huggingface_config,
+            load_preprocessor_config(
+                model.model_path, model.huggingface_model_revision
+            ),
+        )
+
+    @classmethod
+    def vision_preprocess_spec(
+        cls, pipeline_config: PipelineConfig, config: MiMoV2Config
+    ) -> GraphSpec | None:
+        """Returns the graph that preprocesses one image for the tower."""
+        if config.vision_config is None:
+            return None
+        model = pipeline_config.model
+        return image_preprocess_spec(
+            config.vision_config,
+            load_preprocessor_config(
+                model.model_path, model.huggingface_model_revision
+            ),
+        )

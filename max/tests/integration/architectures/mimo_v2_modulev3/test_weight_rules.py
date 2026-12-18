@@ -16,8 +16,8 @@ One name per pattern from every safetensors file of
 ``XiaomiMiMo/MiMo-V2.6-Flash-RL``: the text model's index (decoder, MTP
 layers, vision and audio towers), ``dflash/`` and ``audio_tokenizer/``, which
 MAX's weight discovery globs in beside the decoder. The rules must keep the
-decoder's tensors under the names it reads, relabel the routed experts'
-``U8`` block scales as E8M0, and drop everything else.
+decoder's and the vision tower's tensors under the names they read, relabel
+the routed experts' ``U8`` block scales as E8M0, and drop everything else.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from max.pipelines.architectures.mimo_v2_modulev3.weight_rules import (
 )
 from max.pipelines.lib.weight_transform import WeightTransform
 
-# Checkpoint name -> the decoder's name.
+# Checkpoint name -> the name its module reads.
 _KEPT = {
     "lm_head.weight": "lm_head.weight",
     "model.embed_tokens.weight": "embed_tokens.weight",
@@ -70,15 +70,16 @@ _KEPT = {
     "model.layers.1.mlp.experts.7.down_proj.weight_scale": (
         "layers.1.mlp.experts.7.down_proj.weight_scale"
     ),
+    # The vision tower.
+    "visual.blocks.0.attn.qkv.weight": "vision_encoder.blocks.0.attn.qkv.weight",
+    "visual.merger.ln_q.weight": "vision_encoder.merger.ln_q.weight",
+    "visual.patch_embed.proj.weight": "vision_encoder.patch_embed.proj.weight",
 }
 
 _DROPPED = (
-    # The text model's index: MTP layers, vision and audio towers.
+    # The text model's index: MTP layers and the audio tower.
     "model.mtp.layers.0.eh_proj.weight",
     "model.mtp.layers.0.self_attn.qkv_proj.weight_scale_inv",
-    "visual.blocks.0.attn.qkv.weight",
-    "visual.merger.ln_q.weight",
-    "visual.patch_embed.proj.weight",
     "audio_encoder.input_local_transformer.layers.0.self_attn.q_proj.weight",
     "audio_encoder.projection.mlp.0.weight",
     "speech_embeddings.0.weight",

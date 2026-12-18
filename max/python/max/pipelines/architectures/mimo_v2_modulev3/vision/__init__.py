@@ -12,6 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 """MiMo-V2's vision tower on ModuleV3."""
 
-from .tower import MiMoVisionTransformer
+from .tower import MiMoVisionEncoder, MiMoVisionTransformer
 
-__all__ = ["MiMoVisionTransformer"]
+__all__ = ["MiMoVisionEncoder", "MiMoVisionTransformer"]
