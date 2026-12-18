@@ -36,8 +36,10 @@ defaults in the markers.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import inspect
+import io
 import os
 import re
 from collections import Counter
@@ -844,6 +846,71 @@ def pytest_collection_finish(session: pytest.Session) -> None:
             )
         return
     config.stash[_RUN] = _Run(config, items)
+
+
+@dataclass(frozen=True)
+class CollectedTest:
+    """What a check that runs no test knows about one test."""
+
+    test_id: str
+    default: Baseline
+    # Set for a test that its marker declares pending.
+    pending: Pending | None
+
+
+class CollectionError(Exception):
+    """pytest could not collect the tests. The message is pytest's output."""
+
+
+class _SpecCatcher:
+    def __init__(self) -> None:
+        self.specs: list[_Spec] | None = None
+
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        if _KEPT in session.config.stash and not session.testsfailed:
+            self.specs = [item.stash[_STATE].spec for item in session.items]
+
+
+def collect_tests(arguments: Sequence[str]) -> list[CollectedTest]:
+    """Collects endpoint behavior tests without running them.
+
+    The collection applies every rule that a run applies to a test, so a
+    check of the profile files sees the tests as a run does.
+
+    Args:
+        arguments: What pytest gets: the files or directories of the suite,
+            and any option that its collection needs.
+
+    Returns:
+        The tests, in collection order.
+
+    Raises:
+        CollectionError: If pytest reports a problem or finds no test.
+    """
+    catcher = _SpecCatcher()
+    output = io.StringIO()
+    with (
+        contextlib.redirect_stdout(output),
+        contextlib.redirect_stderr(output),
+    ):
+        code = pytest.main(
+            [
+                *arguments,
+                "-p",
+                __name__,
+                "-p",
+                "no:cacheprovider",
+                "--collect-only",
+                "-q",
+            ],
+            plugins=[catcher],
+        )
+    if code != pytest.ExitCode.OK or not catcher.specs:
+        raise CollectionError(output.getvalue().strip() or "No test.")
+    return [
+        CollectedTest(spec.test_id, spec.default, spec.pending)
+        for spec in catcher.specs
+    ]
 
 
 @pytest.hookimpl(tryfirst=True)

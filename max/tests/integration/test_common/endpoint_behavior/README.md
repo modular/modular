@@ -565,6 +565,11 @@ tested template. A build target for a suite must do the following:
 - Not set `shard_count`. Each shard is its own session and writes its own
   partial results file.
 
+A suite also needs a second target for the test that checks its profile
+files. That test is not a behavior test, so its target does not load the
+plugin, and it is in a directory of its own. See
+[Check the profile files in presubmit](#check-the-profile-files-in-presubmit).
+
 ## Read the results file
 
 The results file is JSON Lines. Under Bazel it goes to the test's undeclared
@@ -633,6 +638,128 @@ The conclusion follows from the outcomes:
 - Incomplete: no outcome failed, and at least one is `not_run`. A run
   without a result is also incomplete, because it checked nothing.
 - Pass: the run has a result, and every outcome is `match` or `pending`.
+
+## Check the profile files in presubmit
+
+A run finds a row that does not fit its test only when it reaches an
+endpoint, and that is after the change has merged. `check_suite` in
+`consistency.py` finds the same problems without a run, on CPU. It collects
+the tests of the suite with pytest and the plugin, reads every profile file,
+and compares them.
+
+A suite calls it from one ordinary test. The test is in a directory beside
+the behavior tests and not above them:
+
+```text
+<suite>/
+  tests/      the behavior tests
+  profiles/   the profile files
+  check/      test_profile_files.py, with its own BUILD.bazel
+```
+
+```python
+from pathlib import Path
+
+from test_common.endpoint_behavior.consistency import check_suite
+
+SUITE = Path(__file__).parent.parent
+
+
+def test_profile_files_fit_the_tests() -> None:
+    check = check_suite(
+        [str(SUITE / "tests")],
+        [SUITE / "profiles", SUITE / "internal" / "profiles"],
+    )
+    print(check.report())
+    assert not check.problems
+```
+
+The directories matter because `modular_py_test` gives pytest the directory
+of the target's package, and pytest collects every test file below it. The
+session of the check does not load the plugin:
+
+- With the check above `tests/`, that session also collects the behavior
+  tests, and each one fails with `fixture 'client' not found`.
+- With the check among the behavior tests, the collection that `check_suite`
+  starts also collects the check, and raises a `CollectionError`.
+
+The target of the check must do the following:
+
+- Have the suite's test files, with their `conftest.py`, and the profile
+  files in its `data`. Without the test files, `check_suite` raises a
+  `CollectionError`. Without the profile files, the check fails with
+  `The profile directories hold no profile`.
+- Keep that `conftest.py` in `tests/`. The collection that `check_suite`
+  starts loads it there. A `conftest.py` in the suite's top directory is
+  also loaded by the session of the check, which has no plugin.
+- Depend on `//max/tests/integration/test_common/endpoint_behavior` and on
+  each library that the suite's tests import.
+
+A change to a test file or a profile file then changes an input of the
+target, so presubmit runs the check for that change.
+
+Give `check_suite` the whole suite. With only some of its files, the rows
+of the other tests look like rows without a test. The first list goes to
+pytest, so it can also hold an option that the collection needs.
+
+A directory that does not exist holds no profile, so a suite can name an
+internal directory that the public tree does not have. The check fails only
+when no directory holds a profile.
+
+If every profile of a suite is internal, keep the check and its target
+internal too, in `<suite>/internal/check/`. In the public tree the check
+would have nothing to read, and it would fail. The test is then one
+directory deeper, and it names one directory of profiles:
+
+```python
+SUITE = Path(__file__).parent.parent.parent
+
+
+def test_profile_files_fit_the_tests() -> None:
+    check = check_suite(
+        [str(SUITE / "tests")], [SUITE / "internal" / "profiles"]
+    )
+    print(check.report())
+    assert not check.problems
+```
+
+The following table lists the problems, which fail the check.
+
+| Problem                                                                                      | Fix                                                                               |
+|----------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------|
+| `the profile ... has no row for this test, and the test is not marked pending`               | Add a row with `expect: pending` to the profile, or mark the test pending         |
+| `the profile ... has a row for this id, and no test has it`                                  | Remove the row. If the test was renamed, the row of the new id starts as pending. |
+| `the row of this test in the profile ... is not a number baseline` (or verdict, or category) | Write the row's `expect` in the form of the test's result type                    |
+| `The profile file ... breaks these rules` or `... cannot be read`                            | Fix the file. See [Model profiles](#model-profiles).                              |
+| `The profile ... has more than one file`                                                     | Keep one of the files                                                             |
+| `The profile directories hold no profile`                                                    | Pass the directories that hold the profile files, and have the files in `data`    |
+
+The check also writes notes. A note does not fail the check:
+
+- A pending result after its deadline. A run with that profile fails on it,
+  but this check does not. A check that fails on a date blocks changes that
+  did not cause it, and its result does not fit the build cache.
+- A row that differs from the default of its test and has no reason.
+- Each test that is marked pending, with the profiles that have no row for
+  it. When every profile has a row, the note says that the flag can go. The
+  check does not say this while a profile file cannot be read, because that
+  file can lack the row.
+
+Presubmit shows the notes to nobody. The test prints them, and Bazel shows
+the output of a passing test only on request. To read them, run the target
+of the check yourself:
+
+```bash
+./bazelw test <target of the check> --test_output=all --nocache_test_results
+```
+
+A run with a profile also reports the first two kinds of note, as an
+`overdue` outcome and as a `note:` line of its summary. The third kind has
+no other place.
+
+`check_suite` raises a `CollectionError` with pytest's output when pytest
+cannot collect the tests, for example when a test breaks a rule of
+[What is not allowed](#what-is-not-allowed).
 
 ## Messages and fixes
 
@@ -717,8 +844,9 @@ full reference.
 ## Change the framework
 
 The plugin's own tests are in `test_plugin.py`, the gate's are in
-`test_gate.py`, and the tests for profile files are in `test_profiles.py`.
-Run them all with this command:
+`test_gate.py`, the tests for profile files are in `test_profiles.py`, and
+the tests for the presubmit check are in `test_consistency.py`. Run them all
+with this command:
 
 ```bash
 ./bazelw test //max/tests/integration/test_common/endpoint_behavior:all
@@ -754,6 +882,12 @@ test. To add a parameter, add a `str` or `int` field to `Parameters` in
 field. A field of another type also needs its own check in
 `parameter_problem`, which raises a `TypeError` until it has one.
 
+`consistency.py` is the presubmit check. It gets the tests of a suite from
+`collect_tests` in `plugin.py`, which runs pytest's collection with the
+plugin and runs no test. So the check sees the tests as a run does, with
+the same collection rules. `check_profile` holds the rules for one profile
+and touches no file.
+
 The stub server cannot know the order of the requests, because another
 process sends them. A specimen test names the answer that it wants in its
 message, and `specimens/endpoint_script.py` picks the reply from that.
@@ -762,12 +896,11 @@ message, and `specimens/endpoint_script.py` picks the reply from that.
 
 Do not rely on these. Each one is planned and has no code:
 
-- A suite and its profile files. The framework reads profiles, and no
-  profile file is in the repository yet.
+- A suite, its profile files, and the test that calls the presubmit check.
+  The framework reads profiles and has the check, and no suite or profile
+  file is in the repository yet.
 - A command that adds rows to profile files and writes observed values into
   them. Until then, edit a profile file by hand.
-- A presubmit check that every test has a row in every profile and that no
-  row is left without a test.
 - A seed for random inputs, and a helper for repeat loops.
 - Tags on a group.
 - A rule for `pytest.mark.skip` and `pytest.mark.skipif`. Today such a test

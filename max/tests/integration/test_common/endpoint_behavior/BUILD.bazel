@@ -19,6 +19,7 @@ modular_py_library(
     name = "endpoint_behavior",
     testonly = True,
     srcs = [
+        "consistency.py",
         "gate.py",
         "markers.py",
         "plugin.py",
@@ -56,6 +57,7 @@ modular_py_test(
     size = "medium",
     srcs = [
         "conftest.py",
+        "test_consistency.py",
         "test_gate.py",
         "test_plugin.py",
         "test_profiles.py",

@@ -363,6 +363,26 @@ def load_profile(path: Path) -> Profile:
     )
 
 
+def profile_files(directories: Sequence[Path]) -> list[Path]:
+    """Lists every profile file in the directories that hold profiles.
+
+    Args:
+        directories: The directories to look in.
+
+    Returns:
+        The paths, in the order of the profile names.
+    """
+    return sorted(
+        (
+            path
+            for directory in directories
+            if directory.is_dir()
+            for path in directory.glob(f"*{SUFFIX}")
+        ),
+        key=lambda path: (path.name, path),
+    )
+
+
 def find_profile(name: str, directories: Sequence[Path]) -> Path:
     """Finds the file of a profile in the directories that hold profiles.
 
@@ -390,10 +410,7 @@ def find_profile(name: str, directories: Sequence[Path]) -> Path:
             + ", ".join(str(path) for path in found)
         )
     known = sorted(
-        path.name.removesuffix(SUFFIX)
-        for directory in directories
-        if directory.is_dir()
-        for path in directory.glob(f"*{SUFFIX}")
+        path.name.removesuffix(SUFFIX) for path in profile_files(directories)
     )
     raise ProfileError(
         f"No profile has the name {name}. "
