@@ -698,8 +698,10 @@ void M_DriverUnbindFromCurrentThread(void) {
 // Streams
 //===----------------------------------------------------------------------===//
 
-M_DriverStatus M_DriverStreamCreate(const M_DriverDevice *device,
-                                    M_DriverStream **out) {
+static M_DriverStatus createStreamImpl(const char *call,
+                                       const M_DriverDevice *device,
+                                       M_DriverStreamPriority priority,
+                                       M_DriverStream **out) {
   if (out == nullptr)
     return fail(M_DRIVER_INVALID_ARGUMENT, "out is null");
   // Cleared before any other check, so a refused call never leaves a stale
@@ -707,32 +709,66 @@ M_DriverStatus M_DriverStreamCreate(const M_DriverDevice *device,
   *out = nullptr;
   if (device == nullptr)
     return fail(M_DRIVER_INVALID_ARGUMENT, "device is null");
+  // A caller built against a newer header can pass a value this library does
+  // not know, so the mapping refuses anything the enum does not name.
+  if (priority != M_DRIVER_STREAM_PRIORITY_DEFAULT &&
+      priority != M_DRIVER_STREAM_PRIORITY_HIGH &&
+      priority != M_DRIVER_STREAM_PRIORITY_LOW)
+    return fail(M_DRIVER_NOT_SUPPORTED,
+                std::string(call) + ": unknown stream priority " +
+                    std::to_string(static_cast<int>(priority)));
   // A fresh context, on the device's shared memory: copies through it are
   // its own queue's, but they land in the same allocator MAX uses.
   ErrorOr<DeviceContextRef> ctx = contextOf(*device).device().createContext();
   if (ctx.isError())
-    return fail(ctx, "M_DriverStreamCreate");
+    return fail(ctx, call);
   DeviceContextRef streamCtx = ctx.takeValue();
-#if !MODULAR_HAL_DEVICE_CONTEXT
-  // A CUDA/HIP context's base stream is blocking, but the pool streams
-  // createStream adds are not, so take a view of a fresh one. The context is
-  // private to this call, so the pool index cannot race. The HAL shim keeps
-  // its base queue, as it did before every stream became non blocking.
   const Device::API api = streamCtx->device().api();
   if (api == Device::cudaAPI || api == Device::hipAPI) {
-    ErrorOr<DeviceStreamRef> pooled = streamCtx->createStream();
-    if (pooled.isError())
-      return fail(pooled, "M_DriverStreamCreate");
-    ErrorOr<DeviceContextRef> view =
-        streamCtx->selectStream(streamCtx->numStreams() - 1);
-    if (view.isError())
-      return fail(view, "M_DriverStreamCreate");
-    streamCtx = view.takeValue();
+    int rawPriority = 0;
+    if (priority != M_DRIVER_STREAM_PRIORITY_DEFAULT) {
+      int least = 0;
+      int greatest = 0;
+      M::ErrorOrSuccess range =
+          streamCtx->streamPriorityRange(&least, &greatest);
+      if (range.isError())
+        return fail(range, call);
+      rawPriority =
+          priority == M_DRIVER_STREAM_PRIORITY_HIGH ? greatest : least;
+    }
+    // A legacy CUDA/HIP context's base stream is blocking, so every stream
+    // comes from the pool. The HAL base queue is already non-blocking at
+    // priority 0, and a device without priorities (a virtual device, or a
+    // plugin without the queue_priority group) reports the range (0, 0), so
+    // only a nonzero priority needs a pooled stream. The context is private
+    // to this call, so the pool index cannot race.
+    if (!MODULAR_HAL_DEVICE_CONTEXT || rawPriority != 0) {
+      ErrorOr<DeviceStreamRef> pooled = streamCtx->createStream(rawPriority);
+      if (pooled.isError())
+        return fail(pooled, call);
+      ErrorOr<DeviceContextRef> view =
+          streamCtx->selectStream(streamCtx->numStreams() - 1);
+      if (view.isError())
+        return fail(view, call);
+      streamCtx = view.takeValue();
+    }
   }
-#endif
   *out = new M_DriverStream{std::move(streamCtx), DeviceStreamRef(),
                             DeviceContextRef::copy(device->ctx.getPointer())};
   return succeed();
+}
+
+M_DriverStatus M_DriverStreamCreate(const M_DriverDevice *device,
+                                    M_DriverStream **out) {
+  return createStreamImpl("M_DriverStreamCreate", device,
+                          M_DRIVER_STREAM_PRIORITY_DEFAULT, out);
+}
+
+M_DriverStatus M_DriverStreamCreateWithPriority(const M_DriverDevice *device,
+                                                M_DriverStreamPriority priority,
+                                                M_DriverStream **out) {
+  return createStreamImpl("M_DriverStreamCreateWithPriority", device, priority,
+                          out);
 }
 
 M_DriverStatus M_DriverDeviceStream(const M_DriverDevice *device,

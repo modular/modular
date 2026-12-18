@@ -1140,6 +1140,27 @@ ErrorOr<DeviceStreamRef> DeviceContext::stream() const {
   return DeviceStreamRef::take(new DeviceStream(stream, device_.copy()));
 }
 
+ErrorOrSuccess DeviceContext::streamPriorityRange(int *leastPriority,
+                                                  int *greatestPriority) const {
+  if (device_->isVirtual()) {
+    if (leastPriority)
+      *leastPriority = 0;
+    if (greatestPriority)
+      *greatestPriority = 0;
+    return success();
+  }
+  int32_t least = 0;
+  int32_t greatest = 0;
+  if (const char *err = MojoHAL_DeviceContext_streamPriorityRange(
+          &least, &greatest, mojoCtx_))
+    return takeError(err);
+  if (leastPriority)
+    *leastPriority = static_cast<int>(least);
+  if (greatestPriority)
+    *greatestPriority = static_cast<int>(greatest);
+  return success();
+}
+
 ErrorOr<DeviceStreamRef> DeviceContext::createStream(int priority) {
   if (device_->isVirtual()) {
     DeviceStreamRef ref = DeviceStreamRef::take(

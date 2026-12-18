@@ -51,6 +51,7 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_FALSE(tensor_map_group.present());
   EXPECT_FALSE(current_context_group.present());
   EXPECT_FALSE(host_func_group.present());
+  EXPECT_FALSE(queue_priority_group.present());
 }
 
 // The dragonfly manifest marks its groups optional for other builds of the

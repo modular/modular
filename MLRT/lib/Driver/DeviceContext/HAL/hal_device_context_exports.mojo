@@ -1073,6 +1073,21 @@ def MojoHAL_DeviceContext_stream(
 
 
 @export
+def MojoHAL_DeviceContext_streamPriorityRange(
+    out_least: _OutPtr[Int32],
+    out_greatest: _OutPtr[Int32],
+    ctx: _DeviceContextBoxPtr,
+) abi(.c) -> _CString[]:
+    try:
+        var r = ctx[].stream_priority_range()
+        out_least[] = Int32(r.least)
+        out_greatest[] = Int32(r.greatest)
+        return None
+    except e:
+        return _err_cstr(String(e))
+
+
+@export
 def MojoHAL_DeviceContext_createStream(
     out_stream: _OutPtr[_DeviceStreamBoxPtr],
     ctx: _DeviceContextBoxPtr,

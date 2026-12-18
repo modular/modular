@@ -68,6 +68,7 @@ from max._driver.max_license.hal.plugins.base import (
     RawPluginBase,
     RawPluginCurrentContext,
     RawPluginHostFunc,
+    RawPluginQueuePriority,
 )
 
 
@@ -96,6 +97,7 @@ def _bound_entries() -> Set[String]:
     _add_bindings[RawPluginBase](entries)
     _add_bindings[RawPluginCurrentContext](entries)
     _add_bindings[RawPluginHostFunc](entries)
+    _add_bindings[RawPluginQueuePriority](entries)
     _add_bindings[RawPluginMemoryAsync](entries)
     _add_bindings[RawPluginOccupancy](entries)
     _add_bindings[RawPluginTensorMap](entries)

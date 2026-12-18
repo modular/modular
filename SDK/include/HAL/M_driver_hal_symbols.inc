@@ -113,6 +113,11 @@ M_DRIVER_HAL_SYMBOL(current_context, context_set_current_driver_context)
 M_DRIVER_HAL_GROUP(host_func, 0)
 M_DRIVER_HAL_SYMBOL(host_func, queue_launch_host_func)
 
+// M_driver_queue.h: priority queues and their context's priority range.
+M_DRIVER_HAL_GROUP(queue_priority, 0)
+M_DRIVER_HAL_SYMBOL(queue_priority, context_queue_priority_range)
+M_DRIVER_HAL_SYMBOL(queue_priority, queue_create_with_priority)
+
 // M_driver_memory.h: allocation and free ordered on a queue.
 M_DRIVER_HAL_GROUP(memory_async, 0)
 M_DRIVER_HAL_SYMBOL(memory_async, memory_alloc_async)

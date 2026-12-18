@@ -163,6 +163,9 @@ bool MojoHAL_DeviceContext_sameStream(MojoHALContextBox *a,
                                       MojoHALContextBox *b);
 const char *MojoHAL_DeviceContext_stream(MojoHALStreamBox **out_stream,
                                          MojoHALContextBox *ctx);
+const char *MojoHAL_DeviceContext_streamPriorityRange(int32_t *out_least,
+                                                      int32_t *out_greatest,
+                                                      MojoHALContextBox *ctx);
 const char *MojoHAL_DeviceContext_createStream(MojoHALStreamBox **out_stream,
                                                MojoHALContextBox *ctx,
                                                int32_t priority);

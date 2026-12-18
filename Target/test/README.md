@@ -54,6 +54,8 @@ the rest:
 
 - `current_context`: setting and reading the calling thread's current context.
 - `host_func`: `M_driver_queue_launch_host_func()`.
+- `queue_priority`: `M_driver_context_queue_priority_range()` and
+  `M_driver_queue_create_with_priority()`.
 - `memory_async`: allocation and free ordered on a queue.
 - `completion_flag`, `completion_flag_reset` and `completion_flag_address`:
   host and queue signals, load, wait, reset and the flag's device address,

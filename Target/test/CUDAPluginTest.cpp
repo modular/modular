@@ -30,6 +30,7 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_TRUE(tensor_map_group.present());
   EXPECT_TRUE(current_context_group.present());
   EXPECT_TRUE(host_func_group.present());
+  EXPECT_TRUE(queue_priority_group.present());
   EXPECT_TRUE(completion_flag_group.present());
   EXPECT_TRUE(completion_flag_reset_group.present());
   EXPECT_TRUE(completion_flag_address_group.present());

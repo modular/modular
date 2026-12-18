@@ -1532,9 +1532,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         """Creates a new stream on this context's device.
 
         Args:
-            priority: Requested stream priority. The HAL queue API has no
-                priority support, so the HAL backend accepts it for parity with
-                the legacy backend and ignores it.
+            priority: Requested stream priority (0 for default). A backend
+                without stream priorities ignores it and creates a default
+                stream; `stream_priority_range()` then reports `(0, 0)`.
 
         Returns:
             The new `DeviceStream`.
@@ -1549,7 +1549,12 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         else:
             return DeviceStream[Self.target](
                 _impl=_HALDeviceStream(
-                    self, ArcPointer(self._impl._context[].create_stream())
+                    self,
+                    ArcPointer(
+                        self._impl._context[].create_stream(
+                            priority_hint=Int32(priority)
+                        )
+                    ),
                 )
             )
 
@@ -1701,7 +1706,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
         Returns:
             A `StreamPriorityRange` containing the minimum and maximum stream
-            priorities.
+            priorities. It is `(0, 0)` when the backend has no stream
+            priorities, in which case `create_stream` ignores `priority`.
 
         Raises:
             If the query fails.
@@ -1709,8 +1715,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         comptime guard not use_legacy_backend() else:
             return self._impl.stream_priority_range()
 
-        # TODO: HAL stub - returns the trivial range.
-        return _OverlayStreamPriorityRange(0, 0)
+        var lo: Int32
+        var hi: Int32
+        lo, hi = self._impl._context[].stream_priority_range()
+        return _OverlayStreamPriorityRange(Int(lo), Int(hi))
 
     def push_context(self) raises -> _DeviceContextScope[Self.target]:
         """Returns a context manager that makes this device's driver context

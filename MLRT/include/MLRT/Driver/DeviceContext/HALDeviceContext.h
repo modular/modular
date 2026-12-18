@@ -651,6 +651,8 @@ public:
   // ===-- Streams / events ---------------------------------------------=== //
 
   ErrorOr<DeviceStreamRef> stream() const;
+  ErrorOrSuccess streamPriorityRange(int *leastPriority,
+                                     int *greatestPriority) const;
   ErrorOr<DeviceStreamRef> createStream(int priority = 0);
   /// Wraps a foreign driver stream. Not supported by the HAL backend; fails.
   ErrorOr<DeviceStreamRef> createExternalStream(void *externalStream);

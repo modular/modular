@@ -1021,6 +1021,25 @@ TEST_F(DriverPluginQueueTest, QueueLaunchHostFunc) {
   }
 }
 
+TEST_F(DriverPluginContextTest, QueuePriorityRangeAndCreate) {
+  if (!queue_priority_group.present())
+    GTEST_SKIP() << "plugin does not export queue priorities";
+  for (M_driver_context_t context : contexts) {
+    int32_t least = 0;
+    int32_t greatest = 0;
+    ASSERT_SUCCESS(context_queue_priority_range(context, &least, &greatest));
+    EXPECT_GE(least, greatest);
+
+    for (int32_t prio : {least, 0, greatest}) {
+      M_driver_queue_t pq = nullptr;
+      ASSERT_SUCCESS(queue_create_with_priority(context, prio, &pq));
+      ASSERT_NE(pq, nullptr);
+      ASSERT_SUCCESS(queue_synchronize(pq));
+      ASSERT_SUCCESS(queue_destroy(context, pq));
+    }
+  }
+}
+
 // A plugin whose extension set offers host pointers answers "host_reachable"
 // for every allocation, and pinned memory is always reachable. Which device
 // allocations are reachable is the plugin's choice, so the case checks only

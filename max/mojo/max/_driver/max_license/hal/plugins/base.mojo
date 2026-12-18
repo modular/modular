@@ -478,3 +478,27 @@ struct RawPluginHostFunc(HALSymbolGroup, TrivialRegisterPassable):
             user_data: OpaquePointer[origin],
         ) thin abi(.c) -> PluginResultCode,
     ]
+
+
+struct RawPluginQueuePriority(HALSymbolGroup, TrivialRegisterPassable):
+    """The optional `queue_priority` group of `M_driver_queue.h`."""
+
+    comptime manifest_group = "queue_priority"
+    comptime manifest_required = False
+
+    var context_queue_priority_range: HALFunction[
+        "M_driver_context_queue_priority_range",
+        def(
+            context: ContextHandle,
+            least_priority: OutParam[Int32, _],
+            greatest_priority: OutParam[Int32, _],
+        ) thin abi(.c) -> PluginResultCode,
+    ]
+    var queue_create_with_priority: HALFunction[
+        "M_driver_queue_create_with_priority",
+        def(
+            context: ContextHandle,
+            priority: Int32,
+            queue: OutParam[QueueHandle, _],
+        ) thin abi(.c) -> PluginResultCode,
+    ]

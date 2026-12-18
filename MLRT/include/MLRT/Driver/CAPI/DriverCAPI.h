@@ -77,6 +77,17 @@ extern "C" {
 // `MODULAR_DRIVER_EXPORT`; the `extern "C"` half is the block above.
 #define M_DRIVER_API DRIVER_VISIBILITY_EXPORT
 
+// In C++, gives an enum that callers pass in an `int` underlying type. A caller
+// built against a newer header can pass a value this library does not name,
+// and without a fixed type such a value can fall outside the C++ enum's range,
+// which is undefined behavior. The C compilers MAX supports give these enums an
+// `int`-sized type already, so the size is the same in both languages.
+#ifdef __cplusplus
+#define M_DRIVER_ENUM_BASE : int
+#else
+#define M_DRIVER_ENUM_BASE
+#endif
+
 //===----------------------------------------------------------------------===//
 // Version
 //===----------------------------------------------------------------------===//
@@ -91,7 +102,7 @@ extern "C" {
 /// does not know, so it treats an unknown status as a failure and an unknown
 /// enum value as unsupported rather than ignoring it.
 #define M_DRIVER_CAPI_VERSION_MAJOR 2
-#define M_DRIVER_CAPI_VERSION_MINOR 3
+#define M_DRIVER_CAPI_VERSION_MINOR 4
 #define M_DRIVER_CAPI_VERSION_PATCH 0
 
 /// Returns the interface version the library implements, packed as
@@ -504,6 +515,32 @@ M_DRIVER_API void M_DriverUnbindFromCurrentThread(void);
 /// which may be blocking, because that build keeps no pool.
 M_DRIVER_API M_DriverStatus M_DriverStreamCreate(const M_DriverDevice *device,
                                                  M_DriverStream **out);
+
+/// Priority hint for `M_DriverStreamCreateWithPriority`.
+typedef enum M_DriverStreamPriority M_DRIVER_ENUM_BASE {
+  /// Backend default priority (same as `M_DriverStreamCreate`).
+  M_DRIVER_STREAM_PRIORITY_DEFAULT = 0,
+  /// Greatest (highest) priority the device supports. On ROCm, a
+  /// high-priority stream that waits on lower-priority work is a priority
+  /// inversion that can hang the device.
+  M_DRIVER_STREAM_PRIORITY_HIGH = 1,
+  /// Least (lowest) priority the device supports. On ROCm a least-priority
+  /// stream gets hardware queues apart from normal-priority streams, so its
+  /// copies do not wait behind compute. On CUDA it is the default priority.
+  M_DRIVER_STREAM_PRIORITY_LOW = 2,
+} M_DriverStreamPriority;
+
+/// Like `M_DriverStreamCreate`, with an explicit priority hint.
+///
+/// On CUDA and HIP, `HIGH` and `LOW` map to the greatest and the least stream
+/// priority the device reports, and `DEFAULT` creates the stream
+/// `M_DriverStreamCreate` would. Backends without stream priorities ignore the
+/// hint and create their usual stream. A caller built against a newer header
+/// may pass a value this library does not know, which is
+/// `M_DRIVER_NOT_SUPPORTED`.
+M_DRIVER_API M_DriverStatus M_DriverStreamCreateWithPriority(
+    const M_DriverDevice *device, M_DriverStreamPriority priority,
+    M_DriverStream **out);
 
 /// Retains the device's shared queue, the one MAX enqueues the device's own
 /// work on, as a stream.

@@ -50,7 +50,12 @@ from ..status import (
     HALError,
 )
 
-from .base import RawPluginBase, RawPluginCurrentContext, RawPluginHostFunc
+from .base import (
+    RawPluginBase,
+    RawPluginCurrentContext,
+    RawPluginHostFunc,
+    RawPluginQueuePriority,
+)
 
 # ===-----------------------------------------------------------------------===#
 # Shared plugin structs across FFI
@@ -500,6 +505,7 @@ struct RawPlugin(Movable):
     var base: RawPluginBase
     var current_context: OptionalReg[RawPluginCurrentContext]
     var host_func: OptionalReg[RawPluginHostFunc]
+    var queue_priority: OptionalReg[RawPluginQueuePriority]
 
     def __init__(
         out self, var lib: OwnedDLHandle, *, name: String, so_path: String
@@ -516,6 +522,9 @@ struct RawPlugin(Movable):
             self._lib, so_path
         )
         self.host_func = load_optional[RawPluginHostFunc](self._lib, so_path)
+        self.queue_priority = load_optional[RawPluginQueuePriority](
+            self._lib, so_path
+        )
 
     def _create_init_driver(mut self) raises HALError -> DriverHandle:
         """Creates the plugin's driver, following the `M_driver_create`

@@ -13,7 +13,6 @@
 from std.sys.info import CompilationTarget
 from .plugin import (
     RawDriver,
-    OutParam,
     EventHandle,
     QueueHandle,
     FunctionHandle,
@@ -29,7 +28,6 @@ from max._driver.max_license.device_context_dispatch.device_function import (
     _check_exec_config_launch_support,
 )
 from .status import (
-    STATUS_SUCCESS,
     STATUS_UNKNOWN_ERROR,
     HALError,
 )
@@ -38,7 +36,6 @@ from std.memory import (
     ArcPointer,
     OpaquePointer,
     Pointer,
-    MaybeUninit,
 )
 from std.reflection import SourceLocation, call_location, reflect
 from max.gpu.host import (
@@ -82,26 +79,14 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
     def __init__(
         out self: Queue[Self.target],
         ref context: Context[Self.target],
+        *,
+        priority_hint: Int32 = 0,
     ) raises HALError:
         self._context = context
         self._raw = context._core[]._raw
-
-        ref raw = context._core[]._raw[]
-
-        var queue_handle_uninit = MaybeUninit[QueueHandle]()
-        var status = raw._raw.base.queue_create.get()(
-            context._core[]._handle,
-            OutParam[QueueHandle](to=queue_handle_uninit),
+        self._handle = self._raw[].create_queue(
+            context._core[]._handle, priority_hint=priority_hint
         )
-
-        if status != STATUS_SUCCESS:
-            var err = raw.get_status_message(status)
-            raise HALError(
-                err.status,
-                message=String(t"failed to create queue: {err.message}"),
-            )
-
-        self._handle = queue_handle_uninit.unsafe_assume_init()
 
     def __deinit__(deinit self):
         try:

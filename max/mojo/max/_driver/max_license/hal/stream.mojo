@@ -95,8 +95,10 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     def __init__(
         out self: Stream[Self.target],
         ref context: Context[Self.target],
+        *,
+        priority_hint: Int32 = 0,
     ) raises HALError:
-        self._queue = Queue[Self.target](context)
+        self._queue = Queue[Self.target](context, priority_hint=priority_hint)
 
         var is_stream = MaybeUninit[Bool]()
         var status = (

@@ -43,6 +43,7 @@
   HIP_FN(hipGetDevice)                                                         \
   HIP_FN(hipDeviceGetAttribute)                                                \
   HIP_FN(hipDeviceGetName)                                                     \
+  HIP_FN(hipDeviceGetStreamPriorityRange)                                      \
   HIP_FN(hipMemGetInfo)                                                        \
   HIP_FN(hipMalloc)                                                            \
   HIP_FN(hipFree)                                                              \

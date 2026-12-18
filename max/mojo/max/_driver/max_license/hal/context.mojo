@@ -504,8 +504,42 @@ struct Context[target: CompilationTarget](
 
     def create_stream(
         self,
+        *,
+        priority_hint: Int32 = 0,
     ) raises HALError -> Stream[Self.target]:
-        return Stream[Self.target](self)
+        """Creates a stream on this context's device.
+
+        A plugin without the optional `queue_priority` group ignores the
+        hint and creates a default queue, as `DriverCAPI.h` documents for
+        the C API. `stream_priority_range()` reports `(0, 0)` for such a
+        plugin, so callers can tell whether a priority takes effect.
+
+        Args:
+            priority_hint: Requested stream priority (0 for default).
+
+        Returns:
+            The new stream.
+
+        Raises:
+            If the plugin fails to create the queue.
+        """
+        return Stream[Self.target](self, priority_hint=priority_hint)
+
+    def stream_priority_range(self) raises HALError -> Tuple[Int32, Int32]:
+        """Returns the stream priority range of this context's device.
+
+        Returns:
+            `(least, greatest)` priorities, or `(0, 0)` when the plugin has
+            no `queue_priority` group.
+
+        Raises:
+            If the plugin fails to report the range.
+        """
+        return (
+            self._core[]
+            ._raw[]
+            .context_queue_priority_range(self._core[]._handle)
+        )
 
     # ===-------------------------------------------------------------------===#
     # Memory operations

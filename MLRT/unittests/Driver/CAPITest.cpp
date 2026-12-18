@@ -41,6 +41,7 @@
 #include <regex>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include <dlfcn.h>
@@ -137,7 +138,7 @@ TEST(DriverCApi, VersionMatchesTheHeader) {
                 (static_cast<uint32_t>(M_DRIVER_CAPI_VERSION_MINOR) << 16) |
                 static_cast<uint32_t>(M_DRIVER_CAPI_VERSION_PATCH));
   EXPECT_EQ(version >> 24, 2u);
-  EXPECT_EQ((version >> 16) & 0xffu, 3u);
+  EXPECT_EQ((version >> 16) & 0xffu, 4u);
   EXPECT_EQ(version & 0xffffu, 0u);
 
   // The query returns no status, so it leaves the message of an earlier
@@ -1054,6 +1055,97 @@ TEST(DriverCApi, StreamCreateValidatesItsArguments) {
             M_DRIVER_INVALID_ARGUMENT);
   EXPECT_EQ(noDevice, nullptr);
   EXPECT_FALSE(lastError().empty());
+}
+
+TEST(DriverCApi, StreamCreateWithPriorityValidatesItsArguments) {
+  DeviceHandle device;
+  ASSERT_TRUE(makeCpuDevice(device));
+
+  // CPU has no stream priorities, so every known hint yields its usual queue.
+  for (M_DriverStreamPriority priority :
+       {M_DRIVER_STREAM_PRIORITY_DEFAULT, M_DRIVER_STREAM_PRIORITY_HIGH,
+        M_DRIVER_STREAM_PRIORITY_LOW}) {
+    StreamHandle stream;
+    ASSERT_EQ(M_DriverStreamCreateWithPriority(device.get(), priority,
+                                               stream.receive()),
+              M_DRIVER_OK)
+        << "priority " << priority << ": " << lastError();
+    EXPECT_NE(stream.get(), nullptr);
+    EXPECT_EQ(M_DriverStreamSynchronize(stream.get()), M_DRIVER_OK)
+        << lastError();
+  }
+
+  EXPECT_EQ(M_DriverStreamCreateWithPriority(
+                device.get(), M_DRIVER_STREAM_PRIORITY_HIGH, nullptr),
+            M_DRIVER_INVALID_ARGUMENT);
+  M_DriverStream *noDevice = reinterpret_cast<M_DriverStream *>(0x1);
+  EXPECT_EQ(M_DriverStreamCreateWithPriority(
+                nullptr, M_DRIVER_STREAM_PRIORITY_HIGH, &noDevice),
+            M_DRIVER_INVALID_ARGUMENT);
+  EXPECT_EQ(noDevice, nullptr);
+  EXPECT_FALSE(lastError().empty());
+
+  // A caller built against a newer header can pass a priority this library
+  // does not know, which the header treats as unsupported. The enum's fixed
+  // `int` type is what makes such a value valid in C++.
+  static_assert(
+      std::is_same_v<std::underlying_type_t<M_DriverStreamPriority>, int>);
+  M_DriverStream *unknown = reinterpret_cast<M_DriverStream *>(0x1);
+  EXPECT_EQ(
+      M_DriverStreamCreateWithPriority(
+          device.get(), static_cast<M_DriverStreamPriority>(99), &unknown),
+      M_DRIVER_NOT_SUPPORTED);
+  EXPECT_EQ(unknown, nullptr);
+  const std::string message = lastError();
+  EXPECT_NE(message.find("M_DriverStreamCreateWithPriority"), std::string::npos)
+      << message;
+  EXPECT_NE(message.find("99"), std::string::npos) << message;
+}
+
+TEST(DriverCApi, AcceleratorStreamsCreateAtEveryPriority) {
+  if (M_DriverAcceleratorCount() == 0)
+    GTEST_SKIP() << "no accelerator on this host";
+
+  DeviceHandle device;
+  ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, device.receive()), M_DRIVER_OK)
+      << lastError();
+  StreamHandle high;
+  ASSERT_EQ(M_DriverStreamCreateWithPriority(
+                device.get(), M_DRIVER_STREAM_PRIORITY_HIGH, high.receive()),
+            M_DRIVER_OK)
+      << lastError();
+  StreamHandle low;
+  ASSERT_EQ(M_DriverStreamCreateWithPriority(
+                device.get(), M_DRIVER_STREAM_PRIORITY_LOW, low.receive()),
+            M_DRIVER_OK)
+      << lastError();
+  StreamHandle normal;
+  ASSERT_EQ(M_DriverStreamCreateWithPriority(device.get(),
+                                             M_DRIVER_STREAM_PRIORITY_DEFAULT,
+                                             normal.receive()),
+            M_DRIVER_OK)
+      << lastError();
+  // Each call makes its own native stream whatever priority it applies, so
+  // this covers creation and use at every priority, not that the priority took
+  // effect. PluginTest checks the backends' priority range and creation.
+  void *highNative = nullptr;
+  void *lowNative = nullptr;
+  void *normalNative = nullptr;
+  ASSERT_EQ(M_DriverStreamNativeHandle(high.get(), &highNative), M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverStreamNativeHandle(low.get(), &lowNative), M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverStreamNativeHandle(normal.get(), &normalNative),
+            M_DRIVER_OK)
+      << lastError();
+  EXPECT_NE(highNative, nullptr);
+  EXPECT_NE(lowNative, nullptr);
+  EXPECT_NE(highNative, lowNative);
+  EXPECT_NE(highNative, normalNative);
+  EXPECT_NE(lowNative, normalNative);
+  expectRoundTrip(device.get(), high.get());
+  expectRoundTrip(device.get(), low.get());
+  expectRoundTrip(device.get(), normal.get());
 }
 
 TEST(DriverCApi, FreshStreamsAreNotCapturing) {

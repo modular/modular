@@ -50,6 +50,7 @@ CUDA_FN(cuDevicePrimaryCtxRelease)
 CUDA_FN(cuCtxSetCurrent)
 CUDA_FN(cuCtxGetCurrent)
 CUDA_FN(cuCtxEnablePeerAccess)
+CUDA_FN(cuCtxGetStreamPriorityRange)
 
 CUDA_FN(cuStreamCreateWithPriority)
 CUDA_FN(cuStreamDestroy)

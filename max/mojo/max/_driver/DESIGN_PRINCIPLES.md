@@ -38,5 +38,6 @@ only moves or fixes them.
   and `device_function.mojo` gates a PTX debug check on `is_nvidia_gpu()`.
 - `metal_capture.mojo` is Metal-only by design and branches on the vendor.
 - Peer access stays a no-op when the plugin lacks the `peer_access` group.
-- The HAL backend ignores the stream `priority` and the function `name` and
-  attribute arguments.
+- The HAL backend ignores the stream `priority` hint when the plugin lacks the
+  `queue_priority` group, and ignores the function `name` and attribute
+  arguments.
