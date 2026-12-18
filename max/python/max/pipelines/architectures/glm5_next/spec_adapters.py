@@ -36,7 +36,10 @@ from max import functional as F
 from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.graph import DimLike, TensorValue
-from max.nn._graph_ops.state_space.kimi_delta import kda_gate_mode
+from max.nn._graph_ops.state_space.kimi_delta import (
+    kda_gate_mode,
+    kda_verify_commits_prompt_rows,
+)
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.lm_head import replica_scorer
 from max.nn.common_layers.mesh_axis import DP
@@ -95,7 +98,6 @@ from .glm5_next import (
     state_leaf,
 )
 from .layers.indexer import KPoolTail, PooledIndexer
-from .layers.kda import verify_commits_prompt_rows
 from .layers.sparse_mla import Glm5NextSparseMLA
 from .logits import gather_last_tokens, project_to_logits
 from .model_config import Glm5NextConfig
@@ -168,7 +170,7 @@ def _takes_prefill_rows(target_config: Glm5NextConfig) -> bool:
     dtype; elsewhere the export declares no prompt rows and a mixed step
     verifies nothing.
     """
-    return verify_commits_prompt_rows(
+    return kda_verify_commits_prompt_rows(
         target_config.linear_head_dim,
         kda_gate_mode(target_config.linear_lower_bound),
         target_config.state_pool_dtype,

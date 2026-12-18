@@ -81,7 +81,9 @@ __all__ = [
     "kda_sm100_checkpoints_servable",
     "kda_sm100_long_rows_servable",
     "kda_state_fold",
+    "kda_verify_commits_prompt_rows",
     "kda_verify_ring",
+    "kda_verify_ring_chunks_long_rows",
     "kda_verify_ring_conv",
     "kda_verify_ring_conv_packed",
     "kda_verify_ring_kgroup_conv",
@@ -1578,9 +1580,11 @@ def kda_verify_ring(
     With ``chunk_long_rows``, a mixed verify's prompt rows -- longer than one
     token and its drafts -- run on the gfx950 chunk pipeline over their
     tokens before the drafts, committing ``state_pool`` there and recording
-    nothing; their drafts' outputs are zeros. A decode-only verify launches
-    the same kernels as without the flag, and a mixed verify off gfx950
-    raises.
+    nothing; their drafts' outputs are zeros. Such a row's ``q``, ``k`` and
+    ``v`` may be bf16 or float32: float32 rounds to bf16 as it gathers and
+    the readout rounds back through bf16, as the prefill writes it. A
+    decode-only verify launches the same kernels as without the flag, and a
+    mixed verify off gfx950 raises.
 
     Args:
         q: The queries, ``[total_tokens, num_key_heads, key_head_dim]``.
@@ -2316,6 +2320,57 @@ def kda_sm100_long_rows_servable(head_dim: int) -> bool:
         and has_blackwell_tcgen05()
         and head_dim == _FUSED_HEAD_DIM
     )
+
+
+def kda_verify_commits_prompt_rows(
+    head_dim: int, gate_mode: KdaGateMode, pool_dtype: DType
+) -> bool:
+    """Returns whether a KDA verify with drafts commits a prompt row riding it.
+
+    Only the ``"safe"`` gate over a float32 pool has such a route: on
+    tcgen05, :func:`kda_verify_ring_mixed`'s prefill commits the row at any
+    head count; on gfx950, :func:`kda_verify_ring`'s chunk pipeline does
+    (:func:`kda_verify_ring_chunks_long_rows`). A model's spec adapter
+    declares prompt rows from this too, so the export and the layer agree.
+    It needs no graph.
+
+    Args:
+        head_dim: Key and value head width.
+        gate_mode: The layer's forget-gate form.
+        pool_dtype: Dtype of the recurrent state pool.
+
+    Returns:
+        ``True`` when a mixed verify on this accelerator commits its prompt
+        rows.
+    """
+    return (
+        gate_mode == "safe"
+        and pool_dtype == DType.float32
+        and (
+            kda_sm100_long_rows_servable(head_dim)
+            or kda_verify_ring_chunks_long_rows(head_dim, gate_mode, pool_dtype)
+        )
+    )
+
+
+def kda_verify_ring_chunks_long_rows(
+    head_dim: int, gate_mode: KdaGateMode, pool_dtype: DType
+) -> bool:
+    """Returns the ``chunk_long_rows`` value :func:`kda_verify_ring` takes here.
+
+    Only gfx950's chunk pipeline runs a prompt row riding the verify; on any
+    other accelerator the flag routes nothing.
+
+    Args:
+        head_dim: Key and value head width.
+        gate_mode: The layer's forget-gate form.
+        pool_dtype: Dtype of the recurrent state pool.
+
+    Returns:
+        ``True`` when this accelerator's verify runs prompt rows on its
+        chunk pipeline at this contract.
+    """
+    return amd_kda_chunk_eligible(head_dim, gate_mode, pool_dtype)
 
 
 def kda_verify_ring_kgroup_conv_servable(

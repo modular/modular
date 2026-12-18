@@ -46,7 +46,8 @@ from max.nn._graph_ops.state_space.kimi_delta import (
     kda_chunk_predicate,
     kda_chunk_servable,
     kda_gate_mode,
-    kda_sm100_long_rows_servable,
+    kda_verify_commits_prompt_rows,
+    kda_verify_ring_chunks_long_rows,
 )
 from max.nn.common_layers.linear import col_parallel, row_parallel
 from max.nn.common_layers.mesh_axis import TP
@@ -79,7 +80,6 @@ __all__ = [
     "carries_prompt_row",
     "kda_core",
     "layer_rows",
-    "verify_commits_prompt_rows",
     "verify_width_operand",
 ]
 
@@ -234,31 +234,6 @@ def _layer_checkpoints(
 
 
 _chunk_predicate = F.functional(kda_chunk_predicate)
-
-
-def verify_commits_prompt_rows(
-    head_dim: int, gate_mode: KdaGateMode, pool_dtype: DType
-) -> bool:
-    """Returns whether a KDA verify with drafts commits a prompt row riding it.
-
-    Only the K-group verify, which serves the ``"safe"`` gate over a float32
-    pool, routes a mixed step to ``kda_mixed_conv`` and
-    ``kda_verify_ring_mixed``, whose prefill commits the row at any head count
-    on tcgen05. The spec adapter declares prompt rows from this too, so the
-    export and the layer agree. Every KDA op ships in one kernel package, so
-    this skips the K-group op's kernel-library check and holds outside a
-    graph.
-
-    Args:
-        head_dim: Key and value head width.
-        gate_mode: The layer's forget-gate form.
-        pool_dtype: Dtype of the recurrent state pool.
-    """
-    return (
-        gate_mode == "safe"
-        and pool_dtype == DType.float32
-        and kda_sm100_long_rows_servable(head_dim)
-    )
 
 
 def carries_prompt_row(
@@ -520,9 +495,9 @@ def _kgroup_conv_verify(
     come out of one ``kda_chunk_conv`` launch, then :func:`_gated_norm`'s
     norm. Both ops take ``qkv`` in the model dtype and widen it themselves,
     which is exact, so the layer casts none of it. Where
-    :func:`verify_commits_prompt_rows` holds, a verify that carries a prompt
-    row takes ``kda_mixed_conv`` and ``kda_verify_ring_mixed`` instead, whose
-    prompt rows reach the SM100 split prefill's view from
+    :func:`kda_verify_commits_prompt_rows` holds, a verify that carries a
+    prompt row takes ``kda_mixed_conv`` and ``kda_verify_ring_mixed`` instead,
+    whose prompt rows reach the SM100 split prefill's view from
     ``mixed_step_split`` where it is built for the head count, the fused
     kernel over the whole batch elsewhere. ``checkpoints`` reach the chunk
     and mixed branches, the only ones a prompt row takes; only the split
@@ -672,7 +647,7 @@ def _kgroup_conv_verify(
         TensorType(DType.float32, [window_rows, qkv.shape[1]], device),
     ]
 
-    commits_prompt_rows = verify_commits_prompt_rows(
+    commits_prompt_rows = kda_verify_commits_prompt_rows(
         head_shape[2], gate_mode, recurrent_pool.dtype
     )
     chunked = kda_chunk_servable(head_shape[2], gate_mode, recurrent_pool.dtype)
@@ -933,6 +908,9 @@ def kda_core(
             gate_mode=gate_mode,
             beta_mode="logits",
             state_layout=STATE_LAYOUT,
+            chunk_long_rows=kda_verify_ring_chunks_long_rows(
+                head_dim, gate_mode, recurrent_pool.dtype
+            ),
             kgroup=True,
         )
         return F.rebind(out, out_shape, "kda verify output rebind")

@@ -115,6 +115,7 @@ from max.dtype import DType
 from max.engine import InferenceSession, MefStore, Model
 from max.graph import BufferType, DeviceRef, Graph, TensorType, TensorValue
 from max.nn import Module as ModuleV3
+from max.nn._graph_ops.state_space import kimi_delta
 from max.nn.kv_cache import (
     KVCacheContextParallel,
     KVCacheQuantizationConfig,
@@ -1853,6 +1854,73 @@ def test_a_glm_dcp_mtp_export_records_the_prefill_row(dcp: int) -> None:
     assert speculative.verify_takes_prefill_rows is True
     assert speculative.mixed_verify_width is not None
     assert speculative.mixed_verify_width > 0
+
+
+@pytest.mark.parametrize(
+    ("api", "gpu", "method", "takes", "commits"),
+    [
+        # gfx950's chunk pipeline commits the prompt rows the MTP adapter
+        # declares, as the SM100 prefill does.
+        ("hip", "gfx950", "mtp", True, True),
+        # DFly's target declares neither, so its mixed step verifies nothing.
+        ("hip", "gfx950", "dfly", False, False),
+        ("hip", "gfx942", "mtp", False, True),
+    ],
+)
+def test_a_glm_5_3_flash_export_records_the_prompt_rows(
+    monkeypatch: pytest.MonkeyPatch,
+    api: str,
+    gpu: str,
+    method: Literal["mtp", "dfly"],
+    takes: bool,
+    commits: bool,
+) -> None:
+    """The GLM-5.3-Flash export records the verify facts its adapter declares.
+
+    The engine config builder reads them off the adapter, as the spec-decode
+    pipeline model does. A target that takes no prefill row records no mixed
+    verify width, which rules mixed steps out at boot.
+    """
+    monkeypatch.setattr(kimi_delta, "accelerator_api", lambda: api)
+    monkeypatch.setattr(
+        kimi_delta, "accelerator_architecture_name", lambda: gpu
+    )
+    monkeypatch.setattr(kimi_delta, "accelerator_count", lambda: 1)
+    target = SimpleNamespace(
+        devices_per_replica=2,
+        linear_num_heads=64,
+        linear_head_dim=128,
+        linear_lower_bound=-5.0,
+        state_pool_dtype=DType.float32,
+    )
+    arch = "Glm5NextForConditionalGeneration_ModuleV3"
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=SpeculativeConfig.model_construct(
+            speculative_method=method,
+            verify_widths=5,
+        ),
+    )
+    facts = SpecGraphFacts(
+        verify_takes_prefill_rows=spec_adapters.verify_takes_prefill_rows(
+            arch, method, target
+        ),
+        verify_commits_long_rows=spec_adapters.verify_commits_long_rows(
+            arch, method
+        ),
+        successor_replay=spec_adapters.successor_replay(arch, method),
+    )
+    speculative = pipeline_engine_config(
+        config, _PLAN, verify_facts=facts
+    ).speculative
+    assert speculative is not None
+    assert speculative.verify_takes_prefill_rows is takes
+    assert speculative.verify_commits_long_rows is commits
+    if takes:
+        assert speculative.mixed_verify_width is not None
+        assert speculative.mixed_verify_width > 0
+    else:
+        assert speculative.mixed_verify_width is None
 
 
 @pytest.mark.parametrize(

@@ -93,7 +93,12 @@ and length bounds and the speculative method from the artifact. It runs
 
 With `--enable-in-flight-batching`, the MTP verify takes prefill rows at
 every B200 layout: the split KDA prefill runs them at 16 and 8 heads (TP4 and
-TP8), and the fused kernel at 32 and 64 heads (TP2 and DP).
+TP8), and the fused kernel at 32 and 64 heads (TP2 and DP). An MI355X (gfx950)
+replica takes them through the gfx950 chunk pipeline. This was run on two
+MI355X GPUs at TP2/EP2 (32 heads a device) with the FP8 checkpoint and its MTP
+layer at K = 5; the 64-head layout is graph-checked only. On that setup the
+flag's mixed warmup claims 0.9 GB more a device at boot, and the KV pool is
+one huge page smaller.
 
 The artifact records that the architecture captures its decode and each
 sparse MLA cache's form. A sparse MLA cache over a BF16 latent, or an FP8
