@@ -2835,7 +2835,7 @@ def test_only_an_opted_in_decoder_compiles_as_a_device_graph(
     decoder: type[Module[..., Any]], synthesis: bool, expected: bool
 ) -> None:
     model = _staged_model(decoder, None)
-    model.pipeline_config.runtime = SimpleNamespace(
+    model.pipeline_config.runtime = PipelineRuntimeConfig(
         experimental_device_graph_synthesis=synthesis
     )
     spec = model.graph_specs(StagedConfig())[GraphRole.DECODER]
