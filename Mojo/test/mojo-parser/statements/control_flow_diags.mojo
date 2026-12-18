@@ -172,6 +172,37 @@ struct ExampleCM(Movable):
   def __exit__(self, err: Error) -> Bool:
     return True # Raise
 
+struct RefCM(Movable):
+    var n: Int
+    def __enter__(ref self) -> ref[self] Self: return self
+
+struct PairCM(Movable):
+    def __enter__(self) -> Tuple[Int, Int]: return (1, 2)
+
+struct ListCM(Movable):
+    def __enter__(self) -> List[Int]: return [1, 2]
+
+# Issue #8012
+def with_explicit_targets(
+    mut a: RefCM, b: ExampleCM, c: PairCM, d: ListCM
+) raises:
+    with a as ref x, b as var y:
+        x.n += y
+
+    with c as (var x, y):
+        y += x
+
+    with d as [var x, *var rest]:
+        pass
+
+    # expected-warning @+1 {{nested 'var' or 'ref' patterns are redundant, remove the outer pattern}}
+    with a as var ref x:
+        pass
+
+    # expected-warning @+1 {{nested 'var' or 'ref' patterns are redundant, remove the outer pattern}}
+    with d as var [x, *var rest]:
+        pass
+
 def withUsingImmutableVariable(var a: ExampleCM) raises:
   var x = 77
   with a^ as x:

@@ -104,11 +104,10 @@ public:
   // These are the subexpressions of the list pattern; emitted on store.
   SmallVector<ExprNode *, 4> eltExprs;
   // Captured from the assignment dest so `var [a, b] = …` declares elements.
-  PatternDeclKind patternDeclKind;
+  PatternDecl patternDecl;
 
   ListPatternDLValue(ArrayRef<ExprNode *> eltExprs, ASTType listType,
-                     PatternDeclKind patternDeclKind,
-                     const ListLiteralNode *expr);
+                     PatternDecl patternDecl, const ListLiteralNode *expr);
 
   void print(raw_ostream &os) const override;
   CValue emitLoad(ExprDest &dest, IREmitter &emitter) const override;
