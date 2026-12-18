@@ -586,7 +586,9 @@ impl Engine {
     ) -> AdmitDemand {
         let fresh = ctx.import.is_some();
         let page = self.plan.page_size;
-        let rules = &self.rules;
+        // An import's recurrent leaves neither bound its hit nor claim a rung:
+        // the transfer writes their live rows at `through`.
+        let rules = self.hit_rules(fresh);
         // An import never claims a page a peer copy is still filling (its own
         // or, through `local_settled`, anyone's); it copies from a peer as an
         // admission does.
@@ -861,8 +863,8 @@ impl Engine {
         match import {
             _ if !self.plan.prefix_caching => 0,
             None => len.saturating_sub(1) / page,
-            Some(reuse) if self.import_reuse(reuse) => through.min(len).saturating_sub(1) / page,
-            Some(_) => 0,
+            Some(true) => through.min(len).saturating_sub(1) / page,
+            Some(false) => 0,
         }
     }
 
@@ -984,10 +986,14 @@ impl Engine {
         }
     }
 
-    /// Whether an import with `reuse` asked claims a hit at all: not for a
-    /// pool with recurrent leaves, whose coupled checkpoint must land.
-    pub(super) fn import_reuse(&self, reuse: bool) -> bool {
-        reuse && !self.rules.iter().any(|r| r.kind == RuleKind::Recurrent)
+    /// The hit rules of an admission: an import's (`AdmitCtx::import`) when
+    /// `import`, whose recurrent leaves are neutral, else the pool's.
+    pub(super) fn hit_rules(&self, import: bool) -> &[hit::LeafRule] {
+        if import {
+            &self.import_rules
+        } else {
+            &self.rules
+        }
     }
 
     /// The deepest hit, in pages, an import of the first `through` of `len`
@@ -1111,8 +1117,15 @@ impl Engine {
     /// it first claims the joint local hit `h`, capped at `(through - 1) / page`
     /// so the transfer writes the last page; landing pages then start at `h`
     /// and a window leaf claims only `[ws(through), h)` of its hit. Reuse is off
-    /// without prefix caching, and for a pool with recurrent leaves, whose
-    /// coupled checkpoint must land together with the paged leaves.
+    /// without prefix caching.
+    ///
+    /// In a pool with recurrent leaves the hit is the paged leaves' alone
+    /// (`Engine::hit_rules`): the transfer writes every recurrent leaf's
+    /// live row, the state after all `through` tokens, so no rung at `h` is
+    /// claimed, restored or needed, and the live rows are neither zeroed nor
+    /// restored. Nothing publishes a rung for a depth the transfer wrote: a
+    /// rung comes only from a forward or a release of this request, as for
+    /// an import without reuse.
     #[allow(clippy::too_many_lines)]
     pub fn try_admit(&mut self, a: &Admit<'_>, mut ctx: AdmitCtx<'_>) -> Result<Admitted, Refusal> {
         let page = self.plan.page_size;

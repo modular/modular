@@ -258,6 +258,11 @@ pub struct Engine {
     page_log: Vec<PageEvent>,
     stats: Stats,
     rules: Vec<LeafRule>,
+    /// `rules` for a disaggregated import's hit: a recurrent leaf is
+    /// `Always`. The transfer writes the live rows at the imported depth, so
+    /// the import never resumes from a rung, and the paged prefix it reuses
+    /// need not end on one.
+    import_rules: Vec<LeafRule>,
     /// Leaves allocated, published and evicted together, per leaf (itself
     /// first); singletons for uncoupled leaves.
     couples: Vec<SmallVec<[LeafId; 8]>>,
@@ -349,11 +354,26 @@ fn hit_rule(class: spec::LeafClass, page: u32) -> RuleKind {
     }
 }
 
+/// `rules` for a disaggregated import's hit: a recurrent leaf is `Always`,
+/// since the transfer writes its live row at the imported depth.
+fn import_rules(rules: &[LeafRule]) -> Vec<LeafRule> {
+    rules
+        .iter()
+        .map(|r| LeafRule {
+            leaf: r.leaf,
+            kind: match r.kind {
+                RuleKind::Recurrent => RuleKind::Always,
+                kind => kind,
+            },
+        })
+        .collect()
+}
+
 impl Engine {
     #[must_use]
     pub fn new(plan: Plan, cfg: EngineConfig) -> Engine {
         let pool = Pool::new(&plan);
-        let rules = plan
+        let rules: Vec<LeafRule> = plan
             .leaves
             .iter()
             .map(|l| LeafRule {
@@ -424,6 +444,7 @@ impl Engine {
             #[cfg(any(test, feature = "testing"))]
             page_log: Vec::new(),
             stats: Stats::default(),
+            import_rules: import_rules(&rules),
             rules,
             couples,
             rec_groups,

@@ -2234,6 +2234,48 @@ fn an_import_without_reuse_reads_today_s_targets() {
     }
 }
 
+/// A pool with recurrent leaves reuses its resident paged prefix too, with no
+/// rung at the hit: the first turn's one prefill forward ended inside a page,
+/// so it left none. The transfer reads only the paged suffix and every
+/// recurrent leaf's live row whole, the state after the imported tokens;
+/// nothing zeroes or restores those rows before the transfer writes them.
+#[test]
+fn a_recurrent_pool_import_reads_the_paged_suffix_and_the_live_rows() {
+    let ts = TestSpec::new()
+        .full("kv", 1)
+        .recurrent_pair("conv", 1, "state", 2)
+        .max_batch(3);
+    let transfer = Arc::new(PartialImport::suffix());
+    let kv = after_first_turn(&ts, 5, &transfer);
+    let rungs = kv.stats().rungs_published;
+    let t = prompt(1, 8, 5);
+    assert_eq!(start(&kv, 2, &t, true), 5 * PAGE as u32);
+    assert_eq!(kv.import_reused_tokens(RequestId(2)), 5 * PAGE as u32);
+    let targets = transfer.last_targets();
+    assert_eq!(targets.num_tokens, t.len() - 1);
+    assert_eq!(spans(&targets), [(5, 4), (0, 1), (0, 1)]);
+    let live: Vec<(LeafId, u32)> = (1..3)
+        .map(|g| {
+            let row = &targets.groups[g];
+            (LeafId(g as u16), row.pages[0] as u32)
+        })
+        .collect();
+    let ops = bare_step(&kv, 2);
+    assert!(
+        !ops.iter().any(|o| match *o {
+            KvOp::Zero { leaf, page }
+            | KvOp::Copy {
+                leaf, dst: page, ..
+            } => live.contains(&(leaf, page)),
+            KvOp::PeerCopy { .. } => false,
+        }),
+        "the transfer writes the live rows: {ops:?}"
+    );
+    assert_eq!(kv.stats().rungs_restored, 0);
+    assert_eq!(kv.stats().rungs_published, rungs);
+    invariants(&kv);
+}
+
 /// A canceled import gives up its seat at once. Its hit references ride the
 /// release lease with its landing pages, which the connector holds until the
 /// transfer settles; once it lets go, the hit is back in the cache and

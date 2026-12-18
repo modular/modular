@@ -371,7 +371,11 @@ widest stage's slots, and the self-drafting last stage runs the fused MTP graph
 without the expert-parallel tail, so the MTP layer's slot is written over the
 prompt. The stages pair with a DP8/EP8 MTP decoder of the same checkpoint, a
 `.m` artifact, under `--disagg-pipeline-artifact`: the recipe is
-`max_private/glm5_3/recipes/glm53flash-nvfp4-pp8-dp8-mach-di.yaml`.
+`max_private/glm5_3/recipes/glm53flash-nvfp4-pp8-dp8-mach-di.yaml`. With
+`--disagg-import-reuse` a decoder keeps the MLA and indexer pages it already
+holds for a conversation's prefix and reads only the rest; the three KDA rows
+always travel whole, so the reused prefix need not end on a rung (see
+[disaggregation](../internal/disaggregation.md#which-pages-move)).
 
 The first stage serves images with the artifact's own vision graphs, and the
 coordinator prepares them with its preprocessing graphs and

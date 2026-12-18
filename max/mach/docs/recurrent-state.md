@@ -425,7 +425,12 @@ pipeline artifact, serves the longest length it can hold.
   rows alongside paged KV. It does not carry cached rungs or speculative
   verify scratch. A pipeline import carries the live rows too when the
   stages hold them (GLM-5.3-Flash), each stage's layers of each row scattered
-  into the decoder's, and refuses a recurrent decoder otherwise.
+  into the decoder's, and refuses a recurrent decoder otherwise. With
+  `--disagg-import-reuse` an import still reuses the decoder's resident paged
+  prefix: the live rows it carries are the state after the whole imported
+  prompt, so its hit need not end on a rung and claims none, and the import
+  publishes no rung for a depth the transfer wrote (see
+  [disaggregation](internal/disaggregation.md#which-pages-move)).
 - **`/reset_prefix_cache`.** Drops every prompt checkpoint hold, then every
   cached page no request references, rungs included; what a running request
   references stays published.

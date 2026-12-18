@@ -630,7 +630,7 @@ impl UnifiedKvCache {
                     replicas,
                     "cross-replica prefix copy: on; a prefix page a peer replica holds is \
                      copied GPU to GPU, for admissions and disaggregated imports (an import \
-                     reuses no prefix in a pool with recurrent leaves)"
+                     copies no recurrent rung: its transfer writes the live rows)"
                 ),
                 Some(why) => tracing::info!("cross-replica prefix copy: off, {why}"),
             }
@@ -2172,19 +2172,20 @@ impl UnifiedKvCache {
     /// pages at the joint hit over local, peer and tier pages, which the tier
     /// can complete beyond what the peer alone reaches (a peer that kept the
     /// full-attention pages of a hybrid model, its window pages evicted to
-    /// dKV). With no reserves for a source (the caller did not give any), the
-    /// source is used as is.
+    /// dKV). With `import`, the pages a disaggregated import copies, which
+    /// include no recurrent rung. With no reserves for a source (the caller
+    /// did not give any), the source is used as is.
     fn starved_sources(
         core: &Core,
         replica: usize,
-        path: &[Option<pool::prefix_index::NodeIdx>],
-        len: usize,
+        (path, len): (&[Option<pool::prefix_index::NodeIdx>], usize),
         peer: &pool::PeerPresence,
         presence: Option<&TierPresence>,
         source_reserves: &[Vec<KvDemand>],
+        import: bool,
     ) -> Vec<u32> {
         let len = u32::try_from(len).unwrap_or(u32::MAX);
-        let copied = core.engines[replica].peer_pages_copied_on(path, len, presence, peer);
+        let copied = core.engines[replica].peer_pages_copied_on(path, len, presence, peer, import);
         let mut starved: Vec<u32> = Vec::new();
         for (src, reserves) in source_reserves.iter().enumerate() {
             let Ok(s) = u32::try_from(src) else { continue };
@@ -2213,10 +2214,9 @@ impl UnifiedKvCache {
 
     /// The pages of an import's prompt a peer replica holds that `replica`
     /// lacks, with the keys probed: only for an import that claims a prefix at
-    /// all (`reuse`, off for a pool with recurrent leaves) while copies are
-    /// active, and only up to the pages its hit may cover
-    /// ([`Engine::import_hit_cap`]). `keys` are the prompt's prefix keys when
-    /// the caller has them.
+    /// all (`reuse`) while copies are active, and only up to the pages its hit
+    /// may cover ([`Engine::import_hit_cap`]). `keys` are the prompt's prefix
+    /// keys when the caller has them.
     fn probe_import_peers(
         &self,
         core: &Core,
@@ -2432,11 +2432,11 @@ impl UnifiedKvCache {
             let starved = Self::starved_sources(
                 &core,
                 r,
-                path,
-                len,
+                (path.as_slice(), len),
                 p,
                 presence.as_ref(),
                 ctx.source_reserves,
+                false,
             );
             if !starved.is_empty() {
                 peer = Some(p.without_replicas(&starved)).filter(|p| !p.is_empty());
@@ -3766,8 +3766,15 @@ impl UnifiedKvCache {
                 self.probe_import_peers(&core, r, (tokens, media, imported), None, reuse);
             if let Some((keys, p)) = &peer {
                 let path = core.engines[r].chain_path(keys);
-                let starved =
-                    Self::starved_sources(&core, r, &path, tokens.len(), p, None, source_reserves);
+                let starved = Self::starved_sources(
+                    &core,
+                    r,
+                    (path.as_slice(), tokens.len()),
+                    p,
+                    None,
+                    source_reserves,
+                    true,
+                );
                 if !starved.is_empty() {
                     let kept = p.without_replicas(&starved);
                     peer = Some((keys.clone(), kept)).filter(|(_, p)| !p.is_empty());

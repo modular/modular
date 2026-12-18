@@ -921,6 +921,89 @@ impl Sim {
         Ok(a)
     }
 
+    /// A disaggregated import of `tokens[..through]` admitted with `reuse`
+    /// (`Engine::try_admit` with `AdmitCtx::import`), its transfer landed and
+    /// committed, as the adapter's `import` commits it. The device model gets
+    /// what the exporter's pages hold: each paged slot from the reused hit on,
+    /// and every recurrent leaf's live row, the state after `through` tokens.
+    /// The request then decodes from `through` like any other.
+    pub fn import_landed(
+        &mut self,
+        id: ReqId,
+        tokens: &[u32],
+        through: u32,
+        reuse: bool,
+    ) -> Result<Admitted, Refusal> {
+        let a = self.eng.try_admit(
+            &Admit {
+                id,
+                tokens,
+                media: &[],
+                through,
+                presence: None,
+                peer: None,
+            },
+            AdmitCtx::import(reuse),
+        )?;
+        self.sync();
+        let page = self.page();
+        let keys = self.eng.chain_keys(tokens, &[], through / page);
+        let req = self.eng.request(id).expect("the import is seated");
+        let mut writes: Vec<(LeafId, LittleId, Tag)> = Vec::new();
+        for l in &self.eng.plan().leaves {
+            if !matches!(l.class.kind(), LeafKind::Full | LeafKind::Window { .. }) {
+                continue;
+            }
+            let slots = &req.slots[l.id.index()].pages;
+            for p in a.cached_tokens / page..through.div_ceil(page) {
+                let Some(dst) = slots.get(p as usize).copied().filter(|i| !i.is_null()) else {
+                    continue;
+                };
+                let tag = if (p + 1) * page <= through {
+                    Tag::Page(keys[p as usize])
+                } else {
+                    Tag::Partial
+                };
+                writes.push((l.id, dst, tag));
+            }
+        }
+        let key = if through.is_multiple_of(page) && through > 0 {
+            keys[(through / page - 1) as usize]
+        } else {
+            PageKey::UNCOMMITTED
+        };
+        for (g, group) in self.eng.rec_groups.iter().enumerate() {
+            for (leaf, live) in group.iter().zip(&req.rec[g].live) {
+                writes.push((
+                    *leaf,
+                    *live,
+                    Tag::State {
+                        tokens: through,
+                        key,
+                    },
+                ));
+            }
+        }
+        for (leaf, dst, tag) in writes {
+            self.mem.write(leaf, dst, tag);
+        }
+        self.eng.commit(id, tokens, through);
+        self.sync();
+        self.reqs.insert(
+            id,
+            SimReq {
+                tokens: tokens.to_vec(),
+                prompt_len: tokens.len(),
+                media: Vec::new(),
+                stamped: through,
+                retired: through,
+                inflight: VecDeque::new(),
+                spec: false,
+            },
+        );
+        Ok(a)
+    }
+
     fn execute(&mut self, id: ReqId, forward: u64, start: u32, end: u32) {
         let page = self.page();
         let Some(st) = self.reqs.get(&id) else { return };
