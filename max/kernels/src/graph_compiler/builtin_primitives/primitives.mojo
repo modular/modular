@@ -25,12 +25,8 @@ from algorithm.cpu.rowwise import CPU_WIDE_ACCUMULATOR_FACTOR
 from algorithm.rowwise import Row, launch, pick_simd_width
 from algorithm.rowwise_types import ContextParams, RowBody
 
-from extensibility import StaticTensorSpec
 from extensibility import (
-    ComputeOutputFusion,
     ComputeOutputFusionTile,
-    InputFusion,
-    OutputFusion,
     OutputFusionTile,
 )
 from std.collections import Array
@@ -80,15 +76,11 @@ from nn.slice import slice_as_view
 from layout.layout import Layout
 from extensibility import register_internal
 from extensibility import (
-    IOSpec,
-    ManagedTensorSlice,
-)
-from extensibility import IO
-from extensibility import (
     DynamicTensor,
     _shape_types_compatible,
     get_kernel_simd_width,
-    simd_load_from_managed_tensor_slice,
+    simd_load_from_tile,
+    simd_store_into_tile,
 )
 from extensibility.managed_tensor_slice import (
     _CoordShapeIndexListStridesToTileLayout,
@@ -2256,63 +2248,6 @@ def simd_select[
 # ===-----------------------------------------------------------------------===#
 
 
-@inline(.never)
-def foreach[
-    dtype: DType,
-    rank: Int,
-    ctx_target: CompilationTarget,
-    //,
-    FuncType: ImplicitlyCopyable
-    & RegisterPassable
-    & def[width: Int, element_alignment: Int](IndexList[rank]) -> SIMD[
-        dtype, width
-    ],
-    *,
-    simd_width: Int = get_kernel_simd_width[dtype, ctx_target](),
-    _trace_name: StaticString = "mogg.for_each",
-](
-    var func: FuncType,
-    tensor: ManagedTensorSlice[mut=True, dtype=dtype, rank=rank, ...],
-    ctx: DeviceContext[ctx_target],
-) raises:
-    """Apply a `RegisterPassable` body to each element of the tensor slice.
-
-    Value-arg twin of the primary `foreach`: the body is a runtime
-    `RegisterPassable` closure passed by value rather than a comptime
-    parameter. The wrapper captures both `func` and `tensor` and routes
-    the store through `tensor._fused_store`, which preserves the fused
-    store path required by `FusedOutputTensor`.
-
-    Parameters:
-        dtype: The data type of the elements in the tensor slice.
-        rank: The rank of the tensor slice.
-        ctx_target: The compilation target of `ctx` (inferred).
-        FuncType: The type of the per-element body closure.
-        simd_width: The SIMD width for the target.
-        _trace_name: Name of the executed operation displayed in the trace.
-
-    Args:
-        func: The body to apply per element.
-        tensor: The output tensor slice which receives the return values.
-        ctx: The call context (forward this from the custom operation).
-    """
-
-    # The wrapper captures `func` (passed by value) and `tensor` so the
-    # store can route through `_fused_store` when output-store fusion is
-    # present.
-    def wrapper[
-        width: Int, alignment: Int = 1
-    ](index: Coord) {var func^, var tensor}:
-        var idx = rebind[IndexList[rank]](coord_to_index_list(index))
-        var val = func[width, alignment](idx)
-        tensor._fused_store[element_alignment=alignment](index, val)
-
-    elementwise[
-        simd_width=simd_width,
-        _trace_description=_trace_name,
-    ](wrapper, tensor.shape_coord(), ctx)
-
-
 @register_internal("mogg.call.foreach")
 def _foreach[
     Lambda: ImplicitlyCopyable
@@ -3848,89 +3783,57 @@ def foreach_fusion_tile[
     )
 
 
-@inline(.never)
-def foreach_out_func[
-    dtype: DType,
-    rank: Int,
-    ctx_target: CompilationTarget,
-    OutFuncType: ImplicitlyCopyable
-    & RegisterPassable
-    & def[width: Int](IndexList[rank]) -> None,
-    //,
-    *,
-    simd_width: Int = get_kernel_simd_width[dtype, ctx_target](),
-    _trace_name: StaticString = "mogg.for_each",
-](
-    var out_func: OutFuncType,
-    tensor: ManagedTensorSlice[dtype=dtype, rank=rank, ...],
-    ctx: DeviceContext[ctx_target],
-) raises:
-    """Apply `out_func` to each index of the tensor slice.
-
-    Parameters:
-        dtype: The data type of the elements in the tensor slice.
-        rank: The rank of the tensor slice.
-        ctx_target: The compilation target of `ctx` (inferred).
-        OutFuncType: The type of the per-index closure.
-        simd_width: The SIMD width for the target (usually leave this as its default value).
-        _trace_name: Name of the executed operation displayed in the trace_description.
-
-    Args:
-        out_func: The closure to apply on each output index; it does its own
-            load and store.
-        tensor: The tensor slice whose shape is the iteration domain.
-        ctx: The call context (forward this from the custom operation).
-    """
-
-    @inline(.always)
-    def out_func_shim[
-        _width: Int, _alignment: Int = 1
-    ](index: Coord) {var out_func^}:
-        var idx = rebind[IndexList[rank]](coord_to_index_list(index))
-        out_func[_width](idx)
-
-    elementwise[
-        simd_width,
-        _trace_description=_trace_name,
-    ](out_func_shim, tensor.shape_coord(), ctx)
-
-
 # TensorCopy intrinsic used by the view ops (slice, reshape, transpose, ...).
-# z is a kernel output, and x a view of the input.
+# z is a kernel output, and x a view of the input. The alignments are each
+# tensor's static alignment in bytes, as the graph compiler tracks it.
 @doc_hidden
 @register_internal("mogg.call.view_copy")
 @inline(.never)
 def view_copy_impl[
-    dtype: DType,
-    rank: Int,
-    InFusion: InputFusion,
-    OutFusion: OutputFusion,
-    ComputeFusion: ComputeOutputFusion,
-    spec: StaticTensorSpec[dtype, rank, _, InFusion, OutFusion, ComputeFusion],
+    ctx_target: CompilationTarget,
     //,
     *,
+    z_alignment: Int,
+    x_alignment: Int,
     _trace_name: StaticString = "mogg.view_copy_impl",
 ](
-    z: ManagedTensorSlice[mut=True, dtype=dtype, rank=rank, ...],
-    x: ManagedTensorSlice[static_spec=spec, ...],
-    ctx: DeviceContext,
+    z: TileTensor[mut=True, ...],
+    x: TileTensor[z.dtype, ...],
+    ctx: DeviceContext[ctx_target],
 ) raises:
+    comptime rank = type_of(z).LayoutType.rank
+    comptime assert type_of(x).LayoutType.rank == rank, "ranks not compatible"
     comptime assert _shape_types_compatible[
-        x.static_spec.static_layout._shape_types,
-        z.static_spec.static_layout._shape_types,
+        type_of(x).LayoutType._shape_types,
+        type_of(z).LayoutType._shape_types,
         rank,
     ](), "static shapes not compatible"
-    assert x.shape() == z.shape(), "runtime shapes not compatible"
+    assert rebind[IndexList[rank]](
+        coord_to_index_list(x.layout.shape_coord())
+    ) == rebind[IndexList[rank]](
+        coord_to_index_list(z.layout.shape_coord())
+    ), "runtime shapes not compatible"
 
     @inline(.always)
     def func[
-        width: Int, element_alignment: Int
-    ](idx: IndexList[z.rank]) {var x} -> SIMD[z.dtype, width]:
-        return simd_load_from_managed_tensor_slice[
-            simd_width=width, element_alignment=element_alignment
-        ](x, idx)
+        width: Int, element_alignment: Int = 1
+    ](index: Coord) {var x, var z}:
+        simd_store_into_tile[
+            alignment=z_alignment, element_alignment=element_alignment
+        ](
+            z,
+            index,
+            simd_load_from_tile[
+                alignment=x_alignment,
+                simd_width=width,
+                element_alignment=element_alignment,
+            ](x, index),
+        )
 
-    foreach[_trace_name=_trace_name](func, z, ctx)
+    elementwise[
+        simd_width=get_kernel_simd_width[z.dtype, ctx_target](),
+        _trace_description=_trace_name,
+    ](func, z.layout.shape_coord(), ctx)
 
 
 @inline(.always)

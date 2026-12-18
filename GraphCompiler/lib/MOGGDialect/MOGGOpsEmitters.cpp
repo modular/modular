@@ -2826,7 +2826,7 @@ LogicalResult CallForeachTileOp::emitMojo(EmitMojoState &state) {
 
 /// Copies a view the device cannot read in place into its output through the
 /// registered `view_copy_impl` primitive, which reads the view through the
-/// source slice's strides:
+/// source tensor's strides:
 ///
 ///   view_copy_impl(<$output>, <$input>, <$context>)
 LogicalResult CallViewCopyOp::emitMojo(EmitMojoState &state) {
@@ -2835,7 +2835,13 @@ LogicalResult CallViewCopyOp::emitMojo(EmitMojoState &state) {
   ASSERT_STREAM(viewCopyPrimDecl,
                 "Primitive not found for " << kMoggViewCopyRegistration);
 
+  // A `TileTensor` does not carry its alignment, so each comes from the spec
+  // tracked for that tensor.
   auto inferParam = [&](StringRef paramName) -> ErrorOr<MojoValue> {
+    if (paramName == "z_alignment")
+      return state.getTensorSpecFor(getOutput()).get(kParameterAlignment);
+    if (paramName == "x_alignment")
+      return state.getTensorSpecFor(getInput()).get(kParameterAlignment);
     return state.inferDefaultKernelParamValue(*this, paramName);
   };
   auto maybeParams = inferKernelParameters(viewCopyPrimDecl, inferParam);
