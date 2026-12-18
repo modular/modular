@@ -705,9 +705,9 @@ mo.graph @signal_buffers_wrong_dtype() {
 
 // -----
 
-mo.graph @signal_buffers_mismatched_sizes() {
-  // expected-error@+1 {{all signal buffers must have the same size}}
-  %0:2 = mo.signal_buffers.create : !mo.buffer<[16], ui8, gpu:0>, !mo.buffer<[32], ui8, gpu:1>
+mo.graph @signal_buffers_wrong_size() {
+  // expected-error@+1 {{signal buffers must be 294387728 bytes, but got 16}}
+  %0:2 = mo.signal_buffers.create : !mo.buffer<[294387728], ui8, gpu:0>, !mo.buffer<[16], ui8, gpu:1>
   mo.output
 }
 
@@ -715,6 +715,6 @@ mo.graph @signal_buffers_mismatched_sizes() {
 
 mo.graph @signal_buffers_same_device() {
   // expected-error@+1 {{creates more than one signal buffer on}}
-  %0:2 = mo.signal_buffers.create : !mo.buffer<[16], ui8, gpu:0>, !mo.buffer<[16], ui8, gpu:0>
+  %0:2 = mo.signal_buffers.create : !mo.buffer<[294387728], ui8, gpu:0>, !mo.buffer<[294387728], ui8, gpu:0>
   mo.output
 }

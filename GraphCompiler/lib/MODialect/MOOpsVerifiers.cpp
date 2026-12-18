@@ -1582,16 +1582,16 @@ LogicalResult SignalBuffersCreateOp::verify() {
   if (buffers.empty())
     return emitOpError("must create at least one signal buffer");
 
-  std::optional<int64_t> numBytes;
   llvm::SmallDenseSet<DeviceRefAttr> devices;
   for (Value buffer : buffers) {
     TensorType type = castFromTensorLike(buffer.getType());
     std::optional<int64_t> size = type.getNumElements();
     if (type.getDtype() != DType::ui8 || type.getRank() != 1 || !size)
       return emitOpError("signal buffers must be static rank-1 ui8 buffers");
-    if (numBytes && *size != *numBytes)
-      return emitOpError("all signal buffers must have the same size");
-    numBytes = size;
+    // Initialization writes the Lamport region at a fixed offset.
+    if (*size != kNumBytes)
+      return emitOpError() << "signal buffers must be " << kNumBytes
+                           << " bytes, but got " << *size;
 
     DeviceRefAttr device = type.getDeviceRef();
     if (!device)

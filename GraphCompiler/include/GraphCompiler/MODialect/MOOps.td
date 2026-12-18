@@ -4966,12 +4966,33 @@ def MO_SignalBuffersCreateOp : MO_Op<"signal_buffers.create", [
     devices read and write directly.
 
     Only the compiler creates this op, when it supplies signal buffers to
-    collectives that take only tensors.
+    collectives that take only tensors. Like a persistent `mo.buffer.create`,
+    the buffers are allocated and initialized once in the model's `init`
+    phase and reused across `execute` calls. Initialization zeroes each buffer
+    and fills its Lamport region with the `0x80000000` sentinel.
 
     Example:
     ```mlir
     %sig:2 = mo.signal_buffers.create : !mo.buffer<[294387728], ui8, gpu:0>, !mo.buffer<[294387728], ui8, gpu:1>
     ```
+  }];
+  let extraClassDeclaration = [{
+    // The buffer layout must match the `Signal` struct in
+    // max/kernels/src/comm/sync.mojo, which `Signals` in
+    // max/python/max/nn/legacy/comm/allreduce.py also mirrors. A wrong Lamport
+    // offset silently corrupts results rather than failing.
+    static constexpr int64_t kMaxGpus = 8;
+    static constexpr int64_t kLamportRegionOffset =
+        /*barrier domains=*/kMaxGpus * /*counter grids=*/3 *
+            /*blocks=*/1024 * kMaxGpus * sizeof(uint32_t) +
+        /*lamport_state=*/16;
+    static constexpr int64_t kLamportRegionBytes =
+        /*generations=*/3 * kMaxGpus * /*max message=*/1024 * 1024;
+    static constexpr int64_t kScratchBytes = 256 * 1024 * 1024;
+    static constexpr int64_t kNumBytes =
+        kLamportRegionOffset + kLamportRegionBytes + kScratchBytes;
+    // fp32 -0.0, which the Lamport kernels read as "not yet written".
+    static constexpr uint32_t kLamportSentinel = 0x80000000;
   }];
   let hasVerifier = 1;
   let results = (outs

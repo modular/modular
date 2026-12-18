@@ -28,10 +28,6 @@ namespace M::MO {
 
 namespace {
 
-// Size of one collective signal buffer; the collective kernels expect exactly
-// this many bytes.
-constexpr int64_t kSignalBufferNumBytes = 294387728;
-
 // Returns the device of each signal buffer `op` needs, in operand order.
 static FailureOr<SmallVector<DeviceRefAttr>>
 getSignalBufferDevices(MOSignalBufferOpInterface op) {
@@ -112,7 +108,8 @@ struct MaterializeSignalBuffersPass
     SmallVector<Type> bufferTypes =
         llvm::map_to_vector(allDevices, [&](DeviceRefAttr device) -> Type {
           return BufferType::get(
-              ShapeAttr::get({kSignalBufferNumBytes}, ShapeType::get(ctx)),
+              ShapeAttr::get({SignalBuffersCreateOp::kNumBytes},
+                             ShapeType::get(ctx)),
               DType::ui8, device);
         });
 
