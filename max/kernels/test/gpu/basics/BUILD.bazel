@@ -36,7 +36,7 @@ _FILECHECK_TESTS = [
 # compiler has no NVIDIA target, so their builds load the NVPTX compiler plugin.
 _NVIDIA_CODEGEN_TESTS = [
     "test_comptime_math_cross_compile.mojo",
-    "test_convert.mojo",
+    "test_convert_asm.mojo",
     "test_fast_div_ptx.mojo",
     "test_grid_dependence_control.mojo",
     "test_invariant_load.mojo",
