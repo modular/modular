@@ -36,7 +36,7 @@ from std.reflection import (
     get_linkage_name,
 )
 from std.memory.unsafe import bitcast
-from std.sys import bit_width_of, size_of
+from std.sys import size_of
 from std.sys.info import CompilationTarget
 
 from max._driver.max_license.device_context_dispatch.backend_selection import (
@@ -475,11 +475,13 @@ def _memset_value_as_u64[dtype: DType](val: Scalar[dtype]) -> UInt64:
     This logic is copied directly from the existing DeviceContext, but is
     refactored into a separate function for conciceness.
     """
-    comptime bitwidth = bit_width_of[dtype]()
+    comptime bitwidth = 8 * size_of[dtype]()
     comptime assert (
         bitwidth == 8 or bitwidth == 16 or bitwidth == 32 or bitwidth == 64
     ), "bitwidth of memset dtype must be one of [8, 16, 32, 64]"
-    comptime if bitwidth == 8:
+    comptime if dtype == .bool:
+        return UInt64(val.cast[.uint8]())
+    elif bitwidth == 8:
         return UInt64(Int(bitcast[.uint8, 1](val)))
     elif bitwidth == 16:
         return UInt64(Int(bitcast[.uint16, 1](val)))

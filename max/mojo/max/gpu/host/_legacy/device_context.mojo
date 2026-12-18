@@ -41,7 +41,6 @@ from std.ffi import (
     CStringSpan,
 )
 from std.sys import (
-    bit_width_of,
     get_defined_bool,
     is_gpu,
     size_of,
@@ -4853,7 +4852,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the operation fails.
         """
-        comptime bitwidth = bit_width_of[dtype]()
+        comptime bitwidth = 8 * size_of[dtype]()
         comptime assert (
             bitwidth == 8 or bitwidth == 16 or bitwidth == 32 or bitwidth == 64
         ), "bitwidth of memset dtype must be one of [8,16,32,64]"
@@ -4861,7 +4860,10 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
 
         comptime match bitwidth:
             case 8:
-                value = UInt64(Int(bitcast[.uint8, 1](val)))
+                comptime if dtype == .bool:
+                    value = UInt64(val.cast[.uint8]())
+                else:
+                    value = UInt64(Int(bitcast[.uint8, 1](val)))
             case 16:
                 value = UInt64(Int(bitcast[.uint16, 1](val)))
             case 32:
@@ -4902,7 +4904,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the operation fails.
         """
-        comptime bitwidth = bit_width_of[dtype]()
+        comptime bitwidth = 8 * size_of[dtype]()
         comptime assert (
             bitwidth == 8 or bitwidth == 16 or bitwidth == 32 or bitwidth == 64
         ), "bitwidth of memset dtype must be one of [8,16,32,64]"
@@ -4910,7 +4912,10 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
 
         comptime match bitwidth:
             case 8:
-                value = UInt64(Int(bitcast[.uint8, 1](val)))
+                comptime if dtype == .bool:
+                    value = UInt64(val.cast[.uint8]())
+                else:
+                    value = UInt64(Int(bitcast[.uint8, 1](val)))
             case 16:
                 value = UInt64(Int(bitcast[.uint16, 1](val)))
             case 32:
