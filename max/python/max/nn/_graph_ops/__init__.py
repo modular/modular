@@ -90,6 +90,9 @@ _MHA_MASK_VARIANT_TO_ATTENTION_MASK = {
     MHAMaskVariant.SLIDING_WINDOW_NONCAUSAL_MASK: (
         AttentionMaskVariant.SLIDING_WINDOW_NONCAUSAL_MASK
     ),
+    MHAMaskVariant.SLIDING_WINDOW_BAND_MASK: (
+        AttentionMaskVariant.SLIDING_WINDOW_BAND_MASK
+    ),
 }
 
 KEY_CACHE_INDEX = 0
@@ -7970,7 +7973,9 @@ def flash_attention_ragged_gpu(
         mask_variant: The mask variant to use for attention.
         scale: The scaling factor for attention scores.
         local_window_size: The local window size for sliding window
-            attention. Defaults to ``-1``.
+            attention. With ``SLIDING_WINDOW_BAND_MASK``, a query sees the
+            keys of its own sequence less than this many positions away on
+            either side. Defaults to ``-1``.
         segment_ids: The optional int32 segment id of each token, of shape
             ``[total_seq_len]``. With it, a segment mask applies, and
             ``mask_variant`` must be ``NULL_MASK`` with no window. A query

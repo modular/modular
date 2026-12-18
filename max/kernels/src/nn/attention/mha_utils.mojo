@@ -58,6 +58,7 @@ from nn.attention.mha_mask import (
     MaskName,
     MHAMask,
     NullMask,
+    SlidingWindowBandMask,
     SlidingWindowCausalMask,
     SlidingWindowNonCausalMask,
 )
@@ -892,6 +893,13 @@ def dispatch_mask[
                 SlidingWindowNonCausalMask[local_window_size].make(
                     mask_operands
                 )
+            )
+        case "sliding_window_band":
+            comptime assert (
+                local_window_size > 0
+            ), "You must specify local_window_size for SlidingWindowBandMask"
+            return outer_wrapper(
+                SlidingWindowBandMask[local_window_size].make(mask_operands)
             )
         case "chunked_causal":
             comptime assert (

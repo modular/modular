@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Test pipelines ragged attention layer."""
 
+import itertools
 import math
 from collections.abc import Callable
 from functools import partial
@@ -425,6 +426,81 @@ def test_segment_flash_attention_ragged_gpu(
         visible = ((ids[:, None] == -1) | (ids[None, :] == -1)) | (
             ids[:, None] == ids[None, :]
         )
+        expected = scaled_dot_product_attention(
+            q_ragged[start:end].transpose(0, 1),
+            k_ragged[start:end].repeat_interleave(group, 1).transpose(0, 1),
+            v_ragged[start:end].repeat_interleave(group, 1).transpose(0, 1),
+            attn_mask=visible,
+            scale=scale,
+        ).transpose(0, 1)
+        torch.testing.assert_close(
+            out_ragged[start:end], expected, rtol=1e-2, atol=2e-2
+        )
+
+
+@pytest.mark.parametrize("head_dim", [64, 128])
+def test_band_flash_attention_ragged_gpu(
+    gpu_session: InferenceSession, head_dim: int
+) -> None:
+    n_heads, n_kv_heads = 32, 8
+    # A query sees keys with |q - k| <= 64. The lengths put sequence ends
+    # just inside, on and just past that band, and across the 128-key tile
+    # boundary, and the batch holds a lone token.
+    window = 65
+    lengths = [130, 1, 257, 66, 65, 200]
+    offsets = [0] + torch.cumsum(torch.tensor(lengths), 0).tolist()
+    total = offsets[-1]
+    scale = math.sqrt(1.0 / head_dim)
+
+    dtype = torch_dtype_to_max(TORCH_DTYPE)
+    q_type = TensorType(dtype, ["total", n_heads, head_dim], DeviceRef.GPU())
+    kv_type = TensorType(
+        dtype, ["total", n_kv_heads, head_dim], DeviceRef.GPU()
+    )
+    with Graph(
+        "band_flash_attn",
+        input_types=[
+            q_type,
+            kv_type,
+            kv_type,
+            TensorType(DType.uint32, ["offsets"], DeviceRef.GPU()),
+            TensorType(DType.uint32, [1], DeviceRef.CPU()),
+        ],
+    ) as g:
+        assert are_all_tensor_values(g.inputs)
+        q, k, v, row_offsets, max_seq_len = g.inputs
+        g.output(
+            flash_attention_ragged_gpu(
+                q,
+                k,
+                v,
+                row_offsets,
+                max_seq_len,
+                mask_variant=MHAMaskVariant.SLIDING_WINDOW_BAND_MASK,
+                scale=scale,
+                local_window_size=window,
+            )
+        )
+    model = gpu_session.load(g)
+
+    q_ragged = torch.randn(total, n_heads, head_dim, dtype=TORCH_DTYPE).cuda()
+    k_ragged = torch.randn(total, n_kv_heads, head_dim, dtype=TORCH_DTYPE)
+    v_ragged = torch.randn(total, n_kv_heads, head_dim, dtype=TORCH_DTYPE)
+    k_ragged, v_ragged = k_ragged.cuda(), v_ragged.cuda()
+    output = model.execute(
+        q_ragged,
+        k_ragged,
+        v_ragged,
+        torch.tensor(offsets, dtype=torch.uint32).cuda(),
+        torch.tensor([max(lengths)], dtype=torch.uint32),
+    )[0]
+    assert isinstance(output, Buffer)
+    out_ragged = torch.from_dlpack(output)
+
+    group = n_heads // n_kv_heads
+    for start, end in itertools.pairwise(offsets):
+        positions = torch.arange(end - start, device="cuda")
+        visible = (positions[:, None] - positions[None, :]).abs() < window
         expected = scaled_dot_product_attention(
             q_ragged[start:end].transpose(0, 1),
             k_ragged[start:end].repeat_interleave(group, 1).transpose(0, 1),
