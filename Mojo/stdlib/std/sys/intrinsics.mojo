@@ -273,9 +273,7 @@ comptime _PrefetchPluginHookFnType[address_space: AddressSpace] = def(
 """Plugin-hook signature for `PluginHooks.prefetch_fn`; keep in sync with `prefetch`."""
 
 
-enum PrefetchLocality(
-    Equatable, Hashable, ImplicitlyCopyable, TrivialRegisterPassable
-):
+enum PrefetchLocality(Equatable, Hashable, TrivialRegisterPassable):
     """The prefetch locality.
 
     The locality, rw, and cache type correspond to LLVM prefetch intrinsic's
@@ -308,10 +306,20 @@ enum PrefetchLocality(
     comptime HIGH = Self.high
     """Deprecated: The former name of `high`."""
 
+    def _llvm_value(self) -> Int32:
+        """Returns the `llvm.prefetch` operand for this option."""
+        match self:
+            case .none:
+                return 0
+            case .low:
+                return 1
+            case .medium:
+                return 2
+            case .high:
+                return 3
 
-enum PrefetchRW(
-    Equatable, Hashable, ImplicitlyCopyable, TrivialRegisterPassable
-):
+
+enum PrefetchRW(Equatable, Hashable, TrivialRegisterPassable):
     """Prefetch read or write."""
 
     case read
@@ -327,11 +335,17 @@ enum PrefetchRW(
     comptime WRITE = Self.write
     """Deprecated: The former name of `write`."""
 
+    def _llvm_value(self) -> Int32:
+        """Returns the `llvm.prefetch` operand for this option."""
+        match self:
+            case .read:
+                return 0
+            case .write:
+                return 1
+
 
 # LLVM prefetch cache type
-enum PrefetchCache(
-    Equatable, Hashable, ImplicitlyCopyable, TrivialRegisterPassable
-):
+enum PrefetchCache(Equatable, Hashable, TrivialRegisterPassable):
     """Prefetch cache type."""
 
     case instruction
@@ -346,6 +360,14 @@ enum PrefetchCache(
     @deprecated(use=data)
     comptime DATA = Self.data
     """Deprecated: The former name of `data`."""
+
+    def _llvm_value(self) -> Int32:
+        """Returns the `llvm.prefetch` operand for this option."""
+        match self:
+            case .instruction:
+                return 0
+            case .data:
+                return 1
 
 
 struct PrefetchOptions(Defaultable, TrivialRegisterPassable):
@@ -505,12 +527,15 @@ def prefetch[
             .unsafe_origin_cast[ImmUntrackedOrigin]()
         )
     else:
+        # `llvm.prefetch` needs constant operands, even at -O0.
+        comptime rw = params.rw._llvm_value()
+        comptime locality = params.locality._llvm_value()
+        comptime cache = params.cache._llvm_value()
         llvm_intrinsic["llvm.prefetch", NoneType](
             addr.unsafe_bitcast[NoneType](),
-            # The case order matches the LLVM operand values.
-            Int32(params.rw._get_enum_discriminant()),
-            Int32(params.locality._get_enum_discriminant()),
-            Int32(params.cache._get_enum_discriminant()),
+            rw,
+            locality,
+            cache,
         )
 
 

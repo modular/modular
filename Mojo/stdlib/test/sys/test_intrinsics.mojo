@@ -184,12 +184,13 @@ def _assert_prefetch_operands[
     def do_prefetch(ptr: MutPointer[Float32, MutAnyOrigin]):
         prefetch[options](ptr)
 
-    var ir = compile_info[do_prefetch, emission_kind="llvm"]()
-    assert_true(expected in ir, String(expected))
+    var ir = String(compile_info[do_prefetch, emission_kind=.llvm]())
+    var call = String(t"@llvm.prefetch.p0(ptr %0, {expected}")
+    assert_true(call in ir, String(t"{call} not found in:\n{ir}"))
 
 
 def test_prefetch_operands() raises:
-    # llvm.prefetch(ptr, rw, locality, cache)
+    # Operands after the pointer: rw, locality, cache.
     _assert_prefetch_operands[PrefetchOptions()]("i32 0, i32 3, i32 1)")
     _assert_prefetch_operands[
         PrefetchOptions().for_write().no_locality().to_instruction_cache()
