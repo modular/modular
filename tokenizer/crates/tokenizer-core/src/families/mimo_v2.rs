@@ -10,7 +10,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //===----------------------------------------------------------------------===//
-//! MiMo-V2.6-Flash: Qwen 2's byte-level BPE and pattern, with six MiMo media markers
+//! MiMo-V2.6-Flash and -Pro: Qwen 2's byte-level BPE and pattern, with six MiMo media markers
 //! appended to Qwen 3's 26 added tokens.
 //!
 //! Its merge list is in rank order and every merge's operands precede its result, so the
@@ -42,15 +42,16 @@ const PATTERN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p
 /// 151,643 model rows plus 32 added tokens at 151,643-151,674.
 pub const MIMO_V2_VOCAB_SIZE: u32 = 151_675;
 
-/// MiMo-V2.6-Flash and its quants.
+/// MiMo-V2.6-Flash, MiMo-V2.6-Pro and their quants.
 pub static MIMO_V2: FamilySpec = FamilySpec {
     name: "mimo-v2",
-    // Flash alone: MiMo-V2.6-Pro ships this vocab under a different chat template,
+    // Pro ships Flash's tokenizer files byte for byte, and its chat template differs
+    // only by a blank line between two whitespace-trimming tags, so both render alike.
     // MiMo-V2-Flash ships Qwen 3's 26 added tokens, and the V2.6 distill is a Qwen 3.5
-    // vocab. Each stays on Universal until it has a template or a blob of its own here.
+    // vocab; each stays on Universal until it has a template or a blob of its own here.
     matches: &[Match {
         name: "mimo-v2",
-        repo_prefix: &["mimo-v2.6-flash"],
+        repo_prefix: &["mimo-v2.6-flash", "mimo-v2.6-pro-rl", "mimo-v2.6-pro-mopd"],
         ..Match::ANY
     }],
     artifact: Artifact {

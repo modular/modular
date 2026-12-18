@@ -2,7 +2,7 @@
 
 Rust workspace for Modular's fast LLM tokenizers. These families ship a fast
 path — Kimi K2/K2.5/K2.7/K3, DeepSeek V3/V3.2/V4.1, Qwen 3.5+, Gemma 4,
-Llama 3.1/3.2/3.3, MiMo-V2.6-Flash, Nemotron 3.5 Lightning, GLM-5.3,
+Llama 3.1/3.2/3.3, MiMo-V2.6-Flash/Pro, Nemotron 3.5 Lightning, GLM-5.3,
 Hy4-preview, Hy4 VL and Muse Spark — with the HuggingFace `tokenizers` crate
 (`Universal`) as the fallback for everything else. The workspace ships two
 consumable shapes:
