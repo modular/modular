@@ -1344,6 +1344,33 @@ struct Array[T: AnyType, length: Int](
                 return True
         return False
 
+    @inline(.always)
+    @stable(since="1.0")
+    @__allow_legacy_custom_self_type
+    def __contains__[
+        dtype: DType, //
+    ](self: Array[Scalar[dtype], Self.length], value: Scalar[dtype]) -> Bool:
+        """Tests if a value is present in the array using the `in` operator.
+
+        Parameters:
+            dtype: The DType of the array's scalars.
+
+        Args:
+            value: The value to search for.
+
+        Returns:
+            True if the value is found in any position in the array, False
+            otherwise.
+
+        Examples:
+
+        ```mojo
+        var arr: Array[Int32, 3] = [1, 2, 3]
+        print(Int32(3) in arr)  # Prints True
+        ```
+        """
+        return value in Span(self)
+
     # ===-------------------------------------------------------------------===#
     # String representation
     # ===-------------------------------------------------------------------===#
