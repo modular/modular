@@ -191,6 +191,7 @@ VARIANT_REPOS: Mapping[str, tuple[str, ...]] = {
     "google/gemma-4-26B-A4B-it__tuned": (
         "google/gemma-4-26B-A4B-it-assistant",
     ),
+    "google/gemma-4-31B-it__dflash": ("z-lab/gemma-4-31B-it-DFlash",),
     "google/gemma-4-31B-it__mtp": ("google/gemma-4-31B-it-assistant",),
     "google/gemma-4-31B-it__pp_mtp": ("google/gemma-4-31B-it-assistant",),
     "google/gemma-4-31B-it__tuned": ("google/gemma-4-31B-it-assistant",),

@@ -26,6 +26,10 @@ from typing import TYPE_CHECKING, Any
 from max.graph import TensorValue
 from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.speculative.block_driver import BlockBatch
+from max.pipelines.speculative.dflash import (
+    DFlashModuleV3Target,
+    dflash_block_proposer,
+)
 from max.pipelines.speculative.draft_prefix import verify_rows
 from max.pipelines.speculative.driver import SequentialBatch
 from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
@@ -84,7 +88,9 @@ def verify(
             f"{message} The target built {built}, but the draft asked for"
             f" {tap}."
         )
-    return partial(_verify, model)
+    return DFlashModuleV3Target(
+        partial(_verify, model), model.embed, model.project_logits
+    )
 
 
 def _verify(
@@ -115,4 +121,4 @@ def _verify(
     return Verified(logits=logits, hidden=TensorValue(hidden))
 
 
-ADAPTER = TargetAdapter(verify=verify)
+ADAPTER = TargetAdapter(verify=verify, block_proposer=dflash_block_proposer)

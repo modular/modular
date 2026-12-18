@@ -187,6 +187,20 @@ class Llama3TextModel(
         assert self.lm_head is not None
         return F.cast(self.lm_head(h), DType.float32)
 
+    def embed(self, tokens: Tensor) -> Tensor:
+        """Embeds tokens with the checkpoint's input scale."""
+        h = self.embed_tokens(tokens)
+        if self.embedding_multiplier != 1.0:
+            h = h * float(self.embedding_multiplier)
+        return h
+
+    def project_logits(self, h: Tensor) -> Tensor:
+        """Projects normalized rows to scaled float32 logits."""
+        logits = self._compute_logits(h)
+        if self.logits_scaling != 1.0:
+            logits = logits / self.logits_scaling
+        return logits
+
     def _head(self) -> LogitsHead:
         return LogitsHead(
             norm=self.norm,
@@ -202,10 +216,7 @@ class Llama3TextModel(
         input_row_offsets: Tensor,
     ) -> TailOutputs:
         """Runs the text model over the graph inputs."""
-        h = self.embed_tokens(tokens)
-
-        if self.embedding_multiplier != 1.0:
-            h = h * float(self.embedding_multiplier)
+        h = self.embed(tokens)
 
         rec = TapRecorder(self.taps)
 

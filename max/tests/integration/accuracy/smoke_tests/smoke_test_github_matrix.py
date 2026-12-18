@@ -88,6 +88,7 @@ MODELS: Mapping[str, set[str]] = {
     "google/gemma-4-31B-it": NIGHTLY | MACH | _1xB200 | _1xMI355,
     "google/gemma-4-31B-it__cascade": NIGHTLY | VARIANT | MACH | _1xB200,
     "google/gemma-4-31B-it__device_graph_synthesis_tp2": VARIANT | _2xB200,
+    "google/gemma-4-31B-it__dflash": NIGHTLY | VARIANT | MACH | _1xB200,
     "google/gemma-4-31B-it__modulev3": VARIANT | _1xB200 | _1xMI355,
     "google/gemma-4-31B-it__mtp": NIGHTLY | VARIANT | MACH | _1xB200,
     "google/gemma-4-31B-it__rust_tiered_kvconnector": VARIANT | MACH | _1xB200 | _1xMI355,

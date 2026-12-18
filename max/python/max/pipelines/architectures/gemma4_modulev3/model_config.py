@@ -651,7 +651,7 @@ class Gemma4ForConditionalGenerationConfig(
         "float16",
         "float4_e2m1fnx2",
     }
-    tap_layers: ClassVar[TapLayers] = TapLayers.FINAL
+    tap_layers: ClassVar[TapLayers] = TapLayers.ANY
     ALLOW_KV_HEAD_REPLICATION: ClassVar[bool] = False
     """Whether the attention repeats each KV head on a group of devices when
     there are more devices than heads."""

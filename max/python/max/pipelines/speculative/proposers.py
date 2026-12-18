@@ -36,12 +36,7 @@ from .cross_attention import (
     CrossAttentionModuleV3MTPProposer,
     CrossAttentionMTPProposer,
 )
-from .dflash import (
-    DFlashDraft,
-    DFlashModuleV3Draft,
-    DFlashModuleV3Proposer,
-    DFlashProposer,
-)
+from .dflash import DFlashDraft, DFlashProposer
 from .dflash2 import DFlash2Draft, DFlash2Proposer
 from .driver import SequentialProposer
 from .dspark import (
@@ -188,6 +183,11 @@ def block_proposer(
             hidden_size=draft_config.hidden_size,
         )
     if speculative.speculative_method == "dflash":
+        if isinstance(draft, ModuleV3):
+            raise ValueError(
+                "ModuleV3 DFlash requires a target adapter that supplies"
+                " its embedding and vocabulary projection."
+            )
         # A draft trained at a fixed width drafts at it; any other drafts
         # the anchor slot plus the drafted tokens.
         block_size = (
@@ -198,21 +198,6 @@ def block_proposer(
         logits_scaling = getattr(text_config, "logits_scaling", 1.0)
         softcap = getattr(text_config, "final_logit_softcapping", None)
         sampleable = getattr(draft_config, "sampleable_vocab_size", None)
-        # A ModuleV3 draft makes DFlashDraft's calls on Tensor values, which
-        # the graph-value proposer can't run.
-        if isinstance(draft, ModuleV3):
-            assert isinstance(draft, DFlashModuleV3Draft)
-            return DFlashModuleV3Proposer(
-                draft,
-                block_size=block_size,
-                num_drafts=speculative.draft_width,
-                mask_token_id=draft_config.mask_token_id,
-                hidden_size=draft_config.hidden_size,
-                embedding_multiplier=embedding_multiplier,
-                logits_scaling=logits_scaling,
-                final_logit_softcapping=softcap,
-                sampleable_vocab_size=sampleable,
-            )
         assert isinstance(draft, DFlashDraft)
         return DFlashProposer(
             draft,

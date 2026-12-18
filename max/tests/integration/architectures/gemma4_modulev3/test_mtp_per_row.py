@@ -325,6 +325,7 @@ class _RecordingTarget(Gemma4TextModel):
     def __init__(self) -> None:
         Module.__init__(self)
         self.mesh = _MESH
+        self.taps = (_TAP,)
         self.calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
     def __call__(self, *args: object, **kwargs: object) -> TailOutputs:
