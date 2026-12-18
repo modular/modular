@@ -50,6 +50,7 @@ from max._driver.max_license.hal import (
     FunctionHandle,
     Stream,
 )
+from max._driver.max_license.hal.extensions.traits import extension
 from max._driver.max_license.hal.extensions.occupancy import RawPluginOccupancy
 from max._driver.max_license.hal.execution_config.gpu_execution_config import (
     _to_gpu_execution_config,
@@ -332,7 +333,7 @@ struct DeviceFunction[
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -395,7 +396,7 @@ struct DeviceFunction[
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -459,7 +460,7 @@ struct DeviceFunction[
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -570,7 +571,7 @@ struct DeviceFunction[
                     # kernel to PTX to look for the wait.
                     var ptx = _compile_code[
                         Self._HAL._wrapped_func,
-                        emission_kind="asm",
+                        emission_kind=.asm,
                         target=Self.target,
                     ]().asm
                     if "griddepcontrol.wait" not in ptx:
@@ -598,7 +599,7 @@ struct DeviceFunction[
         *,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim],
+        cluster_dim: Optional[Dim],
         shared_mem_bytes: OptionalReg[Int],
         var attributes: List[LaunchAttribute],
         var constant_memory: List[ConstantMemoryMapping],
@@ -783,9 +784,9 @@ struct DeviceFunction[
         comptime Ext = type_of(ctx.extensions())
         comptime if Ext.has[RawPluginOccupancy]():
             return Int(
-                ctx.extensions()
-                .get[RawPluginOccupancy]()
-                .max_active_blocks(
+                extension[RawPluginOccupancy](
+                    ctx.extensions()
+                ).max_active_blocks(
                     ctx.raw_driver()[],
                     ctx.handle(),
                     self._impl._inner[]._func_handle,
@@ -986,7 +987,7 @@ struct DeviceExternalFunction[
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],

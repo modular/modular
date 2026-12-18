@@ -112,7 +112,7 @@ public:
   struct InitState {
     InitState(MLIRContext *ctx) : builder(ctx) {}
 
-    Value chain;
+    TypedValue<MLRT::MEF::ChainType> chain;
 
     MGP::ContextCreateOp mgpContext;
 
@@ -201,9 +201,11 @@ public:
 
   TypeConverter &getTypeConverter() { return typeConverter; }
 
-  Value getInitChain() { return init.chain; }
+  TypedValue<MLRT::MEF::ChainType> getInitChain() { return init.chain; }
 
-  void setInitChain(Value chain) { init.chain = chain; }
+  void setInitChain(Value chain) {
+    init.chain = cast<TypedValue<MLRT::MEF::ChainType>>(chain);
+  }
 
   TypedValue<DeviceContextType> getInitDevice(DeviceRefAttr dev) {
     return initDevices[dev];

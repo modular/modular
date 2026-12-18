@@ -27,8 +27,8 @@ from qaic_max._qaic_target_info import default_qaic_accelerator
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.sync import _syncht, sync_hvx_and_dma_threads
-from qaic_std.target import (
+from qaic_max.sync import _syncht, sync_hvx_and_dma_threads
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     dma_thread_id,
     is_hvx,
@@ -36,7 +36,7 @@ from qaic_std.target import (
     npu_thread_idx,
     num_hvx_threads,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from std.collections import Array
 from std.math import ceildiv, max, min, rsqrt
@@ -55,7 +55,7 @@ from ...glm53.layer_trace import (
     glm53_stamp,
 )
 from ...utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, splat_word_hf
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 
 comptime QSA_VECTOR_WIDTH: Int = simd_width_of[

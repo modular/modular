@@ -105,7 +105,7 @@ pkg_files(
 
 pkg_files(
     name = "docsite_releases_pack",
-    srcs = glob(["releases/**"]),
+    srcs = [f for f in glob(["releases/**"]) if not f.split("/")[-1].split(".")[0].isupper()],
     strip_prefix = strip_prefix.from_pkg("releases"),
     tags = ["manual"],
 )
@@ -136,18 +136,22 @@ pkg_tar(
 
 pkg_files(
     name = "site-content",
-    srcs = glob(
-        ["**"],
-        exclude = [
-            "BUILD.bazel",
-            "README.INTERNAL.md",
-            "README.md",
-            "*.py",
-            "code/**",
-            "releases/**",
-            "scripts/**",
-        ],
-    ),
+    # ALL_CAPS file names (AGENTS.md, README.md, CLAUDE.md, BUILD.bazel) are
+    # repo metadata, not site pages, so they never ship in the docs.
+    srcs = [
+        f
+        for f in glob(
+            ["**"],
+            exclude = [
+                "*.py",
+                "code/**",
+                "nightly-changelog.md",
+                "releases/**",
+                "scripts/**",
+            ],
+        )
+        if not f.split("/")[-1].split(".")[0].isupper()
+    ],
     strip_prefix = strip_prefix.from_pkg(""),
     tags = ["manual"],
 )

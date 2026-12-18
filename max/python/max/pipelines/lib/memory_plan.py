@@ -21,7 +21,7 @@ in the KV-cache budget (see :mod:`max.pipelines.lib.memory_ledger`).
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -48,6 +48,20 @@ __all__ = [
 logger = logging.getLogger("max.pipelines")
 
 _DEFAULT_BATCH_SIZE = 512
+# A host-only pipeline batches fewer rows: the CPU runs a decode step's
+# matmuls itself, so past a few dozen rows a step grows with the batch. Up to
+# there, batching amortizes the weight reads that bound a decode step, as on
+# an accelerator.
+_DEFAULT_HOST_BATCH_SIZE = 64
+
+
+def _default_batch_size(has_kv: bool, devices: Sequence[Device]) -> int:
+    """The batch size a pipeline plans when the user sets none."""
+    if not has_kv:
+        return 1
+    if devices and all(d.is_host for d in devices):
+        return _DEFAULT_HOST_BATCH_SIZE
+    return _DEFAULT_BATCH_SIZE
 
 
 @dataclass(frozen=True)
@@ -373,12 +387,11 @@ def plan_memory(
     has_kv = isinstance(arch_config, ArchConfigWithKVCache)
 
     user_batch = runtime.max_batch_size
-    if user_batch is not None:
-        batch = user_batch
-    elif not has_kv or (len(devices) == 1 and devices[0].is_host):
-        batch = 1
-    else:
-        batch = _DEFAULT_BATCH_SIZE
+    batch = (
+        user_batch
+        if user_batch is not None
+        else _default_batch_size(has_kv, devices)
+    )
     if batch > runtime.max_batch_input_tokens:
         logger.info(
             "max_batch_size of %d cannot be larger than max_batch_input_tokens "

@@ -53,7 +53,7 @@ def is_ignored_file(filename: StringSpan) -> Bool:
     comptime dragonfly = "plugins/dragonfly/"
     if filename.startswith(dragonfly + "qaic_sdk/"):
         return True
-    if filename.startswith(dragonfly + "qaic_plugin/mojo/qaic_std/_qhmath/"):
+    if filename.startswith(dragonfly + "qaic_plugin/mojo/qaic_max/_qhmath/"):
         return True
 
     return False

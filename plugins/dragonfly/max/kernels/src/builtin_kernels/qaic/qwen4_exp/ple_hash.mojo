@@ -27,13 +27,13 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..glm53.common import NUM_COMPUTE_THREADS
 from .._device import DRAGONFLY
@@ -44,7 +44,7 @@ from ..ple.gather import (
     ple_mxfp4_bytes_per_row,
 )
 from ..utils import DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 comptime _MAX_CTX: Int = 4
 """Most preceding tokens an n-gram reads (`ngram_size - 1`)."""

@@ -3,7 +3,7 @@
 `bazel run //plugins/dragonfly/max/pipelines:dragonfly_pipelines -- generate ...` runs the same
 CLI as `@@//max/python/max/_entrypoints:pipelines`, but with the
 `MODULAR_MOJO_MAX_*` toolchain env vars pointed at the QAIC mojo packages
-(adding `qaic_std`, `qaic_sdk` and the QAIC builtin kernels). Without this,
+(adding `qaic_max`, `qaic_sdk` and the QAIC builtin kernels). Without this,
 the graph compiler compiles architecture-embedded QAIC kernel sources against
 the bundled base packages and they fail with API mismatches
 (`compile_function` overload no-match, unknown `unrolled_acc`, etc.).
@@ -33,7 +33,7 @@ load("//plugins/dragonfly/bazel:dragonfly_py_binary.bzl", "dragonfly_py_binary")
 load("//plugins/dragonfly/bazel:qaic_device.bzl", "qaic_device_exec_properties")
 
 # Mirror `@mojo//:mojo.bzl`'s `PROD_MOJOPKGS` (the base pipelines binary's
-# `mojo_deps`) but add `qaic_std` and `qaic_sdk`. Order is irrelevant:
+# `mojo_deps`) but add `qaic_max` and `qaic_sdk`. Order is irrelevant:
 # `mojo_test_environment` sorts the computed import path.
 #
 # `PROD_MOJOPKGS`'s `//Kernels/...` packages are all omitted: they back GPU ops
@@ -43,7 +43,6 @@ load("//plugins/dragonfly/bazel:qaic_device.bzl", "qaic_device_exec_properties")
 QAIC_PROD_MOJOPKGS = [
     "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
     "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
-    "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
     "//plugins/dragonfly/qaic_sdk",
     "@mojo//:std",
     "//max:max_mojo",

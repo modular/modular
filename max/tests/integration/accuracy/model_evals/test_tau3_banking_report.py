@@ -274,26 +274,29 @@ def test_a_grader_reply_without_verdicts_is_a_grader_error() -> None:
     assert tau3_banking_report.error_budget_exceeded(score)
 
 
-def test_a_zero_error_rate_turns_the_budget_off(
+def test_eval_max_error_rate_sets_the_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    score = tau3_banking_report.summarize(
-        _results(
-            [
-                _sim(
-                    "a",
-                    None,
-                    "infrastructure_error",
-                    info={"error": "litellm.BadRequestError: 400"},
-                )
-            ]
-        )
+    # 1 endpoint error in 20 simulations: within the 0.10 default.
+    error = _sim(
+        "a",
+        None,
+        "infrastructure_error",
+        info={"error": "litellm.BadRequestError: 400"},
     )
-    assert tau3_banking_report.error_budget_exceeded(score)
-    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "0")
+    answered = [_sim(f"t{i}", 1.0) for i in range(19)]
+    score = tau3_banking_report.summarize(_results([error, *answered]))
+    monkeypatch.delenv("EVAL_MAX_ERROR_RATE", raising=False)
     assert tau3_banking_report.error_budget_exceeded(score) is None
+    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "0")
+    assert tau3_banking_report.error_budget_exceeded(score)
     monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "1")
     assert tau3_banking_report.error_budget_exceeded(score) is None
+    all_errors = tau3_banking_report.summarize(_results([error]))
+    assert tau3_banking_report.error_budget_exceeded(all_errors) is None
+    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "-1")
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        tau3_banking_report.error_budget_exceeded(score)
 
 
 def test_turn_stats_skip_messages_without_a_response() -> None:

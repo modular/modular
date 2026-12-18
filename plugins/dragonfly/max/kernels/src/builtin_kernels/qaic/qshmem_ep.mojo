@@ -60,13 +60,13 @@ from qaic_max.host.qaic import (
     qaic_get_jit_buffer,
 )
 
-from qaic_std.qshmem_device import (
+from qaic_max.qshmem_device import (
     QSHMEM_CMP_GE,
     QSHMEM_SIGNAL_SET,
     qshmem_my_pe,
     qshmem_n_pes,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ._device import DRAGONFLY
 from .qccl_comms import _collective_group_base
@@ -105,7 +105,7 @@ from .qshmem_allreduce import (
     _qshmem_uint_get_retry,
     _qshmem_wait_until_retry,
 )
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 comptime _EP_HDR_DISPATCH_SEQ: Int = 0
 """`ep_data` header word holding the dispatch's device-maintained call

@@ -127,7 +127,7 @@ from ..structured_kernels.tile_scheduler_splitk import (
     TileScheduler as TileSchedulerSplitK,
     splitk_tile_counters,
 )
-from linalg.structuring import SMemPtr
+from structured_kernels.smem_types import SMemPtr
 from linalg.matmul.gpu.profiler import MatmulProfileWarp
 from comm import Signal
 from comm.sync import (

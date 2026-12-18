@@ -1,0 +1,288 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026, Modular Inc. All rights reserved.
+//
+// Licensed under the MAX License:
+// https://modular.com/legal/max-license
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//===----------------------------------------------------------------------===//
+syntax = "proto3";
+
+package modular.mach.v1;
+
+// Executes internal pipeline stages. Only the coordinator exposes InferenceEngine.
+service PipelineWorker {
+  // Verifies artifact, topology, and capacity agreement before accepting work.
+  rpc Initialize(PipelineWorkerInitializeRequest) returns (PipelineWorkerInitializeResponse);
+  // Enqueues immutable plans in execution order on the worker's owning thread.
+  rpc Plans(stream PipelineWorkerPlansRequest) returns (PipelineWorkerPlansResponse);
+  // Streams completion and sampling facts independently of plan submission.
+  rpc Events(PipelineWorkerEventsRequest) returns (stream PipelineWorkerEventsResponse);
+  // Stops admission and settles native operations before reporting quiescence.
+  rpc Drain(PipelineWorkerDrainRequest) returns (PipelineWorkerDrainResponse);
+  // PP-only dKV tier call (lookup, load, save or poll), served on the
+  // execution thread between plans. The payload is opaque to the wire: the
+  // coordinator and its stages share one build (`PROTOCOL_VERSION`).
+  rpc Tier(PipelineWorkerTierRequest) returns (PipelineWorkerTierResponse);
+}
+
+// Identifies a replica lifetime so restarted workers cannot consume stale work.
+message PipelineIdentity {
+  // Coordinator-assigned replica identifier.
+  string replica_id = 1;
+  // Nonzero lifetime generation shared by the coordinator and its workers.
+  uint64 epoch = 2;
+}
+
+// Declares the artifact and device configuration expected by one worker.
+message PipelineWorkerInitializeRequest {
+  // Replica lifetime to which all subsequent plans and events belong.
+  PipelineIdentity identity = 1;
+  // Worker protocol version expected by the coordinator.
+  uint32 protocol_version = 2;
+  // The pipeline's identity digest: SHA-256 of its artifact's export digest.
+  bytes artifact_digest = 11;
+  // Zero-based position of this worker in the pipeline.
+  uint32 stage_id = 4;
+  // Number of workers participating in the pipeline.
+  uint32 num_stages = 5;
+  // Device identities bound to this worker's local runtime.
+  repeated string device_uuids = 6;
+  // Agreed little pages per huge page for each KV leaf, in leaf order. Every
+  // stage plans its own huge page, but a page id means the same thing on all
+  // of them only when these ratios and `huge_pages` agree.
+  repeated uint32 leaf_ratios = 10;
+  // Agreed huge pages `M`: the minimum over the stages' own pools.
+  uint32 huge_pages = 9;
+  // Were the manifest digest, the NCCL unique ID, and the per-class page
+  // counts of the class-based pools.
+  reserved 3, 7, 8;
+  reserved "manifest_sha256", "nccl_unique_id", "class_pages";
+}
+
+// Confirms the worker's configuration and ability to accept plans.
+message PipelineWorkerInitializeResponse {
+  // Worker protocol version implemented by this worker.
+  uint32 protocol_version = 1;
+  // The identity digest of the pipeline this worker loaded.
+  bytes artifact_digest = 9;
+  // Zero-based stage position verified by the worker.
+  uint32 stage_id = 3;
+  // Leaf ratios verified by the worker.
+  repeated uint32 leaf_ratios = 8;
+  // Whether initialization succeeded and the worker can accept plans.
+  bool ready = 5;
+  // Diagnostic explaining why initialization was refused.
+  string error = 6;
+  // Huge pages verified by the worker.
+  uint32 huge_pages = 7;
+  // Were the manifest digest and the per-class page counts of the
+  // class-based pools.
+  reserved 2, 4;
+  reserved "manifest_sha256", "class_pages";
+}
+
+// A row's little page ids of one KV leaf.
+message PipelinePageTable {
+  // The KV leaf whose pages these are: since pipeline schema v3 this field
+  // carries a unified-pool leaf id, not a cache class. It keeps its v2 name
+  // so the JSON name (`cacheClass`) stays wire-compatible. The pages are
+  // little page ids of that leaf; 0 is the leaf's null page, which a window
+  // leaf holds in its reclaimed head slots.
+  uint32 cache_class = 1;
+  // Little page ids in context order.
+  repeated uint32 pages = 2;
+  // Absolute token position at the beginning of this page table.
+  uint32 start_position = 4;
+  reserved 3;
+  reserved "allocation_generation";
+}
+
+// One device op a stage applies to its own pool before a plan's forward, in
+// plan order: a recurrent leaf's live row zeroed for a fresh request, or
+// copied from a checkpoint page (a prefix hit's rung, or the live row a rung
+// publishes from) the coordinator's pool queued when it admitted or grew the
+// row. A paged leaf's fresh pages are zeroed by the stage itself.
+message PipelineKvOp {
+  // The unified-pool leaf the pages belong to.
+  uint32 leaf = 1;
+  // The page copied from, or 0 (the leaf's null page) to zero `dst`.
+  uint32 src = 2;
+  // The page written.
+  uint32 dst = 3;
+}
+
+// Describes one request step in the immutable row order of a plan.
+message PipelineRow {
+  // Coordinator-assigned request identifier.
+  uint64 request_id = 1;
+  // Zero-based request step, increasing after each committed plan.
+  uint64 step_id = 3;
+  // Number of cached tokens preceding this step.
+  uint32 cached_length = 4;
+  // Exclusive context position after consuming this step's tokens.
+  uint32 chunk_end = 5;
+  // Whether the tail stage must return one sampled token for this row.
+  bool sample = 6;
+  // Per-leaf page tables, which the request holds until this work retires.
+  repeated PipelinePageTable page_tables = 7;
+  // How the tail samples this row; absent samples greedily.
+  PipelineSampling sampling = 8;
+  // How many of this row's last tokens are drafts the tail verifies after its
+  // first token; zero outside speculation. Earlier stages compute them as
+  // ordinary tokens.
+  uint32 draft_tokens = 9;
+  // The prefix hit of a prefilling row that replays a window below it to
+  // rebuild a window leaf: the pages of every leaf the hit shares stay the
+  // prefix cache's below it, so a stage neither zeroes nor writes them there.
+  // Zero when the row does not replay.
+  uint32 write_floor = 10;
+  // Where that replay resumed, a window below write_floor: window layers read
+  // nothing below it. Zero when the row does not replay.
+  uint32 window_start = 11;
+  reserved 2;
+  reserved "request_generation";
+}
+
+// Carries one row's resolved sampling parameters to the tail stage.
+message PipelineSampling {
+  // This step's seed: the request's base seed advanced by its logical context
+  // length, so the tail draws the token a sync single engine would.
+  uint64 seed = 1;
+  // Zero samples greedily.
+  float temperature = 2;
+  // Number of highest-probability tokens kept before sampling.
+  int64 top_k = 3;
+  // Cumulative probability mass kept before sampling, in (0, 1].
+  float top_p = 4;
+}
+
+// Carries one immutable execution plan to a worker.
+message PipelineWorkerPlansRequest {
+  // Replica lifetime that owns this work.
+  PipelineIdentity identity = 1;
+  // Nonzero identifier increasing in publication order.
+  uint64 work_id = 2;
+  // Execution-window slot leased to this work.
+  uint32 slot_id = 3;
+  // Nonzero slot generation distinguishing successive uses of one slot.
+  uint64 slot_generation = 4;
+  // Requests in the same order used by token offsets and sampled output.
+  repeated PipelineRow rows = 5;
+  // Concatenated token chunks for the plan's rows.
+  repeated int64 token_ids = 6;
+  // Token-chunk boundaries, including the final token count.
+  repeated uint32 row_offsets = 7;
+  // Number of meaningful tokens in the concatenated input.
+  uint32 logical_tokens = 8;
+  // Compiled input extent; the initial worker requires no token padding.
+  uint32 padded_tokens = 9;
+  // Ops every stage applies before this plan's forward, in order; empty for
+  // a pipeline without recurrent leaves.
+  repeated PipelineKvOp kv_ops = 11;
+  // Was the manifest's boundary schema version.
+  reserved 10;
+  reserved "boundary_schema_version";
+}
+
+// Confirms closure of the plan stream; work completion arrives on Events.
+message PipelineWorkerPlansResponse {}
+
+// Subscribes to the completion stream for an initialized replica lifetime.
+message PipelineWorkerEventsRequest {
+  // Replica lifetime whose events the coordinator expects.
+  PipelineIdentity identity = 1;
+}
+
+// Distinguishes independent completion facts required for resource retirement.
+enum PipelineCompletionKind {
+  // Invalid completion kind; no execution or ownership fact is implied.
+  PIPELINE_COMPLETION_KIND_UNSPECIFIED = 0;
+  // Worker accepted this plan for ordered execution.
+  PIPELINE_COMPLETION_KIND_ACKNOWLEDGED = 1;
+  // Stage computation completed and no longer accesses the work's resources.
+  PIPELINE_COMPLETION_KIND_COMPUTE = 2;
+  // Outgoing activation transfer completed.
+  PIPELINE_COMPLETION_KIND_SEND = 3;
+  // Incoming activation transfer completed.
+  PIPELINE_COMPLETION_KIND_RECEIVE = 4;
+}
+
+// Reports one completion fact independently of samples or other completions.
+message PipelineCompletion {
+  // Execution or transport operation that completed.
+  PipelineCompletionKind kind = 1;
+}
+
+// Carries sampled tokens from the tail stage.
+message PipelineSamples {
+  // In the immutable row order, for rows whose sample field is true: one
+  // token each, or under speculation each row's accepted drafts and then the
+  // token after them.
+  repeated int64 tokens = 1;
+  // Under speculation, how many tokens each sampling row emitted, between one
+  // and one more than its drafts; empty otherwise, where every row emits one.
+  repeated uint32 emitted = 2;
+  // Under speculation, the drafts each sampling row proposes for its next
+  // step, the replica's draft width per row.
+  repeated int64 next_drafts = 3;
+}
+
+// Reports a failure that prevents safe continuation of the replica lifetime.
+message PipelineFailure {
+  // Diagnostic describing the failed operation or invariant.
+  string reason = 1;
+}
+
+// Reports progress for one work item without granting premature resource reuse.
+message PipelineWorkerEventsResponse {
+  // Replica lifetime that produced the event.
+  PipelineIdentity identity = 1;
+  // Work identifier echoed from the execution plan.
+  uint64 work_id = 2;
+  // Stage that produced this event.
+  uint32 stage_id = 3;
+  // Execution-window slot associated with this work.
+  uint32 slot_id = 4;
+  // Slot generation echoed from the execution plan.
+  uint64 slot_generation = 5;
+  // One progress fact, sample batch, or terminal failure.
+  oneof payload {
+    // Completion of a compute or transport operation.
+    PipelineCompletion completion = 6;
+    // Tail-stage tokens for sampled rows.
+    PipelineSamples samples = 7;
+    // Failure requiring replica teardown rather than resource reuse.
+    PipelineFailure failure = 8;
+  }
+}
+
+// Requests teardown of one replica lifetime on its execution thread.
+message PipelineWorkerDrainRequest {
+  // Replica lifetime whose native operations must settle.
+  PipelineIdentity identity = 1;
+}
+
+// Reports whether worker teardown completed successfully.
+message PipelineWorkerDrainResponse {
+  // Whether the executor has settled its native operations.
+  bool quiescent = 1;
+}
+
+// Carries one PP dKV tier call to a stage.
+message PipelineWorkerTierRequest {
+  // Replica lifetime that owns the call.
+  PipelineIdentity identity = 1;
+  // The encoded call (`engine_pp::tier::TierCall`).
+  bytes payload = 2;
+}
+
+// Answers one PP dKV tier call.
+message PipelineWorkerTierResponse {
+  // The encoded reply (`engine_pp::tier::TierReply`).
+  bytes payload = 1;
+}

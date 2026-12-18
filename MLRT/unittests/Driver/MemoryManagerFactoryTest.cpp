@@ -45,6 +45,7 @@ public:
   bool honorsOnlyMode = true;
   size_t largeAlignment = 0;
   bool hostSupported = true;
+  size_t maxChunk = 0;
   bool vmmSupportedValue = false;
   bool vmmByDefault = false;
   size_t granularity = 2 * kMiB;
@@ -69,6 +70,7 @@ public:
   bool honorsMemoryManagerOnly() const override { return honorsOnlyMode; }
   size_t defaultLargeAllocAlignment() const override { return largeAlignment; }
   bool hostMemoryManagerSupported() const override { return hostSupported; }
+  size_t maxChunkSize() const override { return maxChunk; }
 
   int64_t configAsInt(llvm::StringRef key, int64_t defaultValue,
                       bool *isDefault) const override {
@@ -179,6 +181,40 @@ TEST(MemoryManagerFactoryTest, ChunkPercentIsClampedTo1Through100) {
   EXPECT_EQ(deviceOptions(target).chunkSize, 2 * kGiB);
   target.ints["memory_manager_chunk_percent"] = 500;
   EXPECT_EQ(deviceOptions(target).chunkSize, 25 * kGiB);
+}
+
+TEST(MemoryManagerFactoryTest, ChunksStayWithinTheTargetsLargestAllocation) {
+  struct Case {
+    size_t maxChunk;
+    size_t chunkSize;
+    size_t maxChunkSize;
+  };
+  // The default budget, 76 GiB, is one chunk unless the target caps it.
+  const Case cases[] = {
+      {0, 76 * kGiB, 0},
+      {100 * kGiB, 76 * kGiB, 100 * kGiB},
+      // An M5 Pro's maxBufferLength, rounded down to 256 KiB.
+      {14302248960, 14302052352, 14302052352},
+      {256 * 1024 - 1, 76 * kGiB, 0},
+  };
+  for (const Case &c : cases) {
+    FakeTarget target;
+    target.maxChunk = c.maxChunk;
+    MemoryManagerOptions options = deviceOptions(target);
+    EXPECT_EQ(options.chunkSize, c.chunkSize) << c.maxChunk;
+    EXPECT_EQ(options.maxChunkSize, c.maxChunkSize) << c.maxChunk;
+  }
+}
+
+TEST(MemoryManagerFactoryTest, VmmIgnoresTheChunkCap) {
+  FakeTarget target;
+  target.vmmSupportedValue = true;
+  target.vmmByDefault = true;
+  target.maxChunk = kGiB;
+  MemoryManagerOptions options = deviceOptions(target);
+  ASSERT_TRUE(options.vmmEnabled);
+  EXPECT_EQ(options.chunkSize, options.maxSize);
+  EXPECT_EQ(options.maxChunkSize, 0u);
 }
 
 TEST(MemoryManagerFactoryTest, VmmIsOffWithoutDeviceSupport) {

@@ -56,11 +56,15 @@ the rest:
 - `host_func`: `M_driver_queue_launch_host_func()`.
 - `memory_async`: allocation and free ordered on a queue.
 - `completion_flag`, `completion_flag_reset` and `completion_flag_address`:
-  signal, load, wait, reset and the flag's device address.
+  host and queue signals, load, wait, reset and the flag's device address,
+  including a queue wait in another context on a queue signal.
   `M_driver_queue_wait_flag()` must return `M_DRIVER_STATUS_UNSUPPORTED` for a
   condition outside the mask `M_driver_flag_conditions()` reports.
-- `peer_access`: peer queries and enabling peer access.
+- `peer_access`: peer queries, enabling peer access, and the per-pair
+  properties against `M_driver_device_can_access_peer()`.
 - `trace_capture`: argument checks and a start and stop round trip.
+- `allocation_range`: the bytes from an offset to the end of its allocation,
+  and, with `vmm`, to the end of the mapping that holds the offset.
 
 The shared suite has no cases for `occupancy` and `tensor_map`; the CUDA and
 HIP tests cover them.

@@ -1703,39 +1703,47 @@ static ClosureCopyability copyabilityOf(ArrayRef<Capture> captures,
   return result;
 }
 
+static SmallVector<ParamDeclRefAttr>
+collectParamCaptures(FnOp nestedFn,
+                     ArrayRef<ParamDeclRefAttr> bodyParamCaptures) {
+  auto [capturedRefs, _] = DeclResolver::createSelfContainedSignature(
+      nestedFn.getFuncTypeGenerator());
+  SmallPtrSet<StringAttr, 8> seen;
+  for (ParamDeclRefAttr ref : capturedRefs)
+    seen.insert(ref.getName());
+  for (ParamDeclRefAttr ref : bodyParamCaptures) {
+    if (seen.insert(ref.getName()).second)
+      capturedRefs.push_back(ref);
+  }
+  return capturedRefs;
+}
+
+static Location getClosureInstanceLoc(SharedState &shared,
+                                      DefASTDecl &nestedFnDecl) {
+  Location mlirLoc = shared.translateLocation(nestedFnDecl.getLoc());
+  if (shared.diBuilder)
+    mlirLoc = shared.diBuilder->createScopedLoc(mlirLoc);
+  return mlirLoc;
+}
+
 static MLValue
 emitClosureInstance(ArrayRef<Capture> captures, DefASTDecl &nestedFnDecl,
                     SharedState &shared,
                     ArrayRef<ParamDeclRefAttr> bodyParamCaptures) {
   FnOp nestedFn = nestedFnDecl.getOp();
   SMLoc loc = nestedFnDecl.getLoc();
-  Location mlirLoc = shared.translateLocation(loc);
-  if (shared.diBuilder)
-    mlirLoc = shared.diBuilder->createScopedLoc(mlirLoc);
-  FnTypeGeneratorType closureSig = nestedFn.getFuncTypeGenerator();
+  Location mlirLoc = getClosureInstanceLoc(shared, nestedFnDecl);
   assert(nestedFnDecl.getParentDecl() &&
          "closure instance must have a parent function");
 
   auto *moduleDecl = nestedFnDecl.getNearestDeclOfType<FileModuleASTDecl>();
-  auto [capturedRefs, _] =
-      DeclResolver::createSelfContainedSignature(closureSig);
+  SmallVector<ParamDeclRefAttr> capturedRefs =
+      collectParamCaptures(nestedFn, bodyParamCaptures);
 
   ClosureCopyability copyability =
       copyabilityOf(captures, shared, loc, nestedFnDecl);
 
   ClosureEmitter &emitter = shared.getClosureEmitter();
-  // Merge in parameter captures found in the body (from runtime capture types,
-  // body ops, and locations) that are not already in capturedRefs from the
-  // signature walk.
-  {
-    SmallPtrSet<StringAttr, 8> seen;
-    for (ParamDeclRefAttr ref : capturedRefs)
-      seen.insert(ref.getName());
-    for (ParamDeclRefAttr ref : bodyParamCaptures) {
-      if (seen.insert(ref.getName()).second)
-        capturedRefs.push_back(ref);
-    }
-  }
   Value closureInstance = emitter.emitClosure(
       *moduleDecl, nestedFnDecl, captures, mlirLoc, copyability, capturedRefs);
   if (!closureInstance)
@@ -1752,10 +1760,11 @@ struct BodyCaptures {
 };
 } // namespace
 
-/// Collect what the resolved body of a (nested) function captures from
-/// enclosing scopes: `values` are the captured runtime values in scope and
-/// `paramRefs` are the parameter references used from above (deduplicated
-/// across the sugared/canonical versions of the same type).
+/// Collect what a (nested) function captures from enclosing scopes: `values`
+/// are the captured runtime values in scope and `paramRefs` are the parameter
+/// references used from above (deduplicated across the sugared/canonical
+/// versions of the same type). Before the body is parsed, this covers only the
+/// capture list and the parameters its types reference.
 static BodyCaptures collectBodyCaptures(SharedState &shared, DefASTDecl &decl,
                                         FnOp funcOp) {
   BodyCaptures result;
@@ -1822,6 +1831,55 @@ static LogicalResult constructClosure(SharedState &shared, DefASTDecl &decl,
   if (!instance)
     return failure();
   shared.declResolver->replaceDecl(decl, instance);
+  return success();
+}
+
+// TODO(MOCO-5662): Support `{var}` captures and parametric closures.
+static bool
+capturesAreKnownBeforeBody(const ParsedCaptureList &captureSignature,
+                           FnTypeGeneratorType signature) {
+  return !captureSignature.parsedCaptures.empty() &&
+         !captureSignature.captureAllByConvention &&
+         signature.getInputParamTypes().empty() &&
+         !signature.getFnEffects().isCABI();
+}
+
+/// Create the storage struct of `decl` from its explicit captures, parse the
+/// body directly as the struct's `__call__` method, and replace `decl` with
+/// the closure instance.
+static LogicalResult resolveClosureIntoStorage(SharedState &shared,
+                                               DefASTDecl &decl, Lexer &lexer) {
+  FnOp funcOp = decl.getOp();
+  BodyCaptures knownCaptures = collectBodyCaptures(shared, decl, funcOp);
+  SmallVector<ParamDeclRefAttr> paramCaptures =
+      collectParamCaptures(funcOp, knownCaptures.paramRefs);
+  ClosureCopyability copyability =
+      copyabilityOf(knownCaptures.values, shared, decl.getLoc(), decl);
+
+  ClosureEmitter &closureEmitter = shared.getClosureEmitter();
+  auto *moduleDecl = decl.getNearestDeclOfType<FileModuleASTDecl>();
+  FailureOr<ClosureEmitter::PendingClosure> pending =
+      closureEmitter.beginClosure(*moduleDecl, decl, knownCaptures.values,
+                                  getClosureInstanceLoc(shared, decl),
+                                  copyability, paramCaptures);
+  if (failed(pending))
+    return failure();
+
+  {
+    ParserProfiler::Scope profile(shared.getDeclResolver().getProfiler(), decl,
+                                  ParserActivity::Body);
+    if (failed(pending->getCallDecl().resolveBodyWithPrologue(
+            lexer, [&](IREmitter &emitter) {
+              pending->emitCaptureUnpacking(emitter);
+            })))
+      return failure();
+  }
+  decl.resolvedness = DeclResolvedness::body;
+
+  Value instance = pending->finish();
+  if (!instance)
+    return failure();
+  shared.declResolver->replaceDecl(decl, MLValue(instance));
   return success();
 }
 
@@ -1921,8 +1979,9 @@ static void finalizeResolvedFnOp(SharedState &shared, FnOp funcOp,
 /// Resolve a parsed `lambda` expr into an anonymous closure. The capture list
 /// and return type may both be elided. An omitted capture list captures any
 /// free variables the body uses by `imm`, so it is thin (no captured state)
-/// when the body captures nothing. An omitted return type defaults to `None`
-/// (like for `def`), so the body must be `None`-typed.
+/// when the body captures nothing. Without a contextual signature, the lambda
+/// takes its tentative signature, which has the type of the body as the
+/// omitted return type.
 ///
 /// lambda    ::=  "lambda" [param_signature] ["(" [argument_list] ")"]
 ///                [effects] [capture_list] ["->" expression] ":" expression
@@ -1993,18 +2052,14 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   OpBuilder &builder = insideParamContext ? paramBuilder : *emitter.builder;
 
   Location mlirLoc = shared.translateLocation(lambdaLoc);
-  auto provisionalSig = ctxSig;
-  if (!provisionalSig) {
-    if (!lambda.hasFullyTypedArgParamList()) {
+  if (!ctxSig) {
+    ctxSig = lambda.getTentativeSignature();
+    if (!ctxSig) {
       emitter.emitError(lambdaLoc) << "lambda is not fully typed, add missing "
                                       "type annotations on arguments "
                                       "and parameters";
       return {};
     }
-
-    // Use partial signature that contains input arg/param types that we can use
-    // for result type inference.
-    provisionalSig = lambda.getPartialSignature();
   }
 
   MLIRContext *ctx = builder.getContext();
@@ -2012,15 +2067,14 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   // TODO: using this as the source name does not look good on error message.
   StringAttr baseName = StringAttr::get(
       ctx, ("`lambda_" + Twine(anonymousClosureCounter++)).str());
-  FnOp funcOp =
-      FnOp::create(builder, mlirLoc, emptyStr, baseName, provisionalSig);
+  FnOp funcOp = FnOp::create(builder, mlirLoc, emptyStr, baseName, ctxSig);
   {
     auto endBuilder = OpBuilder::atBlockEnd(funcOp.getBody());
     EndFnOp::create(endBuilder, funcOp.getLoc(), /*unresolved=*/true);
   }
 
-  // Set up the draft decl where we speculatively evaluates things for result
-  // type inference etc.
+  // The draft decl holds the param and arg decls until the closure decl
+  // exists.
   ASTDecl &draftDecl =
       addFullyResolvedDecl(nullptr, StringAttr(), lambdaLoc, &parentScope);
 
@@ -2029,9 +2083,8 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   SmallVector<ASTDecl *> paramDecls;
   ParamRefRemapper paramRemapper;
   const ParsedArgument *nextUserParam = lambda.getParams().begin();
-  for (auto [idx, type, pog] :
-       llvm::enumerate(provisionalSig.getInputParamTypes(),
-                       provisionalSig.getParamListAttrs().getPogs())) {
+  for (auto [idx, type, pog] : llvm::enumerate(
+           ctxSig.getInputParamTypes(), ctxSig.getParamListAttrs().getPogs())) {
     assert(!isa<UnresolvedType>(type));
     const ParsedArgument *userParam =
         isHiddenGeneratorParam(pog.getPassingKind(), pog.getName())
@@ -2055,39 +2108,32 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   assert(nextUserParam == lambda.getParams().end() &&
          "every user parameter is in the signature");
 
-  auto populateOriginRef =
-      [baseName](FnTypeGeneratorType sig) -> SmallVector<ParamDeclAttr> {
-    SmallVector<ParamDeclAttr> implicitOriginDecls(
-        sig.getNumImplicitOriginDecls());
-    for (Type type : sig.getArguments()) {
-      auto refType = dyn_cast<RefType>(type);
-      auto originRef =
-          refType ? dyn_cast<ImplicitOriginRefAttr>(refType.getOrigin())
-                  : nullptr;
-      if (!originRef || originRef.getDepth() != 0)
-        continue;
-      unsigned originIdx = originRef.getIndex();
-      // each implicit origin should be unique
-      assert(!implicitOriginDecls[originIdx]);
-      // The name does not matter here as long as they are unique.
-      // TODO: kill implicit origin to get rid of the complexity.
-      implicitOriginDecls[originIdx] = ParamDeclAttr::get(
-          StringAttr::get(sig.getContext(),
-                          baseName.getValue() + "#origin#" + Twine(originIdx)),
-          originRef.getType());
-    }
-    // Must find all the implicit decl, each implicit origin is the origin
-    // of the reference type of the argument it was made for.
-    assert(llvm::all_of(implicitOriginDecls, [](ParamDeclAttr originDecl) {
-      return static_cast<bool>(originDecl);
-    }));
+  SmallVector<ParamDeclAttr> originDecls(ctxSig.getNumImplicitOriginDecls());
+  for (Type type : ctxSig.getArguments()) {
+    auto refType = dyn_cast<RefType>(type);
+    auto originRef = refType
+                         ? dyn_cast<ImplicitOriginRefAttr>(refType.getOrigin())
+                         : nullptr;
+    if (!originRef || originRef.getDepth() != 0)
+      continue;
+    unsigned originIdx = originRef.getIndex();
+    // each implicit origin should be unique
+    assert(!originDecls[originIdx]);
+    // The name does not matter here as long as they are unique.
+    // TODO: kill implicit origin to get rid of the complexity.
+    originDecls[originIdx] = ParamDeclAttr::get(
+        StringAttr::get(ctx,
+                        baseName.getValue() + "#origin#" + Twine(originIdx)),
+        originRef.getType());
+  }
+  // Must find all the implicit decl, each implicit origin is the origin
+  // of the reference type of the argument it was made for.
+  assert(llvm::all_of(originDecls, [](ParamDeclAttr originDecl) {
+    return static_cast<bool>(originDecl);
+  }));
 
-    return implicitOriginDecls;
-  };
-
-  SmallVector<ParamDeclAttr> originDecls = populateOriginRef(provisionalSig);
   FunctionType namedFunctionType = replaceIndexRefsWithNamedRefs(
-      provisionalSig.getBody().getValues(), paramDeclAttrs, originDecls);
+      ctxSig.getBody().getValues(), paramDeclAttrs, originDecls);
   SmallVector<ASTDecl *> argDecls;
 
   const ParsedArgument *outArg =
@@ -2095,54 +2141,23 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
           ? &lambda.getResultArg()
           : nullptr;
 
-  // At this point, only create block argument for user input argument, those
-  // are required for emitting the body expression since we might still have a
-  // unresolved result type.
   for (auto [idx, parsedArg] : llvm::enumerate(lambda.getArgs())) {
     // Use the name based repo.
     BlockArgument bbArg = funcOp.getBody()->addArgument(
         namedFunctionType.getInput(idx),
         shared.diags.translateLocation(parsedArg.loc));
 
-    assert(provisionalSig.getArgConvention(idx) != ArgConvention::Unresolved);
+    assert(ctxSig.getArgConvention(idx) != ArgConvention::Unresolved);
     auto &argDecl = addFullyResolvedDecl(
-        getFunctionArgumentValue(bbArg, provisionalSig.getArgConvention(idx)),
+        getFunctionArgumentValue(bbArg, ctxSig.getArgConvention(idx)),
         parsedArg.name, parsedArg.loc, &draftDecl);
     argDecl.setArgOrParamNumber(static_cast<ssize_t>(idx),
                                 /*isParameter=*/false);
     argDecls.push_back(&argDecl);
   }
 
-  // At this point, we have register all the decls for arg/parameter, we can now
-  // infer the result type (if there isn't one).
-  auto resultType = provisionalSig.getUserResultType();
-  if (isa<UnresolvedType>(resultType)) {
-    // Emit a type_of(body_expr) for the missing result type.
-    IREmitter(draftDecl, EC_TypeOf)
-        .emitExpressionWithoutEvaluatingIt(
-            lambda.getBodyExpr(), EC_TypeOf,
-            [&](CValue result, IREmitter &emitter, Block &) {
-              resultType = result.getRValueType();
-              if (auto nm =
-                      ASTType(resultType).getNonmaterializableTarget(shared))
-                resultType = nm;
-            });
-
-    if (isa<UnresolvedType>(resultType))
-      return {};
-  }
-
-  if (!ctxSig) {
-    ctxSig = lambda.finalizeWithoutCtxSig(emitter, resultType);
-    // Finalizing renumbers the error and result slot origins, so the FnOp's
-    // implicit origin decls must come from the final signature.
-    originDecls = populateOriginRef(ctxSig);
-    namedFunctionType = replaceIndexRefsWithNamedRefs(
-        ctxSig.getBody().getValues(), paramDeclAttrs, originDecls);
-  }
-
   // The error and result slots follow the user arguments in the final
-  // signature, whether it came from the context or from finalization.
+  // signature.
   auto numArgs = ctxSig.getArguments().size();
   if (ctxSig.getUserThrownType()) {
     funcOp.getBody()->addArgument(
@@ -2605,6 +2620,10 @@ LogicalResult DefASTDecl::resolveSignature(Lexer &lexer) {
   if (!funcOp->getParentOfType<FnOp>())
     return success();
 
+  if (shared.shouldEmitClosureStruct() &&
+      capturesAreKnownBeforeBody(captureSignature, signature))
+    return resolveClosureIntoStorage(shared, *this, lexer);
+
   // Fully resolve the body so we can swap the IR value of the decl. Later on,
   // we will need this to determine the capture signature.
   {
@@ -2654,6 +2673,11 @@ LogicalResult DefASTDecl::resolveSyntheticBody() {
 }
 
 LogicalResult DefASTDecl::resolveBody(Lexer &lexer) {
+  return resolveBodyWithPrologue(lexer, /*emitPrologue=*/{});
+}
+
+LogicalResult DefASTDecl::resolveBodyWithPrologue(
+    Lexer &lexer, llvm::function_ref<void(IREmitter &)> emitPrologue) {
   auto &resolver = shared.getDeclResolver();
   FnOp funcOp = getOp();
   // TODO: Sink this to when the body is actually resolved.
@@ -2767,6 +2791,10 @@ LogicalResult DefASTDecl::resolveBody(Lexer &lexer) {
        llvm::enumerate(funcOp.getBody()->getArguments(),
                        funcSignature.getArgConventions())) {
     size_t argIdx = argIdxX;
+    if (isClosureStorageMethod() && argIdx == 0) {
+      argumentDecls.push_back(getArgDecls().front());
+      continue;
+    }
 
     StringAttr argName = funcSignature.getArgName(argIdx);
 
@@ -2851,6 +2879,8 @@ LogicalResult DefASTDecl::resolveBody(Lexer &lexer) {
     shared.notifyListenerOnArgumentDecl(argDecl, resultName, argDecl.getLoc());
   }
   setArgDecls(argumentDecls);
+  if (emitPrologue)
+    emitPrologue(emitter);
 
   // With all the argument declarations set up, we can resolve the body of the
   // function.

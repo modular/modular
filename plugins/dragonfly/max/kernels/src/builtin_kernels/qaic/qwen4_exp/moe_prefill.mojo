@@ -19,7 +19,7 @@ from std.sys.defines import get_defined_bool
 from std.utils import StaticTuple
 
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMX_ALIGNMENT,
     HMXMatmulDims,
     hmx_crouton_dims_from_flat,
@@ -27,17 +27,20 @@ from qaic_std.hmx import (
     hmx_flat_dims_yd,
     hmx_matmul_bias_init_16b,
 )
-from qaic_std.qshim import qshim_udma_wait
-from qaic_std.sync import _syncht, sync_hvx_threads
-from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.qshim import qshim_udma_wait
+from qaic_max.sync import (
+    _syncht,
+    sync_hvx_threads,
+    sync_threads,
+)
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     hmx_thread_id,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..ffn_mega_moe.ffn_activation import ffn_silu, get_ffn_activation
 from ..ffn_mega_moe.ffn_combine import ffn_combine_plan_dims
@@ -83,7 +86,7 @@ from ..matmul.matmul_universal_impl import (
 from ..tile.hmx_crouton import hmx_matmul_crouton_to_rm_16b
 from ..topk import _topk_row
 from ..utils import DRAGONFLY_NUM_CORES, fmac_sf_hf
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from ..softmax.reduce import reduce_add
 from .moe_layer import _softmax_top_k, _vtcm, _zero_f16
 from .hc_site import mx8_grid_bytes

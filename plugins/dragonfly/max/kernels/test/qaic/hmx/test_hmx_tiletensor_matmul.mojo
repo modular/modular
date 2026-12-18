@@ -15,7 +15,6 @@
 from std.math import divmod
 from std.testing import TestSuite
 
-from hmx import assert_close, cpu_matmul_f16
 from layout import MutTileTensor, TensorLayout, row_major
 from max.gpu.host import DeviceContext
 
@@ -33,9 +32,9 @@ from builtin_kernels.qaic.tile import copy_async as tile_copy_async
 from builtin_kernels.qaic.tile.hmx import HMX
 from builtin_kernels.qaic.tile import wait as tile_wait
 from builtin_kernels.qaic.utils import DoubleBufferState
-from qaic_std.hmx import HMX_FLOAT_BIAS_WORDS
+from qaic_max.hmx import HMX_FLOAT_BIAS_WORDS
 from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     dma_thread_id,
     hvx_and_hmx_mask,
     is_hvx,
@@ -43,8 +42,8 @@ from qaic_std.target import (
     num_hvx_threads,
     npu_core_idx,
     npu_thread_idx,
+    NPU_NUM_CORES,
 )
-from qaic_max.target import NPU_NUM_CORES
 
 
 def _tiletensor_hmx_matmul_kernel[

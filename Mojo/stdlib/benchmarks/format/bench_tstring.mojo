@@ -12,8 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Microbenchmarks for t-string interpolation and `Writable` dispatch cost,
 written through `DispatchSink`, a null writer, to isolate that cost from
-real I/O. The `_opaque` cases write through `OpaqueSink` instead, which
-keeps each call to the writer.
+real I/O.
 
 Interpolated values are `black_box`-ed at the call site so the compiler
 can't fold the formatting away as a compile-time constant.
@@ -38,20 +37,6 @@ struct DispatchSink(Writer):
 
 
 @fieldwise_init
-struct OpaqueSink(Writer):
-    """`DispatchSink` that can't be inlined into the template walk, like a
-    file or a socket, so each call to `write_string` is a real call.
-    """
-
-    var checksum: UInt64
-
-    @inline(.never)
-    def write_string(mut self, string: StringSpan):
-        for byte in string.bytes():
-            self.checksum = self.checksum * 31 + UInt64(byte)
-
-
-@fieldwise_init
 struct NullWritable(Writable):
     var string: StaticString
 
@@ -63,13 +48,6 @@ struct NullWritable(Writable):
 @inline(.always)
 def dispatch_print(tstring: Some[Writable]):
     var writer = DispatchSink(0)
-    tstring.write_to(writer)
-    keep(writer.checksum)
-
-
-@inline(.always)
-def opaque_print(tstring: Some[Writable]):
-    var writer = OpaqueSink(0)
     tstring.write_to(writer)
     keep(writer.checksum)
 
@@ -172,60 +150,6 @@ def bench_tstring_mixed_sizes_dispatch(mut b: Bencher) raises:
     b.iter(call_fn)
 
 
-def bench_tstring_nested_literal_dispatch(mut b: Bencher) raises:
-    @inline(.always)
-    def call_fn():
-        var a = NullWritable("abcdef")
-        dispatch_print(t"A {t"B {t"C {black_box(a)} c"} b"} a")
-
-    b.iter(call_fn)
-
-
-def bench_tstring_nested_runtime_dispatch(mut b: Bencher) raises:
-    @inline(.always)
-    def call_fn():
-        var level = NullWritable("INFO")
-        var user = NullWritable("alice")
-        var id = NullWritable("12345")
-        var inner = t"user={black_box(user)} id={black_box(id)} action=login"
-        dispatch_print(t"[{black_box(level)}] {inner} done")
-
-    b.iter(call_fn)
-
-
-def bench_tstring_single_value_opaque(mut b: Bencher) raises:
-    @inline(.always)
-    def call_fn():
-        var a = NullWritable("The quick brown fox")
-        opaque_print(t"{black_box(a)}")
-
-    b.iter(call_fn)
-
-
-def bench_tstring_many_values_no_literals_opaque(mut b: Bencher) raises:
-    @inline(.always)
-    def call_fn():
-        var a = NullWritable("abcdef")
-        var b = NullWritable("ghijklm")
-        var c = NullWritable("nopqrstuvwxyz")
-        var d = NullWritable("123")
-        var e = NullWritable("4567890")
-        opaque_print(
-            t"{black_box(a)}{black_box(b)}{black_box(c)}{black_box(d)}{black_box(e)}"
-        )
-
-    b.iter(call_fn)
-
-
-def bench_tstring_nested_literal_opaque(mut b: Bencher) raises:
-    @inline(.always)
-    def call_fn():
-        var a = NullWritable("abcdef")
-        opaque_print(t"A {t"B {t"C {black_box(a)} c"} b"} a")
-
-    b.iter(call_fn)
-
-
 def main() raises:
     var m = Bench(BenchConfig(min_runtime_secs=0.01, num_repetitions=5))
     m.bench_function(
@@ -251,25 +175,5 @@ def main() raises:
     m.bench_function(
         bench_tstring_mixed_sizes_dispatch,
         BenchId("bench_tstring_mixed_sizes_dispatch"),
-    )
-    m.bench_function(
-        bench_tstring_nested_literal_dispatch,
-        BenchId("bench_tstring_nested_literal_dispatch"),
-    )
-    m.bench_function(
-        bench_tstring_nested_runtime_dispatch,
-        BenchId("bench_tstring_nested_runtime_dispatch"),
-    )
-    m.bench_function(
-        bench_tstring_single_value_opaque,
-        BenchId("bench_tstring_single_value_opaque"),
-    )
-    m.bench_function(
-        bench_tstring_many_values_no_literals_opaque,
-        BenchId("bench_tstring_many_values_no_literals_opaque"),
-    )
-    m.bench_function(
-        bench_tstring_nested_literal_opaque,
-        BenchId("bench_tstring_nested_literal_opaque"),
     )
     print(m)

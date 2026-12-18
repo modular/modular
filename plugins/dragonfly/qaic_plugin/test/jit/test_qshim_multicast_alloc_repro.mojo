@@ -65,7 +65,6 @@ from qaic_max.host.qaic import (
     QAicBuf,
     QAicBufferDescriptor,
     QAicDevice,
-    QAicJitFunction,
     QAIC_BUFFER_TYPE_DEV_DDR,
     QAIC_COPY_FROM_DEVICE,
     QAIC_COPY_TO_DEVICE,
@@ -83,7 +82,7 @@ from qaic_max.host.qaic import (
 )
 
 from qaic_max.target import compile_info_npu
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_get_core_id,
     qshim_get_thread_id,

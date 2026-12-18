@@ -18,7 +18,7 @@ Both `flash_attention` (dense) and `flash_attention_ragged` (ragged) call into
 bases + per-sequence lengths. Everything below the work distribution is
 identical between the two kernels.
 """
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMXMatmulDims,
     QAicHMXDims,
     hmx_crouton_matmul_16b,
@@ -28,19 +28,17 @@ from ..tile.hmx_crouton import (
     hmx_rm_matmul_lhs_to_crouton_16b,
     hmx_rm_matmul_rhs_to_crouton_16b,
 )
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     LOG_MASK_FATAL,
     qshim_log,
     qshim_udma_wait,
 )
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     hmx_thread_id,
     num_hvx_threads as target_num_hvx_threads,
 )
-from std.bit import count_trailing_zeros
 from std.math import ceildiv
-from std.memory import AddressSpace
 from std.sys import size_of
 from std.utils.numerics import min_or_neg_inf
 
@@ -60,11 +58,10 @@ from .online_softmax import (
     _o_acc_scale_rows,
     store_crouton_row_vec,
 )
-from ..softmax.exp import pred
 from ..softmax.only_softmax import OnlineState
 from qaic_max.sync import sync_threads
 from ..utils import read_cycle_counter, DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 
 # HMX crouton geometry shared by both dense and ragged kernels.

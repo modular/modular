@@ -55,29 +55,38 @@ Tensors are device buffers; `input_row_offsets` and `prefix_lens` are int32
 and `score` is float32 `[H, total_q, max_num_blocks]`, `out_idxs` int32
 `[H, total_q, topk]`, as the parent's."""
 
-from std.atomic import Atomic, Ordering
+from std.atomic import Atomic
 from std.collections.string.string_span import _get_kgen_string
 from std.math import ceildiv
-from std.memory import bitcast
 from std.sys import size_of
 from std.utils import StaticTuple
 
 from max.gpu.host import DeviceContext, Dim
-from qaic_std.hmx import HMX_ALIGNMENT, hmx_matmul_bias_init_16b
-from qaic_std.qshim import (
+from qaic_max.hmx import HMX_ALIGNMENT, hmx_matmul_bias_init_16b
+from qaic_max.qshim import (
     LOG_MASK_FATAL,
     qshim_get_base_vtcm_addr,
     qshim_log,
     qshim_sync_nsps,
     qshim_udma_wait,
 )
-from qaic_std.sync import _relax, _syncht, qaic_sync_threads
-from qaic_max.sync import sync_threads
-from qaic_std.target import hmx_thread_id, npu_core_idx, npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS, NPU_NUM_CORES, nsp_mask
+from qaic_max.sync import (
+    _relax,
+    _syncht,
+    qaic_sync_threads,
+    sync_threads,
+)
+from qaic_max.target import (
+    hmx_thread_id,
+    npu_core_idx,
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+    NPU_NUM_CORES,
+    nsp_mask,
+)
 
 from ..utils import DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .msa_indexer_ops import (
     KDT_BF16,
     KDT_E4M3,

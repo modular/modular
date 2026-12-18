@@ -43,15 +43,15 @@ from std.math import align_down, ceildiv, inf, iota
 from std.sys import size_of
 
 from qaic_max.sync import sync_threads
-from qaic_std.target import dma_thread_id, npu_core_idx, npu_thread_idx
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.target import dma_thread_id, npu_core_idx, npu_thread_idx
+from qaic_max.vtcm import VTCMAllocator
 
 from ._device import DRAGONFLY
 from .declarative import LaunchConfig
 from .fused_token_sampling import _NUM_COMPUTE_THREADS, _W, _work_split
 from .reduce import _reduce_view
 from .utils import DRAGONFLY_NUM_CORES, global_barrier, monotone_key
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 comptime _slots = DRAGONFLY_NUM_CORES * _NUM_COMPUTE_THREADS
 """Compute threads in one launch, each with its own scratch slot per row."""

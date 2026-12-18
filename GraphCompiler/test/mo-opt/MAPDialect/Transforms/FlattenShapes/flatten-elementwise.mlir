@@ -45,18 +45,29 @@ mo.graph @constant_capture(%a: !mo.tensor<[2, 4], f32>) -> !mo.tensor<[2, 4], f3
   mo.output %x : !mo.tensor<[2, 4], f32>
 }
 
-// A slice whose stop is only known at run time may cut a dim with an unknown
-// extent (`?`), even when its in and out extents print the same, so that dim
-// doesn't merge with the dim before it. Dims with a static extent are whole,
-// so dims 1 and 2 still merge.
+// A slice whose stop is only known at run time may cut a dim with a symbolic
+// extent, so that dim doesn't merge with the dim before it. Dims with a static
+// extent are whole, so dims 1 and 2 still merge.
 // CHECK-LABEL: mo.graph @runtime_stop
 // CHECK:       map.iter.elementwise.body<[4, param_flat_{{[0-9]+}}]>
-mo.graph @runtime_stop(%x: !mo.tensor<[4, ?, 16], f32>, %stop: !mo.tensor<[3], si64>) -> !mo.tensor<[4, ?, 16], f32> {
+mo.graph @runtime_stop<T -> R>(%x: !mo.tensor<[4, T, 16], f32>, %stop: !mo.tensor<[3], si64>) -> !mo.tensor<[4, R, 16], f32> {
   %start = mo.constant <#M.dense_array<0, 0, 0> : tensor<3xsi64>> : !mo.tensor<[3], si64>
   %step = mo.constant <#M.dense_array<1, 1, 1> : tensor<3xsi64>> : !mo.tensor<[3], si64>
-  %s = mo.slice(%x, %start, %stop, %step) : (!mo.tensor<[4, ?, 16], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[4, ?, 16], f32>
-  %y = mo.relu(%s) : !mo.tensor<[4, ?, 16], f32>
-  mo.output %y : !mo.tensor<[4, ?, 16], f32>
+  %s = mo.slice<() -> S>(%x, %start, %stop, %step) : (!mo.tensor<[4, T, 16], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[4, S, 16], f32>
+  %y = mo.relu(%s) : !mo.tensor<[4, S, 16], f32>
+  mo.output<S> %y : !mo.tensor<[4, S, 16], f32>
+}
+
+// A run-time stop slice whose out extent names the same parameter as its in
+// extent keeps the whole dim, so all three dims merge.
+// CHECK-LABEL: mo.graph @runtime_stop_same_extent
+// CHECK:       map.iter.elementwise.body<[param_flat_{{[0-9]+}}]>
+mo.graph @runtime_stop_same_extent<T>(%x: !mo.tensor<[4, T, 16], f32>, %stop: !mo.tensor<[3], si64>) -> !mo.tensor<[4, T, 16], f32> {
+  %start = mo.constant <#M.dense_array<0, 0, 0> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %step = mo.constant <#M.dense_array<1, 1, 1> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %s = mo.slice(%x, %start, %stop, %step) : (!mo.tensor<[4, T, 16], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[4, T, 16], f32>
+  %y = mo.relu(%s) : !mo.tensor<[4, T, 16], f32>
+  mo.output %y : !mo.tensor<[4, T, 16], f32>
 }
 
 // A bias broadcast over the two outer dims replicates both (stride 0), so

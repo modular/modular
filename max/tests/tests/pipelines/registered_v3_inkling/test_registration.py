@@ -23,8 +23,8 @@ from max.driver import Buffer
 from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.graph.weights import WeightData
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.nn.legacy.graph_groups import VisionRows
-from max.nn.legacy.image_preprocess import image_preprocess_input_types
 from max.pipelines.architectures.inkling.model_config import (
     InklingConfig,
 )

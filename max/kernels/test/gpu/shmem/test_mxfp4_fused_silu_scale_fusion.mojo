@@ -434,7 +434,7 @@ def main() raises:
     seed(0)
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "test_mxfp4_fused_silu_scale_fusion currently requires MI355X"
 
     # KS64 = down proj: intermediate (hidden) = 2048 → scale_K = 64.

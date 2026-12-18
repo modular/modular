@@ -20,7 +20,7 @@ Crouton tensor view is `[column_tile, row_pair, 64 interleaved elements]`.
 """
 
 from std.math import ceildiv, iota
-from qaic_std.target import (
+from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
     npu_thread_idx,
@@ -29,7 +29,7 @@ from qaic_std.target import (
 from layout import TileTensor, row_major
 from std.utils.coord import Coord
 from qaic_max.sync import sync_threads
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     QShimUdmaDescCommonAttrs,
     qshim_linear_udma_submit,
     qshim_udma_wait,

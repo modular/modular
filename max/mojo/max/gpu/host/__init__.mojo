@@ -52,7 +52,7 @@ from max.gpu.host._driver_handles import (
     _DeviceContextPtr,
     _DeviceFunctionPtr,
 )
-from max.gpu.host._driver_common import _checked
+from max.gpu.host._driver_common import HostRegisterFlags, _checked
 from max.gpu.host._vendor_handles import (
     CUcontext,
     CUmodule,

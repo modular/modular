@@ -28,7 +28,6 @@ from max.gpu.primitives.cluster import (
     elect_one_sync_with_mask,
 )
 from std.math.uutils import udivmod, ufloordiv
-from layout.tma_async import SharedMemBarrier
 from layout import (
     ComptimeInt,
     Coord,
@@ -43,8 +42,7 @@ from std.utils.static_tuple import StaticTuple
 
 from .smem_types import SMemPtr, SMemArray
 from .pipeline import ProducerConsumerPipeline
-
-comptime MbarPtr = SMemPtr[SharedMemBarrier]
+from .pipeline_backend import MbarPtr
 
 
 # =============================================================================

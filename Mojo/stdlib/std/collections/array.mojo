@@ -658,22 +658,10 @@ struct Array[T: AnyType, length: Int](
         self = {uninitialized = True}
         var ptr = self.unsafe_ptr()
 
-        # Move each element into the array storage.
-        comptime for i in range(__literal_size__):
-            # Safety: We own the elements in the variadic list.
-            # The `where conforms_to(Self.T, Movable)` clause narrows the
-            # `elems` pack element to `T(Movable)`, but `self.unsafe_ptr()`
-            # keeps the struct's `T` bound, so the two views don't unify at
-            # `unsafe_write_move_from`. Reconcile the source pointer's element
-            # view. (MOCO-4058 fixed the `where`-evidence gap for parametric
-            # overloads, but not this pack-element-vs-field-type case.)
-            ptr.unsafe_offset(i).unsafe_write_move_from(
-                Pointer(to=elems[i]).unsafe_bitcast[Self.T]()
-            )
+        def init_elt(idx: Int, var elt: Self.T) {ptr}:
+            ptr.unsafe_offset(idx).unsafe_write(elt^)
 
-        # Do not destroy the elements when their backing storage goes away.
-        # FIXME: Why doesn't consume_elements work here?
-        elems^._annihilate()
+        elems^.consume_elements(init_elt)
 
     @staticmethod
     def _byte_size_favors_field_copy() -> Bool:

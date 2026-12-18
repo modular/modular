@@ -124,9 +124,7 @@ def test_the_mixed_feed_lands_each_row_at_its_token_offset() -> None:
     int32 drafts, and advances each verify row's position window, which
     starts k positions later than its token offset for each row ahead. A
     departed row changes nothing."""
-    feed = SpecFeed(
-        tp=1, kv_groups=1, dp=1, next_draft_dtype=DType.int32, positions=True
-    )
+    feed = SpecFeed(tp=1, kv_groups=1, dp=1, positions=True)
     (mixed,) = [
         helper
         for helper in artifact_helper_builds(feed)
@@ -150,7 +148,7 @@ def test_the_mixed_feed_lands_each_row_at_its_token_offset() -> None:
         cache,
         positions,
         np.array([1, 0, 0], dtype=np.int64),  # accepted
-        np.array([7, 8, 9], dtype=np.int64),  # next tokens
+        np.array([7, 8, 9], dtype=np.int32),  # next tokens
         np.array([[1, 2], [3, 4], [5, 6]], dtype=np.int32),  # next drafts
         np.array([1, 2, 3], dtype=np.int64),  # previous row -> current row
         np.array([5, 6, 7], dtype=np.int64),  # token offsets
@@ -178,7 +176,7 @@ def test_the_token_feed_lands_each_token_at_its_offset() -> None:
     _executed(
         graph,
         tokens,
-        np.array([7, 8, 9], dtype=np.int64),  # next tokens
+        np.array([7, 8, 9], dtype=np.int32),  # next tokens
         np.array([3, 4, 5], dtype=np.int64),  # token offsets
     )
     np.testing.assert_array_equal(tokens, [0, 0, 0, 7, 8])
@@ -193,7 +191,6 @@ def test_the_scored_feed_scatters_each_rows_scores() -> None:
         tp=1,
         kv_groups=1,
         dp=1,
-        next_draft_dtype=DType.int32,
         draft_scores=True,
     )
     graph = feed.packed_build()([DeviceRef.from_device(CPU())])
@@ -203,7 +200,7 @@ def test_the_scored_feed_scatters_each_rows_scores() -> None:
     scores = np.full(6, 9.0, dtype=np.float32)
     cache = np.full(3, 10, dtype=np.uint32)
     accepted = np.array([1, 2, 0], dtype=np.int64)
-    next_tokens = np.array([7, 8, 9], dtype=np.int64)
+    next_tokens = np.array([7, 8, 9], dtype=np.int32)
     next_drafts = np.array([[1, 2, 3], [4, 5, 6], [7, 8, 9]], dtype=np.int32)
     prev_scores = np.array(
         [[0.5, 0.25, 0.125], [1.5, 1.25, 0.375], [2.5, 2.25, 0.625]],

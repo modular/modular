@@ -147,6 +147,37 @@ def state_leaf(
     return pool, rows
 
 
+def checkpoint_rows(
+    per_device: list[RecurrentStateInputsPerDevice[TensorValue, BufferValue]],
+    leaf_id: str,
+    mapping: DeviceMapping,
+) -> Tensor | None:
+    """Builds one state leaf's in-forward checkpoint rows, if it has any.
+
+    Rows, like the live rows, are the same on every device.
+    """
+    index = SPEC_STATE_LEAF_ORDER.index(leaf_id)
+    rows = [device.leaves[index].checkpoint_row_ids for device in per_device]
+    present = [r for r in rows if r is not None]
+    if not present:
+        return None
+    assert len(present) == len(rows)
+    return Tensor.from_shard_values(present, mapping)
+
+
+def checkpoint_tokens(
+    per_device: list[RecurrentStateInputsPerDevice[TensorValue, BufferValue]],
+    mapping: DeviceMapping,
+) -> Tensor | None:
+    """Builds the step's in-forward checkpoint offsets, if it has any."""
+    tokens = [device.checkpoint_tokens for device in per_device]
+    present = [t for t in tokens if t is not None]
+    if not present:
+        return None
+    assert len(present) == len(tokens)
+    return Tensor.from_shard_values(present, mapping)
+
+
 def _check_data_parallel_experts(
     config: Glm5NextConfig, ep_config: EPConfig | None
 ) -> None:
@@ -442,6 +473,9 @@ class Glm5NextTextModel(Module[..., Tensor | tuple[Tensor, ...]]):
         tail_pool, tail_rows = state_leaf(
             state, TAIL_RING_LEAF_ID, mapping, head_sharded=False
         )
+        ckpt_tokens = checkpoint_tokens(state, mapping)
+        conv_ckpt_rows = checkpoint_rows(state, CONV_LEAF_ID, mapping)
+        recurrent_ckpt_rows = checkpoint_rows(state, RECURRENT_LEAF_ID, mapping)
         dtype = h.dtype if h is not None else self.config.dtype
         freqs_cis = self.rope.freqs_cis.cast(dtype).to(
             DeviceMapping.replicated(self.mesh)
@@ -490,6 +524,9 @@ class Glm5NextTextModel(Module[..., Tensor | tuple[Tensor, ...]]):
                         recurrent_rows=recurrent_rows,
                         layer=F.constant(position, DType.int64, device=CPU()),
                         position=None if subgraphs else position,
+                        checkpoint_tokens=ckpt_tokens,
+                        conv_checkpoint_rows=conv_ckpt_rows,
+                        recurrent_checkpoint_rows=recurrent_ckpt_rows,
                     ),
                     input_row_offsets,
                 )

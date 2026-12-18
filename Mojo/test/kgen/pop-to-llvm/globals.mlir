@@ -141,6 +141,14 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
 
     // CHECK: llvm.mlir.addressof @global_constant_1
     %3 = pop.global_constant: simd<2, si32> = <<2, 5>> align 64
+
+    // An index has the KGEN alignment 8, but the LLVM alignment 4.
+    // CHECK: llvm.mlir.addressof @global_constant_2
+    %4 = pop.global_constant: index = <5>
+
+    // The alignment attribute is a minimum.
+    // CHECK: llvm.mlir.addressof @global_constant_3
+    %5 = pop.global_constant: index = <6> align 2
     hlcf.return
   }
 
@@ -152,6 +160,10 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
 
   // CHECK: llvm.mlir.global internal constant @global_constant_1() {addr_space = 0 : i32, alignment = 64 : i64} : vector<2xi32>
   // CHECK-NEXT: %{{.*}} = llvm.mlir.constant(#M.dense_array<2, 5> : vector<2xi32>) : vector<2xi32>
+
+  // CHECK: llvm.mlir.global internal constant @global_constant_2() {addr_space = 0 : i32, alignment = 8 : i64} : i64 {
+
+  // CHECK: llvm.mlir.global internal constant @global_constant_3() {addr_space = 0 : i32, alignment = 8 : i64} : i64 {
 }
 
 // -----

@@ -23,7 +23,7 @@ struct NameList:
             self.names.append(name)
 
     def __getitem__(ref self, index: Int) raises -> ref[self.names[0]] String:
-        if index >= 0 and index < len(self.names):
+        if 0 <= index < len(self.names):
             return self.names[index]
         else:
             raise Error("index out of bounds")

@@ -27,7 +27,6 @@ this bench writes into `TEST_UNDECLARED_OUTPUTS_DIR` the slot region
 Environment: `MOE_TRACE_LAUNCHES` (launches, the last is traced; default 12).
 """
 
-from std.builtin.sort import sort
 from std.os import getenv
 from std.python import Python, PythonObject
 from std.time import perf_counter_ns

@@ -18,10 +18,12 @@ description: >
     bsearch, errno
   Compiler probes of each claim, including injected faults
   Tests: Mojo/docs/site/code/manual/interop/passing-data-to-c/tests.mojo */}
-{/* Compiler verified: 2026-11-30, repo build at f07606080eb (bazel tests
-    on macOS ARM64; Linux last checked 2026-11-17 at b8bcc16b3cc). */}
-{/* Last updated: 2026-11-30 (DOCS-3083: guard replaces if-not and
-    if-case early exits) */}
+{/* Compiler verified: 2026-12-16, Mojo 1.3.0.dev2026121017 (07012fe3) on macOS
+    ARM64 and Linux ARM64.
+    `Array.ptr()` is 1.3 API pending its cherry-pick to max/v26.8 (#118215);
+    re-verify those lines when it lands. */}
+{/* Last updated: 2026-12-16 (DOCS-3173: 1.3 sweep; with-block copy rule,
+    declare-once rule) */}
 
 These examples call functions from the C standard library, so they run without
 any extra build steps. A function in your own library follows the same rules.
@@ -133,10 +135,10 @@ function, and don't use it afterward. Mojo doesn't track it, so Mojo can't
 close it for you.
 
 The standard library also calls `fclose()`, and it declares the handle
-the same way `FILE` does here. A program can declare each C function only
-one way. When you call a C function that the standard library also uses,
-match the standard library's Mojo types. A different declaration fails to
-build with a conflicting-signature error. Matching doesn't work for
+the same way `FILE` does here. Declare each C function one way in a
+program. When you call a C function that the standard library also uses,
+match the standard library's Mojo types. Some conflicting declarations fail
+to build with a conflicting-signature error. Matching doesn't work for
 `free()`, as [C memory](#c-memory) explains.
 
 ## C memory
@@ -204,9 +206,9 @@ def main() raises:
         print(buf[0])  # 42
 ```
 
-The same pattern can close a `FILE*` handle with `fclose()`. Don't use `buf`
-after the block ends: the span still exists, but the memory behind it is
-gone.
+The same pattern can close a `FILE*` handle with `fclose()`. Don't keep a
+copy of `buf` after the block ends: the copy is still a valid `Span`, but
+the memory behind it is gone.
 
 ## Buffers
 

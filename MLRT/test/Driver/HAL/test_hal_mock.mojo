@@ -31,10 +31,18 @@ from max._driver.max_license.hal.device import (
 from max._driver.max_license.hal.queue import Queue
 from max._driver.max_license.hal.stream import Stream
 from max._driver.max_license.hal.event import Event, EVENT_FLAG_CPU_VISIBLE
+from max._driver.max_license.hal.extensions.peer_access import (
+    RawPluginPeerAccess,
+)
+from max._driver.max_license.hal.extensions.trace_capture import (
+    RawPluginTraceCapture,
+)
+from max._driver.max_license.hal.extensions.completion_flag import (
+    RawPluginCompletionFlag,
+)
 from max._driver.max_license.hal.extensions.traits import (
-    SupportsCompletionFlagV1,
-    SupportsPeerAccessV1,
-    SupportsTraceCaptureV1,
+    extension,
+    try_extension,
 )
 from max._driver.max_license.hal.kernel_args import DenseArgPacker
 from max.gpu.host._launch_args import _IdentityWrapper
@@ -876,17 +884,47 @@ def test_peer_access_mock() raises:
     var dev0 = driver[].get_accelerator(Int64(0))
     var dev1 = driver[].get_accelerator(Int64(1))
     comptime Ext = type_of(dev0[].extensions())
-    comptime if conforms_to(Ext, SupportsPeerAccessV1):
+    comptime if Ext.has[RawPluginPeerAccess]():
         # The mock exports the peer group but has no peer-capable pair.
-        ref ext = dev0[].extensions()
+        assert_true(
+            Bool(try_extension[RawPluginPeerAccess](dev0[].extensions()))
+        )
+        var ext = extension[RawPluginPeerAccess](dev0[].extensions())
         var raw = dev0[].raw_driver()
-        assert_true(ext.supports_peer_access())
         assert_false(
             ext.can_access_peer(raw[], dev0[].handle(), dev1[].handle())
         )
+        assert_equal(
+            ext.peer_property["access"](
+                raw[], dev0[].handle(), dev1[].handle()
+            ),
+            0,
+        )
+        assert_equal(
+            ext.peer_property["native_atomics"](
+                raw[], dev0[].handle(), dev1[].handle()
+            ),
+            0,
+        )
+        assert_equal(
+            ext.peer_property["native_atomics"](
+                raw[], dev1[].handle(), dev0[].handle()
+            ),
+            0,
+        )
+        # `assert_raises` does not catch the typed `HALError`.
+        var self_raised = False
+        try:
+            _ = ext.peer_property["access"](
+                raw[], dev0[].handle(), dev0[].handle()
+            )
+        except e:
+            self_raised = True
+            assert_equal(e.status, STATUS_INVALID_ARG)
+            assert_true("query peer property" in e.message, e.message)
+        assert_true(self_raised, "a self pair was accepted")
         var ctx0 = dev0[].get_context()
         var ctx1 = dev1[].get_context()
-        # `assert_raises` does not catch the typed `HALError`.
         var enable_raised = False
         try:
             ext.enable_peer_access(raw[], ctx0[].handle(), ctx1[].handle())
@@ -905,8 +943,10 @@ def test_completion_flag_absent() raises:
     var driver = Driver.create(_get_plugin_spec())
     var dev = driver[].get_accelerator(Int64(0))
     comptime Ext = type_of(dev[].extensions())
-    comptime if conforms_to(Ext, SupportsCompletionFlagV1):
-        assert_false(Bool(dev[].extensions().completion_flag()))
+    comptime if Ext.has[RawPluginCompletionFlag]():
+        assert_false(
+            Bool(try_extension[RawPluginCompletionFlag](dev[].extensions()))
+        )
     else:
         print("extension set has no completion flags; nothing to load")
 
@@ -915,16 +955,15 @@ def test_trace_capture_mock() raises:
     var driver = Driver.create(_get_plugin_spec())
     var dev0 = driver[].get_accelerator(Int64(0))
     comptime Ext = type_of(dev0[].extensions())
-    comptime if conforms_to(Ext, SupportsTraceCaptureV1):
+    comptime if Ext.has[RawPluginTraceCapture]():
         # The mock exports the capture group but refuses every capture.
-        ref ext = dev0[].extensions()
+        var ext = extension[RawPluginTraceCapture](dev0[].extensions())
         var raw = dev0[].raw_driver()
-        assert_true(ext.supports_trace_capture())
         var ctx0 = dev0[].get_context()
         # `assert_raises` does not catch the typed `HALError`.
         var start_raised = False
         try:
-            ext.start_trace_capture(raw[], ctx0[].handle(), "mock.gputrace")
+            ext.start_capture(raw[], ctx0[].handle(), "mock.gputrace")
         except e:
             start_raised = True
             assert_equal(e.status, STATUS_UNSUPPORTED)
@@ -932,7 +971,7 @@ def test_trace_capture_mock() raises:
         assert_true(start_raised)
         var stop_raised = False
         try:
-            ext.stop_trace_capture(raw[], ctx0[].handle())
+            ext.stop_capture(raw[], ctx0[].handle())
         except e:
             stop_raised = True
             assert_equal(e.status, STATUS_INVALID_ARG)

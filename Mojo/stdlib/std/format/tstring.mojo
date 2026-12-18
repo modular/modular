@@ -14,7 +14,6 @@
 import std.format._utils as fmt
 from std.builtin.globals import global_constant
 from std.os import abort
-from std.sys import size_of
 from std.utils import StaticTuple
 
 
@@ -29,7 +28,6 @@ struct _ErasedWriter[origin: MutOrigin](TrivialRegisterPassable, Writer):
             erased: MutPointer[NoneType, _],
             string: StringSpan[_],
         ):
-            # Recover the writer's real type, which `__init__` erased.
             erased.unsafe_bitcast[T]()[].write_string(string)
 
         self._erased = Pointer(to=writer).unsafe_bitcast[NoneType]()
@@ -37,13 +35,6 @@ struct _ErasedWriter[origin: MutOrigin](TrivialRegisterPassable, Writer):
 
     def write_string(mut self, string: StringSpan[_]):
         self._write_string(self._erased, string)
-
-
-trait _ErasedWritable:
-    """A `Writable` that can render into an `_ErasedWriter` directly."""
-
-    def _write_to_impl(self, var writer: _ErasedWriter[_]):
-        ...
 
 
 struct _FormatArgument[origin: ImmOrigin](TrivialRegisterPassable):
@@ -68,12 +59,7 @@ struct _FormatArgument[origin: ImmOrigin](TrivialRegisterPassable):
         def write_to(
             data: ImmPointer[NoneType, _], var writer: _ErasedWriter[_]
         ):
-            # A nested `TString` would otherwise wrap `writer` in a second
-            # `_ErasedWriter`, adding an indirect call to each of its writes.
-            comptime if conforms_to(T, _ErasedWritable):
-                data.unsafe_bitcast[T]()[]._write_to_impl(writer)
-            else:
-                data.unsafe_bitcast[T]()[].write_to(writer)
+            data.unsafe_bitcast[T]()[].write_to(writer)
 
         self._erased = Pointer(to=writable).unsafe_bitcast[NoneType]()
         self._write_to = write_to
@@ -84,7 +70,7 @@ struct _FormatArgument[origin: ImmOrigin](TrivialRegisterPassable):
 
 
 struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
-    RegisterPassable, Writable, _ErasedWritable
+    RegisterPassable, Writable
 ):
     """A template string that captures interpolated values at compile-time.
 
@@ -103,30 +89,24 @@ struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
             the t-string expression owns and this `TString` borrows.
     """
 
-    comptime _ArgumentPointer = Pointer[
+    comptime _ArgumentSpan = ImmSpan[
         _FormatArgument[Self.origins], Self.array_origin
     ]
 
-    var _arguments: Self._ArgumentPointer
-    """The first of the type-erased references, one per replacement field."""
+    var _values: Self._ArgumentSpan
+    """Type-erased references, one per replacement field in the template."""
     var _encoded: ImmPointer[Byte, ImmStaticOrigin]
-    """The template: the number of replacement fields, then the
-    length-prefixed literal parts.
-
-    The count lives here rather than in a field so that `TString` is two
-    pointers. Where the template is a known constant, the compiler still reads
-    the count from it and can unroll the walk over the template.
-    """
+    """The template's length-prefixed literal parts, encoded at construction."""
 
     @doc_hidden
     @inline(.always)
     def __init__(
         out self,
         *,
-        arguments: Self._ArgumentPointer,
+        values: Self._ArgumentSpan,
         encoded: ImmPointer[Byte, ImmStaticOrigin],
     ):
-        self._arguments = arguments
+        self._values = values
         self._encoded = encoded
 
     def _write_to_impl(self, var writer: _ErasedWriter[_]):
@@ -137,39 +117,26 @@ struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
         is what actually shares it — LLVM inlines it by default — which costs
         a call per `write_to` and is not currently worth it.
         """
-        # The template is the field count as a little-endian `UInt16`, then
-        # one `[length, text...]` part before, between and after the fields.
-        # For example, `t"a{x}b"` is `[1, 0, 1, 'a', 1, 'b']`.
-        var field_count = Int(self._encoded[]) | (
-            Int(self._encoded.unsafe_offset(1)[]) << 8
-        )
-        # Where the next part's length byte is.
-        var offset = _field_count_bytes
+        var offset = 0
 
-        # Writes the part at `offset` and returns its length.
         @inline(.always)
         def write_string() {mut writer, imm} -> Int:
             var literal_length = Int(self._encoded.unsafe_offset(offset)[])
-            # Templates often start or end with a field, or put two fields
-            # side by side; an empty part is not worth a call to `writer`.
-            if literal_length != 0:
-                var literal_start = self._encoded.unsafe_offset(offset + 1)
-                writer.write_string(
-                    StringSpan(
-                        unsafe_from_utf8=Span(
-                            unsafe_ptr=literal_start, length=literal_length
-                        )
-                    )
+            var literal_start = self._encoded.unsafe_offset(offset + 1)
+            var string_literal = StringSpan(
+                unsafe_from_utf8=Span(
+                    unsafe_ptr=literal_start, length=literal_length
                 )
+            )
+            writer.write_string(string_literal)
             return literal_length
 
         # Alternate writing a length-prefixed string-literal part, followed
         # by the interpolated replacement field.
-        for i in range(field_count):
+        for argument in self._values:
             var length = write_string()
-            # Step over the length byte and the text.
             offset += length + 1
-            self._arguments.unsafe_offset(i)[].dispatch_write_to(writer)
+            argument.dispatch_write_to(writer)
 
         # Write the final string literal part.
         _ = write_string()
@@ -184,7 +151,6 @@ struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
         Args:
             writer: The writer to output the formatted string to.
         """
-        # Erase the type so `_write_to_impl` isn't specialized per writer.
         var erased = _ErasedWriter(writer)
         self._write_to_impl(erased)
 
@@ -203,9 +169,6 @@ struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
 
 # Each literal segment's length is stored in a single byte.
 comptime _max_literal_segment_length = Int(Byte.max)
-
-# The number of replacement fields is stored as a little-endian `UInt16`.
-comptime _field_count_bytes = size_of[UInt16]()
 
 
 @inline(.always)
@@ -250,21 +213,12 @@ def __make_tstring[
         too_long_segment.or_else(""),
         '"',
     )
-    # One argument per `{}` field.
-    comptime field_count = type_of(array).length
-    comptime assert field_count <= Int(UInt16.max), String(
-        "t-string has too many replacement fields; at most ",
-        UInt16.max,
-        " are supported",
-    )
-    comptime length = _field_count_bytes + counted[0]
-    comptime bytes = _encoded_bytes[length, field_count](fmt_str)
+    comptime length = counted[0]
+    comptime bytes = _encoded_bytes[length](fmt_str)
 
-    # The template is a read-only global built at compile time; only the
-    # arguments live on the caller's stack.
     ref global_bytes = global_constant[bytes]()
     tstring = {
-        arguments = array.unsafe_ptr(),
+        values = Span(array),
         encoded = Pointer(to=global_bytes).unsafe_bitcast[Byte](),
     }
 
@@ -284,14 +238,10 @@ def _count_encoded_bytes(
 
 
 def _encoded_bytes[
-    length: Int, field_count: Int
+    length: Int
 ](format: StaticString) -> StaticTuple[Byte, length]:
     var bytes = StaticTuple[Byte, length](fill=0)
-    # The field count, low byte first.
-    bytes[0] = Byte(field_count & 0xFF)
-    bytes[1] = Byte(field_count >> 8)
-    # The literal parts follow the count.
-    var index = _field_count_bytes
+    var index = 0
 
     def append(byte: Byte) {mut}:
         bytes[index] = byte

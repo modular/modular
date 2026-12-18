@@ -65,3 +65,12 @@ M_driver_status_t M_driver_device_can_access_peer(M_driver_device_t device,
     return status;
   return device->canAccessPeer(*peer, out_can_access);
 }
+
+M_driver_status_t M_driver_device_peer_property(M_driver_device_t device,
+                                                M_driver_device_t peer,
+                                                const char *property_name,
+                                                int64_t *value) {
+  if (M_driver_status_t status = checkArgs(device, peer, property_name, value))
+    return status;
+  return device->peerProperty(*peer, property_name, value);
+}

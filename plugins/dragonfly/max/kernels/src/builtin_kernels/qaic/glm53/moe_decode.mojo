@@ -67,16 +67,16 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import INVALID_UDMA_HANDLE
-from qaic_std.sync import sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.qshim import INVALID_UDMA_HANDLE
+from qaic_max.sync import sync_hvx_threads
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
+    NPU_NUM_THREADS,
 )
-from qaic_max.target import NPU_NUM_THREADS
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY
 from ..ffn_mega_moe.ffn_activation import ffn_clamped_silu, get_ffn_activation
@@ -101,7 +101,7 @@ from ..utils import (
     _prefetch_code_box,
     global_barrier,
 )
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .common import NUM_COMPUTE_THREADS, split_range
 from .layer_trace import (
     ST_BAR_MOE_PHASE1,

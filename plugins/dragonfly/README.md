@@ -6,7 +6,7 @@ This directory holds Dragonfly, the MAX plugin for Qualcomm Cloud AI
 accelerators (QAIC). Before publication it was code-named Skye and lived at
 `plugins/internal-skye`; `AGENTS.md` maps the old names to the new ones. The
 plugin adds a QAIC device driver, a compiler plugin for Hexagon device code,
-the `qaic_std` Mojo library, QAIC kernels and model architectures.
+the `qaic_max` Mojo library, QAIC kernels and model architectures.
 
 Everything here except `internal/` is source-available under the MAX License
 (see `LICENSE`), unless a file's header says otherwise. `internal/` holds
@@ -22,7 +22,7 @@ Some files keep the license of their owner, and `packaging/NOTICE` lists them:
   package and C++ headers. They stay under Qualcomm's SDK license. Put only
   reproduced SDK material there, and never copy SDK declarations anywhere
   else.
-- `qaic_plugin/mojo/qaic_std/_qhmath/` holds code derived from Qualcomm's
+- `qaic_plugin/mojo/qaic_max/_qhmath/` holds code derived from Qualcomm's
   QHLHub under the BSD-3-Clause-Clear license.
 
 The Qualcomm Cloud AI SDK itself is not included. Get it from Qualcomm under
@@ -67,16 +67,16 @@ its own license terms.
    cd modular
    br install # install should run before mojo-std
    br mojo-std
-   # QAIC support is the separate `qaic_std` package, which `mojo-std` does not
+   # QAIC support is the separate `qaic_max` package, which `mojo-std` does not
    # install. Build it, which also builds the `qaic_sdk` package it imports, and
    # add both output directories to the import path with `-I`.
-   ./bazelw build //plugins/dragonfly/qaic_plugin/mojo/qaic_std
+   ./bazelw build //plugins/dragonfly/qaic_plugin/mojo/qaic_max
    ```
 
    - run the test
 
    ```bash
-   br //Mojo/tools/mojo -- -I bazel-bin/plugins/dragonfly/qaic_plugin/mojo/qaic_std -I bazel-bin/plugins/dragonfly/qaic_sdk plugins/dragonfly/qaic_plugin/test/jit/test_qaic_vector_add.mojo
+   br //Mojo/tools/mojo -- -I bazel-bin/plugins/dragonfly/qaic_plugin/mojo/qaic_max -I bazel-bin/plugins/dragonfly/qaic_sdk plugins/dragonfly/qaic_plugin/test/jit/test_qaic_vector_add.mojo
    ```
 
 ---
@@ -278,7 +278,7 @@ For Dragonfly:
 
 - `//:install` copies the Dragonfly compiler plugin to the path that the
   generated `modular.cfg` names,
-  `<repo>/.derived/build-bazel/bin/libmojo-compiler-plugin.so`, only under a
+  `<repo>/.derived/lib/libmojo-compiler-plugin.so`, only under a
   Dragonfly platform config such as `--config=local-ai100`. After
   `./bazelw run --config=local-ai100 //:install`, `mojo` loads the plugin with
   no variable set. The installed tools link through `bazel-bin`, so keep
@@ -437,7 +437,7 @@ plugin list. Its loader requires only the 9 symbols named in
 The legacy-runtime plugin also exports 53 `AsyncRT_DeviceContext_qaic_*`
 symbols. The Mojo
 side resolves these by `dlopen`ing this same `.so` itself:
-`qaic_plugin/mojo/qaic_std/_qaic_dynload.mojo` reads
+`qaic_plugin/mojo/qaic_max/_qaic_dynload.mojo` reads
 `MODULAR_DRIVER_PLUGINS` directly, and each call site names its symbol as a
 string literal.
 
@@ -497,7 +497,7 @@ causes in order:
   `modular.cfg`. Add the plugin's path to the variable, or unset it.
 - The configured path doesn't exist. After
   `./bazelw run //:install`, the generated config names
-  `.derived/build-bazel/bin/libmojo-compiler-plugin.so`, but that file isn't
+  `.derived/lib/libmojo-compiler-plugin.so`, but that file isn't
   there. The commands under
   [Registering the compiler plugin](#registering-the-compiler-plugin) show the
   path and whether it exists.

@@ -70,7 +70,6 @@ from .tile.batch_crouton import (
 )
 
 from std.math import ceildiv
-from std.memory import alloc
 from std.sys import size_of
 
 from qaic_max import NPUExecutionConfiguration
@@ -83,14 +82,14 @@ from qaic_max.host.qaic import (
     qaic_get_jit_buffer,
 )
 
-from qaic_std.qshim import INVALID_UDMA_HANDLE
-from qaic_std.target import (
+from qaic_max.qshim import INVALID_UDMA_HANDLE
+from qaic_max.target import (
     is_hvx,
     npu_core_idx,
     npu_thread_idx,
     num_hvx_threads,
+    NPU_ALL_THREADS,
 )
-from qaic_max.target import NPU_ALL_THREADS
 
 from ._device import DRAGONFLY
 from .fused_gemv_allreduce import _allreduce_1stage_rank, _allreduce_2stage_rank

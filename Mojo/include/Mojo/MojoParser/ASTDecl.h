@@ -30,6 +30,7 @@
 namespace M::KGEN::LIT {
 class ConformanceASTDecl;
 class DocString;
+class IREmitter;
 class TypeScopeASTDecl;
 
 struct UnresolvedWildcardImport {
@@ -863,6 +864,10 @@ public:
   LogicalResult resolveBody(Lexer &lexer) override;
   LogicalResult resolveSyntheticBody() override;
 
+  LogicalResult
+  resolveBodyWithPrologue(Lexer &lexer,
+                          llvm::function_ref<void(IREmitter &)> emitPrologue);
+
   /// If this is a method of a struct, trait, or extension, return its parent.
   TypeScopeASTDecl *tryGetMethodParentDecl() const;
 
@@ -879,6 +884,15 @@ public:
 
   void setAllowLegacyAnyOriginCaptures() {
     allowLegacyAnyOriginCaptures = true;
+  }
+  void markClosureStorageMethod(StringAttr nestedSymbolPath) {
+    closureNestedSymbolPath = nestedSymbolPath;
+  }
+  bool isClosureStorageMethod() const {
+    return static_cast<bool>(closureNestedSymbolPath);
+  }
+  StringAttr getClosureNestedSymbolPath() const {
+    return closureNestedSymbolPath;
   }
 
   /// Returns true if `@__allow_legacy_any_origin_fields` is on this function
@@ -902,6 +916,7 @@ private:
 
   FnOp operation;
   bool allowLegacyAnyOriginCaptures = false;
+  StringAttr closureNestedSymbolPath;
 
   /// Set by the declaration scan when an `__init__` argument list closes
   /// without a top-level `copy` or `move` token. This rules out a special

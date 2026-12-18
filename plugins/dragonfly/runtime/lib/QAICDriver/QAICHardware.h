@@ -37,6 +37,14 @@ inline constexpr uint8_t qaicHwVersionMinor(uint32_t hwVersion) {
   return static_cast<uint8_t>((hwVersion >> 16) & 0xFF);
 }
 
+// Whether the part's DDR buffers can be mapped in the 39-bit HSV39 mode. Only
+// the v81 NSP arch is known to support it; a later arch is added here once
+// checked, and until then maps as HSV32.
+inline constexpr bool qaicSupportsHsv39(uint32_t hwVersion) {
+  return qaicHwVersionMajor(hwVersion) == kQAICHwVersionMajor &&
+         qaicHwVersionMinor(hwVersion) == kQAICHwVersionMinorV81;
+}
+
 // There's no direct query to get the NSP arch without initializing a JIT
 // device, so decode the hardware version, whose minor selects the NSP arch.
 // Returns "aic080", "aic100" or "aic200", which the Mojo stdlib consumes as

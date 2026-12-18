@@ -21,7 +21,7 @@ top-k, followed by the block.
 
 from __future__ import annotations
 
-from dataclasses import fields, replace
+from dataclasses import replace
 from functools import partial
 
 from max import functional as F
@@ -36,6 +36,7 @@ from max.pipelines.speculative.dfly import (
     DFlySupport,
     MTPFusion,
     block_sparse_rows,
+    checkpoint_dfly_keys,
     layer_slot,
     mlp_hidden_correction,
     narrow_draft_config,
@@ -85,11 +86,7 @@ def draft_config(
             plus ``num_draft_tokens``, passes the trained block.
     """
     refuse_unsupported_dfly_keys(
-        {
-            field.name: getattr(huggingface_config, f"dfly_{field.name}")
-            for field in fields(DFlySupport)
-            if hasattr(huggingface_config, f"dfly_{field.name}")
-        },
+        checkpoint_dfly_keys(huggingface_config),
         _SUPPORT,
     )
     n = config.dfly.num_hidden_layers

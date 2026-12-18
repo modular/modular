@@ -402,6 +402,19 @@ def KGEN_SugarKind : I32EnumAttr<"SugarKind",
 }
 
 //===----------------------------------------------------------------------===//
+// PropositionChainKind
+//===----------------------------------------------------------------------===//
+
+def KGEN_PropositionChainKind : I32EnumAttr<"PropositionChainKind",
+    "How a proposition chain joins its operands", [
+  I32EnumAttrCase<"And", 0, "and">,
+  I32EnumAttrCase<"Or", 1, "or">,
+]> {
+  let cppNamespace = "M::KGEN";
+  let genSpecializedAttr = 0;
+}
+
+//===----------------------------------------------------------------------===//
 // VariadicKind
 //===----------------------------------------------------------------------===//
 

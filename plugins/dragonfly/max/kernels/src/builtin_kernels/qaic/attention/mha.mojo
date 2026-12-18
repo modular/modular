@@ -13,29 +13,26 @@
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMX_ALIGNMENT,
     HMXMatmulDims,
     hmx_flat_dims_yd,
     hmx_matmul_bias_init_16b,
 )
-from qaic_std.qshim import (
-    qshim_get_thread_id,
-    qshim_udma_wait,
+from qaic_max.vtcm import VTCMAllocator
+from qaic_max.target import (
+    hmx_thread_id,
+    npu_core_idx,
+    npu_thread_idx,
+    NPU_ALL_THREADS,
 )
-from qaic_std.vtcm import VTCMAllocator
-from qaic_std.target import hmx_thread_id, npu_core_idx, npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS
 from max.gpu.host import DeviceContext, Dim
 from std.math import ceildiv
-from std.memory import AddressSpace
-from std.sys import simd_width_of, size_of
-from std.utils.numerics import min_or_neg_inf
+from std.sys import size_of
 
 import extensibility
 from extensibility import (
     Input,
-    MutableInput,
     Output,
     Tensor,
     TileTensorable,
@@ -45,8 +42,7 @@ from layout import TensorLayout, TileTensor
 from .._device import DRAGONFLY
 from ..softmax.only_softmax import OnlineState
 from qaic_max.sync import sync_threads
-from ..utils import pointer_tile, DRAGONFLY_VTCM_BYTES, global_barrier
-from qaic_std.dma import DMAOps
+from ..utils import pointer_tile, DRAGONFLY_VTCM_BYTES
 
 from .online_softmax import FA_O_ACC_DTYPE, FA_STATE_DTYPE
 from ._mha_per_tile import (

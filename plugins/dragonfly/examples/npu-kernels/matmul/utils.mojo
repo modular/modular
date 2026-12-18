@@ -15,7 +15,7 @@ from std.collections.string.string_span import _get_kgen_string
 from std.sys import align_of
 from std.utils import StaticTuple
 
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_multicast_xfer,
     qshim_sync_nsps,
     qshim_wait_on_multicast,

@@ -518,6 +518,7 @@ _DEVICE_CONTEXT_HDRS = [
     "include/MLRT/Driver/DeviceContext/DriverPluginMojoTarget.h",
     "include/MLRT/Driver/DeviceContext/ErrorMacros.h",
     "include/MLRT/Driver/DeviceContext/HALDeviceContext.h",
+    "include/MLRT/Driver/DeviceContext/HostRegisterFlags.h",
     "include/MLRT/Driver/DeviceContext/LaunchTraceEntry.h",
     "include/MLRT/Driver/DeviceContext/LaunchTraceRegistry.h",
 ]
@@ -592,6 +593,7 @@ modular_cc_library(
     # Driver/DeviceContextImplCpp comment).
     copts = ["-UMODULAR_HAL_DEVICE_CONTEXT"],
     deps = [
+        ":Core/Tensor",
         ":Driver/AcceleratorArch",
         ":Driver/DeviceContextImplCpp",
         ":Driver/KernelLoadGate",
@@ -728,6 +730,7 @@ modular_shared_library(
         "include/MLRT/Driver/DeviceContext/DeviceAPINames.h",
         "include/MLRT/Driver/DeviceContext/DeviceContext.h",
         "include/MLRT/Driver/DeviceContext/HALDeviceContext.h",
+        "include/MLRT/Driver/DeviceContext/HostRegisterFlags.h",
     ],
     dynamic_deps = [
         "//AsyncRT:RuntimeGlobals",
@@ -1020,6 +1023,7 @@ modular_cc_library(
         "include/MLRT/Driver/DeviceContext/DeviceContext.h",
         "include/MLRT/Driver/DeviceContext/DeviceGraphBuilder.h",
         "include/MLRT/Driver/DeviceContext/ErrorMacros.h",
+        "include/MLRT/Driver/DeviceContext/HostRegisterFlags.h",
         "lib/Driver/DeviceContext/CUDA/CUDADeviceContext.h",
         "lib/Driver/DeviceContext/CUDA/CUDADeviceGraphBuilder.h",
         "lib/Driver/DeviceContext/CUDA/CUDADriver.h",
@@ -1283,6 +1287,7 @@ modular_cc_library(
         ":Driver/DeviceContextAPI",
         ":Driver/DeviceContextInternal",
         ":Driver/MemoryManager",
+        "//AsyncRT:RuntimeGlobals.static",
         "//Support:Base",
         "//Support:SymbolExport",
         "@llvm-project//llvm:Support",

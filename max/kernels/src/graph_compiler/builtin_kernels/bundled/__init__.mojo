@@ -769,6 +769,129 @@ struct BundledAllReduceAddRMSNormQuantFP8:
     """
 
     @staticmethod
+    def _launch[
+        Ins: TypeList[Trait=Input & Tensor, ...],
+        Sigs: TypeList[Trait=MutableInput & Tensor, ...],
+        //,
+        multiply_before_cast: Bool,
+        peer_rank: Optional[Int],
+    ](
+        output: Some[Output & Tensor],
+        out_scale: Some[Output & Tensor],
+        out_residual: Some[Output & Tensor],
+        inputs: TensorTuple[*Ins],
+        signal_buffers: TensorTuple[*Sigs],
+        residual: Some[Input & Tensor],
+        gamma: Some[Input & Tensor],
+        scale_ub: Some[Input & Tensor],
+        epsilon: Float32,
+        weight_offset: Float32,
+        ctx: DeviceContext,
+    ) raises:
+        comptime num_devices = len(Ins)
+        comptime dtype = Ins[0].dtype
+        comptime rank = Ins[0].rank
+        comptime assert len(Sigs) == num_devices, (
+            "expected allreduce inputs and signal buffers to have"
+            " the same number of elements"
+        )
+        _check_tensor_tuple[num_devices, dtype, rank, *Ins]()
+        _check_tensor_tuple[num_devices, .uint8, 1, *Sigs]()
+
+        comptime output_type = type_of(output).dtype
+        comptime scales_type = type_of(out_scale).dtype
+        comptime assert type_of(output).rank == rank
+        comptime assert type_of(out_scale).rank == rank
+        comptime assert type_of(out_residual).dtype == dtype
+        comptime assert type_of(out_residual).rank == rank
+        comptime assert type_of(residual).dtype == dtype
+        comptime assert type_of(residual).rank == rank
+        comptime assert type_of(gamma).dtype == dtype
+        comptime assert type_of(gamma).rank == 1
+        comptime assert type_of(scale_ub).dtype == DType.float32
+
+        # Logic copied from kernel host code
+        var in_num_elems = Int(output.shape().product())
+        comptime last_dim_idx = rank - 1
+        var cols = Int(output.shape()[last_dim_idx].value())
+        var rows = in_num_elems // cols
+        var rows_per_rank = ceildiv(rows, num_devices)
+
+        # Output scratch holds fp8 (1 byte) when quantizing; this op is
+        # FP8-only, but size by output_type so the math stays correct if the
+        # output ever matches the input dtype (no-quant path).
+        var output_size_bytes = cols * rows_per_rank * size_of[output_type]()
+        var pessimistic_simd_width = 32  # just to be safe...
+        var scales_size_bytes = (
+            align_up(
+                rows_per_rank * size_of[scales_type](), pessimistic_simd_width
+            ) if output_type
+            != dtype else 0
+        )
+        var residual_size_bytes = cols * rows_per_rank * size_of[dtype]()
+
+        var scratch_buffer_size_bytes = (
+            output_size_bytes + scales_size_bytes + residual_size_bytes
+        )
+        _check_signal_buffer_size(
+            Int(signal_buffers[0].shape().product()), scratch_buffer_size_bytes
+        )
+
+        # A collective addresses the signal buffers through flat pointers; a
+        # non-pointer storage policy aborts here at run time.
+        def rank_sig[
+            i: Int
+        ]() {imm signal_buffers} -> Pointer[Signal, MutAnyOrigin]:
+            comptime assert conforms_to(
+                type_of(signal_buffers[i]), TileTensorable
+            )
+            return (
+                signal_buffers[i]
+                .to_tile_tensor()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
+                .as_unsafe_any_origin()
+            )
+
+        var rank_sigs = Array[_, num_devices](fill_with_unrolled=rank_sig)
+
+        comptime assert conforms_to(type_of(inputs[0]), TileTensorable)
+        comptime InputTensorType = type_of(
+            inputs[0].to_tile_tensor[dtype]().as_imm()
+        )
+
+        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
+            comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
+            return rebind[InputTensorType](
+                inputs[i].to_tile_tensor[dtype]().as_imm()
+            )
+
+        var in_tensors = Array[InputTensorType, num_devices](
+            fill_with_unrolled=input_tile
+        )
+
+        comptime assert conforms_to(type_of(residual), TileTensorable)
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(out_residual), TileTensorable)
+        comptime assert conforms_to(type_of(gamma), TileTensorable)
+        comptime assert conforms_to(type_of(scale_ub), TileTensorable)
+        comptime assert conforms_to(type_of(out_scale), TileTensorable)
+        allreduce_residual_rmsnorm[multiply_before_cast=multiply_before_cast](
+            in_tensors,
+            residual.to_tile_tensor[dtype]().as_imm(),
+            output.to_tile_tensor[output_type](),
+            out_residual.to_tile_tensor[dtype](),
+            gamma.to_tile_tensor[dtype](),
+            epsilon,
+            weight_offset.cast[dtype](),
+            scale_ub.to_tile_tensor[DType.float32]().unsafe_ptr()[],
+            out_scale.to_tile_tensor[scales_type](),
+            rank_sigs,
+            ctx,
+            my_rank=peer_rank,
+        )
+
+    @staticmethod
     def execute[
         Ins: TypeList[Trait=Input & Tensor, ...],
         Sigs: TypeList[Trait=MutableInput & Tensor, ...],
@@ -776,6 +899,8 @@ struct BundledAllReduceAddRMSNormQuantFP8:
         _trace_name: StaticString,
         epsilon: Float32,
         weight_offset: Float32,
+        multiply_before_cast: Bool,
+        peer_rank: Optional[Int] = None,
     ](
         output: Some[Output & Tensor],
         out_scale: Some[Output & Tensor],
@@ -801,6 +926,9 @@ struct BundledAllReduceAddRMSNormQuantFP8:
             _trace_name: Trace name used for profiling and debugging.
             epsilon: RMSNorm epsilon scalar.
             weight_offset: RMSNorm weight offset scalar.
+            multiply_before_cast: The RMSNorm's cast order.
+            peer_rank: THIS GPU's index in the world, so in `inputs` and
+                `signal_buffers`; `None` takes it from the device id.
 
         Args:
             output: FP8 quantized output tensor for THIS GPU.
@@ -813,104 +941,82 @@ struct BundledAllReduceAddRMSNormQuantFP8:
             scale_ub: Quantization scale upper bound scalar (host).
             ctx: Device context for THIS GPU.
         """
-        comptime num_devices = len(Ins)
-        comptime dtype = Ins[0].dtype
-        comptime output_type = type_of(output).dtype
-        comptime scales_type = type_of(out_scale).dtype
-        comptime rank = Ins[0].rank
-        comptime assert len(Sigs) == num_devices, (
-            "expected allreduce inputs and signal buffers to have"
-            " the same number of elements"
-        )
-        _check_tensor_tuple[num_devices, dtype, rank, *Ins]()
-        _check_tensor_tuple[num_devices, .uint8, 1, *Sigs]()
-        comptime assert type_of(output).rank == rank
-        comptime assert type_of(out_scale).rank == rank
-        comptime assert type_of(out_residual).dtype == dtype
-        comptime assert type_of(out_residual).rank == rank
-        comptime assert type_of(residual).dtype == dtype
-        comptime assert type_of(residual).rank == rank
-        comptime assert type_of(gamma).dtype == dtype
-        comptime assert type_of(gamma).rank == 1
-        comptime assert type_of(scale_ub).dtype == DType.float32
-
-        # Logic copied from kernel host code
-        var in_num_elems = Int(inputs[0].shape().product())
-        comptime last_dim_idx = rank - 1
-        var cols = Int(inputs[0].shape()[last_dim_idx].value())
-        var rows = in_num_elems // cols
-        var rows_per_rank = ceildiv(rows, num_devices)
-
-        # Output scratch holds fp8 (1 byte) when quantizing; this op is
-        # FP8-only, but size by output_type so the math stays correct if the
-        # output ever matches the input dtype (no-quant path).
-        var output_size_bytes = cols * rows_per_rank * size_of[output_type]()
-        var pessimistic_simd_width = 32  # just to be safe...
-        var scales_size_bytes = (
-            align_up(
-                rows_per_rank * size_of[scales_type](), pessimistic_simd_width
-            ) if output_type
-            != dtype else 0
-        )
-        var residual_size_bytes = cols * rows_per_rank * size_of[dtype]()
-
-        var scratch_buffer_size_bytes = (
-            output_size_bytes + scales_size_bytes + residual_size_bytes
-        )
-        _check_signal_buffer_size(
-            Int(signal_buffers[0].shape().product()),
-            scratch_buffer_size_bytes,
-        )
-
-        comptime assert conforms_to(type_of(inputs[0]), TileTensorable)
-        comptime InputTensorType = type_of(
-            inputs[0].to_tile_tensor[dtype]().as_imm()
-        )
-
-        # A collective addresses the signal buffers through flat pointers; a
-        # non-pointer storage policy aborts here at run time.
-        def rank_sig[
-            i: Int
-        ]() {imm signal_buffers} -> Pointer[Signal, MutAnyOrigin]:
-            comptime assert conforms_to(
-                type_of(signal_buffers[i]), TileTensorable
-            )
-            return (
-                signal_buffers[i]
-                .to_tile_tensor()
-                .unsafe_ptr()
-                .unsafe_bitcast[Signal]()
-                .as_unsafe_any_origin()
-            )
-
-        var rank_sigs = Array[_, num_devices](fill_with_unrolled=rank_sig)
-
-        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
-            comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            return rebind[InputTensorType](
-                inputs[i].to_tile_tensor[dtype]().as_imm()
-            )
-
-        var in_tensors = Array[InputTensorType, num_devices](
-            fill_with_unrolled=input_tile
-        )
-
-        comptime assert conforms_to(type_of(residual), TileTensorable)
-        comptime assert conforms_to(type_of(output), TileTensorable)
-        comptime assert conforms_to(type_of(out_residual), TileTensorable)
-        comptime assert conforms_to(type_of(gamma), TileTensorable)
-        comptime assert conforms_to(type_of(scale_ub), TileTensorable)
-        comptime assert conforms_to(type_of(out_scale), TileTensorable)
-        allreduce_residual_rmsnorm(
-            in_tensors,
-            residual.to_tile_tensor[dtype]().as_imm(),
-            output.to_tile_tensor[output_type](),
-            out_residual.to_tile_tensor[dtype](),
-            gamma.to_tile_tensor[dtype](),
+        Self._launch[
+            multiply_before_cast=multiply_before_cast, peer_rank=peer_rank
+        ](
+            output,
+            out_scale,
+            out_residual,
+            inputs,
+            signal_buffers,
+            residual,
+            gamma,
+            scale_ub,
             epsilon,
-            weight_offset.cast[dtype](),
-            scale_ub.to_tile_tensor[DType.float32]().unsafe_ptr()[],
-            out_scale.to_tile_tensor[scales_type](),
-            rank_sigs,
+            weight_offset,
             ctx,
+        )
+
+    @staticmethod
+    def build_graph[
+        Ins: TypeList[Trait=Input & Tensor & Stable, ...],
+        Sigs: TypeList[Trait=MutableInput & Tensor, ...],
+        //,
+        _trace_name: StaticString,
+        epsilon: Float32,
+        weight_offset: Float32,
+        multiply_before_cast: Bool,
+        peer_rank: Optional[Int] = None,
+    ](
+        output: Some[Output & Tensor],
+        out_scale: Some[Output & Tensor],
+        out_residual: Some[Output & Tensor],
+        inputs: TensorTuple[*Ins],
+        signal_buffers: TensorTuple[*Sigs],
+        residual: Some[Input & Tensor],
+        gamma: Some[Input & Tensor],
+        scale_ub: Some[Input & Tensor],
+        builder: DeviceGraphBuilder,
+    ) raises:
+        """Records the per-device fused chain into a device graph.
+
+        The peers arrive as stable address slots: the recorded kernels read
+        each peer's data pointer out of its slot at replay time, so the graph
+        does not bake in the peer buffers themselves.
+
+        Parameters:
+            Ins: The element types of `inputs` (inferred).
+            Sigs: The element types of `signal_buffers` (inferred).
+            _trace_name: Trace name used for profiling and debugging.
+            epsilon: RMSNorm epsilon scalar.
+            weight_offset: RMSNorm weight offset scalar.
+            multiply_before_cast: The RMSNorm's cast order.
+            peer_rank: THIS GPU's index in the world, so in `inputs` and
+                `signal_buffers`; `None` takes it from the device id.
+
+        Args:
+            output: FP8 quantized output tensor for THIS GPU.
+            out_scale: Per-token scale tensor for THIS GPU.
+            out_residual: Post-add residual tensor for THIS GPU.
+            inputs: Slot-backed input tensors from ALL participating GPUs.
+            signal_buffers: Signal buffers for ALL participating GPUs.
+            residual: Residual tensor for THIS GPU.
+            gamma: RMSNorm weight for THIS GPU.
+            scale_ub: Quantization scale upper bound scalar (host).
+            builder: Device graph builder for THIS GPU.
+        """
+        Self._launch[
+            multiply_before_cast=multiply_before_cast, peer_rank=peer_rank
+        ](
+            output,
+            out_scale,
+            out_residual,
+            inputs,
+            signal_buffers,
+            residual,
+            gamma,
+            scale_ub,
+            epsilon,
+            weight_offset,
+            builder.recording_context(),
         )

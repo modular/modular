@@ -385,7 +385,7 @@ def _run_fusion_check[
 def main() raises:
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "test_mx_ep_wait_scale_fusion currently requires MI355X"
 
     print("===> ep_wait MXFP4: slot scales vs preshuffle + quant decode")

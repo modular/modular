@@ -422,7 +422,8 @@ static constexpr UnfusedExecuteRegistration kUnfusedExecuteRegistrations[] = {
     {"matmul.grouped.ragged"},
     {"mo.matmul"},
     {"mo.matmul", R"(type("cpu"))"},
-    {"mo.matmul", R"(type("gpu"))"},
+    {"mo.matmul",
+     R"((type("gpu") & api("cuda")) | (type("gpu") & api("hip")) | (type("gpu") & api("metal")))"},
     // Graph compiler test kernels (`GraphCompiler/test/kernels`).
     {"trait_unfused_execute"},
     {"unfused_invalid_both_fused"},

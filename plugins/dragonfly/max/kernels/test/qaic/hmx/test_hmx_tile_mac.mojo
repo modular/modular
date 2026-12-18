@@ -31,9 +31,9 @@ from builtin_kernels.qaic.tile import (
 from builtin_kernels.qaic.tile import copy_async as tile_copy_async
 from builtin_kernels.qaic.tile.hmx import HMX
 from builtin_kernels.qaic.tile import wait as tile_wait
-from qaic_std.hmx import HMX_FLOAT_BIAS_WORDS
+from qaic_max.hmx import HMX_FLOAT_BIAS_WORDS
 from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     dma_thread_id,
     hvx_and_hmx_mask,
     is_hmx,

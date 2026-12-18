@@ -13,7 +13,7 @@
 """`attention.glm53.kda.conv1d`: KDA's depthwise causal conv1d with a state pool.
 
 Target: AI100 (aic100); nothing here is aic100-specific beyond the thread
-counts `qaic_std.target` supplies.
+counts `qaic_max.target` supplies.
 
 The oracle is `causal_conv1d` in
 `max/tests/integration/architectures/glm5_next/kda/torch_reference.py`, and the
@@ -56,19 +56,19 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import hexagon_dm_wait
+from qaic_max.qshim import hexagon_dm_wait
 from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
 from ..utils import DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .common import (
     DMA_THREAD,
     NUM_COMPUTE_THREADS,

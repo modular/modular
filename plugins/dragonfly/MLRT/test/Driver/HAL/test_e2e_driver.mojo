@@ -20,7 +20,7 @@ takes its length at comptime, and the launch goes through the raw NPU-mode
 from std.sys.info import CompilationTarget
 from std.ffi import UnsafeUnion
 from std.os import getenv
-from qaic_std.target import (
+from qaic_max.target import (
     make_npu_wrapper,
     npu_core_idx,
     npu_thread_idx,
@@ -36,8 +36,8 @@ from max._driver.max_license.hal.plugins import (
     M_driver_queue_execute_config_gpu,
     M_driver_queue_execute_mode,
 )
-from max._driver.max_license.hal.status import HALError, STATUS_SUCCESS
-from std.memory import ArcPointer, ImmOpaquePointer, OpaquePointer, Pointer
+from max._driver.max_license.hal.status import STATUS_SUCCESS
+from std.memory import ArcPointer, ImmOpaquePointer, Pointer
 from std.sys import size_of
 from std.testing import assert_equal
 

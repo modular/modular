@@ -17,7 +17,6 @@ from qaic_max import DeviceContext  # extend DeviceContext
 from qaic_max.host._qaic_profiling import (
     qaic_start_profiling,
     qaic_stop_profiling,
-    qaic_is_profiling_active,
     QAIC_PROFILING_INFERENCE_TRACE_TYPE,
 )
 from qaic_max.host.qaic import (
@@ -35,14 +34,14 @@ from qaic_max.host.qaic import (
     QAIC_COPY_FROM_DEVICE,
 )
 
-from qaic_std.target import (
+from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
     npu_get_buffer,
+    compile_info_npu,
 )
-from qaic_max.target import compile_info_npu
 
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_get_vtcm_size,
     qshim_linear_udma_submit,
@@ -56,7 +55,7 @@ from qaic_std.qshim import (
     to_aic_jit_ptr,
 )
 
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMXMatmulDims,
     hmx_crouton_dims_from_flat,
     hmx_flat_dims_yd,
@@ -1232,12 +1231,12 @@ def main() raises:
         print("Step 3: Emitting asm and llvm ir...")
     var asm = compile_info[
         multinsp_multithreaded_matmul_hmx_hf,
-        emission_kind="asm",
+        emission_kind=.asm,
         target=default_qaic_accelerator(),
     ]()
     var llvm = compile_info[
         multinsp_multithreaded_matmul_hmx_hf,
-        emission_kind="llvm",
+        emission_kind=.llvm,
         target=default_qaic_accelerator(),
     ]()
 

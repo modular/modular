@@ -25,13 +25,13 @@ from qaic_max.host.qaic import (
     qaic_get_jit_buffer,
 )
 
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
     num_hvx_threads,
+    NPU_ALL_THREADS,
 )
-from qaic_max.target import NPU_ALL_THREADS
 from std.math import ceildiv
 from std.memory import bitcast
 from std.sys import size_of

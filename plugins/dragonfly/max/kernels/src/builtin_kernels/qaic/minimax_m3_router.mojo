@@ -69,22 +69,22 @@ from std.sys import simd_width_of
 from std.utils.numerics import min_finite
 
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.sync import sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.sync import sync_hvx_threads
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
     num_hvx_threads,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from .matmul.adapter import _GEMV_BATCH_M_MAX
 from .softmax.exp import exp_approx_fp32
 from .softmax.reduce import reduce_add
 from .topk import _core_row_range, _topk_row
 from .utils import fmac_sf_hf
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 comptime ROUTE_GEMV_MAX_ROWS: Int = _GEMV_BATCH_M_MAX
 """The rows the in-kernel router GEMV serves, bound to the fp16 batched-GEMV

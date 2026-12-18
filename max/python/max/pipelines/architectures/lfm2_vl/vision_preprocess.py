@@ -47,15 +47,18 @@ from max._artifact.vision import (
 )
 from max.driver import CPU
 from max.dtype import DType
-from max.graph import DeviceRef, Dim, TensorType, TensorValue, ops
+from max.graph import DeviceRef, Dim, TensorType
 from max.nn import Module
+from max.nn.image_preprocess import (
+    composite_on_white,
+    resize_bicubic_to,
+)
 from max.nn.legacy.graph_groups import (
     VisionHostMax,
     VisionRowIndex,
     VisionRows,
     VisionSegments,
 )
-from max.nn.legacy.image_preprocess import composite_on_white
 from max.pipelines.lib import PipelineConfig
 from max.pipelines.lib.graph_specs import GraphSpec
 from max.tensor import Tensor
@@ -350,35 +353,6 @@ def image_preprocess_input_types() -> list[TensorType]:
     ]
 
 
-def _resize(
-    image: TensorValue, size: TensorValue, name: str, multiple: int
-) -> TensorValue:
-    """Pillow's antialiased uint8 bicubic resize of ``[1, h, w, 3]`` to ``size``.
-
-    Returns ``[1, 3, height, width]``, each side a multiple of ``multiple``.
-    Each call names its own output dims, so two resizes of one graph keep
-    distinct sizes.
-    """
-    resized = ops.resize_bicubic(
-        image.permute([0, 3, 1, 2]),
-        ops.concat([ops.constant([1, 3], DType.int64, DeviceRef.CPU()), size]),
-        antialias=True,
-        out_dims=[1, 3, f"{name}_height", f"{name}_width"],
-    )
-    height, width = (
-        Dim(f"{name}_{side}") // multiple * multiple
-        for side in ("height", "width")
-    )
-    return resized.rebind(
-        [1, 3, height, width],
-        message=f"the resized sides must be multiples of {multiple}",
-    )
-
-
-_composite_on_white = F.functional(composite_on_white)
-_resize_f = F.functional(_resize)
-
-
 def _arange(size: Dim | int) -> Tensor:
     return F.range(0, size, 1, dtype=DType.int64, device=CPU())
 
@@ -438,7 +412,7 @@ class Lfm2VlImagePreprocess(Module[..., OrderedDict[str, object]]):
         """Returns the tower's input tree for one image."""
         cpu = CPU()
         p, tile = self.patch, self.tile
-        rgb = _composite_on_white(image)
+        rgb = composite_on_white(image)
         tile_rows, tile_cols = size[2].reshape([]), size[3].reshape([])
         count = tile_rows * tile_cols
 
@@ -453,7 +427,7 @@ class Lfm2VlImagePreprocess(Module[..., OrderedDict[str, object]]):
             )
             * tile
         )
-        canvas = _resize_f(rgb, canvas_size, "lfm2_canvas", tile)
+        canvas = resize_bicubic_to(rgb, canvas_size, tile, name="lfm2_canvas")
         _, _, canvas_h, canvas_w = canvas.shape
         grid_r, grid_c = canvas_h // tile, canvas_w // tile
         side = tile // p
@@ -497,7 +471,9 @@ class Lfm2VlImagePreprocess(Module[..., OrderedDict[str, object]]):
         )
 
         # The thumbnail, or the single run.
-        thumb = _resize_f(rgb, size[0:2], "lfm2_thumb", self.factor)
+        thumb = resize_bicubic_to(
+            rgb, size[0:2], self.factor, name="lfm2_thumb"
+        )
         _, _, thumb_h, thumb_w = thumb.shape
         rows, cols = thumb_h // p, thumb_w // p
         thumb_pixels = self._patch_rows(thumb, rows, cols)

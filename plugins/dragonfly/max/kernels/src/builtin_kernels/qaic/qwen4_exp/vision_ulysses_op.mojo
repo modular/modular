@@ -28,20 +28,20 @@ from qaic_max.host.qaic import (
     qaic_launch,
     qaic_get_jit_buffer,
 )
-from qaic_std.qshmem_device import (
+from qaic_max.qshmem_device import (
     QSHMEM_CMP_GE,
     QSHMEM_SIGNAL_SET,
     qshmem_my_pe,
     qshmem_n_pes,
 )
 from qaic_max.sync import sync_hvx_threads_across_nsps
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY
 from ..qccl_comms import _collective_group_base
@@ -76,7 +76,7 @@ from ..qshmem_sp import (
     sp_valid_rows,
 )
 from ..utils import DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .vision_rope_pad_op import _VEC_W, _rope_row, _wait
 
 comptime _BytePtr = Pointer[UInt8, MutUnsafeAnyOrigin]

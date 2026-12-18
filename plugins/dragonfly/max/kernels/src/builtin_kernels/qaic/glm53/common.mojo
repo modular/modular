@@ -19,7 +19,7 @@ NSP, and so does reading back a DDR buffer the kernel wrote.
 
 from std.math import sqrt
 
-from qaic_std.target import dma_thread_id, num_hvx_threads
+from qaic_max.target import dma_thread_id, num_hvx_threads
 
 comptime DMA_THREAD: UInt32 = UInt32(dma_thread_id())
 """The thread that issues every transfer."""

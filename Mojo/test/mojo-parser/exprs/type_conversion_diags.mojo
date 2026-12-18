@@ -224,10 +224,9 @@ def test_pack_element_convention():
     # expected-error @+1 {{cannot implicitly convert 'def two_mut(mut a: Int, mut b: Int) thin -> None' value to 'def(*args: *IntPair) thin -> None'}}
     var fp1: def(*args: *IntPair) thin = two_mut
 
-    # TODO(MOCO-5418): The conversion thunk cannot pass the elements of a `mut`
-    # pack to `mut` arguments yet, because they have the same origin.
-    # expected-error @+1 {{cannot implicitly convert 'def two_mut(mut a: Int, mut b: Int) thin -> None' value to 'def(mut *args: *IntPair) thin -> None'}}
+    # A `mut` argument can get an element of a `mut` pack.
     var fp3: def(mut *args: *IntPair) thin = two_mut
+    _ = fp3
 
     # The element conventions of the two packs must be the same.
     # expected-error @+2 {{cannot implicitly convert 'def mut_pack(mut *args: *IntPair) thin -> None' value to 'def(*args: *IntPair) thin -> None'}}

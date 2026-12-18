@@ -13,21 +13,20 @@
 
 from .utils import MulticastOps, DMAOps, DoubleBufferState, compute_dst_mask
 
-from qaic_std.target import (
+from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
     npu_get_buffer,
 )
 
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_get_vtcm_size,
     qshim_query,
     QSHIM_QUERY_HMX_THREAD_ID,
-    QSHIM_QUERY_NUM_CORES,
 )
 
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMXMatmulDims,
     hmx_crouton_dims_from_flat,
     hmx_flat_dims_yd,

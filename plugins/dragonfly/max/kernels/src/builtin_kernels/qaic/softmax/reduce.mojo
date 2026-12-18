@@ -12,9 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.math import iota as std_iota, max
-from std.sys import simd_width_of
 from std.utils import StaticTuple
-from qaic_std.qshim import QShimThreadSyncStruct
 
 comptime bin_op = def(lhs: SIMD, rhs: type_of(lhs)) thin -> type_of(lhs)
 

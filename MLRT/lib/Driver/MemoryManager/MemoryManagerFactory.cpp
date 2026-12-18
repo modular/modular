@@ -156,6 +156,12 @@ deviceMemoryManagerOptions(const MemoryManagerTarget &target,
       maxCacheSize,
       llvm::alignToPowerOf2((maxCacheSize * chunkSizePercent) / 100, 256 * KB));
 
+  // Metal's largest buffer can be far below its free memory. The cap also
+  // bounds every chunk the manager grows to later.
+  size_t maxChunkSize = llvm::alignDown(target.maxChunkSize(), 256 * KB);
+  if (maxChunkSize != 0)
+    chunkSize = std::min(chunkSize, maxChunkSize);
+
   // VMM (CUDA Virtual Memory Management) defragmenting allocator. The default
   // is per-backend (vmmEnabledByDefault()); set `memory_manager_vmm=0`/`1` to
   // override, and it auto-disables where vmmSupported() is false. When enabled
@@ -190,6 +196,7 @@ deviceMemoryManagerOptions(const MemoryManagerTarget &target,
     // Single-arena VMM: the whole budget is one lazily-backed VA arena, so
     // `memory_manager_chunk_percent` is ignored (no incremental chunking).
     chunkSize = maxCacheSize;
+    maxChunkSize = 0;
   }
 
   // Start address large blocks get so a NIC can pin them; see
@@ -218,6 +225,7 @@ deviceMemoryManagerOptions(const MemoryManagerTarget &target,
   MemoryManagerOptions options = readOptionsFromConfig(target, alignment);
   options.maxSize = maxCacheSize;
   options.chunkSize = chunkSize;
+  options.maxChunkSize = maxChunkSize;
   options.useOnlyMemoryManagerMode = memoryManagerOnlyMode(target);
   options.vmmEnabled = vmmEnabled;
   options.vmmPageSize = vmmPageSize;

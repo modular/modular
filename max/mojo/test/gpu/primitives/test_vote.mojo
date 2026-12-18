@@ -21,7 +21,7 @@ reference, exercising all three backends: NVIDIA's `vote.ballot.sync`, AMD's
 
 from max.gpu import lane_id
 from max.gpu.host import DeviceContext
-from max.gpu.host.info import get_gpu_info
+from max.gpu.host.info import default_accelerator
 from max.gpu.primitives.warp import vote
 from std.testing import assert_equal, TestSuite
 
@@ -40,7 +40,7 @@ comptime _MASK = DType.uint32 if _WARP_SIZE <= 32 else DType.uint64
 # constraint. `_accelerator_arch()` reflects the build's accelerator flag (the
 # same lookup `DeviceContext.default_device_info` uses), so it is correct in
 # host code.
-comptime _TARGET_API = get_gpu_info().api
+comptime _TARGET_API = default_accelerator().gpu_info().api
 
 
 def _vote_probe[

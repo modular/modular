@@ -64,7 +64,7 @@ def main() raises:
         compile_info[
             mul_simd_1d,
             compile_options="hexagon-autohvx=true,enable-xqf-gen=true,hexagon-qfloat-mode=lossy",
-            emission_kind="asm",
+            emission_kind=.asm,
             target=hexagon_target_v81,
         ]()
     )

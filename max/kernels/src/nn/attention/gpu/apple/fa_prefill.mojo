@@ -72,7 +72,7 @@ from linalg.arch.apple.mma import MmaOpApple
 
 from nn.attention.mha_mask import CausalMask, MHAMask, TileMaskStatus
 from nn.attention.mha_operand import MHAOperand
-from nn.attention.gpu.nvidia.common import (
+from nn.attention.mha_utils import (
     ImmutTileTensor1D,
 )
 

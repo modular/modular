@@ -33,7 +33,7 @@ from layout import TileTensor
 
 from qaic_max.host.qaic import QAicJitScalarArg
 
-from qaic_std.qshim import INVALID_UDMA_HANDLE
+from qaic_max.qshim import INVALID_UDMA_HANDLE
 from std.sys import size_of
 from std.utils import StaticTuple
 

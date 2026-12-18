@@ -220,7 +220,9 @@ LogicalResult BufferAllocOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue byteSizeVar = state.getMojoValueFor(getRuntimeSize());
   MojoValue deviceCtxVar = state.getMojoValueFor(getDeviceContext());
 
-  MojoValue result = state.file->var(function({byteSizeVar, deviceCtxVar}));
+  // Uncached: two allocations of one size are two buffers, not one value.
+  MojoValue result =
+      state.file->var(function({byteSizeVar, deviceCtxVar}), /*cache=*/false);
   state.setMojoValueFor(getResult(), result);
 
   return success();

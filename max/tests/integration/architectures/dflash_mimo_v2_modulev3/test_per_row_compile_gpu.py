@@ -96,8 +96,8 @@ def test_a_per_row_export_compiles_on_gpu(
     batch = Dim("batch_size")
     assert _outputs(run) == {
         "spec.num_accepted": (DType.int64, (batch,)),
-        "spec.next_tokens": (DType.int64, (batch,)),
-        "spec.next_draft_tokens": (DType.int64, (batch, Dim(DRAFTS))),
+        "spec.next_tokens": (DType.int32, (batch,)),
+        "spec.next_draft_tokens": (DType.int32, (batch, Dim(DRAFTS))),
         "spec.next_draft_scores": (DType.float32, (batch, Dim(DRAFTS))),
         "spec.verify_lengths": (DType.int32, (batch,)),
     }

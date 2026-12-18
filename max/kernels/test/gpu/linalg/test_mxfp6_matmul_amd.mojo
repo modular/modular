@@ -975,7 +975,7 @@ def test_quantizer_feeds_matmul[
 def main() raises:
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "MXFP6 matmul test requires MI355X"
 
     seed(0)

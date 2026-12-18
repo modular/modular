@@ -1,4 +1,6 @@
-// RUN: mo-opt %s --split-input-file --allow-unregistered-dialect --canonicalize | FileCheck %s
+// RUN: mo-opt %s --split-input-file --allow-unregistered-dialect --canonicalize="test-convergence=true" | FileCheck %s
+
+// The run fails when a pattern reports a change it did not make.
 
 // CHECK-LABEL: mgp.model @chain_empty
 mgp.model @chain_empty devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
@@ -276,4 +278,22 @@ mgp.model @already_canonical_buffer_plan devices [#M.device_ref<"gpu", 0>] init 
   > : (index, index) -> (index, index, index)
   %ch = "use"(%arg0, %off0, %off1) : (!mef.chain, index, index) -> !mef.chain
   mef.output %ch : !mef.chain
+}
+
+// -----
+
+// CHECK-LABEL: @get_cached_no_storage_handle
+func.func @get_cached_no_storage_handle(%ctx : !mgp.context, %ch0 : !mef.chain, %idx : index) -> !mgp.buffer<<"gpu", 3>> {
+  // CHECK: mgp.buffer.get_cached %{{.*}}, %{{.*}}[%{{.*}}] : !mgp.buffer<<"gpu", 3>>{{$}}
+  %buf = mgp.buffer.get_cached %ch0, %ctx[%idx] : !mgp.buffer<<"gpu", 3>>
+  mef.output %buf : !mgp.buffer<<"gpu", 3>>
+}
+
+// -----
+
+// CHECK-LABEL: @get_cached_unused_storage_handle
+func.func @get_cached_unused_storage_handle(%ctx : !mgp.context, %ch0 : !mef.chain, %idx : index) -> !mgp.buffer<<"gpu", 3>> {
+  // CHECK: mgp.buffer.get_cached %{{.*}}, %{{.*}}[%{{.*}}] : !mgp.buffer<<"gpu", 3>>{{$}}
+  %buf, %handle = mgp.buffer.get_cached %ch0, %ctx[%idx] : !mgp.buffer<<"gpu", 3>>, !kgen.pointer<!kgen.pointer<none>>
+  mef.output %buf : !mgp.buffer<<"gpu", 3>>
 }

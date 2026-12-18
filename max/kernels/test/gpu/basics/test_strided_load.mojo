@@ -40,7 +40,7 @@ def test_strided_load() raises:
                 output_origin=MutUntrackedOrigin,
                 ptr_origin=ImmUntrackedOrigin,
             ],
-            emission_kind="llvm",
+            emission_kind=.llvm,
         ]()
     )
 

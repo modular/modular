@@ -14,6 +14,7 @@
 #ifndef TARGET_LIB_DRAGONFLY_CONTEXT_H
 #define TARGET_LIB_DRAGONFLY_CONTEXT_H
 
+#include "AddressRegistry.h"
 #include "Device.h"
 #include "Error.h"
 #include "HAL/M_driver_context.h"
@@ -127,6 +128,7 @@ struct M_driver_context {
   // Unique in the process, unlike the context's address, which a later context
   // may reuse. Set by `create`.
   uint64_t serial = 0;
+  DeviceAddressRegistry addresses;
 
   // Orders profiling starts against stops.
   std::mutex profilingMutex;

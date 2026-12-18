@@ -1,0 +1,49 @@
+load("//bazel:api.bzl", "modular_py_library", "requirement")
+load("//bazel:internal_deps.bzl", "MACH_PROFILER_SHIM")
+load("//max/mach:native_libs.bzl", "NATIVE_LIBS")
+
+package(default_visibility = ["//max:consumers"])
+
+# Everything `max serve` needs to serve on Mach: the workers, the
+# runtime they run in, and the native libraries the engine loads. The workers
+# and the runtime are imported by name at run time. The interfaces of the
+# runtime's built-in workers (`adder`, `tokenizer`) ship with it, which keeps
+# them reachable from `//max:repl` for the packaging check; the tokenizer is
+# also what `make_tokenizer_worker` picks.
+modular_py_library(
+    name = "mach",
+    srcs = ["__init__.py"],
+    data = NATIVE_LIBS + MACH_PROFILER_SHIM + ["//max/mach:native_libs_runfiles"],
+    ignore_extra_deps = [
+        ":availability",
+        ":mach_model_worker",
+        "//max/python/max/experimental/cascade/rust_runtime:adder",
+        "//max/python/max/experimental/cascade/rust_runtime:local_rust_runtime",
+        "//max/python/max/experimental/cascade/rust_runtime:tokenizer",
+    ],
+    deps = [
+        ":availability",
+        ":mach_model_worker",
+        "//max/python/max/experimental/cascade/rust_runtime:adder",
+        "//max/python/max/experimental/cascade/rust_runtime:local_rust_runtime",
+        "//max/python/max/experimental/cascade/rust_runtime:tokenizer",
+    ],
+)
+
+modular_py_library(
+    name = "availability",
+    srcs = ["availability.py"],
+)
+
+modular_py_library(
+    name = "mach_model_worker",
+    srcs = ["mach_model_worker.py"],
+    deps = [
+        requirement("huggingface-hub"),
+        "//max/python/max/experimental/cascade/core",
+        "//max/python/max/experimental/cascade/interfaces",
+        "//max/python/max/experimental/cascade/workers",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/serve:config",
+    ],
+)

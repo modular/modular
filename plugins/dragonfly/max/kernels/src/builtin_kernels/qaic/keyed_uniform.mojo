@@ -21,13 +21,13 @@ written in seed order. If `n` is zero, kernel is not launched.
 
 from .declarative import LaunchConfig
 from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     dma_thread_id,
     npu_core_idx,
     npu_thread_idx,
     num_hvx_threads,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 from std.collections import Array
 from std.math import ceildiv, max, min
 from std.random import Random

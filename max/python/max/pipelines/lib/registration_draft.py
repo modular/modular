@@ -33,7 +33,7 @@ from typing import (
 from max import functional as F
 from max.driver import Buffer
 from max.dtype import DType
-from max.graph import DeviceRef, Shape
+from max.graph import DeviceRef, DimLike, Shape
 from max.graph.weights import WeightData
 from max.nn import Linear
 from max.nn import Module as ModuleV3
@@ -55,7 +55,7 @@ from max.pipelines.speculative import (
     validate_draft_state_dict,
 )
 from max.tensor import Tensor, default_device, default_dtype
-from max.tensor.sharding import DeviceMesh
+from max.tensor.sharding import DeviceMapping, DeviceMesh
 from transformers import AutoConfig
 
 from .arch_lookup import ARCH_LOOKUP, SupportedArchitecture
@@ -218,13 +218,16 @@ class _ContextStage(ModuleV3[..., None]):
         self.projection = projection
         self.columns = columns
 
-    def terms(self, captures: Tensor) -> Tensor:
-        """Returns the terms of the stage's taps, from their joined captures."""
+    def _weight(self) -> Tensor:
         found: object = self.draft
         for name in (*self.projection.split("."), "weight"):
             found = getattr(found, name)
         assert isinstance(found, Tensor)
-        weight = found
+        return found
+
+    def terms(self, captures: Tensor) -> Tensor:
+        """Returns the terms of the stage's taps, from their joined captures."""
+        weight = self._weight()
         width = int(weight.shape[0])
         if self.columns != tuple(range(int(weight.shape[1]) // width)):
             weight = F.concat(
@@ -232,6 +235,19 @@ class _ContextStage(ModuleV3[..., None]):
                 axis=1,
             )
         return captures.to(weight.mapping) @ weight.T
+
+    def zeros(self, rows: DimLike) -> Tensor:
+        """Returns a running sum of ``rows`` rows of zeros.
+
+        A first stage that holds no tap hands it on, so that every cut carries
+        the same tensors. It has the dtype and width of the stage's terms.
+        """
+        weight = self._weight()
+        return F.zeros(
+            (rows, int(weight.shape[0])),
+            dtype=weight.dtype,
+            device=DeviceMapping.replicated(weight.mesh),
+        )
 
     def write(
         self, context: Tensor, kv: object, input_row_offsets: Tensor

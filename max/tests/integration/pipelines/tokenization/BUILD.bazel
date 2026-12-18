@@ -114,7 +114,7 @@ modular_py_test(
     deps = [
         ":grammar_fill_harness",
         "//max/python/max/_xgrammar",
-        "//max/python/max/pipelines/architectures/gemma4",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/architectures/glm5_1_modulev3",
         "//max/python/max/pipelines/architectures/inkling",
         "//max/python/max/pipelines/architectures/kimik2_5",

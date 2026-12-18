@@ -12,7 +12,7 @@ package(default_visibility = ["//max:consumers"])
         ],
         # The tests compile for NVIDIA GPUs on every host. The host compiler
         # has no NVIDIA target, so their builds load the NVPTX compiler plugin.
-        override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin",
+        override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target",
         deps = [
             "//max:max_mojo",
             "@mojo//:std",

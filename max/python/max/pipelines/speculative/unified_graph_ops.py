@@ -33,7 +33,11 @@ from max.nn._graph_ops import (
     inplace_memcpy,
     wait_host_value_with_dep,
 )
-from max.nn._graph_ops.sampling import AcceptanceSampler, LogitPenalties
+from max.nn._graph_ops.sampling import (
+    AcceptanceSampler,
+    AcceptanceWatermark,
+    LogitPenalties,
+)
 
 from .draft_prefix import merge_draft_prefixes
 from .ragged_token_merger import (
@@ -505,6 +509,7 @@ def acceptance_verdict(
     penalties: LogitPenalties | None = None,
     verify_lengths: TensorValue | None = None,
     rows: DimLike = "batch_size",
+    watermark: AcceptanceWatermark | None = None,
 ) -> tuple[TensorValue, TensorValue, TensorValue]:
     """Judges the drafts of the rows of ``logits``.
 
@@ -540,6 +545,7 @@ def acceptance_verdict(
         penalties=penalties,
         rows=rows,
         verify_lengths=verify_lengths,
+        watermark=watermark,
     )
 
 
@@ -730,6 +736,7 @@ def replica_verdict(
     in_thinking_phase: TensorValue | None = None,
     token_bitmasks: TensorValue | None = None,
     verify_lengths: TensorValue | None = None,
+    watermarks: Sequence[AcceptanceWatermark] | None = None,
 ) -> tuple[TensorValue, TensorValue, TensorValue]:
     """Judges each data-parallel replica's drafts on its first device.
 
@@ -758,6 +765,7 @@ def replica_verdict(
         min_top_p: Smallest ``top_p`` in the batch.
         in_thinking_phase: Per-row reasoning-span flags.
         token_bitmasks: Packed grammar masks.
+        watermarks: Optional text watermarks, one per replica.
         verify_lengths: Each row's verified draft count under a per-row
             verify, which :func:`acceptance_verdict` judges with.
 
@@ -812,6 +820,7 @@ def replica_verdict(
             ),
             rows=draft_probs_rows_name(replica),
             verify_lengths=own.get("lengths"),
+            watermark=watermarks[replica] if watermarks is not None else None,
         )
         dtypes = (first_rejected.dtype, recovered.dtype, bonus.dtype)
         # One int64 matrix per replica: ``[first_rejected | recovered |

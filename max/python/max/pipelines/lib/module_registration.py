@@ -1191,8 +1191,9 @@ class _DecoderGraph(
     ) -> _GroupedOutputs | DecoderOutputs:
         """Runs the decoder on a stage that writes a draft's context.
 
-        Each stage adds the terms of its taps to the running sum. The last stage
-        writes the draft's KV from the sum.
+        Each stage adds the terms of its taps to the running sum, which a first
+        stage without a tap starts at zero. The last stage writes the draft's
+        KV from the sum.
         """
         assert self.draft is not None
         running: Tensor | None = None
@@ -1220,6 +1221,11 @@ class _DecoderGraph(
             assert isinstance(captures, Tensor)
             terms = self.draft.terms(captures)
             running = terms if running is None else _added(running, terms)
+        elif running is None:
+            # Mach moves the same tensors across every cut.
+            assert not self.last_stage
+            first = tree.leaves(outputs, leaf=Tensor)[0]
+            running = self.draft.zeros(first.shape[0])
         assert running is not None
         if not self.last_stage:
             assert not isinstance(outputs, (DecoderOutputs, StageOutputs))
@@ -1901,12 +1907,13 @@ class ModuleV3DecoderPipelineModel(
     ) -> _DraftContext | None:
         """Builds what this pipeline stage writes of a draft's context.
 
-        A stage that holds no tap passes the running sum on unchanged.
+        A stage that holds no tap passes the running sum on unchanged, or
+        starts it at zero on the first stage.
 
         Raises:
             ValueError: If the class resolves no draft, if the stage runs
-                data-parallel replicas, if the decoder config can't capture
-                the taps, or if the first stage holds no tap.
+                data-parallel replicas, or if the decoder config can't capture
+                the taps.
         """
         builder = type(self).draft_context_builder(self.pipeline_config)
         if builder is None:
@@ -1944,11 +1951,6 @@ class ModuleV3DecoderPipelineModel(
         module, held = builder.build_context_stage(
             context, stage.layers, stage.is_last, self._device_mesh()
         )
-        if stage.is_first and not held:
-            raise ValueError(
-                "The first pipeline stage must hold one of the draft's taps,"
-                " which start its context's running sum."
-            )
         if held:
             if not isinstance(model_config, DeploymentConfig):
                 raise ValueError(

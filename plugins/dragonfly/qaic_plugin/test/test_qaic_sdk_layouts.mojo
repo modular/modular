@@ -31,10 +31,10 @@ from qaic_max.host.qccl import (
     QAicSemaphoreWaitList,
 )
 from qaic_max.host.qshmem import QAicQshmemUniqueId
-from qaic_std.hmx import QAicHMXDims
-from qaic_std.qshim import QShimThreadSyncStruct, QShimUdmaDescCommonAttrs
-from qaic_std.qshmem_device import QshmemTimingSample
-from qaic_std.target import AicJitEntryPointConfig, AicJitPointerArray
+from qaic_max.hmx import QAicHMXDims
+from qaic_max.qshim import QShimThreadSyncStruct, QShimUdmaDescCommonAttrs
+from qaic_max.qshmem_device import QshmemTimingSample
+from qaic_max.target import AicJitEntryPointConfig, AicJitPointerArray
 
 
 def test_device_struct_layouts() raises:

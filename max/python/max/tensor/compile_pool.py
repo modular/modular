@@ -53,6 +53,7 @@ from typing import TypeVar
 from max import driver, engine, mlir
 from max._core import Operation
 from max.graph import Graph, Module
+from max.support._host_cpu import process_cpu_count
 
 _T = TypeVar("_T")
 _R = TypeVar("_R")
@@ -374,7 +375,7 @@ class ProcessCompilePool:
     def __init__(
         self,
         device_specs: Sequence[driver.DeviceSpec] | None = None,
-        max_workers: int = os.cpu_count() or 1,
+        max_workers: int = process_cpu_count(),
     ) -> None:
         """Creates a pool whose worker sessions use ``device_specs``.
 

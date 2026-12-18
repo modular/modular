@@ -41,9 +41,12 @@ from qaic_max.host.qaic import (
     qaic_get_jit_buffer,
 )
 
-from qaic_std.target import npu_core_idx, npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS
-from qaic_std.qshim import INVALID_UDMA_HANDLE
+from qaic_max.target import (
+    npu_core_idx,
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+)
+from qaic_max.qshim import INVALID_UDMA_HANDLE
 from std.sys import size_of
 from std.utils import StaticTuple
 
@@ -68,14 +71,12 @@ from ..gemma4_moe_route import (
 )
 from ..gemma4_moe_tail import (
     gemma4_moe_tail,
-    gemma4_moe_tail_kernel,
     gemma4_moe_tail_one_row,
 )
 from ..qshmem_allreduce import (
     QSHMEM_ALLREDUCE_MAX_ELEMS,
     _AR2_DATA_BUF_BYTES,
     _AR_DATA_BUF_BYTES,
-    _QSHMEM_AR_MAX_RANKS,
     _AR_NUM_COMPUTE_THREADS,
     _AR_TCM_BUF_BYTES,
     _ar_desc,
@@ -733,9 +734,10 @@ def _enqueue_layer_kernel[
             QAIC_DEV_BUF_RESIDENT_CMD_BUF,
         )
     else:
-        # No ranks: `ptrs[2]` (the arena) stands in for the three unread
-        # regions at a nonzero length, since a zero-length mapping is not a
-        # buffer the runtime will hand a kernel.
+        # No ranks: `ptrs[2]` stands in for the three unread regions, since a
+        # zero-length mapping is not a buffer the runtime will hand a kernel.
+        # It is mapped as its own tensor, not as a fixed window: it can be
+        # smaller than a page (the group kernel's row offsets at batch 1).
         var cb = qaic_get_jit_buffer(ctx, ptrs[2])
         for i in range(nptr, nargs - 3):
             one[i] = _ar_desc(
@@ -744,13 +746,9 @@ def _enqueue_layer_kernel[
                 UInt64(0),
                 QAIC_DEV_BUF_RESIDENT_CMD_BUF,
             )
+        var stand_in = _tensor_desc(ctx, ptrs[2])
         for i in range(nargs - 3, nargs):
-            one[i] = _ar_desc(
-                cb[0],
-                UInt64(0),
-                UInt64(4096),
-                QAIC_DEV_BUF_RESIDENT_CMD_BUF,
-            )
+            one[i] = stand_in
     var descs = List(
         length=nargs * _LAYER_CORES,
         fill_with=lambda (i: Int) {

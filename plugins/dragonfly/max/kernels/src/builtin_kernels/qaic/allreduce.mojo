@@ -68,7 +68,7 @@ from qaic_max.host.qaic import (
     qaic_get_jit_device,
 )
 
-from qaic_std.target import npu_thread_idx
+from qaic_max.target import npu_thread_idx
 
 comptime AR_HOST_PROBE: Bool = False
 """Print the host-side cost of every collective call, for either backend.

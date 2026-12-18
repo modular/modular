@@ -14,6 +14,14 @@
 # Tests for interop/passing-data-to-c.mdx. Banners follow the page's
 # headings. Every call goes to the C standard library, as on the page.
 #
+# Compiler verified: 2026-12-16, Mojo 1.3.0.dev2026121017 (07012fe3) on
+# macOS ARM64 and Linux ARM64. `Array.ptr()` is 1.3 API pending its
+# cherry-pick to max/v26.8 (#118215); re-verify those lines when it lands.
+# Last updated: 2026-12-16 (DOCS-3173: 1.3 sweep)
+#
+# Not tested here: a copy of the `with` block's `buf` kept after the block
+# ends still compiles, and using it reads freed memory (undefined behavior).
+#
 # Page claims, and where each is verified:
 #    1. `frexp()` returns the mantissa and writes the exponent through a
 #       C-style out argument                          -> test_frexp

@@ -1,0 +1,45 @@
+# prefix_aware_prefill
+# gemma-4-31B-it dp1: 3 prompts sharing a 12,000-token prefix plus 200 of their own, at t=0
+
+## (defaults)
+
+   step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done
+      1     0.0   415.7  prefill        1/0    8192       0       0      2    1    0
+      2   415.7   232.3  prefill        1/0    4008       0       1      2    1    0
+      3   648.0    43.4  prefill        2/0     592   23808       2      0    3    0
+   4-17   691.4    12.6  decode x14     0/3       3       0       3      0    3    0
+     18   868.1    12.6  decode         0/3       3       0       3      0    3    3
+
+## --no-enable-prefix-caching
+
+   step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done
+      1     0.0   415.7  prefill        1/0    8192       0       0      2    1    0
+      2   415.7   432.4  prefill        2/0    8192       0       1      1    2    0
+      3   848.1   448.5  prefill        2/0    8192       0       1      0    3    0
+      4  1296.6   417.1  prefill        1/0    8192       0       0      0    3    0
+      5  1713.7   222.8  prefill        1/0    3832       0       1      0    3    0
+   6-19  1936.5    12.6  decode x14     0/3       3       0       3      0    3    0
+     20  2113.2    12.6  decode         0/3       3       0       3      0    3    3
+
+## totals
+
+steps pf_steps  in_tok hit_tok out_tok  queue_mean queue_max  ttft_mean ttft_max  tpot_mean  e2e_mean e2e_max  end_ms  flags
+   18        3   12837   23808      48         432       648        677      691       13.6       881     881     881  (defaults)
+   20        5   36645       0      48         421       848       1360     1940       51.0      2130    2130    2130  --no-enable-prefix-caching
+
+step: the step's number, or a range of consecutive steps that ran the same rows (xN in kind).
+t_ms: when the (first) step started. dur_ms: how long it ran (the mean over a folded range).
+kind: prefill, decode, or mixed (prompt and decode rows in one step). pf/dec: prompt rows /
+decode rows. in_tok: tokens computed, the prompt tokens and one a decode row. hit_tok: prompt
+tokens the prefix cache held for requests scheduled for the first time. out_tok: output tokens
+delivered. queued: requests waiting for their first step. run: requests running. done: requests
+finished.
+bs/replica, in_toks/replica, stall_ms/replica (DP only): each replica's rows, in_tok, and time
+stalled, idle on the slowest replica to end the step, replica 0 first.
+totals: pf_steps are steps with prompt tokens; queue (arrival to first step), ttft, tpot and e2e
+(arrival to last token) in ms over the requests; end_ms is when the last step finished. pf_stall_ms, dec_stall_ms (DP only):
+replica stalls summed over steps with prompt tokens and over decode-only steps; pf_stall%,
+dec_stall%: those over the same steps' replica time (step time times replicas). A `!` line
+reports KV preemptions. peer copies: the batches of prefix pages copied from a peer replica, one
+per destination device a step, the MiB they moved, and the mean time from a batch's submit to
+its completion.

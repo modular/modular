@@ -44,6 +44,7 @@ from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.context import TextContext
 
 from ..block_driver import BlockBatch, BlockProposer
+from ..block_driver import SpecWatermark as _SpecWatermark
 from ..config import SpeculativeConfig
 from ..driver import SequentialBatch, SequentialProposer
 from ..spec_target import Verified
@@ -107,6 +108,7 @@ __all__ = [
     "verify_commits_long_rows",
     "verify_for",
     "verify_takes_prefill_rows",
+    "watermark",
     "wires_head_score",
 ]
 
@@ -133,10 +135,10 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
     "HYV4ForCausalLM": ".hy_v4.spec_adapters",
     "HYV4ForCausalLM_ModuleV3": ".hy_v4.spec_adapters",
     "HYV4VLForConditionalGeneration_ModuleV3": ".hy_v4.vl_spec_adapters",
-    # DFly is Hy4-flash's one method, and its drafter's package holds the
-    # call, since that package depends on the target's.
+    # DFly is Hy4-flash's one method, and the adapter lives in the target's
+    # package, beside the drafter whose graph it builds.
     "HYV4FlashForConditionalGeneration_ModuleV3": (
-        ".dfly_hy_v4_flash.spec_adapters"
+        ".hy_v4_flash.dfly_spec_adapters"
     ),
     "Inkling2ForConditionalGeneration_ModuleV3": ".inkling2.spec_adapters",
     "InklingForConditionalGeneration": ".inkling.spec_adapters",
@@ -179,7 +181,10 @@ def register_target_adapter(name: str, module: str) -> None:
     """Names the module that holds a custom target's :class:`TargetAdapter`.
 
     Spec decoding then finds the target's call under ``name``, which is an
-    architecture's name or a registered decoder's class name.
+    architecture's name or a registered decoder's class name. A registration
+    for an architecture MAX also adapts takes its place, so a package that
+    extends a built-in target, such as with a text watermark, serves it with
+    its own adapter.
 
     Args:
         name: The target's name.
@@ -190,9 +195,9 @@ def register_target_adapter(name: str, module: str) -> None:
 
 def _adapter_module(target_arch: str) -> str | None:
     """Returns the module of the target's adapter, or ``None``."""
-    if target_arch in _TARGET_ADAPTERS:
-        return _TARGET_ADAPTERS[target_arch]
-    return _REGISTERED_ADAPTERS.get(target_arch)
+    if target_arch in _REGISTERED_ADAPTERS:
+        return _REGISTERED_ADAPTERS[target_arch]
+    return _TARGET_ADAPTERS.get(target_arch)
 
 
 def _target_adapter(target_arch: str) -> TargetAdapter:
@@ -475,6 +480,21 @@ def merged_rows_marker(target_arch: str, method: str) -> bool:
     """
     adapter = _adapter_if_any(target_arch)
     return adapter is not None and method in adapter.merged_rows_marker_methods
+
+
+def watermark(target_arch: str, method: str) -> _SpecWatermark | None:
+    """Returns the text watermark the target's block draft carries.
+
+    Args:
+        target_arch: The target checkpoint's architecture name.
+        method: The speculative method the pairing runs.
+
+    Returns:
+        The watermark a ``speculative.watermark`` export builds under
+        ``method``, or ``None`` when the target provides none.
+    """
+    adapter = _adapter_if_any(target_arch, method)
+    return None if adapter is None else adapter.watermark
 
 
 def per_row_verify_layout_error(

@@ -25,11 +25,14 @@ from std.builtin.rebind import downcast
 from std.math import align_up
 from std.memory import ImmOpaquePointer
 
-from qaic_std.target import (
+from qaic_max.dma import DMAPointer
+from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
     NpuArgKind,
     NpuCaptureLeafVisitor,
+    looks_like_dma_pointer,
+    looks_like_pointer,
     make_npu_wrapper,
     npu_arg_kind,
     _npu_capture_leaf_count,
@@ -45,16 +48,13 @@ from max.gpu.host._launch_args import (
 from max.gpu.host._legacy.device_attribute import DeviceAttribute
 
 from max._driver.max_license.hal.context import Context
+from max._driver.max_license.hal.extensions.traits import extension
 from .execution_config.ai100 import (
     AI100ExecutionConfiguration,
     AI200ExecutionConfiguration,
     DragonflyExecutionConfiguration,
 )
-from .extensions import (
-    DragonflyArgKind,
-    DragonflyLaunch,
-    SupportsDragonflyLaunchV1,
-)
+from .extensions import DragonflyArgKind, DragonflyLaunch, DragonflyLauncher
 from max._driver.max_license.hal.kernel_args import (
     DeviceMemoryHandle,
     HalArgPacker,
@@ -257,8 +257,8 @@ def dragonfly_execute[
 ) raises HALError:
     """Enqueues `func` on `queue` through the dragonfly launch extension."""
     comptime Ext = type_of(queue.extensions())
-    comptime if conforms_to(Ext, SupportsDragonflyLaunchV1):
-        queue.extensions().dragonfly_launch().execute(
+    comptime if Ext.has[DragonflyLauncher]():
+        extension[DragonflyLauncher](queue.extensions()).execute(
             queue._raw[],
             queue._handle,
             func,
@@ -383,6 +383,12 @@ trait _DragonflySlots:
         address in `slot`."""
         ...
 
+    @staticmethod
+    def is_dma_slot(slot: Int) -> Bool:
+        """Returns whether the kernel takes the device address in `slot` as
+        a 64-bit DMA address."""
+        ...
+
 
 struct DragonflyKernelArgs[
     target: CompilationTarget,
@@ -479,6 +485,14 @@ struct DragonflyKernelArgs[
         return False
 
     @staticmethod
+    def _is_dma[i: Int]() -> Bool:
+        """Returns whether a typed kernel declares argument `i` as a
+        `DMAPointer`."""
+        comptime if Self._typed:
+            return looks_like_dma_pointer[Self.declared_arg_types[i]]()
+        return False
+
+    @staticmethod
     def _leaf_count[i: Int]() -> Int:
         """Returns how many address slots follow argument `i`'s inline slot:
         one per `Pointer` or TileTensor nested in a struct passed by value."""
@@ -511,13 +525,30 @@ struct DragonflyKernelArgs[
         return slot
 
     @staticmethod
+    def _fills_dma_pointer[i: Int, T: AnyType]() -> Bool:
+        """Returns whether argument `i`, a `T` that encodes as a device
+        `Pointer` such as a `DeviceBuffer`, fills a `DMAPointer` the kernel
+        declares. The address slot then holds the buffer's device address."""
+        comptime if not looks_like_dma_pointer[Self.declared_arg_types[i]]():
+            return False
+        elif conforms_to(T, DevicePassable):
+            return looks_like_pointer[downcast[T, DevicePassable].device_type]()
+        return False
+
+    @staticmethod
     def _check_typed_arg[i: Int, T: AnyType]():
         """Fails to compile if argument `i`, a `T`, can't fill the parameter a
         typed kernel declares. The launch copies a `DevicePassable` value's
         bytes as the declared type, so it must encode as that type."""
         comptime declared = Self.declared_arg_types[i]
+        comptime assert declared != DMAPointer[.pointer], (
+            "a kernel parameter takes a `DMAPointer[.jit_ptr]`, not a"
+            " `DMAPointer[.pointer]`"
+        )
         comptime if conforms_to(T, DeviceMemoryHandle):
             # Packing checks that the parameter takes a device address.
+            pass
+        elif Self._fills_dma_pointer[i, T]():
             pass
         elif conforms_to(T, DevicePassable):
             check_encodable_argument[
@@ -750,6 +781,16 @@ struct DragonflyKernelArgs[
                     return True
         return False
 
+    @staticmethod
+    def is_dma_slot(slot: Int) -> Bool:
+        """Returns whether the kernel takes the device address in `slot` as
+        a 64-bit DMA address, as its declared argument types say."""
+        comptime for i in range(Self.Ts.length):
+            comptime if Self._is_dma[i]():
+                if slot == Self._first_slot[i]():
+                    return True
+        return False
+
 
 struct DragonflyArgPacker(HalArgPacker):
     """Packs a dragonfly launch's arguments as `DragonflyKernelArgs`."""
@@ -813,6 +854,9 @@ def execute_packed[
             ref dragonfly_args = rebind[downcast[Args, _DragonflySlots]](args)
             if dragonfly_args.is_descriptor_slot(i):
                 kinds[i] = DragonflyArgKind.DESCRIPTORS
+                continue
+            if downcast[Args, _DragonflySlots].is_dma_slot(i):
+                kinds[i] = DragonflyArgKind.DMA_BUFFER
                 continue
             if downcast[Args, _DragonflySlots].is_read_only_slot(i):
                 kinds[i] = DragonflyArgKind.BUFFER_READ_ONLY

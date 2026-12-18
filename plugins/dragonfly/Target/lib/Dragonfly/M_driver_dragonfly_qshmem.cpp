@@ -48,7 +48,7 @@ DriverResult<const QAICDriver *> qshmemDriver(M_driver_context_t context) {
 // or command buffers still map them.
 M_driver_status_t finalize(M_driver_dragonfly_qshmem_comm *comm) {
   M_driver_context *ctx = comm->ctx;
-  for (QAicBuf *buf : M_driver_memory::dropQshmem(comm))
+  for (QAicBuf *buf : M_driver_memory::dropQshmem(ctx, comm))
     ctx->freeBufferNow(buf);
   QStatus status = ctx->device.driver.qaic().qaicJitQshmemFinalize(comm->comm);
   delete comm;

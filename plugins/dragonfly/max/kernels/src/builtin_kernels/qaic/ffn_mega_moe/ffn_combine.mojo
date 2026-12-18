@@ -51,20 +51,27 @@ is involved.
 from std.math import ceildiv, gcd
 from std.sys import size_of
 from max.gpu.host import DeviceContext, Dim
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_udma_wait,
 )
 from qaic_max.sync import sync_threads
-from qaic_std.target import npu_core_idx, npu_num_cores, npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.target import (
+    npu_core_idx,
+    npu_num_cores,
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+)
 
 from .ffn_io import FFN_DMA_TID
-from .ffn_vector import FFN_NUM_LANES
+from .ffn_vector import (
+    FFN_NUM_LANES,
+    _ffn_combine_rm,
+    _ffn_combine_rm_sliced,
+)
 
 from ..utils import DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
-from .ffn_vector import _ffn_combine_rm, _ffn_combine_rm_sliced
+from qaic_max.dma import DMAOps
 from .ffn_vtcm import FFN_OFFSET0_PAD, FFN_VTCM_BUDGET
 
 

@@ -1,0 +1,173 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel:internal_deps.bzl", "REQUIRES_DKV", "internal_only")
+load("//bazel/rust:defs.bzl", "run_rust_test_per_process", "rust_library", "rust_test_per_process")
+
+package(default_visibility = ["//max/mach:__subpackages__"])
+
+# Re-export non-bazel sources (Cargo.toml, testdata, ...) so the
+# find_unreferenced_files lint still sees them; this subpackage hides them
+# from the parent workspace's exports_files glob.
+exports_files(glob(["**/*"]))
+
+# Fixtures outside this crate that its code and tests embed or read. What only
+# one target reads is not listed here: `_DATA` feeds the library's
+# `compile_data` and every test, so a fixture reached by one test alone belongs
+# in that target's `data`.
+filegroup(
+    name = "outside_files",
+    srcs = [
+        "//max/kernels/src/nn:sm100_attention_sources",
+        "//max/tests/integration/architectures/dspine_modulev3/testdata:dspine_tiny_tp1_kv_layout.json",
+        "//max/tests/integration/nn/kv_cache:testdata/split_kv_decode_partitions.csv",
+        "//max/tests/tests/kv_cache/testdata:static_kv_pages.json",
+    ],
+)
+
+_DATA = [":outside_files"]
+
+# Every file in the crate: the fixtures and data its code and tests embed
+# or read, and the sources some tests inspect.
+filegroup(
+    name = "crate_files",
+    srcs = glob(
+        ["**/*"],
+        exclude = ["BUILD.bazel"],
+    ),
+)
+
+rust_library(
+    name = "engine-kv",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = [
+            "src/main.rs",
+            "src/bin/**",
+        ],
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "device",
+        "test-util",
+        "testing",
+    ],
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    version = "0.1.0",
+    deps = [
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/page-hash",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+# The library's sources, for a build of the GPU-free pool without `device`.
+filegroup(
+    name = "lib_srcs",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = [
+            "src/main.rs",
+            "src/bin/**",
+        ],
+    ),
+    visibility = ["//max_internal:__subpackages__"],
+)
+
+# The tests run as cargo-nextest runs them in CI: a process per test. Their
+# CARGO_MANIFEST_DIR is /proc/self/cwd/<package>, which resolves to the
+# execroot while rustc runs and to the runfiles root while the test runs, so
+# a fixture path works both for include_bytes! and for a run-time read; that
+# is Linux-only.
+rust_test_per_process(
+    name = "engine-kv_test",
+    compile_data = [":crate_files"] + _DATA,
+    crate = ":engine-kv",
+    crate_features = [
+        "device",
+        "test-util",
+        "testing",
+    ],
+    data = [":crate_files"] + _DATA,
+    rustc_env = {"CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name()},
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
+)
+
+# Only the parity tests require the internal dKV fixtures.
+_DKV_SIM_PARITY = "dkv_sim_parity::"
+
+rust_test_per_process(
+    name = "it",
+    srcs = glob(["tests/**/*.rs"]),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "device",
+        "test-util",
+        "testing",
+    ],
+    crate_root = "tests/it/main.rs",
+    data = [":crate_files"] + _DATA,
+    edition = "2024",
+    env = {"RUST_TEST_PER_PROCESS_EXCLUDE_PREFIX": _DKV_SIM_PARITY},
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-kv",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/page-hash",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+run_rust_test_per_process(
+    name = "dkv_sim_parity",
+    binary = ":it_binary",
+    data = [":crate_files"] + internal_only(["//dkv/tools/dkv-sim:parity"]) + _DATA,
+    env = {
+        "RUST_TEST_PER_PROCESS_PREFIX": _DKV_SIM_PARITY,
+        "RUST_TEST_PER_PROCESS_REQUIRE_TESTS": "1",
+    },
+    target_compatible_with = ["@platforms//os:linux"] + REQUIRES_DKV,
+)
+
+rust_test_per_process(
+    name = "peer_copy_connector_only",
+    srcs = ["tests/peer_copy_connector_only.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "device",
+        "test-util",
+        "testing",
+    ],
+    crate_root = "tests/peer_copy_connector_only.rs",
+    data = [":crate_files"] + _DATA,
+    edition = "2024",
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-kv",
+        "//max/mach/crates/engine-core",
+        "//max/mach/crates/page-hash",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)

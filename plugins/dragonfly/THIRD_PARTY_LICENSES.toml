@@ -18,7 +18,7 @@ header = [
 
 [[license]]
 name = "Qualcomm QHLHub (BSD-3-Clause-Clear)"
-paths = ["qaic_plugin/mojo/qaic_std/_qhmath/**"]
+paths = ["qaic_plugin/mojo/qaic_max/_qhmath/**"]
 header = [
     "Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.",
     "SPDX-License-Identifier: BSD-3-Clause-Clear",

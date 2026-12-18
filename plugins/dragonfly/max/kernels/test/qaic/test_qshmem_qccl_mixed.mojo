@@ -46,7 +46,6 @@ so it never gates CI.
 Skips if fewer than 4 QAIC devices are visible.
 """
 
-from std.memory import alloc
 from std.sys.info import size_of
 from std.testing import assert_equal
 

@@ -223,6 +223,27 @@ dragonfly_py_test(
     ],
 )
 
+# Runs in presubmit: the only check of the op's workspace and operand order,
+# which the kernel tests bypass. Compiles its graph on a CPU executor and
+# replays it on the device.
+dragonfly_py_test(
+    name = "test_fused_token_sampling_with_dist_op",
+    srcs = ["test_fused_token_sampling_with_dist_op.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        requirement("numpy"),
+    ],
+)
+
 # Compiles its graphs on a CPU executor and replays them on the device.
 dragonfly_py_test(
     name = "test_cross_attention_ragged",
@@ -346,6 +367,26 @@ dragonfly_py_test(
     ],
 )
 
+# On a Dragonfly device `ops.vocab_shard_lookup` stages the custom op that runs
+# the dragonfly registration, which maps only the rows it reads, rather than a
+# gather and a mask.
+dragonfly_py_test(
+    name = "test_vocab_shard_lookup_registration",
+    srcs = ["test_vocab_shard_lookup_registration.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
 # Module V3's one-op eager interpreter path and the compiled graph must both
 # resolve softmax to the Dragonfly kernel overlay.
 dragonfly_py_test(
@@ -431,6 +472,21 @@ dragonfly_py_test(
     ],
 )
 
+dragonfly_py_test(
+    name = "test_mla_dispatch_key_dragonfly",
+    srcs = ["test_mla_dispatch_key_dragonfly.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+    ],
+)
+
 mojo_library(
     name = "declarative_fusion_ops",
     srcs = glob(["declarative_fusion_ops/*.mojo"]),
@@ -440,7 +496,7 @@ mojo_library(
         "//max:extensibility",
         "//max:max_mojo",
         "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
-        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
         "@mojo//:std",
     ],
 )
@@ -455,7 +511,7 @@ dragonfly_py_test(
         "MODULAR_QAIC_DECLARATIVE_FUSION_PATH": "$(rootpath :declarative_fusion_ops)",
     },
     # The test kernels import these.
-    mojo_deps = ["//plugins/dragonfly/qaic_plugin/mojo/qaic_std"],
+    mojo_deps = ["//plugins/dragonfly/qaic_plugin/mojo/qaic_max"],
     tags = [
         "manual",
         "no-mypy",  # FIXME (SDLC-4326)
@@ -478,7 +534,7 @@ mojo_library(
         "//max:extensibility",
         "//max:max_mojo",
         "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
-        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
         "@mojo//:std",
     ],
 )
@@ -491,7 +547,7 @@ dragonfly_py_test(
         "MODULAR_QAIC_DECLARATIVE_WORKSPACE_PATH": "$(rootpath :declarative_workspace_ops)",
     },
     # The test kernels import this.
-    mojo_deps = ["//plugins/dragonfly/qaic_plugin/mojo/qaic_std"],
+    mojo_deps = ["//plugins/dragonfly/qaic_plugin/mojo/qaic_max"],
     tags = [
         "manual",
         "no-mypy",  # FIXME (SDLC-4326)

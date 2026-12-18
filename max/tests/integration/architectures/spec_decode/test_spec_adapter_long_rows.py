@@ -57,6 +57,7 @@ def test_a_recurrent_target_commits_long_rows(
     [
         ("LlamaForCausalLM", "eagle"),
         ("HYV4ForCausalLM", "mtp"),
+        ("HYV4FlashForConditionalGeneration_ModuleV3", "dfly"),
     ],
 )
 def test_other_targets_do_not_declare_long_row_commits(

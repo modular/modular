@@ -125,7 +125,7 @@ PINS = {
     "pygithub": "pygithub@2.8.1",
     "pygments": "pygments@2.18.0",
     "pytest": "pytest@8.2.2",
-    "pytest-asyncio": "pytest-asyncio@0.23.7",
+    "pytest-asyncio": "pytest-asyncio@0.26.0",
     "pytest-benchmark": "pytest-benchmark@4.0.0",
     "pytest-mock": "pytest-mock@3.14.0",
     "python-json-logger": "python-json-logger@2.0.7",
@@ -178,6 +178,7 @@ PINS = {
     "typing-extensions": "typing-extensions@4.16.0",
     "uvicorn": "uvicorn@0.51.0",
     "uvloop": "uvloop@0.23.0",
+    "valkey": "valkey@6.1.1",
     "vllm": "vllm@multiple",
     "weasyprint": "weasyprint@70.0",
     "wheel": "wheel@0.45.1",
@@ -1950,6 +1951,15 @@ def targets():
             ":typing-extensions@4.16.0",
         ],
         ":_env_python_3.10_x86_64-unknown-linux-gnu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-apple-darwin": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu": [
+            ":typing-extensions@4.16.0",
+        ],
+        ":_env_python_3.11_x86_64-unknown-linux-gnu": [
             ":typing-extensions@4.16.0",
         ],
         "//conditions:default": [],
@@ -13792,19 +13802,20 @@ def targets():
         testonly = "pytest" in _TESTONLY_DEPS,
     )
 
-    _pytest_asyncio_0_23_7_deps = [
+    _pytest_asyncio_0_26_0_deps = [
         ":pytest@8.2.2",
+        ":typing-extensions@4.16.0",
     ]
 
     native.alias(
-        name = "_wheel_pytest-asyncio@0.23.7",
-        actual = "@pycross_lock_file_wheel_pytest_asyncio_0.23.7_py3_none_any//file",
+        name = "_wheel_pytest-asyncio@0.26.0",
+        actual = "@pycross_lock_file_wheel_pytest_asyncio_0.26.0_py3_none_any//file",
     )
 
     pycross_wheel_library(
-        name = "pytest-asyncio@0.23.7",
-        deps = _pytest_asyncio_0_23_7_deps,
-        wheel = ":_wheel_pytest-asyncio@0.23.7",
+        name = "pytest-asyncio@0.26.0",
+        deps = _pytest_asyncio_0_26_0_deps,
+        wheel = ":_wheel_pytest-asyncio@0.26.0",
         testonly = "pytest-asyncio" in _TESTONLY_DEPS,
     )
 
@@ -19931,6 +19942,41 @@ def targets():
         name = "uvloop@0.23.0",
         wheel = ":_wheel_uvloop@0.23.0",
         testonly = "uvloop" in _TESTONLY_DEPS,
+    )
+
+    _valkey_6_1_1_deps = [
+    ] + select({
+        ":_env_python_3.10_aarch64-apple-darwin": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.10_aarch64-unknown-linux-gnu": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.10_x86_64-unknown-linux-gnu": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.11_aarch64-apple-darwin": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.11_aarch64-unknown-linux-gnu": [
+            ":async-timeout@4.0.3",
+        ],
+        ":_env_python_3.11_x86_64-unknown-linux-gnu": [
+            ":async-timeout@4.0.3",
+        ],
+        "//conditions:default": [],
+    })
+
+    native.alias(
+        name = "_wheel_valkey@6.1.1",
+        actual = "@pycross_lock_file_wheel_valkey_6.1.1_py3_none_any//file",
+    )
+
+    pycross_wheel_library(
+        name = "valkey@6.1.1",
+        deps = _valkey_6_1_1_deps,
+        wheel = ":_wheel_valkey@6.1.1",
+        testonly = "valkey" in _TESTONLY_DEPS,
     )
 
     _vllm_0_33_0_deps = [
@@ -34918,12 +34964,12 @@ def repositories():
 
     maybe(
         http_file,
-        name = "pycross_lock_file_wheel_pytest_asyncio_0.23.7_py3_none_any",
+        name = "pycross_lock_file_wheel_pytest_asyncio_0.26.0_py3_none_any",
         urls = [
-            "https://files.pythonhosted.org/packages/e5/98/947690b1a79af83e584143cb904497caff05bb6016614b38326a81076357/pytest_asyncio-0.23.7-py3-none-any.whl",
+            "https://files.pythonhosted.org/packages/20/7f/338843f449ace853647ace35870874f69a764d251872ed1b4de9f234822c/pytest_asyncio-0.26.0-py3-none-any.whl",
         ],
-        sha256 = "009b48127fbe44518a547bddd25611551b0e43ccdbf1e67d12479f569832c20b",
-        downloaded_file_path = "pytest_asyncio-0.23.7-py3-none-any.whl",
+        sha256 = "7b51ed894f4fbea1340262bdae5135797ebbe21d8638978e35d31c6d19f72fb0",
+        downloaded_file_path = "pytest_asyncio-0.26.0-py3-none-any.whl",
     )
 
     maybe(
@@ -40034,6 +40080,16 @@ def repositories():
         ],
         sha256 = "12634f15e6625f78b3f2922f91404c4d7173487eba11746764153f556e9852dc",
         downloaded_file_path = "uvloop-0.23.0-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+    )
+
+    maybe(
+        http_file,
+        name = "pycross_lock_file_wheel_valkey_6.1.1_py3_none_any",
+        urls = [
+            "https://files.pythonhosted.org/packages/d0/a2/252afa4da08c714460f49e943070f86a02931f99f886182765194002fe33/valkey-6.1.1-py3-none-any.whl",
+        ],
+        sha256 = "e2691541c6e1503b53c714ad9a35551ac9b7c0bbac93865f063dbc859a46de92",
+        downloaded_file_path = "valkey-6.1.1-py3-none-any.whl",
     )
 
     maybe(

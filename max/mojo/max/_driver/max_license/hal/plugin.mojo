@@ -245,6 +245,10 @@ struct RawDriver(Movable):
     # immutably.
     var _extension_cache: OwnedPointer[_ExtensionCache]
 
+    # Nonzero once a device of this plugin has passed `check_plugin_groups`.
+    # Devices may open on several threads, so access it atomically.
+    var _groups_checked: UInt8
+
     @staticmethod
     def load(entry: DriverPluginEntry) raises HALError -> Self:
         """Loads a plugin and creates its driver.
@@ -266,7 +270,12 @@ struct RawDriver(Movable):
             so_path=entry.path,
         )
         var driver_handle = raw._create_init_driver()
-        return RawDriver(raw^, driver_handle, OwnedPointer(_ExtensionCache()))
+        return RawDriver(
+            raw^,
+            driver_handle,
+            OwnedPointer(_ExtensionCache()),
+            _groups_checked=0,
+        )
 
     def __deinit__(deinit self):
         # Move `_plugin` into a local so its `OwnedDLHandle` stays alive

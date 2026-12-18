@@ -214,8 +214,10 @@ def test_export_target_configures_virtual_devices_before_export(
         prefill_capture_tokens: int,
         inputs: Mapping[str, object],
         overwrite: bool,
+        served_checkpoint: Path | None,
     ) -> Path:
         assert driver.is_virtual_device_mode()
+        assert served_checkpoint is None
         assert len(config.model.device_specs) == 2
         events.append(
             ("export", (prefill_token_budget, prefill_capture_tokens))

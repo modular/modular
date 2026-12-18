@@ -46,7 +46,6 @@ from std.benchmark import (
     BenchMetric,
     ThroughputMeasure,
 )
-from max.gpu.host import DeviceBuffer
 from std.sys import get_defined_bool, get_defined_int
 
 from layout import Coord, TileTensor, row_major

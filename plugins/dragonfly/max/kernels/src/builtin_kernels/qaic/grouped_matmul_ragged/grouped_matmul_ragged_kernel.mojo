@@ -15,8 +15,12 @@
 from std.math import ceildiv
 from std.sys import size_of
 from max.gpu.host import DeviceContext, Dim
-from qaic_std.target import hmx_thread_id, npu_core_idx, npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.target import (
+    hmx_thread_id,
+    npu_core_idx,
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+)
 
 from ..matmul.epilogue import EpilogueStore
 from ..matmul.matmul_hmx import get_matmul_params_generic

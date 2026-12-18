@@ -14,8 +14,6 @@
 from std.utils.numerics import min_or_neg_inf
 from std.math import iota, align_up
 from std.math import exp as std_exp
-from std.math.math import exp_approx_f32
-from std.memory import bitcast
 from std.pathlib import Path
 from std.sys import simd_width_of, size_of, align_of
 from std.sys import masked_load, masked_store, bit_width_of
@@ -39,9 +37,7 @@ from qaic_max.host.qaic import (
     qaic_execute_jit_function,
     qaic_release_jit_function,
     qaic_copy_jit_buffer,
-    QAicBuf,
     QAIC_BUFFER_TYPE_DEV_DDR,
-    QAIC_DEV_BUF_IO_WRITE,
     QAIC_DEV_BUF_IO_RW,
     QAIC_COPY_TO_DEVICE,
     QAIC_COPY_FROM_DEVICE,
@@ -51,13 +47,13 @@ from qaic_max.host.qaic import (
     QAicBufferDescriptor,
 )
 
-from qaic_std.target import (
+from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
     HVX_VECTOR_SIZE,
 )
 
-from qaic_std.qshim import *
+from qaic_max.qshim import *
 
 from helpers import (
     print_separator,
@@ -673,7 +669,7 @@ def main() raises:
         print("Step 2: Compiling multi-threaded kernel for", dtype, "...")
         var elf = compile_info[
             kernel,
-            emission_kind="object",
+            emission_kind=.object,
             target=default_qaic_accelerator(),
         ]()
         print("  ELF size:", elf.asm.byte_length(), "bytes")
@@ -682,14 +678,14 @@ def main() raises:
         print("Compiling smax kernel... for asm")
         var smax_asm = compile_info[
             kernel,
-            emission_kind="asm",
+            emission_kind=.asm,
             target=default_qaic_accelerator(),
         ]()
         print("  smax Assembly size:", smax_asm.asm.byte_length(), "bytes")
 
         var llvm_ir = compile_info[
             kernel,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=default_qaic_accelerator(),
         ]()
 

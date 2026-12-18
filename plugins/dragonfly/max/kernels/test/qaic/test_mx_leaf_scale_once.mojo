@@ -24,11 +24,14 @@ from builtin_kernels.qaic.grouped_matmul_ragged.grouped_gemv_mxfp4 import (
     _gemv_accumulate_mxfp4,
 )
 from builtin_kernels.qaic.utils import read_cycle_counter
-from qaic_std.dma import DMAOps
-from qaic_std.qshim import qshim_get_base_vtcm_addr
-from qaic_std.sync import _syncht, sync_hvx_threads
-from qaic_std.target import npu_core_idx, npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.dma import DMAOps
+from qaic_max.qshim import qshim_get_base_vtcm_addr
+from qaic_max.sync import _syncht, sync_hvx_threads
+from qaic_max.target import (
+    npu_core_idx,
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+)
 
 comptime F16Ptr = Pointer[Float16, MutUnsafeAnyOrigin]
 comptime F32Ptr = Pointer[Float32, MutUnsafeAnyOrigin]

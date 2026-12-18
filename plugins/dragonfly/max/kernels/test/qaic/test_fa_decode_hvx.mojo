@@ -19,7 +19,6 @@
 
 from max.gpu.host import DeviceContext
 from std.math import exp as std_exp, sqrt as std_sqrt
-from std.sys import exit
 
 from qaic_max import NPUExecutionConfiguration
 

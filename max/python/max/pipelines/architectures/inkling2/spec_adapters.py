@@ -109,8 +109,15 @@ def _sample_next(sampler: DraftSampler) -> Callable[[Tensor, int], Tensor]:
     """
 
     def sample(step_logits: Tensor, position: int) -> Tensor:
-        picked = sampler.sample_next(TensorValue(step_logits), position)
-        return Tensor.from_graph_value(picked)
+        if not step_logits.is_distributed:
+            picked = sampler.sample_next(TensorValue(step_logits), position)
+            return Tensor.from_graph_value(picked)
+        # Every device holds the same logits. The sampler draws once, on the
+        # first device, where the step's other per-row inputs live, and the
+        # pick is replicated so every device drafts the same token.
+        first = step_logits.local_shards[0]
+        picked = sampler.sample_next(TensorValue(first), position)
+        return _replicate(Tensor.from_graph_value(picked), step_logits.mesh)
 
     return sample
 

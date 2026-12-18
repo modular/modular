@@ -51,6 +51,7 @@
   HIP_FN(hipHostRegister)                                                      \
   HIP_FN(hipHostUnregister)                                                    \
   HIP_FN(hipHostGetDevicePointer)                                              \
+  HIP_FN(hipMemGetAddressRange)                                                \
   HIP_FN(hipModuleLoadData)                                                    \
   HIP_FN(hipModuleGetFunction)                                                 \
   HIP_FN(hipModuleLaunchKernel)                                                \
@@ -60,12 +61,14 @@
   HIP_FN(hipStreamDestroy)                                                     \
   HIP_FN(hipStreamSynchronize)                                                 \
   HIP_FN(hipStreamWaitValue64)                                                 \
+  HIP_FN(hipStreamWriteValue64)                                                \
   HIP_FN(hipLaunchHostFunc)                                                    \
   HIP_FN(hipMemcpyAsync)                                                       \
   HIP_FN(hipMemcpyPeerAsync)                                                   \
   HIP_FN(hipMemcpy)                                                            \
   HIP_FN(hipMemcpyPeer)                                                        \
   HIP_FN(hipDeviceCanAccessPeer)                                               \
+  HIP_FN(hipDeviceGetP2PAttribute)                                             \
   HIP_FN(hipDeviceEnablePeerAccess)                                            \
   HIP_FN(hipDeviceGetDefaultMemPool)                                           \
   HIP_FN(hipMemPoolSetAccess)                                                  \
@@ -96,6 +99,10 @@ struct HIPApi {
   // `hipGetDevicePropertiesR0600`) so we don't use the HIP_FN macro so we can
   // fall back to the older version.
   hipError_t (*getDeviceProperties)(hipDeviceProp_t *, int) = nullptr;
+
+  // Null before ROCm 7.0, which added dma-buf export; only export degrades.
+  decltype(&::hipMemGetHandleForAddressRange) memGetHandleForAddressRange =
+      nullptr;
 
   // HIPApi owns the dlopen handle; copying would produce two owners that both
   // call dlclose on destruction.
@@ -137,6 +144,9 @@ struct HIPApi {
       api.getDeviceProperties =
           reinterpret_cast<decltype(api.getDeviceProperties)>(
               dlsym(lib, "hipGetDeviceProperties"));
+    api.memGetHandleForAddressRange =
+        reinterpret_cast<decltype(api.memGetHandleForAddressRange)>(
+            dlsym(lib, "hipMemGetHandleForAddressRange"));
 
     return api;
   }

@@ -27,8 +27,10 @@ from builtin_kernels.qaic.rope_split_store import (
     rope_split_store_paged_ragged_npu,
 )
 from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
-from qaic_std.target import hvx_mask
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.target import (
+    hvx_mask,
+    NPU_ALL_THREADS,
+)
 
 
 comptime DTYPE = DType.float16

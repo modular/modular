@@ -14,5 +14,6 @@
 (in `mha`) and FA-coupled online softmax / crouton helpers (in `online_softmax`)."""
 
 from .mha import *
+from .mha_ragged_no_cache import *
 from .mha_ragged_paged import *
 from .qsa import *

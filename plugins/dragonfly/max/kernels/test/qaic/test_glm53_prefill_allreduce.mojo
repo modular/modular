@@ -28,7 +28,6 @@ run only that collective.
 Needs 8 QAIC devices; devices 0-3 are one card and 4-7 the other.
 """
 
-from std.sys import size_of
 from std.testing import assert_equal
 from std.time import perf_counter_ns
 from std.utils import StaticTuple

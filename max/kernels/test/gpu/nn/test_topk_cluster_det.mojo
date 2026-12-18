@@ -356,7 +356,7 @@ def test_reproducible(ctx: DeviceContext) raises:
     for inp in inputs:
         var rows = inp[0]
         var tc = _Case(ctx, rows, FROZEN_N, inp[1], UInt64(7 + rows))
-        var cs = topk_cluster_det_cluster_size[B200.sm_count](rows)
+        var cs = topk_cluster_det_cluster_size[B200.gpu_info().sm_count](rows)
         var strays = 0
         for i in range(2000):
             var by_column = i % 2 == 1
@@ -401,7 +401,7 @@ def test_dispatch(ctx: DeviceContext) raises:
         var cs = topk_det_cluster_route[
             DType.bfloat16, ordered=False, deterministic=True
         ](ctx, FROZEN_N, K, rows, True)
-        var fits = topk_cluster_det_cluster_size[B200.sm_count](rows)
+        var fits = topk_cluster_det_cluster_size[B200.gpu_info().sm_count](rows)
         if fits >= 2:
             assert_equal(cs, fits, String(rows, " rows: cluster size"))
         else:

@@ -31,7 +31,7 @@ from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef
-from max.nn.legacy.image_preprocess import image_preprocess_input_types
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.pipelines.architectures.muse_glimmer.batch_vision_inputs import (
     IMAGE_GRID_THW,
     pack_uncached_images,

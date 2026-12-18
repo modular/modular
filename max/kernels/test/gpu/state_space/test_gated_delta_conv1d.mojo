@@ -27,6 +27,7 @@ from nn.activations import silu
 from std.random import rand
 from state_space.gated_delta_conv1d import (
     CONV1D_TOKENS_PER_BLOCK,
+    gated_delta_conv1d_fwd_checkpoint_gpu,
     gated_delta_conv1d_fwd_gpu,
 )
 from std.testing import TestSuite, assert_almost_equal, assert_equal
@@ -1533,6 +1534,326 @@ def test_slot_indexed_spec_decode_20_rows() raises:
         ),
         ctx=ctx,
         tokens_per_block=1,
+    )
+
+
+def _launch_checkpoint_conv[
+    CHECKPOINT: Bool, CONV_DIM: Int
+](
+    ctx: DeviceContext,
+    qkv: DeviceBuffer[.float32],
+    weight: DeviceBuffer[.float32],
+    pool: DeviceBuffer[.float32],
+    slot: DeviceBuffer[.uint32],
+    offsets: DeviceBuffer[.uint32],
+    conv_out: DeviceBuffer[.float32],
+    ck_rows: DeviceBuffer[.uint32],
+    ck_tokens: DeviceBuffer[.int32],
+    ck_slots: Int,
+    seq_len: Int,
+    batch: Int,
+    max_slots: Int,
+    tokens_per_block: Int,
+) raises:
+    """One kernel-size-4 conv over `batch` rows of `seq_len` tokens in all,
+    by the checkpoint kernel or, without `CHECKPOINT`, the plain one, with
+    the window written and SiLU applied as GLM-5.3-Flash's prefill runs it.
+    """
+    comptime KERNEL_SIZE = 4
+    comptime CONV1D_BLOCK_DIM = 128
+    var qkv_tt = TileTensor(qkv, row_major(seq_len, CONV_DIM))
+    var weight_tt = TileTensor(weight, row_major(CONV_DIM, KERNEL_SIZE))
+    var pool_tt = TileTensor(
+        pool, row_major(max_slots, CONV_DIM, KERNEL_SIZE - 1)
+    )
+    var slot_tt = TileTensor(slot, row_major(batch))
+    var offsets_tt = TileTensor(offsets, row_major(batch + 1))
+    var out_tt = TileTensor(conv_out, row_major(seq_len, CONV_DIM))
+    var grid = (
+        ceildiv(seq_len, tokens_per_block),
+        ceildiv(CONV_DIM, CONV1D_BLOCK_DIM),
+    )
+    comptime if CHECKPOINT:
+        var kernel = ctx.compile_function[
+            gated_delta_conv1d_fwd_checkpoint_gpu[
+                DType.float32,
+                DType.float32,
+                KERNEL_SIZE,
+                CONV1D_BLOCK_DIM,
+                True,
+                qkv_tt.LayoutType,
+                weight_tt.LayoutType,
+                pool_tt.LayoutType,
+                slot_tt.LayoutType,
+                offsets_tt.LayoutType,
+                out_tt.LayoutType,
+                qkv_tt.Engine,
+                False,
+                out_tt.LayoutType,
+                True,
+            ]
+        ]()
+        ctx.enqueue_function(
+            kernel,
+            Int32(batch),
+            Int32(seq_len),
+            Int32(CONV_DIM),
+            Int32(tokens_per_block),
+            Int32(0),
+            Int32(0),
+            qkv_tt,
+            weight_tt,
+            pool_tt,
+            slot_tt,
+            offsets_tt,
+            out_tt,
+            out_tt,
+            Int32(ck_slots),
+            ck_rows.unsafe_ptr().as_imm().as_unsafe_any_origin(),
+            ck_tokens.unsafe_ptr().as_imm().as_unsafe_any_origin(),
+            grid_dim=grid,
+            block_dim=(CONV1D_BLOCK_DIM,),
+        )
+    else:
+        var kernel = ctx.compile_function[
+            gated_delta_conv1d_fwd_gpu[
+                DType.float32,
+                DType.float32,
+                KERNEL_SIZE,
+                CONV1D_BLOCK_DIM,
+                True,
+                qkv_tt.LayoutType,
+                weight_tt.LayoutType,
+                pool_tt.LayoutType,
+                slot_tt.LayoutType,
+                offsets_tt.LayoutType,
+                out_tt.LayoutType,
+                qkv_tt.Engine,
+                False,
+                out_tt.LayoutType,
+                True,
+            ]
+        ]()
+        ctx.enqueue_function(
+            kernel,
+            Int32(batch),
+            Int32(seq_len),
+            Int32(CONV_DIM),
+            Int32(tokens_per_block),
+            Int32(0),
+            Int32(0),
+            qkv_tt,
+            weight_tt,
+            pool_tt,
+            slot_tt,
+            offsets_tt,
+            out_tt,
+            out_tt,
+            grid_dim=grid,
+            block_dim=(CONV1D_BLOCK_DIM,),
+        )
+    ctx.synchronize()
+
+
+def _run_checkpoint_case(
+    lens: List[Int], tokens: List[Int], tokens_per_block: Int
+) raises:
+    """Checks the checkpoint conv against the plain conv on one batch.
+
+    `tokens` is the row-major `[batch, C]` checkpoint table, -1 for none.
+    Rows sit in pool slots 0..B-1 and checkpoint (b, c) in slot
+    B + b * C + c. The output and every row's own window must be the plain
+    conv's bit for bit; each checkpoint slot must hold, bit for bit, the
+    window a plain conv over only row b's first t tokens leaves, and an
+    unused slot must stay untouched.
+    """
+    comptime KERNEL_SIZE = 4
+    # Past one 128-channel block, so a block's tail lanes stay inactive.
+    comptime CONV_DIM = 136
+    comptime W = KERNEL_SIZE - 1
+    var batch = len(lens)
+    var ck_slots = len(tokens) // batch
+    var max_slots = batch * (1 + ck_slots)
+    var seq_len = 0
+    for n in lens:
+        seq_len += n
+    var n_in = seq_len * CONV_DIM
+    var n_pool = max_slots * CONV_DIM * W
+    var slot_elems = CONV_DIM * W
+    var n_ck = batch * ck_slots
+    var ctx = DeviceContext()
+    var qkv_h = ctx.enqueue_create_host_buffer[.float32](n_in)
+    rand[.float32](qkv_h.unsafe_ptr(), n_in, min=-4, max=4)
+    var weight_h = ctx.enqueue_create_host_buffer[.float32](
+        CONV_DIM * KERNEL_SIZE
+    )
+    rand[.float32](weight_h.unsafe_ptr(), CONV_DIM * KERNEL_SIZE, min=-1, max=1)
+    var pool_h = ctx.enqueue_create_host_buffer[.float32](n_pool)
+    rand[.float32](pool_h.unsafe_ptr(), n_pool, min=-4, max=4)
+    var slot_h = ctx.enqueue_create_host_buffer[.uint32](batch)
+    var offsets_h = ctx.enqueue_create_host_buffer[.uint32](batch + 1)
+    var ck_rows_h = ctx.enqueue_create_host_buffer[.uint32](n_ck)
+    var ck_tokens_h = ctx.enqueue_create_host_buffer[.int32](n_ck)
+    offsets_h[0] = 0
+    for b in range(batch):
+        slot_h[b] = UInt32(b)
+        offsets_h[b + 1] = offsets_h[b] + UInt32(lens[b])
+    for i in range(n_ck):
+        ck_rows_h[i] = UInt32(batch + i)
+        ck_tokens_h[i] = Int32(tokens[i])
+
+    var qkv = ctx.enqueue_create_buffer[.float32](n_in)
+    var weight = ctx.enqueue_create_buffer[.float32](CONV_DIM * KERNEL_SIZE)
+    var pool_plain = ctx.enqueue_create_buffer[.float32](n_pool)
+    var pool_ckpt = ctx.enqueue_create_buffer[.float32](n_pool)
+    var slot = ctx.enqueue_create_buffer[.uint32](batch)
+    var offsets = ctx.enqueue_create_buffer[.uint32](batch + 1)
+    var ck_rows = ctx.enqueue_create_buffer[.uint32](n_ck)
+    var ck_tokens = ctx.enqueue_create_buffer[.int32](n_ck)
+    var out_plain = ctx.enqueue_create_buffer[.float32](n_in)
+    var out_ckpt = ctx.enqueue_create_buffer[.float32](n_in)
+    ctx.enqueue_copy(qkv, qkv_h)
+    ctx.enqueue_copy(weight, weight_h)
+    ctx.enqueue_copy(pool_plain, pool_h)
+    ctx.enqueue_copy(pool_ckpt, pool_h)
+    ctx.enqueue_copy(slot, slot_h)
+    ctx.enqueue_copy(offsets, offsets_h)
+    ctx.enqueue_copy(ck_rows, ck_rows_h)
+    ctx.enqueue_copy(ck_tokens, ck_tokens_h)
+    ctx.synchronize()
+
+    _launch_checkpoint_conv[False, CONV_DIM](
+        ctx,
+        qkv,
+        weight,
+        pool_plain,
+        slot,
+        offsets,
+        out_plain,
+        ck_rows,
+        ck_tokens,
+        ck_slots,
+        seq_len,
+        batch,
+        max_slots,
+        tokens_per_block,
+    )
+    _launch_checkpoint_conv[True, CONV_DIM](
+        ctx,
+        qkv,
+        weight,
+        pool_ckpt,
+        slot,
+        offsets,
+        out_ckpt,
+        ck_rows,
+        ck_tokens,
+        ck_slots,
+        seq_len,
+        batch,
+        max_slots,
+        tokens_per_block,
+    )
+    var out_plain_h = ctx.enqueue_create_host_buffer[.float32](n_in)
+    var out_ckpt_h = ctx.enqueue_create_host_buffer[.float32](n_in)
+    var pool_plain_h = ctx.enqueue_create_host_buffer[.float32](n_pool)
+    var pool_ckpt_h = ctx.enqueue_create_host_buffer[.float32](n_pool)
+    ctx.enqueue_copy(out_plain_h, out_plain)
+    ctx.enqueue_copy(out_ckpt_h, out_ckpt)
+    ctx.enqueue_copy(pool_plain_h, pool_plain)
+    ctx.enqueue_copy(pool_ckpt_h, pool_ckpt)
+    ctx.synchronize()
+
+    for i in range(n_in):
+        assert_equal(out_ckpt_h[i], out_plain_h[i], "output " + String(i))
+    # The rows' own windows and the unused checkpoint slots match the plain
+    # conv's pool.
+    for s in range(max_slots):
+        if s >= batch and tokens[s - batch] != -1:
+            continue
+        for i in range(s * slot_elems, (s + 1) * slot_elems):
+            assert_equal(
+                pool_ckpt_h[i], pool_plain_h[i], String("pool slot ", s)
+            )
+    # Each checkpoint against a plain conv over the row's first t tokens.
+    var row_start = 0
+    for b in range(batch):
+        for c in range(ck_slots):
+            var t = tokens[b * ck_slots + c]
+            if t == -1:
+                continue
+            var ref_qkv = ctx.enqueue_create_buffer[.float32](t * CONV_DIM)
+            var ref_pool = ctx.enqueue_create_buffer[.float32](slot_elems)
+            var ref_slot = ctx.enqueue_create_buffer[.uint32](1)
+            var ref_offsets = ctx.enqueue_create_buffer[.uint32](2)
+            var ref_out = ctx.enqueue_create_buffer[.float32](t * CONV_DIM)
+            var ref_slot_h = ctx.enqueue_create_host_buffer[.uint32](1)
+            var ref_offsets_h = ctx.enqueue_create_host_buffer[.uint32](2)
+            ref_slot_h[0] = 0
+            ref_offsets_h[0] = 0
+            ref_offsets_h[1] = UInt32(t)
+            ctx.enqueue_copy(ref_slot, ref_slot_h)
+            ctx.enqueue_copy(ref_offsets, ref_offsets_h)
+            var ref_qkv_h = ctx.enqueue_create_host_buffer[.float32](
+                t * CONV_DIM
+            )
+            for i in range(t * CONV_DIM):
+                ref_qkv_h[i] = qkv_h[row_start * CONV_DIM + i]
+            ctx.enqueue_copy(ref_qkv, ref_qkv_h)
+            var init_h = ctx.enqueue_create_host_buffer[.float32](slot_elems)
+            for i in range(slot_elems):
+                init_h[i] = pool_h[b * slot_elems + i]
+            ctx.enqueue_copy(ref_pool, init_h)
+            ctx.synchronize()
+            _launch_checkpoint_conv[False, CONV_DIM](
+                ctx,
+                ref_qkv,
+                weight,
+                ref_pool,
+                ref_slot,
+                ref_offsets,
+                ref_out,
+                ck_rows,
+                ck_tokens,
+                ck_slots,
+                t,
+                1,
+                1,
+                tokens_per_block,
+            )
+            var ref_pool_h = ctx.enqueue_create_host_buffer[.float32](
+                slot_elems
+            )
+            ctx.enqueue_copy(ref_pool_h, ref_pool)
+            ctx.synchronize()
+            var off = (batch + b * ck_slots + c) * slot_elems
+            for i in range(slot_elems):
+                assert_equal(
+                    pool_ckpt_h[off + i],
+                    ref_pool_h[i],
+                    String("row ", b, " checkpoint at ", t, ", element ", i),
+                )
+        row_start += lens[b]
+
+
+def test_the_checkpoint_window_is_a_prefix_runs_window() raises:
+    """One slot: checkpoints before the window fills (t < 3), past it, and
+    none, in short rows the per-token walk and the full-tile path take."""
+    var lens: List[Int] = [2, 9, 6, 20, 1, 0]
+    for tpb in [1, 4, CONV1D_TOKENS_PER_BLOCK]:
+        _run_checkpoint_case(lens, [1, 5, 2, -1, -1, -1], tpb)
+        _run_checkpoint_case(lens, [-1, 8, 5, 17, -1, -1], tpb)
+
+
+def test_two_checkpoints_per_row_in_a_mixed_batch() raises:
+    """Two slots: rows with none, one and two checkpoints, of lengths 300
+    and 700 with checkpoints at 128 and 256, next to short rows."""
+    var lens: List[Int] = [300, 5, 700, 700, 40, 300]
+    var tokens: List[Int] = [128, 256, 1, 3, 128, -1, -1, -1, 2, 39, 256, -1]
+    for tpb in [4, CONV1D_TOKENS_PER_BLOCK]:
+        _run_checkpoint_case(lens, tokens, tpb)
+    _run_checkpoint_case(
+        [300, 700], [128, 256, 128, 256], CONV1D_TOKENS_PER_BLOCK
     )
 
 

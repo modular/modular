@@ -5,6 +5,8 @@ load("//plugins/dragonfly/bazel:qaic_device.bzl", "qaic_device_exec_properties")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["lib/Dragonfly/M_driver_dragonfly_symbols.inc"])
+
 cc_binary(
     name = "DragonflyPlugin.so",
     srcs = glob([
@@ -105,6 +107,7 @@ cc_test(
         "lib/Dragonfly/M_driver_dragonfly_profiling.h",
         "lib/Dragonfly/M_driver_dragonfly_qshmem.h",
         "lib/Dragonfly/M_driver_dragonfly_queue.h",
+        "lib/Dragonfly/M_driver_dragonfly_symbols.inc",
         "test/DragonflyPluginTest.cpp",
     ],
     # TODO(DRIV-836): `M_driver_function_load` hands the whole ELF to the QAIC

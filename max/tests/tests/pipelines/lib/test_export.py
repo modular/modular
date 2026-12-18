@@ -49,12 +49,14 @@ from max._artifact.engine_config import (
     EngineSamplingConfig,
     EngineSpeculativeConfig,
     EngineStepLimits,
+    EngineWatermarkConfig,
     SpecGraphFacts,
 )
 from max._artifact.export import (
     SupportsCompiledModules,
     _check_batch_context_window,
     _check_hisparse_offload,
+    _check_label_scoring,
     _compiling_stages_alongside,
     _prefill_context_parallel,
     _takes_mrope_positions,
@@ -78,6 +80,7 @@ from max._artifact.export import (
 )
 from max._artifact.kv_cache import (
     CacheDispatch,
+    CheckpointNone,
     ContextParallel,
     KVCacheLayout,
     KVCacheQuantization,
@@ -126,9 +129,11 @@ from max.nn.kv_cache import (
 from max.nn.legacy import Module
 from max.nn.legacy.graph_groups import Logits, MRoPEPositions, RaggedBatch
 from max.nn.legacy.transformer import DecoderOutputs
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines import lib as pipelines_lib
-from max.pipelines.architectures.gemma4.arch import gemma4_arch
+from max.pipelines.architectures.gemma4_modulev3.arch import (
+    gemma4_modulev3_arch,
+)
 from max.pipelines.architectures.llama3.arch import llama_arch
 from max.pipelines.context import SamplingParamsGenerationConfigDefaults
 from max.pipelines.lib import (
@@ -154,6 +159,7 @@ from max.pipelines.lib.module_registration import (
     DecoderBatchProcessor,
     decoder_input_types,
 )
+from max.pipelines.lib.pipeline_stage import PipelineStage
 from max.pipelines.lib.pipeline_variants import (
     spec_decode_pipeline_model as spec_decode_module,
 )
@@ -162,10 +168,12 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _BatchProcessor,
     _DriverCall,
     _Inputs,
+    _Modules,
     _SpecDecodeModuleV3PipelineModel,
 )
 from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
+    scores_labels,
 )
 from max.pipelines.lib.shape_dispatch import StepLimits
 from max.pipelines.lib.weight_transform import (
@@ -480,22 +488,24 @@ def _export_helpers(
 
 
 def _export_helpers_for(
-    config: PipelineConfig, monkeypatch: pytest.MonkeyPatch
+    config: PipelineConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    out_dtypes: tuple[DType, ...] = (DType.int64, DType.int32, DType.int32),
 ) -> tuple[dict[str, CompiledCallable[..., object]], list[str]]:
     """Compiles the overlap helpers an export of ``config`` ships.
 
-    The spec decoder returns int32 next drafts over two attention caches
-    on two devices.
+    The spec decoder returns ``out_dtypes`` (by default int64 accepted
+    counts, int32 next tokens and int32 next drafts) over two attention
+    caches on two devices.
 
     Returns:
         The compiled helpers, keyed by role, and the name of each graph
         they hold.
     """
-    # A spec decoder that returns int32 next drafts and takes no positions.
     signature: tuple[list[object], tree.TreeDef] = ([], tree.flatten({})[1])
     # The fake stands in for a compiled callable the helpers only introspect.
     spec_decoder: CompiledCallable[..., object] = _fake(
-        out_layouts=[_fake(dtype=DType.int32)] * 3,
+        out_layouts=[_fake(dtype=dtype) for dtype in out_dtypes],
         graph_signature=lambda: signature,
     )
     kv_params = MagicMock(spec=MultiKVCacheParams)
@@ -533,9 +543,7 @@ def test_a_per_row_export_ships_the_scores_feed(
     plain, _ = _export_helpers(False, monkeypatch)
     role = HelperRole.OVERLAP_FEED.value
     assert scored_names == [
-        spec_realize_mixed_inplace_graph_name(
-            2, 2, DType.int32, draft_scores=True
-        )
+        spec_realize_mixed_inplace_graph_name(2, 2, draft_scores=True)
     ]
     assert len(scored[role].in_layouts) == len(plain[role].in_layouts) + 2
 
@@ -550,7 +558,31 @@ def test_a_non_per_row_export_keeps_today_s_feed(
     the boot refuses by name, breaking every re-exported non-per-row
     overlapped artifact, so only a per-row export scores."""
     _, names = _export_helpers(per_row_verify, monkeypatch)
-    assert names == [spec_realize_mixed_inplace_graph_name(2, 2, DType.int32)]
+    assert names == [spec_realize_mixed_inplace_graph_name(2, 2)]
+
+
+@pytest.mark.parametrize(
+    ("out_dtypes", "name"),
+    [
+        ((DType.int64, DType.int64, DType.int32), "next_tokens as int64"),
+        ((DType.int64, DType.int32, DType.int64), "next_draft_tokens as int64"),
+        ((DType.int32, DType.int32, DType.int32), "num_accepted as int32"),
+    ],
+)
+def test_a_spec_decoder_whose_outputs_the_feeds_cannot_read_is_refused(
+    out_dtypes: tuple[DType, ...],
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The export refuses the feed sources the engine's boot would refuse."""
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=SpeculativeConfig(
+            speculative_method="mtp", num_speculative_tokens=3
+        ),
+    )
+    with pytest.raises(ArtifactError, match=name):
+        _export_helpers_for(config, monkeypatch, out_dtypes)
 
 
 def test_a_sampled_export_ships_the_token_feed(
@@ -803,7 +835,11 @@ def _fake(**attrs: object) -> Any:
             {"do_sample": True, "temperature": 1.0, "top_p": 0.95},
             {},
             SamplingDefaults(
-                temperature=1.0, top_k=None, top_p=0.95, repetition_penalty=1.0
+                temperature=1.0,
+                top_k=None,
+                top_p=0.95,
+                repetition_penalty=1.0,
+                top_k_synthesized=False,
             ),
         ),
         # Gemma 4: no do_sample, each value applies.
@@ -811,15 +847,36 @@ def _fake(**attrs: object) -> Any:
             {"temperature": 1.0, "top_k": 64, "top_p": 0.95},
             {},
             SamplingDefaults(
-                temperature=1.0, top_k=64, top_p=0.95, repetition_penalty=1.0
+                temperature=1.0,
+                top_k=64,
+                top_p=0.95,
+                repetition_penalty=1.0,
+                top_k_synthesized=False,
             ),
         ),
-        # do_sample false is greedy whatever else the file sets.
+        # do_sample false is greedy whatever else the file sets, and records
+        # no top-k of its own, so a request that sets a temperature samples.
         (
             {"do_sample": False, "temperature": 0.6},
             {},
             SamplingDefaults(
-                temperature=0.0, top_k=1, top_p=1.0, repetition_penalty=1.0
+                temperature=0.0,
+                top_k=None,
+                top_p=1.0,
+                repetition_penalty=1.0,
+                top_k_synthesized=False,
+            ),
+        ),
+        # A published top-k survives the greedy default.
+        (
+            {"do_sample": False, "top_k": 20},
+            {},
+            SamplingDefaults(
+                temperature=0.0,
+                top_k=20,
+                top_p=1.0,
+                repetition_penalty=1.0,
+                top_k_synthesized=False,
             ),
         ),
         # A published repetition penalty carries through.
@@ -827,7 +884,11 @@ def _fake(**attrs: object) -> Any:
             {"repetition_penalty": 1.05},
             {},
             SamplingDefaults(
-                temperature=1.0, top_k=None, top_p=1.0, repetition_penalty=1.05
+                temperature=1.0,
+                top_k=None,
+                top_p=1.0,
+                repetition_penalty=1.05,
+                top_k_synthesized=False,
             ),
         ),
         # Nothing published: MAX's own defaults.
@@ -835,7 +896,11 @@ def _fake(**attrs: object) -> Any:
             {},
             {},
             SamplingDefaults(
-                temperature=1.0, top_k=None, top_p=1.0, repetition_penalty=1.0
+                temperature=1.0,
+                top_k=None,
+                top_p=1.0,
+                repetition_penalty=1.0,
+                top_k_synthesized=False,
             ),
         ),
         # A published minimum carries through.
@@ -848,6 +913,20 @@ def _fake(**attrs: object) -> Any:
                 top_p=1.0,
                 repetition_penalty=1.0,
                 min_new_tokens=4,
+                top_k_synthesized=False,
+            ),
+        ),
+        # An explicit --top-k 1 beside --temperature 0 is the operator's, and
+        # is recorded as not synthesized, so the engine keeps it.
+        (
+            {"do_sample": False},
+            {"temperature": 0.0, "top_k": 1},
+            SamplingDefaults(
+                temperature=0.0,
+                top_k=1,
+                top_p=1.0,
+                repetition_penalty=1.0,
+                top_k_synthesized=False,
             ),
         ),
         # The server's --temperature and --top-k override the checkpoint.
@@ -855,7 +934,11 @@ def _fake(**attrs: object) -> Any:
             {"temperature": 1.0, "top_k": 64},
             {"temperature": 0.3, "top_k": 8},
             SamplingDefaults(
-                temperature=0.3, top_k=8, top_p=1.0, repetition_penalty=1.0
+                temperature=0.3,
+                top_k=8,
+                top_p=1.0,
+                repetition_penalty=1.0,
+                top_k_synthesized=False,
             ),
         ),
     ],
@@ -1040,8 +1123,12 @@ def test_checkpoint_tokenizer_files_are_referenced_at_the_cached_commit(
 @pytest.mark.parametrize(
     ("arch", "repo_id", "family"),
     [
-        (gemma4_arch, "google/gemma-4-31B-it", ("gemma4", "thinking")),
-        (gemma4_arch, "google/gemma-4-E4B-it", ("gemma4", "nonthinking")),
+        (gemma4_modulev3_arch, "google/gemma-4-31B-it", ("gemma4", "thinking")),
+        (
+            gemma4_modulev3_arch,
+            "google/gemma-4-E4B-it",
+            ("gemma4", "nonthinking"),
+        ),
         (
             llama_arch,
             "meta-llama/Llama-3.1-8B-Instruct",
@@ -1056,12 +1143,12 @@ def test_checkpoint_tokenizer_files_are_referenced_at_the_cached_commit(
         ),
         (llama_arch, "mlabonne/Meta-Llama-3-120B-Instruct", None),
         (
-            gemma4_arch,
+            gemma4_modulev3_arch,
             "/hub/models--google--gemma-4-31B-it/snapshots/0e2b4e4b",
             ("gemma4", "thinking"),
         ),
         (
-            gemma4_arch,
+            gemma4_modulev3_arch,
             "/hub/models--google--gemma-4-E2B-it/snapshots/0e2b4e4b",
             ("gemma4", "nonthinking"),
         ),
@@ -1082,7 +1169,7 @@ def test_architecture_names_the_checkpoints_tokenizer_family(
         "beam_modulev3",
         "deepseekV41",
         "ergo_modulev3",
-        "gemma4",
+        "gemma4_modulev3",
         "glm5_1_modulev3",
         "inkling",
         "laguna",
@@ -1909,6 +1996,22 @@ def test_a_cli_export_records_its_inputs(
     assert json.loads(json.dumps(inputs)) == inputs
 
 
+def test_a_cli_export_forwards_and_records_the_served_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served = tmp_path / "converted"
+    served.mkdir()
+    run = _run_cli_export(
+        tmp_path / "pipeline",
+        monkeypatch,
+        ["--served-checkpoint", str(served)],
+    )
+    assert run.result.exit_code == 0, run.result.output
+    (export,) = run.exports
+    assert export["served_checkpoint"] == served
+    assert export["inputs"]["served_checkpoint"] == str(served.resolve())
+
+
 def test_a_hisparse_cli_export_records_the_offload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2477,15 +2580,16 @@ def test_engine_config_records_the_verify_facts() -> None:
         verify_takes_prefill_rows=True,
         verify_commits_long_rows=False,
         successor_replay=True,
+        watermark_profile="synthid_dual_key",
     )
-    speculative = pipeline_engine_config(
-        config, _PLAN, verify_facts=facts
-    ).speculative
+    engine = pipeline_engine_config(config, _PLAN, verify_facts=facts)
+    speculative = engine.speculative
     assert speculative is not None
     assert speculative.verify_takes_prefill_rows
     assert not speculative.verify_commits_long_rows
     assert speculative.successor_replay
     assert speculative.per_row_verify
+    assert engine.watermark == EngineWatermarkConfig(profile="synthid_dual_key")
 
 
 def test_engine_config_records_the_reversed_verify_facts() -> None:
@@ -2691,11 +2795,11 @@ def test_verify_facts_read_the_spec_pipeline_model() -> None:
     class _SpecModel(SpecDecodePipelineModel):
         export_synthetic_acceptance_length = 3.0
 
-        def __init__(self) -> None:
+        def __init__(self, watermark: bool = False) -> None:
             self.pipeline_config = _pipeline_config(
                 sampling=SamplingConfig.model_construct(),
                 speculative=SpeculativeConfig.model_construct(
-                    speculative_method="dspine"
+                    speculative_method="dspine", watermark=watermark
                 ),
             )
 
@@ -2774,6 +2878,14 @@ def test_verify_facts_read_the_spec_pipeline_model() -> None:
             synthetic_acceptance_length=3.0,
         )
     separate.assert_called_once_with("dspine")
+    # A watermarked export records the profile its target's adapter names.
+    watermarked = _SpecModel(watermark=True)
+    watermarked.__dict__["pairing"] = _fake(adapter_arch="target")
+    with patch.object(
+        spec_adapters, "watermark", return_value=_fake(profile="test")
+    ) as lookup:
+        assert watermarked.watermark_profile == "test"
+    lookup.assert_called_once_with("target", "dspine")
     # A pipeline whose model is not a fused spec-decode one has no facts.
     assert _verify_facts(_PlainPipeline()) is None
 
@@ -3095,6 +3207,7 @@ def test_kv_cache_records_every_cache_in_graph_order() -> None:
                 row_shape=(64, 3),
                 dtype=DType.bfloat16,
                 scratch=False,
+                checkpoint=CheckpointNone(),
             ),
         ),
         leaves=(
@@ -3106,6 +3219,7 @@ def test_kv_cache_records_every_cache_in_graph_order() -> None:
                 stride_alignment=None,
             ),
         ),
+        checkpoint_slots=0,
     )
 
 
@@ -3255,6 +3369,63 @@ def test_a_sparse_offload_latent_marks_only_its_value_leaf(
 def test_only_a_sparse_unsplit_latent_offloads(changes: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="offload pages to a host mirror"):
         _sparse_latent(sparse_offload=True, **changes)
+
+
+def _decider_export(
+    checkpoint: Path,
+    *,
+    speculative: SpeculativeConfig | None = None,
+    enable_variable_logits: bool = False,
+    pipeline_stage: PipelineStage | None = None,
+) -> PipelineConfig:
+    """An export's config for a checkpoint that ships decider_config.json."""
+    (checkpoint / "decider_config.json").write_text("{}")
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(
+            enable_variable_logits=enable_variable_logits
+        ),
+        speculative=speculative,
+        model_path=str(checkpoint),
+    )
+    # As the partition sets each stage's on its copy of the model config.
+    config.model._pipeline_stage = pipeline_stage
+    return config.model_copy(update={"artifact_export": True})
+
+
+def test_a_decider_export_records_a_label_scoring_sampler(
+    tmp_path: Path,
+) -> None:
+    config = _decider_export(tmp_path)
+    assert scores_labels(config)
+    _check_label_scoring(config)
+    engine = pipeline_engine_config(config, _PLAN, label_scores=True)
+    assert engine.sampling == EngineSamplingConfig(
+        needs_bitmask_constraints=False,
+        enable_variable_logits=False,
+        enable_penalties=False,
+        enable_min_tokens=False,
+        label_scores=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        {
+            "speculative": SpeculativeConfig.model_construct(
+                speculative_method="mtp"
+            )
+        },
+        {"pipeline_stage": PipelineStage(1, 2, range(2, 4))},
+        {"enable_variable_logits": True},
+    ],
+    ids=["speculative", "pipeline_stage", "variable_logits"],
+)
+def test_a_decider_export_without_a_last_logits_row_is_refused(
+    tmp_path: Path, refused: dict[str, Any]
+) -> None:
+    with pytest.raises(ArtifactError, match="pipeline stages or variable"):
+        _check_label_scoring(_decider_export(tmp_path, **refused))
 
 
 def _hisparse_config(hisparse_offload: bool) -> PipelineConfig:
@@ -3421,6 +3592,17 @@ def _traced_driver_call(
     return call
 
 
+def _traced_modules() -> _Modules:
+    return _Modules(
+        target=_fake(),
+        target_config=None,
+        draft=_fake(),
+        draft_config=None,
+        hidden_states=ReturnHiddenStates.NONE,
+        weights={},
+    )
+
+
 def _traced_spec_model(
     monkeypatch: pytest.MonkeyPatch, config: object
 ) -> _SpecDecodeModuleV3PipelineModel:
@@ -3476,7 +3658,7 @@ def test_a_traced_spec_graph_records_what_an_export_reads(
     model._batch_processor = batching
     module = _fake(driver_call=Mock(return_value=call))
 
-    modules = _fake(weights={}, target=_fake(), draft=_fake())
+    modules = _traced_modules()
     assert model._load_traced(Mock(), modules, module, trace) is engine_model
     assert options == [
         {"tile_based_fusion": True, "k_major_matmul_weights": False}
@@ -3500,7 +3682,7 @@ def test_a_traced_spec_graph_needs_named_inputs(
     model = _traced_spec_model(monkeypatch, _fake(input_spec=None))
     call = _traced_driver_call(None, signal_index=0)
     module = _fake(driver_call=Mock(return_value=call))
-    modules = _fake(weights={}, target=_fake(), draft=_fake())
+    modules = _traced_modules()
     with pytest.raises(ValueError, match="every input named by group"):
         model._load_traced(Mock(), modules, module, trace)
 
@@ -3667,6 +3849,81 @@ def test_weight_census_records_a_named_draft_of_its_own(tmp_path: Path) -> None:
         census = pipeline_weight_census(config, naming)
         assert census is not None
         assert list(census.checkpoints) == [CheckpointRole.TARGET]
+
+
+def test_weight_census_records_the_served_checkpoint_in_place_of_the_built_one(
+    tmp_path: Path,
+) -> None:
+    """The target census is the served checkpoint's, not the built one's.
+
+    A pipeline whose weights a converter renames, slices or splits offline is
+    built from the source checkpoint, but a serving engine loads the
+    converter's output, so the census must name the converted tensors.
+    """
+    (tmp_path / "source").mkdir()
+    (tmp_path / "converted").mkdir()
+    source = [
+        _safetensors(
+            tmp_path / "source" / "model.safetensors", {"w": ("BF16", [4, 2])}
+        )
+    ]
+    _safetensors(
+        tmp_path / "converted" / "model-0.safetensors",
+        {"w.shard0": ("F16", [2, 2])},
+    )
+    _safetensors(
+        tmp_path / "converted" / "model-1.safetensors",
+        {"w.shard1": ("F16", [2, 2])},
+    )
+    census = pipeline_weight_census(
+        _census_config(source),
+        _naming(CheckpointRole.TARGET),
+        tmp_path / "converted",
+    )
+    assert census is not None
+    assert census.checkpoints[CheckpointRole.TARGET].tensors == {
+        "w.shard0": TensorRecord("F16", (2, 2)),
+        "w.shard1": TensorRecord("F16", (2, 2)),
+    }
+
+
+def test_weight_census_keeps_a_drafter_in_the_built_files_unrecorded(
+    tmp_path: Path,
+) -> None:
+    """A served checkpoint doesn't make the built files' drafter its own."""
+    (tmp_path / "converted").mkdir()
+    target = [_safetensors(tmp_path / "t.safetensors", {"w": ("BF16", [4])})]
+    _safetensors(
+        tmp_path / "converted" / "model.safetensors", {"v": ("F16", [4])}
+    )
+    census = pipeline_weight_census(
+        _census_config(target, target),
+        _naming(CheckpointRole.TARGET, CheckpointRole.DRAFT),
+        tmp_path / "converted",
+    )
+    assert census is not None
+    assert list(census.checkpoints) == [CheckpointRole.TARGET]
+
+
+def test_weight_census_refuses_a_served_checkpoint_it_cannot_record(
+    tmp_path: Path,
+) -> None:
+    """A served checkpoint is refused when no entry names the target, or
+    when it holds no safetensors file, rather than silently ignored."""
+    target = [_safetensors(tmp_path / "t.safetensors", {"w": ("BF16", [4])})]
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(ArtifactError, match="no weight entry names the target"):
+        pipeline_weight_census(
+            _census_config(target),
+            _naming(CheckpointRole.DRAFT),
+            tmp_path / "empty",
+        )
+    with pytest.raises(ArtifactError, match="holds no safetensors file"):
+        pipeline_weight_census(
+            _census_config(target),
+            _naming(CheckpointRole.TARGET),
+            tmp_path / "empty",
+        )
 
 
 def test_weight_census_skips_a_checkpoint_that_is_not_safetensors(

@@ -3426,6 +3426,88 @@ comptime _KernelArgTypes[
 view per operand in `in_space`, as the kernel sees them."""
 
 
+comptime _Rank2Layout[
+    LayoutType: TensorLayout, rows: Int
+]: TensorLayout = type_of(
+    Layout(
+        Coord(Idx[rows], Idx[LayoutType.static_shape[0] // rows]),
+        Coord(
+            Idx[
+                LayoutType.static_stride[0]
+                * (LayoutType.static_shape[0] // rows)
+            ],
+            Idx[LayoutType.static_stride[0]],
+        ),
+    )
+) if LayoutType.flat_rank == 1 else LayoutType
+"""The rank-2 layout through which the tile loop reads a view of layout
+`LayoutType`: a rank-1 view of `N` elements with stride `s` as
+`[rows, N / rows]` with strides `[s * N / rows, s]`, and a rank-2 view as it
+is. Other ranks pass through, and `foreach_fusion_tile` rejects them."""
+
+
+def _rank1_rows[
+    Plugin: LayoutPluginHooks, LayoutType: TensorLayout, elem_bytes: Int
+]() -> Int:
+    """The `rows` of `_Rank2Layout` for an output of layout `LayoutType`.
+
+    For a rank-1 output of `N` elements, `rows` is the tile height that
+    `Plugin` picks for the column `[N, 1]` (see
+    `LayoutPluginHooks.tile_shape`). A tile of `[rows, N / rows]` can then
+    use that full height and the plugin's full width. A tile of the column
+    is one element wide. For an output of another rank, `rows` is 1, and
+    `_Rank2Layout` does not use it.
+    """
+    comptime if LayoutType.flat_rank == 1:
+        comptime assert (
+            LayoutType.all_dims_known
+        ), "a rank-1 view needs a static layout"
+        return Plugin.tile_shape[
+            type_of(row_major[LayoutType.static_shape[0], 1]()), elem_bytes
+        ]()[0]
+    else:
+        return 1
+
+
+@always_inline
+def _tile_view[
+    dtype: DType,
+    LayoutType: TensorLayout,
+    address_space: AddressSpace,
+    rows: Int,
+](
+    view: TileTensor[
+        dtype,
+        LayoutType,
+        _,
+        Engine=DeviceTensorEngine[LayoutType, DeviceGlobalAddressSpace],
+        address_space=address_space,
+    ]
+) -> type_of(view).ViewType[_Rank2Layout[LayoutType, rows]]:
+    """Returns `view` through `_Rank2Layout`: a rank-1 view of `N` elements
+    with stride `s` as `[rows, N / rows]` with strides `[s * N / rows, s]`,
+    and any other view as it is."""
+    # The compiler does not reduce `_Rank2Layout` in generic code, so each
+    # branch rebinds to `View`. The types are equal at instantiation.
+    comptime View = type_of(view).ViewType[_Rank2Layout[LayoutType, rows]]
+    comptime if LayoutType.flat_rank == 1:
+        comptime size = LayoutType.static_shape[0]
+        comptime stride = LayoutType.static_stride[0]
+        comptime assert (
+            LayoutType.all_dims_known and size % rows == 0
+        ), "a rank-1 view needs a static layout that `rows` divides"
+        return rebind[View](
+            view.reshape(
+                Layout(
+                    Coord(Idx[rows], Idx[size // rows]),
+                    Coord(Idx[stride * (size // rows)], Idx[stride]),
+                )
+            )
+        )
+    else:
+        return rebind[View](view)
+
+
 def _tile_compute_kernel[
     Plugin: LayoutPluginHooks,
     compute: TileCompute,
@@ -3435,6 +3517,7 @@ def _tile_compute_kernel[
     scratch_dtypes: ParameterList[T=DType, ...],
     result_slot: Int,
     tile_shape: Tuple[Int, Int],
+    rank1_rows: Int,
     ArgTypes: TypeList[Trait=AnyType, ...],
 ](*args: *ArgTypes):
     """The kernel of `foreach_fusion_tile`.
@@ -3453,6 +3536,7 @@ def _tile_compute_kernel[
         scratch_dtypes: The dtype of each scratch tile `compute` needs.
         result_slot: The slot that holds the result after `compute`.
         tile_shape: The `(rows, cols)` shape of one output tile.
+        rank1_rows: The `rows` of `_Rank2Layout`, from `_rank1_rows`.
         ArgTypes: The kernel's argument types.
 
     Args:
@@ -3518,11 +3602,20 @@ def _tile_compute_kernel[
             comptime stage_dtype = _slot_dtype[
                 dtype, HostOps, scratch_dtypes, operand_index + 1
             ]
-            var operand = rebind[
-                _DeviceTile[
-                    HostOp._dtype, HostOp._LayoutType, Load.src_address_space
-                ]
-            ](args[operand_index + 1])
+            var operand = _tile_view[
+                HostOp._dtype,
+                HostOp._LayoutType,
+                Load.src_address_space,
+                rank1_rows,
+            ](
+                rebind[
+                    _DeviceTile[
+                        HostOp._dtype,
+                        HostOp._LayoutType,
+                        Load.src_address_space,
+                    ]
+                ](args[operand_index + 1])
+            )
             var load = Load()
             load.copy(
                 rebind[_StageTile[Plugin, stage_dtype, space, stage]](
@@ -3539,9 +3632,13 @@ def _tile_compute_kernel[
         ]()[]
         var dst = TileTensor(dst_owner)
         compute(idx, dst, Tuple[*StagedTypes](init_with=staged_at))
-        var out = rebind[
-            _DeviceTile[dtype, OutLayout, Store.dst_address_space]
-        ](args[0])
+        var out = _tile_view[
+            dtype, OutLayout, Store.dst_address_space, rank1_rows
+        ](
+            rebind[_DeviceTile[dtype, OutLayout, Store.dst_address_space]](
+                args[0]
+            )
+        )
         var store = Store()
         # The stage that holds the result, in the output's dtype.
         var result = rebind[
@@ -3553,7 +3650,9 @@ def _tile_compute_kernel[
             ](staged_at[result_slot - 1]())
         store.copy(out.tile[tile_rows, tile_cols](idx), result)
 
-    Plugin.iterate_tiles[OutLayout, tile_shape](compute_tile)
+    Plugin.iterate_tiles[_Rank2Layout[OutLayout, rank1_rows], tile_shape](
+        compute_tile
+    )
 
 
 @register_internal("mogg.call.foreach.tile")
@@ -3576,6 +3675,11 @@ def foreach_fusion_tile[
     """Runs a standalone tile fusion: stages one tile of each operand, calls
     `compute`, and stores the result into the output.
 
+    The target's layout plugin gives the tile shape, the launch, the walk over
+    the tiles, the stages and the copiers. The kernel reads a rank-1 view of
+    `N` elements as `[R, N / R]`, where `R` is the tile height that the plugin
+    picks for the column `[N, 1]` (see `_rank1_rows`).
+
     Parameters:
         ctx_target: The compilation target of `ctx` (inferred).
         dtype: The output's dtype (inferred).
@@ -3594,24 +3698,32 @@ def foreach_fusion_tile[
         ctx: The call context (forward this from the custom operation).
 
     Constraints:
-        Requires a GPU target and a rank-2 output whose shape divides evenly
-        into the layout plugin's `tile_shape`.
+        Requires an accelerator target and a rank-1 or rank-2 output. The
+        layout plugin's `tile_shape` must divide the output's rank-2 view
+        evenly. A rank-1 view must be static. The plugin can require more,
+        for example static shapes.
     """
-    comptime Plugin = LayoutPluginForTarget[ctx_target._mlir_value]
-    comptime tile_shape = Plugin.tile_shape[
-        OutLayout, _widest_bytes[dtype, Ops, scratch_dtypes]()
-    ]()
     comptime assert (
         ctx.target.is_accelerator()
-    ), "foreach_fusion_tile currently supports GPU targets only"
+    ), "foreach_fusion_tile supports accelerator targets only"
+    comptime Plugin = LayoutPluginForTarget[ctx_target._mlir_value]
+    comptime elem_bytes = _widest_bytes[dtype, Ops, scratch_dtypes]()
+    comptime rank1_rows = _rank1_rows[Plugin, OutLayout, elem_bytes]()
+    comptime TileLayout = _Rank2Layout[OutLayout, rank1_rows]
     comptime assert (
-        OutLayout.rank == 2
-    ), "foreach_fusion_tile currently supports rank-2 outputs only"
-
+        TileLayout.rank == 2
+    ), "foreach_fusion_tile supports rank-1 and rank-2 views only"
+    comptime tile_shape = Plugin.tile_shape[TileLayout, elem_bytes]()
     comptime tile_rows = tile_shape[0]
     comptime tile_cols = tile_shape[1]
-    var rows = Int(output.dim[0]())
-    var cols = Int(output.dim[1]())
+    var rows: Int
+    var cols: Int
+    comptime if OutLayout.rank == 2:
+        rows = Int(output.dim[0]())
+        cols = Int(output.dim[1]())
+    else:
+        rows = TileLayout.static_shape[0]
+        cols = TileLayout.static_shape[1]
     debug_assert(
         rows % tile_rows == 0 and cols % tile_cols == 0,
         "foreach_fusion_tile requires tile-divisible shapes",
@@ -3627,6 +3739,7 @@ def foreach_fusion_tile[
             scratch_dtypes,
             result_slot,
             tile_shape,
+            rank1_rows,
             _KernelArgTypes[
                 dtype,
                 OutLayout,

@@ -180,6 +180,25 @@ M_driver_status_t M_driver_context::hostUnregister(M_driver_memory_t memory) {
   return M_DRIVER_STATUS_SUCCESS;
 }
 
+M_driver_status_t
+M_driver_context::bytesToAllocationEnd(M_driver_memory_t memory,
+                                       uint64_t offset, uint64_t *bytes) {
+  if (memory->registeredHost || memory->hostAccessible)
+    return M_DRIVER_STATUS_INVALID_ARG;
+  M_driver_device &dev = getDevice();
+  if (auto preamble = dev.deviceMethodPreamble(); !preamble)
+    return preamble.error();
+  const uintptr_t address = reinterpret_cast<uintptr_t>(memory->ptr) + offset;
+  hipDeviceptr_t base = nullptr;
+  size_t size = 0;
+  if (hipError_t r = dev.getDriver().hip().hipMemGetAddressRange(
+          &base, &size, reinterpret_cast<hipDeviceptr_t>(address));
+      r != hipSuccess)
+    return hipErrorStatus(&dev.getDriver(), r, "hipMemGetAddressRange");
+  *bytes = reinterpret_cast<uintptr_t>(base) + size - address;
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
 M_driver_status_t M_driver_context::freePinned(M_driver_memory_t memory) {
   if (memory == nullptr)
     return M_DRIVER_STATUS_SUCCESS;

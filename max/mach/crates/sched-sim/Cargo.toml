@@ -1,0 +1,41 @@
+[package]
+name = "sched-sim"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+autotests = false
+publish = false
+description = "Single-node scheduler simulator: replays a trace through the real engine loop, engine-sched Scheduler and engine-kv pool in virtual time, with a step-time model in place of the device."
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+engine-core = { path = "../engine-core" }
+# The engine's own loop, which the simulator steps in virtual time.
+engine-driver = { path = "../engine-driver" }
+# The host tier's served leaves and default disk level, as the engine reads
+# them; the simulator keeps its own byte-moving store.
+engine-host-tier = { path = "../engine-host-tier" }
+engine-kv = { path = "../engine-kv" }
+engine-sched = { path = "../engine-sched" }
+serde.workspace = true
+serde_json.workspace = true
+smallvec = "1.13"
+
+[build-dependencies]
+engine-build-helper = { path = "../engine-build-helper" }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

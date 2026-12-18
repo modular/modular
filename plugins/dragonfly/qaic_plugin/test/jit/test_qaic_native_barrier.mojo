@@ -47,13 +47,11 @@ from qaic_max.host.qaic import (
     qaic_release_jit_function,
 )
 
-from qaic_std.sync import (
+from qaic_max.sync import (
     sync_hmx_and_dma_threads,
     sync_hvx_and_dma_threads,
     sync_hvx_and_hmx_threads,
     sync_hvx_threads,
-)
-from qaic_max.sync import (
     sync_hmx_and_dma_threads_across_nsps,
     sync_hvx_and_dma_threads_across_nsps,
     sync_hvx_and_hmx_threads_across_nsps,
@@ -61,7 +59,7 @@ from qaic_max.sync import (
     sync_threads,
     sync_threads_across_nsps,
 )
-from qaic_std.target import (
+from qaic_max.target import (
     hmx_and_dma_mask,
     hvx_and_dma_mask,
     hvx_and_hmx_mask,
@@ -69,8 +67,10 @@ from qaic_std.target import (
     is_aic100,
     npu_core_idx,
     npu_thread_idx,
+    compile_info_npu,
+    num_threads,
+    thread_mask,
 )
-from qaic_max.target import compile_info_npu, num_threads, thread_mask
 
 
 # ===-----------------------------------------------------------------------===#

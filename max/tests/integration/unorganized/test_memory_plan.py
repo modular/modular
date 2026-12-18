@@ -25,7 +25,7 @@ import pytest
 from max.driver import Device, DeviceSpec
 from max.dtype import DType
 from max.nn.legacy.comm import MulticastPool
-from max.pipelines.lib import memory_ledger
+from max.pipelines.lib import memory_ledger, memory_plan
 from max.pipelines.lib.memory_plan import FreeMemory, MemoryPlan
 from max.pipelines.lib.vision_encoder_cache import VisionCachePlan
 from test_common.mocks import DummyPipelineConfig
@@ -572,6 +572,15 @@ def test_size_kv_cache__the_capped_cache_must_hold_one_chunk(
     ):
         memory_ledger.size_kv_cache(pipeline, plan)
     load.assert_not_called()
+
+
+def test_default_batch_size__batches_on_the_host_too() -> None:
+    host = MagicMock(is_host=True)
+    gpu = MagicMock(is_host=False)
+    assert memory_plan._default_batch_size(True, [host]) == 64
+    assert memory_plan._default_batch_size(True, [gpu]) == 512
+    assert memory_plan._default_batch_size(False, [host]) == 1
+    assert memory_plan._default_batch_size(False, [gpu]) == 1
 
 
 def test_size_kv_cache__halves_an_unset_batch_after_an_oom(

@@ -21,7 +21,6 @@
 
 #include "HexagonBackend.h"
 
-#include "Mojo/Compiler/Compiler.h"
 #include "Mojo/Compiler/Target/TargetBackend.h"
 #include "Mojo/ToolCommon/HexagonTarget.h"
 
@@ -95,9 +94,10 @@ public:
 };
 
 } // namespace
-} // namespace M::KGEN
 
-const M::KGEN::TargetBackend *M_KGEN_getTargetBackend() {
-  static const M::KGEN::HexagonBackend instance;
-  return &instance;
+const TargetBackend &getHexagonBackend() {
+  static const HexagonBackend backend;
+  return backend;
 }
+
+} // namespace M::KGEN

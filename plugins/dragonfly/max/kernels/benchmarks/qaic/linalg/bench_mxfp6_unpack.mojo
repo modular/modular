@@ -38,7 +38,7 @@ Variants (all bit-compared against the shipped kernel before any timing):
 """
 
 from std.math import align_up, exp2
-from std.memory import AddressSpace, bitcast
+from std.memory import bitcast
 from std.sys import inlined_assembly
 from std.utils import StaticTuple
 from std.utils.numerics import FPUtils
@@ -59,10 +59,10 @@ from builtin_kernels.qaic.mxfp6 import (
     swizzle_fp16_scales,
     unpack_vecs,
 )
-from qaic_std.dma import DMAOps
-from qaic_std.hmx import hmx_sync_hvx_and_dma_threads
-from qaic_std.qshim import qshim_get_base_vtcm_addr
-from qaic_std.target import npu_thread_idx, HVX_VECTOR_SIZE
+from qaic_max.dma import DMAOps
+from qaic_max.hmx import hmx_sync_hvx_and_dma_threads
+from qaic_max.qshim import qshim_get_base_vtcm_addr
+from qaic_max.target import npu_thread_idx, HVX_VECTOR_SIZE
 
 comptime CHUNK_BYTES: Int = Int(MXFP6_NUM_BYTES_PER_CHUNK)
 comptime CHUNK_ELEMS: Int = Int(MXFP6_NUM_ELEMENTS_PER_CHUNK)

@@ -17,14 +17,13 @@ host-side helpers (CPU reference matmul, verification) used across all
 HMX matmul test variants.
 """
 
-from std.sys import exit
 
-from layout import Coord, Idx, TileTensor, row_major
+from layout import Coord, TileTensor, row_major
 from std.builtin.dtype import DType
 from linalg.matmul import matmul
 
-from qaic_std.target import npu_thread_idx
-from qaic_std.qshim import (
+from qaic_max.target import npu_thread_idx
+from qaic_max.qshim import (
     qshim_query,
     QSHIM_QUERY_HMX_THREAD_ID,
 )

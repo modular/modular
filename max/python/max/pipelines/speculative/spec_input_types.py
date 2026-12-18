@@ -46,6 +46,7 @@ from max.nn.legacy.graph_groups import (
     TokenBitmask,
     TPSignals,
     VisionMerge,
+    Watermark,
 )
 from max.tensor import Tensor
 from typing_extensions import TypeVar
@@ -178,6 +179,9 @@ class SpecDecodeInputTypeSpec:
     draft_query_len: int = 1
     """Query rows per request in a draft forward, unused block slots
     included."""
+    watermark: Watermark[TensorType | BufferType] | None = None
+    """The ``watermark`` group the graph declares, from the driver's
+    watermark; ``None`` for a graph without one."""
 
 
 def draft_probs_rows_name(replica: int) -> str:
@@ -276,6 +280,8 @@ class SpecDecodeGraphInputs(Generic[_T, _B, _V]):
     pinned_bitmask: _T | None = None
     wait_payload: _B | None = None
     device_bitmask_scratch: _B | None = None
+    watermark: Watermark[_V] | None = None
+    """The watermark's inputs, ``None`` unless the spec declared them."""
 
     vision_embeddings: list[_T] = field(default_factory=list)
     vision_scatter_indices: list[_T] = field(default_factory=list)
@@ -516,6 +522,7 @@ def declared_spec_decode_inputs(
         ),
         draft_scores=draft_scores,
         draft_score_coeffs=draft_score_coeffs,
+        watermark=spec.watermark,
         merged_rows=(
             TensorType(DType.uint8, shape=["merged_seq_len"], device=device)
             if spec.include_merged_rows_marker
@@ -696,9 +703,9 @@ def spec_decode_input_tree(
     leaves. The groups are [scratch], tokens, [vision], input_row_offsets,
     [host_input_row_offsets], return_n_logits, [data_parallel_splits],
     [signals], kv, [batch_context_lengths, ep], spec, [bitmask],
-    [batch_context_merged_rows], [ep] and [trailing], a bracketed group
-    gated by ``spec`` or, for ``scratch``,
-    by a model that declares workspace buffers. The expert-parallel inputs
+    [watermark], [batch_context_merged_rows], [ep] and [trailing], a
+    bracketed group gated by ``spec`` or, for ``scratch``, by a model that
+    declares workspace buffers. The expert-parallel inputs
     sit beside the distributed group, beside the KV tree when the spec sets
     ``ep_tail``, or after the tail for a target whose attention isn't
     data-parallel. ``inputs.leading`` stays outside the tree, ahead of it.
@@ -762,6 +769,13 @@ def spec_decode_input_tree(
     named["spec"] = tail
     if bitmask:
         named["bitmask"] = bitmask[0]
+    if spec.watermark is not None:
+        if inputs.watermark is None:
+            raise ValueError(
+                "the spec-decode signature takes a watermark, which these"
+                " inputs lack"
+            )
+        named["watermark"] = inputs.watermark
     if spec.include_merged_rows_marker:
         # The graph reads only the marker's extent, not its bytes.
         named["batch_context_merged_rows"] = BatchContext(
@@ -898,6 +912,7 @@ def decode_spec_decode_input_values(
             else None
         ),
         pinned_bitmask=(bitmask["pinned_bitmask"].tensor if bitmask else None),
+        watermark=named.get("watermark"),
         wait_payload=bitmask["wait_payload"].buffer if bitmask else None,
         device_bitmask_scratch=(
             bitmask["device_bitmask_scratch"].buffer if bitmask else None
@@ -936,6 +951,7 @@ def spec_decode_outputs(
     *,
     scores: bool = False,
     verify_lengths: bool = False,
+    watermark_states: int = 0,
 ) -> OrderedDict[str, SpecDecodeOutputs[_T]]:
     """Names a spec-decode driver's outputs, as a decoder names its groups.
 
@@ -947,12 +963,14 @@ def spec_decode_outputs(
             scores, not distributions.
         verify_lengths: The last output before the distributions is each
             row's verified draft count, from a per-row verify.
+        watermark_states: How many outputs at the end are a watermark's
+            state for the next step, one per replica that verifies.
 
     Returns:
         The outputs in one ``spec`` group, in the same order.
     """
     num_accepted, next_tokens, next_draft_tokens = outputs[:3]
-    extra = outputs[3:]
+    extra = outputs[3 : len(outputs) - watermark_states]
     named: SpecDecodeOutputs[_T] = SpecDecodeOutputs(
         num_accepted=num_accepted,
         next_tokens=next_tokens,
@@ -968,6 +986,8 @@ def spec_decode_outputs(
         named["next_draft_probs"] = (
             extra[0] if len(extra) == 1 else tuple(extra)
         )
+    if watermark_states:
+        named["next_watermark_state"] = tuple(outputs[-watermark_states:])
     return OrderedDict(spec=named)
 
 
@@ -1147,6 +1167,7 @@ class SpecDecodeGraphSignature:
             decoded.draft_scores,
             decoded.draft_score_coeffs,
         )
+        self._decoded_watermark = decoded.watermark
         return as_tensors(decoded) if takes_tensors else decoded
 
     def input_tree(

@@ -222,6 +222,19 @@ LogicalResult AllReduceSumOp::fold(FoldAdaptor adaptor,
 }
 
 //===----------------------------------------------------------------------===//
+// PureAllReduceSumOp
+//===----------------------------------------------------------------------===//
+LogicalResult PureAllReduceSumOp::fold(FoldAdaptor adaptor,
+                                       SmallVectorImpl<OpFoldResult> &results) {
+  if (getInputs().size() == 1 && getOutputs().size() == 1 &&
+      getInputs()[0].getType() == getOutputs()[0].getType()) {
+    results.push_back(getInputs()[0]);
+    return success();
+  }
+  return failure();
+}
+
+//===----------------------------------------------------------------------===//
 // BundledAllReduceSumOp
 //===----------------------------------------------------------------------===//
 LogicalResult
@@ -374,22 +387,16 @@ OpFoldResult AssertOp::fold(FoldAdaptor adaptor) {
 // An arg_max or arg_min over a length-1 axis is 0 everywhere:
 //   arg_max(x : [M, 1]) [axis = 1]  =>  static.broadcast_to(0 : [1]) : [M, 1]
 // Its reduced dimension stays 1, which a generated rowwise kernel can't
-// express as a per-row output. A static broadcast can't produce an unknown
-// (`?`) dimension, so those results keep the op.
+// express as a per-row output.
 template <typename Op>
 LogicalResult replaceUnitAxisArgExtremumWithZeros(Op op,
                                                   PatternRewriter &rewriter) {
   std::optional<int64_t> axis = op.getReductionAxis();
   TensorType inputTy = op.getInput().getType();
   TensorType resultTy = op.getResult().getType();
-  MOSH::ShapeAttr resultShape = resultTy.getShape();
   if (!axis || inputTy.getShape().getIntDim(*axis) != 1 ||
       !op.getOutputParamDecls().empty() ||
-      !resultTy.getElementType().isInteger() ||
-      llvm::any_of(llvm::seq<int64_t>(0, resultShape.getRank()),
-                   [&](int64_t dim) {
-                     return isa<KGEN::UnknownAttr>(resultShape[dim]);
-                   }))
+      !resultTy.getElementType().isInteger())
     return failure();
   Type elementType = resultTy.getElementType();
   SmallVector<uint8_t> zeroBytes(elementType.getIntOrFloatBitWidth() / 8, 0);
@@ -1283,7 +1290,7 @@ LogicalResult ReshapeOp::canonicalize(ReshapeOp op, PatternRewriter &rewriter) {
   TensorType resTy = op.getType();
 
   // TODO(#11269) Emit runtime checks.
-  // [] --> [?]
+  // [] --> [N]
   if (inputTy.getRank() == 0 && resTy.getRank() == 1) {
     auto inferredResTy =
         resTy.cloneWith(SmallVector<int64_t>({1}), resTy.getElementType());
@@ -1294,7 +1301,7 @@ LogicalResult ReshapeOp::canonicalize(ReshapeOp op, PatternRewriter &rewriter) {
     return success();
   }
 
-  // [?] --> []
+  // [N] --> []
   if (inputTy.getRank() == 1 && resTy.getRank() == 0) {
     auto inferredResTy =
         resTy.cloneWith(SmallVector<int64_t>({}), resTy.getElementType());
@@ -2220,8 +2227,8 @@ struct FoldNoOpPadLikeOp : public OpInterfaceRewritePattern<PadLike> {
       return failure();
     ArrayRef<int64_t> paddings = maybePaddings.value();
     // Rebind rather than forward: the output shape may be less refined than
-    // the input, e.g. fully dynamic from the frontends:
-    //     mo.pad(input, zeros, val) : ... -> tensor<[?, ?, ?], f32>
+    // the input, e.g. fresh output parameters declared by the frontend:
+    //     mo.pad<() -> A, B, C>(...) -> tensor<[A, B, C], f32>
     if (llvm::all_of(paddings, [](int64_t n) { return n == 0; })) {
       rewriter.replaceOpWithNewOp<RebindOp>(op, op.getType(), op.getInput(),
                                             op.getOutputParamDecls());

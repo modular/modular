@@ -201,22 +201,29 @@ def test_insert_builds_the_formats_quantizer(
 
 
 def test_export_configs_use_the_keys_the_loaders_read() -> None:
-    """MXFP8 nests ``ignore`` where the modelopt parser looks for it."""
+    """Each format records ``ignore`` and the per-module map."""
     ignored = ["model.layers.0.self_attn*"]
-    mxfp8 = checkpoint_quantization_config("mxfp8", ignored)
+    quantized = ["model.layers.0.mlp.down_proj"]
+    mxfp8 = checkpoint_quantization_config("mxfp8", ignored, quantized)
     assert mxfp8["quant_method"] == "modelopt"
-    section = mxfp8["quantization"]
-    assert isinstance(section, dict)
-    assert section["quant_algo"] == "MXFP8"
-    assert section["ignore"] == ignored
+    assert mxfp8["quant_algo"] == "MXFP8"
+    assert mxfp8["ignore"] == ignored
 
-    assert checkpoint_quantization_config("mxfp4", ignored) == {
-        "quant_method": "mxfp4"
+    assert checkpoint_quantization_config("mxfp4", ignored, quantized) == {
+        "quant_method": "mxfp4",
+        "ignore": ignored,
+        "quantized_layers": {
+            "model.layers.0.mlp.down_proj": {
+                "quant_algo": "MXFP4",
+                "group_size": 32,
+            }
+        },
     }
 
-    nvfp4 = checkpoint_quantization_config("nvfp4", ignored)
+    nvfp4 = checkpoint_quantization_config("nvfp4", ignored, quantized)
     assert nvfp4["quant_method"] == "modelopt"
     assert nvfp4["quant_algo"] == "NVFP4"
+    assert nvfp4["group_size"] == 16
     assert nvfp4["ignore"] == ignored
 
 
@@ -636,13 +643,12 @@ def test_export_metadata_comes_from_the_model_repo(tmp_path: Path) -> None:
     )
     dest = tmp_path / "out"
     dest.mkdir()
-    _write_checkpoint_metadata(
-        model, dest, checkpoint_quantization_config("mxfp4", [])
-    )
+    quantization_config = checkpoint_quantization_config("mxfp4", [])
+    _write_checkpoint_metadata(model, dest, quantization_config)
 
     config = json.loads((dest / "config.json").read_text())
     assert config["model_type"] == "test"
-    assert config["quantization_config"] == {"quant_method": "mxfp4"}
+    assert config["quantization_config"] == quantization_config
     assert (dest / "tokenizer_config.json").is_file()
 
 

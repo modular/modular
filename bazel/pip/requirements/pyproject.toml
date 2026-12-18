@@ -67,7 +67,7 @@ dependencies = [
   "pydantic-settings>=2.5.2", # >=2.5.2 required by mcp>=1.30.0
   "pygame-ce",
   "pygments",
-  "pytest-asyncio==0.23.7",
+  "pytest-asyncio==0.26.0",
   "pytest-benchmark",
   "pytest-mock",
   "pytest>=7.2",
@@ -103,6 +103,7 @@ dependencies = [
   "typing-extensions",
   "uvloop>=0.21.0",
   "uvicorn",
+  "valkey==6.1.1",  # 6.2 needs Python 3.11; one version for all groups
   "weasyprint>=70.0",
   "wheel",
   "z3-solver", # SMT solver for kernel synchronization checks

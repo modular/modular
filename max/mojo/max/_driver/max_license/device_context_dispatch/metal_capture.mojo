@@ -17,9 +17,12 @@ extension, as `use_legacy_backend` selects.
 """
 
 from .device_context import DeviceContext, use_legacy_backend
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsDevicePrintV1,
-    SupportsTraceCaptureV1,
+from max._driver.max_license.hal.extensions.device_print import (
+    RawPluginDevicePrint,
+)
+from max._driver.max_license.hal.extensions.traits import extension
+from max._driver.max_license.hal.extensions.trace_capture import (
+    RawPluginTraceCapture,
 )
 from max._driver.max_license.hal.status import STATUS_UNSUPPORTED
 from max.gpu.host._legacy._metal_capture import (
@@ -49,12 +52,14 @@ def _start_metal_trace_capture(ctx: DeviceContext, path: String) raises:
         if ctx.api() != "metal":
             raise Error("Metal capture needs a Metal device context")
         comptime Ext = type_of(ctx._impl._context[].extensions())
-        comptime if conforms_to(Ext, SupportsTraceCaptureV1):
+        comptime if Ext.has[RawPluginTraceCapture]():
             # Metal captures only command buffers created after the start, so
             # drain earlier work rather than let it straddle the boundary.
             ctx.synchronize()
             try:
-                ctx._impl._context[].extensions().start_trace_capture(
+                extension[RawPluginTraceCapture](
+                    ctx._impl._context[].extensions()
+                ).start_capture(
                     ctx._impl._context[].raw_driver()[],
                     ctx._impl._context[].handle(),
                     path,
@@ -88,11 +93,13 @@ def _end_metal_trace_capture(ctx: DeviceContext) raises:
         if ctx.api() != "metal":
             raise Error("Metal capture needs a Metal device context")
         comptime Ext = type_of(ctx._impl._context[].extensions())
-        comptime if conforms_to(Ext, SupportsTraceCaptureV1):
+        comptime if Ext.has[RawPluginTraceCapture]():
             # Committed work still running at the stop would truncate the
             # trace.
             ctx.synchronize()
-            ctx._impl._context[].extensions().stop_trace_capture(
+            extension[RawPluginTraceCapture](
+                ctx._impl._context[].extensions()
+            ).stop_capture(
                 ctx._impl._context[].raw_driver()[],
                 ctx._impl._context[].handle(),
             )
@@ -126,8 +133,10 @@ def _set_metal_gpu_print_enabled(ctx: DeviceContext, enabled: Bool) raises:
         if ctx.api() != "metal":
             raise Error("Metal GPU print control needs a Metal device context")
         comptime Ext = type_of(ctx._impl._context[].extensions())
-        comptime if conforms_to(Ext, SupportsDevicePrintV1):
-            ctx._impl._context[].extensions().set_device_print_enabled(
+        comptime if Ext.has[RawPluginDevicePrint]():
+            extension[RawPluginDevicePrint](
+                ctx._impl._context[].extensions()
+            ).set_enabled(
                 ctx._impl._context[].raw_driver()[],
                 ctx._impl._context[].handle(),
                 enabled,

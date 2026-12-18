@@ -48,8 +48,8 @@ kgen.func @address_minus_one() -> !kgen.scalar<address> {
 
 // CHECK-LABEL: @store_to_mem
 kgen.func @store_to_mem() -> !kgen.pointer<index> {
-  // CHECK-NEXT: %[[ALLOCA:.*]] = alloca i64, i64 1, align 4
-  // CHECK-NEXT: store i64 42, ptr %1, align 4
+  // CHECK-NEXT: %[[ALLOCA:.*]] = alloca i64, i64 1, align 8
+  // CHECK-NEXT: store i64 42, ptr %[[ALLOCA]], align 8
   // CHECK-NEXT: ret ptr %[[ALLOCA]]
   %0 = kgen.param.constant: pointer<index> = <store_to_mem(42)>
   hlcf.return %0 : !kgen.pointer<index>

@@ -60,7 +60,6 @@ from std.bit import (
     count_trailing_zeros,
     pop_count,
 )
-from std.collections.optional import OptionalReg
 from std.math import align_down, align_up, ceildiv
 from std.memory import bitcast
 from std.sys import size_of
@@ -68,7 +67,7 @@ from std.sys._assembly import inlined_assembly
 from std.sys.info import _is_sm_100x_or_newer
 
 from std.atomic import Atomic, Ordering
-from shmem.ep_comm import BLOCK_SCOPE
+from max.gpu.sync import BLOCK_SCOPE
 
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
@@ -140,8 +139,8 @@ comptime _CTOPK_BINS: Int = 1 << _CTOPK_HIST_BITS
 # occupancy.
 comptime _CTOPK_SMEM_OPTIN: Int = (
     min(
-        H100.shared_memory_per_multiprocessor,
-        B200.shared_memory_per_multiprocessor,
+        H100.gpu_info().shared_memory_per_multiprocessor,
+        B200.gpu_info().shared_memory_per_multiprocessor,
     )
     - 1024
 )
@@ -2737,7 +2736,7 @@ def topk_cluster_split[
         # the block needs only that path's shared memory. Outside a cluster
         # launch every CTA is rank 0 of its own.
         var ranks = CS
-        var cluster = OptionalReg[Dim](Dim(1, CS, 1))
+        var cluster = Optional[Dim](Dim(1, CS, 1))
         var smem_bytes = _ctopk_smem_bytes[in_dtype, CS]()
         if N <= _ctopk_solo_cap[in_dtype, CS]():
             ranks = 1

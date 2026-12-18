@@ -13,7 +13,7 @@
 # Dragonfly Fused FFN MoE Mega Kernel IO
 
 from std.math import ceildiv
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     QShim2DUdmaDescAttrs,
     QShimUdmaDescCommonAttrs,
     qshim_2d_udma_submit,
@@ -23,7 +23,7 @@ from qaic_std.qshim import (
 )
 
 from qaic_max.sync import sync_threads
-from qaic_std.target import dma_thread_id
+from qaic_max.target import dma_thread_id
 
 from .ffn_vector import (
     FFN_CHUNK_ROWS,
@@ -32,7 +32,7 @@ from .ffn_vector import (
     _ffn_crouton_to_rm_hvx,
 )
 from ..matmul.epilogue import matmul_no_epilogue
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from ..matmul.matmul_universal_impl import (
     _dma_a_tile_generic,
     _dma_b,
@@ -298,6 +298,7 @@ def _ffn_issue_bgu[
     B_MXFP6: Bool = False,
     B_MXFP4: Bool = False,
     B_MXFP8: Bool = False,
+    INTERLEAVED: Bool = False,
 ](
     thread_id: UInt32,
     Wgu: ImmPointer[UInt8, _],
@@ -317,11 +318,42 @@ def _ffn_issue_bgu[
     Both land in one zone, gate at `+0` and up one tile further in. The up
     leg is the same tile of a base shifted past the gate rows, so a narrow
     `NC1` indexes it with the same `n1` the gate uses.
+
+    With `INTERLEAVED`, gate row `j` is the expert's row `2j` and up row `j`
+    is row `2j + 1`. Each leg then reads every other row, and both still land
+    as the `[gate | up]` zone the rest of the body expects.
     """
     var n_real = leg if B_MXFP6 else moe_dim
     if n1 * NC1 >= n_real:
         h_g = 0
         h_u = 0
+        return
+    comptime if INTERLEAVED:
+        comptime assert not B_MXFP6, "interleaved gate/up rows are fp16 only"
+        var row0 = n1 * NC1
+        var height = min(NC1, moe_dim - row0)
+        var kc_valid = max(min(KC1, hidden - k * KC1), 0)
+        var gate_src = Wgu.unsafe_offset((2 * row0 * hidden + k * KC1) * 2)
+        h_g = DMAOps.submit_2d(
+            thread_id,
+            gate_src,
+            dst,
+            UInt32(height),
+            UInt32(kc_valid * 2),
+            UInt32(KC1 * 2),
+            UInt32(2 * hidden * 2),
+            0,
+        )
+        h_u = DMAOps.submit_2d(
+            thread_id,
+            gate_src.unsafe_offset(hidden * 2),
+            dst.unsafe_offset(NC1 * KC1 * 2),
+            UInt32(height),
+            UInt32(kc_valid * 2),
+            UInt32(KC1 * 2),
+            UInt32(2 * hidden * 2),
+            0,
+        )
         return
     var up_src_off: Int
     var up_dst_off: Int

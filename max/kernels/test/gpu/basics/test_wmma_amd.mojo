@@ -273,7 +273,7 @@ def main() raises:
     with DeviceContext() as ctx:
         run_mma[.float32, 16, 16, 4](ctx)
 
-        comptime if ctx.default_device_info == MI455X:
+        comptime if ctx.default_device_info == MI455X.gpu_info():
             run_mma[.float16, 16, 16, 32](ctx)
             run_mma[.float16, 16, 16, 32, out_dtype=.float16](ctx)
 

@@ -126,7 +126,13 @@ SHARED_FFN_SIDE_STREAM_ENV = "MAX_DSV41_SHARED_FFN_SIDE_STREAM"
 
 
 def shared_ffn_side_stream_enabled() -> bool:
-    """Whether the trunk's shared expert runs on a side device stream."""
+    """Whether the trunk's expert-parallel shared expert runs on a side stream.
+
+    Off by default: the shared FFN runs inline. With
+    ``MAX_DSV41_SHARED_FFN_SIDE_STREAM=1`` it forks before the gate and
+    overlaps the gate, dispatch, routed FFN and combine. The fork has not
+    been measured on the unfused expert-parallel path, so it stays opt-in.
+    """
     return _env_switch(SHARED_FFN_SIDE_STREAM_ENV, default=False)
 
 

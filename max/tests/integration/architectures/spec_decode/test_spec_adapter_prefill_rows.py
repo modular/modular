@@ -52,6 +52,7 @@ PREFILL_ROW_PAIRS = {
     ("MiMoV2ForCausalLM", "dflash"),
     ("LagunaForCausalLM_ModuleV3", "dflash"),
     ("HYV4VLForConditionalGeneration_ModuleV3", "dfly"),
+    ("HYV4FlashForConditionalGeneration_ModuleV3", "dfly"),
     ("LlamaForCausalLM", "eagle"),
     ("KimiK25ForConditionalGeneration", "dflash"),
     ("InklingForConditionalGeneration", "mtp"),
@@ -113,9 +114,6 @@ def test_the_declared_pairings_replay_a_successor() -> None:
 def test_the_engine_registry_pairs_all_declare_prefill_rows() -> None:
     """Every mixed-verify pairing the registry serves declares a prefill
     row."""
-    # The trunk adapter declares no fact at this base; MAX's layout-blind
-    # pairing flag is a separate divergence, tracked.
-    exempt = {("DeepseekV41ForCausalLM", "dspark")}
     register_all_models()
     for arch in PIPELINE_REGISTRY.all_architectures():
         if not arch.supports_spec_decode_mixed_batches:
@@ -128,8 +126,6 @@ def test_the_engine_registry_pairs_all_declare_prefill_rows() -> None:
             if method in proposers.BLOCK_METHODS
         }
         for method in methods:
-            if (arch.name, method) in exempt:
-                continue
             assert spec_adapters.verify_takes_prefill_rows(
                 arch.name, method, _target_config()
             ), (
@@ -180,15 +176,21 @@ def _registered_pairs() -> set[tuple[str, str]]:
     return pairs
 
 
-@pytest.mark.parametrize("dp", [1, 4])
-def test_the_data_parallel_degree_decides_prefill_rows(dp: int) -> None:
-    """Only the data-parallel (DEP) layout declares a prefill row."""
+@pytest.mark.parametrize("dp", [1, 4, 8])
+@pytest.mark.parametrize("method", ["dspark", "dfly"])
+def test_deepseek_v41_takes_prefill_rows_at_every_layout(
+    dp: int, method: str
+) -> None:
+    """Both of its methods commit a prompt row on the trunk verify."""
     config = SimpleNamespace(
         decode_context_parallel_degree=1, data_parallel_degree=dp
     )
-    assert spec_adapters.verify_takes_prefill_rows(
-        "DeepseekV41ForCausalLM", "dspark", config
-    ) is (dp > 1)
+    assert (
+        spec_adapters.verify_takes_prefill_rows(
+            "DeepseekV41ForCausalLM", method, config
+        )
+        is True
+    )
 
 
 @pytest.mark.parametrize("dp", [1, 4])
@@ -208,9 +210,9 @@ def test_a_glm_dcp_target_takes_prefill_rows(dcp: int, dp: int) -> None:
     [
         (8, -5.0, DType.float32, True, True),
         (4, -5.0, DType.float32, True, True),
-        (2, -5.0, DType.float32, True, False),
+        (2, -5.0, DType.float32, True, True),
         # Data parallelism: every head on one device.
-        (1, -5.0, DType.float32, True, False),
+        (1, -5.0, DType.float32, True, True),
         (8, -5.0, DType.float32, False, False),
         # The K-group verify, the only one with a mixed branch, serves the
         # bounded gate over a float32 pool only.
@@ -226,8 +228,8 @@ def test_glm_5_3_flash_takes_prefill_rows_where_the_sm100_prefill_runs(
     tcgen05: bool,
     takes: bool,
 ) -> None:
-    """Its KDA layers commit a prompt row on the SM100 prefill, which is built
-    for 8 and 16 heads a device: TP8 and TP4 of 64 heads, on tcgen05."""
+    """Its KDA layers commit a prompt row on the SM100 prefill at every head
+    count a device runs: TP8, TP4, TP2 and DP of 64 heads, on tcgen05."""
     monkeypatch.setattr(kimi_delta, "accelerator_api", lambda: "cuda")
     monkeypatch.setattr(kimi_delta, "has_blackwell_tcgen05", lambda: tcgen05)
     config = SimpleNamespace(

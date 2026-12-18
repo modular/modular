@@ -931,7 +931,7 @@ def conv2d_patch_dispatch[
     comptime assert filter.flat_rank == 4, "filter must be rank 4 (FCRS)"
     comptime assert output.flat_rank == 4, "output must be rank 4 (NHWC)"
     comptime if (
-        not (ctx.default_device_info == B200)
+        not (ctx.default_device_info == B200.gpu_info())
         or input.dtype != .float32
         or filter.dtype != .float32
         or output.dtype != .float32

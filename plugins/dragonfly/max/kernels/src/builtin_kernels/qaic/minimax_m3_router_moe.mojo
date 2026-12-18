@@ -46,7 +46,7 @@ from qaic_max._qaic_target_info import default_qaic_accelerator
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import (
+from qaic_max.target import (
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,

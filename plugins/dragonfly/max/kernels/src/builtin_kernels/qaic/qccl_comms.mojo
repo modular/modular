@@ -43,7 +43,7 @@ from qaic_max.host.qccl import (
 )
 from qaic_max.host.qaic import QAicDevice
 
-from qaic_std.target import is_aic200
+from qaic_max.target import is_aic200
 
 
 comptime _QCCL_MAX_RANKS: Int = 16 if is_aic200() else 8

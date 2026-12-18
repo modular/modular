@@ -398,16 +398,27 @@ def _unused_verify(batch: SequentialBatch) -> Verified[object]:
     raise NotImplementedError
 
 
-def test_sequential_driver_rechecks_per_row_acceptance() -> None:
+@pytest.mark.parametrize(
+    ("update", "error"),
+    [
+        (
+            {"per_row_verify": True, "synthetic_acceptance_rate": 1.0},
+            r"per_row_verify.*synthetic_acceptance_rate",
+        ),
+        (
+            {"watermark": True, "draft_proposal": "sampled"},
+            "watermark needs a block draft",
+        ),
+    ],
+)
+def test_sequential_driver_rechecks_acceptance(
+    update: dict[str, object], error: str
+) -> None:
     config = SpeculativeConfig(
         speculative_method="mtp",
         num_speculative_tokens=K,
-        synthetic_acceptance_rate=1.0,
-    )
-    config = config.model_copy(update={"per_row_verify": True})
-    with pytest.raises(
-        ValueError, match=r"per_row_verify.*synthetic_acceptance_rate"
-    ):
+    ).model_copy(update=update)
+    with pytest.raises(ValueError, match=error):
         SequentialDriver(
             _unused_verify,
             RecordingProposer(),

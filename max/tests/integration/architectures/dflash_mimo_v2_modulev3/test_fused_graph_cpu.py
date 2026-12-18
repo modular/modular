@@ -639,6 +639,6 @@ def test_the_flag_off_signature_declares_no_per_row_inputs(
     batch = Dim("batch_size")
     assert _graph_outputs(staged.graph) == {
         "spec.num_accepted": (DType.int64, (batch,)),
-        "spec.next_tokens": (DType.int64, (batch,)),
-        "spec.next_draft_tokens": (DType.int64, (batch, Dim(DRAFTS))),
+        "spec.next_tokens": (DType.int32, (batch,)),
+        "spec.next_draft_tokens": (DType.int32, (batch, Dim(DRAFTS))),
     }

@@ -1,0 +1,43 @@
+{
+  "notes": "Step times fitted from MACH_STEP_LOG on one B200, main at f06ba33ed04: engine-benchmark, bf16 KV, graph capture on, random prompts of 256 to 12,000 tokens, concurrency 1, 8 and 32. See max/mach/docs/sched-sim.md#validation.",
+  "artifact": "../testdata/artifacts/gemma-4-31B-it.json",
+  "artifact_patch": {
+    "engine_config": {
+      "max_length": 16384
+    }
+  },
+  "kv_pool_gib": 80.424,
+  "policy": {
+    "enable_in_flight_batching": false
+  },
+  "step_time": {
+    "decode": {
+      "fixed_ms": 11.526,
+      "row_ms": 0.2057,
+      "pair_ms": 13.128,
+      "fitted_to": {
+        "rows": 32,
+        "tokens": 32,
+        "pairs": 130221
+      }
+    },
+    "prefill": {
+      "fixed_ms": 7.999,
+      "row_ms": 0.6522,
+      "token_ms": 0.04558,
+      "pair_ms": 1.002,
+      "fitted_to": {
+        "rows": 32,
+        "tokens": 8192,
+        "pairs": 64017846
+      }
+    }
+  },
+  "load": {
+    "concurrency": 16
+  },
+  "sla": {
+    "ttft_s": 1.0,
+    "tpot_ms": 30.0
+  }
+}

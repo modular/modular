@@ -587,10 +587,11 @@ getCallLikeOperands(Operation *op, ValueRange args, IntegerAttr packIdx) {
   return operands;
 }
 
-static FailureOr<Value> materializeLLVMUnionAlloca(TargetInfoAttr target,
-                                                   OpBuilder &b, Operation *op,
-                                                   Type popUnionType,
-                                                   Type llvmUnionType) {
+/// Return a stack slot for the union `popUnionType` and the slot's alignment,
+/// which is the KGEN alignment of the union.
+static FailureOr<std::pair<Value, int64_t>>
+materializeLLVMUnionAlloca(TargetInfoAttr target, OpBuilder &b, Operation *op,
+                           Type popUnionType, Type llvmUnionType) {
   std::optional<int64_t> typeAllocSize =
       DataLayoutInterface::getTypeAllocSize(target, popUnionType);
   std::optional<int64_t> typeABIAlign =
@@ -598,8 +599,9 @@ static FailureOr<Value> materializeLLVMUnionAlloca(TargetInfoAttr target,
   if (!typeAllocSize || !typeABIAlign)
     return op->emitError("failed to get union type size and alignment");
 
-  return materializeLLVMAlloca(b, target, llvmUnionType, 1, op, *typeAllocSize,
-                               *typeABIAlign);
+  Value slot = materializeLLVMAlloca(b, target, llvmUnionType, 1, op,
+                                     *typeAllocSize, *typeABIAlign);
+  return std::make_pair(slot, *typeABIAlign);
 }
 
 } // namespace
@@ -1735,13 +1737,9 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPInlineAsm(InlineAsmOp op) {
 LogicalResult LowerPOPToLLVMPass::lowerPOPAtomicCmpXchg(AtomicCmpXchgOp op) {
   AtomicCmpXchgOpAdaptor adaptor(getLoweredOperands(op), op);
   builder->setInsertionPoint(op);
-  unsigned alignment = 0;
-  if (auto attr = adaptor.getAlignment()) {
-    alignment = cast<IntegerAttr>(*attr).getInt();
-  } else if (Operation *def = adaptor.getPtr().getDefiningOp();
-             def && def->hasAttr("alignment")) {
-    alignment = cast<IntegerAttr>(def->getAttr("alignment")).getInt();
-  }
+  unsigned alignment = getAlignment(typeConverter.get(),
+                                    cast<PointerType>(op.getPtr().getType()),
+                                    adaptor.getAlignmentAttr());
   if (!typeConverter->convertType(op.getType()))
     return op.emitError("failed to convert compare-exchange result type");
   Value cmpxchg = LLVM::AtomicCmpXchgOp::create(
@@ -1800,7 +1798,9 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPAtomicRMW(AtomicRMWOp op) {
       op, getBinOp(dtype, adaptor.getBinOp()), adaptor.getPtr(),
       adaptor.getVal(), getAtomicOrdering(op.getOrdering()),
       adaptor.getSyncscope() ? cast<StringAttr>(*adaptor.getSyncscope())
-                             : StringRef());
+                             : StringRef(),
+      getAlignment(typeConverter.get(),
+                   cast<PointerType>(op.getPtr().getType())));
   return success();
 }
 
@@ -1853,14 +1853,15 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPUnionWrap(UnionWrapOp op) {
       typeConverter->convertType(op.getType()));
   if (!variantType)
     return failure();
-  FailureOr<Value> ptr = materializeLLVMUnionAlloca(
+  FailureOr<std::pair<Value, int64_t>> slot = materializeLLVMUnionAlloca(
       typeConverter->getTarget(), *builder, op, op.getType(), variantType);
-  if (failed(ptr))
+  if (failed(slot))
     return failure();
+  auto [ptr, align] = *slot;
   Value member = typeConverter->convertToMemoryValue(
       *builder, op.getLoc(), adaptor.getValue(), op.getValue().getType());
-  LLVM::StoreOp::create(*builder, op.getLoc(), member, *ptr);
-  builder->replaceOpWithNewOp<LLVM::LoadOp>(op, variantType, *ptr);
+  LLVM::StoreOp::create(*builder, op.getLoc(), member, ptr, align);
+  builder->replaceOpWithNewOp<LLVM::LoadOp>(op, variantType, ptr, align);
   return success();
 }
 
@@ -1875,13 +1876,15 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPUnionUnwrap(UnionUnwrapOp op) {
     builder->replaceOpWithNewOp<LLVM::UndefOp>(op, contentType);
     return success();
   }
-  FailureOr<Value> ptr =
+  FailureOr<std::pair<Value, int64_t>> slot =
       materializeLLVMUnionAlloca(typeConverter->getTarget(), *builder, op,
                                  op.getValue().getType(), contentType);
-  if (failed(ptr))
+  if (failed(slot))
     return failure();
-  LLVM::StoreOp::create(*builder, op.getLoc(), adaptor.getValue(), *ptr);
-  auto member = LLVM::LoadOp::create(*builder, op.getLoc(), memoryType, *ptr);
+  auto [ptr, align] = *slot;
+  LLVM::StoreOp::create(*builder, op.getLoc(), adaptor.getValue(), ptr, align);
+  auto member =
+      LLVM::LoadOp::create(*builder, op.getLoc(), memoryType, ptr, align);
   if (auto range = typeConverter->getMemoryRange(op.getType()))
     member.setRangeAttr(range);
   builder->replaceOp(op, typeConverter->convertFromMemoryValue(
@@ -2488,11 +2491,15 @@ public:
       OpBuilder::InsertionGuard guard(rewriter);
       rewriter.clearInsertionPoint();
 
+      // The alignment attribute is a minimum, as it is for `pop.global_alloc`.
+      unsigned alignment = getAlignment(getTypeConverter(), kgenPtrType);
+      if (TypedAttr alignmentAttr = adaptor.getAlignmentAttr()) {
+        alignment = std::max<int64_t>(
+            alignment, cast<IntegerAttr>(alignmentAttr).getInt());
+      }
       LLVM::GlobalOp global = LLVM::GlobalOp::create(
           rewriter, op.getLoc(), elementType, true, LLVM::Linkage::Internal,
-          "global_constant", Attribute(),
-          getAlignment(getTypeConverter(), kgenPtrType,
-                       adaptor.getAlignmentAttr()));
+          "global_constant", Attribute(), alignment);
       // Emit the constant using an initializer region.
       global.getBodyRegion().push_back(new Block);
       ImplicitLocOpBuilder b(op.getLoc(), op.getContext());

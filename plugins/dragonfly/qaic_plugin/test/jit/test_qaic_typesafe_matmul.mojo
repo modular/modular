@@ -47,12 +47,6 @@ from qaic_max.host.qaic import (
     QAIC_COPY_FROM_DEVICE,
 )
 
-from qaic_std.target import (
-    make_npu_wrapper,
-    npu_get_buffer,
-    AicJitEntryPointConfig,
-    AicJitPointerArray,
-)
 from qaic_max.target import compile_info_npu
 
 

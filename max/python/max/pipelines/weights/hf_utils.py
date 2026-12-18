@@ -1006,9 +1006,9 @@ class HuggingFaceRepo:
             # Check quantization_config for gptq/mxfp8 (both local and online).
             if quant_config := self._get_quantization_config():
                 quant_method = quant_config.get("quant_method")
-                # ModelOpt nests its algorithm as
-                # "quantization": {"quant_algo": ...}.
-                modelopt = quant_config.get("quantization")
+                # ModelOpt writes its algorithm on the top level, or nested
+                # as "quantization": {"quant_algo": ...}.
+                modelopt = quant_config.get("quantization", quant_config)
                 is_mxfp8 = quant_method == "mxfp8" or (
                     quant_method == "modelopt"
                     and isinstance(modelopt, dict)

@@ -96,7 +96,12 @@ from max.experimental.cascade.workers.tokenizer_worker import (
     stream_incremental_text,
 )
 from max.pipelines.architectures import register_all_models
-from max.pipelines.architectures.gemma4.reasoning import Gemma4ReasoningParser
+from max.pipelines.architectures.gemma4_modulev3.reasoning import (
+    Gemma4ReasoningParser,
+)
+from max.pipelines.architectures.inkling2.reasoning import (
+    InklingReasoningParser,
+)
 from max.pipelines.architectures.laguna.reasoning import LagunaReasoningParser
 from max.pipelines.context import (
     SamplingParams,
@@ -465,6 +470,24 @@ async def test_the_mach_worker_gets_the_capture_flag_as_given(
     assert isinstance(pipeline, CommonTextGenPipeline)
     assert isinstance(pipeline.model, _StubModelWorker)
     assert pipeline.model.config.runtime.device_graph_capture is capture
+
+
+@pytest.mark.asyncio
+async def test_the_mach_worker_does_not_capture_a_synthesized_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_llama_arch(monkeypatch)
+    _install_mach(monkeypatch)
+    args = PipelineArgs(
+        model_path="some-org/some-llm",
+        runtime=PipelineRuntimeConfig(experimental_device_graph_synthesis=True),
+    )
+    pipeline = await all_pipelines.build_pipeline(
+        args, mach_artifact=Path("/exported/model.m"), engine="mach"
+    )
+    assert isinstance(pipeline, CommonTextGenPipeline)
+    assert isinstance(pipeline.model, _StubModelWorker)
+    assert pipeline.model.config.runtime.device_graph_capture is False
 
 
 @pytest.mark.asyncio
@@ -873,6 +896,14 @@ class _ReasoningVocabulary:
         "<tool_call|>": 0xE006,
         '<|"|>': 0xE007,
         "<turn|>": 0xE008,
+        InklingReasoningParser.REASONING_START: 0xE009,
+        InklingReasoningParser.REASONING_END: 0xE00A,
+        # Kimi K3's frame tokens, and the word that names its think frame.
+        "<|open|>": 0xE00B,
+        "<|close|>": 0xE00C,
+        "<|sep|>": 0xE00D,
+        "<|end_of_msg|>": 0xE00E,
+        "think": 0xE00F,
     }
 
     async def encode(
@@ -893,7 +924,27 @@ class _ReasoningVocabulary:
     _TOOL_CALL_END,
     _STRING,
     _TURN_END,
+    _THINKING,
+    _END_MESSAGE,
+    _K3_OPEN,
+    _K3_CLOSE,
+    _K3_SEP,
+    _K3_END,
+    _K3_THINK,
 ) = map(chr, _ReasoningVocabulary.IDS.values())
+
+
+async def _reasoning_and_content(
+    pipeline: CommonTextGenPipeline, request: GenAIRequest
+) -> tuple[str, str]:
+    """Deploys *pipeline* and returns the two texts it splits a reply into."""
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        chunks = [chunk async for chunk in pipeline.generate(request)]
+    return (
+        "".join(c.text for c in chunks if isinstance(c, GenAIReasoningChunk)),
+        "".join(c.text for c in chunks if isinstance(c, GenAITextChunk)),
+    )
 
 
 def _thinking_reply(parser: str | None) -> str:
@@ -969,6 +1020,97 @@ async def test_reasoning_the_prompt_opens_is_kept_out_of_content(
     )
     assert "".join(c.text for c in chunks if isinstance(c, GenAITextChunk)) == (
         "Hello!" if reasoning else _thinking_reply(parser)
+    )
+
+
+class _KimiK3ModelWorker(_FixedReplyModelWorker):
+    """K3 frames are not special tokens, so they reach the parser as text."""
+
+    REPLY: ClassVar[str] = (
+        "Greet back.<|close|>think<|sep|><|open|>response<|sep|>Hello!"
+        "<|close|>response<|sep|><|end_of_msg|>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("prompt", "reasoning", "content"),
+    [
+        (f"hi{_K3_OPEN}{_K3_THINK}{_K3_SEP}", "Greet back.", "Hello!"),
+        (
+            f"{_K3_OPEN}{_K3_THINK}{_K3_SEP}a{_K3_CLOSE}{_K3_THINK}{_K3_SEP}",
+            "",
+            "Greet back.Hello!",
+        ),
+        ("hi", "", "Greet back.Hello!"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_kimi_k3_prompt_that_opens_a_think_frame_starts_in_reasoning(
+    prompt: str,
+    reasoning: str,
+    content: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """K3's think frame is several tokens, so the pipeline asks the model's
+    reasoning parser rather than look for one opener token. Its frames stay
+    out of both texts."""
+    monkeypatch.setattr(
+        PIPELINE_REGISTRY,
+        "retrieve_tokenizer",
+        lambda config: _ReasoningVocabulary(),
+    )
+    pipeline = CommonTextGenPipeline(
+        _config_using_reasoning_parser("kimi_k3"),
+        tokenizer_impl=f"{__name__}:_CodePointTokenizer",
+        model_worker_impl=f"{__name__}:_KimiK3ModelWorker",
+    )
+    request = GenAIRequest(
+        messages=[ChatMessage.text("user", prompt)],
+        text=TextGenOptions(num_tokens=64),
+    )
+    assert await _reasoning_and_content(pipeline, request) == (
+        reasoning,
+        content,
+    )
+
+
+class _SkippingVocabulary(_ReasoningVocabulary):
+    """Names every vocabulary token as one the detokenizer drops, as a
+    tokenizer that keeps only the special tokens its parsers read does."""
+
+    skipped_special_token_ids: ClassVar[set[int]] = set(
+        _ReasoningVocabulary.IDS.values()
+    )
+
+
+class _InklingModelWorker(_FixedReplyModelWorker):
+    REPLY: ClassVar[str] = f"Greet back.{_END_MESSAGE}Hello!{_END_MESSAGE}"
+
+
+@pytest.mark.asyncio
+async def test_a_reasoning_close_token_that_ends_the_reply_is_not_content(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Inkling 2 closes its reasoning and its message with one token, which
+    the detokenizer keeps for the reasoning split. After the reasoning, the
+    parser drops it."""
+    monkeypatch.setattr(
+        PIPELINE_REGISTRY,
+        "retrieve_tokenizer",
+        lambda config: _SkippingVocabulary(),
+    )
+    pipeline = CommonTextGenPipeline(
+        _config_using_reasoning_parser("inkling2"),
+        tokenizer_impl=f"{__name__}:_SpecialTokenTokenizer",
+        model_worker_impl=f"{__name__}:_InklingModelWorker",
+    )
+    request = GenAIRequest(
+        messages=[ChatMessage.text("user", f"hi{_THINKING}")],
+        text=TextGenOptions(num_tokens=64),
+    )
+    assert await _reasoning_and_content(pipeline, request) == (
+        "Greet back.",
+        "Hello!",
     )
 
 
@@ -1420,6 +1562,33 @@ async def test_a_completion_prompt_keeps_the_python_parsers(
     assert "".join(c.text for c in chunks if isinstance(c, GenAITextChunk)) == (
         "hel"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_completion_prompt_keeps_its_reasoning_split(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A raw completion on a FormatSpec artifact goes to the Python parsers,
+    which need the reasoning delimiters the detokenizer would drop."""
+    monkeypatch.setattr(
+        common_textgen, "FormatSpecParser", _FormatSpecParserStandIn
+    )
+    monkeypatch.setattr(
+        PIPELINE_REGISTRY,
+        "retrieve_tokenizer",
+        lambda config: _SkippingVocabulary(),
+    )
+    pipeline = CommonTextGenPipeline(
+        _config_using_reasoning_parser("laguna"),
+        tokenizer_impl=f"{__name__}:_SpecialTokenTokenizer",
+        model_worker_impl=f"{__name__}:_StubModelWorker",
+        mach_artifact=_artifact(tmp_path, format_spec=True),
+    )
+    # The stub model worker generates the prompt back.
+    request = GenAIRequest(
+        prompt=f"{_OPEN}hmm{_CLOSE}hi", text=TextGenOptions()
+    )
+    assert await _reasoning_and_content(pipeline, request) == ("hmm", "hi")
 
 
 @pytest.mark.asyncio

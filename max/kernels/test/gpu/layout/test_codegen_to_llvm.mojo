@@ -36,7 +36,7 @@ def test_no_alloca_fill():
     print(
         compile_info[
             tile_tensor_kernel[output_origin=MutUntrackedOrigin],
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=get_gpu_target(),
         ]()
     )

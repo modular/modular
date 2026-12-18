@@ -17,7 +17,7 @@ Re-exports the monorepo `max._entrypoints.pipelines:main` click group. The
 wrapping ``dragonfly_py_binary`` (see ``bazel/dragonfly_pipelines.bzl``) sets the
 ``MODULAR_MOJO_MAX_*`` toolchain env vars to the QAIC mojo packages so the
 graph compiler compiles ``--custom-extensions`` QAIC kernels against
-``qaic_std``.
+``qaic_max``.
 """
 
 import os

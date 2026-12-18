@@ -1074,6 +1074,17 @@ def _parse_partition(
         " engine that runs each stage on its own device."
     ),
 )
+@click.option(
+    "--served-checkpoint",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    default=None,
+    help=(
+        "The directory of the checkpoint a serving engine loads, when it is"
+        " not the one the pipeline is built from, such as an offline"
+        " conversion of it. The artifact's weight census records this"
+        " checkpoint, which the engine checks the one it serves against."
+    ),
+)
 def cli_export(
     output: Path,
     overwrite: bool,
@@ -1081,6 +1092,7 @@ def cli_export(
     prefill_token_budget: int | None,
     prefill_graph_max_tokens: int,
     pipeline_parallel_partition: list[int] | None,
+    served_checkpoint: Path | None,
     target: str | None,
     **config_kwargs: Any,
 ) -> None:
@@ -1104,6 +1116,10 @@ def cli_export(
     With ``--pipeline-parallel-partition``, the artifact holds the decoder
     cut into pipeline stages: each stage's graphs and KV layout, for an
     engine that runs each stage on its own device.
+
+    With ``--served-checkpoint``, the artifact's weight census names the
+    checkpoint the serving engine loads, for an architecture whose engine
+    serves an offline conversion of the checkpoint it is built from.
     """
     from max._artifact import ArtifactError
     from max._artifact.export import (
@@ -1175,6 +1191,8 @@ def cli_export(
         inputs["pipeline_parallel_partition"] = list(
             pipeline_parallel_partition
         )
+    if served_checkpoint is not None:
+        inputs["served_checkpoint"] = str(served_checkpoint.resolve())
     dest = artifact_path(output)
     # Before the config resolves, so a skip is quick.
     if dest.exists() and not overwrite:
@@ -1218,6 +1236,7 @@ def cli_export(
                 prefill_capture_tokens=prefill_graph_max_tokens,
                 inputs=inputs,
                 overwrite=overwrite,
+                served_checkpoint=served_checkpoint,
             )
         else:
             dest = export_pipeline(
@@ -1228,6 +1247,7 @@ def cli_export(
                 prefill_capture_tokens=prefill_graph_max_tokens,
                 inputs=inputs,
                 overwrite=overwrite,
+                served_checkpoint=served_checkpoint,
             )
     except ArtifactError as e:
         raise click.ClickException(str(e)) from e

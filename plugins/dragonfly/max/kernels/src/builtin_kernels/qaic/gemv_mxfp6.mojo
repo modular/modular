@@ -38,16 +38,16 @@ unhidden.
 from extensibility import Storable
 from layout.coord import Coord
 from std.math import align_up, ceildiv
-from std.memory import bitcast, stack_allocation
+from std.memory import stack_allocation
 from max.gpu.host import DeviceContext
 from std.utils import StaticTuple
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import INVALID_UDMA_HANDLE
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.qshim import INVALID_UDMA_HANDLE
+from qaic_max.vtcm import VTCMAllocator
 from qaic_max._qaic_target_info import default_qaic_gpu_info
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     is_aic200,
     npu_core_idx,
@@ -70,9 +70,9 @@ from .mxfp6 import (
 )
 from .elemwise import _gelu_gate_up_prod_row
 from .matmul.epilogue import EpilogueStore, plain_store
-from qaic_std.sync import sync_hvx_threads
+from qaic_max.sync import sync_hvx_threads
 from .utils import DRAGONFLY_VTCM_BYTES, extract_word, fmac_sf_hf, splat_word_hf
-from qaic_std.dma import DMAOps, UINT16_MAX_U32
+from qaic_max.dma import DMAOps, UINT16_MAX_U32
 
 comptime _NUM_COMPUTE_THREADS: Int = num_hvx_threads()
 comptime _LANES: Int = 64

@@ -1370,6 +1370,26 @@ def test_a_non_sm100_target_stages_no_add_norm_quant(
     )
 
 
+@pytest.mark.parametrize(
+    ("arch", "expected"),
+    [
+        ("sm_100a", True),
+        ("sm_103a", True),
+        ("sm_107a", True),
+        ("sm_90a", False),
+    ],
+)
+def test_every_tcgen05_target_takes_the_sm100_dispatch(
+    monkeypatch: pytest.MonkeyPatch, arch: str, expected: bool
+) -> None:
+    """Rubin (``sm_107a``) takes the SM100 dispatch like B200 and B300."""
+    monkeypatch.setattr(_dispatch, "accelerator_count", lambda: 1)
+    monkeypatch.setattr(
+        _dispatch, "accelerator_architecture_name", lambda: arch
+    )
+    assert _dispatch.on_sm100() is expected
+
+
 def test_the_cleared_flag_stages_no_add_norm_quant(
     add_norm_quant_arms: dict[bool, tuple[str, list[str]]],
 ) -> None:

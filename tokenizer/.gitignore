@@ -1,0 +1,25 @@
+# Cargo build output (lives outside Bazel's output tree; never check in).
+target
+
+# Rustfmt backup files.
+**/*.rs.bk
+
+# Python bytecode.
+__pycache__/
+*.pyc
+
+# Mutation testing scratch.
+**/mutants.out*/
+
+# The tables `make tables` compiles for tests.
+test-tables/
+
+# Externally-hosted data blobs. Bazel fetches these through `http_archive`
+# (see //MODULE.bazel); cargo fetches via `make data` (see ./Makefile).
+crates/tokenizer-core/data/gemma4_tokenizer.json.gz
+crates/tokenizer-core/data/qwen35_tokenizer.json.gz
+crates/tokenizer-core/data/nemotron_35_lightning_tokenizer.json.gz
+# The blob's tarball was packed on macOS, so `make data` also extracts an
+# AppleDouble sidecar. Untracked and unignored it fails the repo's
+# unreferenced-files lint for anyone who fetches the blob.
+crates/tokenizer-core/data/._*

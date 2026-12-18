@@ -13,7 +13,7 @@
 """`qwen4_exp.gdn_proj`: the GDN decode layer's MXFP8 projection GEMVs on a
 prestaged activation ."""
 
-from qaic_std.sync import _syncht
+from qaic_max.sync import _syncht
 
 from ..gemv_mxfp8 import (
     MXFP8_PRESTAGED_WIN_CHUNKS,

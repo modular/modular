@@ -78,7 +78,7 @@ def host_offload_fn(data: Pointer[Float32, MutAnyOrigin], n: Int32):
 
 
 def main() raises:
-    _ = compile_info[host_offload_fn, emission_kind="llvm"]()
+    _ = compile_info[host_offload_fn, emission_kind=.llvm]()
 
     with DeviceContext() as ctx:
         comptime n = 64

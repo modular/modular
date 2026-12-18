@@ -30,7 +30,7 @@ from max.gpu import global_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.primitives.grid_controls import PDLLevel
 from max.gpu.host import DeviceContext, GridBlockLaunchConfig
-from max.gpu.host.info import A100, B200, H100, MI355X, get_gpu_info
+from max.gpu.host.info import A100, B200, H100, MI355X, default_accelerator
 from layout import (
     Coord,
     Idx,
@@ -638,7 +638,7 @@ def _amdgpu_matmul_config_from_block_shape[
 
 
 def _amdgpu_matmul_build_block_shape_list[N: Int]() -> List[Tuple[Int, Int]]:
-    comptime sm_count = get_gpu_info().sm_count
+    comptime sm_count = default_accelerator().gpu_info().sm_count
 
     comptime block_sizes_alias = [16, 32, 64, 96, 128, 160, 192, 224, 256]
     comptime len_block_sizes = len(block_sizes_alias)
@@ -1166,7 +1166,7 @@ def _matmul_gpu_impl[
     comptime amd_float8_dtypes = (
         DType.float8_e4m3fn,
         DType.float8_e5m2,
-    ) if ctx.default_device_info == MI355X else (
+    ) if ctx.default_device_info == MI355X.gpu_info() else (
         DType.float8_e4m3fnuz,
         DType.float8_e5m2fnuz,
     )
@@ -1199,7 +1199,7 @@ def _matmul_gpu_impl[
     # NOTE: k has to be a multiple of BK * num_stages. Hard coded this condition to 128 for now.
     # TODO: Need to find a better dispatch strategy.
     var h100_matmul_cond = (
-        materialize[ctx.default_device_info == H100]()
+        materialize[ctx.default_device_info == H100.gpu_info()]()
         and n % 8 == 0
         and a_type == .bfloat16
     )
@@ -1362,7 +1362,7 @@ def _matmul_gpu_impl[
                 row_invariant=row_invariant,
             ](c, a, b, ctx)
 
-    comptime if ctx.default_device_info == H100:
+    comptime if ctx.default_device_info == H100.gpu_info():
         var status = matmul_dispatch_sm90[
             c_type,
             a_type,
@@ -1627,7 +1627,7 @@ def _matmul_gpu_impl[
                 comptime if (
                     _4wave_dtype_ok
                     and transpose_b
-                    and ctx.default_device_info == MI355X
+                    and ctx.default_device_info == MI355X.gpu_info()
                 ):
 
                     @inline(.always)
@@ -2307,7 +2307,7 @@ def _matmul_gpu_impl[
                 comptime if (
                     a_type == b_type
                     and a_type.is_half_float()
-                    and ctx.default_device_info == A100
+                    and ctx.default_device_info == A100.gpu_info()
                     and transpose_b
                 ):
                     comptime Ms: List[Int32] = [

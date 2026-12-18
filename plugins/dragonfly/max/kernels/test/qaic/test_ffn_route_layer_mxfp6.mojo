@@ -45,7 +45,7 @@ from builtin_kernels.qaic.ffn_mega_moe.ffn_layer_gemv import (
 from builtin_kernels.qaic.gemma4_moe_route import gemma4_moe_route_dispatch
 from builtin_kernels.qaic.mxfp6 import pack_mxfp6_elements
 from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES, global_barrier
-from qaic_std.qshim import INVALID_UDMA_HANDLE
+from qaic_max.qshim import INVALID_UDMA_HANDLE
 
 comptime TILE_ROWS: Int = 32
 comptime CHUNK_K: Int = 128

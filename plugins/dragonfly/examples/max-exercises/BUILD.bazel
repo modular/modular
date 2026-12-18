@@ -63,7 +63,6 @@ _MOJO_DEPS = [
     "//max:extensibility",
     "//max:max_mojo",
     "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
-    "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
     "@mojo//:std",
 ]
 

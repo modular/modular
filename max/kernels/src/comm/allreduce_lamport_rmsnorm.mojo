@@ -41,7 +41,6 @@ from std.math import align_down, rsqrt
 from std.sys import align_of, size_of
 
 from std.collections import Array
-from std.collections.optional import OptionalReg
 
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
@@ -64,7 +63,9 @@ from layout import (
     Idx,
     ImmTileTensor,
     MutTileTensor,
+    TensorEngine,
     TensorLayout,
+    TileTensor,
     row_major,
 )
 from layout.tile_tensor import _ComptimeConditionalTileTensor
@@ -114,6 +115,9 @@ def _allreduce_lamport_rmsnorm_kernel[
     gamma2_origin: ImmOrigin,
     MixLayoutType: TensorLayout,
     mix_origin: ImmOrigin,
+    SrcLayoutType: TensorLayout,
+    src_origin: ImmOrigin,
+    SrcEngine: TensorEngine,
     //,
     dtype: DType,
     ngpus: Int,
@@ -125,7 +129,7 @@ def _allreduce_lamport_rmsnorm_kernel[
     post_norm_residual: Bool = False,
 ](
     result: MutPointer[Scalar[dtype], MutAnyOrigin],
-    src: ImmPointer[Scalar[dtype], ImmAnyOrigin],
+    src: TileTensor[dtype, SrcLayoutType, src_origin, Engine=SrcEngine],
     gamma: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     rows_dev: Int32,
@@ -253,7 +257,7 @@ def _allreduce_lamport_rmsnorm_kernel[
             # (a) Local input pack -> producer-sanitize; kept in-register, so
             # this rank only touches the ngpus-1 remote slots.
             var local = remove_neg_zero[dtype, atomic_width](
-                src.unsafe_load[width=atomic_width, alignment=alignment](base)
+                src.load[width=atomic_width, alignment=alignment]((row, col))
             )
             # Issued before the exchange so its latency hides behind the poll.
             comptime if has_residual:
@@ -439,7 +443,11 @@ comptime _CLUSTER_MAX_BYTES = 512 * 1024
 @inline(.always)
 def _clusters_supported[ngpus: Int]() -> Bool:
     comptime info = DeviceContext[].default_device_info
-    return ngpus >= 8 and info.api == "cuda" and info.compute >= H100.compute
+    return (
+        ngpus >= 8
+        and info.api == "cuda"
+        and info.compute >= H100.gpu_info().compute
+    )
 
 
 @inline(.always)
@@ -492,7 +500,7 @@ def _lamport_allreduce_rmsnorm_launch[
     post_norm_residual: Bool = False,
 ](
     my_rank: Int,
-    src: ImmPointer[Scalar[dtype], ImmAnyOrigin],
+    src: ImmTileTensor[dtype, ...],
     dst: MutPointer[Scalar[dtype], MutAnyOrigin],
     gamma: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
@@ -574,6 +582,9 @@ def _lamport_allreduce_rmsnorm_launch[
             gamma2_origin=gamma2.T.origin,
             MixLayoutType=mix.T.LayoutType,
             mix_origin=mix.T.origin,
+            SrcLayoutType=src.LayoutType,
+            src_origin=src.origin,
+            SrcEngine=src.Engine,
             dtype,
             ngpus,
             block_size,
@@ -599,7 +610,7 @@ def _lamport_allreduce_rmsnorm_launch[
             mix,
             grid_dim=num_clusters * cluster_size,
             block_dim=block_size,
-            cluster_dim=OptionalReg(Dim(cluster_size, 1, 1)) if cluster_size
+            cluster_dim=Optional(Dim(cluster_size, 1, 1)) if cluster_size
             > 1 else None,
             attributes=pdl_launch_attributes(PDLLevel.ON),
         )
@@ -647,7 +658,7 @@ def lamport_allreduce_rmsnorm[
     """
     _lamport_allreduce_rmsnorm_launch[dtype, ngpus](
         my_rank,
-        src,
+        TileTensor(src, row_major(rows, cols)),
         dst,
         gamma,
         rank_sigs,
@@ -665,7 +676,7 @@ def lamport_allreduce_post_norm_residual_rmsnorm[
     //,
 ](
     my_rank: Int,
-    src: ImmPointer[Scalar[dtype], ImmAnyOrigin],
+    src: ImmTileTensor[dtype, ...],
     residual: ImmTileTensor[dtype, ...],
     joined: MutTileTensor[dtype, ...],
     normed: MutPointer[Scalar[dtype], MutAnyOrigin],
@@ -733,7 +744,7 @@ def lamport_allreduce_post_norm_residual_rmsnorm[
             dtype, ngpus, has_residual=True, post_norm_residual=True
         ](
             my_rank,
-            src.unsafe_offset(offset),
+            src[start:end, :],
             normed.unsafe_offset(offset),
             gamma,
             rank_sigs,

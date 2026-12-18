@@ -26,7 +26,6 @@ from max._driver.max_license.hal.execution_config import (
 )
 
 from max._driver.max_license.hal.status import (
-    STATUS_ARGUMENT_OUT_OF_RANGE,
     HALError,
 )
 from . import OptionalVectorUnitExecutionConfig

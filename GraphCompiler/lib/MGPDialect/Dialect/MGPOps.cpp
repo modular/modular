@@ -529,8 +529,9 @@ LogicalResult BufferGetCachedOp::canonicalize(BufferGetCachedOp op,
     rewriter.replaceAllUsesWith(op.getOutBuffer(),
                                 cachedBufferOp.getOutBuffer());
     rewriter.eraseOp(op);
+    return success();
   }
-  return success();
+  return failure();
 }
 
 //===----------------------------------------------------------------------===//

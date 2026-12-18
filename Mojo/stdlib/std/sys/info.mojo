@@ -25,6 +25,7 @@ from std.builtin.rebind import downcast
 from std.collections.string.string_span import _get_kgen_string
 from std.ffi import _external_call_const, external_call
 
+from std._gpu.host.info import GPUInfo, HasGPUInfo, _NoGPUInfo
 from std._plugin.selector import TargetPluginSelector
 from std._plugin import StdPlugin, PluginHooks, TargetDeviceKind
 from std._plugin._triple_default import _default_std_plugin
@@ -771,6 +772,24 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             case .other(_, _):
                 return False
 
+    # TODO(MOCO-5022): Make this a @staticmethod once side effect bug is fixed
+    @inline(.nodebug)
+    def gpu_info(self) -> GPUInfo:
+        """Returns the `GPUInfo` of the devices this target describes.
+
+        Returns:
+            The target's `GPUInfo`.
+
+        Constraints:
+            The target must be an accelerator. A CPU target has no `GPUInfo`,
+            so this fails to compile for it.
+        """
+        # The info comes from the target's plugin list. That is an
+        # implementation detail, and callers must not depend on it.
+        return materialize[
+            Self._FirstConformingPlugin[HasGPUInfo, Default=_NoGPUInfo].gpu_info
+        ]()
+
     # NOTE: Uses a sentinel instead of Optional to avoid recursive elaboration.
     # TODO(MOCO-5022): Make these @staticmethod's once side effect bug is fixed
     @inline(.nodebug)
@@ -862,7 +881,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
     @inline(.nodebug)
     def _has_blackwell_tcgen05(self) -> Bool:
         return self._is_nvidia_gpu_any[
-            _sm_100x_archs + _sm_101x_archs + _sm_103x_archs
+            _sm_100x_archs + _sm_101x_archs + _sm_103x_archs + _sm_107x_archs
         ]()
 
     @inline(.nodebug)
@@ -1016,6 +1035,7 @@ comptime _sm_90x_archs: List[StaticString] = ["sm_90", "sm_90a"]
 comptime _sm_100x_archs: List[StaticString] = ["sm_100", "sm_100a"]
 comptime _sm_101x_archs: List[StaticString] = ["sm_101", "sm_101a"]
 comptime _sm_103x_archs: List[StaticString] = ["sm_103", "sm_103a"]
+comptime _sm_107x_archs: List[StaticString] = ["sm_107", "sm_107a"]
 comptime _sm_110x_archs: List[StaticString] = ["sm_110", "sm_110a"]
 comptime _sm_120x_archs: List[StaticString] = ["sm_120", "sm_120a"]
 comptime _sm_121x_archs: List[StaticString] = ["sm_121", "sm_121a"]

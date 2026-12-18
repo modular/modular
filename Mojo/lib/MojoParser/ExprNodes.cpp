@@ -71,10 +71,6 @@ using namespace M;
 using namespace M::KGEN;
 using namespace M::KGEN::LIT;
 
-static bool usesClosurePipeline(FnOp fn) {
-  return fn->getParentOfType<FnOp>() && !fn.isOptionalSymbol();
-}
-
 LogicalResult ExprNode::emitDestructuringPValue(PValue value,
                                                 IREmitter &emitter) const {
   emitter.emitError(
@@ -1675,8 +1671,7 @@ DeclRefNode::emitUnqualLookup(StringRef spelling, const ExprNode *expr,
   }
   if (needsCapture) {
     auto &nearestEscapingDef = *nearestEscapingFnOrNone;
-    FnOp parent = nearestEscapingDef.getOp();
-    if (usesClosurePipeline(parent)) {
+    if (usesClosurePipeline(nearestEscapingDef)) {
       if (!emitter.shared.captureInstanceExistsInScope(*nearestEscapingFnOrNone,
                                                        spelling)) {
         CaptureConvention defaultConvention =
@@ -4593,12 +4588,14 @@ AnyValue UnaryOpNode::emitTransfer(AnyValue argValue, ExprDest &dest,
 
   // Origin checking needs to understand this value or field.
   Value trackableValue;
-  if (value)
-    trackableValue = OriginTrackable::findUnderlyingValueFromField(value);
-  if (!trackableValue) {
-    emitter.emitError(loc,
-                      "expression does not designate a value with an origin");
-    return {};
+  if (!emitter.isSpeculativeEmitting) {
+    if (value)
+      trackableValue = OriginTrackable::findUnderlyingValueFromField(value);
+    if (!trackableValue) {
+      emitter.emitError(loc,
+                        "expression does not designate a value with an origin");
+      return {};
+    }
   }
 
   // If the memory type isn't mutable, then we can't transfer out of it.
@@ -5131,20 +5128,15 @@ AnyValue LambdaNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
                                      /*fnDecl=*/nullptr, StringAttr(),
                                      /*partial=*/true);
 
-  FnTypeGeneratorType signature = tcSignature.getFnTypeGeneratorType();
-  if (!signature)
-    return {};
-  for (const ParsedArgument &arg : tcSignature.argList.parsedArgs)
-    if (arg.isErroneous)
-      return {};
-  signature = signature.replaceImplicitOriginsWithIndexes(
-      tcSignature.implicitOriginDecls);
-
   auto lambda = LambdaUValue::create(
-      getLoc(), signature, parsedParams, parsedArgs, &resultArg, body, captures,
-      hasExplicitCaptureList, captureAllByConvention);
+      emitter, getLoc(), tcSignature, parsedParams, parsedArgs, &resultArg,
+      body, captures, hasExplicitCaptureList, captureAllByConvention);
+  if (!lambda)
+    return {};
 
-  if (auto ctxSig = lambda.finalizeWithoutCtxSig(emitter, nullptr)) {
+  if (FnTypeGeneratorType ctxSig = lambda.getTentativeSignature();
+      ctxSig &&
+      !isa<UnresolvedType>(lambda.getPartialSignature().getUserResultType())) {
     // Already a fully typed lambda, emit against the fully specified type.
     return emitter.emitResult(lambda.emitAsCValue(emitter, ctxSig, false),
                               lambda.getBodyExpr(), dest);

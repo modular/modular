@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -47,6 +48,12 @@ MMMU_EVAL = "//max/tests/integration/accuracy/model_evals:mmmu_pro_eval"
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[6]
+
+
+def _eval_env() -> dict[str, str]:
+    # The gate gives its own "error" verdict for leftover errors, so the
+    # harness's error budget must not exit first.
+    return {**os.environ, "EVAL_MAX_ERROR_RATE": "1"}
 
 
 def _parse_row_ids(raw: str) -> list[int]:
@@ -109,6 +116,7 @@ def run_mmmu_eval(
                 ",".join(str(i) for i in expand_row_ids(ids, n_repeats)),
             ],
             cwd=_repo_root(),
+            env=_eval_env(),
             check=True,
         )
     results = merge_config_results(

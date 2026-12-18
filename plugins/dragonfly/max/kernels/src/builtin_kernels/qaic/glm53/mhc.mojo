@@ -13,7 +13,7 @@
 """`hyper_connection.glm53.mhc.mapping` and `hyper_connection.glm53.mhc.write_back`: one mHC site.
 
 Target: AI100 (aic100); nothing here is aic100-specific beyond the thread
-counts `qaic_std.target` supplies.
+counts `qaic_max.target` supplies.
 
 The oracle is `mhc_mapping` and `mhc_write_back` in
 `max/tests/integration/architectures/glm5_next/mhc/torch_reference.py` at
@@ -71,23 +71,27 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import INVALID_UDMA_HANDLE
-from qaic_std.sync import _syncht, sync_hvx_threads
-from qaic_max.sync import sync_hvx_threads_across_nsps, sync_threads
-from qaic_std.target import (
+from qaic_max.qshim import INVALID_UDMA_HANDLE
+from qaic_max.sync import (
+    _syncht,
+    sync_hvx_threads,
+    sync_hvx_threads_across_nsps,
+    sync_threads,
+)
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     is_aic200,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY
 from ..rms_norm import _rms_norm, rms_norm
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
 from ..utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, splat_word_hf
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .common import (
     DMA_THREAD,
     NUM_COMPUTE_THREADS,

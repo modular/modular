@@ -55,6 +55,11 @@ struct FrontendOptions {
   /// If true, auto-import the builtin package.
   bool useBuiltinModule = true;
 
+  /// If true, emit a nested closure's body directly as the `__call__` method of
+  /// its storage struct. When false, the closure is emitted as a nested `FnOp`
+  /// and lifted into the storage struct afterwards (MOCO-5662).
+  bool emitClosureStruct = false;
+
   /// An optional listener that is used to inspect certain events of the parser.
   /// For simplicity it is a single item, but it could evolve into a list of
   /// listeners.

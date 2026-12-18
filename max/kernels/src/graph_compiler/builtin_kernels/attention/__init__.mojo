@@ -76,7 +76,7 @@ from nn.kv_cache_ragged import (
     generic_fused_qkv_matmul_kv_cache_paged_ragged_scale_float4,
 )
 from nn.attention.gpu.mha import flash_attention, flash_attention_ragged
-from nn.attention.gpu.nvidia.common import (
+from nn.attention.mha_utils import (
     ImmutTileTensor1D,
     immut_tile_tensor_1d,
 )
@@ -3523,6 +3523,75 @@ struct PaddedFlashAttentionGPU:
         dispatch_mask[mask_str, local_window_size](_dispatch_flash_attention)
 
 
+def _execute_mha_ragged_no_cache[
+    MaskIns: TypeList[Trait=Input & Fused & LoadAccess, ...],
+    //,
+    *,
+    mask_str: StaticString,
+    local_window_size: Int,
+    sink: Bool,
+](
+    output: Some[Output & Tensor],
+    q: Some[Input & Tensor],
+    k: Some[Input & Tensor],
+    v: Some[Input & Tensor],
+    input_row_offsets: Some[Input & Tensor],
+    q_max_seq_len: Some[Input & Tensor],
+    scale: Float32,
+    mask_operands: TensorTuple[*MaskIns],
+    ctx: DeviceContext,
+    sink_weights: OptionalReg[ImmutTileTensor1D[type_of(q).dtype]],
+) raises:
+    """Runs ragged MHA without a KV cache, with or without a per-head sink."""
+    comptime assert conforms_to(type_of(output), TileTensorable)
+    comptime assert conforms_to(type_of(q), TileTensorable)
+    comptime assert conforms_to(type_of(k), TileTensorable)
+    comptime assert conforms_to(type_of(v), TileTensorable)
+    comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
+    comptime assert conforms_to(type_of(q_max_seq_len), TileTensorable)
+    comptime rank = type_of(output).rank
+    comptime assert type_of(q).rank == rank
+    comptime assert type_of(k).rank == rank
+    comptime assert type_of(v).rank == rank
+    comptime assert type_of(input_row_offsets).rank == 1
+    comptime assert type_of(q_max_seq_len).rank == 1
+    comptime assert ctx.target.is_gpu(), "only valid on GPUs"
+
+    var output_buffer = output.to_tile_tensor()
+    var q_buffer = q.to_tile_tensor()
+    var k_buffer = k.to_tile_tensor()
+    var v_buffer = v.to_tile_tensor()
+
+    var _input_row_offsets = input_row_offsets.to_tile_tensor[.uint32]()
+
+    @__allow_legacy_any_origin_fields
+    def _dispatch_flash_attention[
+        mask_t: MHAMask
+    ](mask: mask_t) raises {
+        var output_buffer,
+        var q_buffer,
+        var k_buffer,
+        var v_buffer,
+        imm,
+    }:
+        flash_attention_ragged[sink=sink](
+            output_buffer,
+            q_buffer,
+            k_buffer,
+            v_buffer,
+            _input_row_offsets,
+            q_max_seq_len.to_tile_tensor[.uint32](),
+            mask,
+            scale,
+            ctx,
+            sink_weights=sink_weights,
+        )
+
+    dispatch_mask[mask_str, local_window_size](
+        mask_operands, _dispatch_flash_attention
+    )
+
+
 @extensibility.register("attention.mha.ragged.no_cache")
 struct RaggedFlashAttentionGPU:
     """Registers the `attention.mha.ragged.no_cache` graph op with the graph compiler.
@@ -3573,50 +3642,98 @@ struct RaggedFlashAttentionGPU:
                 each mask reads.
             ctx: Device context for GPU execution.
         """
-        comptime assert conforms_to(type_of(output), TileTensorable)
-        comptime assert conforms_to(type_of(q), TileTensorable)
-        comptime assert conforms_to(type_of(k), TileTensorable)
-        comptime assert conforms_to(type_of(v), TileTensorable)
-        comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
-        comptime assert conforms_to(type_of(q_max_seq_len), TileTensorable)
-        comptime rank = type_of(output).rank
-        comptime assert type_of(q).rank == rank
-        comptime assert type_of(k).rank == rank
-        comptime assert type_of(v).rank == rank
-        comptime assert type_of(input_row_offsets).rank == 1
-        comptime assert type_of(q_max_seq_len).rank == 1
-        comptime assert ctx.target.is_gpu(), "only valid on GPUs"
+        _execute_mha_ragged_no_cache[
+            mask_str=mask_str,
+            local_window_size=local_window_size,
+            sink=False,
+        ](
+            output,
+            q,
+            k,
+            v,
+            input_row_offsets,
+            q_max_seq_len,
+            scale,
+            mask_operands,
+            ctx,
+            None,
+        )
 
-        var output_buffer = output.to_tile_tensor()
-        var q_buffer = q.to_tile_tensor()
-        var k_buffer = k.to_tile_tensor()
-        var v_buffer = v.to_tile_tensor()
 
-        var _input_row_offsets = input_row_offsets.to_tile_tensor[.uint32]()
+@extensibility.register("attention.mha.ragged.no_cache.sink_weights")
+struct RaggedFlashAttentionSinkGPU:
+    """Registers the `attention.mha.ragged.no_cache.sink_weights` graph op with the graph compiler.
+    """
 
-        def _dispatch_flash_attention[
-            mask_t: MHAMask
-        ](mask: mask_t) raises {
-            var output_buffer,
-            var q_buffer,
-            var k_buffer,
-            var v_buffer,
-            imm,
-        }:
-            flash_attention_ragged[](
-                output_buffer,
-                q_buffer,
-                k_buffer,
-                v_buffer,
-                _input_row_offsets,
-                q_max_seq_len.to_tile_tensor[.uint32](),
-                mask,
-                scale,
-                ctx,
-            )
+    @staticmethod
+    def execute[
+        MaskIns: TypeList[Trait=Input & Fused & LoadAccess, ...],
+        //,
+        mask_str: StaticString,
+        local_window_size: Int = -1,
+    ](
+        output: Some[Output & Tensor],
+        q: Some[Input & Tensor],
+        k: Some[Input & Tensor],
+        v: Some[Input & Tensor],
+        input_row_offsets: Some[Input & Tensor],
+        q_max_seq_len: Some[Input & Tensor],
+        scale: Float32,
+        sink_weights: Some[Input & Tensor],
+        mask_operands: TensorTuple[*MaskIns],
+        ctx: DeviceContext,
+    ) raises:
+        """`attention.mha.ragged.no_cache.sink_weights` adds a per-head sink to ragged flash attention.
 
-        dispatch_mask[mask_str, local_window_size](
-            mask_operands, _dispatch_flash_attention
+        `sink_weights` has shape [num_heads] and q's dtype. Each head's sink
+        logit adds `exp(sink)` to every query's softmax denominator and
+        contributes nothing to the output, like the paged op's
+        `sink_weights`. The mask's operands trail `sink_weights`.
+
+        Parameters:
+            MaskIns: The mask operand types.
+            mask_str: Attention mask type string passed to
+                `dispatch_mask` to select the mask functor.
+            local_window_size: Sliding window size for windowed attention
+                (defaults to -1, meaning no window).
+
+        Args:
+            output: Output attention tensor with the same shape as `q`.
+            q: Query tensor in ragged format with shape
+                [total_seq_len, num_heads, head_dim].
+            k: Key tensor in ragged format.
+            v: Value tensor in ragged format.
+            input_row_offsets: Row offsets [batch_size + 1].
+            q_max_seq_len: Maximum query sequence length across the batch.
+            scale: Scaling factor applied to attention scores before softmax.
+            sink_weights: Per-head sink logits, rank 1.
+            mask_operands: The mask's operands.
+            ctx: Device context for GPU execution.
+        """
+        comptime assert conforms_to(type_of(sink_weights), TileTensorable)
+        comptime assert type_of(sink_weights).rank == 1
+        if Int(sink_weights.shape()[0].value()) != Int(q.shape()[1].value()):
+            raise Error("sink_weights must have one entry per query head")
+        # `sink_weights` is read through its flat pointer.
+        var sink_weights_tt = immut_tile_tensor_1d(
+            sink_weights.to_tile_tensor[type_of(q).dtype]().unsafe_ptr(),
+            Int(sink_weights.shape()[0].value()),
+        )
+        _execute_mha_ragged_no_cache[
+            mask_str=mask_str,
+            local_window_size=local_window_size,
+            sink=True,
+        ](
+            output,
+            q,
+            k,
+            v,
+            input_row_offsets,
+            q_max_seq_len,
+            scale,
+            mask_operands,
+            ctx,
+            OptionalReg[type_of(sink_weights_tt)](sink_weights_tt),
         )
 
 

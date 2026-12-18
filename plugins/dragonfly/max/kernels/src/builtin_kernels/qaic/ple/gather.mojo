@@ -45,20 +45,20 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import INVALID_UDMA_HANDLE
+from qaic_max.qshim import INVALID_UDMA_HANDLE
 from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     dma_thread_id,
     npu_core_idx,
     npu_thread_idx,
     num_hvx_threads,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..mxfp4 import MXFP4_GRID_EXPONENT
 from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 comptime PLE_MXFP4_BLOCK: Int = 32
 

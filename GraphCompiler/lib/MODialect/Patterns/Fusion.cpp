@@ -454,10 +454,14 @@ private:
 };
 
 // Detects a matmul with a `mo.matmul(A, transpose(B))` pattern and replaces it
-// with a single operation `mo.matmul(A, B, transpose_B=true)`.
+// with a single operation `mo.matmul(A, B, transpose_B=true)`. A constant `B`
+// on an accelerator that turns `k_major_matmul_weights` off keeps its
+// transpose, so the weight is stored as `[K, N]`.
 struct MatmulTranspBPattern
     : public MO::DeviceAwareRewritePattern<OpRewritePattern, MO::MatmulOp> {
-  MatmulTranspBPattern(MLIRContext *ctx) : DeviceAwareRewritePattern(ctx, 2) {}
+  DeviceRefAttr targetDevice;
+  MatmulTranspBPattern(MLIRContext *ctx, DeviceRefAttr targetDevice)
+      : DeviceAwareRewritePattern(ctx, 2), targetDevice(targetDevice) {}
 
   LogicalResult
   deviceAwareMatchAndRewrite(MO::MatmulOp op,
@@ -488,18 +492,22 @@ struct MatmulTranspBPattern
       return rewriter.notifyMatchFailure(
           op, "The packed optimization has been run already");
 
+    // A constant `B`'s transpose is lifted into the init block and runs once.
+    // A computed `B` would be transposed on every execution, so it folds on
+    // every device.
+    DeviceRefAttr device = getTargetDevice(op, targetDevice);
+    if (Operation *weightDefOp = weight.getDefiningOp();
+        device && !isHostPlaced(device) && weightDefOp &&
+        !MO::DeviceInfoMapping(op->getParentOfType<ModuleOp>())
+             .get(device)
+             .getKMajorMatmulWeights() &&
+        dataflowGraphFoldsToConstants<MO::ConstantLike, MO::ChainCreateOp>(
+            weightDefOp))
+      return rewriter.notifyMatchFailure(
+          op, "the device keeps constant weights as [K, N]");
+
     MO::TensorType weightType = cast<MO::TensorType>(weight.getType());
     auto preTranspWeightLayout = rewriter.getAttr<MO::LayoutAttr>("NK");
-    // TODO This is to prevent breaking type system, e.g., if `weight` came from
-    // a `mo.mul`. Once we have layout inference across transpose op, we can
-    // remove the check.
-    if (auto weightDefOp = weight.getDefiningOp();
-        weightDefOp &&
-        !dataflowGraphFoldsToConstants<MO::ConstantLike, MO::ChainCreateOp>(
-            weightDefOp)) {
-      return rewriter.notifyMatchFailure(
-          op, "can't update layout for non-constant");
-    }
 
     if (!rewriter.addOps()) {
       return rewriter.notifyMatchFailure(
@@ -2116,7 +2124,11 @@ private:
         /*scaleUb=*/scaleUbValue,
         /*inChain=*/fusedChain,
         /*epsilon=*/rmsNormOps[0].getEpsilonAttr(),
-        /*weight_offset=*/rmsNormOps[0].getWeightOffsetAttr());
+        /*weight_offset=*/rmsNormOps[0].getWeightOffsetAttr(),
+        /*multiply_before_cast=*/rmsNormOps[0].getMultiplyBeforeCastAttr(),
+        // The parallel body has no rank of its own, so the kernel reads it
+        // from the device id.
+        /*peer_rank=*/nullptr);
 
     // The body yields the seed's out-chain (chained parallels); route it to the
     // fused op, which subsumes the seed.
@@ -3812,14 +3824,15 @@ void populateFusionPatterns(mlir::RewritePatternSet &patterns,
   patterns.add<MatmulSwiGLUPattern>(ctx, registry);
 
   patterns.add<GatherSumPattern, DecomposeSmallReduceAddPattern,
-               MatmulTranspBPattern, ConcatZeroAxisPattern,
-               ConvTransposeConstFilterPattern, SplitZeroAxisPattern>(ctx);
+               ConcatZeroAxisPattern, ConvTransposeConstFilterPattern,
+               SplitZeroAxisPattern>(ctx);
   patterns.add<RMSNormResidualAddPattern>(ctx, registry);
   patterns.add<MatmulFusedPartialRMSNormPattern>(ctx, registry);
   patterns.add<ReduceLayerNormRopeRaggedPattern, RopeRaggedSplitConcatPattern,
                BatchMatmulAdjBPattern>(ctx);
 
-  patterns.add<ForceMatmulTransposeBForGPU>(ctx, targetDeviceRef);
+  patterns.add<MatmulTranspBPattern, ForceMatmulTransposeBForGPU>(
+      ctx, targetDeviceRef);
   patterns.add<RMSNormFusedQuantizeDynamicScaledFP8Pattern>(ctx);
   patterns.add<FuseMatmulReduceScatterPattern>(ctx, targetDeviceRef, registry);
 }

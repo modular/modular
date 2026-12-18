@@ -17,7 +17,7 @@ from qaic_max._qaic_target_info import (
     QualcommTargetCollection,
     default_qaic_gpu_info,
 )
-from qaic_std.target import is_aic100, is_aic200
+from qaic_max.target import is_aic100, is_aic200
 from .ai100 import (
     AI100ExecutionConfiguration,
     AI200ExecutionConfiguration,

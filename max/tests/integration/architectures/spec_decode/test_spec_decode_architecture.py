@@ -30,7 +30,6 @@ from max.pipelines.lib.config import config as config_module
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     SpecDecodeArchConfig,
     SpecDecodePipelineModel,
-    _SpecDecodeModuleV3PipelineModel,
     _SpecDecodeModuleV3VisionCachePipelineModel,
     spec_decode_architecture,
 )
@@ -147,7 +146,9 @@ def test_a_modulev3_block_target_pairs_with_its_modulev3_drafter() -> None:
     assert arch is not None
     # The plain name: the ModuleV3 registration is the only MiMo-V2 variant.
     assert arch.name == "MiMoV2ForCausalLM+dflash"
-    assert arch.pipeline_model is _SpecDecodeModuleV3PipelineModel
+    # MiMo-V2 takes images, so the pair reserves a vision cache.
+    assert arch.pipeline_model is _SpecDecodeModuleV3VisionCachePipelineModel
+    assert InputModality.IMAGE in arch.input_modalities
     assert arch.multi_gpu_supported
     assert arch.supports_spec_decode_mixed_batches
 

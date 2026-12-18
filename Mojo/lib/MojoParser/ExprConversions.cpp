@@ -478,7 +478,10 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
       if (!getItemResult)
         return {};
       argForActual = getItemResult.getMlirValue();
-      convForActual = ArgConvention::ImmMem;
+      convForActual = thunkSignature.getVariadicConvention(*thunkPackIndex) ==
+                              ArgConvention::Mut
+                          ? ArgConvention::Mut
+                          : ArgConvention::ImmMem;
     } else {
       argForActual = thunk.getArgument(thunkArgIndex);
       convForActual = thunkSignature.getArgConvention(thunkArgIndex);

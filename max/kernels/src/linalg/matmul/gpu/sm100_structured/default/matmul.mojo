@@ -1109,7 +1109,7 @@ def _splitk_context(ctx: DeviceContext) raises -> _SplitKContext:
         "LINALG_SM100_SPLITK_",
         ctx.device().id,
         "_",
-        Int(ctx._handle_ptr().value()),
+        ctx._identity(),
     )
     var cached = _get_global_or_null(key)
     if case .some(ptr) = cached:

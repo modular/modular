@@ -12,23 +12,23 @@
 # ===----------------------------------------------------------------------=== #
 """Two prefill stage bodies of the qwen4_exp GDN layer (T6 stage 1)."""
 
-from std.math import align_up, ceildiv, sqrt
+from std.math import align_up, ceildiv
 
-from qaic_std.sync import sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.sync import sync_hvx_threads
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
-from ..glm53.common import NUM_COMPUTE_THREADS, split_range
+from ..glm53.common import NUM_COMPUTE_THREADS
 from ..glm53.kda_decode_core import _gated_rms_norm
 from ..glm53.mhc import _widen_f16
 from ..state_space.decode_core import _gates
 from ..state_space.hvx import F32_LANES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .hc_site import _hc_silu_stage
 
 comptime F16Ptr = Pointer[Float16, MutUnsafeAnyOrigin]

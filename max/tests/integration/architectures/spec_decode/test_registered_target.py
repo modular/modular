@@ -672,3 +672,23 @@ def test_vision_cache_encoding_follows_the_finalized_pairing(
     model._batch_processor = batching
 
     assert vision_encoding(model) is (model if takes_images else None)
+
+
+def test_a_registration_takes_the_place_of_a_builtin_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A package that extends a built-in target serves it with its own
+    adapter, and leaves the others' untouched."""
+    monkeypatch.setattr(spec_adapters, "_REGISTERED_ADAPTERS", {})
+    builtin = spec_adapters._adapter_module("LlamaForCausalLM")
+    assert builtin is not None
+    spec_adapters.register_target_adapter(
+        "LlamaForCausalLM", "custom_llama.spec_adapters"
+    )
+    assert (
+        spec_adapters._adapter_module("LlamaForCausalLM")
+        == "custom_llama.spec_adapters"
+    )
+    assert spec_adapters._adapter_module("LlamaForCausalLM_ModuleV3") == (
+        ".llama3_modulev3.spec_adapters"
+    )

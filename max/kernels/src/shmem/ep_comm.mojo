@@ -56,6 +56,7 @@ from linalg.fp6_utils import (
 from linalg.mx_format import MXFormat
 from linalg.swiglu_activation import (
     apply_swiglu_activation,
+    fused_silu_kernel,
     swiglu,
     swiglu_activation_type,
 )
@@ -329,32 +330,7 @@ bits. Past it the epoch wraps to 2: parity keeps alternating, and the zeroed
 flags' epoch 0 never recurs."""
 
 
-@inline(.always)
-def _BLOCK_SCOPE() -> StaticString:
-    comptime if is_nvidia_gpu():
-        return "block"
-    elif is_amd_gpu():
-        return "workgroup"
-    else:
-        CompilationTarget.unsupported_target_error[
-            operation=__get_current_function_name()
-        ]()
-
-
-@inline(.always)
-def _DEVICE_SCOPE() -> StaticString:
-    comptime if is_nvidia_gpu():
-        return "device"
-    elif is_amd_gpu():
-        return "agent"
-    else:
-        CompilationTarget.unsupported_target_error[
-            operation=__get_current_function_name()
-        ]()
-
-
-comptime DEVICE_SCOPE = _DEVICE_SCOPE()
-comptime BLOCK_SCOPE = _BLOCK_SCOPE()
+from max.gpu.sync import BLOCK_SCOPE, DEVICE_SCOPE
 
 comptime _counter_atomic = Atomic[Int32, scope=DEVICE_SCOPE]
 
@@ -10782,118 +10758,6 @@ def ep_p2p_combine_header_bytes[
 @__llvm_metadata(
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(num_threads))
 )
-@__name(t"ep_fused_silu_{input_dtype}_{output_dtype}")
-def fused_silu_kernel[
-    output_dtype: DType,
-    input_dtype: DType,
-    output_layout: TensorLayout,
-    input_layout: TensorLayout,
-    row_offsets_layout: TensorLayout,
-    num_threads: Int,
-    num_sms: Int,
-    activation: swiglu_activation_type = swiglu[0.0],
-    interleaved: Bool = False,
-](
-    output_tensor: TileTensor[output_dtype, output_layout, MutUntrackedOrigin],
-    input_tensor: TileTensor[input_dtype, input_layout, ImmUntrackedOrigin],
-    row_offsets: TileTensor[.uint32, row_offsets_layout, ImmUntrackedOrigin],
-):
-    """
-    This kernel performs the gated activation for all the MLPs in the EP MoE
-    module. We need to manually implement the kernel here is because after the
-    EP dispatch phase, the actual number of received tokens is not known to the
-    host. This kernel will read the row offsets to determine the actual number of
-    received tokens in the input tensor.
-
-    Parameters:
-        output_dtype: Element type of the `output_tensor` (e.g.
-            `.bfloat16`).
-        input_dtype: Element type of the `input_tensor`; its accumulation type
-            must be floating-point.
-        output_layout: Layout of the `output_tensor` `TileTensor`.
-        input_layout: Layout of the `input_tensor` `TileTensor`.
-        row_offsets_layout: Layout of the 1D `row_offsets` `TileTensor`.
-        num_threads: Number of threads per block; sets the
-            `MAX_THREADS_PER_BLOCK` launch metadata.
-        num_sms: Number of streaming multiprocessors (SMs) used to scatter
-            processing across thread blocks.
-        activation: Gated activation applied to each `(gate, up)` pair,
-            selected at compile time (defaults to `swiglu`).
-        interleaved: Whether each `input_tensor` row is laid out as
-            `[gate_0, up_0, gate_1, up_1, ...]` instead of `[gate | up]`
-            (defaults to False).
-
-    Arguments:
-        output_tensor: The output tensor to store the result.
-        input_tensor: The input tensor to perform the SILU operation.
-        row_offsets: The row offsets to determine the actual number of received tokens.
-    """
-    comptime accum_dtype = get_accum_type[input_dtype]()
-    comptime assert (
-        accum_dtype.is_floating_point()
-    ), "accum_dtype must be floating point"
-    comptime assert (
-        output_tensor.flat_rank >= 2
-    ), "output_tensor must be at least 2D"
-    comptime assert (
-        input_tensor.flat_rank >= 2
-    ), "input_tensor must be at least 2D"
-    comptime assert row_offsets.flat_rank == 1, "row_offsets must be 1D"
-    comptime input_dim = input_tensor.static_shape[1]
-    comptime output_dim = output_tensor.static_shape[1]
-    comptime simd_width = simd_width_of[input_dtype]()
-
-    # This should also make sure the input and output tensors has static shape.
-    comptime assert (
-        input_dim == output_dim * 2
-    ), "Input dimension must be twice the output dimension."
-    comptime assert (
-        output_dim % simd_width == 0
-    ), "Output dimension must be divisible by the SIMD width."
-
-    var tid = thread_idx.x
-    var bid = block_idx.x
-    var gid = tid + bid * num_threads
-
-    with PDL():
-        var num_tokens = row_offsets[row_offsets.static_shape[0] - 1]
-        var num_elem = num_tokens * UInt32(output_dim)
-
-        for i in range(
-            gid,
-            Int(num_elem // UInt32(simd_width)),
-            num_threads * num_sms,
-        ):
-            var m, k = divmod((i * simd_width), output_dim)
-
-            var gate_proj: SIMD[accum_dtype, simd_width]
-            var up_proj: SIMD[accum_dtype, simd_width]
-            comptime if interleaved:
-                var gate_up = (
-                    input_tensor.load[width=2 * simd_width]((m, 2 * k))
-                    .cast[accum_dtype]()
-                    .deinterleave()
-                )
-                gate_proj = rebind[SIMD[accum_dtype, simd_width]](gate_up[0])
-                up_proj = rebind[SIMD[accum_dtype, simd_width]](gate_up[1])
-            else:
-                gate_proj = input_tensor.load[width=simd_width]((m, k)).cast[
-                    accum_dtype
-                ]()
-                up_proj = input_tensor.load[width=simd_width](
-                    (m, k + output_dim)
-                ).cast[accum_dtype]()
-
-            var output_val = apply_swiglu_activation[activation](
-                gate_proj, up_proj
-            )
-
-            output_tensor.store((m, k), output_val.cast[output_dtype]())
-
-
-@__llvm_metadata(
-    MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(num_threads))
-)
 @__name(t"ep_fused_silu_nvfp4_{input_dtype}_{fp4_dtype}")
 def fused_silu_nvfp4_kernel[
     fp4_dtype: DType,
@@ -10905,6 +10769,7 @@ def fused_silu_nvfp4_kernel[
     offsets_layout: TensorLayout,
     scales_offsets_layout: TensorLayout,
     input_scales_layout: TensorLayout,
+    expert_ids_layout: TensorLayout,
     num_threads: Int,
     num_sms: Int,
     activation: swiglu_activation_type = swiglu[0.0],
@@ -10917,6 +10782,7 @@ def fused_silu_nvfp4_kernel[
     RowOffsetsEngine: TensorEngine = DefaultEngine[element_width=1],
     ScalesOffsetsEngine: TensorEngine = DefaultEngine[element_width=1],
     InputScalesEngine: TensorEngine = DefaultEngine[element_width=1],
+    ExpertIdsEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     output_tensor: TileTensor[
         fp4_dtype, output_layout, MutUntrackedOrigin, Engine=OutputEngine
@@ -10942,6 +10808,9 @@ def fused_silu_nvfp4_kernel[
         ImmUntrackedOrigin,
         Engine=InputScalesEngine,
     ],
+    expert_ids: TileTensor[
+        .int32, expert_ids_layout, ImmUntrackedOrigin, Engine=ExpertIdsEngine
+    ],
 ):
     """
     This kernel performs the gated activation for all the MLPs in the EP MoE
@@ -10961,6 +10830,7 @@ def fused_silu_nvfp4_kernel[
         row_offsets: The row offsets to determine the actual number of received tokens.
         scales_offsets: The offsets to determine the position of the scales tiles.
         input_scales: Per-expert input scale factors.
+        expert_ids: The expert id of each group.
     """
     comptime accum_dtype = DType.float32
     comptime assert (
@@ -10973,6 +10843,7 @@ def fused_silu_nvfp4_kernel[
     comptime assert row_offsets.flat_rank == 1, "row_offsets must be 1D"
     comptime assert scales_offsets.flat_rank == 1, "scales_offsets must be 1D"
     comptime assert input_scales.flat_rank == 1, "input_scales must be 1D"
+    comptime assert expert_ids.flat_rank == 1, "expert_ids must be 1D"
     comptime input_dim = input_tensor.static_shape[1]
     comptime output_dim = output_tensor.static_shape[1]
     comptime hidden_size = output_dim * 2
@@ -10996,9 +10867,10 @@ def fused_silu_nvfp4_kernel[
     # several groups in turn; otherwise each group gets its own SMs.
     comptime n_sms_per_group = max(num_sms // n_groups, 1)
     comptime group_stride = num_sms // n_sms_per_group
-    comptime assert (
-        input_scales.static_shape[0] == n_groups
-    ), "input_scales must match number of expert groups."
+    comptime if expert_ids_layout.shape_known:
+        comptime assert (
+            expert_ids.static_shape[0] == n_groups
+        ), "expert_ids must have one entry per expert group."
 
     var tid = thread_idx.x
     var sm_id = block_idx.x
@@ -11016,6 +10888,10 @@ def fused_silu_nvfp4_kernel[
             var expert_start = Int(row_offsets[group_id])
             var expert_end = Int(row_offsets[group_id + 1])
             var expert_m = expert_end - expert_start
+            # Groups need not be in expert order, so the scale is read by id.
+            var expert_id = Int(expert_ids[group_id])
+            if expert_m == 0 or expert_id < 0:
+                continue
             var scales_block_id = expert_start // SF_MN_GROUP_SIZE + Int(
                 scales_offsets[group_id]
             )
@@ -11029,7 +10905,11 @@ def fused_silu_nvfp4_kernel[
                 layout=scales_tensor.layout,
             )
 
-            var tensor_sf = rebind[Float32](input_scales[group_id])
+            debug_assert(
+                expert_id < Int(input_scales.dim[0]()),
+                "expert id is out of range of input_scales",
+            )
+            var tensor_sf = rebind[Float32](input_scales[expert_id])
 
             for group_linear in range(
                 tid_in_group,
@@ -11119,6 +10999,7 @@ def fused_silu_nvfp4_interleaved_kernel[
     offsets_layout: TensorLayout,
     scales_offsets_layout: TensorLayout,
     input_scales_layout: TensorLayout,
+    expert_ids_layout: TensorLayout,
     num_threads: Int,
     num_sms: Int,
     activation: swiglu_activation_type = swiglu[0.0],
@@ -11131,6 +11012,7 @@ def fused_silu_nvfp4_interleaved_kernel[
     RowOffsetsEngine: TensorEngine = DefaultEngine[element_width=1],
     ScalesOffsetsEngine: TensorEngine = DefaultEngine[element_width=1],
     InputScalesEngine: TensorEngine = DefaultEngine[element_width=1],
+    ExpertIdsEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     output_tensor: TileTensor[
         fp4_dtype, output_layout, MutUntrackedOrigin, Engine=OutputEngine
@@ -11155,6 +11037,9 @@ def fused_silu_nvfp4_interleaved_kernel[
         input_scales_layout,
         ImmUntrackedOrigin,
         Engine=InputScalesEngine,
+    ],
+    expert_ids: TileTensor[
+        .int32, expert_ids_layout, ImmUntrackedOrigin, Engine=ExpertIdsEngine
     ],
 ):
     """SwiGLU + NVFP4 quantization for interleaved gate/up layout.
@@ -11185,6 +11070,7 @@ def fused_silu_nvfp4_interleaved_kernel[
     comptime assert row_offsets.flat_rank == 1, "row_offsets must be 1D"
     comptime assert scales_offsets.flat_rank == 1, "scales_offsets must be 1D"
     comptime assert input_scales.flat_rank == 1, "input_scales must be 1D"
+    comptime assert expert_ids.flat_rank == 1, "expert_ids must be 1D"
     comptime input_dim = input_tensor.static_shape[1]
     comptime output_dim = output_tensor.static_shape[1]
     comptime hidden_size = output_dim * 2
@@ -11208,9 +11094,10 @@ def fused_silu_nvfp4_interleaved_kernel[
     comptime assert (
         n_groups <= num_sms
     ), "num_sms must be >= number of expert groups."
-    comptime assert (
-        input_scales.static_shape[0] == n_groups
-    ), "input_scales must match number of expert groups."
+    comptime if expert_ids_layout.shape_known:
+        comptime assert (
+            expert_ids.static_shape[0] == n_groups
+        ), "expert_ids must have one entry per expert group."
 
     var tid = thread_idx.x
     var sm_id = block_idx.x
@@ -11227,6 +11114,9 @@ def fused_silu_nvfp4_interleaved_kernel[
         var expert_start = Int(row_offsets[group_id])
         var expert_end = Int(row_offsets[group_id + 1])
         var expert_m = expert_end - expert_start
+        var expert_id = Int(expert_ids[group_id])
+        if expert_m == 0 or expert_id < 0:
+            return
         var scales_block_id = expert_start // SF_MN_GROUP_SIZE + Int(
             scales_offsets[group_id]
         )
@@ -11240,7 +11130,11 @@ def fused_silu_nvfp4_interleaved_kernel[
             layout=scales_tensor.layout,
         )
 
-        var tensor_sf = rebind[Float32](input_scales[group_id])
+        debug_assert(
+            expert_id < Int(input_scales.dim[0]()),
+            "expert id is out of range of input_scales",
+        )
+        var tensor_sf = rebind[Float32](input_scales[expert_id])
 
         for group_linear in range(
             tid_in_group,

@@ -40,21 +40,22 @@ from qaic_max.host.qaic import (
 )
 
 from qaic_max.sync import sync_threads
-from qaic_max.target import compile_info_npu, thread_mask
-from qaic_std.target import (
+from qaic_max.target import (
+    compile_info_npu,
+    thread_mask,
     dma_thread_id,
     hmx_thread_id,
     npu_thread_idx,
     num_hvx_threads,
 )
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_linear_udma_submit,
     qshim_udma_wait,
     QShimUdmaDescCommonAttrs,
     to_aic_jit_ptr,
 )
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMXMatmulDims,
     hmx_flat_dims_yd,
     hmx_crouton_matmul_16b,

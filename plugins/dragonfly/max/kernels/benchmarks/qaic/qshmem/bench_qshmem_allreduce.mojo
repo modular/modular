@@ -152,7 +152,6 @@ from qaic_max.host.qshmem import (
     qshmem_malloc,
 )
 from qaic_max.host.qccl import (
-    QAicSemaphore,
     QAicSemaphoreSignal,
     QAicSemaphoreSignalList,
     QAicSemaphoreWaitList,
@@ -171,8 +170,6 @@ from qaic_max.host.qccl import (
 )
 from qaic_max.host.qaic import (
     QAicBuf,
-    QAicDevice,
-    QAicStream,
     qaic_allocate_jit_buffer,
     qaic_copy_jit_buffer,
     qaic_create_jit_stream,
@@ -189,7 +186,7 @@ from qaic_max.host.qaic import (
     QAIC_DEV_BUF_IO_RW,
 )
 
-from qaic_std.qshmem_device import (
+from qaic_max.qshmem_device import (
     QSHMEM_CMP_EQ,
     QSHMEM_ERROR_AGAIN,
     QSHMEM_SIGNAL_SET,
@@ -199,8 +196,10 @@ from qaic_std.qshmem_device import (
     qshmem_uint_get,
     qshmem_wait_until,
 )
-from qaic_std.target import HVX_VECTOR_SIZE
-from qaic_max.target import compile_info_npu
+from qaic_max.target import (
+    HVX_VECTOR_SIZE,
+    compile_info_npu,
+)
 
 from internal_utils import arg_parse
 
@@ -704,9 +703,6 @@ def _run_butterfly[
             )
             window_ns = 0
 
-    var final_errors = _check_butterfly[num_devices, DTYPE](
-        out_devs, dev_ctxs, nelems, expected, "after timed loop"
-    )
     # Pipelined per-collective cost: the launchers enqueue asynchronously, so
     # one drain AFTER the whole batch gives the steady-state figure the model
     # actually sees. Awaiting each call instead would reintroduce the
@@ -716,6 +712,10 @@ def _run_butterfly[
     for d in range(num_devices):
         dev_ctxs[d].synchronize()
     var batch_ns = UInt64(perf_counter_ns() - t_start)
+    # After the timer, so the batch time excludes copying every output back.
+    var final_errors = _check_butterfly[num_devices, DTYPE](
+        out_devs, dev_ctxs, nelems, expected, "after timed loop"
+    )
     var pl_bytes = nelems * 2
     print(
         "  pipelined per collective: ",

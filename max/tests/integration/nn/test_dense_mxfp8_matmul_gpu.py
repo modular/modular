@@ -57,42 +57,45 @@ def _skip_if_not_supported() -> None:
         pytest.skip("MXFP8 block-scaled MMA requires B100 or B200 (SM100)")
 
 
+@pytest.fixture(scope="module")
+def b200_session() -> InferenceSession:
+    _skip_if_not_supported()
+    return InferenceSession(devices=[Accelerator()])
+
+
 # Representative MiniMax-M3 dense-layer shapes (M = batch*tokens, N = out, K = in):
 #   q_proj   [8192, 6144]
 #   gate/up  [12288, 6144]
 #   down     [6144, 12288]
 # K must be a multiple of 128 (the rank-5 SF K-group size); both 6144 and 12288
-# qualify. M and N are tiled by 128 with partial-tile masking, so a decode-sized
-# M = 1 is exercised too.
+# qualify. q_proj uses symbolic M so one compiled graph covers both prefill
+# (M = 128) and decode (M = 1) partial-tile masking; the single-M prefill cases
+# keep static M = 256 so static-M lowering stays covered too.
 @pytest.mark.parametrize(
-    "label,M,N,K",
+    "label,ms,N,K",
     [
-        ("q_proj_prefill", 128, 8192, 6144),
-        ("gate_up_prefill", 256, 12288, 6144),
-        ("down_prefill", 256, 6144, 12288),
-        ("q_proj_decode", 1, 8192, 6144),
+        ("q_proj", (128, 1), 8192, 6144),
+        ("gate_up_prefill", (256,), 12288, 6144),
+        ("down_prefill", (256,), 6144, 12288),
     ],
 )
 @pytest.mark.parametrize("fused_scale", [None, 2.0])
 def test_dense_mxfp8_block_scaled_matmul(
-    label: str, M: int, N: int, K: int, fused_scale: float | None
+    b200_session: InferenceSession,
+    label: str,
+    ms: tuple[int, ...],
+    N: int,
+    K: int,
+    fused_scale: float | None,
 ) -> None:
-    _skip_if_not_supported()
-
-    rng = np.random.default_rng(0)
-    # Small-magnitude Gaussian inputs keep values comfortably inside the E4M3
-    # dynamic range so block scaling is well-conditioned.
-    a_np = (rng.standard_normal((M, K)) * 0.1).astype(np.float32)
-    b_np = (rng.standard_normal((N, K)) * 0.1).astype(np.float32)
-
     device = Accelerator()
     device_ref = DeviceRef(device.label, device.id)
-    session = InferenceSession(devices=[device])
+    m_dim: int | str = "M" if len(ms) > 1 else ms[0]
 
     with Graph(
         f"dense_mxfp8_matmul_{label}",
         input_types=[
-            TensorType(DType.bfloat16, shape=(M, K), device=device_ref),
+            TensorType(DType.bfloat16, shape=(m_dim, K), device=device_ref),
             TensorType(DType.bfloat16, shape=(N, K), device=device_ref),
         ],
     ) as graph:
@@ -123,40 +126,56 @@ def test_dense_mxfp8_block_scaled_matmul(
             out = out * fused_scale
         graph.output(out)
 
-    model = session.load(graph)
+    model = b200_session.load(graph)
 
-    a_buf = Buffer.from_dlpack(torch.from_numpy(a_np).to(torch.bfloat16)).to(
-        device
+    rng = np.random.default_rng(0)
+    # Small-magnitude Gaussian inputs keep values comfortably inside the E4M3
+    # dynamic range so block scaling is well-conditioned.
+    b_t = torch.from_numpy(
+        (rng.standard_normal((N, K)) * 0.1).astype(np.float32)
     )
-    b_buf = Buffer.from_dlpack(torch.from_numpy(b_np).to(torch.bfloat16)).to(
-        device
-    )
+    b_buf = Buffer.from_dlpack(b_t.to(torch.bfloat16)).to(device)
+    # Reference matmul runs on CUDA (CPU fp32 matmul dominated runtime on
+    # contended hosts). Requires MODULAR_TORCH_MEMORY_PERCENT=0.5 (see BUILD)
+    # so the 288 MiB weight fits in PyTorch's CUDA budget alongside MAX.
+    b_ref_t = b_t.cuda().T
 
-    (out_buf,) = model.execute(a_buf, b_buf)
-    out = torch.from_dlpack(out_buf).to(torch.float32).cpu().numpy()
+    for M in ms:
+        a_t = torch.from_numpy(
+            (rng.standard_normal((M, K)) * 0.1).astype(np.float32)
+        )
+        a_buf = Buffer.from_dlpack(a_t.to(torch.bfloat16)).to(device)
 
-    ref = a_np @ b_np.T
-    if fused_scale is not None:
-        ref = ref * fused_scale
+        (out_buf,) = model.execute(a_buf, b_buf)
+        out = torch.from_dlpack(out_buf).to(torch.float32).cpu().numpy()
 
-    out_flat = out.reshape(-1)
-    ref_flat = ref.reshape(-1)
-    cos = float(
-        np.dot(out_flat, ref_flat)
-        / (np.linalg.norm(out_flat) * np.linalg.norm(ref_flat) + 1e-12)
-    )
-    rel_err = float(
-        np.linalg.norm(out_flat - ref_flat) / (np.linalg.norm(ref_flat) + 1e-12)
-    )
-    print(
-        f"\n=== {label} (M={M}, N={N}, K={K}, fused_scale={fused_scale}) ===\n"
-        f"  cosine similarity : {cos:.5f}\n"
-        f"  relative L2 error : {rel_err:.5f}",
-        flush=True,
-    )
+        ref = (a_t.cuda() @ b_ref_t).cpu().numpy()
+        if fused_scale is not None:
+            ref = ref * fused_scale
 
-    # MXFP8 round-trip on random Gaussian inputs averaged over K leaves high
-    # cosine similarity; a wrong layout / wrong kernel collapses it. The rel-L2
-    # bound mainly guards against a systematic scale error.
-    assert cos > 0.99, f"{label}: cosine {cos:.5f} too low (wrong result?)"
-    assert rel_err < 0.1, f"{label}: relative L2 error {rel_err:.5f} too high"
+        out_flat = out.reshape(-1)
+        ref_flat = ref.reshape(-1)
+        cos = float(
+            np.dot(out_flat, ref_flat)
+            / (np.linalg.norm(out_flat) * np.linalg.norm(ref_flat) + 1e-12)
+        )
+        rel_err = float(
+            np.linalg.norm(out_flat - ref_flat)
+            / (np.linalg.norm(ref_flat) + 1e-12)
+        )
+        print(
+            f"\n=== {label} (M={M}, N={N}, K={K}, fused_scale={fused_scale}) ===\n"
+            f"  cosine similarity : {cos:.5f}\n"
+            f"  relative L2 error : {rel_err:.5f}",
+            flush=True,
+        )
+
+        # MXFP8 round-trip on random Gaussian inputs averaged over K leaves high
+        # cosine similarity; a wrong layout / wrong kernel collapses it. The rel-L2
+        # bound mainly guards against a systematic scale error.
+        assert cos > 0.99, (
+            f"{label} M={M}: cosine {cos:.5f} too low (wrong result?)"
+        )
+        assert rel_err < 0.1, (
+            f"{label} M={M}: relative L2 error {rel_err:.5f} too high"
+        )

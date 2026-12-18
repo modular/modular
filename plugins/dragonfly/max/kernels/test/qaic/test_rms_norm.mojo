@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 from builtin_kernels.qaic.rms_norm import RMSNorm2Pass, _rms_norm
-from qaic_std.target import num_hvx_threads
+from qaic_max.target import num_hvx_threads
 from std.math import sqrt
 from std.sys import exit
 

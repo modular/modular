@@ -33,18 +33,28 @@ modular_shared_library(
         "include/Mojo/**/*.h",
         "lib/Compiler/**/*.h",
         "lib/KGENToLLVM/**/*.h",
+        "lib/Target/**/*.h",
     ]),
     defines = [
         "MODULAR_ASYNCRT_MAX_PROFILING_LEVEL=0000000",
     ],
     dynamic_deps = [
+        "@llvm-project//clang:clangBasic",
         "@llvm-project//llvm:LLVM",
         "//AsyncRT:RuntimeGlobals",
+        "//MLRT:Driver/Compilation",
         "//Mojo:KGENPassCLOptions",
+        "//Mojo:TargetTraitsShared",
         "//Support:Globals",
         "//bazel/internal:MLIR",
     ],
-    includes = ["include"],
+    # Headers under `lib` are included relative to these roots. They are the
+    # prefixes `//Mojo` strips from its own headers.
+    includes = [
+        "include",
+        "lib",
+        "lib/Compiler/ObjectCompiler",
+    ],
     target_compatible_with = ["//:linux_x86_64"],
     deps = [
         ":DragonflyPassesIncGen",

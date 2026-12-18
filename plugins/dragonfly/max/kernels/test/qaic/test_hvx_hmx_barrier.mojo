@@ -14,8 +14,8 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import qshim_get_base_vtcm_addr
-from qaic_std.target import (
+from qaic_max.qshim import qshim_get_base_vtcm_addr
+from qaic_max.target import (
     hmx_thread_id,
     npu_thread_idx,
     num_hvx_threads,

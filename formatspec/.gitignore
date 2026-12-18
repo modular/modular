@@ -1,0 +1,5 @@
+# Cargo build output.
+target
+
+# Rustfmt backup files.
+**/*.rs.bk

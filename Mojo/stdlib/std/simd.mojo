@@ -2209,8 +2209,8 @@ struct SIMD[dtype: DType, length: SIMDLength](
         comptime assert (
             Self.dtype.is_integral()
         ), "cannot index using a floating point type"
-        comptime assert Self.length == SIMDLength(
-            1
+        comptime assert (
+            Int(Self.length) == 1
         ), "cannot index using a non-scalar SIMD"
 
         return __mlir_op.`pop.cast_to_builtin`[_type=__mlir_type.index](
@@ -2414,7 +2414,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def _refine[
-        new_dtype: DType = Self.dtype, new_size: SIMDLength = Self.length
+        new_dtype: DType = Self.dtype, new_size: Int = Self.length
     ](self) -> SIMD[new_dtype, new_size]:
         """Manually refines the SIMD vector to a specific element type and size.
 
@@ -2781,7 +2781,39 @@ struct SIMD[dtype: DType, length: SIMDLength](
         """
         comptime assert bytes.length == size_of[Self]()
 
-        var value = Pointer(to=bytes).unsafe_bitcast[Self]()[]
+        comptime if Self.dtype == DType.bool:
+            # SAFETY: A bool vector packs its elements as bits, so a load of
+            # `Self.length` scalar bools would read past the end of `bytes`.
+            # The assert above ensures `bytes` and `bits` are the same size.
+            var bits = Self()
+            comptime if Int(Self.length) < 8:
+                # SAFETY: A load of a bool vector smaller than a byte gives
+                # poison if a padding bit in the byte is set, so clear the
+                # padding bits before the copy.
+                var byte = bytes[0] & Byte((1 << Int(Self.length)) - 1)
+                unsafe_memcpy(
+                    dest=Pointer(to=bits).unsafe_bitcast[Byte](),
+                    src=Pointer(to=byte),
+                    count=1,
+                )
+            else:
+                unsafe_memcpy(
+                    dest=Pointer(to=bits).unsafe_bitcast[Byte](),
+                    src=Pointer(to=bytes).unsafe_bitcast[Byte](),
+                    count=size_of[Self](),
+                )
+            # A bool element is one bit, so `endian` does not apply.
+            return bits
+
+        # SAFETY: An unsafe_bitcast on the pointer directly would take on the
+        # alignment assumptions of the vector type, which are higher than we
+        # know the byte array to be. Bitcast to the scalar type and use an
+        # explicitly under-aligned load to the final type.
+        var value = (
+            Pointer(to=bytes)
+            .unsafe_bitcast[Scalar[Self.dtype]]()
+            .unsafe_load[width=Self.length, alignment=1]()
+        )
 
         comptime if endian != .native():
             return byte_swap(value)
@@ -2798,7 +2830,9 @@ struct SIMD[dtype: DType, length: SIMDLength](
             endian: The byte order of the returned bytes.
 
         Returns:
-            The vector's bytes, in `endian` byte order.
+            The vector's bytes, in `endian` byte order. A bool vector with
+            fewer than 8 elements gives one byte whose unused high bits are
+            zero.
 
         Example:
 
@@ -2808,7 +2842,8 @@ struct SIMD[dtype: DType, length: SIMDLength](
         """
         var value = self
 
-        comptime if endian != .native():
+        # A bool element is one bit, so it has no byte order.
+        comptime if endian != .native() and Self.dtype != DType.bool:
             value = byte_swap(value)
 
         result = (
@@ -2816,6 +2851,11 @@ struct SIMD[dtype: DType, length: SIMDLength](
             .unsafe_bitcast[type_of(result)]()
             .unsafe_take_pointee()
         )
+
+        comptime if Self.dtype == DType.bool and Int(Self.length) < 8:
+            # A store of a bool vector smaller than a byte leaves the padding
+            # bits of the byte unspecified, so clear them.
+            result[0] &= Byte((1 << Int(Self.length)) - 1)
 
     def to_endian[endian: Endian](self) -> Self:
         """Returns the value whose in-memory bytes are `self` encoded in
@@ -2923,7 +2963,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def _shuffle_variadic[
-        *mask: SIMDLength, output_size: Int = Self.length
+        *mask: Int, output_size: Int = Self.length
     ](self, other: Self) -> SIMD[Self.dtype, output_size]:
         """Shuffles (also called blend) the values of the current vector with
         the `other` value using the specified mask (permutation). The mask
@@ -2952,7 +2992,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def _shuffle_list[
-        output_size: SIMDLength, mask: Array[SIMDLength, output_size]
+        output_size: Int, mask: Array[SIMDLength, output_size]
     ](self, other: Self) -> SIMD[Self.dtype, output_size]:
         """Shuffles (also called blend) the values of the current vector with
         the `other` value using the specified mask (permutation). The mask
@@ -2982,7 +3022,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         return SIMD[Self.dtype, output_size](mlir_value=res)
 
     @inline(.nodebug)
-    def shuffle[*mask: SIMDLength](self) -> Self:
+    def shuffle[*mask: Int](self) -> Self:
         """Shuffles (also called blend) the values of the current vector with
         the `other` value using the specified mask (permutation). The mask
         values must be within `2 * len(self)`.
@@ -2997,7 +3037,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         return self._shuffle_variadic[*mask](self)
 
     @inline(.nodebug)
-    def shuffle[*mask: SIMDLength](self, other: Self) -> Self:
+    def shuffle[*mask: Int](self, other: Self) -> Self:
         """Shuffles (also called blend) the values of the current vector with
         the `other` value using the specified mask (permutation). The mask
         values must be within `2 * len(self)`.

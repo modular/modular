@@ -22,12 +22,12 @@ when the legacy BLIS backend they used to live beside was removed.
 
 from std.math import ceildiv, align_up
 from std.memory import AddressSpace
-from qaic_std.target import (
+from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
     npu_thread_idx,
 )
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     QShim2DUdmaDescAttrs,
     QShimUdmaDescCommonAttrs,
     qshim_2d_udma_submit,
@@ -36,7 +36,7 @@ from qaic_std.qshim import (
     qshim_udma_wait,
     to_aic_jit_ptr,
 )
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     QAicHMXDims,
     hmx_sync_hvx_and_dma_threads,
     hmx_sync_hvx_and_hmx_threads,

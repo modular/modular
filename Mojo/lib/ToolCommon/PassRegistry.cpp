@@ -39,6 +39,7 @@ void KGEN::registerDefaultKGENPasses(const std::string &cacheBaseExtra) {
   KGEN::registerApplyInliner();
   KGEN::registerArgPromotion();
   KGEN::registerCanonicalizer();
+  KGEN::registerCSE();
   KGEN::registerCheckLifetimes();
   KGEN::registerDecomposeFunctionArguments();
   KGEN::registerEliminateDeadSymbols();
@@ -65,6 +66,7 @@ void KGEN::registerDefaultKGENPasses(const std::string &cacheBaseExtra) {
   KGEN::registerLowerPOPToLLVM();
   KGEN::registerLowerSemanticCF();
   KGEN::registerMem2Reg();
+  KGEN::registerMemoryCopyOptimizer();
   KGEN::registerRaiseForLoops();
   KGEN::registerRemoveUnusedParams();
   KGEN::registerReorderParamOps();
