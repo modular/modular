@@ -40,7 +40,6 @@
 use std::{collections::HashMap, sync::Arc};
 
 use itertools::Itertools as _;
-use tracing::error;
 
 use crate::{
     error::{ConnectorError, Result},
@@ -347,31 +346,14 @@ impl Drop for ComputeGate {
     }
 }
 
-/// How many blocks of `block` bytes one copy may hold, from the configured
-/// block cap, the byte cap and the blocks `range` leaves room for. `0` lifts
-/// the block or byte cap; `usize::MAX` when no bound applies.
-///
-/// The byte cap is what keeps a copy off the driver's own limits: a c16 serve
-/// died on one H2D of 22,364,160 bytes, exactly a huge page of the device KV
-/// arena, which is why the default is 4 MiB.
+/// How many blocks of `block` bytes one copy of at most `max_run_bytes` may
+/// hold, never fewer than one. `usize::MAX` when `max_run_bytes` is `0`.
 #[must_use]
-fn run_blocks_capped(
-    max_run_blocks: usize,
-    max_run_bytes: usize,
-    block: usize,
-    range: Option<usize>,
-) -> usize {
-    let mut cap = usize::MAX;
-    if max_run_blocks > 0 {
-        cap = cap.min(max_run_blocks);
+fn run_blocks_capped(max_run_bytes: usize, block: usize) -> usize {
+    if max_run_bytes == 0 || block == 0 {
+        return usize::MAX;
     }
-    if max_run_bytes > 0 && block > 0 {
-        cap = cap.min((max_run_bytes / block).max(1));
-    }
-    if let Some(blocks) = range {
-        cap = cap.min(blocks.max(1));
-    }
-    cap
+    (max_run_bytes / block).max(1)
 }
 
 /// Whether `count` consecutive blocks of `leaf` move as a single copy at host
@@ -396,32 +378,20 @@ pub struct BlockRun {
     pub count: usize,
 }
 
-/// Default cap on one coalesced copy: 4 MiB. A c16 serve died on copies of
-/// exactly one huge page (22,364,160 B) with `CUDA_ERROR_INVALID_VALUE`, while
-/// single blocks of 3.19 MB moved fine, so the safe side of the limit is well
-/// under a page. `MODULAR_ONLOAD_MAX_RUN_BYTES=0` lifts the cap.
+/// Default cap on one coalesced copy: 4 MiB. The driver needs no cap. Each copy
+/// is one item on an onload lane, picked round robin, so the cap spreads a long
+/// prefix over the lanes. `MODULAR_ONLOAD_MAX_RUN_BYTES=0` lifts it.
 const DEFAULT_MAX_RUN_BYTES: usize = 4 << 20;
 
 /// The per-replica copy engine.
 pub struct CopyEngine {
     host: HostRegion,
     /// Longest byte range one coalesced copy may move. `0` removes the cap.
-    /// The driver refuses a D2H/H2D that reaches past what it reports for the
-    /// destination (`gpu::bytes_to_allocation_end`), and past the end of the unit's
-    /// wrapped buffer, so runs are also split there; this cap is the belt for
-    /// a range the driver reports too generously.
     max_run_bytes: usize,
-    /// Blocks a run may hold, from `MODULAR_ONLOAD_MAX_RUN_BLOCKS` (`0`: no
-    /// limit). For A/B-ing run lengths in a serve without a rebuild.
-    max_run_blocks: usize,
-    /// `MODULAR_ONLOAD_VERIFY_COPIES=1` logs every coalesced copy with the
-    /// driver's own range for both ends before issuing it.
-    verify_copies: bool,
-    /// Events a compute gate borrows, per `(replica, device)`, so a gate
-    /// creates no driver event once the pool is warm; a hand-back is a push.
+    /// Events a compute gate borrows, per `(replica, device)`. Both creating
+    /// and destroying one bind that device's context, so the gate borrows and
+    /// hands back instead; a hand-back is a push and needs no context.
     gate_events: Arc<std::sync::Mutex<Vec<Vec<Event>>>>,
-    /// Blocks a huge page holds, per leaf: the pool's own ratio.
-    blocks_per_page: Vec<usize>,
     bytes_per_leaf: Vec<usize>,
     replicas: Vec<Vec<LeafMem>>,
     /// Per-replica, per-leaf, per-unit borrowed driver buffers, each
@@ -452,7 +422,6 @@ impl CopyEngine {
         device_ids: &[u64],
         device_to_stream: &HashMap<u64, u64>,
         num_h2d_onload_lanes: usize,
-        blocks_per_page: &[usize],
     ) -> Result<Self> {
         if num_h2d_onload_lanes == 0 {
             return Err(ConnectorError::Config(
@@ -548,11 +517,6 @@ impl CopyEngine {
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(DEFAULT_MAX_RUN_BYTES);
-        let max_run_blocks = std::env::var("MODULAR_ONLOAD_MAX_RUN_BLOCKS")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(0);
-        let verify_copies = std::env::var("MODULAR_ONLOAD_VERIFY_COPIES").is_ok_and(|v| v == "1");
         let engine = CopyEngine {
             host,
             gate_events: Arc::new(std::sync::Mutex::new(vec![
@@ -560,10 +524,7 @@ impl CopyEngine {
                 num_replicas
                     * devices_per_replica
             ])),
-            blocks_per_page: blocks_per_page.to_vec(),
             max_run_bytes,
-            max_run_blocks,
-            verify_copies,
             bytes_per_leaf: bytes_per_leaf.to_vec(),
             replicas,
             unit_buffers,
@@ -663,28 +624,15 @@ impl CopyEngine {
         }
     }
 
-    /// How many blocks of `leaf_idx` one copy may hold: the configured caps,
-    /// the leaf's block bytes, and the driver's own range for the destination
-    /// starting at `dst_bid`. `usize::MAX` when no bound applies.
-    ///
-    /// The driver's range starts at the first block of the run this is asked
-    /// for, so a caller asks it once a run, not once a block.
+    /// How many blocks of `leaf_idx` one copy may hold under the byte cap.
+    /// `usize::MAX` when the cap is lifted.
     #[must_use]
-    pub fn run_blocks_capped(&self, replica_idx: usize, leaf_idx: usize, dst_bid: usize) -> usize {
-        let units = self.replicas[replica_idx][leaf_idx].distinct();
-        let Some(first) = units.first() else {
-            return usize::MAX;
-        };
-        // The copy may not run past the end of the driver allocation, nor past
-        // the end of the buffer the engine wrapped for the unit.
-        let offset = first.block_offset(dst_bid);
-        let driver = self.unit_buffers[replica_idx][leaf_idx]
+    pub fn run_blocks_capped(&self, replica_idx: usize, leaf_idx: usize) -> usize {
+        let block = self.replicas[replica_idx][leaf_idx]
+            .distinct()
             .first()
-            .and_then(|buf| gpu::bytes_to_allocation_end(buf, offset as u64));
-        let wrapped = first.len.saturating_sub(offset);
-        let room = driver.map_or(wrapped, |driver| driver.min(wrapped));
-        let range = Some(room / first.bytes.max(1));
-        run_blocks_capped(self.max_run_blocks, self.max_run_bytes, first.bytes, range)
+            .map_or(0, |unit| unit.bytes);
+        run_blocks_capped(self.max_run_bytes, block)
     }
 
     /// Whether a run of `leaf_idx`'s blocks moves as one copy at host stride
@@ -745,37 +693,6 @@ impl CopyEngine {
             .iter()
             .map(|device| &device.onload[lane_idx])
             .collect::<Vec<_>>();
-
-        if self.verify_copies {
-            let offset = leaf
-                .distinct()
-                .first()
-                .map_or(0, |unit| unit.block_offset(dst_bid));
-            let dst = leaf
-                .distinct()
-                .first()
-                .map_or(0, |unit| (unit.ptr + offset) as u64);
-            let len = count * leaf.logical_row_bytes();
-            let room = leaf_bufs
-                .first()
-                .and_then(|buf| gpu::bytes_to_allocation_end(buf, offset as u64));
-            let host_ptr = self.host.addr(host_bid * stride, count * stride);
-            error!(
-                leaf = leaf_idx,
-                dst_bid,
-                count,
-                block_bytes = stride,
-                blocks_per_page = self.blocks_per_page.get(leaf_idx).copied().unwrap_or(0),
-                dst = format_args!("{dst:#x}"),
-                len,
-                allocation_room = format_args!("{room:?}"),
-                one_allocation = room.is_some_and(|room| room >= len),
-                host_ptr = format_args!("{host_ptr:#x}"),
-                host_chunk_offset = self.host.offset_in_chunk(host_ptr),
-                host_chunk_room = self.host.room_from(host_bid * stride),
-                "coalesced onload copy"
-            );
-        }
 
         gate.wait(&all_streams);
 
@@ -958,25 +875,12 @@ mod tests {
     }
 
     #[test]
-    fn the_byte_cap_keeps_a_huge_page_a_single_block_a_copy() {
-        // The c16 serve died on one 22,364,160-byte H2D: a huge page of the
-        // device arena, seven 3,194,880-byte blocks, every one of them inside
-        // the range the driver reported. The byte cap is what splits it: one
-        // block a copy, whatever range the driver allows.
-        const BLOCK: usize = 3_194_880;
-        assert_eq!(run_blocks_capped(0, DEFAULT_MAX_RUN_BYTES, BLOCK, None), 1);
-        assert_eq!(
-            run_blocks_capped(0, DEFAULT_MAX_RUN_BYTES, BLOCK, Some(7)),
-            1,
-            "the driver's seven blocks must not become a seven-block copy"
-        );
-        // `0` lifts a cap, so only the other bound applies.
-        assert_eq!(run_blocks_capped(0, 0, BLOCK, Some(7)), 7);
-        assert_eq!(run_blocks_capped(0, 0, BLOCK, None), usize::MAX);
-        // The block cap binds on its own, and the byte cap rounds down but
-        // never refuses the block a run starts with.
-        assert_eq!(run_blocks_capped(3, 0, 64, None), 3);
-        assert_eq!(run_blocks_capped(0, 100, 64, None), 1);
+    fn the_cap_rounds_down_but_keeps_the_first_block() {
+        assert_eq!(run_blocks_capped(DEFAULT_MAX_RUN_BYTES, 61_440), 68);
+        assert_eq!(run_blocks_capped(DEFAULT_MAX_RUN_BYTES, 3_194_880), 1);
+        // `0` lifts the cap.
+        assert_eq!(run_blocks_capped(0, 64), usize::MAX);
+        assert_eq!(run_blocks_capped(100, 0), usize::MAX);
     }
 
     #[test]

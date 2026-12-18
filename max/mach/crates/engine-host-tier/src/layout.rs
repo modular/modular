@@ -609,7 +609,6 @@ impl HostTierStore {
                 &inputs.device_ids,
                 &inputs.device_to_stream,
                 onload_lanes,
-                &inputs.cache_ratios,
             )
             .map_err(|e| e.to_string())?,
         );

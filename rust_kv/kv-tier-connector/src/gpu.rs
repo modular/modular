@@ -146,17 +146,6 @@ pub fn wrap_device_buffer(ctx: &DeviceCtx, ptr: u64, byte_size: u64) -> Result<D
     Ok(DeviceBuffer(buf))
 }
 
-/// The bytes from `offset` in `buf` to the end of the driver allocation that
-/// holds that byte, which can pass the end of `buf`, or `None` when the driver
-/// cannot answer.
-///
-/// This is what a copy must not run past. A driver refuses a copy that reaches
-/// outside the allocation, whatever the arena's layout says.
-#[must_use]
-pub fn bytes_to_allocation_end(buf: &DeviceBuffer, offset: u64) -> Option<usize> {
-    usize::try_from(buf.0.bytes_to_allocation_end(offset).ok()?).ok()
-}
-
 // The helpers below run on the transfer critical path; a GPU failure there is
 // unrecoverable, so they `fatal` (abort) rather than return `Result`.
 

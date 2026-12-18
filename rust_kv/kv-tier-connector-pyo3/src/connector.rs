@@ -294,7 +294,6 @@ impl TierConnector {
                     &device_ids,
                     &device_to_stream,
                     num_h2d_onload_lanes,
-                    &host_offload_cache_ratios,
                 )
             })
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
