@@ -88,6 +88,12 @@ This version is still a work in progress.
   same tokens on every run. `--no-deterministic` lets those ops take faster
   kernels without that guarantee.
 
+- `max benchmark` adds `--image-reuse-fraction` and
+  `--image-reuse-pool-size`. A share of image-bearing sessions takes its
+  images from a shared pool, sent with the same bytes every time, so a
+  benchmark can match a production server's image cache hits and encoder
+  load. Reuse is off by default.
+
 - `max benchmark` no longer drops per-request latency outliers inside the
   steady-state window, so TTFT, TPOT, ITL and latency percentiles cover every
   request in that window and the tail percentiles include the slowest ones.

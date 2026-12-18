@@ -67,6 +67,7 @@ from max.benchmark.benchmark_shared.datasets.chat_judge import (
 )
 from max.benchmark.benchmark_shared.datasets.image_augmentation import (
     augment_samples_with_images,
+    check_image_reuse,
 )
 from max.benchmark.benchmark_shared.datasets.registry import (
     ResolvedDataset,
@@ -1266,6 +1267,8 @@ def _sample_for_seed(
                 tokenizer.model_max_length if tokenizer is not None else None
             ),
             run_prefix_len=_run_prefix_len(args, benchmark_task, tokenizer),
+            reuse_fraction=args.image_reuse_fraction,
+            reuse_pool_size=args.image_reuse_pool_size,
             seeds=seeds,
         )
 
@@ -1832,6 +1835,9 @@ def main_with_parsed_args(
         raise ValueError("--model is required when running benchmark")
 
     _load_workload_yaml(args)
+    check_image_reuse(
+        fraction=args.image_fraction, reuse_fraction=args.image_reuse_fraction
+    )
     resolve_seed(args)
 
     if args.engine_state_json is not None and not _single_load_point(args):

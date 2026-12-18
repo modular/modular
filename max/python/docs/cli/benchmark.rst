@@ -591,6 +591,14 @@
       for images, as a constant or a distribution string. Longer sessions
       are cut to this length. Default: unset (sessions keep their length).
 
+    - `--image-reuse-fraction`: Fraction (`0.0`–`1.0`) of the image-bearing
+      requests or sessions (see `--image-fraction`) whose images come from a
+      shared pool, so the same bytes reach the server in several sessions.
+      Default: `0.0` (every image is drawn fresh).
+
+    - `--image-reuse-pool-size`: Number of distinct images in the shared
+      pool. Default: `64`.
+
     The distribution strings use the same format as `--random-input-len`.
 
     ### Pixel generation
