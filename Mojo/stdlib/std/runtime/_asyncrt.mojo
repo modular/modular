@@ -104,12 +104,44 @@ def _async_execute[T: AnyType](handle: AnyCoroutine, desired_worker_id: Int):
 
 
 # ===-----------------------------------------------------------------------===#
-# ForkJoin
+# Callbacks
 # ===-----------------------------------------------------------------------===#
 
 
 comptime Callback = def(MutOpaquePointer[MutUnsafeUntrackedOrigin]) thin -> None
 """The C ABI AsyncRT runs a type-erased task through: `callback(handle)`."""
+
+
+def _call[F: def() -> None](handle: MutOpaquePointer[MutUntrackedOrigin]):
+    """The `Callback` for `F`: recovers the body and runs it."""
+    handle.unsafe_bitcast[F]()[]()
+
+
+def _async_and_then_call[
+    F: def() -> None
+](mut func: F, chain: MutPointer[_Chain, _]):
+    """Runs `func()` once `chain` is available.
+
+    It runs on whichever worker completes the chain, or on this thread if the
+    chain is already available. The chain is only read during the call. `func`
+    must stay alive until it has run.
+
+    Parameters:
+        F: The body's type.
+
+    Args:
+        func: The body to run.
+        chain: The chain to wait on.
+    """
+    comptime callback: Callback = _call[F]
+    external_call["KGEN_CompilerRT_AsyncRT_AndThen", NoneType](
+        callback, chain, Pointer(to=func).unsafe_bitcast[NoneType]()
+    )
+
+
+# ===-----------------------------------------------------------------------===#
+# ForkJoin
+# ===-----------------------------------------------------------------------===#
 
 
 struct _Latch(Movable):
@@ -210,6 +242,68 @@ struct ForkJoin[F: ImplicitlyCopyable & Deinitable & def(Int) -> None](
             self._lanes.unsafe_ptr()
             .unsafe_offset(i)
             .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+            .unsafe_bitcast[NoneType](),
+            desired_worker_id,
+        )
+
+    def wait(mut self):
+        """Blocks until every lane has finished."""
+        self._latch.wait()
+
+
+def _run_static_lane[
+    count: Int,
+    F: ImplicitlyCopyable & Deinitable & def[Int]() -> None,
+    i: Int,
+](handle: MutOpaquePointer[MutUntrackedOrigin]):
+    """The `Callback` for lane `i` of a `StaticForkJoin`."""
+    ref group = handle.unsafe_bitcast[StaticForkJoin[count, F]]()[]
+    group._func[i]()
+    group._latch.count_down()
+
+
+struct StaticForkJoin[
+    count: Int, F: ImplicitlyCopyable & Deinitable & def[Int]() -> None
+](not Movable):
+    """Runs `func[i]()` for each lane `i` in `range(count)` on an AsyncRT
+    worker.
+
+    Like `ForkJoin`, but the lane index is a compile-time parameter, so each
+    lane runs its own instantiation of `func`. The lanes point into the group,
+    so it cannot move; keep it alive until `wait` returns.
+
+    Parameters:
+        count: The number of lanes.
+        F: The body's type.
+    """
+
+    var _func: Self.F
+    var _latch: _Latch
+
+    def __init__(out self, func: Self.F):
+        """Creates `count` lanes that are not started yet.
+
+        Args:
+            func: The body each lane runs, parameterized on its index.
+        """
+        self._func = func
+        self._latch = _Latch(Self.count)
+
+    def start[i: Int](mut self, desired_worker_id: Int = -1):
+        """Starts lane `i`. Start every lane exactly once before `wait`.
+
+        Parameters:
+            i: The lane to start.
+
+        Args:
+            desired_worker_id: Worker to run on, or -1 for the next free one.
+        """
+        comptime assert 0 <= i < Self.count, "lane index out of range"
+        comptime callback: Callback = _run_static_lane[Self.count, Self.F, i]
+        external_call["KGEN_CompilerRT_AsyncRT_Execute", NoneType](
+            callback,
+            Pointer(to=self)
+            .unsafe_origin_cast[MutUntrackedOrigin]()
             .unsafe_bitcast[NoneType](),
             desired_worker_id,
         )

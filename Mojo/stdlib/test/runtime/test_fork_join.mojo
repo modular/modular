@@ -13,7 +13,7 @@
 
 from std.atomic import Atomic
 from std.runtime import parallelism_level
-from std.runtime._asyncrt import ForkJoin
+from std.runtime._asyncrt import ForkJoin, StaticForkJoin
 
 from std.testing import assert_equal, TestSuite
 
@@ -81,6 +81,22 @@ def test_fork_join_captures_by_value() raises:
 
     for i in range(count):
         assert_equal(out[i], 100 + i)
+
+
+def test_static_fork_join_runs_each_instantiation() raises:
+    comptime count = 4
+    var out = List[Int](length=count, fill=0)
+
+    def write[i: Int]() {mut out}:
+        out[i] = i * 10
+
+    var group = StaticForkJoin[count](write)
+    comptime for i in range(count):
+        group.start[i](desired_worker_id=i % max(parallelism_level(), 1))
+    group.wait()
+
+    for i in range(count):
+        assert_equal(out[i], i * 10)
 
 
 def main() raises:
