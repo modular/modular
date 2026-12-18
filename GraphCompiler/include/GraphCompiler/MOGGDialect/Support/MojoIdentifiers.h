@@ -222,8 +222,6 @@ constexpr MojoStaticValue kStructDeviceGraphNode =
 constexpr MojoStaticValue kStructDeviceGraphCache =
     "max.gpu.host.DeviceGraphCache";
 constexpr MojoStaticValue kStructStableAddr = "max.gpu.host.StableAddr";
-constexpr MojoStaticValue kStructManagedTensorSlice =
-    "extensibility.ManagedTensorSlice";
 constexpr MojoStaticValue kStructInt = "Int";
 constexpr MojoStaticValue kStructInt64 = "Int64";
 constexpr MojoStaticValue kStructSIMDLength = "SIMDLength";
@@ -383,10 +381,6 @@ constexpr MojoStaticValue kDecoratorNoInline = "@inline(.never)";
 
 constexpr MojoStaticValue kComptimeOpaquePointer =
     "std.memory.OpaquePointer[MutAnyOrigin]";
-constexpr MojoStaticValue kComptimeInputTensor = "extensibility.InputTensor";
-constexpr MojoStaticValue kComptimeOutputTensor = "extensibility.OutputTensor";
-constexpr MojoStaticValue kComptimeMutableInputTensor =
-    "managed_tensor_slice._MutableInputTensor";
 constexpr MojoStaticValue kComptimeUInt8 = "UInt8";
 constexpr MojoStaticValue kComptimeMutAnyOrigin = "MutAnyOrigin";
 constexpr MojoStaticValue kComptimeMutUntrackedOrigin = "MutUntrackedOrigin";
@@ -533,30 +527,8 @@ public:
   explicit ManagedTensorSliceRef(MojoValue v) : value(std::move(v)) {}
 
   static constexpr MojoStaticValue kUnsafePtr = "unsafe_ptr";
-  static constexpr MojoStaticValue kToTileTensor = "to_tile_tensor";
-  static constexpr MojoStaticValue kStaticSpec = "static_spec";
-  static constexpr MojoStaticValue kStaticShapeTuple = "_static_shape_tuple";
-  static constexpr MojoStaticValue kStaticStridesTuple =
-      "_static_strides_tuple";
-  static constexpr MojoStaticValue kAlignment = "alignment";
-  static constexpr MojoStaticValue kRuntimeLayout = "RuntimeLayout";
-  /// The raw storage pointer.
-  static constexpr MojoStaticValue kPtr = "_ptr";
-
-  MojoValue staticSpec() const { return value.get(kStaticSpec); }
-  MojoValue staticShapeTuple() const { return value.get(kStaticShapeTuple); }
-  MojoValue staticStridesTuple() const {
-    return value.get(kStaticStridesTuple);
-  }
-  MojoValue alignment() const { return value.get(kAlignment); }
-  /// The layout type of the slice's runtime layout.
-  MojoValue layoutType() const {
-    return kFnTypeOf({value}).get(kRuntimeLayout);
-  }
-  MojoValue rawPtr() const { return value.get(kPtr); }
 
   MojoValue unsafePtr() const { return value.get(kUnsafePtr)(); }
-  MojoValue toTileTensor() const { return value.get(kToTileTensor)(); }
 
   MojoValue value;
 };
@@ -742,6 +714,8 @@ public:
 
   static constexpr MojoStaticValue kLayout = "layout";
   static constexpr MojoStaticValue kPtr = "ptr";
+  static constexpr MojoStaticValue kUnsafePtr = "unsafe_ptr";
+  static constexpr MojoStaticValue kLayoutType = "LayoutType";
   static constexpr MojoStaticValue kUnsafeOriginCast = "unsafe_origin_cast";
   static constexpr MojoStaticValue kDstAddressSpace = "dst_address_space";
   static constexpr MojoStaticValue kSrcAddressSpace = "src_address_space";
@@ -751,6 +725,12 @@ public:
   static constexpr MojoStaticValue kStaticProduct = "static_product";
 
   MojoValue layout() const { return value.get(kLayout); }
+
+  /// The tensor's layout type.
+  MojoValue layoutType() const { return kFnTypeOf({value}).get(kLayoutType); }
+
+  /// The raw storage pointer, with an untracked origin.
+  MojoValue unsafePtr() const { return value.get(kUnsafePtr)(); }
 
   /// A `__getattr_param__` field, not a method: do not add `()`.
   MojoValue ptr() const { return value.get(kPtr); }

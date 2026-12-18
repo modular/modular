@@ -344,32 +344,8 @@ public:
   }
 
   static MojoValue mlirTensorTypeToMojoType(MO::TensorType tensorType) {
-    MO::IOKindAttr ioKind = tensorType.getIOKindAttr();
-    auto rank = tensorType.getRank();
-    // Always use rank 1 for scalar tensors.
-    if (rank == 0)
-      rank = 1;
-    auto dtype = mlirDTypeToMojoType(tensorType.getDtype()).text;
-
-    // Whether the tensor is a mutable input; the io-kind branches below fold
-    // it into the alias they pick.
-    BoolAttr isMutable = tensorType.getIsMutableAttr();
-    bool mutableInput = ioKind && ioKind.getValue() == MO::IOKind::Input &&
-                        isMutable && isMutable.getValue();
-
-    auto tensorTypeName = [&]() {
-      if (!ioKind)
-        return kStructManagedTensorSlice;
-      if (ioKind.getValue() == MO::IOKind::Input)
-        return mutableInput ? kComptimeMutableInputTensor
-                            : kComptimeInputTensor;
-      if (ioKind.getValue() == MO::IOKind::Output)
-        return kComptimeOutputTensor;
-      ASSERT_STREAM(false, << "Unsupported ioKind " << ioKind);
-      return kStructManagedTensorSlice;
-    }();
-    return llvm::formatv("{}[dtype = {}, rank = {}, ...]", tensorTypeName,
-                         dtype, rank)
+    return llvm::formatv("{0}[{1}, ...]", kStructTileTensor,
+                         mlirDTypeToMojoType(tensorType.getDtype()).text)
         .str();
   }
 
@@ -430,11 +406,6 @@ public:
   ErrorOr<MojoValue>
   inferDefaultKernelParamValue(Operation *callOp, StringRef paramName,
                                DictionaryAttr customParamDict = nullptr);
-
-  /// Debug print the spec of `tensorValue` if enabled.
-  void addDebugPrintTensorSpecs(const MojoValue &tensorValue,
-                                const MojoValue &indicesValue, bool isInput,
-                                unsigned operandIndex);
 
   /// Debug print the parameters of a fused lambda if enabled.
   void addDebugPrintLambdaParam(MOGG::BindLambdaKind lambdaKind,

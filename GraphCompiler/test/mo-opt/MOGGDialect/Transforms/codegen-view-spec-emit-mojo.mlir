@@ -5,30 +5,26 @@
 // verification is disabled; every pass still verifies its output.
 
 // Each view records a comptime `StaticTensorSpec` built from the spec of the
-// tensor it views, and asserts that its alignment matches the slice's own.
+// tensor it views.
 // A slice takes its alignment from `mogg_slice_view_alignment` over the input
 // spec's static layout and the slice's static starts and steps. A transpose
 // and a reshape keep their input's dtype and alignment.
 // CHECK-LABEL: def view_specs(
-// CHECK:       var [[IN:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32, 2, False, extensibility.IO.Input
-// CHECK:       comptime [[IN_SPEC:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[DType.float32, type_of([[IN]]).RuntimeLayout.rank, type_of([[IN]]).RuntimeLayout](
-// CHECK-NEXT:  comptime assert [[IN_SPEC]].alignment == type_of([[IN]]).alignment, "tracked spec differs from the slice's static spec"
+// CHECK:       var [[IN:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32](
+// CHECK:       comptime [[IN_SPEC:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[DType.float32, type_of([[IN]]).LayoutType.rank, type_of([[IN]]).LayoutType](
 
 // CHECK:       comptime [[STARTS:[a-z_0-9]+]] = layout.Coord(layout.Idx[1], layout.Idx[0])
 // CHECK-NEXT:  comptime [[STEPS:[a-z_0-9]+]] = layout.Coord(layout.Idx[1], layout.Idx[1])
 // CHECK-NEXT:  var [[SLICE:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_create_slice[output_static_shape = {{[a-z_0-9]+}}, static_starts = [[STARTS]], static_steps = [[STEPS]]]([[IN]],
-// CHECK-NEXT:  comptime [[SLICE_SPEC:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[[[IN_SPEC]].dtype, type_of([[SLICE]]).RuntimeLayout.rank, type_of([[SLICE]]).RuntimeLayout]({{.*}}mogg_slice_view_alignment[[[IN_SPEC]].dtype, [[IN_SPEC]].static_layout, [[STARTS]], [[STEPS]]]([[IN_SPEC]].alignment),
-// CHECK-NEXT:  comptime assert [[SLICE_SPEC]].alignment == type_of([[SLICE]]).alignment, "tracked spec differs from the slice's static spec"
+// CHECK-NEXT:  comptime [[SLICE_SPEC:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[[[IN_SPEC]].dtype, type_of([[SLICE]]).LayoutType.rank, type_of([[SLICE]]).LayoutType]({{.*}}mogg_slice_view_alignment[[[IN_SPEC]].dtype, [[IN_SPEC]].static_layout, [[STARTS]], [[STEPS]]]([[IN_SPEC]].alignment),
 // CHECK:       view_copy_impl[{{.*}}]({{[a-z_0-9]+}}, [[SLICE]],
 
 // CHECK:       var [[TRANSPOSE:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_create_transpose[
-// CHECK-NEXT:  comptime [[TRANSPOSE_SPEC:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[[[IN_SPEC]].dtype, type_of([[TRANSPOSE]]).RuntimeLayout.rank, type_of([[TRANSPOSE]]).RuntimeLayout]([[IN_SPEC]].alignment,
-// CHECK-NEXT:  comptime assert [[TRANSPOSE_SPEC]].alignment == type_of([[TRANSPOSE]]).alignment, "tracked spec differs from the slice's static spec"
+// CHECK-NEXT:  comptime [[TRANSPOSE_SPEC:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[[[IN_SPEC]].dtype, type_of([[TRANSPOSE]]).LayoutType.rank, type_of([[TRANSPOSE]]).LayoutType]([[IN_SPEC]].alignment,
 // CHECK:       view_copy_impl[{{.*}}]({{[a-z_0-9]+}}, [[TRANSPOSE]],
 
 // CHECK:       var [[RESHAPE:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_create_reshape[
-// CHECK-NEXT:  comptime [[RESHAPE_SPEC:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[[[IN_SPEC]].dtype, type_of([[RESHAPE]]).RuntimeLayout.rank, type_of([[RESHAPE]]).RuntimeLayout]([[IN_SPEC]].alignment,
-// CHECK-NEXT:  comptime assert [[RESHAPE_SPEC]].alignment == type_of([[RESHAPE]]).alignment, "tracked spec differs from the slice's static spec"
+// CHECK-NEXT:  comptime [[RESHAPE_SPEC:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[[[IN_SPEC]].dtype, type_of([[RESHAPE]]).LayoutType.rank, type_of([[RESHAPE]]).LayoutType]([[IN_SPEC]].alignment,
 // CHECK:       view_copy_impl[{{.*}}]({{[a-z_0-9]+}}, [[RESHAPE]],
 
 mogg.func @view_specs private (%pi: !mogg.pointer, %pstarts: !mogg.pointer, %pstops: !mogg.pointer, %psteps: !mogg.pointer, %ps: !mogg.pointer, %pt: !mogg.pointer, %pr: !mogg.pointer, %ctx: !mogg.context) attributes {abi = #mogg.abi<MOGG>, constantResources = [], device = "gpu", fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"mo.slice">>} {

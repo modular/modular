@@ -8,8 +8,9 @@
 // first, then the view and the context.
 // CHECK-LABEL: def copy_broadcast(
 // CHECK-SAME:  [[CTX:[a-z_0-9]+]]: {{[^,]*}}DeviceContext) raises:
-// CHECK:       var [[OUT:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32, 2, True, extensibility.IO.Output
-// CHECK:       var [[VIEW:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_create_broadcast[
+// CHECK:       var [[IN:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32](
+// CHECK:       var [[OUT:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32](
+// CHECK:       var [[VIEW:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_create_broadcast[{{.*}}]([[IN]],
 // CHECK:       builtin_primitives.primitives.view_copy_impl[_trace_name = "mo.broadcast_to"]([[OUT]], [[VIEW]], [[CTX]])
 
 mogg.func @copy_broadcast private (%pi: !mogg.pointer, %po: !mogg.pointer, %ctx: !mogg.context) attributes {abi = #mogg.abi<MOGG>, constantResources = [], device = "gpu", fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"mo.broadcast_to">>} {

@@ -90,6 +90,11 @@ from extensibility import (
     get_kernel_simd_width,
     simd_load_from_managed_tensor_slice,
 )
+from extensibility.managed_tensor_slice import (
+    _CoordShapeIndexListStridesToTileLayout,
+    _index_list_to_static_coord,
+    _RowMajorCoordTileLayout,
+)
 
 from std.utils import Index, IndexList, StaticTuple
 
@@ -1264,17 +1269,6 @@ def get_simd_width_for_dtypes[
     return width
 
 
-# Extract a scalar from a managed tensor slice.
-@inline(.always)
-def _get_scalar_from_managed_tensor_slice[
-    dtype: DType,
-](tensor: ManagedTensorSlice[dtype=dtype, ...]) -> Scalar[dtype]:
-    # Assumes that tensor is on the host!
-    # This is used instead of [0] since __getitem__ for `ManagedTesnorSlice`
-    # does not work with `register_internal` out of the box.
-    return tensor.load[width=1]((0,))
-
-
 # ===-----------------------------------------------------------------------===#
 # Mojo-C++ interop aliases
 # ===-----------------------------------------------------------------------===#
@@ -1463,8 +1457,9 @@ def mogg_launch_declarative[
 
 @register_internal("mogg.as_scalar")
 @inline(.always)
-def mogg_as_scalar(tensor: ManagedTensorSlice) -> Scalar[tensor.dtype]:
-    return _get_scalar_from_managed_tensor_slice(tensor)
+def mogg_as_scalar(tensor: TileTensor) -> Scalar[tensor.dtype]:
+    # Assumes that tensor is on the host!
+    return tensor.unsafe_ptr().unsafe_load()
 
 
 @register_internal("mogg.async.unpack")
@@ -1632,29 +1627,79 @@ def mogg_tensor_init[
     LayoutType: TensorLayout,
     //,
     dtype: DType,
-    rank: Int,
-    mut: Bool,
-    input: IO,
-    alignment: Int,
 ](
     ptr: Pointer[mut=True, NoneType, _],
     layout: LayoutType,
-) -> ManagedTensorSlice[
-    io_spec=IOSpec[mut, input](),
-    static_spec=StaticTensorSpec[
-        dtype,
-        rank,
-        static_layout=LayoutType,
-    ](alignment, .generic),
+) -> TileTensor[
+    dtype,
+    LayoutType,
+    MutUntrackedOrigin,
 ]:
+    """Returns the tensor of `dtype` elements at `ptr` with `layout`.
+
+    Parameters:
+        LayoutType: The layout type of the tensor.
+        dtype: The element type of the tensor.
+
+    Args:
+        ptr: The tensor's storage.
+        layout: The tensor's layout.
+
+    Returns:
+        The tensor.
     """
-    Helper for constructing a ManagedTensorSlice from a layout.
-    """
-    return {
-        ptr.unsafe_bitcast[Scalar[dtype]](),
-        layout.shape_coord(),
-        layout.stride_coord(),
-    }
+    return TileTensor[dtype, LayoutType, MutUntrackedOrigin](
+        ptr=ptr.unsafe_bitcast[Scalar[dtype]]().unsafe_origin_cast[
+            MutUntrackedOrigin
+        ](),
+        layout=layout,
+    )
+
+
+@inline(.always)
+def _mogg_view[
+    dtype: DType,
+    shape_types: TypeList[Trait=CoordLike, ...],
+    stride_types: TypeList[Trait=CoordLike, ...],
+](
+    ptr: Pointer[mut=True, Scalar[dtype], _],
+    shape: IndexList,
+    strides: IndexList,
+) -> TileTensor[
+    dtype,
+    Layout[shape_types=shape_types, stride_types=stride_types],
+    MutUntrackedOrigin,
+]:
+    """Returns a view of `ptr` with the given layout types. Static dims keep
+    their compile-time values, and dynamic dims come from `shape` and
+    `strides`."""
+    comptime ViewLayout = Layout[
+        shape_types=shape_types, stride_types=stride_types
+    ]
+    return TileTensor[dtype, ViewLayout, MutUntrackedOrigin](
+        ptr=ptr.unsafe_origin_cast[MutUntrackedOrigin](),
+        layout=ViewLayout(
+            _index_list_to_static_coord[shape_types](shape),
+            _index_list_to_static_coord[stride_types](strides),
+        ),
+    )
+
+
+@inline(.always)
+def _mogg_shape_and_strides(
+    tensor: TileTensor,
+) -> Tuple[
+    IndexList[type_of(tensor).LayoutType.rank],
+    IndexList[type_of(tensor).LayoutType.rank],
+]:
+    """Returns the runtime shape and strides of `tensor`."""
+    comptime rank = type_of(tensor).LayoutType.rank
+    var shape = IndexList[rank]()
+    var strides = IndexList[rank]()
+    comptime for d in range(rank):
+        shape[d] = Int(tensor.layout.shape[d]())
+        strides[d] = Int(tensor.layout.stride[d]())
+    return (shape, strides)
 
 
 @register_internal("mogg.async.join")
@@ -2862,7 +2907,7 @@ def mogg_slice_view_alignment[
 @register_internal("mogg.tensor.create.slice")
 def mogg_tensor_create_slice[
     dtype: DType,
-    rank: Int,
+    InputLayout: TensorLayout,
     start_type: DType,
     stop_type: DType,
     step_type: DType,
@@ -2871,43 +2916,32 @@ def mogg_tensor_create_slice[
     static_starts: Coord,
     static_steps: Coord,
 ](
-    input: ManagedTensorSlice[dtype=dtype, rank=rank, ...],
-    starts: ManagedTensorSlice[dtype=start_type, rank=1, ...],
-    stops: ManagedTensorSlice[dtype=stop_type, rank=1, ...],
-    steps: ManagedTensorSlice[dtype=step_type, rank=1, ...],
-) -> ManagedTensorSlice[
-    io_spec=input.io_spec,
-    static_spec=input.static_spec.with_tile_layout_and_alignment[
-        rank,
-        Layout[
-            shape_types=output_static_shape.Ts,
-            stride_types=_MoggSliceStrideTypes[
-                rank,
-                input.static_spec.static_layout._stride_types,
-                static_steps.Ts,
-            ],
+    input: TileTensor[mut=True, dtype, InputLayout, _],
+    starts: TileTensor[start_type, ...],
+    stops: TileTensor[stop_type, ...],
+    steps: TileTensor[step_type, ...],
+) -> TileTensor[
+    dtype,
+    Layout[
+        shape_types=output_static_shape.Ts,
+        stride_types=_MoggSliceStrideTypes[
+            InputLayout.rank,
+            InputLayout._stride_types,
+            static_steps.Ts,
         ],
-    ](
-        _mogg_slice_view_alignment[
-            rank,
-            dtype,
-            input.static_spec.static_layout._shape_types,
-            input.static_spec.static_layout._stride_types,
-            static_starts,
-            static_steps,
-        ](input.alignment),
-    ),
+    ],
+    MutUntrackedOrigin,
 ]:
     """Backing primitive for `mogg.tensor.create.slice`: a zero-copy strided
     view of `input`, offset and re-strided per `starts`/`stops`/`steps`.
     `output_static_shape`/`static_starts`/`static_steps` carry whatever is
     known about the view's shape and bounds at compile time, letting the
-    result keep a static layout and alignment instead of falling back to a
-    fully dynamic one.
+    result keep a static layout instead of falling back to a fully dynamic
+    one.
 
     Parameters:
         dtype: The element type of `input`.
-        rank: The rank of `input` (and of the returned view).
+        InputLayout: The layout of `input`.
         start_type: The element type of `starts`.
         stop_type: The element type of `stops`.
         step_type: The element type of `steps`.
@@ -2923,19 +2957,19 @@ def mogg_tensor_create_slice[
             per rank.
         steps: One-dimensional tensor of strides, one per rank.
     """
-    var view = slice_as_view(
-        input.to_tile_tensor[DType.int64](),
-        starts.to_tile_tensor[DType.int64](),
-        stops.to_tile_tensor[DType.int64](),
-        steps.to_tile_tensor[DType.int64](),
-    )
-    return {
-        view._storage,
+    comptime rank = InputLayout.rank
+    var view = slice_as_view(input, starts, stops, steps)
+    return _mogg_view[
+        dtype,
+        output_static_shape.Ts,
+        _MoggSliceStrideTypes[rank, InputLayout._stride_types, static_steps.Ts],
+    ](
+        view.unsafe_ptr(),
         rebind[IndexList[rank]](coord_to_index_list(view.layout.shape_coord())),
         rebind[IndexList[rank]](
             coord_to_index_list(view.layout.stride_coord())
         ),
-    }
+    )
 
 
 def _mogg_broadcast_view_strides[
@@ -2971,24 +3005,24 @@ def _mogg_broadcast_view_strides[
 @register_internal("mogg.tensor.create.broadcast")
 def mogg_tensor_create_broadcast[
     dtype: DType,
-    in_rank: Int,
+    InputLayout: TensorLayout,
     //,
     output_static_shape: Coord,
 ](
-    input: ManagedTensorSlice[dtype=dtype, rank=in_rank, ...],
+    input: TileTensor[mut=True, dtype, InputLayout, _],
     output_shape: Coord,
-) -> ManagedTensorSlice[
-    io_spec=input.io_spec,
-    static_spec=input.static_spec.with_coord_layout[
-        output_static_shape.rank,
+) -> TileTensor[
+    dtype,
+    _CoordShapeIndexListStridesToTileLayout[
         output_static_shape,
         _mogg_broadcast_view_strides[
             output_static_shape.rank,
-            in_rank,
-            input.static_spec.static_layout._shape_types,
-            input.static_spec.static_layout._stride_types,
+            InputLayout.rank,
+            InputLayout._shape_types,
+            InputLayout._stride_types,
         ](),
-    ](),
+    ],
+    MutUntrackedOrigin,
 ]:
     """Backing primitive for `mogg.tensor.create.broadcast`: a zero-copy
     reindexed view of `input` that replicates it (numpy broadcasting
@@ -2999,7 +3033,7 @@ def mogg_tensor_create_broadcast[
 
     Parameters:
         dtype: The element type of `input`.
-        in_rank: The rank of `input`.
+        InputLayout: The layout of `input`.
         output_static_shape: The view's shape, where known at compile time.
 
     Args:
@@ -3012,21 +3046,30 @@ def mogg_tensor_create_broadcast[
     comptime assert (
         type_of(output_shape).rank == out_rank
     ), "output_shape must have output_static_shape's rank"
-    comptime delta = out_rank - in_rank
+    comptime delta = out_rank - InputLayout.rank
+    comptime ViewLayout = _CoordShapeIndexListStridesToTileLayout[
+        output_static_shape,
+        _mogg_broadcast_view_strides[
+            out_rank,
+            InputLayout.rank,
+            InputLayout._shape_types,
+            InputLayout._stride_types,
+        ](),
+    ]
     var new_strides = IndexList[out_rank]()
     comptime for i in range(out_rank):
         comptime if i < delta:
             new_strides[i] = 0
         else:
-            if input.dim_size[i - delta]() <= 1:
+            if Int(input.layout.shape[i - delta]()) <= 1:
                 new_strides[i] = 0
             else:
-                new_strides[i] = input.stride_length[i - delta]()
-    return {
+                new_strides[i] = Int(input.layout.stride[i - delta]())
+    return _mogg_view[dtype, ViewLayout._shape_types, ViewLayout._stride_types](
         input.unsafe_ptr(),
         rebind[IndexList[out_rank]](coord_to_index_list(output_shape)),
         new_strides,
-    }
+    )
 
 
 def _mogg_collapse_group_start[groups: Coord, g: Int]() -> Int:
@@ -3060,22 +3103,22 @@ def _mogg_collapse_view_strides[
 @register_internal("mogg.tensor.create.collapse")
 def mogg_tensor_create_collapse[
     dtype: DType,
-    in_rank: Int,
+    InputLayout: TensorLayout,
     //,
     output_static_shape: Coord,
     groups: Coord,
     out_rank: Int = output_static_shape.rank,
 ](
-    input: ManagedTensorSlice[dtype=dtype, rank=in_rank, ...],
-) -> ManagedTensorSlice[
-    io_spec=input.io_spec,
-    static_spec=input.static_spec.with_coord_layout_and_alignment[
-        out_rank,
+    input: TileTensor[mut=True, dtype, InputLayout, _],
+) -> TileTensor[
+    dtype,
+    _CoordShapeIndexListStridesToTileLayout[
         output_static_shape,
         _mogg_collapse_view_strides[
-            out_rank, groups, input.static_spec.static_layout._stride_types
+            out_rank, groups, InputLayout._stride_types
         ](),
-    ](input.alignment),
+    ],
+    MutUntrackedOrigin,
 ]:
     """Backing primitive for `mogg.tensor.create.collapse`: a zero-copy view
     of `input` whose dim `g` merges `groups[g]` consecutive dims of `input`.
@@ -3087,7 +3130,7 @@ def mogg_tensor_create_collapse[
 
     Parameters:
         dtype: The element type of `input`.
-        in_rank: The rank of `input`.
+        InputLayout: The layout of `input`.
         output_static_shape: The view's shape, where known at compile time.
         groups: The number of `input` dims each view dim merges, in order.
         out_rank: The view's rank. The graph compiler passes it as a literal:
@@ -3099,12 +3142,16 @@ def mogg_tensor_create_collapse[
     Args:
         input: The tensor to view.
     """
-    comptime sv = _reshape_types_sentinels[
-        in_rank, input.static_spec.static_layout._shape_types
-    ]()
-    comptime tv = _reshape_types_sentinels[
-        in_rank, input.static_spec.static_layout._stride_types
-    ]()
+    comptime in_rank = InputLayout.rank
+    comptime sv = _reshape_types_sentinels[in_rank, InputLayout._shape_types]()
+    comptime tv = _reshape_types_sentinels[in_rank, InputLayout._stride_types]()
+    comptime ViewLayout = _CoordShapeIndexListStridesToTileLayout[
+        output_static_shape,
+        _mogg_collapse_view_strides[
+            out_rank, groups, InputLayout._stride_types
+        ](),
+    ]
+    var in_shape, in_strides = _mogg_shape_and_strides(input)
     var new_shape = IndexList[out_rank]()
     var new_strides = IndexList[out_rank]()
     comptime for g in range(out_rank):
@@ -3120,37 +3167,33 @@ def mogg_tensor_create_collapse[
                 ), "a collapse group's dims must lie one row after the other"
             else:
                 debug_assert[assert_mode="safe"](
-                    input.stride_length[d]()
-                    == input.stride_length[d + 1]() * input.dim_size[d + 1]()
-                    or (
-                        input.stride_length[d]() == 0
-                        and input.stride_length[d + 1]() == 0
-                    ),
+                    in_strides[d] == in_strides[d + 1] * in_shape[d + 1]
+                    or (in_strides[d] == 0 and in_strides[d + 1] == 0),
                     "a collapse group's dims must lie one row after the other",
                 )
         var extent = 1
         comptime for d in range(first, last + 1):
-            extent *= input.dim_size[d]()
+            extent *= in_shape[d]
         new_shape[g] = extent
-        new_strides[g] = input.stride_length[last]()
-    return {input.unsafe_ptr(), new_shape, new_strides}
+        new_strides[g] = in_strides[last]
+    return _mogg_view[dtype, ViewLayout._shape_types, ViewLayout._stride_types](
+        input.unsafe_ptr(), new_shape, new_strides
+    )
 
 
 @register_internal("mogg.tensor.create.reshape")
 def mogg_tensor_create_reshape[
     dtype: DType,
-    in_rank: Int,
+    InputLayout: TensorLayout,
     //,
     output_static_shape: Coord,
 ](
-    input: ManagedTensorSlice[dtype=dtype, rank=in_rank, ...],
+    input: TileTensor[mut=True, dtype, InputLayout, _],
     output_shape: Coord,
-) -> ManagedTensorSlice[
-    io_spec=input.io_spec,
-    static_spec=input.static_spec.with_row_major_coord_layout[
-        output_static_shape.rank,
-        output_static_shape,
-    ](),
+) -> TileTensor[
+    dtype,
+    _RowMajorCoordTileLayout[output_static_shape],
+    MutUntrackedOrigin,
 ]:
     """Backing primitive for `mogg.tensor.create.reshape`: a zero-copy view
     of `input` reinterpreted under `output_shape` -- valid only because
@@ -3166,7 +3209,7 @@ def mogg_tensor_create_reshape[
 
     Parameters:
         dtype: The element type of `input`.
-        in_rank: The rank of `input`.
+        InputLayout: The layout of `input`.
         output_static_shape: The view's shape, where known at compile time
             (a `dyn` placeholder elsewhere); see the op's own MOGG tablegen
             doc for why a dynamic dim can't just be read off this alone.
@@ -3180,16 +3223,17 @@ def mogg_tensor_create_reshape[
     comptime assert (
         type_of(output_shape).rank == out_rank
     ), "output_shape must have output_static_shape's rank"
-    var view = reshape(input.to_tile_tensor[DType.int64](), output_shape)
-    return {
-        view._storage,
+    comptime ViewLayout = _RowMajorCoordTileLayout[output_static_shape]
+    var view = reshape(input, output_shape)
+    return _mogg_view[dtype, ViewLayout._shape_types, ViewLayout._stride_types](
+        view.unsafe_ptr(),
         rebind[IndexList[out_rank]](
             coord_to_index_list(view.layout.shape_coord())
         ),
         rebind[IndexList[out_rank]](
             coord_to_index_list(view.layout.stride_coord())
         ),
-    }
+    )
 
 
 comptime _MoggTransposeStrideTypesTabulator[
@@ -3229,25 +3273,23 @@ comptime _MoggTransposeLayout[
 @register_internal("mogg.tensor.create.transpose")
 def mogg_tensor_create_transpose[
     dtype: DType,
-    rank: Int,
+    InputLayout: TensorLayout,
     perm_type: DType,
     //,
     output_static_shape: Coord,
     static_permutations: Coord,
 ](
-    input: ManagedTensorSlice[dtype=dtype, rank=rank, ...],
-    permutations: ManagedTensorSlice[dtype=perm_type, rank=1, ...],
-) -> ManagedTensorSlice[
-    io_spec=input.io_spec,
-    static_spec=input.static_spec.with_tile_layout[
-        rank,
-        _MoggTransposeLayout[
-            rank,
-            output_static_shape,
-            static_permutations,
-            input.static_spec.static_layout._stride_types,
-        ],
-    ](),
+    input: TileTensor[mut=True, dtype, InputLayout, _],
+    permutations: TileTensor[perm_type, ...],
+) -> TileTensor[
+    dtype,
+    _MoggTransposeLayout[
+        InputLayout.rank,
+        output_static_shape,
+        static_permutations,
+        InputLayout._stride_types,
+    ],
+    MutUntrackedOrigin,
 ]:
     """Backing primitive for `mogg.tensor.create.transpose`: a zero-copy
     reindexed view of `input` that reorders its dimensions -- the view's
@@ -3259,8 +3301,7 @@ def mogg_tensor_create_transpose[
 
     Parameters:
         dtype: The element type of `input`.
-        rank: The rank of `input` (and of the returned view -- transpose
-            never changes rank).
+        InputLayout: The layout of `input`. Transpose never changes rank.
         perm_type: The element type of `permutations`.
         output_static_shape: The view's shape, where known at compile time.
         static_permutations: The permutation applied to `input`'s
@@ -3274,37 +3315,45 @@ def mogg_tensor_create_transpose[
             dimension for each view dimension. Read only for the dimensions
             `static_permutations` leaves dynamic.
     """
+    comptime rank = InputLayout.rank
+    comptime ViewLayout = _MoggTransposeLayout[
+        rank,
+        output_static_shape,
+        static_permutations,
+        InputLayout._stride_types,
+    ]
+    var in_shape, in_strides = _mogg_shape_and_strides(input)
     var new_shape = IndexList[rank]()
     var new_strides = IndexList[rank]()
     comptime for i in range(rank):
         comptime if not static_permutations.Ts[i].is_static_value:
             var src = Int(permutations[i])
-            new_shape[i] = input.dim_size(src)
-            new_strides[i] = input.stride_length(src)
+            new_shape[i] = in_shape[src]
+            new_strides[i] = in_strides[src]
         else:
             comptime src = static_permutations.Ts[i].static_value
-            new_shape[i] = input.dim_size[src]()
-            new_strides[i] = input.stride_length[src]()
-    return {input.unsafe_ptr(), new_shape, new_strides}
+            new_shape[i] = in_shape[src]
+            new_strides[i] = in_strides[src]
+    return _mogg_view[dtype, ViewLayout._shape_types, ViewLayout._stride_types](
+        input.unsafe_ptr(), new_shape, new_strides
+    )
 
 
 def mogg_tensor_create_transpose[
     dtype: DType,
-    rank: Int,
+    InputLayout: TensorLayout,
     //,
     output_static_shape: Coord,
     static_permutations: Coord,
-](input: ManagedTensorSlice[dtype=dtype, rank=rank, ...]) -> ManagedTensorSlice[
-    io_spec=input.io_spec,
-    static_spec=input.static_spec.with_tile_layout[
-        rank,
-        _MoggTransposeLayout[
-            rank,
-            output_static_shape,
-            static_permutations,
-            input.static_spec.static_layout._stride_types,
-        ],
-    ](),
+](input: TileTensor[mut=True, dtype, InputLayout, _]) -> TileTensor[
+    dtype,
+    _MoggTransposeLayout[
+        InputLayout.rank,
+        output_static_shape,
+        static_permutations,
+        InputLayout._stride_types,
+    ],
+    MutUntrackedOrigin,
 ]:
     """Backing primitive for a `mogg.tensor.create.transpose` whose
     permutation is fully known at compile time, so it takes no `permutations`
@@ -3313,7 +3362,7 @@ def mogg_tensor_create_transpose[
 
     Parameters:
         dtype: The element type of `input`.
-        rank: The rank of `input` and of the returned view.
+        InputLayout: The layout of `input`.
         output_static_shape: The view's shape, where known at compile time.
         static_permutations: The `input` dimension for each view dimension.
             Every entry is static.
@@ -3321,13 +3370,22 @@ def mogg_tensor_create_transpose[
     Args:
         input: The tensor to transpose.
     """
+    comptime rank = InputLayout.rank
+    comptime ViewLayout = _MoggTransposeLayout[
+        rank,
+        output_static_shape,
+        static_permutations,
+        InputLayout._stride_types,
+    ]
     var new_shape = IndexList[rank]()
     var new_strides = IndexList[rank]()
     comptime for i in range(rank):
         comptime src = static_permutations.Ts[i].static_value
-        new_shape[i] = input.dim_size[src]()
-        new_strides[i] = input.stride_length[src]()
-    return {input.unsafe_ptr(), new_shape, new_strides}
+        new_shape[i] = Int(input.layout.shape[src]())
+        new_strides[i] = Int(input.layout.stride[src]())
+    return _mogg_view[dtype, ViewLayout._shape_types, ViewLayout._stride_types](
+        input.unsafe_ptr(), new_shape, new_strides
+    )
 
 
 comptime _StageLayout[shape: Tuple[Int, Int]] = type_of(

@@ -7,10 +7,10 @@
 
 // A static axis gives the Row a compile-time length.
 // CHECK-LABEL: def __reduce_add(
-// CHECK:       var [[X_MTS:var[_0-9]+]] = {{.*}}mogg_tensor_init[DType.float32, 2, False, extensibility.IO.Input
-// CHECK:       comptime [[SPEC_X:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[{{.*}}type_of([[X_MTS]]).RuntimeLayout]({{.*}})
-// CHECK:       var [[OUT_MTS:var[_0-9]+]] = {{.*}}mogg_tensor_init[DType.float32, 2, True, extensibility.IO.Output
-// CHECK:       comptime [[SPEC_OUT:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[{{.*}}type_of([[OUT_MTS]]).RuntimeLayout]({{.*}})
+// CHECK:       var [[X_TENSOR:var[_0-9]+]] = {{.*}}mogg_tensor_init[DType.float32](
+// CHECK:       comptime [[SPEC_X:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[{{.*}}type_of([[X_TENSOR]]).LayoutType]({{.*}})
+// CHECK:       var [[OUT_TENSOR:var[_0-9]+]] = {{.*}}mogg_tensor_init[DType.float32](
+// CHECK:       comptime [[SPEC_OUT:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[{{.*}}type_of([[OUT_TENSOR]]).LayoutType]({{.*}})
 // CHECK:       @inline(.always)
 // CHECK-NEXT:  def [[BODY:body_+[0-9]+]][params : algorithm.rowwise_types.ContextParams](row_coords: layout.Coord, mut row_ctx: algorithm.rowwise_types.Context[params]) {var}:
 // CHECK-NEXT:    comptime [[RANK:.*]] = row_coords.rank

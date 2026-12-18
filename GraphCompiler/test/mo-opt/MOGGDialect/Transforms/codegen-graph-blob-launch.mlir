@@ -27,15 +27,15 @@
 // CHECK-NEXT:   comptime [[ACT1_T:[A-Za-z0-9_]+]] = type_of([[ACT1]])
 // CHECK-NEXT:   def [[KERNEL:execute_device_[_0-9]+]]([[X:[A-Za-z0-9_]+]]: [[A_T]].device_type, [[Y:[A-Za-z0-9_]+]]: [[B_T]].device_type, [[Z:[A-Za-z0-9_]+]]: [[C_T]].device_type, [[A0:[A-Za-z0-9_]+]]: [[ACT0_T]].device_type, [[A1:[A-Za-z0-9_]+]]: [[ACT1_T]].device_type):
 // CHECK-NEXT:     if {{\(?}}builtin_primitives.primitives._graph_blob_is_thread_active([[A0]]){{\)?}}:
-// CHECK:            mogg_tensor_init[{{.*}}IO.Input{{.*}}]([[X]].unsafe_bitcast
-// CHECK:            mogg_tensor_init[{{.*}}IO.Output{{.*}}]([[Y]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[X]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[Y]].unsafe_bitcast
 // CHECK:            var [[IN0:[A-Za-z0-9_]+]] = _MoggDenseTensorArg[{{.*}}_MoggTensorIO.INPUT
 // CHECK:            var [[OUT0:[A-Za-z0-9_]+]] = _MoggDenseTensorArg[{{.*}}_MoggTensorIO.OUTPUT
 // CHECK-NEXT:       {{.*}}.MapLowerDeclarative.execute_device([[OUT0]], [[IN0]])
 // CHECK:          builtin_primitives.primitives._graph_blob_barrier()
 // CHECK-NEXT:     if {{\(?}}builtin_primitives.primitives._graph_blob_is_thread_active([[A1]]){{\)?}}:
-// CHECK:            mogg_tensor_init[{{.*}}IO.Input{{.*}}]([[Y]].unsafe_bitcast
-// CHECK:            mogg_tensor_init[{{.*}}IO.Output{{.*}}]([[Z]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[Y]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[Z]].unsafe_bitcast
 // CHECK:            var [[IN1:[A-Za-z0-9_]+]] = _MoggDenseTensorArg[{{.*}}_MoggTensorIO.INPUT
 // CHECK:            var [[OUT1:[A-Za-z0-9_]+]] = _MoggDenseTensorArg[{{.*}}_MoggTensorIO.OUTPUT
 // CHECK-NEXT:       {{.*}}.MapLowerDeclarative.execute_device([[OUT1]], [[IN1]])

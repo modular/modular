@@ -439,24 +439,14 @@ LogicalResult ShapeCreateOp::emitMojo(EmitMojoState &state) {
 
 // Records the comptime `StaticTensorSpec` of `tensor`: the layout of its tile
 // and `alignment`. A comptime alias in the enclosing scope, so closures and
-// functor instantiations can name it. The emitted assert checks the alignment
-// against the one the slice carries.
+// functor instantiations can name it.
 static void recordTensorSpec(EmitMojoState &state, Value tensor,
                              const MojoValue &dtype,
                              const MojoValue &alignment) {
-  ManagedTensorSliceRef slice(state.getMojoValueFor(tensor));
-  MojoValue layout = slice.layoutType();
+  MojoValue layout = TileTensorRef(state.getMojoValueFor(tensor)).layoutType();
   MojoValue spec = state.file->comptime(
       kStructStaticTensorSpec[{dtype, layout.get(kParameterRank), layout}](
           {alignment, kStructAddressSpace.get(kEnumAddressSpaceGeneric)}));
-  // TODO(GEX-4217): Delete this assert when generated tensors stop being
-  // `ManagedTensorSlice` values, as the slice's alignment goes with them.
-  state.file->verbatim(
-      llvm::formatv("comptime assert {0} == {1}, "
-                    "\"tracked spec differs from the slice's static spec\"",
-                    spec.get(kParameterAlignment).text,
-                    kFnTypeOf({slice.value}).get(kParameterAlignment).text)
-          .str());
   state.setTensorSpecFor(tensor, spec);
 }
 
@@ -469,18 +459,10 @@ static void recordViewSpec(EmitMojoState &state, Value view,
 }
 
 LogicalResult TensorCreateOp::emitMojo(EmitMojoState &state) {
-  // The rank comes from the op's own static shape attr; the opaque
-  // `!mogg.shape` handle carries no attributes of its own.
-  MOSH::ShapeAttr shapeAttr = getShapeAttr();
-
   ErrorOr<DType> dtypeOr = M::MO::fromMLIRType(getElementType());
   ASSERT_STREAM(!dtypeOr.isError(),
                 "Failed to extract dtype from tensor.create element type");
   MojoValue dTypeParam = state.mlirDTypeToMojoType(*dtypeOr);
-  MojoValue rankParam(static_cast<uint64_t>(
-      shapeAttr.getRank() == 0 ? 1 : shapeAttr.getRank()));
-  auto mutParam = getMut();
-  auto ioParam = kStructIO.get(MO::stringifyIOKind(getIo()));
   // Device kind (cpu vs gpu) is on the op's own `$device` attr, so the
   // preferred alignment is picked locally without reaching out to the stub.
   MojoValue alignmentParam(static_cast<uint64_t>(
@@ -491,19 +473,17 @@ LogicalResult TensorCreateOp::emitMojo(EmitMojoState &state) {
       state.file->var(rowMajorLayout(state.getMojoValueFor(getShape())));
 
   // Reuse the legacy `mogg.tensor.__init__` primitive: the two ops build the
-  // same `ManagedTensorSlice`.
+  // same tensor.
   auto tensorInitPrimDecl =
       state.registry.lookupPrimitive(TensorInitOp::getOperationName());
   ASSERT_STREAM(tensorInitPrimDecl,
                 "Primitive not found for " << TensorInitOp::getOperationName());
   MojoValue moggTensorInit(primitiveMojoName(tensorInitPrimDecl));
-  state.setMojoValueFor(
-      getTensor(),
-      state.file->var(moggTensorInit[{dTypeParam, rankParam, mutParam, ioParam,
-                                      alignmentParam}](
-          {OpaquePointerRef(state.getMojoValueFor(getPtr()))
-               .bitcast(kComptimeDTypeNoneType)(),
-           layoutVar})));
+  state.setMojoValueFor(getTensor(),
+                        state.file->var(moggTensorInit[{dTypeParam}](
+                            {OpaquePointerRef(state.getMojoValueFor(getPtr()))
+                                 .bitcast(kComptimeDTypeNoneType)(),
+                             layoutVar})));
   recordTensorSpec(state, getTensor(), dTypeParam, alignmentParam);
 
   return success();
@@ -1288,39 +1268,32 @@ collectFusedCaptureInfos(EmitMojoState &state, Operation *op,
       return op->emitOpError("failed to convert capture dtype to Mojo");
 
     // Views have already folded their access pattern into the tile's layout.
-    // `spec` is the comptime alias recorded when the capture was created, so
-    // functor instantiations and trivially-capturing foreach closures can name
-    // it without capturing the slice.
-    ManagedTensorSliceRef capRef(state.getMojoValueFor(cap));
-    MojoValue tile = state.file->var(capRef.toTileTensor());
-    infos.push_back({tile, state.getTensorSpecFor(cap),
+    infos.push_back({state.getMojoValueFor(cap), state.getTensorSpecFor(cap),
                      state.mlirDTypeToMojoType(*capDtypeOr), create.getMut()});
   }
   return infos;
 }
 
-// Builds a `ManagedTensorSlice` over `ptr` with `layout`/`dtype`/`rank`, via
-// the `mogg.tensor.__init__` primitive. `ptr` may be a real base pointer (so an
+// Builds a tensor over `ptr` with `layout` and `dtype`, via the
+// `mogg.tensor.__init__` primitive. `ptr` may be a real base pointer (so an
 // accumulating kernel can accumulate through it) or a dangling one (for a
 // kernel that only reads shape and never touches the pointer).
-static MojoValue emitBaseSliceFromPtr(EmitMojoState &state, MojoValue dtype,
-                                      unsigned rank, MojoValue layout,
-                                      MojoValue alignment, MojoValue ptr) {
+static MojoValue emitBaseTensorFromPtr(EmitMojoState &state, MojoValue dtype,
+                                       MojoValue layout, MojoValue ptr) {
   auto tensorInitPrimDecl =
       state.registry.lookupPrimitive(TensorInitOp::getOperationName());
   ASSERT_STREAM(tensorInitPrimDecl,
                 "Primitive not found for " << TensorInitOp::getOperationName());
-  return state.file->var(MojoValue(primitiveMojoName(tensorInitPrimDecl))[{
-      dtype, static_cast<uint64_t>(rank), false,
-      kStructIO.get(MO::stringifyIOKind(MO::IOKind::Input)), alignment}](
-      {OpaquePointerRef(ptr).bitcast(kComptimeDTypeNoneType)(), layout}));
+  return state.file->var(
+      MojoValue(primitiveMojoName(tensorInitPrimDecl))[{dtype}](
+          {OpaquePointerRef(ptr).bitcast(kComptimeDTypeNoneType)(), layout}));
 }
 
 LogicalResult TensorGetPtrOp::emitMojo(EmitMojoState &state) {
-  // Read the raw base pointer of the input slice. This op lives in the kernel
+  // Read the raw base pointer of the input tensor. This op lives in the kernel
   // body (outside any fusion lambda), so `state.file->` is the right scope.
-  ManagedTensorSliceRef mts(state.getMojoValueFor(getTensor()));
-  state.setMojoValueFor(getResult(), state.file->var(mts.rawPtr()));
+  TileTensorRef tensor(state.getMojoValueFor(getTensor()));
+  state.setMojoValueFor(getResult(), state.file->var(tensor.unsafePtr()));
   return success();
 }
 
@@ -2468,16 +2441,15 @@ emitTileFusionStruct(Operation *op, EmitMojoState &state, TileFusionKind lane,
   return name;
 }
 
-/// Instantiates the struct from each capture's spec and `to_tile_tensor()`.
+/// Instantiates the struct from each capture's spec and tile.
 static MojoValue instantiateTileFusionStruct(EmitMojoState &state,
                                              const MojoValue &name,
                                              ArrayRef<TileCapture> captures) {
   SmallVector<MojoValue> comptimeArgs;
   SmallVector<MojoValue> instanceArgs;
   for (const TileCapture &cap : captures) {
-    ManagedTensorSliceRef mts(state.getMojoValueFor(cap.tensor));
-    comptimeArgs.push_back(mts.staticSpec());
-    instanceArgs.push_back(state.file->var(mts.toTileTensor()));
+    comptimeArgs.push_back(state.getTensorSpecFor(cap.tensor));
+    instanceArgs.push_back(state.getMojoValueFor(cap.tensor));
   }
   return state.file->var(name[comptimeArgs](instanceArgs));
 }
@@ -2529,15 +2501,9 @@ TileCreateEpilogueOp::emitLegacyTileTraitEpilogue(EmitMojoState &state) {
   MojoValue fusionType = kFnTypeOf({fusion});
   MojoValue wrapper;
   if (isCompute) {
-    MojoValue baseSlice = emitBaseSliceFromPtr(
-        state, dtypeParam, *rank, layoutVar, alignmentParam,
-        state.getMojoValueFor(getOutputPtr()));
-    // The wrapper's `handle` is `Pointer[Scalar[dtype], MutUntrackedOrigin]`;
-    // a slice's `unsafe_ptr()` yields `MutAnyOrigin`, so retag the origin.
-    MojoValue basePtr = builder.var(MojoValue(
-        llvm::formatv("{0}.unsafe_origin_cast[MutUntrackedOrigin]()",
-                      ManagedTensorSliceRef(baseSlice).unsafePtr().text)
-            .str()));
+    MojoValue baseTensor = emitBaseTensorFromPtr(
+        state, dtypeParam, layoutVar, state.getMojoValueFor(getOutputPtr()));
+    MojoValue basePtr = builder.var(TileTensorRef(baseTensor).unsafePtr());
     wrapper = MojoValue(kStructMoggLegacyTileTransformFusionTensor)[{
         dtypeParam, layoutType, alignmentParam, true, fusionType,
         devicePassable, !devicePassable}]({fusion, layoutVar, basePtr});
@@ -2832,10 +2798,8 @@ LogicalResult CallForeachTileOp::emitMojo(EmitMojoState &state) {
   if (failed(expr))
     return failure();
   MojoBuilder &builder = *state.file;
-  auto tileOf = [&](Value tensor) {
-    return builder.var(
-        ManagedTensorSliceRef(state.getMojoValueFor(tensor)).toTileTensor());
-  };
+  // Generated tensors are already `TileTensor`s.
+  auto tileOf = [&](Value tensor) { return state.getMojoValueFor(tensor); };
   SmallVector<MojoValue> loopArgs{tileOf(output)};
   for (const TileCapture &cap : inputs)
     loopArgs.push_back(tileOf(cap.tensor));
@@ -3003,15 +2967,9 @@ LogicalResult TensorCreateEpilogueOp::emitMojo(EmitMojoState &state) {
       return failure();
     MojoValue layoutVar =
         state.file->var(rowMajorLayout(state.getMojoValueFor(getShape())));
-    MojoValue baseSlice = emitBaseSliceFromPtr(
-        state, dtypeParam, *baseRankT, layoutVar, alignmentParam,
-        state.getMojoValueFor(getOutputPtr()));
-    // The wrapper's `handle` is `Pointer[Scalar[dtype], MutUntrackedOrigin]`;
-    // a slice's `unsafe_ptr()` yields `MutAnyOrigin`, so retag the origin.
-    MojoValue basePtr = state.file->var(
-        llvm::formatv("{0}.unsafe_origin_cast[MutUntrackedOrigin]()",
-                      ManagedTensorSliceRef(baseSlice).unsafePtr().text)
-            .str());
+    MojoValue baseTensor = emitBaseTensorFromPtr(
+        state, dtypeParam, layoutVar, state.getMojoValueFor(getOutputPtr()));
+    MojoValue basePtr = state.file->var(TileTensorRef(baseTensor).unsafePtr());
     MojoValue wrapper = kStructMoggLegacyComputeTensor[{
         dtypeParam, kFnTypeOf({layoutVar}), alignmentParam, true,
         kFnTypeOf({functorInstance}), devicePassable, !devicePassable}](
@@ -3421,16 +3379,10 @@ static MojoValue bufferDataPointer(EmitMojoState &state, Value buffer) {
 /// binding `op`'s single result.
 static void emitTensorInitPrimitiveCall(EmitMojoState &state, Operation *op,
                                         StringRef primitiveName,
-                                        Type resultType, bool mut,
-                                        MO::IOKind io, ValueRange dims,
+                                        Type resultType, ValueRange dims,
                                         MojoValue storage) {
   auto tensorTy = MO::dynCastFromTensorLike(resultType);
   MojoValue dTypeParam = state.mlirDTypeToMojoType(tensorTy.getDtype());
-  auto ioParam = kStructIO.get(MO::stringifyIOKind(io));
-  MojoValue rankParam = static_cast<uint64_t>(tensorTy.getRankNonZero());
-  MojoValue alignmentParam(
-      static_cast<uint64_t>(M::Driver::getPreferredAlignment(
-          MO::getDeviceOrDefaultAny(tensorTy).getLabel().str())));
   // Encode the shape as a `Coord` (static dims as `Idx[N]`, dynamic dims as
   // `Scalar[DType.int](<dim>)`) and build a row-major `Layout`, whose Coord
   // element types convey the static/dynamic structure to `mogg_tensor_init`.
@@ -3440,17 +3392,14 @@ static void emitTensorInitPrimitiveCall(EmitMojoState &state, Operation *op,
   auto primDecl = state.registry.lookupPrimitive(primitiveName);
   ASSERT_STREAM(primDecl, "Primitive not found for " << primitiveName.str());
   MojoValue primitive(primitiveMojoName(primDecl));
-  state.setMojoValueFor(
-      op->getResult(0),
-      state.file->var(
-          primitive[{dTypeParam, rankParam, mut, ioParam, alignmentParam}](
-              {std::move(storage), layoutVar})));
+  state.setMojoValueFor(op->getResult(0),
+                        state.file->var(primitive[{dTypeParam}](
+                            {std::move(storage), layoutVar})));
 }
 
 LogicalResult TensorInitOp::emitMojo(EmitMojoState &state) {
   emitTensorInitPrimitiveCall(state, *this, getOperationName(), getType(),
-                              getMut(), getIo(), getDims(),
-                              bufferDataPointer(state, getBuffer()));
+                              getDims(), bufferDataPointer(state, getBuffer()));
   return success();
 }
 
@@ -3549,20 +3498,21 @@ LogicalResult TensorArgInitOp::emitMojo(EmitMojoState &state) {
 }
 
 LogicalResult TraitCreateOp::emitMojo(EmitMojoState &state) {
-  // Re-present the codegen tensor (a `ManagedTensorSlice` from
-  // `mogg.tensor.create`, or a view) as the trait argument, sourcing pointer
-  // and layout off the slice so any producer works, including a non-row-major
-  // view. A slice over a stable `!mgp.tensor` holds the slot address as its
-  // pointer, which is what a `Stable` argument wraps.
-  MojoValue slice = state.getMojoValueFor(getTensor());
+  // Re-present the codegen tensor (a `TileTensor` from `mogg.tensor.create`,
+  // or a view) as the trait argument, sourcing pointer and layout off the
+  // tensor so any producer works, including a non-row-major view. A tensor
+  // over a stable `!mgp.tensor` holds the slot address as its pointer, which
+  // is what a `Stable` argument wraps.
+  TileTensorRef tensor(state.getMojoValueFor(getTensor()));
   MOGG::TensorArgContractAttr contract = getContract();
 
-  MojoValue dTypeParam(llvm::formatv("type_of({0}).dtype", slice.text).str());
-  MojoValue layoutArg = state.file->var(slice.get("runtime_layout")());
+  MojoValue dTypeParam(
+      llvm::formatv("type_of({0}).dtype", tensor.value.text).str());
+  MojoValue layoutArg = state.file->var(tensor.layout());
   MojoValue layoutType = kFnTypeOf({layoutArg});
   MojoValue ptrArg = state.file->var(
       llvm::formatv("{0}.unsafe_bitcast[NoneType]().as_unsafe_any_origin()",
-                    ManagedTensorSliceRef(slice).unsafePtr().text)
+                    tensor.unsafePtr().text)
           .str());
 
   // Device is on the op (like `mogg.tensor.create`), so alignment and the

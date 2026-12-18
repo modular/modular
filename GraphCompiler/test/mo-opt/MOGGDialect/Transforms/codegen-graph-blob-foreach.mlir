@@ -30,16 +30,16 @@
 // CHECK:          builtin_primitives.primitives._graph_blob_barrier()
 // CHECK-NEXT:     if {{\(?}}builtin_primitives.primitives._graph_blob_is_thread_active([[A1]]){{\)?}}:
 // CHECK-NEXT:       var [[SHAPE:[A-Za-z0-9_]+]] = layout.Coord(layout.Idx[2], layout.Idx[2])
-// CHECK:            mogg_tensor_init[{{.*}}IO.Input{{.*}}]([[Y]].unsafe_bitcast
-// CHECK:            mogg_tensor_init[{{.*}}IO.Input{{.*}}]([[Z]].unsafe_bitcast
-// CHECK:            mogg_tensor_init[{{.*}}IO.Output{{.*}}]([[W]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[Y]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[Z]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[W]].unsafe_bitcast
 // CHECK:            def [[LAMBDA:lambda_[_0-9]+]][width : Int, element_alignment : Int = 1](idx: layout.Coord) {var}:
 // CHECK:              Add.elementwise
 // CHECK:            builtin_primitives.primitives._graph_blob_foreach[dtypes = std.utils.StaticTuple[DType, 1](DType.float32)]([[SHAPE]], [[LAMBDA]])
 // CHECK:          builtin_primitives.primitives._graph_blob_barrier()
 // CHECK-NEXT:     if {{\(?}}builtin_primitives.primitives._graph_blob_is_thread_active([[A2]]){{\)?}}:
-// CHECK:            mogg_tensor_init[{{.*}}IO.Input{{.*}}]([[W]].unsafe_bitcast
-// CHECK:            mogg_tensor_init[{{.*}}IO.Output{{.*}}]([[Y]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[W]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[Y]].unsafe_bitcast
 // CHECK:            .MapLowerDeclarative.execute_device(
 // CHECK:        mogg_launch_declarative{{\[}}[[KERNEL]]{{\]}}([[CTX]], [[LAUNCH]], [[A]], [[B]], [[BIAS]], [[C]], [[ACT0]], [[ACT1]], [[ACT2]])
 // CHECK-NOT:    mogg_launch_declarative
