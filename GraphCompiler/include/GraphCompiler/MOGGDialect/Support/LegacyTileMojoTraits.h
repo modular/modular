@@ -40,7 +40,14 @@ inline constexpr llvm::StringLiteral
 // on the host too, because the kernel gets the buffer there to pass it to the
 // launch.
 static constexpr llvm::StringLiteral kLegacyTileFusionDefs = R"mojo(
-from layout import Coord, MutTileTensor, TensorLayout, TileTensor
+from layout import (
+    Coord,
+    DefaultEngine,
+    MutTileTensor,
+    TensorEngine,
+    TensorLayout,
+    TileTensor,
+)
 from layout.tile_io import TileCopier
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.memory import MutOpaquePointer
@@ -198,6 +205,9 @@ struct _MoggLegacyTileTransformFusionTensor[
     comptime LayoutType = Self._LayoutType
     comptime rank = Self.LayoutType.rank
     comptime alignment = Self._alignment
+    # `_to_tile_tensor` rebuilds a tile from the bare buffer pointer, so its
+    # engine is the pointer engine on every target, not the target's default.
+    comptime Engine: TensorEngine = DefaultEngine[element_width=1]
     comptime mut = Self._mut
     comptime device_passable = Self._device_passable
     comptime access_enabled = Self._access_enabled
