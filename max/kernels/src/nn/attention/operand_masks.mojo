@@ -841,13 +841,20 @@ struct RelativeLogitsMask[
         tile_size: Coord[Int, Int],
     ) -> TileMaskStatus:
         # The visibility mask owns the FULL_MASK boundary; downgrade its
-        # NO_MASK (skip `mask()`) to PARTIAL_MASK, since the bias must be added
-        # on every visible tile.
+        # NO_MASK (skip `mask()`) to PARTIAL_MASK wherever the bias may apply.
         var inner: TileMaskStatus
         comptime if Self.window_size > 0:
             inner = Self._window.status(seq_id, tile_offset, tile_size)
         else:
             inner = Self._causal.status(seq_id, tile_offset, tile_size)
+        # On global layers, a tile whose nearest key is `extent` or more back
+        # gets no bias, so it keeps the visibility mask's NO_MASK.
+        comptime if Self.window_size <= 0:
+            var min_dist = tile_offset[0] - (tile_offset[1] + tile_size[1] - 1)
+            if inner == TileMaskStatus.NO_MASK and min_dist >= Int(
+                self.bias.shape()[2].value()
+            ):
+                return inner
         return (
             TileMaskStatus.PARTIAL_MASK if inner
             == TileMaskStatus.NO_MASK else inner
@@ -886,7 +893,9 @@ struct RelativeLogitsMask[
 
     @staticmethod
     def count_nonfull_sets(BM: Int, BN: Int) -> Int:
-        return 1
+        # Causal: the key tiles `extent` or more behind every query row carry
+        # no bias and run unmasked, ahead of the biased band.
+        return 1 if Self.window_size > 0 else 2
 
     @inline(.always)
     def last_masked_set_end[
@@ -900,22 +909,34 @@ struct RelativeLogitsMask[
     ](self, seq_id: UInt32, row: UInt32, num_cols: UInt32) -> StaticTuple[
         UInt32, Self.count_nonfull_sets(BM, BN)
     ]:
-        return {
-            self.last_masked_set_end[BM, BN, page_size](seq_id, row, num_cols)
-        }
+        var end = self.last_masked_set_end[BM, BN, page_size](
+            seq_id, row, num_cols
+        )
+        comptime if Self.window_size > 0:
+            return {end}
+        else:
+            # Tile `i` ends at key `(i + 1) * BN - 1`; it is unbiased for every
+            # row of the block iff `row - ((i + 1) * BN - 1) >= extent`.
+            var extent = Int(self.bias.shape()[2].value())
+            var span = Int(row) + 1 - extent
+            var num_unbiased = UInt32(max(span, 0) // BN)
+            return {min(num_unbiased, end), end}
 
     @staticmethod
     def nonfull_sets[
         BM: Int, BN: Int
     ]() -> StaticTuple[TileMaskStatus, Self.count_nonfull_sets(BM, BN)]:
-        # One contiguous PARTIAL band when the visibility mask publishes a
-        # known partition (the bias hits every visible tile); else UNKNOWN.
+        # Global layers: unbiased tiles far back, then the biased band. Window
+        # layers: one PARTIAL band when the window publishes a known partition
+        # (the bias may hit every visible tile); else UNKNOWN.
         comptime known = _nonfull_sets_known[
             type_of(Self._window), BM, BN
         ]() if Self.window_size > 0 else _nonfull_sets_known[
             CausalMask, BM, BN
         ]()
-        comptime if known:
+        comptime if Self.window_size <= 0:
+            return {TileMaskStatus.NO_MASK, TileMaskStatus.PARTIAL_MASK}
+        elif known:
             return {TileMaskStatus.PARTIAL_MASK}
         else:
             return {TileMaskStatus.UNKNOWN_MASK}
@@ -924,7 +945,13 @@ struct RelativeLogitsMask[
     def mask_strategies[
         BM: Int, BN: Int
     ]() -> StaticTuple[MaskStrategy, Self.count_nonfull_sets(BM, BN)]:
-        return {MaskStrategy.COMPUTED | MaskStrategy.OUT_OF_BOUNDS}
+        comptime if Self.window_size <= 0:
+            return {
+                MaskStrategy.NO_MASK,
+                MaskStrategy.COMPUTED | MaskStrategy.OUT_OF_BOUNDS,
+            }
+        else:
+            return {MaskStrategy.COMPUTED | MaskStrategy.OUT_OF_BOUNDS}
 
     @inline(.always)
     def mask_bits(
