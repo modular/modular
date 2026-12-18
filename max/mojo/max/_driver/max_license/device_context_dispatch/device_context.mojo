@@ -27,7 +27,7 @@ from std.memory import ArcPointer, OpaquePointer, Pointer
 from std.memory.arc_pointer import WeakPointer
 from std.os import abort, getenv
 from std.runtime import parallelism_level
-from std.runtime._asyncrt import TaskGroup
+from std.runtime._asyncrt import ForkJoin
 from std.time import monotonic
 from std.utils.lock import BlockingScopedLock, BlockingSpinLock
 from std.reflection import (
@@ -2452,18 +2452,14 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             func(0)
             return
 
-        @inline(.always)
-        __async def run(i: Int) {imm} -> None:
-            func(i)
-
         # Spread instances over the workers the way the legacy CPU context
         # does. Running one on this thread instead measured slower: a worker
         # that waits here leaves its own queued instance to be stolen late.
         var num_workers = max(parallelism_level(), 1)
-        var group = TaskGroup()
+        var group = ForkJoin(count, func)
         for i in range(count):
-            group._create_task(run(i), desired_worker_id=i % num_workers)
-        group.wait[origin_of(func)._mlir_origin]()
+            group.start(i, desired_worker_id=i % num_workers)
+        group.wait()
 
     def enqueue_cpu_function[
         FuncType: ImplicitlyCopyable & Deinitable & def() -> None,

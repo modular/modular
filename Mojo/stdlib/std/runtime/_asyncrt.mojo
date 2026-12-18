@@ -22,6 +22,7 @@ standard library and the kernel library should not depend on it.
 from std.os import abort
 from std.atomic import Atomic
 from std.ffi import external_call
+from std.memory import MutOpaquePointer
 
 from std.builtin._coroutine import (
     AnyCoroutine,
@@ -100,6 +101,122 @@ def _async_execute[T: AnyType](handle: AnyCoroutine, desired_worker_id: Int):
     external_call["KGEN_CompilerRT_AsyncRT_Execute", NoneType](
         _coro_resume_fn, handle, desired_worker_id
     )
+
+
+# ===-----------------------------------------------------------------------===#
+# ForkJoin
+# ===-----------------------------------------------------------------------===#
+
+
+comptime Callback = def(MutOpaquePointer[MutUntrackedOrigin]) thin -> None
+"""The C ABI AsyncRT runs a type-erased task through: `callback(handle)`."""
+
+
+struct _Latch(Movable):
+    """A countdown that completes a chain when it reaches zero."""
+
+    var pending: Atomic[Int]
+    var chain: _Chain
+
+    def __init__(out self, count: Int):
+        self.pending = Atomic[Int](count)
+        var chain = _Chain()
+        _init_asyncrt_chain(Pointer(to=chain))
+        self.chain = chain
+        if count == 0:
+            _async_complete(Pointer(to=self.chain))
+
+    def __deinit__(deinit self):
+        _del_asyncrt_chain(Pointer(to=self.chain))
+
+    def count_down(mut self):
+        """Drops the count. The call that reaches zero wakes the waiter, which
+        may then destroy the latch, so it must be the caller's last access.
+        """
+        if self.pending.fetch_sub(1) == 1:
+            _async_complete(Pointer(to=self.chain))
+
+    def wait(mut self):
+        """Blocks until the count reaches zero."""
+        _async_wait(Pointer(to=self.chain))
+
+
+@fieldwise_init
+struct _Lane[F: ImplicitlyCopyable & Deinitable & def(Int) -> None](
+    Copyable, Movable
+):
+    """The arguments of lane `i` of a `ForkJoin`."""
+
+    var func: MutPointer[Self.F, MutUntrackedOrigin]
+    var latch: MutPointer[_Latch, MutUntrackedOrigin]
+    var i: Int
+
+
+def _run_lane[
+    F: ImplicitlyCopyable & Deinitable & def(Int) -> None
+](handle: MutOpaquePointer[MutUntrackedOrigin]):
+    """The `Callback` for a `ForkJoin` lane: runs the body, then counts down."""
+    ref lane = handle.unsafe_bitcast[_Lane[F]]()[]
+    lane.func[](lane.i)
+    lane.latch[].count_down()
+
+
+struct ForkJoin[F: ImplicitlyCopyable & Deinitable & def(Int) -> None](
+    not Movable
+):
+    """Runs `func(i)` for each lane `i` on an AsyncRT worker.
+
+    Each lane is started on a worker of the caller's choosing, and `wait`
+    returns once every lane has finished. The lanes point into the group, so
+    it cannot move; keep it alive until `wait` returns.
+
+    Parameters:
+        F: The body's type.
+    """
+
+    var _func: Self.F
+    var _latch: _Latch
+    var _lanes: List[_Lane[Self.F]]
+
+    def __init__(out self, count: Int, func: Self.F):
+        """Creates `count` lanes that are not started yet.
+
+        Args:
+            count: The number of lanes.
+            func: The body each lane runs with its index.
+        """
+        self._func = func
+        self._latch = _Latch(count)
+        self._lanes = List[_Lane[Self.F]](capacity=count)
+        var func_ptr = Pointer(to=self._func).unsafe_origin_cast[
+            MutUntrackedOrigin
+        ]()
+        var latch_ptr = Pointer(to=self._latch).unsafe_origin_cast[
+            MutUntrackedOrigin
+        ]()
+        for i in range(count):
+            self._lanes.append(_Lane(func_ptr, latch_ptr, i))
+
+    def start(mut self, i: Int, desired_worker_id: Int = -1):
+        """Starts lane `i`. Start every lane exactly once before `wait`.
+
+        Args:
+            i: The lane to start.
+            desired_worker_id: Worker to run on, or -1 for the next free one.
+        """
+        comptime callback: Callback = _run_lane[Self.F]
+        external_call["KGEN_CompilerRT_AsyncRT_Execute", NoneType](
+            callback,
+            self._lanes.unsafe_ptr()
+            .unsafe_offset(i)
+            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_bitcast[NoneType](),
+            desired_worker_id,
+        )
+
+    def wait(mut self):
+        """Blocks until every lane has finished."""
+        self._latch.wait()
 
 
 def _async_wait(chain: MutPointer[_Chain, _]):

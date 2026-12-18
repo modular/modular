@@ -69,11 +69,7 @@ from std.memory import (
 from std.memory import alloc, dealloc, ThinAllocation, Layout, MaybeUninit
 from std.memory.unsafe import bitcast
 
-from std.builtin._coroutine import (
-    AnyCoroutine,
-    _coro_resume_fn,
-    _coro_destroy_fn,
-)
+from std.runtime._asyncrt import Callback
 
 from std.utils import Variant
 from std.utils._serialize import _serialize_elements
@@ -123,9 +119,7 @@ from max.gpu.host._driver_common import (
 
 
 # Host tasks run after `enqueue_cpu_*` returns, when the caller's closure can
-# be gone, so they run a heap copy of it. The copy goes through an untracked
-# pointer: passing the closure to the coroutine as an owned argument does not
-# compile, because the coroutine keeps the origin of the consumed argument.
+# be gone, so they run a heap copy of it.
 def _heap_move[T: Movable](var value: T) -> Pointer[T, MutUntrackedOrigin]:
     return OwnedPointer(value^).unsafe_take_allocation().unsafe_leak()
 
@@ -134,11 +128,16 @@ def _heap_free[T: Deinitable](ptr: Pointer[T, MutUntrackedOrigin]):
     _ = OwnedPointer(unsafe_from_raw_pointer=ptr)
 
 
-__async def _run_cpu_function[
+def _free_erased[T: Deinitable](handle: MutOpaquePointer[MutUntrackedOrigin]):
+    _heap_free(handle.unsafe_bitcast[T]())
+
+
+# The driver passes the closure back as an opaque pointer; this recovers its
+# type. The driver frees it afterwards through `_free_erased`.
+def _run_cpu_function[
     F: ImplicitlyCopyable & Deinitable & def() -> None
-](func: Pointer[F, MutUntrackedOrigin]):
-    func[]()
-    _heap_free(func)
+](handle: MutOpaquePointer[MutUntrackedOrigin]):
+    handle.unsafe_bitcast[F]()[]()
 
 
 # All instances of one `enqueue_cpu_range` call share a single copy, because an
@@ -152,18 +151,29 @@ struct _CpuRangeFunc[F: ImplicitlyCopyable & Deinitable & def(Int) -> None](
     var pending: Int64
 
 
-__async def _run_cpu_range_function[
+@fieldwise_init
+struct _CpuRangeLane[F: ImplicitlyCopyable & Deinitable & def(Int) -> None](
+    Deinitable, Movable
+):
+    """The arguments of one `enqueue_cpu_range` instance."""
+
+    var shared: Pointer[_CpuRangeFunc[Self.F], MutUntrackedOrigin]
+    var idx: Int
+
+
+def _run_cpu_range_function[
     F: ImplicitlyCopyable & Deinitable & def(Int) -> None
-](shared: Pointer[_CpuRangeFunc[F], MutUntrackedOrigin], idx: Int):
-    shared[].func(idx)
+](handle: MutOpaquePointer[MutUntrackedOrigin]):
+    ref lane = handle.unsafe_bitcast[_CpuRangeLane[F]]()[]
+    lane.shared[].func(lane.idx)
     # Acquire-release orders every instance's use of `func` before the last
     # instance destroys it. ThreadSanitizer does not model a release
     # decrement followed by an acquire fence, so it would report a race.
     var pending = Atomic[Int64].fetch_add[ordering=.acquire_release](
-        Pointer(to=shared[].pending), -1
+        Pointer(to=lane.shared[].pending), -1
     )
     if pending == 1:
-        _heap_free(shared)
+        _heap_free(lane.shared)
 
 
 # Define helper methods to call AsyncRT bindings.
@@ -4017,17 +4027,18 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
                 "enqueue_cpu_function is only supported on CPU DeviceContexts"
             )
 
-        var coro = _run_cpu_function(_heap_move(func))
-        coro._set_noop_callback()
+        comptime resume: Callback = _run_cpu_function[FuncType]
+        comptime destroy: Callback = _free_erased[FuncType]
+        var frame = _heap_move(func)
         _checked(
             external_call[
                 "AsyncRT_DeviceContext_enqueueHostFunction",
                 _CString[],
             ](
                 self._handle,
-                _coro_resume_fn,
-                _coro_destroy_fn,
-                coro^._take_handle(),
+                resume,
+                destroy,
+                frame.unsafe_bitcast[NoneType](),
             )
         )
 
@@ -4060,14 +4071,17 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
                 "enqueue_cpu_range is only supported on CPU DeviceContexts"
             )
 
-        var handles = List[AnyCoroutine](capacity=count)
+        comptime C = _CpuRangeLane[FuncType]
+        comptime resume: Callback = _run_cpu_range_function[FuncType]
+        comptime destroy: Callback = _free_erased[C]
+        var handles = List[MutOpaquePointer[MutUntrackedOrigin]](capacity=count)
 
         if count > 0:
             var shared = _heap_move(_CpuRangeFunc(func, Int64(count)))
             for j in range(count):
-                var coro = _run_cpu_range_function(shared, j)
-                coro._set_noop_callback()
-                handles.append(coro^._take_handle())
+                handles.append(
+                    _heap_move(C(shared, j)).unsafe_bitcast[NoneType]()
+                )
 
         _checked(
             external_call[
@@ -4075,8 +4089,8 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
                 _CString[],
             ](
                 self._handle,
-                _coro_resume_fn,
-                _coro_destroy_fn,
+                resume,
+                destroy,
                 handles.unsafe_ptr(),
                 count,
             )
