@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import gc
 import json
 import logging
@@ -26,6 +27,13 @@ from typing import TYPE_CHECKING, Any, Generic
 
 import numpy as np
 import numpy.typing as npt
+from huggingface_hub import hf_hub_download, try_to_load_from_cache
+from huggingface_hub.errors import (
+    EntryNotFoundError,
+    HFValidationError,
+    LocalEntryNotFoundError,
+    RepositoryNotFoundError,
+)
 from max.driver import (
     CPU,
     Buffer,
@@ -88,6 +96,7 @@ if TYPE_CHECKING:
 
 from max.pipelines.sampling import (
     FusedSamplingProcessor,
+    LabelScoringGraph,
     TopKSampler,
     apply_logits_processors,
 )
@@ -128,6 +137,8 @@ def load_sampler_graphs(
     which skips the session's MEF store and gives the bitmask sampler a
     distinct graph name; see :func:`sampler_specs`. A pipeline stage before
     the last compiles neither, since it hands on hidden states, not logits.
+    A pipeline that scores labels (:func:`scores_labels`) compiles the
+    label-gather graph as its only sampler.
 
     Args:
         session: The session that compiles and initializes the samplers.
@@ -154,6 +165,65 @@ def load_sampler_graphs(
         return compile_and_init_graphs(session, specs)
 
 
+_DECIDER_CONFIG = "decider_config.json"
+
+
+def scores_labels(pipeline_config: PipelineConfig) -> bool:
+    """Returns whether the pipeline's sampler scores labels, not tokens.
+
+    An artifact export of a decider checkpoint does: the checkpoint ships
+    ``decider_config.json``, the file MAX Serve's decisions route reads, and
+    a decider answers each decision from the log-probabilities of its option
+    tokens without generating text. MAX Serve keeps the token sampler for a
+    decider and scores its labels beside it.
+
+    Args:
+        pipeline_config: The pipeline's configuration.
+
+    Returns:
+        Whether the :attr:`GraphRole.SAMPLER` role is the label-gather graph.
+    """
+    if not pipeline_config.artifact_export:
+        return False
+    model = pipeline_config.model
+    return _ships_decider_config(
+        model.model_path, model.huggingface_model_revision
+    )
+
+
+@functools.cache
+def _ships_decider_config(model_path: str, revision: str) -> bool:
+    """Whether the checkpoint ships ``decider_config.json``.
+
+    Asked once per process, from the Hub cache first, so a cached checkpoint
+    needs no network. A Hub that cannot be asked, offline or unreachable,
+    about a file the cache lacks leaves the answer unknown: that counts as
+    no, and the log says why.
+    """
+    if Path(model_path).is_dir():
+        return Path(model_path, _DECIDER_CONFIG).is_file()
+    try:
+        cached = try_to_load_from_cache(
+            model_path, _DECIDER_CONFIG, revision=revision
+        )
+        if cached is None:
+            hf_hub_download(model_path, _DECIDER_CONFIG, revision=revision)
+        elif not isinstance(cached, str):
+            # The cache recorded that the Hub has no such file.
+            return False
+    except LocalEntryNotFoundError:
+        logger.info(
+            "Could not ask the Hub whether %s ships %s, and the cache does"
+            " not have it, so the export builds a token sampler.",
+            model_path,
+            _DECIDER_CONFIG,
+        )
+        return False
+    except (EntryNotFoundError, HFValidationError, RepositoryNotFoundError):
+        return False
+    return True
+
+
 def sampler_specs(
     pipeline_config: PipelineConfig,
     device: DeviceRef,
@@ -175,7 +245,30 @@ def sampler_specs(
 
     Returns:
         One spec per role, carrying a group only when the group will form.
+        A pipeline that scores labels (:func:`scores_labels`) gets the
+        label-gather graph as its :attr:`GraphRole.SAMPLER` role, and no
+        other.
+
+    Raises:
+        ValueError: If the pipeline scores labels and ``vocab_size`` is
+            ``None``.
     """
+    if scores_labels(pipeline_config):
+        if vocab_size is None:
+            raise ValueError(
+                "a label-scoring sampler needs the tokenizer's token count"
+            )
+        scorer = LabelScoringGraph(
+            device, pipeline_config.sampling.in_dtype, vocab_size
+        )
+        return {
+            GraphRole.SAMPLER: GraphSpec(
+                scorer,
+                LabelScoringGraph.GRAPH_NAME,
+                scorer.input_types,
+                custom_extensions=custom_extensions,
+            )
+        }
     # Compiling a graph costs around ten seconds before its own ops are
     # reached, so the two samplers compile as one module. Only when nothing
     # would be reused or recorded: a module of several graphs does not consult

@@ -875,6 +875,7 @@ def test_engine_config_round_trip(tmp_path: Path) -> None:
                 "enable_variable_logits": False,
                 "enable_penalties": False,
                 "enable_min_tokens": False,
+                "label_scores": False,
             },
             "speculative": {
                 "speculative_method": "mtp",

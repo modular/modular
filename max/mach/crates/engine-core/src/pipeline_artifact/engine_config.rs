@@ -343,6 +343,10 @@ pub struct EngineSamplingConfig {
     /// The sampler takes MAX's `min_tokens_mask`, which keeps a request's EOS
     /// ids from being sampled before its `min_new_tokens`.
     pub enable_min_tokens: bool,
+    /// The sampler graph returns each row's candidate-label log-probabilities
+    /// instead of a token, from the logits and the `[rows, labels]` candidate
+    /// ids; it takes none of the inputs above.
+    pub label_scores: bool,
 }
 
 /// How a fused graph's draft proposes tokens.
@@ -1017,7 +1021,8 @@ mod tests {
             "parallel": {"dcp": 1, "dcp_interleave": 1, "dp": 4, "ep": 4, "pcp": 1, "tp": 1},
             "prefill_token_budget": null,
             "sampling": {"enable_min_tokens": false, "enable_penalties": true,
-                         "enable_variable_logits": false, "needs_bitmask_constraints": true},
+                         "enable_variable_logits": false, "label_scores": false,
+                         "needs_bitmask_constraints": true},
             "speculative": {"acceptance_mode": "stochastic", "draft_proposal": "sampled",
                 "draft_query_len": 7, "mixed_verify_width": 7, "num_speculative_tokens": 7,
                 "proposer": "block", "reasoning_parser": null,

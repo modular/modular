@@ -56,6 +56,7 @@ from max._artifact.export import (
     SupportsCompiledModules,
     _check_batch_context_window,
     _check_hisparse_offload,
+    _check_label_scoring,
     _compiling_stages_alongside,
     _prefill_context_parallel,
     _takes_mrope_positions,
@@ -158,6 +159,7 @@ from max.pipelines.lib.module_registration import (
     DecoderBatchProcessor,
     decoder_input_types,
 )
+from max.pipelines.lib.pipeline_stage import PipelineStage
 from max.pipelines.lib.pipeline_variants import (
     spec_decode_pipeline_model as spec_decode_module,
 )
@@ -171,6 +173,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
 )
 from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
+    scores_labels,
 )
 from max.pipelines.lib.shape_dispatch import StepLimits
 from max.pipelines.lib.weight_transform import (
@@ -3366,6 +3369,63 @@ def test_a_sparse_offload_latent_marks_only_its_value_leaf(
 def test_only_a_sparse_unsplit_latent_offloads(changes: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="offload pages to a host mirror"):
         _sparse_latent(sparse_offload=True, **changes)
+
+
+def _decider_export(
+    checkpoint: Path,
+    *,
+    speculative: SpeculativeConfig | None = None,
+    enable_variable_logits: bool = False,
+    pipeline_stage: PipelineStage | None = None,
+) -> PipelineConfig:
+    """An export's config for a checkpoint that ships decider_config.json."""
+    (checkpoint / "decider_config.json").write_text("{}")
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(
+            enable_variable_logits=enable_variable_logits
+        ),
+        speculative=speculative,
+        model_path=str(checkpoint),
+    )
+    # As the partition sets each stage's on its copy of the model config.
+    config.model._pipeline_stage = pipeline_stage
+    return config.model_copy(update={"artifact_export": True})
+
+
+def test_a_decider_export_records_a_label_scoring_sampler(
+    tmp_path: Path,
+) -> None:
+    config = _decider_export(tmp_path)
+    assert scores_labels(config)
+    _check_label_scoring(config)
+    engine = pipeline_engine_config(config, _PLAN, label_scores=True)
+    assert engine.sampling == EngineSamplingConfig(
+        needs_bitmask_constraints=False,
+        enable_variable_logits=False,
+        enable_penalties=False,
+        enable_min_tokens=False,
+        label_scores=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        {
+            "speculative": SpeculativeConfig.model_construct(
+                speculative_method="mtp"
+            )
+        },
+        {"pipeline_stage": PipelineStage(1, 2, range(2, 4))},
+        {"enable_variable_logits": True},
+    ],
+    ids=["speculative", "pipeline_stage", "variable_logits"],
+)
+def test_a_decider_export_without_a_last_logits_row_is_refused(
+    tmp_path: Path, refused: dict[str, Any]
+) -> None:
+    with pytest.raises(ArtifactError, match="pipeline stages or variable"):
+        _check_label_scoring(_decider_export(tmp_path, **refused))
 
 
 def _hisparse_config(hisparse_offload: bool) -> PipelineConfig:

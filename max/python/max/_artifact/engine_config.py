@@ -76,12 +76,17 @@ class EngineSamplingConfig:
             repetition penalties.
         enable_min_tokens: Whether the sampler takes the ``min_tokens_mask``
             that keeps EOS out of a request's first ``min_new_tokens``.
+        label_scores: Whether the sampler graph returns each row's
+            candidate-label log-probabilities instead of a token: it takes
+            the logits and the ``[rows, labels]`` candidate ids, and none of
+            the inputs above.
     """
 
     needs_bitmask_constraints: bool
     enable_variable_logits: bool
     enable_penalties: bool
     enable_min_tokens: bool = False
+    label_scores: bool = False
 
 
 @dataclass(frozen=True)
@@ -632,6 +637,7 @@ class EngineConfig:
                 "enable_variable_logits": self.sampling.enable_variable_logits,
                 "enable_penalties": self.sampling.enable_penalties,
                 "enable_min_tokens": self.sampling.enable_min_tokens,
+                "label_scores": self.sampling.label_scores,
             },
             "speculative": None
             if speculative is None
@@ -843,6 +849,7 @@ def _sampling(value: ArtifactType) -> EngineSamplingConfig:
         enable_variable_logits=_bool(obj["enable_variable_logits"]),
         enable_penalties=_bool(obj["enable_penalties"]),
         enable_min_tokens=_bool(obj.get("enable_min_tokens", False)),
+        label_scores=_bool(obj["label_scores"]),
     )
 
 

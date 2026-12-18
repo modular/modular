@@ -397,6 +397,7 @@ mod tests {
             enable_variable_logits: false,
             enable_penalties,
             enable_min_tokens: false,
+            label_scores: false,
         }
     }
 

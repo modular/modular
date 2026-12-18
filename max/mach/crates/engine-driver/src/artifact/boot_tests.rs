@@ -714,6 +714,7 @@ fn engine() -> EngineConfig {
             enable_variable_logits: false,
             enable_penalties: false,
             enable_min_tokens: false,
+            label_scores: false,
         },
         speculative: None,
         prefill_context_parallel: None,
