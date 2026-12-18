@@ -153,6 +153,18 @@ class ReasoningParser(ABC):
     See :attr:`REASONING_START` for the declaration contract.
     """
 
+    REASONING_START_PATTERN: ClassVar[str | None] = None
+    """Pattern, for the ``regex`` module, matching every text form of
+    :attr:`REASONING_START`, for a delimiter that is not one fixed string.
+    ``None`` means the literal :attr:`REASONING_START`."""
+
+    REASONING_END_PATTERN: ClassVar[str | None] = None
+    """Like :attr:`REASONING_START_PATTERN`, for :attr:`REASONING_END`."""
+
+    DROP_PATTERN: ClassVar[str | None] = None
+    """Pattern for markup in the text that is neither reasoning nor content
+    and does not change which of the two the text around it is."""
+
     @abstractmethod
     def stream(
         self,
