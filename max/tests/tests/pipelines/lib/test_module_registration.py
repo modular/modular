@@ -2819,6 +2819,29 @@ def test_a_decoder_places_its_signal_buffers_by_its_input_layout() -> None:
     assert plain.signal_buffer_index is None
 
 
+class DeviceGraphDecoder(PlainDecoder):
+    supports_device_graph_synthesis: ClassVar[bool] = True
+
+
+@pytest.mark.parametrize(
+    ("decoder", "synthesis", "expected"),
+    [
+        (DeviceGraphDecoder, True, True),
+        (DeviceGraphDecoder, False, False),
+        (PlainDecoder, True, False),
+    ],
+)
+def test_only_an_opted_in_decoder_compiles_as_a_device_graph(
+    decoder: type[Module[..., Any]], synthesis: bool, expected: bool
+) -> None:
+    model = _staged_model(decoder, None)
+    model.pipeline_config.runtime = SimpleNamespace(
+        experimental_device_graph_synthesis=synthesis
+    )
+    spec = model.graph_specs(StagedConfig())[GraphRole.DECODER]
+    assert spec.is_device_graph is expected
+
+
 @dataclass(frozen=True)
 class ContextLengthConfig(StagedConfig, DeploymentConfig):
     takes_batch_context_lengths: ClassVar[bool] = True

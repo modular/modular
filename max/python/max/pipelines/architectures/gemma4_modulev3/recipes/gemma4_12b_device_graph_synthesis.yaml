@@ -19,8 +19,7 @@ model:
 
 # Compiles the language graph through device-graph synthesis: the compiled
 # model records its kernels into a device graph and replays it on execute.
-# Mutually exclusive with device_graph_capture (this arch's default), which
-# the config resolution disables when synthesis is set.
+# Mutually exclusive with device_graph_capture.
 runtime:
-  prefer_module_v3: false
+  prefer_module_v3: true
   experimental_device_graph_synthesis: true

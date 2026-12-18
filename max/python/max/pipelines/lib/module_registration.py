@@ -42,6 +42,8 @@ A registered module class can also set:
 - ``consumes_vision``, when it reads
   :attr:`~max.pipelines.lib.role_contracts.DecoderInputs.vision`
   (:func:`consumes_vision`);
+- ``supports_device_graph_synthesis``, when its graph compiles as a device
+  graph under ``experimental_device_graph_synthesis``;
 - ``supports_pipeline_stages``, when its config builds one pipeline
   stage's layers (:func:`supports_pipeline_stages`);
 - :class:`BroadcastsVerifyRange`, when its plain ``VERIFY`` builds the width's
@@ -2301,12 +2303,16 @@ class ModuleV3DecoderPipelineModel(
                 for name, value in state_dict.items()
                 if name in declared
             }
+        device_graph = getattr(
+            decoder_cls, "supports_device_graph_synthesis", False
+        ) and (self.pipeline_config.runtime.experimental_device_graph_synthesis)
         spec = GraphSpec(
             graph,
             graph_name(decoder_cls),
             (decoder_inputs,),
             weights=_cast_to_parameter_dtypes(graph, state_dict),
             custom_extensions=list(custom_extensions),
+            is_device_graph=device_graph,
             signal_buffer_index=_signal_buffer_index(
                 decoder_inputs, input_layout
             ),

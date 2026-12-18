@@ -51,6 +51,7 @@ class Gemma4Decoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
 
     graph_name = "Gemma4"
     consumes_vision = True
+    supports_device_graph_synthesis = True
     input_layout = (
         "tokens",
         "return_n_logits",
