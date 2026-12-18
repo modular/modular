@@ -294,6 +294,48 @@ def test_recursive_through_heap_types() raises:
     assert_equal(root.children[1].value, 3)
 
 
+# --- Callable structs: a polynomial passed to a higher-order function ---
+
+
+# The page shows `Polynomial` first without the conformance, then adds it.
+# Direct calls work either way, so one declaration covers both blocks.
+struct Polynomial(def(Float64) -> Float64):
+    var coefficients: List[Float64]  # Lowest power first
+
+    def __init__(out self, var coefficients: List[Float64]):
+        self.coefficients = coefficients^
+
+    def __call__(self, x: Float64) -> Float64:
+        var result = 0.0
+        for coefficient in reversed(self.coefficients):
+            result = result * x + coefficient
+        return result
+
+
+def compute_n(f: Some[def(Float64) -> Float64], n: Int) -> List[Float64]:
+    return [f(Float64(index)) for index in range(n)]
+
+
+def square(x: Float64) -> Float64:
+    return x * x
+
+
+def test_polynomial_call() raises:
+    var p = Polynomial([1.0, 0.0, 2.0])  # 1 + 2x²
+    assert_equal(p(3.0), 19.0)
+    assert_equal(p(0.5), 1.5)
+
+
+def test_compute_n_callable_struct() raises:
+    var p = Polynomial([1.0, 0.0, 2.0])
+    assert_equal(compute_n(p, 5), [1.0, 3.0, 9.0, 19.0, 33.0])
+
+
+def test_compute_n_function() raises:
+    # The page says `compute_n()` accepts a freestanding function the same way.
+    assert_equal(compute_n(square, 5), [0.0, 1.0, 4.0, 9.0, 16.0])
+
+
 def main() raises:
     test_point_distance()
     test_validation_error()
@@ -309,3 +351,6 @@ def main() raises:
     test_comptime_members()
     test_implicit_conformances()
     test_recursive_through_heap_types()
+    test_polynomial_call()
+    test_compute_n_callable_struct()
+    test_compute_n_function()
