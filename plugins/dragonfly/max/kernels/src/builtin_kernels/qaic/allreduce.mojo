@@ -244,7 +244,10 @@ struct DistributedAllReduceSum:
 
 comptime DEVICE_ALLREDUCE_MAX_BYTES = Int(QSHMEM_ALLREDUCE_MAX_BYTES) // 2
 """The largest payload `dragonfly.allreduce.sum` takes: half a DATA slot, since
-consecutive calls alternate between the slot's halves."""
+consecutive calls alternate between the slot's halves.
+
+Model code that chooses this op when it builds a graph keeps its own copy of
+this limit. Change the copy with this value."""
 
 comptime _ALLREDUCE_SIGNAL_LEVEL = 0
 """The SIGNAL half of a contiguous group (`_qshmem_signal_level(1)`), the one
