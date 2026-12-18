@@ -1584,15 +1584,14 @@ struct Span[
             data.unsafe_offset(i).unsafe_write(init_with=lambda () {ref}: f(i))
         return {unsafe_ptr = data, length = len(self)}
 
-    # TODO(https://github.com/modular/modular/issues/7637): Merge into the
-    # non-raising overload above and drop `Movable` from the `U` constraint
-    # once a raising call can construct its result in place behind a
-    # `Pointer`. The non-raising overload builds each element in place, so it
-    # also accepts types that aren't `Movable`.
+    # TODO: Merge into the non-raising overload above once a call that
+    # `raises Never` counts as non-raising. Until then, a merged overload
+    # can't run in a comptime initializer, and its cleanup on error requires
+    # `U: Deinitable` even when `E` is `Never`.
     @inline(.always)
     @__allow_legacy_custom_self_type
     def unsafe_init_with[
-        U: Movable & Deinitable, E: Movable, //
+        U: Deinitable, E: Movable, //
     ](
         self: MutSpan[MaybeUninit[U], _, address_space=Self.address_space],
         f: Some[def(Int) raises E -> U],
@@ -1605,8 +1604,9 @@ struct Span[
         """Initializes every element with the result of `f(i)`, where `f` can
         raise.
 
-        If `f` raises, this destroys the elements it already initialized and
-        propagates the error, leaving every element uninitialized.
+        `U` does not need to be `Movable`. If `f` raises, this destroys the
+        elements it already initialized and propagates the error, leaving
+        every element uninitialized.
 
         Constraints:
             The span must be in the generic address space unless `U`
@@ -1654,7 +1654,9 @@ struct Span[
             for i in range(len(self)):
                 # SAFETY: `i` is in bounds, and the caller accepts that the
                 # write does not destroy what the element held.
-                data.unsafe_offset(i).unsafe_write(f(i))
+                data.unsafe_offset(i).unsafe_write(
+                    init_with=lambda () raises E {ref}: f(i)
+                )
                 initialized += 1
         except e:
             # Other address spaces hold only `TrivialRegisterPassable`

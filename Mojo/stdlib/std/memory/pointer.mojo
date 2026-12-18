@@ -2489,19 +2489,23 @@ struct Pointer[
         )
 
     @inline(.always)
-    def unsafe_write(
+    def unsafe_write[
+        E: AnyType, //
+    ](
         self,
         *,
-        init_with: Some[def() -> Self.T],
-    ) where Self.mut and (
+        init_with: Some[def() raises E -> Self.T],
+    ) raises E where Self.mut and (
         Self.address_space == .generic
         or conforms_to(Self.T, TrivialRegisterPassable)
     ):
-        """Initializes the pointee in place using the value returned by `f`.
+        """Initializes the pointee in place using the value returned by
+        `init_with`.
 
-        The value returned by `init_with` is constructed directly into the pointer's
-        memory location rather than being constructed elsewhere and then
-        moved, so `Self.T` does not need to be `Movable`.
+        The value returned by `init_with` is constructed directly into the
+        pointer's memory location rather than being constructed elsewhere and
+        then moved, so `Self.T` does not need to be `Movable`. If `init_with`
+        raises, the pointee stays uninitialized and the error propagates.
 
         Example:
 
@@ -2524,8 +2528,15 @@ struct Pointer[
             The pointer must be mutable, and in the generic address space
             unless `Self.T` conforms to `TrivialRegisterPassable`.
 
+        Parameters:
+            E: The type of error that `init_with` raises.
+
         Args:
-            init_with: A function that constructs and returns the value to emplace.
+            init_with: A function that constructs and returns the value to
+                emplace.
+
+        Raises:
+            E: If `init_with` raises.
 
         Safety:
 
@@ -2540,7 +2551,7 @@ struct Pointer[
             self.unsafe_mut_cast[True]()[] = init_with()
         else:
             __unsafe_assume_referent_lifetime[
-                __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+                __mlir_attr.`#lit.referent_lifetime_mode<initialize_on_success>`
             ](
                 self.unsafe_mut_cast[True]()
                 .unsafe_address_space_cast[.generic]()

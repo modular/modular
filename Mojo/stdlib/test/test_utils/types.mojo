@@ -523,6 +523,24 @@ struct DelRecorder[recorder_origin: ImmOrigin](ImplicitlyCopyable):
         self.destructor_recorder.unsafe_mut_cast[True]()[].append(self.value)
 
 
+@fieldwise_init
+struct PinnedDelRecorder[recorder_origin: ImmOrigin](not Movable):
+    """Records destructor calls for testing, and cannot be moved.
+
+    Parameters:
+        recorder_origin: Origin of the recorder list.
+    """
+
+    var value: Int
+    """Value to record when destroyed."""
+    var destructor_recorder: Pointer[List[Int], Self.recorder_origin]
+    """Pointer to list for recording destructor calls."""
+
+    def __deinit__(deinit self):
+        """Records this instance's value when destroyed."""
+        self.destructor_recorder.unsafe_mut_cast[True]()[].append(self.value)
+
+
 # ===----------------------------------------------------------------------=== #
 # ObservableDel
 # ===----------------------------------------------------------------------=== #

@@ -476,22 +476,22 @@ struct List[T: AnyType, /](
         self._len = length
         _ = self._storage.storage().unsafe_init_with(fill_with)
 
-    # TODO(https://github.com/modular/modular/issues/7637): Merge into the
-    # non-raising overload above and drop `Movable` from the `T` constraint
-    # once a raising call can construct its result in place behind a
-    # `Pointer`. The non-raising overload builds each element in place, so it
-    # also accepts types that aren't `Movable`.
+    # TODO: Merge into the non-raising overload above once a call that
+    # `raises Never` counts as non-raising. Until then, a merged overload
+    # can't run in a comptime initializer, and its cleanup on error requires
+    # `T: Deinitable` even when `E` is `Never`.
     @inline(.always)
     def __init__[
-        E: AnyType, //
+        E: Movable, //
     ](
         out self, *, length: Int, fill_with: Some[def(Int) raises E -> Self.T]
-    ) raises E where conforms_to(Self.T, Movable & Deinitable):
+    ) raises E where conforms_to(Self.T, Deinitable):
         """Constructs a list by calling `fill_with(i)` for each index `i`,
         where `fill_with` can raise.
 
-        If `fill_with` raises, the list destroys the elements it already
-        holds, frees its memory, and propagates the error.
+        `T` does not need to be `Movable`. If `fill_with` raises, the list
+        destroys the elements it already holds, frees its memory, and
+        propagates the error.
 
         Parameters:
             E: The type of error that `fill_with` raises.
@@ -517,8 +517,19 @@ struct List[T: AnyType, /](
         ```
         """
         self = Self(capacity=length)
-        for i in range(length):
-            self.append(fill_with(i))
+        self._annotate_increase(length)
+        var data = self.unsafe_ptr()
+        try:
+            for i in range(length):
+                data.unsafe_offset(i).unsafe_write(
+                    init_with=lambda () raises E {ref}: fill_with(i)
+                )
+                self._len += 1
+        except e:
+            # Destroying `self` destroys the `_len` elements written so far,
+            # and its ASAN annotation must end at `_len` too.
+            self._annotate_shrink(length)
+            raise e^
 
     @inline(.always)
     def __init__(

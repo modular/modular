@@ -24,6 +24,7 @@ from test_utils import (
     MoveCounter,
     ObservableDel,
     ObservableMoveOnly,
+    PinnedDelRecorder,
     PinnedExplicitDelOnly,
     check_write_to,
 )
@@ -199,6 +200,47 @@ def test_unsafepointer_unsafe_write_non_movable() raises:
     ptr.unsafe_deinit_pointee_with(PinnedExplicitDelOnly.destroy)
     dealloc(allocation^)
     assert_equal(data, 5)
+
+
+@fieldwise_init
+struct WriteError(Movable):
+    var value: Int
+
+
+def test_unsafepointer_unsafe_write_raising_closure_non_movable() raises:
+    var destructor_recorder = List[Int]()
+    var recorder = Pointer(to=destructor_recorder).as_imm()
+
+    def make(
+        value: Int,
+    ) raises WriteError {imm} -> PinnedDelRecorder[recorder.origin]:
+        if value < 0:
+            raise WriteError(value)
+        return PinnedDelRecorder(value, recorder)
+
+    var allocation = alloc[PinnedDelRecorder[recorder.origin]]({length = 1})
+    var ptr = allocation.unsafe_ptr()
+    var raised_with = 0
+    try:
+        ptr.unsafe_write(init_with=lambda () raises WriteError {imm}: make(-1))
+    except e:
+        raised_with = e.value
+    # The failed write left the pointee uninitialized, so nothing was
+    # destroyed and the next write does not need to destroy anything.
+    var destroyed_after_error = len(destructor_recorder)
+
+    try:
+        ptr.unsafe_write(init_with=lambda () raises WriteError {imm}: make(7))
+    except e:
+        raised_with = e.value
+    var written = ptr[].value
+    ptr.unsafe_deinit_pointee()
+    dealloc(allocation^)
+
+    assert_equal(raised_with, -1)
+    assert_equal(destroyed_after_error, 0)
+    assert_equal(written, 7)
+    assert_equal(destructor_recorder, [7])
 
 
 def test_refitem() raises:

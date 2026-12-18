@@ -28,6 +28,7 @@ from test_utils import (
     ExplicitDestroy,
     MoveCounter,
     MoveOnly,
+    PinnedDelRecorder,
     check_write_to,
 )
 from std.testing import assert_equal, assert_true, assert_false, TestSuite
@@ -233,6 +234,37 @@ def test_array_fill_with_raises_destroys_written_elements() raises:
     assert_equal(destroyed_by_fill_with(fail_at=2), [0, 1])
     assert_equal(destroyed_by_fill_with(fail_at=3), [0, 1, 2])
     assert_equal(destroyed_by_fill_with(fail_at=4), [0, 1, 2, 3])
+
+
+def test_array_fill_with_raising_closure_non_movable() raises:
+    var arr = Array[NonMovable, 3](
+        fill_with=lambda (i) raises: NonMovable(i * 10)
+    )
+    assert_equal(arr[0].value, 0)
+    assert_equal(arr[1].value, 10)
+    assert_equal(arr[2].value, 20)
+
+
+def pinned_destroyed_by_fill_with(fail_at: Int) raises -> List[Int]:
+    var destructor_recorder = List[Int]()
+    var ptr = Pointer(to=destructor_recorder).as_imm()
+
+    def fill(i: Int) raises FillError {imm} -> PinnedDelRecorder[ptr.origin]:
+        if i == fail_at:
+            raise FillError(i)
+        return PinnedDelRecorder(i, ptr)
+
+    try:
+        _ = Array[PinnedDelRecorder[ptr.origin], 4](fill_with=fill)
+    except e:
+        assert_equal(e.index, fail_at)
+    return destructor_recorder^
+
+
+def test_array_fill_with_raises_destroys_written_non_movable_elements() raises:
+    assert_equal(pinned_destroyed_by_fill_with(fail_at=0), List[Int]())
+    assert_equal(pinned_destroyed_by_fill_with(fail_at=2), [0, 1])
+    assert_equal(pinned_destroyed_by_fill_with(fail_at=4), [0, 1, 2, 3])
 
 
 def test_array_String() raises:
