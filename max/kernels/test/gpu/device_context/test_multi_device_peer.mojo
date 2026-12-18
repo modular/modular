@@ -170,8 +170,7 @@ def test_enable_all_concurrent() raises:
     var errors = Array[Optional[Error], num_callers](fill=Optional[Error]())
     var threads = Array[UInt64, num_callers](fill=0)
 
-    # `parallelize` is serial on the HAL backend, and capturing `__async`
-    # workers fail to compile (MOCO-5065), so use OS threads.
+    # `parallelize` is serial on the HAL backend, so use OS threads.
     for i in range(num_callers):
         var rc = external_call["pthread_create", c_int](
             Pointer(to=threads[i]),

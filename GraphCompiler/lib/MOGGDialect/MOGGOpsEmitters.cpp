@@ -710,7 +710,7 @@ LogicalResult IndexConcatSelectOp::emitMojo(EmitMojoState &state) {
       "concat_inputs", {NamedMojoDef::asVerbatim("input_index", kStructInt)},
       {NamedMojoDef::asVerbatim("i", kStructCoord)},
       /*returnType=*/simdType, MojoBuilder::LambdaInline::kAlways,
-      /*isAsync=*/false, /*raises=*/false,
+      /*raises=*/false,
       /*captureConvention=*/"var", [&](const FunctionBody &fb) {
         auto emitRegion = [&](Region &region) {
           return [&, regionPtr = &region] {
@@ -888,7 +888,7 @@ emitDeviceKernel(MojoBuilder &builder, ArrayRef<NamedMojoDef> arguments,
   return builder.lambda("execute_device_", /*parameters=*/{}, arguments,
                         /*returnType=*/std::nullopt,
                         MojoBuilder::LambdaInline::kAutomatic,
-                        /*isAsync=*/false, /*raises=*/false,
+                        /*raises=*/false,
                         /*captureConvention=*/"", std::move(body));
 }
 
@@ -1719,7 +1719,7 @@ LogicalResult CallRowwiseOp::emitMojo(EmitMojoState &state) {
       {NamedMojoDef::asVerbatim("params", kStructRowwiseContextParams)},
       {NamedMojoDef::asVerbatim("row_coords", kStructCoord), rowCtxArg},
       /*returnType=*/std::nullopt, MojoBuilder::LambdaInline::kAlways,
-      /*isAsync=*/false, /*raises=*/false,
+      /*raises=*/false,
       /*captureConvention=*/"var", [&](const FunctionBody &) {
         EmitMojoState::ValueScope bodyScope(state);
         MojoValue params("params");
@@ -1778,7 +1778,7 @@ LogicalResult RowwiseTileOp::emitMojo(EmitMojoState &state) {
        NamedMojoDef::asVerbatim(kParameterAlignment, kStructInt)},
       {NamedMojoDef::asVerbatim("idx", info.rowCoord)},
       kStructSIMD[{info.dtype, kParameterWidth}],
-      MojoBuilder::LambdaInline::kAlways, false, false, "var",
+      MojoBuilder::LambdaInline::kAlways, false, "var",
       [&](const FunctionBody &functionBody) {
         auto parametersScope = state.enterRegion<ElementwiseLambdaRegion>(
             /*width=*/functionBody.parameter(kParameterWidth),
@@ -1872,7 +1872,7 @@ LogicalResult RowwiseReduceOp::emitMojo(EmitMojoState &state) {
                                 kStructSIMD[{tile.dtype, kParameterTileWidth}]),
        NamedMojoDef::asVerbatim("idx", info.rowCoord)},
       kStructSIMD[{info.accum, kParameterTileWidth}],
-      MojoBuilder::LambdaInline::kAlways, false, false, "var",
+      MojoBuilder::LambdaInline::kAlways, false, "var",
       [&](const FunctionBody &functionBody) {
         EmitMojoState::ValueScope scope(state);
         MojoValue width = functionBody.parameter(kParameterTileWidth);
@@ -1927,7 +1927,7 @@ LogicalResult RowwiseMapOp::emitMojo(EmitMojoState &state) {
                                 kStructSIMD[{tile.dtype, kParameterTileWidth}]),
        NamedMojoDef::asVerbatim("idx", info.rowCoord)},
       /*returnType=*/std::nullopt, MojoBuilder::LambdaInline::kAlways, false,
-      false, "var", [&](const FunctionBody &functionBody) {
+      "var", [&](const FunctionBody &functionBody) {
         EmitMojoState::ValueScope scope(state);
         MojoValue width = functionBody.parameter(kParameterTileWidth);
         failedToLower = failed(lowerPhaseBody(
@@ -1964,7 +1964,7 @@ LogicalResult RowwiseCacheOp::emitMojo(EmitMojoState &state) {
                                 kStructSIMD[{info.dtype, kParameterTileWidth}]),
        NamedMojoDef::asVerbatim("idx", info.rowCoord)},
       kStructSIMD[{cached, kParameterTileWidth}],
-      MojoBuilder::LambdaInline::kAlways, false, false, "var",
+      MojoBuilder::LambdaInline::kAlways, false, "var",
       [&](const FunctionBody &functionBody) {
         EmitMojoState::ValueScope scope(state);
         MojoValue width = functionBody.parameter(kParameterTileWidth);
@@ -2036,7 +2036,7 @@ LogicalResult RowwiseEmitOp::emitMojo(EmitMojoState &state) {
   MojoValue write = state.file->lambda(
       "write_", {}, {NamedMojoDef::asVerbatim("oc", info.rowCoord)},
       /*returnType=*/std::nullopt, MojoBuilder::LambdaInline::kAlways, false,
-      false, "var", [&](const FunctionBody &) {
+      "var", [&](const FunctionBody &) {
         auto parametersScope =
             state.enterRegion<ElementwiseLambdaRegion>(emitWidth, 1);
         EmitMojoState::ValueScope scope(state);
@@ -3361,7 +3361,7 @@ static FailureOr<ForeachClosure> emitForeachClosure(EmitMojoState &state,
        NamedMojoDef::asVerbatim(kParameterElementAlignment, kStructInt, 1)},
       {NamedMojoDef::asVerbatim("idx", kStructCoord)},
       /*returnType=*/std::nullopt, MojoBuilder::LambdaInline::kAutomatic,
-      /*isAsync=*/false, /*raises=*/false, /*captureConvention=*/"var",
+      /*raises=*/false, /*captureConvention=*/"var",
       [&](const FunctionBody &functionBody) {
         auto parametersScope = state.enterRegion<ElementwiseLambdaRegion>(
             /*width=*/functionBody.parameter(kParameterWidth),
@@ -3847,7 +3847,6 @@ LogicalResult CallAsyncOp::emitMojo(EmitMojoState &state) {
   MojoValue wrapper = state.file->lambda(
       "wrapper", /*parameters=*/{}, /*arguments=*/{},
       /*returnType=*/kComptimeNone, MojoBuilder::LambdaInline::kAlways,
-      /*isAsync=*/false,
       /*raises=*/false, captures, [&](const FunctionBody &) {
         state.file
             ->try_([&]() {

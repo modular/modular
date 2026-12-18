@@ -83,7 +83,7 @@ comptime DTYPE: DType = DType.float16
 # `DistributedAllReduceSum.execute` (`qaic.allreduce`) does below its size
 # threshold: one call with a real 4-device `DeviceContextArray`, one
 # input/output buffer per device. `qshmem_allreduce_1stage` fans out the
-# per-device work itself via `_launch_per_device`'s `TaskGroup`, so unlike the
+# per-device work itself via `_launch_per_device`'s `StaticForkJoin`, so unlike the
 # QCCL/TP tests under `qaic_plugin/test` (which drive one pthread per rank
 # because they call `qshmem`/`qccl` rank setup directly), this test stays
 # single-threaded -- the 4 `DeviceContext`s are just constructed serially up
