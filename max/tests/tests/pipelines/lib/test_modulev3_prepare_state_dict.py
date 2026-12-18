@@ -31,6 +31,7 @@ from max.pipelines.lib import (
     ModelOutputs,
     ModuleV3PipelineModelWithKVCache,
 )
+from max.pipelines.lib.pipeline_runtime_config import PipelineRuntimeConfig
 from max.pipelines.weights import AUTO_CAST_ENV_VAR
 from max.tensor import default_device
 
@@ -68,6 +69,9 @@ def test_the_decoder_takes_the_weights_the_config_prepared() -> None:
     model = object.__new__(_Model)
     model._lora_manager = None
     model._batch_processor = None
+    model.pipeline_config = cast(
+        Any, SimpleNamespace(runtime=PipelineRuntimeConfig())
+    )
     # What `_load_state_dict` keeps for `graph_specs`.
     model._checkpoint = {"weight": "stored"}
 
@@ -128,6 +132,9 @@ def test_float32_checkpoint_loads_into_bfloat16_module(
     model = object.__new__(_BFloat16Model)
     model._lora_manager = None
     model._batch_processor = None
+    model.pipeline_config = cast(
+        Any, SimpleNamespace(runtime=PipelineRuntimeConfig())
+    )
     model._checkpoint = _float32_checkpoint()
 
     with caplog.at_level(logging.WARNING, logger="max.nn._weight_utils"):
@@ -149,6 +156,9 @@ def test_auto_cast_env_var_turns_the_cast_off(
     model = object.__new__(_BFloat16Model)
     model._lora_manager = None
     model._batch_processor = None
+    model.pipeline_config = cast(
+        Any, SimpleNamespace(runtime=PipelineRuntimeConfig())
+    )
     model._checkpoint = _float32_checkpoint()
 
     with caplog.at_level(logging.WARNING, logger="max.nn._weight_utils"):

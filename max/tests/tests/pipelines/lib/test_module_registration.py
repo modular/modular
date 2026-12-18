@@ -19,12 +19,14 @@ import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, replace
+from functools import cached_property
 from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest.mock import NonCallableMock
 
 import numpy as np
 import pytest
+from max import functional as F
 from max import tree
 from max._artifact.value_types import treedef_to_json
 from max._artifact.vision import VisionMetadata
@@ -58,11 +60,18 @@ from max.pipelines.lib import (
     WeightRenaming,
     WeightTransform,
 )
+from max.pipelines.lib.decode_buckets import (
+    DecodeBuckets,
+    default_decode_buckets,
+)
 from max.pipelines.lib.decoder_scratch import build_decoder_scratch
-from max.pipelines.lib.graph_specs import _EagerCallable
+from max.pipelines.lib.graph_specs import GraphSpec, _EagerCallable
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.interfaces.batch_processor import BatchProcessorRuntime
-from max.pipelines.lib.interfaces.pipeline_model import PipelineModel
+from max.pipelines.lib.interfaces.pipeline_model import (
+    ModuleV3PipelineModelWithKVCache,
+    PipelineModel,
+)
 from max.pipelines.lib.module_registration import (
     BlockDiffusionPipelineModel,
     DecoderBatchProcessor,
@@ -90,6 +99,7 @@ from max.pipelines.lib.module_registration import (
     supports_pipeline_stages,
 )
 from max.pipelines.lib.pipeline_parallel import PipelinedModel, StageTraced
+from max.pipelines.lib.pipeline_runtime_config import PipelineRuntimeConfig
 from max.pipelines.lib.pipeline_stage import PipelineStage
 from max.pipelines.lib.pipeline_variants.block_diffusion_text_generation import (
     BlockDiffusionTextGenerationPipeline,
@@ -386,6 +396,112 @@ def test_the_graph_binds_lora_inputs_rather_than_reading_them_as_kv() -> None:
     # Compiling traces a copy of the module, so the bound decoder is the copy.
     assert type(bound_model) is ToyDecoder
     assert len(lora_inputs) == 2
+
+
+class Factor(Module[[], Tensor]):
+    """Stands in for a RoPE module, whose table the first branch caches."""
+
+    @cached_property
+    def value(self) -> Tensor:
+        return F.constant(2.0, DType.float32, device=CPU())
+
+    def forward(self) -> Tensor:
+        return self.value
+
+
+class RowsDecoder(Module[[DecoderInputs], DecoderOutputs]):
+    """Returns an output per token, per row offset, and per KV row."""
+
+    def __init__(self, config: ToyConfig) -> None:
+        super().__init__()
+        self.scale = Scale()
+        # Held in a dict, as some decoders hold their RoPE modules.
+        self.factors = {"a": Factor()}
+
+    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+        return DecoderOutputs(
+            next_token_logits=self.scale(inputs.tokens) * self.factors["a"](),
+            logits=inputs.kv["a"],
+            logit_offsets=inputs.input_row_offsets,
+        )
+
+
+def test_decode_buckets_run_static_steps_beside_the_symbolic_graph() -> None:
+    cpu = DeviceRef.CPU()
+    types = DecoderGraphInputs(
+        tokens=TensorType(DType.float32, ["total_seq_len", 2], device=cpu),
+        input_row_offsets=TensorType(
+            DType.uint32, ["input_row_offsets_len"], device=cpu
+        ),
+        return_n_logits=X,
+        kv={"a": TensorType(DType.float32, ["batch_size"], device=cpu)},
+    )
+    wrapped = DecodeBuckets(_DecoderGraph(RowsDecoder(ToyConfig())), [1, 4])
+
+    assert [name for name, _ in wrapped.parameters] == ["scale.weight"]
+    staged = str(wrapped.trace(types))
+    # One `mo.if` per bucket, and the innermost runs the symbolic graph.
+    assert staged.count("mo.if") == 2
+    for rows in (1, 4):
+        assert f"!mo.tensor<[{rows}, 2], f32>" in staged
+        assert f"!mo.tensor<[{rows + 1}], ui32>" in staged
+        assert f"!mo.tensor<[{rows}], f32>" in staged
+
+
+def test_decode_buckets_wrap_the_decoder_only_without_prefill_buckets() -> None:
+    spec = GraphSpec(_DecoderGraph(RowsDecoder(ToyConfig())), "decoder", ())
+
+    def bucketed(
+        prefill: list[int],
+        data_parallel_degree: int,
+        decode: list[int],
+        stage: PipelineStage | None = None,
+        eager: bool = False,
+    ) -> GraphSpec:
+        owner: Any = SimpleNamespace(
+            _runs_eagerly=eager,
+            max_batch_size=6,
+            pipeline_config=SimpleNamespace(
+                model=SimpleNamespace(
+                    pipeline_stage=stage,
+                    data_parallel_degree=data_parallel_degree,
+                ),
+                runtime=SimpleNamespace(
+                    enable_shape_bucketing=True,
+                    prefill_seq_len_buckets=prefill,
+                    decode_batch_buckets=decode,
+                ),
+            ),
+        )
+        return ModuleV3PipelineModelWithKVCache._bucket_decode(owner, spec)
+
+    def buckets(module: object) -> tuple[int, ...]:
+        assert isinstance(module, DecodeBuckets)
+        return module.buckets
+
+    assert buckets(bucketed([], 1, [1, 4]).module) == (1, 4)
+    assert buckets(bucketed([], 1, []).module) == (1, 2, 3, 4)
+    assert bucketed([512], 1, [1, 4]) is spec
+    assert bucketed([], 1, [1, 4], eager=True) is spec
+    refusal = "enable_shape_bucketing with no prefill_seq_len_buckets needs"
+    with pytest.raises(ValueError, match=refusal):
+        bucketed([], 2, [1, 4])
+    with pytest.raises(ValueError, match=refusal):
+        bucketed([], 1, [1, 4], PipelineStage(0, 2, range(1)))
+
+
+@pytest.mark.parametrize(
+    ("max_batch_size", "expected"),
+    [
+        (1, [1]),
+        (3, [1, 2, 3]),
+        (32, [1, 2, 3, 4]),
+    ],
+)
+def test_default_decode_buckets_are_each_size_up_to_4(
+    max_batch_size: int, expected: list[int]
+) -> None:
+    assert default_decode_buckets(max_batch_size) == expected
 
 
 class EchoDecoder(PlainDecoder):
@@ -1480,7 +1596,8 @@ def _denoised_model(
     cls = module_pipeline_model(DenoisedConfig, roles, None)
     model: Any = cls.__new__(cls)
     model.pipeline_config = SimpleNamespace(
-        model=SimpleNamespace(pipeline_stage=None, data_parallel_degree=1)
+        model=SimpleNamespace(pipeline_stage=None, data_parallel_degree=1),
+        runtime=PipelineRuntimeConfig(),
     )
     model.return_hidden_states = ReturnHiddenStates.NONE
     model._lora_manager = None
@@ -1721,6 +1838,7 @@ def test_a_modulev3_model_initializes_expert_parallelism_with_max_nn_ep(
             data_parallel_degree=1, huggingface_config=_HF_CONFIG
         ),
         runtime=SimpleNamespace(
+            enable_shape_bucketing=False,
             max_batch_input_tokens=8,
             ep_size=2,
             ep_use_allreduce=False,
@@ -1919,6 +2037,7 @@ def _staged_model(
     model = cls.__new__(cls)
     pipeline_config: Any = SimpleNamespace(
         model=SimpleNamespace(pipeline_stage=stage, data_parallel_degree=1),
+        runtime=PipelineRuntimeConfig(),
         draft_model=None,
         speculative=None,
     )
@@ -2215,6 +2334,20 @@ def test_a_decoder_without_stages_refuses_one() -> None:
         _staged_model(PlainDecoder, stage).graph_specs(StagedConfig())
 
 
+def test_shape_bucketing_wraps_the_decoder_before_a_stage_traces() -> None:
+    bucketing = PipelineRuntimeConfig(enable_shape_bucketing=True)
+    model = _staged_model(PlainDecoder, None)
+    model.pipeline_config.runtime = bucketing
+    spec = model.graph_specs(StagedConfig())[GraphRole.DECODER]
+    assert isinstance(spec.module, DecodeBuckets)
+
+    stage = PipelineStage(0, 2, range(1), trace_only=True)
+    staged = _staged_model(StagedDecoder, stage)
+    staged.pipeline_config.runtime = bucketing
+    with pytest.raises(ValueError, match="enable_shape_bucketing"):
+        staged.graph_specs(StagedConfig(layers=stage.layers))
+
+
 _SCRATCH = BufferType(DType.float32, [2, 3], device=DeviceRef.CPU())
 
 
@@ -2364,6 +2497,7 @@ def _deployed_model(config: RuntimeRecordingConfig) -> Any:
             data_parallel_degree=1, huggingface_config=_HF_CONFIG
         ),
         runtime=SimpleNamespace(
+            enable_shape_bucketing=False,
             max_batch_input_tokens=8,
             ep_size=1,
             ep_use_allreduce=False,

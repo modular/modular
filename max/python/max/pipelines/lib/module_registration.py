@@ -2138,6 +2138,7 @@ class ModuleV3DecoderPipelineModel(
                 decoder_inputs, input_layout
             ),
         )
+        spec = self._bucket_decode(spec)
         if stage is not None and not stage.is_last and stage.trace_only:
             raise_stage_traced(_returned_types(spec))
         specs: dict[str, GraphSpec] = {GraphRole.DECODER: spec}

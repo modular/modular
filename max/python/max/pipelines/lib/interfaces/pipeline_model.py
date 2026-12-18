@@ -19,7 +19,7 @@ import os
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
@@ -57,6 +57,10 @@ from max.pipelines.kv_cache.config import (
 )
 from max.pipelines.lib.config.model_config import (
     _select_quantization_encoding,
+)
+from max.pipelines.lib.decode_buckets import (
+    DecodeBuckets,
+    default_decode_buckets,
 )
 from max.pipelines.lib.ep_initializer import EPInitializerLike
 from max.pipelines.lib.graph_specs import (
@@ -1835,14 +1839,49 @@ class ModuleV3PipelineModelWithKVCache(
                     self._lora_manager.symbolic_inputs(self.device_refs[0])
                 )
         state_dict = _cast_to_parameter_dtypes(nn_model, state_dict)
-        return {
-            GraphRole.DECODER: GraphSpec(
-                nn_model,
-                self._graph_name(nn_model),
-                self._get_compile_input_types(model_config),
-                weights=state_dict,
+        spec = GraphSpec(
+            nn_model,
+            self._graph_name(nn_model),
+            self._get_compile_input_types(model_config),
+            weights=state_dict,
+        )
+        return {GraphRole.DECODER: self._bucket_decode(spec)}
+
+    def _bucket_decode(self, spec: GraphSpec) -> GraphSpec:
+        """Returns the decoder spec, with static decode shapes when bucketed.
+
+        With shape bucketing on and no prefill buckets,
+        a compiled decoder runs static shapes on a decode step of a bucket's
+        rows, and an eager one keeps its symbolic shapes.
+
+        Raises:
+            ValueError: If a compiled decoder has shape bucketing on
+                with no prefill buckets,
+                and the config sets data parallelism or a pipeline stage.
+        """
+        runtime = self.pipeline_config.runtime
+        if (
+            self._runs_eagerly
+            or not runtime.enable_shape_bucketing
+            or runtime.prefill_seq_len_buckets
+        ):
+            return spec
+        model = self.pipeline_config.model
+        if model.pipeline_stage is not None or model.data_parallel_degree > 1:
+            raise ValueError(
+                "enable_shape_bucketing with no prefill_seq_len_buckets needs"
+                " one replica and no pipeline stages, so set"
+                " prefill_seq_len_buckets or turn off enable_shape_bucketing"
             )
-        }
+        assert isinstance(spec.module, _ModuleV3)
+        return replace(
+            spec,
+            module=DecodeBuckets(
+                spec.module,
+                runtime.decode_batch_buckets
+                or default_decode_buckets(self.max_batch_size),
+            ),
+        )
 
     def _graph_name(self, nn_model: _ModuleV3[..., Any]) -> str:
         """Returns the decoder graph's name, part of its precompiled MEF key."""
