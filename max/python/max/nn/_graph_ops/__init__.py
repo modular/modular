@@ -7706,8 +7706,8 @@ def flash_attention_ragged(
 
     On NVIDIA GPUs, the op splits a mixed batch at the KV collection's
     mixed-step split record and runs its decode rows and prefill rows on
-    separate routes into one output. A call with ``rel_logits`` runs as one
-    launch.
+    separate routes into one output, with ``rel_logits`` and ``token_sink``
+    too.
 
     A scaled quantized cache takes ``attention.mha.ragged.paged.scaled``,
     which reads the per-block scales after the cache's own operands and

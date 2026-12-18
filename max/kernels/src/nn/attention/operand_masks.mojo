@@ -501,6 +501,34 @@ struct SegmentMask[
 
 
 @fieldwise_init
+struct SeqOffsetView[T: Loadable & Tensor & TrivialRegisterPassable](
+    Loadable, Tensor, TrivialRegisterPassable
+):
+    """A rank-1 operand read at `base` + the index, so a batch view that starts
+    at row `base` reads its rows of a whole-batch operand."""
+
+    comptime dtype: DType = Self.T.dtype
+    comptime rank: Int = Self.T.rank
+    comptime __shape_types = Self.T.__shape_types
+    comptime _shape_types = Self.T._shape_types
+
+    var inner: Self.T
+    # Not `Int`: the kernel launch rejects it as a device field.
+    var base: Int32
+
+    def shape(self) -> Coord[*Self._shape_types]:
+        return self.inner.shape()
+
+    @inline(.always)
+    def load[
+        width: Int, element_alignment: Int = 1
+    ](self, idx: Coord) -> SIMD[Self.dtype, width]:
+        return self.inner.load[width, element_alignment=element_alignment](
+            (Int(idx[0].value()) + Int(self.base),)
+        )
+
+
+@fieldwise_init
 struct RelativeLogitsMask[
     window_size: Int = 0,
     Bias: Loadable & Tensor & TrivialRegisterPassable = NoView,
@@ -592,6 +620,63 @@ struct RelativeLogitsMask[
                 load_view(operands[0]),
                 load_view(operands[1]),
                 load_view(operands[2]),
+                NoView(),
+            }
+
+    comptime SeqOffsetMaskType[*Ts: Input & Fused & LoadAccess]: MHAMask = (
+        RelativeLogitsMask[
+            Self.window_size,
+            LoadView[Ts[0]],
+            SeqOffsetView[LoadView[Ts[1]]],
+            SeqOffsetView[LoadView[Ts[2]]],
+            LoadView[Ts[3]] if len(Ts) == 4 else NoView,
+        ]
+    )
+
+    @staticmethod
+    def make_at_seq_base[
+        *Ts: Input & Fused & LoadAccess
+    ](operands: TensorTuple[*Ts], seq_base: Int) -> Self.SeqOffsetMaskType[*Ts]:
+        """Builds the mask for a batch view whose sequence 0 is the whole
+        batch's sequence `seq_base`.
+
+        The bias and sink are indexed by whole-batch ragged rows, so only the
+        cache lengths and row offsets shift; the view's rows then map to the
+        same bias rows as in the whole batch.
+
+        Parameters:
+            Ts: The operand types, as for `make`.
+
+        Args:
+            operands: The whole batch's operands, as for `make`.
+            seq_base: The whole-batch index of the view's first sequence.
+
+        Returns:
+            The mask.
+        """
+        comptime assert len(Ts) in (3, 4), (
+            "RelativeLogitsMask takes three mask operands, and a fourth for"
+            " sink logits"
+        )
+        comptime assert (
+            LoadView[Ts[1]].rank == 1 and LoadView[Ts[2]].rank == 1
+        ), "cache lengths and row offsets must be rank 1"
+        var cache_lengths = SeqOffsetView(
+            load_view(operands[1]), Int32(seq_base)
+        )
+        var row_offsets = SeqOffsetView(load_view(operands[2]), Int32(seq_base))
+        comptime if len(Ts) == 4:
+            return {
+                load_view(operands[0]),
+                cache_lengths,
+                row_offsets,
+                load_view(operands[3]),
+            }
+        else:
+            return {
+                load_view(operands[0]),
+                cache_lengths,
+                row_offsets,
                 NoView(),
             }
 

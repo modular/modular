@@ -65,6 +65,7 @@ from nn.kv_cache_ragged import (
     generic_flare_mla_decompress_k_cache_ragged_paged,
     generic_flare_mla_prefill_kv_cache_ragged,
     generic_flare_mla_prefill_ragged_paged_plan,
+    _launch_flash_attention_with_mask,
     generic_flash_attention_kv_cache_ragged,
     generic_flash_attention_kv_cache_ragged_sink,
     generic_fused_qk_rope_bshd_paged_ragged,
@@ -84,6 +85,9 @@ from nn.attention.gpu.mha_decode_partition_heuristic import (
     amd_sparse_mla_inplace_decode_num_partitions,
 )
 from nn.attention.mha_mask import MHAMask
+from nn.attention.operand_masks import (
+    RelativeLogitsMask as OperandRelativeLogitsMask,
+)
 from nn.attention.gpu.nvidia.sm100.dispatch import (
     mha_split_kv_decode_num_partitions,
 )
@@ -5407,7 +5411,8 @@ struct Struct_mha_ragged_paged_scalar_args:
     (`kv_cache.mixed_step_split`). On NVIDIA, a valid record runs the decode
     rows and the prefill rows of one replica batch as two views, each on its
     own route, into the one output. Zeros, an invalid record, a strided
-    operand, mask operands or another target keep the single launch.
+    operand, mask operands other than the relative-logits mask's or another
+    target keep the single launch.
     """
 
     @inline(.always)
@@ -5535,9 +5540,13 @@ def _execute_mha_ragged_paged[
     """Runs ragged paged MHA: split by `mixed_step_split` where the
     record and the operands allow it, else one launch."""
     # Mask operands are indexed by the whole batch's sequence ids, which a
-    # split view renumbers.
+    # split view renumbers. Only the relative-logits mask re-bases them, and
+    # its decode route is validated on SM100 only.
     comptime if (
-        len(MaskIns) == 0
+        (
+            len(MaskIns) == 0
+            or (mask_str == "relative_logits" and context.target._is_sm_100x())
+        )
         and context.target.is_gpu()
         and context.target.is_nvidia_gpu()
     ):
@@ -5561,6 +5570,7 @@ def _execute_mha_ragged_paged[
             mixed_step_split,
             layer_idx,
             scale,
+            mask_operands,
             context,
             sink_weights,
         ):
@@ -5594,6 +5604,7 @@ def _execute_mha_ragged_paged[
 def _mha_ragged_mixed_step_split[
     q_dtype: DType,
     out_dtype: DType,
+    MaskIns: TypeList[Trait=Input & Fused & LoadAccess, ...],
     //,
     *,
     mask_str: StaticString,
@@ -5624,6 +5635,7 @@ def _mha_ragged_mixed_step_split[
     ],
     layer_idx: UInt32,
     scale: Float32,
+    mask_operands: TensorTuple[*MaskIns],
     context: DeviceContext,
     sink_weights: OptionalReg[
         TileTensor[
@@ -5638,7 +5650,8 @@ def _mha_ragged_mixed_step_split[
     `output` are `[tokens, heads, depth]`, so a view is a pointer offset at
     any head count. The split-K combine covers every `q` row it gets, so
     each view gets its own rows and batch-local offsets. With `sink`, each
-    view gets the same per-head sink weights.
+    view gets the same per-head sink weights. The relative-logits mask reads
+    whole-batch operands at the view's first row, so each view shares them.
     """
     if max_q_len <= MIXED_STEP_DECODE_WIDTH:
         return False
@@ -5726,7 +5739,21 @@ def _mha_ragged_mixed_step_split[
                 decode_metadata = MHADecodeDispatchMetadata.from_runtime_values[
                     num_heads, num_heads // kv_heads
                 ](view.rows, view.max_q_len, view.max_cache_len, context)
-            comptime if sink:
+            comptime if mask_str == "relative_logits":
+                _launch_flash_attention_with_mask[output_dtype=out_dtype](
+                    q_view,
+                    offsets_view,
+                    cache.get_key_cache(Int(layer_idx)),
+                    cache.get_value_cache(Int(layer_idx)),
+                    OperandRelativeLogitsMask[
+                        local_window_size
+                    ].make_at_seq_base(mask_operands, view.first_row),
+                    scale,
+                    output_view,
+                    context,
+                    decode_metadata,
+                )
+            elif sink:
                 generic_flash_attention_kv_cache_ragged_sink[
                     mask_str=mask_str,
                     local_window_size=local_window_size,
