@@ -1850,6 +1850,7 @@ LogicalResult RowwiseSplatLaneOp::emitMojo(EmitMojoState &state) {
 //   def contribute[w](tile: SIMD[dtype, w], idx) -> SIMD[accum, w]:     (1)
 //     comptime al = Context[params].element_alignment[dtype, w]()
 //     <fold body, reading `tile`>
+//     return contribution.cast[accum]()   # only when narrower than accum
 //   var acc = row.reduce[Monoid[..., W = params.simd_width]](           (2)
 //       contribute, load)
 //
@@ -1880,8 +1881,13 @@ LogicalResult RowwiseReduceOp::emitMojo(EmitMojoState &state) {
           failedToLower = true;
           return;
         }
-        // return <contribution>
-        state.file->returnsValue(state.getMojoValueFor(yield.getOperand(0)));
+        // return <contribution>, in the call's accumulation type
+        Value contribution = yield.getOperand(0);
+        MojoValue returned = state.getMojoValueFor(contribution);
+        if (cast<SimdType>(contribution.getType()).getElementType() !=
+            *getOperation()->getParentOfType<CallRowwiseOp>().getAccum())
+          returned = SIMDRef(returned).cast(info.accum);
+        state.file->returnsValue(returned);
       });
   if (failedToLower)
     return failure();

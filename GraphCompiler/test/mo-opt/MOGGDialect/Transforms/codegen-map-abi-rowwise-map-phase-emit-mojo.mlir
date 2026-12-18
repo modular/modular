@@ -316,3 +316,42 @@ mo.graph @rotateHalf(%x: !mo.tensor<[8, 128], bf16>) -> !mo.tensor<[8, 128], bf1
   }
   mo.output %r : !mo.tensor<[8, 128], bf16>
 }
+
+// A bf16 fold next to an f32 fold, as a bf16 gate before an f32 norm: the Row
+// accumulates in f32, so the bf16 fold converts its contribution, and the
+// f32 fold returns its own as it is.
+// CHECK-LABEL: def __iter_opaque_6(
+// CHECK:       algorithm.rowwise.Row[params, DType.float32, DType.bfloat16, 1,
+// CHECK:       def {{contribute_+[0-9]+}}[w : Int](tile: SIMD[DType.bfloat16, w], {{.*}}) {var} -> SIMD[DType.float32, w]:
+// CHECK-NEXT:    comptime {{.*}} = algorithm.rowwise_types.Context[params].element_alignment[{{.*}}, w]()
+// CHECK-NEXT:    return tile.cast[DType.float32]()
+// CHECK:       .reduce[builtin_kernels.monoids.ReduceSum[dtype = DType.bfloat16, W = params.simd_width]]
+// CHECK:       def {{contribute_+[0-9]+}}[w : Int](tile: SIMD[DType.bfloat16, w], {{.*}}) {var} -> SIMD[DType.float32, w]:
+// CHECK:         var [[SQ8:.*]] = builtin_kernels.elementwise.Mul.elementwise[dtype = DType.float32](
+// CHECK-NEXT:    return [[SQ8]]{{$}}
+// CHECK:       .reduce[builtin_kernels.monoids.ReduceSum[dtype = DType.float32, W = params.simd_width]]
+mo.graph @bf16GateThenF32Norm(%x: !mo.tensor<[8, 128], bf16>) -> !mo.tensor<[8, 128], f32> {
+  %r = map.iter.rowwise<[8, 128], axis = 1>
+      inputs  (%x: !mo.tensor<[8, 128], bf16>)
+      outputs (%out: !mo.tensor<[8, 128], f32>)
+      row     (%row: !map.index<2>) -> !mo.tensor<[8, 128], f32> {
+    %gate = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%i: !map.index<2>) -> bf16 {
+      %v = map.load %x[%i] : !mo.tensor<[8, 128], bf16>
+      map.yield %v : bf16
+    }
+    %squares = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%i: !map.index<2>) -> f32 {
+      %v = map.load %x[%i] : !mo.tensor<[8, 128], bf16>
+      %g = map.call.elementwise @builtin_kernels.elementwise.Mul(%v, %gate) : bf16, bf16 -> bf16
+      %ga = map.call.elementwise @builtin_kernels.elementwise.Cast(%g) : bf16 -> f32
+      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%ga, %ga) : f32, f32 -> f32
+      map.yield %sq : f32
+    }
+    map.iter.map index (%j: !map.index<2>) {
+      %v = map.load %x[%j] : !mo.tensor<[8, 128], bf16>
+      %va = map.call.elementwise @builtin_kernels.elementwise.Cast(%v) : bf16 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Div(%va, %squares) : f32, f32 -> f32
+      map.store %out[%j] = %y : !mo.tensor<[8, 128], f32>
+    }
+  }
+  mo.output %r : !mo.tensor<[8, 128], f32>
+}

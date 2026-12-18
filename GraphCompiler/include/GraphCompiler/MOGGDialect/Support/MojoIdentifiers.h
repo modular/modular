@@ -703,6 +703,20 @@ public:
   MojoValue value;
 };
 
+class SIMDRef {
+public:
+  explicit SIMDRef(MojoValue v) : value(std::move(v)) {}
+
+  static constexpr MojoStaticValue kCast = "cast";
+
+  /// Returns `value.cast[dtype]()`.
+  MojoValue cast(const MojoValue &dtype) const {
+    return value.get(kCast)[dtype]();
+  }
+
+  MojoValue value;
+};
+
 class TileTensorRef {
 public:
   explicit TileTensorRef(MojoValue v) : value(std::move(v)) {}
