@@ -234,6 +234,10 @@ constexpr MojoStaticValue kStructSIMD = "SIMD";
 // (`import layout`), so bare names don't bind.
 constexpr MojoStaticValue kStructTileTensor = "layout.TileTensor";
 constexpr MojoStaticValue kStructParameterListOf = "ParameterList.Of";
+constexpr MojoStaticValue kComptimeLayoutPluginForTarget =
+    "layout.LayoutPluginForTarget";
+constexpr MojoStaticValue kStructDefaultLayoutPlugin =
+    "layout.DefaultLayoutPlugin";
 constexpr MojoStaticValue kStructTensorLayout = "layout.TensorLayout";
 constexpr MojoStaticValue kStructTileCopier = "layout.tile_io.TileCopier";
 constexpr MojoStaticValue kStructTileLayout = "layout.MixedLayout";

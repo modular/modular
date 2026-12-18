@@ -2522,24 +2522,55 @@ LogicalResult TileCreateEpilogueOp::emitMojo(EmitMojoState &state) {
   return emitLegacyTileTraitEpilogue(state);
 }
 
+/// The tile elementwise function of `opName`'s kernel on `device`. Errors are
+/// reported on `op`.
+static FailureOr<MojoValue> tileFnOf(Operation *op, EmitMojoState &state,
+                                     DeviceRefAttr device, StringRef opName) {
+  if (!state.registry.containsKernel(opName))
+    return op->emitOpError("in a tile fusion: no kernel for ") << opName;
+  ErrorOr<KernelDeclOp> decl = state.registry.getResolvedKernel(opName, device);
+  if (decl.isError())
+    return op->emitOpError(decl.getError());
+  KernelDeclAdaptor adaptor(*decl);
+  if (!adaptor.isTileElementwise())
+    return op->emitOpError("in a tile fusion: ")
+           << opName << " has no TileTensor elementwise overload";
+  return MojoValue(adaptor.tileElementwiseFunction->fullyResolvedName.strref());
+}
+
+/// The element dtype of a tile operand or result, if it has one.
+static std::optional<DType> tileDtypeOf(Value value) {
+  auto typed = dyn_cast<ElementTypeInterface>(value.getType());
+  if (!typed)
+    return std::nullopt;
+  ErrorOr<DType> dtype = M::MO::fromMLIRType(typed.getElementType());
+  if (dtype.isError())
+    return std::nullopt;
+  return *dtype;
+}
+
 /// Declares the `TileCompute` function for a standalone body and returns its
 /// name. It sets `scratchDtypes` to the dtype of each of its scratch tiles, and
 /// `storedSlot` to the slot that holds the result, which the loop stores. It
 /// names each tile by slot: `tile0` is `dst`, `tile1` to `tileN` are the staged
-/// operands in capture order, and later slots are scratch tiles. Each tile op
-/// writes its result into its first operand's slot, so an operand that a later
-/// op still reads is first copied into a free slot.
+/// operands in capture order, and later slots are scratch tiles. Each slot has
+/// one dtype: `dst`'s, its operand's, or, for a scratch tile, the dtype it was
+/// made for.
+///
+/// A tile op without a destination writes its result into its first tile
+/// operand's slot, so it computes in that dtype, and a comparison leaves a 0/1
+/// mask in the dtype it compared in. An operand in another dtype is converted
+/// into a free slot first, and an operand that a later op still reads is
+/// copied into a free slot first. An op with a destination (`mo.cast`) writes
+/// a free slot of its result's dtype. A cast to `bool` writes a mask slot: the
+/// target's layout plugin sets the dtype of a mask of the operand's tiles
+/// (`MaskDType`) and fills the slot with `x != 0` (`fill_mask`).
 static FailureOr<MojoValue>
 emitTileComputeFusion(Operation *op, EmitMojoState &state, Block &body,
                       ArrayRef<TileCapture> inputs, Value index,
                       Value storeTarget, DType dtype, DeviceRefAttr device,
-                      SmallVectorImpl<DType> &scratchDtypes,
+                      SmallVectorImpl<MojoValue> &scratchDtypes,
                       unsigned &storedSlot) {
-  for (const TileCapture &cap : inputs)
-    if (cap.dtype != dtype)
-      return op->emitOpError("a tile fusion requires every captured operand "
-                             "to share one dtype");
-
   // Every load of a capture reads the same staged slot, so a load stands for
   // its capture.
   auto keyOf = [](Value value) -> Value {
@@ -2559,11 +2590,36 @@ emitTileComputeFusion(Operation *op, EmitMojoState &state, Block &body,
     return it != lastUse.end() && it->second >= opIndex;
   };
 
+  // A slot's dtype. A mask slot holds a mask of `dtype` tiles, in the dtype
+  // that the target's layout plugin gives such a mask.
+  struct SlotDType {
+    DType dtype;
+    bool mask;
+    SlotDType(DType dtype, bool mask = false) : dtype(dtype), mask(mask) {}
+    bool operator==(const SlotDType &other) const {
+      return dtype == other.dtype && mask == other.mask;
+    }
+    bool operator!=(const SlotDType &other) const { return !(*this == other); }
+  };
+  // The device's layout plugin: the one for the target that its driver plugin
+  // names, or the default plugin when the driver names none.
+  StringRef mojoTarget = state.getMojoTargetFor(device);
+  MojoValue layoutPlugin(kStructDefaultLayoutPlugin);
+  if (!mojoTarget.empty()) {
+    MojoValue target = MojoValue(mojoTarget)().get("_mlir_value");
+    layoutPlugin = MojoValue(kComptimeLayoutPluginForTarget)[target];
+  }
+  auto spellDtype = [&](SlotDType slotDtype) {
+    MojoValue spelled = state.mlirDTypeToMojoType(slotDtype.dtype);
+    return slotDtype.mask ? layoutPlugin.get("MaskDType")[spelled] : spelled;
+  };
   SmallVector<Value> slotHolds(1 + inputs.size());
+  SmallVector<SlotDType> slotDtypes(1 + inputs.size(), dtype);
   DenseMap<Value, unsigned> slotOf;
   DenseSet<Value> captureArgs;
   for (auto [inputIndex, cap] : llvm::enumerate(inputs)) {
     slotHolds[inputIndex + 1] = cap.arg;
+    slotDtypes[inputIndex + 1] = cap.dtype;
     slotOf[cap.arg] = inputIndex + 1;
     captureArgs.insert(cap.arg);
   }
@@ -2573,38 +2629,127 @@ emitTileComputeFusion(Operation *op, EmitMojoState &state, Block &body,
     dstNamed |= slot == 0;
     return MojoValue("tile" + std::to_string(slot));
   };
-  // A slot that no op from `opIndex` on reads, so not an operand of op
-  // `opIndex`; a new scratch tile otherwise.
-  auto freeSlot = [&](unsigned opIndex) -> unsigned {
+  // A slot of dtype `want`, outside `taken`, that no op from `opIndex` on
+  // reads, so not an operand of op `opIndex`; a new scratch tile otherwise.
+  auto freeSlot = [&](unsigned opIndex, SlotDType want,
+                      ArrayRef<unsigned> taken) -> unsigned {
     for (auto [slot, held] : llvm::enumerate(slotHolds))
-      if (!held || !usedFrom(held, opIndex))
+      if (slotDtypes[slot] == want && !llvm::is_contained(taken, slot) &&
+          (!held || !usedFrom(held, opIndex)))
         return slot;
     slotHolds.push_back(Value());
+    slotDtypes.push_back(want);
     return slotHolds.size() - 1;
   };
 
-  SmallVector<MojoValue> statements;
-  // A copy is a same-dtype `Cast`, a tile op that each target implements for
-  // its own tiles.
-  std::optional<MojoValue> castFn;
-  auto emitCopy = [&](unsigned to, unsigned from) -> LogicalResult {
-    if (!castFn) {
-      StringRef castName = MO::CastOp::getOperationName();
-      if (!state.registry.containsKernel(castName))
-        return op->emitOpError("in a tile fusion: no kernel for ") << castName;
-      ErrorOr<KernelDeclOp> castDecl =
-          state.registry.getResolvedKernel(castName, device);
-      if (castDecl.isError())
-        return op->emitOpError(castDecl.getError());
-      KernelDeclAdaptor castAdaptor(*castDecl);
-      if (!castAdaptor.isTileElementwise())
-        return op->emitOpError("in a tile fusion: ")
-               << castName << " has no TileTensor elementwise overload";
-      castFn = MojoValue(
-          castAdaptor.tileElementwiseFunction->fullyResolvedName.strref());
-    }
+  // The body's statements, each written into the body when it is declared.
+  SmallVector<std::function<void(MojoBuilder &)>> statements;
+  auto addStatement = [&](MojoValue statement) {
     statements.push_back(
-        MojoValue("_ = " + (*castFn)({slotName(to), slotName(from)}).text));
+        [statement](MojoBuilder &builder) { builder.verbatim(statement); });
+  };
+  // A copy or a conversion is a `Cast`, a tile op that each target implements
+  // for its own tiles.
+  std::optional<MojoValue> castFn;
+  auto copyStatement = [&](unsigned to, unsigned from) -> FailureOr<MojoValue> {
+    if (!castFn) {
+      FailureOr<MojoValue> fn =
+          tileFnOf(op, state, device, MO::CastOp::getOperationName());
+      if (failed(fn))
+        return failure();
+      castFn = *fn;
+    }
+    return MojoValue("_ = " + (*castFn)({slotName(to), slotName(from)}).text);
+  };
+  auto emitCopy = [&](unsigned to, unsigned from) -> LogicalResult {
+    FailureOr<MojoValue> copy = copyStatement(to, from);
+    if (failed(copy))
+      return failure();
+    addStatement(*copy);
+    return success();
+  };
+  // An op's tile arguments. A mask slot and a slot of the mask's own dtype
+  // differ only when the target's `MaskDType` changes that dtype. The emitter
+  // can't tell, so the body checks `sameDtypes`: when they hold, the op takes
+  // `uncopiedArgs`; otherwise it runs `maskCopies` and takes `args`.
+  struct OpArgs {
+    SmallVector<MojoValue> args;
+    SmallVector<MojoValue> uncopiedArgs;
+    SmallVector<MojoValue> maskCopies;
+    SmallVector<std::string> sameDtypes;
+  };
+  // The arguments of an op that writes `target` and reads `operands`. Its
+  // copies and conversions take slots from `takeFreeSlot`. An op that fills no
+  // destination reads each operand in `target`'s dtype, so a mask compared in
+  // another dtype converts; 0 and 1 convert exactly.
+  auto stageArgs = [&](unsigned target, ArrayRef<Value> operands,
+                       bool takesDestination,
+                       llvm::function_ref<unsigned(SlotDType)> takeFreeSlot)
+      -> FailureOr<OpArgs> {
+    OpArgs staged;
+    staged.args.push_back(slotName(target));
+    staged.uncopiedArgs.push_back(slotName(target));
+    for (Value key : operands) {
+      unsigned slot = slotOf[key];
+      if (!takesDestination && slotDtypes[slot] != slotDtypes[target]) {
+        unsigned converted = takeFreeSlot(slotDtypes[target]);
+        if (slotDtypes[slot].dtype == slotDtypes[target].dtype) {
+          FailureOr<MojoValue> copy = copyStatement(converted, slot);
+          if (failed(copy))
+            return failure();
+          staged.maskCopies.push_back(*copy);
+          std::string same = spellDtype(slotDtypes[slot]).text +
+                             " == " + spellDtype(slotDtypes[target]).text;
+          if (!llvm::is_contained(staged.sameDtypes, same))
+            staged.sameDtypes.push_back(same);
+          staged.uncopiedArgs.push_back(slotName(slot).rebind(
+              MojoValue("type_of(" + slotName(target).text + ")")));
+          staged.args.push_back(slotName(converted));
+          continue;
+        }
+        if (failed(emitCopy(converted, slot)))
+          return failure();
+        slot = converted;
+      }
+      staged.args.push_back(slotName(slot));
+      staged.uncopiedArgs.push_back(slotName(slot));
+    }
+    return staged;
+  };
+  // Writes `call` on `staged`, under a `comptime if` that skips its mask
+  // copies when the body does not need them.
+  auto emitCall = [&](CallElementwiseOp call, const OpArgs &staged,
+                      ArrayRef<MojoValue> scalarParams) -> LogicalResult {
+    auto callStatement =
+        [&](ArrayRef<MojoValue> callArgs) -> FailureOr<MojoValue> {
+      FailureOr<MojoValue> expr = emitElementwiseCallExpr(
+          state, call, KernelFunctionKind::TileElementwise, callArgs,
+          scalarParams);
+      if (failed(expr))
+        return failure();
+      return MojoValue("_ = " + expr->text);
+    };
+    FailureOr<MojoValue> copied = callStatement(staged.args);
+    if (failed(copied))
+      return failure();
+    if (staged.maskCopies.empty()) {
+      addStatement(*copied);
+      return success();
+    }
+    FailureOr<MojoValue> uncopied = callStatement(staged.uncopiedArgs);
+    if (failed(uncopied))
+      return failure();
+    statements.push_back([same =
+                              MojoValue(llvm::join(staged.sameDtypes, " and ")),
+                          uncopied = *uncopied, maskCopies = staged.maskCopies,
+                          copied = *copied](MojoBuilder &builder) {
+      builder.if_(same, [&] { builder.verbatim(uncopied); }, /*comptime=*/true);
+      builder.else_([&] {
+        for (const MojoValue &copy : maskCopies)
+          builder.verbatim(copy);
+        builder.verbatim(copied);
+      });
+    });
     return success();
   };
   DenseMap<Value, MojoValue> scalarFor;
@@ -2624,9 +2769,13 @@ emitTileComputeFusion(Operation *op, EmitMojoState &state, Block &body,
       if (!literal || constDtype.isError())
         return constant.emitOpError(
             "in a tile fusion: unsupported scalar type");
-      // A bare literal would default to Float64.
-      scalarFor[constant.getResult()] =
-          scalarOfDType(state.mlirDTypeToMojoType(*constDtype))({*literal});
+      // Spelled at its use, in the op's dtype: a `bool` constant can meet a
+      // mask held in another dtype. So `true` is 1 here, not the -1 that
+      // `scalarConstantAttrToMojoLiteral` gives a sign-extended `i1`.
+      if (*constDtype == DType::kBool)
+        literal =
+            MojoValue(int(*MO::tryGetConstantInt(constant.getValue()) != 0));
+      scalarFor[constant.getResult()] = *literal;
       continue;
     }
     if (auto call = dyn_cast<CallElementwiseOp>(bodyOp)) {
@@ -2635,63 +2784,100 @@ emitTileComputeFusion(Operation *op, EmitMojoState &state, Block &body,
       if (!ewAdaptor.isTileElementwise())
         return call.emitOpError("in a tile fusion: the kernel has no "
                                 "TileTensor elementwise overload");
-      // Every slot holds the fusion's dtype, so every op must produce it.
-      // TODO(GEX-4488): take ops that change the dtype.
-      auto resultType =
-          dyn_cast<ElementTypeInterface>(call.getOutputs().front().getType());
-      if (!resultType)
-        return call.emitOpError("in a tile fusion: an untyped result");
-      ErrorOr<DType> resultDtype =
-          M::MO::fromMLIRType(resultType.getElementType());
-      if (resultDtype.isError() || *resultDtype != dtype)
-        return call.emitOpError(
-            "in a tile fusion: every op must produce the output's dtype");
       // One tile argument more than the op's operands is a destination to
       // fill (`mo.cast`).
       bool takesDestination =
           ewAdaptor.tileElementwiseFunction->inputArguments.size() ==
           call.getInputs().size() + 1;
+      // A tile scalar overload computes `tile <op> scalar`, so a constant can
+      // come before a tile operand only when the op is commutative.
+      std::optional<mlir::RegisteredOperationName> moOp =
+          mlir::RegisteredOperationName::lookup(call.getMoOpName(),
+                                                call.getContext());
+      bool commutative = moOp && moOp->hasTrait<mlir::OpTrait::IsCommutative>();
       SmallVector<Value> tileKeys;
-      SmallVector<MojoValue> scalarParams;
+      SmallVector<MojoValue> scalarLiterals;
+      Value firstTileOperand;
       for (Value in : call.getInputs()) {
         if (auto it = scalarFor.find(in); it != scalarFor.end()) {
-          scalarParams.push_back(MojoValue("scalar").equal(it->second));
+          scalarLiterals.push_back(it->second);
           continue;
         }
+        if (!scalarLiterals.empty() && !commutative)
+          return call.emitOpError("in a tile fusion: a constant before a tile "
+                                  "operand needs a commutative op");
         Value key = keyOf(in);
         if (!slotOf.count(key))
           return call.emitOpError("in a tile fusion: every elementwise operand "
                                   "must be a tile or a constant");
+        if (!firstTileOperand)
+          firstTileOperand = in;
         tileKeys.push_back(key);
       }
       if (tileKeys.empty())
         return call.emitOpError(
             "in a tile fusion: an elementwise op needs a tile operand");
+      // An op that fills no destination leaves its result in its first tile
+      // operand's slot, so the result must keep that operand's dtype, or be
+      // the `bool` of a comparison, which the slot holds as 0 and 1.
+      std::optional<DType> resultDtype = tileDtypeOf(call.getOutputs().front());
+      if (!resultDtype)
+        return call.emitOpError("in a tile fusion: unsupported result dtype");
+      if (!takesDestination && *resultDtype != DType::kBool &&
+          resultDtype != tileDtypeOf(firstTileOperand))
+        return call.emitOpError("in a tile fusion: an op without a destination "
+                                "must keep its operand's dtype or give a bool");
+      // The op computes in its first tile operand's dtype, and a scalar takes
+      // it too. A bare literal would default to Float64.
+      MojoValue opDtype = spellDtype(slotDtypes[slotOf[tileKeys.front()]]);
+      SmallVector<MojoValue> scalarParams;
+      for (const MojoValue &literal : scalarLiterals)
+        scalarParams.push_back(
+            MojoValue("scalar").equal(scalarOfDType(opDtype)({literal})));
 
-      SmallVector<MojoValue> args;
-      unsigned target;
+      // The slots that this op's copies and conversions take.
+      SmallVector<unsigned> taken;
+      auto takeFreeSlot = [&](SlotDType want) {
+        taken.push_back(freeSlot(opIndex, want, taken));
+        return taken.back();
+      };
+      // The dtype of the destination that the op fills. A `bool` result goes
+      // to a mask slot of the operand's dtype. A cast to `bool` fills it with
+      // the plugin's `fill_mask`, unless its operand is in a mask slot
+      // already; any other op fills it itself.
+      std::optional<SlotDType> destDtype;
+      bool toMask = false;
       if (takesDestination) {
-        target = freeSlot(opIndex);
+        SlotDType from = slotDtypes[slotOf[tileKeys.front()]];
+        toMask = *resultDtype == DType::kBool && !from.mask &&
+                 call.getMoOpName() == MO::CastOp::getOperationName();
+        destDtype = *resultDtype == DType::kBool
+                        ? SlotDType(from.dtype, /*mask=*/true)
+                        : SlotDType(*resultDtype);
+      }
+      unsigned target;
+      if (destDtype) {
+        target = takeFreeSlot(*destDtype);
       } else {
         target = slotOf[tileKeys.front()];
         if (usedFrom(tileKeys.front(), opIndex + 1) ||
             llvm::is_contained(ArrayRef(tileKeys).drop_front(),
                                tileKeys.front())) {
-          unsigned copy = freeSlot(opIndex);
+          unsigned copy = takeFreeSlot(slotDtypes[target]);
           if (failed(emitCopy(copy, target)))
             return failure();
           target = copy;
         }
         tileKeys.erase(tileKeys.begin());
       }
-      args.push_back(slotName(target));
-      for (Value key : tileKeys)
-        args.push_back(slotName(slotOf[key]));
-      FailureOr<MojoValue> expr = emitElementwiseCallExpr(
-          state, call, KernelFunctionKind::TileElementwise, args, scalarParams);
-      if (failed(expr))
+      FailureOr<OpArgs> staged =
+          stageArgs(target, tileKeys, takesDestination, takeFreeSlot);
+      if (failed(staged))
         return failure();
-      statements.push_back(MojoValue("_ = " + expr->text));
+      if (toMask)
+        addStatement(layoutPlugin.get("fill_mask")[opDtype](staged->args));
+      else if (failed(emitCall(call, *staged, scalarParams)))
+        return failure();
       Value result = call.getOutputs().front();
       slotHolds[target] = result;
       slotOf[result] = target;
@@ -2712,12 +2898,29 @@ emitTileComputeFusion(Operation *op, EmitMojoState &state, Block &body,
   }
   if (!resultSlot)
     return op->emitOpError("in a tile fusion: the body must store its result");
-  // The loop stores the result from its slot, so it needs no copy into `dst`.
+  // The loop stores the result from its slot. A result in another dtype than
+  // `dst`'s converts as it is copied into `dst`.
   storedSlot = *resultSlot;
-  scratchDtypes.assign(slotHolds.size() - 1 - inputs.size(), dtype);
+  if (slotDtypes[storedSlot] != dtype) {
+    if (failed(emitCopy(0, storedSlot)))
+      return failure();
+    storedSlot = 0;
+  }
+  for (SlotDType scratchDtype :
+       ArrayRef(slotDtypes).drop_front(1 + inputs.size()))
+    scratchDtypes.push_back(spellDtype(scratchDtype));
 
-  // One concrete tile type: the tile ops need it, and the aliasing rule needs
-  // `MutAnyOrigin` to pass one slot's view twice.
+  // One concrete tile type for each dtype: the tile ops need it (a scalar
+  // operand's dtype must match its tile's), and the aliasing rule needs
+  // `MutAnyOrigin` to pass one slot's view twice. `dst`'s dtype is `Tile`;
+  // another is `Tile_<dtype>`, or `Tile_mask_<dtype>` for a mask slot.
+  auto tileAlias = [&](SlotDType tileDtype) -> std::string {
+    if (tileDtype == dtype)
+      return "Tile";
+    std::string spelled = state.mlirDTypeToMojoType(tileDtype.dtype).text;
+    return (tileDtype.mask ? "Tile_mask_" : "Tile_") +
+           spelled.substr(spelled.rfind('.') + 1);
+  };
   auto tileType = [&](StringRef spelledDtype) {
     return llvm::formatv("{0}[{1}, type_of(dst)._LayoutType, {2}, "
                          "Engine=type_of(dst)._Engine, "
@@ -2726,6 +2929,10 @@ emitTileComputeFusion(Operation *op, EmitMojoState &state, Block &body,
                          kComptimeMutAnyOrigin.text)
         .str();
   };
+  SmallVector<SlotDType> otherDtypes;
+  for (SlotDType slotDtype : slotDtypes)
+    if (slotDtype != dtype && !llvm::is_contained(otherDtypes, slotDtype))
+      otherDtypes.push_back(slotDtype);
 
   MojoBuilder &declarations = state.file.declarations();
   MojoValue name =
@@ -2748,15 +2955,21 @@ emitTileComputeFusion(Operation *op, EmitMojoState &state, Block &body,
         declarations.verbatim(
             MojoValue("comptime Tile = " +
                       tileType(state.mlirDTypeToMojoType(dtype).text)));
+        for (SlotDType otherDtype : otherDtypes)
+          declarations.verbatim(MojoValue(
+              llvm::formatv("comptime {0} = {1}", tileAlias(otherDtype),
+                            tileType(spellDtype(otherDtype).text))
+                  .str()));
         if (dstNamed)
           declarations.verbatim(MojoValue("var tile0 = rebind[Tile](dst)"));
         for (unsigned slot = 1; slot < slotHolds.size(); ++slot)
           declarations.verbatim(
-              MojoValue(llvm::formatv("var {0} = rebind[Tile](operands[{1}])",
-                                      slotName(slot).text, slot - 1)
+              MojoValue(llvm::formatv("var {0} = rebind[{1}](operands[{2}])",
+                                      slotName(slot).text,
+                                      tileAlias(slotDtypes[slot]), slot - 1)
                             .str()));
-        for (const MojoValue &statement : statements)
-          declarations.verbatim(statement);
+        for (auto &statement : statements)
+          statement(declarations);
       });
   return name;
 }
@@ -2789,7 +3002,7 @@ LogicalResult CallForeachTileOp::emitMojo(EmitMojoState &state) {
 
   DeviceRefAttr device =
       DeviceRefAttr::get((*this)->getContext(), getDevice(), 0);
-  SmallVector<DType> scratchDtypes;
+  SmallVector<MojoValue> scratchDtypes;
   unsigned storedSlot = 0;
   FailureOr<MojoValue> expr = emitTileComputeFusion(
       *this, state, body, inputs, /*index=*/body.getArguments().back(),
@@ -2810,13 +3023,9 @@ LogicalResult CallForeachTileOp::emitMojo(EmitMojoState &state) {
   ASSERT_STREAM(loopDecl,
                 "Primitive not found for " << kMoggForeachTileRegistration);
   SmallVector<MojoValue> loopParams{*expr};
-  if (!scratchDtypes.empty()) {
-    SmallVector<MojoValue> spelled;
-    for (DType scratchDtype : scratchDtypes)
-      spelled.push_back(state.mlirDTypeToMojoType(scratchDtype));
+  if (!scratchDtypes.empty())
     loopParams.push_back(kParameterScratchDTypes.equal(
-        MojoValue(kStructParameterListOf)[spelled]({})));
-  }
+        MojoValue(kStructParameterListOf)[scratchDtypes]({})));
   if (storedSlot != 0)
     loopParams.push_back(kParameterResultSlot.equal(
         MojoValue(static_cast<int64_t>(storedSlot))));
