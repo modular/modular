@@ -19,6 +19,9 @@ prefill sequence, for each activation dtype, with the layer's fp32 pool.
 Each arm's time is a `perf_counter_ns` window around `OUTER`
 enqueues, divided by `OUTER`, arms interleaved per rep; the printed
 figure is the median over `REPS`.
+The SiLU rows time the vector kernel with `SILU` off and on in the two arms,
+at GLM-5.3-Flash's 3072 fp32 channels per device at TP=8,
+as the stock op runs it.
 """
 
 from std.math import sin
@@ -44,7 +47,7 @@ def _median(var xs: List[Float64]) -> Float64:
 
 
 def bench_shape[
-    WORK: DType
+    WORK: DType, SILU_AB: Bool = False
 ](ctx: DeviceContext, conv_dim: Int, batch: Int, seq_len: Int) raises:
     var tokens = batch * seq_len
     var q_elems = tokens * conv_dim
@@ -98,6 +101,10 @@ def bench_shape[
             gated_delta_conv1d_fwd_npu[KERNEL_SIZE=K](
                 out_p, in_p, w_p, s_p, slot_p, roff_p, batch, conv_dim, ctx
             )
+        elif SILU_AB:
+            gated_delta_conv1d_fwd_npu[KERNEL_SIZE=K, SILU=SILU_AB](
+                out_p, in_p, w_p, s_p, slot_p, roff_p, batch, conv_dim, ctx
+            )
         else:
             gated_delta_conv1d_fwd_scalar_npu[KERNEL_SIZE=K](
                 out_p, in_p, w_p, s_p, slot_p, roff_p, batch, conv_dim, ctx
@@ -124,21 +131,36 @@ def bench_shape[
 
     var v = _median(vec_us^)
     var s = _median(scalar_us^)
-    print(
-        WORK,
-        "conv_dim=",
-        conv_dim,
-        "batch=",
-        batch,
-        "seq_len=",
-        seq_len,
-        "vector_us=",
-        v,
-        "scalar_us=",
-        s,
-        "speedup=",
-        s / v,
-    )
+    comptime if SILU_AB:
+        print(
+            WORK,
+            "conv_dim=",
+            conv_dim,
+            "batch=",
+            batch,
+            "seq_len=",
+            seq_len,
+            "silu_off_us=",
+            v,
+            "silu_on_us=",
+            s,
+        )
+    else:
+        print(
+            WORK,
+            "conv_dim=",
+            conv_dim,
+            "batch=",
+            batch,
+            "seq_len=",
+            seq_len,
+            "vector_us=",
+            v,
+            "scalar_us=",
+            s,
+            "speedup=",
+            s / v,
+        )
 
     # The kernel reaches the device buffers through pointers that don't keep
     # them alive, and the host lists' last use is an async copy; keep them all
@@ -164,3 +186,6 @@ def main() raises:
                 for batch in [1, 8, 32]:
                     bench_shape[work](ctx, conv_dim, batch, 1)
                 bench_shape[work](ctx, conv_dim, 1, 2048)
+        for batch in [1, 8, 32]:
+            bench_shape[DType.float32, SILU_AB=True](ctx, 3072, batch, 1)
+        bench_shape[DType.float32, SILU_AB=True](ctx, 3072, 1, 2048)
