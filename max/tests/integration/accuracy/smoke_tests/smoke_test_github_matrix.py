@@ -153,7 +153,7 @@ MODELS: Mapping[str, set[str]] = {
     "tencent/Hy4-flash": NIGHTLY | MACH | _4xB200,
     "tencent/Hy4-flash__dfly_mixed": NIGHTLY | VARIANT | MACH | _4xB200,
     "tencent/Hy4-FP8": NIGHTLY | MACH | _8xB200,
-    "thinkingmachines/Inkling-2-Small": NIGHTLY | _4xB200,
+    "thinkingmachines/Inkling-2-Small": NIGHTLY | _8xB200,
     "thinkingmachines/Inkling-Small-NVFP4": NIGHTLY | _2xB200,
     "thinkingmachines/Inkling-Small-NVFP4__mtp": NIGHTLY | VARIANT | _2xB200,
     "XiaomiMiMo/MiMo-V2.6-Flash-RL": NIGHTLY | _2xB200,
