@@ -349,11 +349,7 @@ constexpr MojoStaticValue kFuncRowwiseAtAxis =
 /// Fully qualified because `std.utils` does not re-export `coord`.
 constexpr MojoStaticValue kAliasDynamicCoord = "std.utils.coord.DynamicCoord";
 /// Package-private, so qualified with `_asyncrt`.
-constexpr MojoStaticValue kFnCreateTask = "std.runtime._asyncrt.create_task";
-
-/// Affinity-aware variant (`desired_worker_id=<id>`), for GPU-device launches.
-constexpr MojoStaticValue kFnCreateTaskWithAffinity =
-    "std.runtime._asyncrt._create_task";
+constexpr MojoStaticValue kStructFork = "std.runtime._asyncrt.Fork";
 constexpr MojoStaticValue kFnTaskIdForDevice =
     "max.runtime.asyncrt.task_id_for_device";
 constexpr MojoStaticValue kFnGetSafeTaskId =
@@ -679,13 +675,23 @@ public:
   MojoValue value;
 };
 
-class MojoTaskRef {
+class MojoForkRef {
 public:
-  explicit MojoTaskRef(MojoValue v) : value(std::move(v)) {}
+  explicit MojoForkRef(MojoValue v) : value(std::move(v)) {}
 
+  static constexpr MojoStaticValue kStart = "start";
   static constexpr MojoStaticValue kWait = "wait";
+  static constexpr MojoStaticValue kDesiredWorkerId = "desired_worker_id";
+
+  /// Returns the uncalled `start`.
+  MojoValue start() const { return value.get(kStart); }
 
   MojoValue wait() const { return value.get(kWait)(); }
+
+  /// `desired_worker_id = <id>`, which pins the body to a worker.
+  static MojoValue desiredWorkerIdArg(MojoValue workerId) {
+    return kDesiredWorkerId.equal(std::move(workerId));
+  }
 
   MojoValue value;
 };

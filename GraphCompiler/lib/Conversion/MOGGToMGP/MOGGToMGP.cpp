@@ -1975,7 +1975,7 @@ fuseAndConvertToAsync(mlir::MLIRContext *ctx, Location loc,
   fusedRegion.setInOutSignatureAttr(InOutSignatureAttr::get(ctx, sig));
 
   // Forward the affinity device ordinal (set only on GPU launches) so the
-  // emitter can choose an affinity-aware create_task.
+  // emitter can pin the task to a NUMA-affine worker.
   Block &body = fusedRegion.getBody().front();
   SmallVector<Value> taskHandles;
   body.walk([&](MOGG::CallOp callStub) {

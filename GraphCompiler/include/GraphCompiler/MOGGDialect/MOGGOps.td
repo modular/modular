@@ -215,7 +215,7 @@ def MOGG_CallAsyncOp : MOGG_Op<"call.async", [
 ]> {
   let summary = "Calls into an outlined stub asynchronously";
   let description = [{
-    Dispatches via Mojo `create_task`. `affinity_device_id` pins the task to a
+    Dispatches via a Mojo `Fork`. `affinity_device_id` pins the task to a
     CPU core with NUMA affinity for that GPU. It is a plain integer because
     kernel-layer device refs are label-only.
   }];

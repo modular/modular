@@ -251,6 +251,58 @@ struct ForkJoin[F: ImplicitlyCopyable & Deinitable & def(Int) -> None](
         self._latch.wait()
 
 
+def _run_fork[
+    F: ImplicitlyCopyable & Deinitable & def() -> None
+](handle: MutOpaquePointer[MutUntrackedOrigin]):
+    """The `Callback` for a `Fork`: runs the body, then counts down."""
+    ref fork = handle.unsafe_bitcast[Fork[F]]()[]
+    fork._func()
+    fork._latch.count_down()
+
+
+struct Fork[F: ImplicitlyCopyable & Deinitable & def() -> None](not Movable):
+    """Runs `func()` once on an AsyncRT worker.
+
+    `start` runs the body on a worker of the caller's choosing, and `wait`
+    returns once it has finished. The worker points into the fork, so it
+    cannot move; keep it alive until `wait` returns.
+
+    Parameters:
+        F: The body's type.
+    """
+
+    var _func: Self.F
+    var _latch: _Latch
+
+    def __init__(out self, func: Self.F):
+        """Creates a fork that is not started yet.
+
+        Args:
+            func: The body to run.
+        """
+        self._func = func
+        self._latch = _Latch(1)
+
+    def start(mut self, desired_worker_id: Int = -1):
+        """Starts the body. Call it exactly once before `wait`.
+
+        Args:
+            desired_worker_id: Worker to run on, or -1 for the next free one.
+        """
+        comptime callback: Callback = _run_fork[Self.F]
+        external_call["KGEN_CompilerRT_AsyncRT_Execute", NoneType](
+            callback,
+            Pointer(to=self)
+            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_bitcast[NoneType](),
+            desired_worker_id,
+        )
+
+    def wait(mut self):
+        """Blocks until the body has finished."""
+        self._latch.wait()
+
+
 def _run_static_lane[
     count: Int,
     F: ImplicitlyCopyable & Deinitable & def[Int]() -> None,

@@ -3839,23 +3839,16 @@ LogicalResult CallAsyncOp::emitMojo(EmitMojoState &state) {
   MojoValue errorVar = state.file->var(kComptimeOptionalErrorEmpty,
                                        /*cache=*/false);
 
-  // 2. Create async wrapper closure that calls the stub
+  // 2. Create the body that calls the stub.
   SmallVector<MojoValue> stubArgs = getStubCallOperands(state, getOperands());
   MojoValue stubFunc(getName().str());
 
-  // TODO(MOCO-5158): an async closure whose captures are all
-  // register-passable is invoked with a pointer to a by-value context.
-  // Capturing a String makes the context memory-only; drop it with the fix.
-  MojoValue memoryOnly = state.file->var(kStructString({}), /*cache=*/false);
-  std::string captures =
-      llvm::formatv("var {0}, mut {1}, imm", memoryOnly.text, errorVar.text)
-          .str();
+  std::string captures = llvm::formatv("mut {0}, imm", errorVar.text).str();
   MojoValue wrapper = state.file->lambda(
       "wrapper", /*parameters=*/{}, /*arguments=*/{},
       /*returnType=*/kComptimeNone, MojoBuilder::LambdaInline::kAlways,
-      /*isAsync=*/true,
+      /*isAsync=*/false,
       /*raises=*/false, captures, [&](const FunctionBody &) {
-        state.file->keepAlive(memoryOnly);
         state.file
             ->try_([&]() {
               state.file->call(stubFunc, /*parameters=*/{}, stubArgs);
@@ -3865,34 +3858,25 @@ LogicalResult CallAsyncOp::emitMojo(EmitMojoState &state) {
             });
       });
 
-  // 3. Launch the task. GPU launches pin it to the device's NUMA-affine CPU
-  // worker via `_create_task`; otherwise `create_task` (desired_worker_id=-1).
-  // The device ID is `$affinity_device_id` (I64Attr) because codegen device
-  // refs are label-only.
-  MojoValue taskVar;
-  auto affinityId = getAffinityDeviceIdAttr();
-  if (affinityId) {
+  // 3. Start the body. GPU launches pin it to the device's NUMA-affine CPU
+  // worker; otherwise any worker takes it. The device ID is
+  // `$affinity_device_id` (I64Attr) because codegen device refs are
+  // label-only.
+  //   var task_N = std.runtime._asyncrt.Fork(wrapper_N)
+  //   task_N.start([desired_worker_id=worker_id_N])
+  MojoValue taskVar = state.file->var(kStructFork({wrapper}), /*cache=*/false);
+  SmallVector<MojoValue, 1> startArgs;
+  if (auto affinityId = getAffinityDeviceIdAttr()) {
     int64_t deviceId = affinityId.getInt();
     // var worker_id_N = max.runtime.asyncrt.task_id_for_device(<deviceId>)
     MojoValue workerIdVar = state.file->var(kFnTaskIdForDevice({deviceId}),
                                             /*cache=*/false);
-    // var task_N = std.runtime._asyncrt._create_task(
-    //     wrapper_N(), desired_worker_id=worker_id_N)
-    // MojoBuilder has no built-in keyword-argument support, so we construct
-    // the call text directly.
-    taskVar = state.file->var(llvm::formatv("{}({}, desired_worker_id={})",
-                                            kFnCreateTaskWithAffinity,
-                                            wrapper({}).text, workerIdVar.text)
-                                  .str(),
-                              /*cache=*/false);
-  } else {
-    // var task_N = std.runtime._asyncrt.create_task(wrapper_N())
-    taskVar = state.file->var(kFnCreateTask({wrapper({})}),
-                              /*cache=*/false);
+    startArgs.push_back(MojoForkRef::desiredWorkerIdArg(workerIdVar));
   }
+  state.file->call(MojoForkRef(taskVar).start(), /*parameters=*/{}, startArgs);
 
   // 4. Record task handle info for AsyncJoinOp to consume
-  state.taskHandleInfos[getTaskHandle()] = {taskVar, errorVar, wrapper};
+  state.taskHandleInfos[getTaskHandle()] = {taskVar, errorVar};
 
   state.file->newline();
   return success();
@@ -3915,10 +3899,8 @@ LogicalResult AsyncJoinOp::emitMojo(EmitMojoState &state) {
     auto it = state.taskHandleInfos.find(taskHandle);
     if (it == state.taskHandleInfos.end())
       return emitOpError("missing TaskHandleInfo for operand");
-    state.file->keepAlive(MojoTaskRef(it->second.task).wait());
+    state.file->keepAlive(MojoForkRef(it->second.task).wait());
   }
-  for (Value taskHandle : getTaskHandles())
-    state.file->keepAlive(state.taskHandleInfos[taskHandle].wrapper);
 
   auto checkTaskErrPrimDecl =
       state.registry.lookupPrimitive(getOperationName());
