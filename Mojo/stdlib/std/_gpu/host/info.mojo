@@ -41,13 +41,6 @@ comptime _matches_target_arch[
     C.normalize_target_arch(target_arch)
 )
 
-comptime _matches_gpu_name[
-    gpu_name: StaticString,
-    __unused: TargetAcceleratorCollection,
-    Elt: TargetAcceleratorType,
-    idx: Int,
-]: Bool = Elt.gpu_info.name == gpu_name
-
 
 struct _LookupTargetAccelerator[
     filter_pred: __generator_type[
@@ -66,12 +59,6 @@ struct _LookupTargetAccelerator[
                 _,
             ],
             Self.Collections,
-        ]
-    )
-
-    comptime ByGPUName[gpu_name: StaticString] = (
-        _LookupTargetAccelerator[
-            _matches_gpu_name[gpu_name, _, _, _], Self.Collections
         ]
     )
 
@@ -164,15 +151,6 @@ struct TargetAccelerator[
     ] = (
         _LookupTargetAccelerator[Collections=Collections]
         .ByTargetArch[name]
-        .single_result
-    )
-
-    comptime FromGPUName[
-        name: StaticString,
-        Collections: TypeList[Trait=TargetAcceleratorCollection, ...],
-    ] = (
-        _LookupTargetAccelerator[Collections=Collections]
-        .ByGPUName[name]
         .single_result
     )
 
