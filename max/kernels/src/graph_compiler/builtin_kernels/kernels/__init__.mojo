@@ -1784,7 +1784,9 @@ struct Struct_rope_split_store_ragged_paged_with_qk_norm[interleaved: Bool]:
             normed_buf, row_major(total_seq_len, normed_dim)
         )
         var ones_buf = ctx.enqueue_create_buffer[dtype](head_size)
-        ones_buf.enqueue_fill(1)
+        # Fill through ctx, not the buffer, so a device-graph recording
+        # records the fill instead of running it once on the real stream.
+        ctx.enqueue_memset(ones_buf, 1)
         comptime if ctx.target.is_cpu():
             # The CPU norms below read and write host memory directly.
             ctx.synchronize()
