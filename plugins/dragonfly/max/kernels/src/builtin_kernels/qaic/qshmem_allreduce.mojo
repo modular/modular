@@ -3302,6 +3302,398 @@ def qshmem_allreduce_2stage_put_kernel[
         header[_AR_PROGRESS_WORD] = _AR_PROGRESS_DONE
 
 
+@inline(.always)
+def _ar2pp_put[
+    dtype: DType
+](
+    base: MutPointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    src_off: Int,
+    dst_off: Int,
+    count: Int,
+    k: Int,
+    mut tails: Array[Int, _QSHMEM_AR_MAX_RANKS],
+):
+    """Puts `count` elements from `base + src_off` to `base + dst_off` on
+    peer `k`, and records the byte offset of the put's last word for
+    `_ar2pp_confirm`."""
+    var nbytes = count * size_of[dtype]()
+    _qshmem_put_nbi_retry(
+        base.unsafe_offset(dst_off)
+        .unsafe_bitcast[UInt8]()
+        .as_unsafe_any_origin(),
+        base.unsafe_offset(src_off)
+        .unsafe_bitcast[UInt8]()
+        .as_unsafe_any_origin(),
+        UInt32(nbytes),
+        Int32(k),
+    )
+    tails[k] = dst_off * size_of[dtype]() + (nbytes - 1) // 4 * 4
+
+
+@inline(.always)
+def _ar2pp_confirm(
+    base: MutPointer[UInt8, MutUnsafeAnyOrigin],
+    scratch: MutPointer[UInt32, MutUnsafeAnyOrigin],
+    mut tails: Array[Int, _QSHMEM_AR_MAX_RANKS],
+    pe: Int,
+    n_pes: Int,
+):
+    """Returns once every put recorded in `tails` has landed, and clears
+    `tails`.
+
+    Reads back the last word put to each peer, as `_ar2_confirm_puts` does:
+    a get from a peer is ordered behind the earlier puts to it, and the last
+    read-back, which blocks, completes the earlier ones.
+    """
+    var final_peer = -1
+    for i in range(1, n_pes):
+        var p = _ar_put_peer(pe, i, n_pes)
+        if tails[p] >= 0:
+            final_peer = p
+    for i in range(1, n_pes):
+        var p = _ar_put_peer(pe, i, n_pes)
+        if tails[p] < 0:
+            continue
+        var tail = base.unsafe_offset(tails[p])
+        if p == final_peer:
+            _qshmem_uint_get_retry(
+                scratch.unsafe_offset(p).as_unsafe_any_origin(),
+                tail.unsafe_bitcast[UInt32]().as_unsafe_any_origin(),
+                1,
+                Int32(p),
+            )
+        else:
+            _qshmem_get_nbi_retry(
+                scratch.unsafe_offset(p)
+                .unsafe_bitcast[UInt8]()
+                .as_unsafe_any_origin(),
+                tail.as_unsafe_any_origin(),
+                4,
+                Int32(p),
+            )
+        tails[p] = -1
+
+
+def qshmem_allreduce_2stage_put_pipe_kernel[
+    dtype: DType,
+    level: Int = 0,
+    q_max: Int = 1,
+    piece_elems: Int = _AR2_PIPE_PIECE_ELEMS,
+](
+    input: MutPointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    data: MutPointer[UInt8, MutUnsafeAnyOrigin],
+    signal_slot: MutPointer[UInt32, MutUnsafeAnyOrigin],
+):
+    """`qshmem_allreduce_2stage_pipe_kernel` with both stages put to the peers,
+    as in `qshmem_allreduce_2stage_put_kernel`.
+
+    Chunks, pieces, units and signal values are those of the get pipeline.
+    Chunk `c` uses set `c % 2`. A set holds three regions, at the same offsets
+    on every rank:
+
+    - stage: the chunk's input, DMA-staged, partition `k` at its chunk offset.
+      It is the source of the stage-1 put to peer `k`.
+    - result: the reduced partitions at their chunk offsets. This rank's
+      reduce writes partition `pe`, and peer `p`'s stage-2 put writes
+      partition `p`. The output copies read it.
+    - landings: slot `p` takes peer `p`'s stage-1 put of partition `pe`.
+
+    Per unit `u`, the lead:
+
+    1. puts stage 1 of unit u+1, without waiting for it;
+    2. waits for READY(u) from every peer, then all workers reduce unit u;
+    3. puts stage 2 of unit u, confirms every put of steps 1 and 3
+       (`_ar2pp_confirm`), and sends READY(u+1) and READY2(u);
+    4. as READY2(u) arrives from each peer, copies its partition out.
+
+    The wire carries stage 1 of u+1 while u reduces.
+
+    Slot reuse. Chunk c+2 reuses the set of chunk c:
+
+    - Stage region: chunk c+2 is staged once the stage-1 puts of chunk c's
+      last unit are confirmed, which is the last read of it.
+    - Landings of peer `k`: the stage-1 put of a unit of chunk c+2 follows
+      READY2 from `k` of chunk c's last unit, since that unit is at least two
+      units earlier. `k` sends READY2 after its reduce of the unit.
+    - Result region: peer `p` puts stage 2 of a unit only after READY of that
+      unit, which this rank sends once the output copies of the piece's
+      previous occupant are complete. The reduce of the unit follows the
+      same wait.
+
+    ENTERED is sent once per call. Before its first put to peer `k`, the lead
+    waits for ENTERED from `k`, so `k` has attached its DATA region and has
+    finished the previous call. There is no DONE round: the last READY2 from
+    a peer follows the confirmation of its last put here.
+    """
+    comptime R = _QSHMEM_AR_MAX_RANKS
+    comptime slot_elems = Int(QSHMEM_ALLREDUCE_2STAGE_MAX_BYTES) // size_of[
+        dtype
+    ]()
+
+    var signals = signal_slot.unsafe_offset(level * _AR_SIGNAL_LEVEL_WORDS)
+    var thread_id = Int(npu_thread_idx())
+    var core_id = Int(npu_core_idx())
+    var n_workers = Int(npu_num_cores()) * _AR_NUM_COMPUTE_THREADS
+    var worker_id = core_id * _AR_NUM_COMPUTE_THREADS + thread_id
+    var is_lead = core_id == 0 and thread_id == 0
+
+    var signals_any = signals.as_unsafe_any_origin()
+    var header = data.unsafe_bitcast[UInt32]()
+
+    var nelems = Int(UInt32(header[1])) // size_of[dtype]()
+    var chunk_elems = _ar2_pipe_chunk_elems(nelems)
+    var n_chunks = max(1, ceildiv(nelems, chunk_elems))
+    var n_last = nelems - (n_chunks - 1) * chunk_elems
+    var q_last = _ar2p_pieces(n_last, n_chunks, q_max, piece_elems)
+    var q_full = q_last
+    if n_chunks > 1:
+        q_full = _ar2p_pieces(chunk_elems, n_chunks, q_max, piece_elems)
+    var n_units = (n_chunks - 1) * q_full + q_last
+
+    var seq0: UInt32 = 0
+    if is_lead:
+        seq0 = header[0]
+        header[0] = seq0 + UInt32(n_units)
+        header[_AR_HEADER_PE_WORD] = UInt32(qshmem_my_pe())
+        header[_AR_HEADER_NPES_WORD] = UInt32(qshmem_n_pes())
+        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_ENTER
+    sync_hvx_threads_across_nsps(UInt32(thread_id), npu_num_cores())
+
+    var pe = Int(header[_AR_HEADER_PE_WORD])
+    var n_pes = Int(header[_AR_HEADER_NPES_WORD])
+
+    # Landing slots hold one partition of a full slot, the largest any chunk
+    # has. Both sets and the read-back words fit `_ar2_pipe_data_buf_bytes`.
+    var land_stride = _ar2_part_elems(slot_elems, n_pes)
+    var set_elems = 2 * slot_elems + n_pes * land_stride
+    var base_u8 = data.unsafe_offset(Int(_AR2_RAW_OFFSET))
+    var base = base_u8.unsafe_bitcast[Scalar[dtype]]()
+    var scratch = base.unsafe_offset(2 * set_elems).unsafe_bitcast[UInt32]()
+
+    var stg_h = Array[UInt32, 2 * q_max * R](fill=0)
+    var stg_p = Array[Bool, 2 * q_max * R](fill=False)
+    var co_h = Array[UInt32, 2 * q_max * R](fill=0)
+    var co_p = Array[Bool, 2 * q_max * R](fill=False)
+    var tails = Array[Int, R](fill=-1)
+
+    @inline(.always)
+    def unit(v: Int) {imm} -> _Ar2PipeUnit:
+        return _ar2p_unit(
+            v, nelems, chunk_elems, n_chunks, q_full, q_last, n_pes
+        )
+
+    @inline(.always)
+    @__allow_legacy_any_origin_fields
+    def stage(
+        c: Int,
+    ) {
+        mut stg_h,
+        mut stg_p,
+        imm unit,
+        imm input,
+        imm base,
+        imm chunk_elems,
+        imm set_elems,
+        imm q_full,
+        imm pe,
+        imm n_pes,
+    }:
+        var first = unit(c * q_full)
+        _ar2p_stage_chunk[dtype, q_max](
+            input.unsafe_offset(c * chunk_elems),
+            base.unsafe_offset((c & 1) * set_elems),
+            stg_h,
+            stg_p,
+            c & 1,
+            pe,
+            n_pes,
+            first,
+        )
+
+    @inline(.always)
+    @__allow_legacy_any_origin_fields
+    def put_stage1(
+        T: _Ar2PipeUnit,
+    ) {
+        mut stg_h,
+        mut stg_p,
+        mut tails,
+        imm header,
+        imm base,
+        imm set_elems,
+        imm land_stride,
+        imm pe,
+        imm n_pes,
+    }:
+        """Puts this rank's piece of every peer's partition of unit `T`."""
+        var s = T.c & 1
+        for i in range(1, n_pes):
+            var k = _ar_put_peer(pe, i, n_pes)
+            var h = (s * q_max + T.q) * R + k
+            if stg_p[h]:
+                _ = DMAOps.wait(stg_h[h])
+                stg_p[h] = False
+            var k_count = T.count(k)
+            if k_count == 0:
+                continue
+            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GET_BASE + UInt32(k)
+            _ar2pp_put[dtype](
+                base,
+                s * set_elems + k * T.part + T.start(),
+                s * set_elems + 2 * slot_elems + pe * land_stride + T.start(),
+                k_count,
+                k,
+                tails,
+            )
+
+    @inline(.always)
+    @__allow_legacy_any_origin_fields
+    def release(
+        T: _Ar2PipeUnit,
+    ) {
+        mut co_h,
+        mut co_p,
+        mut stage,
+        imm signals_any,
+        imm seq0,
+        imm n_chunks,
+        imm q_full,
+        imm pe,
+        imm n_pes,
+    }:
+        """Readies the result region for unit `T`, then sends READY of it.
+        Stages chunk c+2 once the stage-1 puts of chunk c are confirmed."""
+        var s = T.c & 1
+        # The last chunk's pieces are laid out for its own, possibly shorter,
+        # partitions, so they can overlap any piece of the chunk before.
+        var q_lo = T.q
+        var q_hi = T.q + 1
+        if n_chunks > 1 and T.c == n_chunks - 1:
+            q_lo = 0
+            q_hi = q_max
+        _ar2p_wait_copies[q_max](co_h, co_p, s, q_lo, q_hi, 0, n_pes)
+        if T.q == T.q_count - 1 and T.c + 2 < n_chunks:
+            stage(T.c + 2)
+        _ar2p_signal_peers(
+            signals_any,
+            _AR2_SIGNAL_READY_BASE,
+            pe,
+            n_pes,
+            seq0 + 1 + UInt32(T.c * q_full + T.q),
+        )
+
+    if is_lead:
+        var v0 = seq0 + 1
+        _ar2p_signal_peers(signals_any, _AR2_SIGNAL_ENTERED_BASE, pe, n_pes, v0)
+        stage(0)
+        if n_chunks > 1:
+            stage(1)
+        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_SLOT_PUBLISHED
+        for i in range(1, n_pes):
+            var k = _ar_put_peer(pe, i, n_pes)
+            header[
+                _AR_PROGRESS_WORD
+            ] = _AR_PROGRESS_WAIT_PEER_ENTERED_BASE + UInt32(k)
+            _ar2p_wait_peer(signals_any, _AR2_SIGNAL_ENTERED_BASE, k, v0)
+        var u0 = unit(0)
+        put_stage1(u0)
+        _ar2pp_confirm(base_u8, scratch, tails, pe, n_pes)
+        release(u0)
+
+    for u in range(n_units):
+        var U = unit(u)
+        var s = U.c & 1
+        var v_u = seq0 + 1 + UInt32(u)
+        var po = U.start()
+        var result_s = base.unsafe_offset(s * set_elems + slot_elems)
+        var land_s = base.unsafe_offset(s * set_elems + 2 * slot_elems)
+        var out_c = output.unsafe_offset(U.c * chunk_elems)
+
+        if is_lead:
+            if u + 1 < n_units:
+                put_stage1(unit(u + 1))
+            for i in range(1, n_pes):
+                var p = _ar_put_peer(pe, i, n_pes)
+                header[
+                    _AR_PROGRESS_WORD
+                ] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
+                _ar2p_wait_peer(signals_any, _AR2_SIGNAL_READY_BASE, p, v_u)
+            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GETS_DONE
+
+        sync_hvx_threads_across_nsps(UInt32(thread_id), npu_num_cores())
+        var my_count = U.count(pe)
+        var red_start, red_count = _ar_worker_span(
+            my_count, worker_id, n_workers
+        )
+        if red_count > 0:
+            _ar2_reduce_partition(
+                input.unsafe_offset(
+                    U.c * chunk_elems + pe * U.part + po + red_start
+                ).as_unsafe_any_origin(),
+                land_s.unsafe_offset(po + red_start).as_unsafe_any_origin(),
+                land_stride,
+                n_pes,
+                pe,
+                result_s.unsafe_offset(
+                    pe * U.part + po + red_start
+                ).as_unsafe_any_origin(),
+                red_count,
+            )
+        sync_hvx_threads_across_nsps(UInt32(thread_id), npu_num_cores())
+
+        if is_lead:
+            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_REDUCED
+            var own_off = s * set_elems + slot_elems + pe * U.part + po
+            if my_count > 0:
+                for i in range(1, n_pes):
+                    var p = _ar_put_peer(pe, i, n_pes)
+                    header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GET2_BASE + UInt32(
+                        p
+                    )
+                    _ar2pp_put[dtype](
+                        base, own_off, own_off, my_count, p, tails
+                    )
+                _ar2p_copy_out[dtype, q_max](
+                    base.unsafe_offset(own_off),
+                    out_c.unsafe_offset(pe * U.part + po),
+                    my_count,
+                    co_h,
+                    co_p,
+                    (s * q_max + U.q) * R + pe,
+                )
+            _ar2pp_confirm(base_u8, scratch, tails, pe, n_pes)
+            if u + 1 < n_units:
+                release(unit(u + 1))
+            _ar2p_signal_peers(
+                signals_any, _AR2_SIGNAL_READY2_BASE, pe, n_pes, v_u
+            )
+
+            for i in range(1, n_pes):
+                var p = _ar_put_peer(pe, i, n_pes)
+                header[
+                    _AR_PROGRESS_WORD
+                ] = _AR_PROGRESS_WAIT_PEER_READY2_BASE + UInt32(p)
+                _ar2p_wait_peer(signals_any, _AR2_SIGNAL_READY2_BASE, p, v_u)
+                var p_count = U.count(p)
+                if p_count == 0:
+                    continue
+                _ar2p_copy_out[dtype, q_max](
+                    result_s.unsafe_offset(p * U.part + po),
+                    out_c.unsafe_offset(p * U.part + po),
+                    p_count,
+                    co_h,
+                    co_p,
+                    (s * q_max + U.q) * R + p,
+                )
+
+    if is_lead:
+        _ar2p_wait_copies[q_max](co_h, co_p, 0, 0, q_max, 0, n_pes)
+        _ar2p_wait_copies[q_max](co_h, co_p, 1, 0, q_max, 0, n_pes)
+        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_WROTE_OUTPUT
+        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_DONE
+
+
 def qshmem_allgather_kernel[
     dtype: DType, level: Int = 0
 ](
@@ -4740,9 +5132,10 @@ def qshmem_allreduce_2stage[
     `qshmem_allgather_2stage`, whose payloads must fit one slot: the caller
     chains, since it has work between the stages of each chunk.
 
-    `push` runs `qshmem_allreduce_2stage_put_kernel`, which puts the data
-    to the peers instead of getting it. It supports only the full
-    allreduce, and only on aic200.
+    `push` puts the data to the peers instead of getting it, through
+    `qshmem_allreduce_2stage_put_kernel`, or
+    `qshmem_allreduce_2stage_put_pipe_kernel` with `pipe_pieces`. It
+    supports only the full allreduce, and only on aic200.
 
     Raises:
         If `num_devices` exceeds `_QSHMEM_AR_MAX_RANKS`, or a single-stage
@@ -4762,9 +5155,6 @@ def qshmem_allreduce_2stage[
     comptime assert (
         not pipe or mode == _AR2_MODE_FULL
     ), "the pipelined 2-stage kernel runs full allreduces only"
-    comptime assert not (
-        pipe and push
-    ), "the put 2-stage has no pipelined kernel yet"
 
     comptime launch_max = (
         _AR2_PIPE_MAX_ELEMS if pipe else QSHMEM_ALLREDUCE_2STAGE_MAX_ELEMS
@@ -4909,7 +5299,20 @@ def qshmem_allreduce_2stage[
             # rank reading stale memory, mixing this call's contributions with the
             # previous call's. The failure is intermittent, so a passing run
             # proves nothing.
-            comptime if pipe:
+            comptime if pipe and push:
+                if set[].signal_level == 0:
+                    qaic_launch[
+                        qshmem_allreduce_2stage_put_pipe_kernel[
+                            dtype, level=0, q_max=pipe_pieces
+                        ]
+                    ](ctx, descs.unsafe_ptr(), 4, n_cores, HVX_THREAD_MASK)
+                else:
+                    qaic_launch[
+                        qshmem_allreduce_2stage_put_pipe_kernel[
+                            dtype, level=1, q_max=pipe_pieces
+                        ]
+                    ](ctx, descs.unsafe_ptr(), 4, n_cores, HVX_THREAD_MASK)
+            elif pipe:
                 if set[].signal_level == 0:
                     qaic_launch[
                         qshmem_allreduce_2stage_pipe_kernel[

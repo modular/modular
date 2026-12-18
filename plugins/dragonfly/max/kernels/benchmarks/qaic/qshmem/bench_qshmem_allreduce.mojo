@@ -35,6 +35,8 @@ one payload size, under one timing methodology.
              thread count are all unchanged.
   2stage_put `qshmem_allreduce_2stage` with `push=True`: both stages put
              the data to the peers instead of getting it.
+  2stage_put_pipe `2stage_pipe` with `push=True`: one launch,
+             double-buffered, both stages put to the peers.
   hier       the two-level allreduce as production runs it past 16 ranks, forced
              at `--n_pes` (groups of at most half the ranks; 2x2 at 4): inner
              reduce-scatter, outer allreduce of each rank's slice, inner
@@ -117,7 +119,7 @@ rank's `qshmem_allreduce_read_progress` marker on a raised failure.
 
 Runtime arguments (all `--key=value`):
   --variant          butterfly | 1stage | 2stage | 2stage_pipe | 2stage_check
-                     | 2stage_put
+                     | 2stage_put | 2stage_put_pipe
                      | 2stage_ab
                      | hier | hier_full
                      | mesh | mesh_reduce | mesh_reduce_hvx | qccl | launch
@@ -576,9 +578,19 @@ def _call_allreduce[
                 comptime for e in range(4):
                     comptime q = 1 << e
                     if pipe == q:
-                        qshmem_allreduce_2stage[DTYPE, pipe_pieces=q](
-                            in_ptrs, out_ptrs, counts, dev_ctxs
-                        )
+                        if push:
+                            comptime if is_aic200():
+                                qshmem_allreduce_2stage[
+                                    DTYPE, pipe_pieces=q, push=True
+                                ](in_ptrs, out_ptrs, counts, dev_ctxs)
+                            else:
+                                raise Error(
+                                    "2stage_put_pipe runs only on aic200"
+                                )
+                        else:
+                            qshmem_allreduce_2stage[DTYPE, pipe_pieces=q](
+                                in_ptrs, out_ptrs, counts, dev_ctxs
+                            )
                         return
                 raise Error("--pieces must be 1, 2, 4 or 8, got ", pipe)
             elif push:
@@ -658,7 +670,9 @@ def _run_butterfly[
     _ = host_buf^
 
     var variant: StaticString = "1stage"
-    if pipe > 0:
+    if pipe > 0 and push:
+        variant = "2stage_put_pipe"
+    elif pipe > 0:
         variant = "2stage_pipe"
     elif hier == 1:
         variant = "hier"
@@ -2243,12 +2257,16 @@ def main() raises:
     var hier = 1 if variant == "hier" else 2 if variant == "hier_full" else 0
     if (
         variant == "2stage_pipe"
+        or variant == "2stage_put_pipe"
         or variant == "2stage_check"
         or variant == "2stage_ab"
     ) and not (pieces == 1 or pieces == 2 or pieces == 4 or pieces == 8):
         raise Error("--pieces must be 1, 2, 4 or 8, got ", pieces)
-    var pipe = pieces if variant == "2stage_pipe" else 0
-    var push = variant == "2stage_put"
+    var push = variant == "2stage_put" or variant == "2stage_put_pipe"
+    var pipe = (
+        pieces if variant == "2stage_pipe"
+        or variant == "2stage_put_pipe" else 0
+    )
     var two_stage = variant == "2stage" or pipe > 0 or push or hier != 0
     if variant == "2stage_ab":
         comptime for n in range(2, _QSHMEM_AR_MAX_RANKS + 1):

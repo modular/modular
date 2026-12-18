@@ -513,6 +513,62 @@ def _case_allreduce_2stage_put() raises:
 
 
 # ===-----------------------------------------------------------------------===#
+# Case: allreduce 2stage, put, pipelined
+# ===-----------------------------------------------------------------------===#
+#
+# The double-buffered put kernel (`pipe_pieces` with `push=True`), aic200
+# only, at the pipe case's sizes:
+#
+# 1. one chunk, two chunks with a short second, three odd chunks, and four
+#    chunks with a one-element last;
+# 2. get pipe, then put pipe, at one size, so the two kernels share the
+#    header sequence and the signal words;
+# 3. in place, with the input as output.
+
+
+def _case_allreduce_2stage_put_pipe() raises:
+    print("\n==== qshmem allreduce_2stage put pipe: ", NUM_DEVICES, "-PE ====")
+
+    var dev_ctxs = qshmem_test_contexts[NUM_DEVICES]()
+
+    def make_dev(i: Int) raises {imm} -> DeviceBuffer[DTYPE]:
+        return dev_ctxs[i].enqueue_create_buffer[DTYPE](_AR2P_MAX_ELEMENTS)
+
+    var in_devs = Array[DeviceBuffer[DTYPE], NUM_DEVICES](fill_with=make_dev)
+    var out_devs = Array[DeviceBuffer[DTYPE], NUM_DEVICES](fill_with=make_dev)
+    var host_buf = List(length=_AR2P_MAX_ELEMENTS, fill=Scalar[DTYPE](0))
+    var host = host_buf.unsafe_ptr()
+
+    var sizes: Array[Int, 4] = [2097152, 2097169, 2400003, _AR2P_MAX_ELEMENTS]
+    for step in range(4):
+        print("  put pipe:", sizes[step], "elements...")
+        var errors = _ar2_run_once[pipe_pieces=2, push=True](
+            dev_ctxs, in_devs, out_devs, host, sizes[step]
+        )
+        print("    errors:", errors)
+        assert_equal(errors, 0)
+
+    print("  pipe then put pipe: 2400003 elements...")
+    var errors = _ar2_run_once[pipe_pieces=2](
+        dev_ctxs, in_devs, out_devs, host, 2400003
+    )
+    errors += _ar2_run_once[pipe_pieces=2, push=True](
+        dev_ctxs, in_devs, out_devs, host, 2400003
+    )
+    print("    errors:", errors)
+    assert_equal(errors, 0)
+
+    print("  put pipe in place: 2400003 elements...")
+    errors = _ar2_run_once[pipe_pieces=2, push=True](
+        dev_ctxs, in_devs, out_devs, host, 2400003, in_place=True
+    )
+    print("    errors:", errors)
+    assert_equal(errors, 0)
+
+    print("PASS")
+
+
+# ===-----------------------------------------------------------------------===#
 # Case: 2-stage reduce-scatter and allgather, run apart
 # ===-----------------------------------------------------------------------===#
 #
@@ -1189,6 +1245,7 @@ def main() raises:
     _case_allreduce_2stage_pipe()
     comptime if is_aic200():
         _case_allreduce_2stage_put()
+        _case_allreduce_2stage_put_pipe()
     else:
         print("qshmem allreduce_2stage put: aic200 only, skipped")
     _case_two_stage_split()
