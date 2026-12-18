@@ -5193,9 +5193,9 @@ def topk_det_cluster_route[
                 topk_cluster_det_cluster_size,
             )
 
-            var cs = topk_cluster_det_cluster_size[
-                ctx.default_device_info.sm_count
-            ](total_seq_len)
+            var cs = topk_cluster_det_cluster_size[ctx.default_device_info](
+                total_seq_len
+            )
             if (
                 bounded
                 and N > _HSEL_RES_MAX_WIDE
@@ -5592,8 +5592,7 @@ def _persistent_topk_block_split[
             var sm_count = ctx.device().multiprocessor_count()
             if (
                 total_seq_len > 0
-                and total_seq_len
-                <= _ctopk_max_rows[ctx.default_device_info.sm_count]()
+                and total_seq_len <= _ctopk_max_rows[ctx.default_device_info]()
                 and total_seq_len < sm_count
                 and K <= PERSISTENT_TOPK_MAX_N
             ):
@@ -5605,7 +5604,7 @@ def _persistent_topk_block_split[
                     K,
                     total_seq_len,
                     row_bounds,
-                    _choose_topk_cluster_size[ctx.default_device_info.sm_count](
+                    _choose_topk_cluster_size[ctx.default_device_info](
                         total_seq_len, N
                     ),
                 )

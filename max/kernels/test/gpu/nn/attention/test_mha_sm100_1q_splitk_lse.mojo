@@ -34,10 +34,11 @@ This file is parametrized by compile-time defines so one source drives a
         GPC-fragmented wave, bounded by KV length); with this file's tiny prompt
         the `by_cache = N // 512` term dominates, so for the default 8-kv-head
         shape P is the largest candidate C with C <= N//512 and raw_grid_1q <=
-        clusters_per_wave[C]: 1024->2, 2048->4, 3072->6, 4096->8, 5120->10
-        (512->1). P=16 needs raw_grid_1q <= 7 (the GPC cap on 16-CTA clusters),
-        unreachable at 8 kv-heads -- see FA4_1Q_SPLITK_KVHEADS. The test replays
-        the same GPC-aware scan (`clusters_per_wave`) to know the realized P.
+        _max_resident_clusters[gpu](C): 1024->2, 2048->4, 3072->6, 4096->8,
+        5120->10 (512->1). P=16 needs raw_grid_1q <= 7 (the GPC cap on 16-CTA
+        clusters), unreachable at 8 kv-heads -- see FA4_1Q_SPLITK_KVHEADS. The
+        test replays the same GPC-aware scan (`_max_resident_clusters`) to know
+        the realized P.
   * `-D FA4_1Q_SPLITK_KVHEADS=H`  sets num_kv_heads (default 8; num_q_heads =
         8*H). raw_grid_1q == H for this harness, so a P=16 target uses H=4
         (raw_grid_1q=4 <= 7) with CACHE=8192 (by_cache=16) to launch a genuine
@@ -63,11 +64,13 @@ through the softmax weights, plus the bf16 output store. Empirically < 0.04.
 
 from std.collections import Set
 from std.math import ceildiv, rsqrt
+from std.os import abort
 from std.random import random_ui64, seed
 from std.sys import get_defined_int, get_defined_bool
 from std.testing import assert_equal
 
 from max.gpu.host import DeviceContext
+from max.gpu.host.info import _max_resident_clusters
 from layout import Coord, Idx, TileTensor, row_major
 from layout._fillers import random
 from kv_cache.types import (
@@ -75,9 +78,6 @@ from kv_cache.types import (
     PagedKVCacheCollection,
 )
 from nn.attention.gpu.mha import flash_attention, mha_gpu_naive
-from nn.attention.gpu.nvidia.sm100.attention_utils import (
-    clusters_per_wave,
-)
 from nn.attention.gpu.nvidia.sm100.dispatch import (
     _bucket_ws,
     _ws_g_by_cache,
@@ -129,9 +129,9 @@ def execute_combine_test[
     # steerable so a P=16 target can shrink the work-item count: with this tiny
     # prompt (one tile), batch 1, and fuse_gqa, raw_grid_1q == num_kv_heads, and
     # the GPC-aware dispatch only picks P=16 when raw_grid_1q <=
-    # clusters_per_wave[16] (== 7 on B200). The _p16 targets set KVHEADS=4
-    # (raw_grid_1q=4); the default 8 keeps every other target byte-identical.
-    # Group ratio stays 8.
+    # _max_resident_clusters[B200.gpu_info()](16) (== 7). The _p16 targets set
+    # KVHEADS=4 (raw_grid_1q=4); the default 8 keeps every other target
+    # byte-identical. Group ratio stays 8.
     comptime num_kv_heads = get_defined_int["FA4_1Q_SPLITK_KVHEADS", 8]()
     comptime group = 8
     comptime num_q_heads = num_kv_heads * group
@@ -165,7 +165,8 @@ def execute_combine_test[
     # << any 1Q tile), so there is exactly one prompt tile and (with fuse_gqa
     # folding the q-heads into the kv-heads) raw_grid_1q = num_kv_heads *
     # batch_size. The dispatch picks the LARGEST pow2 C (16..2) with C <= by_cache
-    # AND raw_grid_1q <= clusters_per_wave[C] (GPC co-residency), else P=1.
+    # AND raw_grid_1q <= _max_resident_clusters[gpu](C) (GPC co-residency),
+    # else P=1.
     # Same inputs + same helper as the dispatch => this P IS the launched P.
     var raw_grid_1q = UInt32(kv_heads * batch_size)
     var by_cache = UInt32(cache_length) // UInt32(512)
@@ -176,9 +177,11 @@ def execute_combine_test[
     # candidate set is no longer pow2-only: 6 and 10 fill the occupancy gaps
     # between the pow2 rungs. Keep this list in sync with SPLITK_CANDIDATES.
     comptime for C in [16, 10, 8, 6, 4, 2]:
-        comptime fits_wave = UInt32(
-            clusters_per_wave[C, ctx.default_device_info.sm_count]()
-        )
+        guard case .some(resident) = materialize[
+            _max_resident_clusters[ctx.default_device_info](C)
+        ]() else:
+            abort("this test runs on B200, which has a GPC layout")
+        var fits_wave = UInt32(resident)
         if (not chosen) and UInt32(C) <= by_cache and raw_grid_1q <= fits_wave:
             chosen = True
             P = C

@@ -698,6 +698,66 @@ def _is_sm12x_gpu(info: GPUInfo) -> Bool:
     return info.compute >= 12.0 and info.compute < 13.0
 
 
+def _gpc_sm_counts(info: GPUInfo) -> List[Int]:
+    """Returns the SM count of each GPC on `info`, or an empty list when the
+    layout is not known.
+
+    The driver does not report the layout, so it is listed here per GPU.
+    A GPU with no entry has no cluster occupancy model, and kernels that
+    size clusters from it must use a launch that does not need one.
+
+    Args:
+        info: GPU info to look up.
+
+    Returns:
+        The SM count of each GPC, or an empty list.
+    """
+    if info == B200.gpu_info():
+        return [20, 20, 20, 18, 18, 18, 18, 10, 2, 2, 2]
+    # TODO(HWABS-543): Confirm the B300 layout with
+    # `cuOccupancyMaxActiveClusters` on a B300.
+    if info == B300.gpu_info():
+        return [20, 20, 20, 20, 20, 20, 20, 20]
+    return []
+
+
+def _gpc_layout_sm_total(info: GPUInfo) -> Int:
+    var total = 0
+    for sms in _gpc_sm_counts(info):
+        total += sms
+    return total
+
+
+def _max_resident_clusters[info: GPUInfo](cluster_size: Int) -> Optional[Int]:
+    """Returns how many clusters of `cluster_size` CTAs, one CTA per SM, can
+    be resident on `info` at once.
+
+    A cluster cannot span GPCs, so each GPC holds `gpc_sms // cluster_size`
+    clusters, which can be fewer than `sm_count // cluster_size`.
+
+    Parameters:
+        info: GPU info to look up.
+
+    Args:
+        cluster_size: The number of CTAs in each cluster.
+
+    Returns:
+        The resident cluster count, or None when the GPC layout of `info`
+        is not known.
+    """
+    comptime gpcs = _gpc_sm_counts(info)
+    comptime if not gpcs:
+        return None
+    else:
+        comptime assert (
+            _gpc_layout_sm_total(info) == info.sm_count
+        ), t"the GPC layout of {info.name} does not sum to its SM count"
+        var total = 0
+        for sms in materialize[gpcs]():
+            total += sms // cluster_size
+        return total
+
+
 # ===-----------------------------------------------------------------------===#
 # RTX5090
 # ===-----------------------------------------------------------------------===#

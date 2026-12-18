@@ -21,7 +21,7 @@ from std.collections import OptionalReg
 from std.math import ceildiv, clamp, nan
 from std.sys import get_defined_int
 from max.gpu.primitives.grid_controls import pdl_launch_attributes
-from max.gpu.host.info import B200
+from max.gpu.host.info import B200, GPUInfo, _max_resident_clusters
 from max.gpu.host import (
     DeviceBuffer,
     DeviceContext,
@@ -36,6 +36,7 @@ from layout import Coord, TensorEngine
 from layout.tma_async import RaggedTMA3DTile, TMATensorTile
 from std.logger import Logger
 from nn.attention.gpu.nvidia.sm100.attention import (
+    FA4_CLUSTER_SPLITK_SIZES,
     FA4Config,
     MHA_PDL_LEVEL,
 )
@@ -59,7 +60,6 @@ from nn.attention.mha_utils import (
     StaticInt,
 )
 from .attention_utils import (
-    clusters_per_wave,
     kv_sub_tile_rows,
     kv_tma_fold_chunks,
     fa4_o_store_swizzle,
@@ -478,40 +478,27 @@ def _visible_keys[
 
 
 @inline(.always)
-def _cluster_splitk_candidates[sm_count: Int]() -> List[Int]:
+def _cluster_splitk_candidates[gpu: GPUInfo]() -> List[Int]:
     """Cluster/DSMEM split-K candidate set: partition counts whose per-GPC
-    tiling wastes zero SMs (`clusters_per_wave[C] * C == sm_count`).
+    tiling wastes zero SMs (`_max_resident_clusters[gpu](C) * C == sm_count`).
 
     A cluster/DSMEM launch is GPC-resident, so a `C` that doesn't evenly divide
     every GPC size leaves idle SMs past one wave. Restricting to zero-waste sizes
     means oversubscribing across waves is as cheap as the workspace route, so
     partition-count and mechanism become independent: pick `P` via the shared
     `ws_p_ceiling` / `_bucket_ws`, use cluster/DSMEM iff `P` is one of these,
-    else workspace. This replaces the old per-route ladders and their
-    `fits_wave` scans.
+    else workspace.
 
-    B200 (148 SMs): only `C=2` divides every GPC size. B300 (160 SMs,
-    8x20 GPCs): keep the validated even candidates `{2,4,10}`. Every candidate
-    is already on some existing per-route ladder, so this only prunes the
-    auto-set -- no new kernel instantiations. B300 is untested here (no B300
-    hardware), matching `clusters_per_wave`'s unverified B300 branch; the
-    `comptime assert`s keep it self-consistent with that model.
+    This gives `[2]` on B200 and `[2, 4, 10]` on B300. A GPU with no known
+    GPC layout gets no candidates, so it always takes the
+    workspace split-K, which needs no occupancy model.
     """
-    comptime if sm_count == 148:
-        comptime assert (
-            clusters_per_wave[2, sm_count]() * 2 == sm_count
-        ), "B200 cluster candidate 2 does not fill all SMs"
-        return [2]
-    elif sm_count == 160:
-        comptime for c in [2, 4, 10]:
-            comptime assert (
-                clusters_per_wave[c, sm_count]() * c == sm_count
-            ), "B300 cluster candidate does not fill all SMs"
-        return [2, 4, 10]
-    else:
-        comptime assert (
-            False
-        ), "_cluster_splitk_candidates: only B200 (148) / B300 (160) modeled"
+    var candidates = List[Int]()
+    comptime for c in FA4_CLUSTER_SPLITK_SIZES:
+        comptime resident = _max_resident_clusters[gpu](c)
+        comptime if resident and resident.value() * c == gpu.sm_count:
+            candidates.append(c)
+    return candidates^
 
 
 @inline(.always)
@@ -1287,7 +1274,7 @@ def mha_sm100_dispatch[
         if split1q_p > 1:
             comptime if split1q_mask_ok:
                 comptime for C in _cluster_splitk_candidates[
-                    ctx.default_device_info.sm_count
+                    ctx.default_device_info
                 ]():
                     comptime splitk_cfg = fa4_config_1q.with_splitk(C)
                     comptime assert (
@@ -1406,12 +1393,6 @@ def mha_sm100_dispatch[
         # runtime cluster dimension.
         comptime fa4_config_1q = fa4_config_2q.with_num_q(1)
 
-        # The GPC fragmentation model (`clusters_per_wave`) covers B200 (148 SMs)
-        # and B300 (160 SMs); its LUT folds at comptime keyed on
-        # `ctx.default_device_info.sm_count` (a comptime value). The helper's own
-        # `else` branch is the single source of truth for an unsupported chip, so
-        # no standalone assert is needed here.
-
         # 1Q-vs-2Q gate (unchanged): pick 1Q when (a) max_prompt_len fits one 1Q
         # tile (2Q's BM=256 would waste >= 50% of Q rows) or (b) the unclamped 2Q
         # grid only fills <= half the SMs, so halving BM doubles the grid without
@@ -1420,10 +1401,10 @@ def mha_sm100_dispatch[
         var raw_grid_2q: UInt32 = _raw_grid[fa4_config_2q](
             max_prompt_len_u32, batch_size
         )
-        # SM count is the comptime compile-target value (same source the
-        # `clusters_per_wave` wave-fit uses below via `default_device_info`),
-        # not a runtime `get_attribute` query -- keeps the 1Q/2Q grid gate and
-        # the split-K wave-fit reasoning off one consistent occupancy model.
+        # SM count is the comptime compile-target value (same source as the
+        # cluster split-K candidates below), not a runtime `get_attribute`
+        # query -- keeps the 1Q/2Q grid gate and the split-K wave-fit
+        # reasoning off one consistent occupancy model.
         comptime sm_count: UInt32 = UInt32(ctx.default_device_info.sm_count)
         comptime grid_threshold: UInt32 = sm_count // 2
         # `BM_eff`/`PairBM_eff` are P-independent (split-K forces cta_group==1),
@@ -1432,14 +1413,11 @@ def mha_sm100_dispatch[
         # Shared cluster/DSMEM split-K candidate set (M4): only the
         # partition counts that fill every SM with zero GPC fragmentation
         # (see `_cluster_splitk_candidates`). Computed once and shared by the
-        # 1Q, WS-G, and WS-E crossovers below -- with this restriction, the
-        # per-route "predict what cluster would pick" scans and their
-        # `clusters_per_wave`/`fits_wave` wave-fit gates are no longer
-        # needed: a bucketed `P` either IS one of these (use cluster/DSMEM,
-        # cheaper) or it ISN'T (use workspace, which has no such
-        # restriction).
+        # 1Q, WS-G, and WS-E crossovers below: a bucketed `P` either IS one
+        # of these (use cluster/DSMEM, cheaper) or it ISN'T (use workspace,
+        # which has no such restriction).
         comptime CLUSTER_SPLITK_CANDIDATES = _cluster_splitk_candidates[
-            ctx.default_device_info.sm_count
+            ctx.default_device_info
         ]()
         # Warp-specialized BM=32 packed-TMEM datapath for very short prompts. The
         # BM=32 tile holds `group` q-heads x BM_eff seq positions under fuse_gqa

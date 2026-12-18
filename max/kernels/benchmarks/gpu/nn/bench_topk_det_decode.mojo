@@ -137,7 +137,7 @@ def _run(
         rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds_buf.unsafe_ptr())
     )
     var cs = cs_arg if cs_arg > 0 else topk_cluster_det_cluster_size[
-        B200.gpu_info().sm_count
+        B200.gpu_info()
     ](rows)
 
     @inline(.always)

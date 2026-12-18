@@ -549,10 +549,7 @@ pub fn ws_d64_decode_partitions(
         raw_grid,
         sm_count,
     );
-    let cluster = match sm_count {
-        160 => [2, 4, 10].contains(&p),
-        _ => p == 2,
-    };
+    let cluster = ws_d64_cluster_candidate(sm_count, p);
     Some(
         if !layout_e || p <= 1 || cluster || (num_keys >= 65_536 && raw_grid <= 2) {
             p
@@ -586,12 +583,23 @@ fn ws_d64_ceiling(
     }
 }
 
+/// Whether the sm100 dispatch launches split `p` as a cluster/DSMEM split-K
+/// on a chip with `sm_count` SMs (`_cluster_splitk_candidates` in
+/// `dispatch.mojo`).
+fn ws_d64_cluster_candidate(sm_count: usize, p: usize) -> bool {
+    match sm_count {
+        160 => [2, 4, 10].contains(&p),
+        _ => p == 2,
+    }
+}
+
 /// The API whose chips [`ws_d64_decode_partitions`] models.
 pub const WS_D64_API: &str = "cuda";
 
 /// The architecture versions and SM counts [`ws_d64_decode_partitions`]
-/// models; sm100 `attention_utils.mojo` `clusters_per_wave` refuses any other
-/// SM count at compile time.
+/// models: the GPUs with a GPC layout in the CUDA plugin's `targets.mojo`
+/// `_gpc_sm_counts`. On any other GPU the sm100 dispatch has no cluster
+/// split-K candidates, which this port does not model.
 const WS_D64_VERSIONS: [(u32, u32); 2] = [(10, 0), (10, 3)];
 const WS_D64_SM_COUNTS: [usize; 2] = [148, 160];
 
@@ -908,7 +916,6 @@ mod tests {
             "comptime ws_e_p_cap = UInt32(64)",
             "comptime ws_e_max_raw_grid_d64 = UInt32(2)",
             "comptime splitk_oversubscribe = MaskType.sliding_window_size() == 0",
-            "return [2]",
         ] {
             assert!(
                 dispatch.contains(pinned),
@@ -932,27 +939,49 @@ mod tests {
     }
 
     /// A kernel chip change fails here instead of keying capture on a split
-    /// the kernel no longer picks.
+    /// the kernel no longer picks: the modeled SM counts are the GPC layouts
+    /// the CUDA plugin lists, and each layout's zero-waste cluster sizes are
+    /// the cluster candidates this port uses.
     #[test]
     fn d64_capture_sm_window_matches_the_mojo_kernel() {
-        let source = std::fs::read_to_string(concat!(
+        let targets = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../../../max/kernels/src/nn/attention/gpu/nvidia/sm100/attention_utils.mojo"
+            "/../../../../max/mojo/max/_plugin/cuda/targets.mojo"
         ))
-        .expect("attention_utils.mojo");
-        let body = source
-            .split("def clusters_per_wave")
-            .nth(1)
-            .and_then(|rest| rest.split("\ndef ").next())
-            .expect("clusters_per_wave");
-        let modeled: std::collections::BTreeSet<usize> = body
-            .lines()
-            .filter_map(|line| {
-                let arm = line.trim().strip_prefix("case")?.split(':').next()?;
-                arm.trim().parse().ok()
-            })
+        .expect("targets.mojo");
+        let int_list = |list: &str| -> Vec<usize> {
+            list.split(',')
+                .filter_map(|n| n.trim().parse().ok())
+                .collect()
+        };
+        let layouts: Vec<Vec<usize>> = code_of(&targets, "def _gpc_sm_counts(")
+            .split("return [")
+            .skip(1)
+            .map(|rest| int_list(rest.split(']').next().unwrap_or_default()))
+            .filter(|layout| !layout.is_empty())
             .collect();
+        let sizes = int_list(
+            read_sm100_source("attention.mojo")
+                .split("comptime FA4_CLUSTER_SPLITK_SIZES: List[Int] = [")
+                .nth(1)
+                .and_then(|rest| rest.split(']').next())
+                .expect("FA4_CLUSTER_SPLITK_SIZES"),
+        );
+        let modeled: std::collections::BTreeSet<usize> =
+            layouts.iter().map(|layout| layout.iter().sum()).collect();
         assert_eq!(modeled, WS_D64_SM_COUNTS.into());
+        for layout in &layouts {
+            let sm_count: usize = layout.iter().sum();
+            for p in 1..=sm_count {
+                let zero_waste = sizes.contains(&p)
+                    && layout.iter().map(|gpc| gpc / p).sum::<usize>() * p == sm_count;
+                assert_eq!(
+                    ws_d64_cluster_candidate(sm_count, p),
+                    zero_waste,
+                    "{sm_count} SMs, split {p}"
+                );
+            }
+        }
         for (version, sm_count, modeled) in [
             ((10, 0), 148, true),
             ((10, 3), 160, true),

@@ -10,6 +10,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# Mach's engine-kv tests read the GPC layouts that the sm100 attention
+# dispatch's cluster split-K candidates come from.
+filegroup(
+    name = "cuda_targets_source",
+    srcs = ["_plugin/cuda/targets.mojo"],
+    visibility = ["//max/mach:__subpackages__"],
+)
+
 mojo_library(
     name = "max",
     srcs = [":max_srcs"],

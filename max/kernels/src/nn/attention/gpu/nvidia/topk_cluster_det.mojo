@@ -90,6 +90,7 @@ from max.gpu import (
     warp_id,
 )
 from max.gpu.host import DeviceContext, Dim, FuncAttribute
+from max.gpu.host.info import GPUInfo, _max_resident_clusters
 from max.gpu.memory import external_memory
 from max.gpu.sync import barrier, syncwarp
 import max.gpu.primitives.block as block
@@ -108,7 +109,6 @@ from max.gpu.primitives.cluster import (
     store_cluster_smem,
 )
 
-from nn.attention.gpu.nvidia.sm100.attention_utils import clusters_per_wave
 from nn.topk_bitonic import (
     PERSISTENT_TOPK_MAX_N,
     RowBound,
@@ -1129,15 +1129,16 @@ def _topk_cluster_det_bounded_kernel[
         )
 
 
-def topk_cluster_det_cluster_size[sm_count: Int](rows: Int) -> Int:
+def topk_cluster_det_cluster_size[gpu: GPUInfo](rows: Int) -> Int:
     """The widest cluster that keeps every row resident in one wave, or 1.
 
-    A rank holds an SM, so `rows` clusters of `CS` must fit
-    `clusters_per_wave`'s per-GPC packing.
+    A rank holds an SM, so `rows` clusters of `CS` must fit the per-GPC
+    packing of `_max_resident_clusters`. A GPU with no GPC layout gets 1.
     """
-    comptime if sm_count == 148 or sm_count == 160:
-        comptime for cs in _DTOPK_CLUSTER_SIZES:
-            if rows <= clusters_per_wave[cs, sm_count]():
+    comptime for cs in _DTOPK_CLUSTER_SIZES:
+        comptime resident = _max_resident_clusters[gpu](cs)
+        comptime if resident:
+            if rows <= resident.value():
                 return cs
     return 1
 
