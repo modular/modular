@@ -20023,6 +20023,153 @@ def rms_norm_quantize_mxfp8_q_kv(
     return result[0].tensor, result[1].tensor, result[2].tensor
 
 
+def _rms_norm_quant_mxfp8_validate(
+    x: TensorValue, gamma: TensorValue
+) -> StaticDim:
+    """Shared operand checks for the fused RMSNorm + MXFP8 quantize ops.
+
+    Returns the static column width ``x`` and ``gamma`` share.
+    """
+    if not _is_sm10x_gpu():
+        raise ValueError("rms_norm_quant_mxfp8 requires an NVIDIA SM100 GPU")
+    if x.rank != 2 or x.dtype != DType.bfloat16:
+        raise ValueError("x must be a rank 2 bfloat16 tensor")
+    cols = x.shape[1]
+    if not isinstance(cols, StaticDim):
+        raise ValueError(f"x.shape[1] must be static, got {cols}")
+    # The kernel owns 8 columns per thread over 256-thread blocks and reduces a
+    # block scale across a warp, so a row must be a whole number of warps of
+    # pieces: cols / 8 a multiple of 32, i.e. cols a multiple of 256. From 8192
+    # columns the graph's rms_norm may sum a row in a different order.
+    if int(cols) % 256 or int(cols) >= 8192:
+        raise ValueError(
+            f"x.shape[1] must be a multiple of 256 below 8192, got {cols}"
+        )
+    if gamma.dtype != DType.bfloat16 or list(gamma.shape) != [cols]:
+        raise ValueError(f"gamma must be a bfloat16 tensor of shape [{cols}]")
+    return cols
+
+
+def rms_norm_quant_mxfp8(
+    x: TensorValue,
+    gamma: TensorValue,
+    epsilon: float,
+) -> tuple[TensorValue, TensorValue]:
+    """RMS-normalizes each row of ``x`` and quantizes it to MXFP8.
+
+    One kernel computes what :func:`~max.graph.ops.rms_norm` (Gemma-style,
+    ``weight_offset=1``, ``multiply_before_cast=True``) then
+    :func:`quantize_dynamic_block_scaled` would, without writing the
+    normalized rows out. The codes and scales equal that unfused chain bit for
+    bit. It is the local (single-device) form of
+    :func:`~max.graph.ops.allgather_rms_norm_quant_mxfp8` with no gather, for
+    the TP=1 input-norm boundary. Runs on NVIDIA SM100.
+
+    Args:
+        x: The bfloat16 input, ``[M, cols]`` with a static ``cols`` that is a
+            multiple of 256 and below 8192.
+        gamma: The bfloat16 RMSNorm weight, ``[cols]``.
+        epsilon: Added to each row's mean square.
+
+    Returns:
+        The float8_e4m3fn codes ``[M, cols]`` and their float8_e8m0fnu scales
+        in the rank-5 interleaved layout
+        :func:`quantize_dynamic_block_scaled` produces on SM100/SM120.
+
+    Raises:
+        ValueError: If the GPU is not SM100, ``cols`` is not a multiple of 256
+            below 8192, or the shapes and dtypes are not as above.
+    """
+    cols = _rms_norm_quant_mxfp8_validate(x, gamma)
+    out_types = _block_scaled_quantize_out_types(
+        x.shape[0],
+        cols,
+        "x.shape[1]",
+        32,
+        DType.float8_e8m0fnu,
+        DType.float8_e4m3fn,
+        x.device,
+    )
+    result = ops.custom(
+        "quantization.rms_norm.quantize.mxfp8",
+        device=x.device,
+        values=[
+            x,
+            gamma,
+            ops.constant(epsilon, DType.float32, device=DeviceRef.CPU()),
+        ],
+        out_types=out_types,
+    )
+    return result[0].tensor, result[1].tensor
+
+
+def rms_norm_quant_mxfp8_dual(
+    x0: TensorValue,
+    x1: TensorValue,
+    gamma: TensorValue,
+    epsilon: float,
+) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue]:
+    """:func:`rms_norm_quant_mxfp8` of two inputs sharing one weight, one launch.
+
+    Each input's codes and scales equal what :func:`rms_norm_quant_mxfp8`
+    writes for it alone. The two inputs must have the same shape, device and
+    dtype. Runs on NVIDIA SM100.
+
+    Args:
+        x0: The first bfloat16 input, ``[M, cols]`` with a static ``cols`` that
+            is a multiple of 256 and below 8192.
+        x1: The second bfloat16 input, the same shape as ``x0``.
+        gamma: The bfloat16 RMSNorm weight both inputs share, ``[cols]``.
+        epsilon: Added to each row's mean square.
+
+    Returns:
+        ``(codes0, scales0, codes1, scales1)``: each input's float8_e4m3fn
+        codes ``[M, cols]`` and float8_e8m0fnu rank-5 interleaved scales.
+
+    Raises:
+        ValueError: If the GPU is not SM100, ``cols`` is not a multiple of 256
+            below 8192, the shapes and dtypes are not as above, or ``x0`` and
+            ``x1`` differ in shape or device.
+    """
+    cols = _rms_norm_quant_mxfp8_validate(x0, gamma)
+    if x1.shape != x0.shape or x1.dtype != x0.dtype:
+        raise ValueError(
+            f"x0 and x1 must share a shape and dtype; got {x0.shape}/{x0.dtype}"
+            f" and {x1.shape}/{x1.dtype}"
+        )
+    if x1.device != x0.device:
+        raise ValueError(
+            f"x0 and x1 must be on the same device; got {x0.device} and"
+            f" {x1.device}"
+        )
+    out0 = _block_scaled_quantize_out_types(
+        x0.shape[0],
+        cols,
+        "x0.shape[1]",
+        32,
+        DType.float8_e8m0fnu,
+        DType.float8_e4m3fn,
+        x0.device,
+    )
+    result = ops.custom(
+        "quantization.rms_norm.quantize.mxfp8.dual",
+        device=x0.device,
+        values=[
+            x0,
+            x1,
+            gamma,
+            ops.constant(epsilon, DType.float32, device=DeviceRef.CPU()),
+        ],
+        out_types=[*out0, *out0],
+    )
+    return (
+        result[0].tensor,
+        result[1].tensor,
+        result[2].tensor,
+        result[3].tensor,
+    )
+
+
 def grouped_quantize_dynamic_block_scaled(
     input: TensorValue,
     row_offsets: TensorValue,

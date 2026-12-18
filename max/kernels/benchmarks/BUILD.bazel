@@ -25,6 +25,7 @@ _EXTRA_DEPS = {
     "algorithm/parallelize_overhead.mojo": ["//max:max_mojo"],
     "gpu/nn/bench_ml4_glue.mojo": ["//max:builtin_kernels"],
     "gpu/nn/bench_normalization.mojo": ["//max:builtin_kernels"],
+    "gpu/nn/bench_rms_norm_quantize_mxfp8.mojo": ["//max:builtin_kernels"],
     "gpu/nn/bench_rms_norm_residual_add_prefill.mojo": [
         "//max:builtin_kernels",
         "//max/kernels/src/state_space",
@@ -89,6 +90,7 @@ _EXTRA_CONSTRAINTS = {
         "//conditions:default": [],
     }),  # The subtract and from_probs sampling modes are not supported on Metal
     "gpu/nn/bench_indexer_k_store.mojo": ["//:b200_gpu"],
+    "gpu/nn/bench_rms_norm_quantize_mxfp8.mojo": ["//:b200_gpu"],  # MXFP8 quantize uses the SM100 conversion instructions
     "gpu/nn/bench_fused_dual_qk_rms_norm_rope_nvfp4.mojo": ["//:b200_gpu"],  # NVFP4 packing uses the SM100 conversion instructions
     "algorithm/parallelize_overhead.mojo": select({
         "//:asan": ["@platforms//:incompatible"],

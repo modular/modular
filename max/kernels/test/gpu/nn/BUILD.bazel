@@ -19,6 +19,11 @@ _EXTRA_CONSTRAINTS = {
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    # The fused norm and MXFP8 quantize is built for SM100 only.
+    "test_rms_norm_quantize_mxfp8.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     # The default kernel runs on `grouped_matmul`'s GPUs.
     "test_moe_expert_ffn.mojo": select({
         "//:h100_gpu": [],
@@ -904,6 +909,7 @@ _EXTRA_DEPS = {
     "test_mma_ws_ts_pv_m32.mojo": ["//max:max_mojo"],
     "test_rms_norm_residual_add.mojo": ["//max:builtin_kernels"],
     "test_add_rms_norm_quantize_fp8_block.mojo": ["//max:builtin_kernels"],
+    "test_rms_norm_quantize_mxfp8.mojo": ["//max:builtin_kernels"],
     "test_row_mean_of_squares.mojo": ["//max:builtin_kernels"],
     "test_row_mean_of_squares_qk.mojo": ["//max:builtin_kernels"],
     "test_rowwise_determinism.mojo": [
