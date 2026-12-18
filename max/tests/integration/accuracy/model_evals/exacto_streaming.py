@@ -32,6 +32,7 @@ Runs only inside the harness venv; importing this module registers the provider.
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any
 
@@ -40,6 +41,8 @@ import httpx
 from inspect_ai.model import GenerateConfig, modelapi
 from inspect_ai.model._providers.openai_compatible import OpenAICompatibleAPI
 from openai.types.chat import ChatCompletion
+
+logger = logging.getLogger(__name__)
 
 
 class IncompleteStreamError(Exception):
@@ -73,6 +76,7 @@ class OpenAIStreamingAPI(OpenAIChatAPI):
         reasoning: list[str] = []
         finish_reason: str | None = None
         usage: dict[str, Any] | None = None
+        stray_tool_call = False
         async for chunk in stream:
             completion_id = chunk.id or completion_id
             model = chunk.model or model
@@ -88,9 +92,15 @@ class OpenAIStreamingAPI(OpenAIChatAPI):
                 if piece:
                     reasoning.append(piece)
                 if delta.get("tool_calls"):
-                    raise NotImplementedError(
-                        "openai-stream does not assemble streamed tool calls"
-                    )
+                    if request.get("tools"):
+                        raise NotImplementedError(
+                            "openai-stream does not assemble streamed tool calls"
+                        )
+                    # A request that offers no tools has none to call, but a
+                    # server's tool parser can still find a call in the text.
+                    # The sample is scored on its text, as a provider that
+                    # ignores the call would score it, and the run goes on.
+                    stray_tool_call = True
                 finish_reason = choice.finish_reason or finish_reason
 
         # A stream cut mid-generation looks like a short, finished answer
@@ -102,6 +112,12 @@ class OpenAIStreamingAPI(OpenAIChatAPI):
                 "without a finish_reason"
             )
 
+        if stray_tool_call:
+            logger.warning(
+                "stream %s returned a tool call to a request with no tools;"
+                " scoring its text only",
+                completion_id or "<no id>",
+            )
         message: dict[str, Any] = {
             "role": "assistant",
             "content": "".join(content),

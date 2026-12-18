@@ -44,7 +44,9 @@ from collections.abc import Sequence
 from typing import Any
 
 #: Datasets this module can normalize.
-DATASETS = ("gpqa_diamond", "taubench_airline", "vgi_bench")
+#: tau3_banking is tau2 output too: Sierra's banking_knowledge domain, which
+#: tau3_banking_report.py scores but writes no rows for.
+DATASETS = ("gpqa_diamond", "taubench_airline", "tau3_banking", "vgi_bench")
 
 #: Share of questions that may share one correct-answer letter before the score
 #: stops measuring knowledge. Four options, so chance is 0.25; anything past
@@ -294,8 +296,10 @@ def parse_openbench_log(
 #: chance — an API or harness failure, not the agent losing. ``max_steps`` is
 #: deliberately absent: an agent that loops until the step cap has genuinely
 #: failed the task, and OpenRouter scores that 0 rather than discarding it.
+#: ``infrastructure_error`` is tau3's simulation that tau2 gave up on; airline
+#: never ends that way.
 TAU2_ERROR_TERMINATIONS = frozenset(
-    {"too_many_errors", "agent_error", "user_error"}
+    {"too_many_errors", "agent_error", "user_error", "infrastructure_error"}
 )
 
 
@@ -441,6 +445,12 @@ def _agent_turns(turns: list[dict[str, Any]]) -> AgentTurns:
     )
 
 
+def _task_index(task_id: str) -> int | None:
+    """Returns the number in a tau2 task id, ``7`` or ``task_007``."""
+    digits = task_id.removeprefix("task_")
+    return int(digits) if digits.isdigit() else None
+
+
 def parse_tau2_log(
     log: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -497,9 +507,9 @@ def parse_tau2_log(
         task_id = str(sim.get("task_id"))
         rows.append(
             {
-                # Airline task ids number the domain's tasks from 0; a split
-                # runs them in its own order.
-                "prompt_index": int(task_id) if task_id.isdigit() else None,
+                # Airline task ids number the domain's tasks from 0, and
+                # banking's are task_<n>; a split runs them in its own order.
+                "prompt_index": _task_index(task_id),
                 "repeat_index": sim.get("trial"),
                 "task_id": sim.get("task_id"),
                 "trial": sim.get("trial"),
