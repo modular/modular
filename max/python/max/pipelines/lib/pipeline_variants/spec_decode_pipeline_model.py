@@ -2059,6 +2059,24 @@ class SpecDecodePipelineModel(
         assert watermark is not None, "the block driver refuses this export"
         return watermark.profile
 
+    @property
+    def watermark_dims(self) -> Mapping[str, int]:
+        """The artifact dims the fused graph's watermark records, if any.
+
+        A watermark whose state layout depends on an export-time size names
+        it here, through an optional ``artifact_dims()``, so the engine can
+        lay the state out; the export adds it to the per-step dims.
+        """
+        speculative = self.pipeline_config.speculative
+        if speculative is None or not speculative.watermark:
+            return {}
+        assert speculative.speculative_method is not None
+        watermark = spec_adapters.watermark(
+            self.pairing.adapter_arch, speculative.speculative_method
+        )
+        artifact_dims = getattr(watermark, "artifact_dims", None)
+        return dict(artifact_dims()) if callable(artifact_dims) else {}
+
     @cached_property
     def takes_signal_buffers(self) -> bool:
         """Returns whether the graph takes signal buffers.

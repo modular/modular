@@ -617,7 +617,11 @@ def batch_processor_dims(
         for dim in per_step_dims(decoder.in_layouts)
         if dim not in _BOOT_BOUND_DIMS
     ]
-    return BatchProcessorDims(processor.max_dims(dims, model.kv_params))
+    bounds = dict(processor.max_dims(dims, model.kv_params))
+    # A text watermark whose state layout depends on an export-time size
+    # names that size, which the engine reads to lay the state out.
+    bounds.update(getattr(model, "watermark_dims", None) or {})
+    return BatchProcessorDims(bounds)
 
 
 # The engine binds the HiSparse host mirror once at boot, at the size

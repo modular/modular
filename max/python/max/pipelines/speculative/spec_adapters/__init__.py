@@ -181,7 +181,10 @@ def register_target_adapter(name: str, module: str) -> None:
     """Names the module that holds a custom target's :class:`TargetAdapter`.
 
     Spec decoding then finds the target's call under ``name``, which is an
-    architecture's name or a registered decoder's class name.
+    architecture's name or a registered decoder's class name. A registration
+    for an architecture MAX also adapts takes its place, so a package that
+    extends a built-in target, such as with a text watermark, serves it with
+    its own adapter.
 
     Args:
         name: The target's name.
@@ -192,9 +195,9 @@ def register_target_adapter(name: str, module: str) -> None:
 
 def _adapter_module(target_arch: str) -> str | None:
     """Returns the module of the target's adapter, or ``None``."""
-    if target_arch in _TARGET_ADAPTERS:
-        return _TARGET_ADAPTERS[target_arch]
-    return _REGISTERED_ADAPTERS.get(target_arch)
+    if target_arch in _REGISTERED_ADAPTERS:
+        return _REGISTERED_ADAPTERS[target_arch]
+    return _TARGET_ADAPTERS.get(target_arch)
 
 
 def _target_adapter(target_arch: str) -> TargetAdapter:
