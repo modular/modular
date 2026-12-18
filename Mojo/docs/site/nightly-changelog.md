@@ -54,6 +54,12 @@ This version is still a work in progress.
 
 ## Library performance improvements
 
+- `Span.__eq__` now compares spans of integer and boolean elements with
+  `memcmp` instead of element by element. `List.__eq__` delegates to it, so it
+  gets faster too.
+  Contributed by [@msaelices](https://github.com/msaelices) in
+  [#5986](https://github.com/modular/modular/pull/5986).
+
 ## Library changes
 
 - `Span.as_ref()` is deprecated. Use `Span.unsafe_ptr()`, which returns the
