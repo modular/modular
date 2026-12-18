@@ -1124,7 +1124,7 @@ def _tanh_impl[
         # catastrophic cancellation that occurs in (e^y - 1) computed naively.
         # This matches the accuracy of FreeBSD/Cephes libm tanh for float64.
         # Clamp at ±20: tanh(±20) rounds to exactly ±1 in float64.
-        var xc64 = x.clamp(-20, 20)
+        var xc64 = _clamp_keep_nan(x, -20, 20)
         var x_abs = abs(xc64)
         var e = expm1((-2) * x_abs)
         return copysign((-e) / (e + 2), xc64)
@@ -1134,13 +1134,23 @@ def _tanh_impl[
 
 
 @inline(.always)
+def _clamp_keep_nan[
+    dtype: DType, width: SIMDLength, //
+](x: SIMD[dtype, width], lo: type_of(x), hi: type_of(x)) -> type_of(x):
+    # Unlike `clamp`, keeps NaN lanes: NaN compares false, so both selects
+    # leave it alone.
+    var y = x.gt(hi).select(hi, x)
+    return y.lt(lo).select(lo, y)
+
+
+@inline(.always)
 def _tanh_ratio[
     dtype: DType, width: SIMDLength, //
 ](x: SIMD[dtype, width]) -> Tuple[
     type_of(x), type_of(x)
 ] where dtype.is_floating_point():
     """Returns `(p, q)` with `tanh(x)` approximated by `p / q`."""
-    var xc = x.clamp(-9, 9)
+    var xc = _clamp_keep_nan(x, -9, 9)
     var x_squared = xc * xc
 
     var numerator = xc * polynomial_evaluate[
