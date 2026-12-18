@@ -1834,7 +1834,7 @@ def main() raises:
                     n_tokens_per_rank=64,
                 ](ctx)
 
-            comptime if device_info == MI355X:
+            comptime if device_info == MI355X.gpu_info():
                 test_dispatch_mxfp4[
                     hidden_size=7168,
                     top_k=8,

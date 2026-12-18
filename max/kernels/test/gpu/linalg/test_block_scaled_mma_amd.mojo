@@ -283,7 +283,7 @@ def test_fp6_ignores_fragment_padding(ctx: DeviceContext) raises:
 def main() raises:
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "AMD block-scaled MMA smoke test requires MI355X"
 
     print("== test_block_scaled_mma_amd_smoke")

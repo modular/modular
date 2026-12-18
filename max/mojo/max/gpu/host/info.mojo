@@ -116,14 +116,7 @@ from std._gpu.host.info import (
     _LookupTargetAccelerator,
 )
 
-from max._plugin.cuda.targets import (
-    _a100_target,
-    _h100_target,
-    _is_sm10x_gpu,
-    _is_sm12x_gpu,
-)
-from max._plugin.hip.targets import _mi300x_target, _mi355x_target
-from max._plugin.metal.targets import _metal_m1_target, _metal_m2_target
+from max._plugin.cuda.targets import _is_sm10x_gpu, _is_sm12x_gpu
 
 from max._plugin._overlay import TARGETS
 

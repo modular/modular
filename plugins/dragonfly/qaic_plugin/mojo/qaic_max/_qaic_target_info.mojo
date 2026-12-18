@@ -71,9 +71,9 @@ struct QualcommTargetCollection(TargetAcceleratorCollection):
         # The Hexagon arch names are listed too because `get_gpu_target`
         # looks up by the target's `arch` field. AIC080 shares its target with
         # AIC100, so a target alone resolves to AIC100.
-        TargetAccelerator[_qaic_aic100_target, ["aic080"]],
-        TargetAccelerator[_qaic_aic100_target, ["aic100", "hexagonv68"]],
-        TargetAccelerator[_qaic_aic200_target, ["aic200", "hexagonv81"]],
+        TargetAccelerator[QAIC_AIC100, ["aic080"]],
+        TargetAccelerator[QAIC_AIC100, ["aic100", "hexagonv68"]],
+        TargetAccelerator[QAIC_AIC200, ["aic200", "hexagonv81"]],
     ]().values
     # fmt: on
 
@@ -109,7 +109,7 @@ comptime _qaic_plugins_with[info: GPUInfo] = TypeList._Concat[
 """The `opaque_plugin` payload of a target that carries `info`."""
 
 
-comptime _qaic_aic100_target = CompilationTarget[
+comptime QAIC_AIC100 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<`,
         `triple = "hexagon-unknown-linux-musl", `,
@@ -139,7 +139,7 @@ comptime _qaic_aic100_target = CompilationTarget[
 """Target configuration for Qualcomm Cloud AI 100."""
 
 
-comptime _qaic_aic200_target = CompilationTarget[
+comptime QAIC_AIC200 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<`,
         `triple = "hexagon-unknown-linux-musl", `,

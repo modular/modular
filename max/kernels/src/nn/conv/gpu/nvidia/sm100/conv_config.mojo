@@ -257,7 +257,7 @@ struct Conv2dConfig[
         or the kernel will overshoot the per-SM limit.
         """
         # B200 has 228KB SMEM per SM; reserve 1KB for misc overhead
-        comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
+        comptime b200_smem = B200.gpu_info().shared_memory_per_multiprocessor - 1024
 
         # Fixed overhead: output tiles + tmem addr/mbar
         var c_smem_bytes = (

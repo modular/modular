@@ -77,7 +77,7 @@ struct TemplateTargets(TargetAcceleratorCollection):
     # fmt: off
     comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
-        TargetAccelerator[_templateisa_target, ["templateisa"]],
+        TargetAccelerator[TEMPLATE_ISA, ["templateisa"]],
     ]().values
     # fmt: on
 
@@ -106,7 +106,7 @@ comptime TemplateAccelFamily = AcceleratorArchitectureFamily(
 # compiles no kernels: the triple reaches LLVM only on the offload paths.
 # `data_layout` is empty on purpose; an empty layout is valid, invented text
 # is not.
-comptime _templateisa_target = CompilationTarget[
+comptime TEMPLATE_ISA = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<`,
         `triple = "templateisa-unknown-unknown", `,

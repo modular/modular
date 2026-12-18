@@ -540,10 +540,11 @@ def depth_supported_by_gpu[
     """
 
     comptime is_sm100 = _is_sm10x_gpu(info)
-    comptime is_sm90or100 = is_sm100 or (info == H100)
+    comptime is_sm90or100 = is_sm100 or (info == H100.gpu_info())
 
     comptime head_depth_supported = depth == 128 or (
-        depth == 64 and (is_sm90or100 or info == A100 or target.is_amd_gpu())
+        depth == 64
+        and (is_sm90or100 or info == A100.gpu_info() or target.is_amd_gpu())
     ) or (
         depth in (72, 80)
         and config.dtype == .bfloat16
@@ -1056,7 +1057,7 @@ def flash_attention_dispatch[
     comptime warp_size = ctx.default_device_info.warp_size
 
     # K V smem is only separate for GPUs with shared memory greater or equal to A100's.
-    comptime is_shared_kv = ctx.default_device_info.shared_memory_per_multiprocessor < A100.shared_memory_per_multiprocessor
+    comptime is_shared_kv = ctx.default_device_info.shared_memory_per_multiprocessor < A100.gpu_info().shared_memory_per_multiprocessor
 
     comptime assert depth == q.static_shape[q.rank - 1]
     comptime assert num_heads == q.static_shape[q.rank - 2]
@@ -1086,7 +1087,7 @@ def flash_attention_dispatch[
     ), "a per-token mask sink needs the flash attention route"
 
     comptime if _is_flash_attention_applicable:
-        comptime is_sm90 = ctx.default_device_info == H100
+        comptime is_sm90 = ctx.default_device_info == H100.gpu_info()
         comptime is_sm100 = _is_sm10x_gpu(ctx.default_device_info)
         # The half-float arm needs `(ragged or not _use_valid_length)` because
         # FA4 DROPS `valid_length` when `ragged` is False, so a padded caller

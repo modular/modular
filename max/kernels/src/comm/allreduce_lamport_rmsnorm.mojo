@@ -443,7 +443,11 @@ comptime _CLUSTER_MAX_BYTES = 512 * 1024
 @inline(.always)
 def _clusters_supported[ngpus: Int]() -> Bool:
     comptime info = DeviceContext[].default_device_info
-    return ngpus >= 8 and info.api == "cuda" and info.compute >= H100.compute
+    return (
+        ngpus >= 8
+        and info.api == "cuda"
+        and info.compute >= H100.gpu_info().compute
+    )
 
 
 @inline(.always)

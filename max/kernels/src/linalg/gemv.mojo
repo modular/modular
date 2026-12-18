@@ -5877,7 +5877,7 @@ def _gemm_mma_cpasync_impl[
         DType.float32,
     ), "c_type must be bfloat16 or float32"
     comptime assert (
-        ctx.default_device_info.compute == B200.compute
+        ctx.default_device_info.compute == B200.gpu_info().compute
     ), "This kernel is only supported on SM100"
 
     comptime tile_m = 16
@@ -6004,7 +6004,7 @@ def _gemm_mma_cpasync_impl[
             )
 
 
-comptime _MMA_CPASYNC_SMEM_BYTES = B200.shared_memory_per_multiprocessor - 1024
+comptime _MMA_CPASYNC_SMEM_BYTES = B200.gpu_info().shared_memory_per_multiprocessor - 1024
 
 
 @inline(.always)

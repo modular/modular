@@ -935,7 +935,7 @@ struct IndexPrefillConfig[
         # accumulation carried to the end -- so the launcher's
         # `shared_mem_bytes` and the depth derivation cannot disagree.
         self.carveout = (
-            B200.shared_memory_per_multiprocessor // self.ctas_per_sm
+            B200.gpu_info().shared_memory_per_multiprocessor // self.ctas_per_sm
             - SM100_RESERVED_SMEM_BYTES
         )
         # Per Q slot: the resident Q, its MXFP4 scale-factor atom, its f32

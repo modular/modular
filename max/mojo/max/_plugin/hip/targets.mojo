@@ -47,26 +47,26 @@ struct HipTargets(TargetAcceleratorCollection):
     # fmt: off
     comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
-        MI250X     ._with_cli_values[["gfx90a", "mi250x"]],
-        MI300X     ._with_cli_values[["gfx942", "mi300x"]],
+        TargetAccelerator[MI250X,      ["gfx90a", "mi250x"]],
+        TargetAccelerator[MI300X,      ["gfx942", "mi300x"]],
         # MI300A shares the gfx942 ISA with MI300X but has fewer CUs and
         # unified host/device memory. Reached via explicit "mi300a" opt-in
         # (e.g. `get_gpu_target["amdgpu:mi300a"]()`) since gfx942-only
         # detection cannot distinguish the two parts.
-        MI300A     ._with_cli_values[["mi300a"]], # Could also include "gfx942", but `gfx942` resolves to MI300X.
-        MI355X     ._with_cli_values[["gfx950", "mi355x"]],
-        MI455X     ._with_cli_values[["gfx1250", "mi455x"]],
-        Radeon6900 ._with_cli_values[["gfx1030"]],
-        SteamDeck  ._with_cli_values[["gfx1033"]],
-        Radeon7900 ._with_cli_values[["gfx1100"]],
-        Radeon7800 ._with_cli_values[["gfx1101"]],
-        Radeon7600 ._with_cli_values[["gfx1102"]],
-        Radeon780m ._with_cli_values[["gfx1103"]],
-        Radeon880m ._with_cli_values[["gfx1150"]],
-        Radeon8060s._with_cli_values[["gfx1151"]],
-        Radeon860m ._with_cli_values[["gfx1152"]],
-        Radeon9060 ._with_cli_values[["gfx1200"]],
-        Radeon9070 ._with_cli_values[["gfx1201"]],
+        TargetAccelerator[MI300A,      ["mi300a"]], # Could also include "gfx942", but `gfx942` resolves to MI300X.
+        TargetAccelerator[MI355X,      ["gfx950", "mi355x"]],
+        TargetAccelerator[MI455X,      ["gfx1250", "mi455x"]],
+        TargetAccelerator[Radeon6900,  ["gfx1030"]],
+        TargetAccelerator[SteamDeck,   ["gfx1033"]],
+        TargetAccelerator[Radeon7900,  ["gfx1100"]],
+        TargetAccelerator[Radeon7800,  ["gfx1101"]],
+        TargetAccelerator[Radeon7600,  ["gfx1102"]],
+        TargetAccelerator[Radeon780m,  ["gfx1103"]],
+        TargetAccelerator[Radeon880m,  ["gfx1150"]],
+        TargetAccelerator[Radeon8060s, ["gfx1151"]],
+        TargetAccelerator[Radeon860m,  ["gfx1152"]],
+        TargetAccelerator[Radeon9060,  ["gfx1200"]],
+        TargetAccelerator[Radeon9070,  ["gfx1201"]],
     ]().values
     # fmt: on
 
@@ -156,7 +156,7 @@ comptime AMDRDNAFamily = AcceleratorArchitectureFamily(
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _mi250x_target = CompilationTarget[
+comptime MI250X = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu9.0a-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -183,16 +183,12 @@ comptime _mi250x_target = CompilationTarget[
 """Target configuration for AMD MI250X GPU."""
 
 
-comptime MI250X = TargetAccelerator[_mi250x_target]()
-"""AMD MI250X GPU configuration."""
-
-
 # ===-----------------------------------------------------------------------===#
 # MI300X
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _mi300x_target = CompilationTarget[
+comptime MI300X = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu9.42-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -219,16 +215,12 @@ comptime _mi300x_target = CompilationTarget[
 """Target configuration for AMD MI300X GPU."""
 
 
-comptime MI300X = TargetAccelerator[_mi300x_target]()
-"""AMD MI300X GPU configuration."""
-
-
 # ===-----------------------------------------------------------------------===#
 # MI300A
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _mi300a_target = CompilationTarget[
+comptime MI300A = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu9.42-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -252,11 +244,7 @@ comptime _mi300a_target = CompilationTarget[
         `> : !kgen.target`,
     ]
 ]()
-"""Target configuration for AMD MI300A APU."""
-
-
-comptime MI300A = TargetAccelerator[_mi300a_target]()
-"""AMD MI300A APU configuration.
+"""Target configuration for AMD MI300A APU.
 
 The MI300A is an Accelerated Processing Unit (APU) that integrates Zen 4 CPU
 cores with CDNA 3 GPU compute units and unified HBM3 memory. It shares the
@@ -271,7 +259,7 @@ supercomputer.
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _mi355x_target = CompilationTarget[
+comptime MI355X = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu9.50-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -298,16 +286,12 @@ comptime _mi355x_target = CompilationTarget[
 """Target configuration for AMD MI355X GPU."""
 
 
-comptime MI355X = TargetAccelerator[_mi355x_target]()
-"""AMD MI355X GPU configuration."""
-
-
 # ===-----------------------------------------------------------------------===#
 # MI455X
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _mi455x_target = CompilationTarget[
+comptime MI455X = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu12.50-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -334,16 +318,12 @@ comptime _mi455x_target = CompilationTarget[
 """Target configuration for AMD MI455X GPU."""
 
 
-comptime MI455X = TargetAccelerator[_mi455x_target]()
-"""AMD MI455X GPU configuration."""
-
-
 # ===-----------------------------------------------------------------------===#
 # Radeon 7xxx, 9xxx, 780m
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _9070_target = CompilationTarget[
+comptime Radeon9070 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu12.01-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -370,7 +350,7 @@ comptime _9070_target = CompilationTarget[
 """Target configuration for AMD Radeon 9070 GPU."""
 
 
-comptime _9060_target = CompilationTarget[
+comptime Radeon9060 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu12.00-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -397,7 +377,7 @@ comptime _9060_target = CompilationTarget[
 """Target configuration for AMD Radeon 9060 GPU."""
 
 
-comptime _7900_target = CompilationTarget[
+comptime Radeon7900 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu11.00-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -424,7 +404,7 @@ comptime _7900_target = CompilationTarget[
 """Target configuration for AMD Radeon 7900 GPU."""
 
 
-comptime _7800_target = CompilationTarget[
+comptime Radeon7800 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu11.01-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -451,7 +431,7 @@ comptime _7800_target = CompilationTarget[
 """Target configuration for AMD Radeon 7800/7700 GPU."""
 
 
-comptime _7600_target = CompilationTarget[
+comptime Radeon7600 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu11.02-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -478,7 +458,7 @@ comptime _7600_target = CompilationTarget[
 """Target configuration for AMD Radeon 7600 GPU."""
 
 
-comptime _6900_target = CompilationTarget[
+comptime Radeon6900 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu10.30-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -505,7 +485,7 @@ comptime _6900_target = CompilationTarget[
 """Target configuration for AMD Radeon 6900 GPU."""
 
 
-comptime _780m_target = CompilationTarget[
+comptime Radeon780m = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu11.03-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -532,7 +512,7 @@ comptime _780m_target = CompilationTarget[
 """Target configuration for AMD Radeon 780m GPU."""
 
 
-comptime _880m_target = CompilationTarget[
+comptime Radeon880m = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu11.50-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -559,7 +539,7 @@ comptime _880m_target = CompilationTarget[
 """Target configuration for AMD Radeon 880M GPU."""
 
 
-comptime _8060s_target = CompilationTarget[
+comptime Radeon8060s = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu11.51-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -586,7 +566,7 @@ comptime _8060s_target = CompilationTarget[
 """Target configuration for AMD Radeon 8060S GPU."""
 
 
-comptime _860m_target = CompilationTarget[
+comptime Radeon860m = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu11.52-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -613,7 +593,7 @@ comptime _860m_target = CompilationTarget[
 """Target configuration for AMD Radeon 860M GPU."""
 
 
-comptime _steamdeck_target = CompilationTarget[
+comptime SteamDeck = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgpu10.33-amd-amdhsa", `,
         `stdlib_plugin = "hip", `,
@@ -638,38 +618,3 @@ comptime _steamdeck_target = CompilationTarget[
     ]
 ]()
 """Target configuration for the Steam Deck's Van Gogh APU."""
-
-
-comptime Radeon9070 = TargetAccelerator[_9070_target]()
-"""AMD Radeon 9070 GPU configuration."""
-
-comptime Radeon9060 = TargetAccelerator[_9060_target]()
-"""AMD Radeon 9060 GPU configuration."""
-
-comptime Radeon7900 = TargetAccelerator[_7900_target]()
-"""AMD Radeon 7900 GPU configuration."""
-
-comptime Radeon7800 = TargetAccelerator[_7800_target]()
-"""AMD Radeon 7800/7700 GPU configuration."""
-
-comptime Radeon7600 = TargetAccelerator[_7600_target]()
-"""AMD Radeon 7600 GPU configuration."""
-
-comptime Radeon6900 = TargetAccelerator[_6900_target]()
-"""AMD Radeon 6900 GPU configuration."""
-
-
-comptime Radeon780m = TargetAccelerator[_780m_target]()
-"""AMD Radeon 780M GPU configuration."""
-
-comptime Radeon880m = TargetAccelerator[_880m_target]()
-"""AMD Radeon 880M GPU configuration."""
-
-comptime Radeon8060s = TargetAccelerator[_8060s_target]()
-"""AMD Radeon 8060S GPU configuration."""
-
-comptime Radeon860m = TargetAccelerator[_860m_target]()
-"""AMD Radeon 860M GPU configuration."""
-
-comptime SteamDeck = TargetAccelerator[_steamdeck_target]()
-"""Steam Deck (Van Gogh) APU configuration."""

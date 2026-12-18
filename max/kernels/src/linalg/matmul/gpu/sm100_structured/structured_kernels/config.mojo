@@ -347,7 +347,7 @@ def _maximize_pipeline_stages[
     that region's size here so the FFN pipeline shrinks to leave room; 0
     (default) is the standalone-matmul behavior.
     """
-    comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
+    comptime b200_smem = B200.gpu_info().shared_memory_per_multiprocessor - 1024
 
     var c_smem_bytes = (
         Int(output_tile_shape[0])
@@ -1074,7 +1074,7 @@ struct _SM100MMAChoice(TrivialRegisterPassable):
         Returns:
             The swizzle tile size, or 0 for fewer than 4 waves.
         """
-        comptime num_SMs = B200.sm_count
+        comptime num_SMs = B200.gpu_info().sm_count
         var min_load_volume = Int.max
         var optimal_block_swizzle_size = 0
 
@@ -1141,7 +1141,7 @@ def _choose_sm100_mma[
     Returns:
         The chosen MMA tile, CTA group, AB swap and wave count.
     """
-    comptime num_SMs = B200.sm_count
+    comptime num_SMs = B200.gpu_info().sm_count
     comptime M_pivote = 32
 
     var cta_group = 1 if M < M_pivote else 2
@@ -1889,7 +1889,7 @@ def choose_block_scaled_config[
 
     comptime is_fp4 = a_type == .uint8
 
-    comptime num_SMs = B200.sm_count
+    comptime num_SMs = B200.gpu_info().sm_count
     # Nvidia mma instruction process 32B in K.
     comptime Kbytes_per_mma = 32
     # We use 128B swizzle, tile size in K is 128B over element size.

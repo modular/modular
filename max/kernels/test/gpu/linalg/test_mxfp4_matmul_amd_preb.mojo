@@ -422,7 +422,7 @@ def main() raises:
     seed(0)
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "test_mxfp4_matmul_amd_preb requires MI355X"
 
     print("===> BlockScaledMatmulAMD_PreB — direct kernel correctness")

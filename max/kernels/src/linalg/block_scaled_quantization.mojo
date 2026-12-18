@@ -283,7 +283,7 @@ def quantize_dynamic_scaled_fp4fp8[
         ), "N must be a multiple of 8"
 
     comptime ELEMENTS_PER_THREAD = 8
-    comptime num_SMs = B200.sm_count
+    comptime num_SMs = B200.gpu_info().sm_count
 
     var num_rows = Int(input_tile.dim[0]())
     if num_rows == 0 or num_cols == 0:
@@ -316,7 +316,7 @@ def quantize_dynamic_scaled_fp4fp8[
         1,
     )
     var num_blocks_per_SM = max(
-        1, B200.gpu_info.threads_per_multiprocessor // block_dim[0]
+        1, B200.gpu_info().threads_per_multiprocessor // block_dim[0]
     )
     comptime if grid_by_occupancy:
         # One resident wave: a second, partial wave of blocks waits for the
@@ -643,7 +643,7 @@ def block_scales_interleave_fp4[
     ):
         return
 
-    comptime num_SMs = B200.sm_count
+    comptime num_SMs = B200.gpu_info().sm_count
 
     var num_rows = Int(input_scales_tile.dim[0]())
     var num_rows_padded = align_up(num_rows, SF_MN_GROUP_SIZE)
@@ -653,7 +653,7 @@ def block_scales_interleave_fp4[
     # each thread handle just one scale factor for SF_VECTOR_SIZE of elements
     var block_dim = (min(num_col_padded, num_max_threads), 1, 1)
     var num_blocks_per_SM = max(
-        1, 2 * B200.gpu_info.threads_per_multiprocessor // block_dim[0]
+        1, 2 * B200.gpu_info().threads_per_multiprocessor // block_dim[0]
     )
     var grid_dim = (min(num_rows_padded, num_SMs * num_blocks_per_SM), 1, 1)
 
@@ -4192,7 +4192,7 @@ def quantize_dynamic_block_scaled[
     elif (
         out_dtype == .float8_e4m3fn
         and SF_VECTOR_SIZE == MXFP8_SF_VECTOR_SIZE
-        and ctx.default_device_info == MI355X
+        and ctx.default_device_info == MI355X.gpu_info()
     ):
         # AMD CDNA4 MXFP8 path: unpacked E4M3 output, rank-2 E8M0 scales.
         comptime assert (
@@ -4206,7 +4206,7 @@ def quantize_dynamic_block_scaled[
             " element, not the FP4 packed half-width"
         )
         quantize_mx_amd(ctx, output_tensor, scales_tensor, input_tensor)
-    elif is_mxfp4 and ctx.default_device_info == MI355X:
+    elif is_mxfp4 and ctx.default_device_info == MI355X.gpu_info():
         # AMD CDNA4 MXFP4 path: rank-2 scales.
         comptime assert (
             scales_device.rank == 2 and scales_device.flat_rank == 2
@@ -4330,7 +4330,7 @@ def swiglu_quantize_dynamic_block_scaled[
         (is_fp8 or is_mxfp4)
         and scales_dtype == MXFP8_SF_DTYPE
         and SF_VECTOR_SIZE == MXFP8_SF_VECTOR_SIZE
-        and ctx.default_device_info == MI355X
+        and ctx.default_device_info == MI355X.gpu_info()
     ):
         # AMD CDNA4 MXFP8/MXFP4 path: unpacked E4M3 or nibble-packed output,
         # rank-2 E8M0 scales. `tensor_sf` is dropped, as in the plain AMD

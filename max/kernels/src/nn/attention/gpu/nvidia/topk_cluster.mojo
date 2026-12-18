@@ -139,8 +139,8 @@ comptime _CTOPK_BINS: Int = 1 << _CTOPK_HIST_BITS
 # occupancy.
 comptime _CTOPK_SMEM_OPTIN: Int = (
     min(
-        H100.shared_memory_per_multiprocessor,
-        B200.shared_memory_per_multiprocessor,
+        H100.gpu_info().shared_memory_per_multiprocessor,
+        B200.gpu_info().shared_memory_per_multiprocessor,
     )
     - 1024
 )

@@ -2086,7 +2086,7 @@ struct LegacyNVMLA(MLAKernels):
         )
 
         # only A100 or H100 have the enough smem to store the full BM * head_dim Q tensor.
-        comptime has_enough_smem = ctx.default_device_info == A100 or ctx.default_device_info == H100
+        comptime has_enough_smem = ctx.default_device_info == A100.gpu_info() or ctx.default_device_info == H100.gpu_info()
 
         @inline(.always)
         def launch_with_BM[

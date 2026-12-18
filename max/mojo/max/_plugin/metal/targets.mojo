@@ -49,18 +49,18 @@ struct MetalTargets(TargetAcceleratorCollection):
     # fmt: off
     comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
-        MetalM1      ._with_cli_values[["apple-m1"       ]],
-        MetalM1Metal4._with_cli_values[["apple-m1-metal4"]],
-        MetalM2      ._with_cli_values[["apple-m2"       ]],
-        MetalM2Metal4._with_cli_values[["apple-m2-metal4"]],
-        MetalM3      ._with_cli_values[["apple-m3"       ]],
-        MetalM3Metal4._with_cli_values[["apple-m3-metal4"]],
-        MetalM4      ._with_cli_values[["apple-m4"       ]],
-        MetalM4Metal4._with_cli_values[["apple-m4-metal4"]],
-        MetalM5      ._with_cli_values[["apple-m5"       ]],
-        MetalM5Metal4._with_cli_values[["apple-m5-metal4"]],
-        MetalM6      ._with_cli_values[["apple-m6"       ]],
-        MetalM6Metal4._with_cli_values[["apple-m6-metal4"]],
+        TargetAccelerator[MetalM1,       ["apple-m1"       ]],
+        TargetAccelerator[MetalM1Metal4, ["apple-m1-metal4"]],
+        TargetAccelerator[MetalM2,       ["apple-m2"       ]],
+        TargetAccelerator[MetalM2Metal4, ["apple-m2-metal4"]],
+        TargetAccelerator[MetalM3,       ["apple-m3"       ]],
+        TargetAccelerator[MetalM3Metal4, ["apple-m3-metal4"]],
+        TargetAccelerator[MetalM4,       ["apple-m4"       ]],
+        TargetAccelerator[MetalM4Metal4, ["apple-m4-metal4"]],
+        TargetAccelerator[MetalM5,       ["apple-m5"       ]],
+        TargetAccelerator[MetalM5Metal4, ["apple-m5-metal4"]],
+        TargetAccelerator[MetalM6,       ["apple-m6"       ]],
+        TargetAccelerator[MetalM6Metal4, ["apple-m6-metal4"]],
     ]().values
     # fmt: on
 
@@ -100,7 +100,7 @@ comptime AppleMetalFamily = AcceleratorArchitectureFamily(
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _metal_m1_target = CompilationTarget[
+comptime MetalM1 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "air64-apple-macosx", `,
         `stdlib_plugin = "metal", `,
@@ -126,7 +126,7 @@ comptime _metal_m1_target = CompilationTarget[
 """Target configuration for M1 Metal GPU."""
 
 
-comptime _metal_m2_target = CompilationTarget[
+comptime MetalM2 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "air64-apple-macosx", `,
         `stdlib_plugin = "metal", `,
@@ -152,7 +152,7 @@ comptime _metal_m2_target = CompilationTarget[
 """Target configuration for M2 Metal GPU."""
 
 
-comptime _metal_m3_target = CompilationTarget[
+comptime MetalM3 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "air64-apple-macosx", `,
         `stdlib_plugin = "metal", `,
@@ -178,7 +178,7 @@ comptime _metal_m3_target = CompilationTarget[
 """Target configuration for M3 Metal GPU."""
 
 
-comptime _metal_m4_target = CompilationTarget[
+comptime MetalM4 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "air64-apple-macosx", `,
         `stdlib_plugin = "metal", `,
@@ -204,7 +204,7 @@ comptime _metal_m4_target = CompilationTarget[
 """Target configuration for M4 Metal GPU."""
 
 
-comptime _metal_m5_target = CompilationTarget[
+comptime MetalM5 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "air64-apple-macosx", `,
         `stdlib_plugin = "metal", `,
@@ -230,7 +230,7 @@ comptime _metal_m5_target = CompilationTarget[
 """Target configuration for M5 Metal GPU."""
 
 
-comptime _metal_m6_target = CompilationTarget[
+comptime MetalM6 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "air64-apple-macosx", `,
         `stdlib_plugin = "metal", `,
@@ -256,7 +256,7 @@ comptime _metal_m6_target = CompilationTarget[
 """Target configuration for M6 Metal GPU."""
 
 
-comptime _metal_m1_metal4_target = CompilationTarget[
+comptime MetalM1Metal4 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "air64-apple-macosx", `,
         `stdlib_plugin = "metal", `,
@@ -282,7 +282,7 @@ comptime _metal_m1_metal4_target = CompilationTarget[
 """Target configuration for M1 Metal GPU with Metal 4.0."""
 
 
-comptime _metal_m2_metal4_target = CompilationTarget[
+comptime MetalM2Metal4 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "air64-apple-macosx", `,
         `stdlib_plugin = "metal", `,
@@ -308,7 +308,7 @@ comptime _metal_m2_metal4_target = CompilationTarget[
 """Target configuration for M2 Metal GPU with Metal 4.0."""
 
 
-comptime _metal_m3_metal4_target = CompilationTarget[
+comptime MetalM3Metal4 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "air64-apple-macosx", `,
         `stdlib_plugin = "metal", `,
@@ -334,7 +334,7 @@ comptime _metal_m3_metal4_target = CompilationTarget[
 """Target configuration for M3 Metal GPU with Metal 4.0."""
 
 
-comptime _metal_m4_metal4_target = CompilationTarget[
+comptime MetalM4Metal4 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "air64-apple-macosx", `,
         `stdlib_plugin = "metal", `,
@@ -360,7 +360,7 @@ comptime _metal_m4_metal4_target = CompilationTarget[
 """Target configuration for M4 Metal GPU with Metal 4.0."""
 
 
-comptime _metal_m5_metal4_target = CompilationTarget[
+comptime MetalM5Metal4 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "air64-apple-macosx", `,
         `stdlib_plugin = "metal", `,
@@ -386,7 +386,7 @@ comptime _metal_m5_metal4_target = CompilationTarget[
 """Target configuration for M5 Metal GPU with Metal 4.0."""
 
 
-comptime _metal_m6_metal4_target = CompilationTarget[
+comptime MetalM6Metal4 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "air64-apple-macosx", `,
         `stdlib_plugin = "metal", `,
@@ -410,40 +410,3 @@ comptime _metal_m6_metal4_target = CompilationTarget[
     ]
 ]()
 """Target configuration for M6 Metal GPU with Metal 4.0."""
-
-
-comptime MetalM1 = TargetAccelerator[_metal_m1_target]()
-"""Apple M1 GPU configuration."""
-
-comptime MetalM2 = TargetAccelerator[_metal_m2_target]()
-"""Apple M2 GPU configuration."""
-
-comptime MetalM3 = TargetAccelerator[_metal_m3_target]()
-"""Apple M3 GPU configuration."""
-
-comptime MetalM4 = TargetAccelerator[_metal_m4_target]()
-"""Apple M4 GPU configuration."""
-
-comptime MetalM5 = TargetAccelerator[_metal_m5_target]()
-"""Apple M5 GPU configuration."""
-
-comptime MetalM6 = TargetAccelerator[_metal_m6_target]()
-"""Apple M6 GPU configuration."""
-
-comptime MetalM1Metal4 = TargetAccelerator[_metal_m1_metal4_target]()
-"""Apple M1 GPU configuration for Metal 4."""
-
-comptime MetalM2Metal4 = TargetAccelerator[_metal_m2_metal4_target]()
-"""Apple M2 GPU configuration for Metal 4."""
-
-comptime MetalM3Metal4 = TargetAccelerator[_metal_m3_metal4_target]()
-"""Apple M3 GPU configuration for Metal 4."""
-
-comptime MetalM4Metal4 = TargetAccelerator[_metal_m4_metal4_target]()
-"""Apple M4 GPU configuration for Metal 4."""
-
-comptime MetalM5Metal4 = TargetAccelerator[_metal_m5_metal4_target]()
-"""Apple M5 GPU configuration for Metal 4."""
-
-comptime MetalM6Metal4 = TargetAccelerator[_metal_m6_metal4_target]()
-"""Apple M6 GPU configuration for Metal 4."""

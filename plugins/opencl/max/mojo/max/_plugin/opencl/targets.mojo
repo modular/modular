@@ -85,9 +85,9 @@ struct OpenCLTargetCollection(TargetAcceleratorCollection):
     # fmt: off
     comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
-        INTEL_ARC_B580._with_cli_values[["bmg-g21", "b580", "arc-b580"]],
-        POCL_CPU      ._with_cli_values[["pocl-cpu"                    ]],
-        INTEL_CPU     ._with_cli_values[["intel-cpu"                   ]],
+        TargetAccelerator[INTEL_ARC_B580, ["bmg-g21", "b580", "arc-b580"]],
+        TargetAccelerator[POCL_CPU,       ["pocl-cpu"]],
+        TargetAccelerator[INTEL_CPU,      ["intel-cpu"]],
     ]().values
     # fmt: on
 
@@ -124,7 +124,7 @@ comptime BmgG21Family = AcceleratorArchitectureFamily(
 """Architecture family of the Intel Arc B580."""
 
 
-comptime _bmg_g21_target = CompilationTarget[
+comptime INTEL_ARC_B580 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<`,
         `triple = "spirv64-unknown-unknown", `,
@@ -158,10 +158,6 @@ comptime _bmg_g21_target = CompilationTarget[
 """Target configuration for the Intel Arc B580."""
 
 
-comptime INTEL_ARC_B580 = TargetAccelerator[_bmg_g21_target]()
-"""Intel Arc B580 configuration."""
-
-
 # ===-----------------------------------------------------------------------===#
 # PoCL CPU device (pocl-cpu)
 # ===-----------------------------------------------------------------------===#
@@ -186,7 +182,7 @@ comptime PoclCpuFamily = AcceleratorArchitectureFamily(
 """Architecture family of the PoCL CPU device."""
 
 
-comptime _pocl_cpu_target = CompilationTarget[
+comptime POCL_CPU = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<`,
         `triple = "spirv64-unknown-unknown", `,
@@ -220,10 +216,6 @@ comptime _pocl_cpu_target = CompilationTarget[
 """Target configuration for the PoCL CPU device."""
 
 
-comptime POCL_CPU = TargetAccelerator[_pocl_cpu_target]()
-"""PoCL CPU device configuration."""
-
-
 # ===-----------------------------------------------------------------------===#
 # Intel oneAPI OpenCL CPU device (intel-cpu)
 # ===-----------------------------------------------------------------------===#
@@ -252,7 +244,7 @@ comptime IntelCpuFamily = AcceleratorArchitectureFamily(
 """Architecture family of the Intel oneAPI OpenCL CPU device."""
 
 
-comptime _intel_cpu_target = CompilationTarget[
+comptime INTEL_CPU = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<`,
         `triple = "spirv64-unknown-unknown", `,
@@ -284,7 +276,3 @@ comptime _intel_cpu_target = CompilationTarget[
     ]
 ]()
 """Target configuration for the Intel oneAPI OpenCL CPU device."""
-
-
-comptime INTEL_CPU = TargetAccelerator[_intel_cpu_target]()
-"""Intel oneAPI OpenCL CPU device configuration."""

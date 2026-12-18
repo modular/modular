@@ -49,30 +49,30 @@ struct CudaTargets(TargetAcceleratorCollection):
         Trait=TargetAcceleratorType,
         # FIXME: GTX1060 and GTX1080Ti share `sm_61` but have different
         # `sm_count`; target resolution should differentiate them at compile time.
-        GTX1060   ._with_cli_values[[]       ], # Could be ["sm_61"], but `sm_61` resolves to GTX1080Ti.
-        GTX1080Ti ._with_cli_values[["sm_61"]],
-        TeslaP100 ._with_cli_values[["sm_60"]],
-        GTX970    ._with_cli_values[["sm_52"]],
-        RTX2060   ._with_cli_values[["sm_75"]],
+        TargetAccelerator[GTX1060,      []], # Could be ["sm_61"], but `sm_61` resolves to GTX1080Ti.
+        TargetAccelerator[GTX1080Ti,    ["sm_61"]],
+        TargetAccelerator[TeslaP100,    ["sm_60"]],
+        TargetAccelerator[GTX970,       ["sm_52"]],
+        TargetAccelerator[RTX2060,      ["sm_75"]],
         # Note: `sm_86` is ambiguous; it resolves to A10 rather than RTX3090.
-        RTX3090   ._with_cli_values[[]       ], # Could be ["sm_86"], but `sm_86` resolves to A10.
-        A10       ._with_cli_values[["sm_86"]],
-        A100      ._with_cli_values[["sm_80"]],
-        OrinNano  ._with_cli_values[["sm_87"]],
-        L4        ._with_cli_values[["sm_89"]],
-        RTX4080SUPER._with_cli_values[[]     ], # Could be ["sm_89"], but `sm_89` resolves to L4.
-        RTX4090m  ._with_cli_values[[]       ], # Could be ["sm_89"], but `sm_89` resolves to L4.
-        RTX4090   ._with_cli_values[[]       ], # Could be ["sm_89"], but `sm_89` resolves to L4.
+        TargetAccelerator[RTX3090,      []], # Could be ["sm_86"], but `sm_86` resolves to A10.
+        TargetAccelerator[A10,          ["sm_86"]],
+        TargetAccelerator[A100,         ["sm_80"]],
+        TargetAccelerator[OrinNano,     ["sm_87"]],
+        TargetAccelerator[L4,           ["sm_89"]],
+        TargetAccelerator[RTX4080SUPER, []], # Could be ["sm_89"], but `sm_89` resolves to L4.
+        TargetAccelerator[RTX4090m,     []], # Could be ["sm_89"], but `sm_89` resolves to L4.
+        TargetAccelerator[RTX4090,      []], # Could be ["sm_89"], but `sm_89` resolves to L4.
         # FIXME (KERN-1814): Unlike H100 and H200, blackwell devices (B100 vs B200)
         # architecture wise are different. We need to differentiate between them here.
-        B100      ._with_cli_values[[]                   ], # Could be ["sm_100", "sm_100a"], but both resolve to B200.
-        B200      ._with_cli_values[["sm_100", "sm_100a"]],
-        H100      ._with_cli_values[["sm_90" , "sm_90a" ]],
-        B300      ._with_cli_values[["sm_103", "sm_103a"]],
-        Rubin     ._with_cli_values[["sm_107", "sm_107a"]],
-        JetsonThor._with_cli_values[["sm_110", "sm_110a"]],
-        RTX5090   ._with_cli_values[["sm_120", "sm_120a"]],
-        DGXSpark  ._with_cli_values[["sm_121", "sm_121a"]],
+        TargetAccelerator[B100,         []], # Could be ["sm_100", "sm_100a"], but both resolve to B200.
+        TargetAccelerator[B200,         ["sm_100", "sm_100a"]],
+        TargetAccelerator[H100,         ["sm_90", "sm_90a"]],
+        TargetAccelerator[B300,         ["sm_103", "sm_103a"]],
+        TargetAccelerator[Rubin,        ["sm_107", "sm_107a"]],
+        TargetAccelerator[JetsonThor,   ["sm_110", "sm_110a"]],
+        TargetAccelerator[RTX5090,      ["sm_120", "sm_120a"]],
+        TargetAccelerator[DGXSpark,     ["sm_121", "sm_121a"]],
     ]().values
     # fmt: on
 
@@ -225,7 +225,7 @@ comptime NvidiaBlackwellConsumerFamily = AcceleratorArchitectureFamily(
 # https://developer.nvidia.com/cuda-toolkit-archive.
 
 
-comptime _a100_target = CompilationTarget[
+comptime A100 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -253,15 +253,12 @@ comptime _a100_target = CompilationTarget[
 """Target configuration for NVIDIA A100 GPU."""
 
 
-comptime A100 = TargetAccelerator[_a100_target]()
-"""NVIDIA A100 GPU configuration."""
-
 # ===-----------------------------------------------------------------------===#
 # A10
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _a10_target = CompilationTarget[
+comptime A10 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -289,15 +286,12 @@ comptime _a10_target = CompilationTarget[
 """Target configuration for NVIDIA A10 GPU."""
 
 
-comptime A10 = TargetAccelerator[_a10_target]()
-"""NVIDIA A10 GPU configuration."""
-
 # ===-----------------------------------------------------------------------===#
 # Jetson Orin Nano
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _orin_nano_target = CompilationTarget[
+comptime OrinNano = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -325,15 +319,12 @@ comptime _orin_nano_target = CompilationTarget[
 """Target configuration for NVIDIA Jetson Orin Nano GPU."""
 
 
-comptime OrinNano = TargetAccelerator[_orin_nano_target]()
-"""NVIDIA Orin Nano GPU configuration."""
-
 # ===-----------------------------------------------------------------------===#
 # Jetson Thor
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _jetson_thor_target = CompilationTarget[
+comptime JetsonThor = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -361,15 +352,12 @@ comptime _jetson_thor_target = CompilationTarget[
 """Target configuration for NVIDIA Jetson Thor."""
 
 
-comptime JetsonThor = TargetAccelerator[_jetson_thor_target]()
-"""NVIDIA Jetson Thor GPU configuration."""
-
 # ===-----------------------------------------------------------------------===#
 # DGX Spark
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _dgx_spark_target = CompilationTarget[
+comptime DGXSpark = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -397,15 +385,12 @@ comptime _dgx_spark_target = CompilationTarget[
 """Target configuration for NVIDIA DGX Spark."""
 
 
-comptime DGXSpark = TargetAccelerator[_dgx_spark_target]()
-"""NVIDIA DGX Spark GPU configuration."""
-
 # ===-----------------------------------------------------------------------===#
 # L4
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _l4_target = CompilationTarget[
+comptime L4 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -433,15 +418,12 @@ comptime _l4_target = CompilationTarget[
 """Target configuration for NVIDIA L4 GPU."""
 
 
-comptime L4 = TargetAccelerator[_l4_target]()
-"""NVIDIA L4 GPU configuration."""
-
 # ===-----------------------------------------------------------------------===#
 # RTX 4080 SUPER
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _rtx4080super_target = CompilationTarget[
+comptime RTX4080SUPER = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -469,16 +451,12 @@ comptime _rtx4080super_target = CompilationTarget[
 """Target configuration for NVIDIA RTX 4080 SUPER."""
 
 
-comptime RTX4080SUPER = TargetAccelerator[_rtx4080super_target]()
-"""NVIDIA RTX 4080 SUPER GPU configuration."""
-
-
 # ===-----------------------------------------------------------------------===#
 # RTX 4090 M
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _rtx4090m_target = CompilationTarget[
+comptime RTX4090m = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -506,15 +484,12 @@ comptime _rtx4090m_target = CompilationTarget[
 """Target configuration for NVIDIA RTX 4090 Mobile GPU."""
 
 
-comptime RTX4090m = TargetAccelerator[_rtx4090m_target]()
-"""NVIDIA RTX 4090 Mobile GPU configuration."""
-
 # ===-----------------------------------------------------------------------===#
 # RTX 4090
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _rtx4090_target = CompilationTarget[
+comptime RTX4090 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -542,16 +517,12 @@ comptime _rtx4090_target = CompilationTarget[
 """Target configuration for NVIDIA RTX 4090."""
 
 
-comptime RTX4090 = TargetAccelerator[_rtx4090_target]()
-"""NVIDIA RTX 4090 GPU configuration."""
-
-
 # ===-----------------------------------------------------------------------===#
 # H100
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _h100_target = CompilationTarget[
+comptime H100 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -580,15 +551,12 @@ comptime _h100_target = CompilationTarget[
 
 
 # https://resources.nvidia.com/en-us-tensor-core/gtc22-whitepaper-hopper
-comptime H100 = TargetAccelerator[_h100_target]()
-"""NVIDIA H100 GPU configuration."""
-
 # ===-----------------------------------------------------------------------===#
-# B100
+# B100 and B200
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _b100_target = CompilationTarget[
+comptime B200 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -613,25 +581,22 @@ comptime _b100_target = CompilationTarget[
         `> : !kgen.target`,
     ]
 ]()
-"""Target configuration for NVIDIA B100 GPU."""
+"""Target configuration for NVIDIA B200 GPU."""
 
 
 # https://resources.nvidia.com/en-us-blackwell-architecture
 # TODO: Update once we have B100 access.
-comptime B100 = TargetAccelerator[_b100_target]()
-"""NVIDIA B100 GPU configuration."""
-
 # FIXME (KERN-1814): Unlike H100 and H200, blackwell devices (B100 vs B200)
 # architecture wise are different. We need to differentiate between them here.
-comptime B200 = TargetAccelerator[_b100_target]()
-"""NVIDIA B200 GPU configuration."""
+comptime B100 = B200
+"""NVIDIA B100 GPU, which shares the B200 target for now."""
 
 # ===-----------------------------------------------------------------------===#
 # B300
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _b300_target = CompilationTarget[
+comptime B300 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -659,15 +624,12 @@ comptime _b300_target = CompilationTarget[
 """Target configuration for NVIDIA B300 GPU."""
 
 
-comptime B300 = TargetAccelerator[_b300_target]()
-"""NVIDIA B300 GPU configuration."""
-
 # ===-----------------------------------------------------------------------===#
 # Rubin
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _rubin_target = CompilationTarget[
+comptime Rubin = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -699,10 +661,6 @@ comptime _rubin_target = CompilationTarget[
 """Target configuration for NVIDIA Rubin GPU."""
 
 
-comptime Rubin = TargetAccelerator[_rubin_target]()
-"""NVIDIA Rubin GPU configuration."""
-
-
 def _is_sm10x_gpu(info: GPUInfo) -> Bool:
     """Returns True for any sm_10x datacenter GPU (B100, B200, B300, Rubin).
 
@@ -717,10 +675,10 @@ def _is_sm10x_gpu(info: GPUInfo) -> Bool:
         True if the GPU is an sm_10x datacenter GPU.
     """
     return (
-        info == materialize[B100.gpu_info]()
-        or info == materialize[B200.gpu_info]()
-        or info == materialize[B300.gpu_info]()
-        or info == materialize[Rubin.gpu_info]()
+        info == B100.gpu_info()
+        or info == B200.gpu_info()
+        or info == B300.gpu_info()
+        or info == Rubin.gpu_info()
     )
 
 
@@ -745,7 +703,7 @@ def _is_sm12x_gpu(info: GPUInfo) -> Bool:
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _rtx5090_target = CompilationTarget[
+comptime RTX5090 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -774,16 +732,13 @@ comptime _rtx5090_target = CompilationTarget[
 
 
 # https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5090/
-comptime RTX5090 = TargetAccelerator[_rtx5090_target]()
-"""NVIDIA RTX 5090 GPU configuration."""
-
 
 # ===-----------------------------------------------------------------------===#
 # RTX3090
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _rtx3090_target = CompilationTarget[
+comptime RTX3090 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -812,16 +767,13 @@ comptime _rtx3090_target = CompilationTarget[
 
 
 # https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3090-3090ti/
-comptime RTX3090 = TargetAccelerator[_rtx3090_target]()
-"""NVIDIA GeForce RTX 3090 GPU configuration."""
-
 
 # ===-----------------------------------------------------------------------===#
 # GTX1080Ti
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _gtx1080ti_target = CompilationTarget[
+comptime GTX1080Ti = CompilationTarget[
     _mlir_value=
     # Note: GTX 1080 Ti doesn't specify tune_cpu, data_layout, or index_bit_width
     __mlir_attr[
@@ -848,16 +800,12 @@ comptime _gtx1080ti_target = CompilationTarget[
 """Target configuration for NVIDIA GTX 1080 Ti GPU."""
 
 
-comptime GTX1080Ti = TargetAccelerator[_gtx1080ti_target]()
-"""NVIDIA GeForce GTX 1080 Ti GPU configuration."""
-
-
 # ===-----------------------------------------------------------------------===#
 # GTX1060
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _gtx1060_target = CompilationTarget[
+comptime GTX1060 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -885,16 +833,12 @@ comptime _gtx1060_target = CompilationTarget[
 """Target configuration for NVIDIA GTX 1060 GPU."""
 
 
-comptime GTX1060 = TargetAccelerator[_gtx1060_target]()
-"""NVIDIA GeForce GTX 1060 GPU configuration."""
-
-
 # ===-----------------------------------------------------------------------===#
 # GTX970
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _gtx970_target = CompilationTarget[
+comptime GTX970 = CompilationTarget[
     _mlir_value=
     # Note: GTX 970 doesn't specify tune_cpu, data_layout, or index_bit_width
     __mlir_attr[
@@ -921,16 +865,12 @@ comptime _gtx970_target = CompilationTarget[
 """Target configuration for NVIDIA GTX 970 GPU."""
 
 
-comptime GTX970 = TargetAccelerator[_gtx970_target]()
-"""NVIDIA GeForce GTX 970 GPU configuration."""
-
-
 # ===-----------------------------------------------------------------------===#
 # Tesla P100
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _teslap100_target = CompilationTarget[
+comptime TeslaP100 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -958,16 +898,12 @@ comptime _teslap100_target = CompilationTarget[
 """Target configuration for NVIDIA Tesla P100 GPU."""
 
 
-comptime TeslaP100 = TargetAccelerator[_teslap100_target]()
-"""NVIDIA Tesla P100 GPU configuration."""
-
-
 # ===-----------------------------------------------------------------------===#
 # RTX2060
 # ===-----------------------------------------------------------------------===#
 
 
-comptime _rtx2060_target = CompilationTarget[
+comptime RTX2060 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `stdlib_plugin = "cuda", `,
@@ -993,7 +929,3 @@ comptime _rtx2060_target = CompilationTarget[
     ]
 ]()
 """Target configuration for NVIDIA RTX 2060 GPU."""
-
-
-comptime RTX2060 = TargetAccelerator[_rtx2060_target]()
-"""NVIDIA RTX 2060 GPU configuration."""

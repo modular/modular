@@ -119,17 +119,6 @@ struct TargetAccelerator[
     comptime mlir_target = Self.target_._mlir_value
     comptime target_accelerator_values = Self.target_accelerator_values_
 
-    # Used when constructing a `TargetAcceleratorCollection` table to add
-    # accepted `--target-accelerator` values to a `TargetAccelerator` instance
-    # that has the default `[]` list.
-    #
-    # We could declare these ahead of time on the target constants (e.g. `B200`)
-    # but that makes it harder to how where the current ambiguities and
-    # conflicts are (e.g. GTX1060 and GTX1060Ti could arguably both match
-    # "sm_61", but only is declared with as matching that `--target-accelerator`
-    # value).
-    comptime _with_cli_values = TargetAccelerator[Self.target_, _]
-
     def __init__(out self):
         pass
 
@@ -376,8 +365,8 @@ struct GPUInfo(Copyable, Equatable, Movable, RegisterPassable, Writable):
         Examples:
 
         ```mojo
-        var device_info = materialize[H100.gpu_info]()
-        print(device_info == H100)  # True
+        var device_info = H100.gpu_info()
+        print(device_info == H100.gpu_info())  # True
         ```
         """
         return self == materialize[other.gpu_info]()
