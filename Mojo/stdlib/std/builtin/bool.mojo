@@ -19,7 +19,6 @@ from std.builtin._enum import EnumLike
 from std.builtin.variadics import _MLIR
 from std.collections import Set
 from std.hash.hasher import Hasher
-from std.ffi import c_long
 
 from std.python import (
     ConvertibleFromPython,
@@ -517,8 +516,12 @@ struct Bool(
         Returns:
             A `PythonObject` representing the value.
         """
+        # Return the cached `Py_True`/`Py_False` singleton directly, which is
+        # what `PyBool_FromLong` does, without the extra C call.
         ref cpy = Python().cpython()
-        return PythonObject(from_owned=cpy.PyBool_FromLong(c_long(Int(self))))
+        var ptr = cpy.Py_True() if self else cpy.Py_False()
+        cpy.Py_IncRef(ptr)
+        return PythonObject(from_owned=ptr)
 
     @doc_hidden
     def __init__(out self, *, py: PythonObject) raises:
