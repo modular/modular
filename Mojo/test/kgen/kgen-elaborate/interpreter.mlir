@@ -1250,23 +1250,24 @@ kgen.generator export @nested_gep_offset_top() -> () {
 
 // -----
 
-// A chain walks past an untagged union by the union's store size, 40 bytes,
-// and not by its alloc size, 64. Reading the field back at a hand-written byte
-// offset pins which of the two the chain used.
+// A chain walks past an untagged union by the union's size, 64 bytes: the
+// largest member's 40 bytes, rounded up to the union's alignment of 32.
+// Reading the field back at a hand-written byte offset pins the offset that
+// the chain used.
 !unionTy = !kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i64, i64, i64)>>
 !unionOuterTy = !kgen.struct<(!unionTy, index)>
 
 kgen.generator @union_gep_offset(%v: index) -> index no_inline {
   %align = kgen.param.constant: scalar<index> = <32>
-  %size = kgen.param.constant: scalar<index> = <64>
+  %size = kgen.param.constant: scalar<index> = <96>
   %0 = pop.aligned_alloc %align, %size : !kgen.pointer<i8>
   %1 = pop.pointer.bitcast %0 : !kgen.pointer<i8>
                               to !kgen.pointer<struct<(!unionOuterTy)>>
-  %compact = kgen.struct.gep %1[0][1] : <struct<(!unionOuterTy)>>
-  pop.store %v, %compact : !kgen.pointer<index>
+  %field = kgen.struct.gep %1[0][1] : <struct<(!unionOuterTy)>>
+  pop.store %v, %field : !kgen.pointer<index>
 
-  %forty = kgen.param.constant: scalar<index> = <40>
-  %at = pop.offset %0[%forty] : !kgen.pointer<i8>
+  %sixtyFour = kgen.param.constant: scalar<index> = <64>
+  %at = pop.offset %0[%sixtyFour] : !kgen.pointer<i8>
   %slot = pop.pointer.bitcast %at : !kgen.pointer<i8> to !kgen.pointer<index>
   %r = pop.load %slot : !kgen.pointer<index>
   hlcf.return %r : index

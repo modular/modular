@@ -1800,7 +1800,8 @@ layOutElements(ArrayRef<Type> types, TargetInfoAttr target,
   for (Type type : types) {
     std::optional<int64_t> typeAlign =
         DataLayoutInterface::getTypeABIAlign(target, type);
-    std::optional<int64_t> typeSize = getStructFieldSize(target, type);
+    std::optional<int64_t> typeSize =
+        DataLayoutInterface::getTypeAllocSize(target, type);
     if (!typeAlign || !typeSize)
       return {};
     offsets.push_back(llvm::alignTo(end, *typeAlign));
@@ -2244,7 +2245,10 @@ UntaggedUnionType::getTypeSize(TargetInfoAttr target) const {
       return {};
     size = std::max(size, *memberSize);
   }
-  return size;
+  std::optional<int64_t> align = getTypeAlign(target);
+  if (!align)
+    return {};
+  return llvm::alignTo(size, *align);
 }
 
 std::optional<int64_t>
@@ -2257,13 +2261,6 @@ UntaggedUnionType::getTypeAlign(TargetInfoAttr target) const {
         return ParamType::get(member);
       });
   return getMaxAlignmentAmongTypes(types, target);
-}
-
-std::optional<int64_t> KGEN::getStructFieldSize(TargetInfoAttr target,
-                                                Type type) {
-  if (isa<UntaggedUnionType>(type))
-    return DataLayoutInterface::getTypeStoreSize(target, type);
-  return DataLayoutInterface::getTypeAllocSize(target, type);
 }
 
 ErrorOrSuccess UntaggedUnionType::writeTo(TypedAttr value, int64_t addr,
