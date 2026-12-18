@@ -53,6 +53,7 @@ modular_py_test(
     srcs = ["test_dspark_config.py"],
     deps = [
         "//max/python/max/dtype",
+        "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures/inkling2",
     ],
 )

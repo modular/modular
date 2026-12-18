@@ -41,7 +41,7 @@ from max.pipelines.weights.quant import parse_quant_config
 from transformers import AutoConfig, PretrainedConfig
 from typing_extensions import Self
 
-from .state_cache import conv_state_regions
+from .state_cache import CONV_CHECKPOINT_SLOTS, conv_state_regions
 
 GLOBAL_ATTENTION = "full_attention"
 LOCAL_ATTENTION = "sliding_attention"
@@ -480,6 +480,7 @@ class InklingArchConfig(ArchConfigWithKVCache):
             ),
             devices=devices,
             data_parallel_degree=pipeline_config.model.data_parallel_degree,
+            checkpoint_slots=CONV_CHECKPOINT_SLOTS,
         )
         return MultiKVCacheParams.from_params(
             {**attention.children, STATE_CACHE_KEY: state}

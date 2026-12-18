@@ -888,6 +888,7 @@ _EXTRA_DEPS = {
         "//max:kv_cache",
     ],
     "test_indexer_k_quantize_store.mojo": ["//max:kv_cache"],
+    "test_short_conv_ring_checkpoints.mojo": ["//max:kv_cache"],
     "test_indexer_qk_quantize_store.mojo": ["//max:kv_cache"],
     "test_mla_index_windowed_keep.mojo": ["//max:kv_cache"],
     "attention/test_mha_sm100_depth512_sink.mojo": ["//max:kv_cache"],

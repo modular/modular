@@ -28,8 +28,70 @@ request breaks their contract, so the engine cannot publish a stale one.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from max.dtype import DType
 from max.graph import Dim, TensorValue
+
+
+def present(
+    op_name: str,
+    checkpoint_tokens: TensorValue | None,
+    checkpoint_rows: TensorValue | None,
+) -> bool:
+    """Returns whether an op was given its checkpoint operands.
+
+    Raises:
+        ValueError: If only one of the two is given.
+    """
+    if (checkpoint_tokens is None) != (checkpoint_rows is None):
+        raise ValueError(
+            f"{op_name}: checkpoint_tokens and checkpoint_rows come together"
+        )
+    return checkpoint_tokens is not None
+
+
+def check_operand(
+    op_name: str,
+    name: str,
+    value: TensorValue,
+    dtype: DType,
+    leading: Sequence[Dim],
+    layout: str,
+) -> None:
+    """Checks that ``value`` is a ``dtype`` tensor of ``leading`` dims, then C.
+
+    Raises:
+        ValueError: If it is not; ``layout`` names the expected shape.
+    """
+    if (
+        value.rank != len(leading) + 1
+        or value.dtype != dtype
+        or any(
+            got != want
+            for got, want in zip(value.shape[:-1], leading, strict=True)
+        )
+    ):
+        raise ValueError(
+            f"{op_name}: expected {name} to be a {dtype} {layout} tensor, was"
+            f" {value.type}"
+        )
+
+
+def check_slots_agree(
+    op_name: str, checkpoint_tokens: TensorValue, checkpoint_rows: TensorValue
+) -> None:
+    """Checks that both operands name the same ``C``.
+
+    Raises:
+        ValueError: If they do not.
+    """
+    if checkpoint_tokens.shape[-1] != checkpoint_rows.shape[-1]:
+        raise ValueError(
+            f"{op_name}: checkpoint_tokens and checkpoint_rows must agree on"
+            f" C, got {checkpoint_tokens.shape[-1]} and"
+            f" {checkpoint_rows.shape[-1]}"
+        )
 
 
 def checkpoint_operands(
@@ -53,30 +115,24 @@ def checkpoint_operands(
         ValueError: If only one is given, or either is not of its dtype and
             ``[batch_size, C]`` shape.
     """
-    if (checkpoint_tokens is None) != (checkpoint_rows is None):
-        raise ValueError(
-            f"{op_name}: checkpoint_tokens and checkpoint_rows come together"
-        )
-    if checkpoint_tokens is None or checkpoint_rows is None:
+    if not present(op_name, checkpoint_tokens, checkpoint_rows):
         return []
-    for name, value, dtype in (
-        ("checkpoint_tokens", checkpoint_tokens, DType.int32),
-        ("checkpoint_rows", checkpoint_rows, DType.uint32),
-    ):
-        if value.rank != 2 or value.dtype != dtype:
-            raise ValueError(
-                f"{op_name}: expected {name} to be a {dtype}"
-                f" [batch_size, C] tensor, was {value.type}"
-            )
-        if value.shape[0] != batch_size:
-            raise ValueError(
-                f"{op_name}: expected {name} to hold {batch_size} rows, was"
-                f" {value.shape[0]}"
-            )
-    if checkpoint_tokens.shape[1] != checkpoint_rows.shape[1]:
-        raise ValueError(
-            f"{op_name}: checkpoint_tokens and checkpoint_rows must agree on"
-            f" C, got {checkpoint_tokens.shape[1]} and"
-            f" {checkpoint_rows.shape[1]}"
-        )
+    assert checkpoint_tokens is not None and checkpoint_rows is not None
+    check_operand(
+        op_name,
+        "checkpoint_tokens",
+        checkpoint_tokens,
+        DType.int32,
+        [batch_size],
+        "[batch_size, C]",
+    )
+    check_operand(
+        op_name,
+        "checkpoint_rows",
+        checkpoint_rows,
+        DType.uint32,
+        [batch_size],
+        "[batch_size, C]",
+    )
+    check_slots_agree(op_name, checkpoint_tokens, checkpoint_rows)
     return [checkpoint_tokens, checkpoint_rows]

@@ -293,6 +293,10 @@ pub struct Engine {
     /// The window anchor stride, in pages, while no save can be staged
     /// ([`geometry::local_window_anchor_stride`]).
     local_anchor_stride: u32,
+    /// The start multiple a prefill forward needs to checkpoint inside
+    /// ([`Plan::checkpoint_granularity`]), taken once from the plan, which
+    /// never changes, so no step walks the leaves for it.
+    checkpoint_granularity: u32,
     /// Per cacheable window leaf and [`evict::WindowFill`], the huge page its
     /// allocations fill first and the slot to look at next
     /// ([`Engine::alloc_placed`]). A hint: checked against the huge page's
@@ -377,6 +381,7 @@ impl Engine {
             .collect();
         Engine {
             window_fill: vec![[None; 2]; plan.leaves.len()],
+            checkpoint_granularity: plan.checkpoint_granularity(),
             local_anchor_stride: geometry::local_window_anchor_stride(&plan),
             tier_anchor_stride: geometry::tier_window_anchor_stride(&plan),
             lost: std::collections::VecDeque::new(),

@@ -56,7 +56,7 @@ from .mamba2_ssd_scan import (
     mamba2_ssd_chunk_scan_varlen_fwd_inplace,
     mamba2_ssd_chunk_scan_varlen_fwd_inplace_rows,
 )
-from .short_conv_ring import short_conv_ring
+from .short_conv_ring import ring_checkpoint_operands, short_conv_ring
 from .state_rows import read_state_rows, write_state_rows
 from .varlen_causal_conv1d import (
     causal_conv1d_varlen_fwd,
@@ -97,6 +97,7 @@ __all__ = [
     "mamba2_ssd_chunk_scan_varlen_fwd_inplace",
     "mamba2_ssd_chunk_scan_varlen_fwd_inplace_rows",
     "read_state_rows",
+    "ring_checkpoint_operands",
     "short_conv_ring",
     "verify_width_operand",
     "write_state_rows",

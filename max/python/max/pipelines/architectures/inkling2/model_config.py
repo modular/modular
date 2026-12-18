@@ -45,7 +45,7 @@ from max.pipelines.modeling.config_enums import SupportedEncoding
 from transformers import AutoConfig, PretrainedConfig
 from typing_extensions import Self
 
-from .state_cache import ConvStateLayout
+from .state_cache import CONV_CHECKPOINT_SLOTS, ConvStateLayout
 from .vision import Inkling2VisionConfig
 
 _MAX_IMAGE_PIXELS = 64 * 2**20
@@ -454,6 +454,7 @@ class Inkling2Config(ArchConfigWithKVCache, DeploymentConfig):
             ).regions(),
             devices=devices,
             data_parallel_degree=pipeline_config.model.data_parallel_degree,
+            checkpoint_slots=CONV_CHECKPOINT_SLOTS,
         )
         return MultiKVCacheParams.from_params(
             {**attention.children, STATE_CACHE_KEY: state}

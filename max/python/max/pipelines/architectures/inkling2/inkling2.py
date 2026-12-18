@@ -323,7 +323,9 @@ class Inkling2(Module[..., DecoderOutputs]):
             next(iter(kv_collections.values())).cache_lengths,
             tokens.shape[0],
         )
-        pools, slot_rows = self._conv_state(list(conv_state), mesh, replicated)
+        pools, slot_rows, checkpoint_tokens, checkpoint_rows = self._conv_state(
+            list(conv_state), mesh, replicated
+        )
         tau = as_replicated(
             log_scaling_tau(
                 positions,
@@ -388,6 +390,10 @@ class Inkling2(Module[..., DecoderOutputs]):
                         ring=pools[leaf],
                         rows=slot_rows[leaf],
                         layer_row=F.constant(row, DType.uint32, device=CPU()),
+                        checkpoint_tokens=checkpoint_tokens,
+                        checkpoint_rows=None
+                        if checkpoint_rows is None
+                        else checkpoint_rows[leaf],
                     )
                     for leaf, row in sites
                 )
@@ -441,16 +447,19 @@ class Inkling2(Module[..., DecoderOutputs]):
         per_device: list[RecurrentStateInputsPerDevice[TensorValue, Any]],
         mesh: DeviceMesh,
         replicated: DeviceMapping,
-    ) -> tuple[list[Tensor], list[Tensor]]:
+    ) -> tuple[list[Tensor], list[Tensor], Tensor | None, list[Tensor] | None]:
         """Builds one pool tensor and one slot table per conv-state leaf.
 
         The K and V pools hold each device's channels. The residual pools are
         full width on every device and hold that device's partial sums. The
-        slot tables are the same on every device.
+        slot tables are the same on every device, as are the in-forward
+        checkpoint tokens and each leaf's ``[num_layers, batch, C]``
+        checkpoint slots, returned when the cache declares them.
         """
         k_and_v = {ConvSite.K, ConvSite.V}
         pools = []
         rows = []
+        checkpoint_rows: list[Tensor] = []
         for index in range(len(per_device[0].leaves)):
             site = ConvSite(index % len(ConvSite))
             mapping = (
@@ -475,7 +484,33 @@ class Inkling2(Module[..., DecoderOutputs]):
                     replicated,
                 )
             )
-        return pools, rows
+            leaf_checkpoints = [
+                ids
+                for device in per_device
+                if (ids := device.leaves[index].checkpoint_row_ids) is not None
+            ]
+            if leaf_checkpoints:
+                assert len(leaf_checkpoints) == len(per_device)
+                checkpoint_rows.append(
+                    Tensor.from_shard_values(leaf_checkpoints, replicated)
+                )
+        if per_device[0].checkpoint_tokens is None:
+            assert not checkpoint_rows, (
+                "a leaf has checkpoint rows but the cache has no checkpoint tokens"
+            )
+            return pools, rows, None, None
+        assert len(checkpoint_rows) == len(pools), (
+            "every conv leaf checkpoints in the forward, or none does"
+        )
+        tokens = Tensor.from_shard_values(
+            [
+                device_tokens
+                for device in per_device
+                if (device_tokens := device.checkpoint_tokens) is not None
+            ],
+            replicated,
+        )
+        return pools, rows, tokens, checkpoint_rows
 
     def final_hidden(self, blocks: list[Tensor], h: Tensor) -> Tensor:
         """Returns the hidden state the LM head reads.

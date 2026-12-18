@@ -32,6 +32,11 @@ Past 8192 positions the queries and the relative states scale up by
   declares one coupled leaf per site and layer kind, eight in all; see
   [recurrent state](../recurrent-state.md#graph-input-layout). Under TP the K
   and V rings split by channel, and the residual rings stay full width.
+- In-forward checkpoints: every leaf is `written` at `G = 1`, `C = 2`, with and
+  without DSpark. `short_conv_ring` and the fused K/V prologue copy a row's ring
+  as of each requested token into its checkpoint page in the same launch, so the
+  engine never cuts a prompt's last forward at a page boundary
+  ([in-forward checkpoints](../recurrent-state.md#in-forward-checkpoints)).
 - Positions: the graph derives each ragged token's position from its row's
   offsets and the row's cached length, with no host position input.
 
