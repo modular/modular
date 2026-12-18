@@ -148,13 +148,15 @@ characters are limited:
 
 ### Fixtures
 
-The plugin provides three fixtures:
+The plugin provides four fixtures:
 
 - `client`: the one `EndpointClient` of the run. Every test and every
   fixture uses the same client.
 - `report`: takes the one result of the test.
 - `profile`: the parameters of the run's model profile, such as
   `profile.max_context_length`. A test reads them as inputs.
+- `rng`: a `random.Random` for the random inputs of the test. See
+  [Use random inputs](#use-random-inputs).
 
 You can write your own fixtures at any scope. They must be `async def` if
 they use the client.
@@ -277,6 +279,67 @@ async def test_tool_arguments_parse(client, report):
 The baseline is an interval on the fraction and not on a count, so it stays
 valid when you change the number of attempts.
 
+`attempts` in `attempts.py` writes the loop for you. It runs one attempt
+several times, one after the other, and counts the passes:
+
+```python
+from test_common.endpoint_behavior.attempts import attempts
+
+
+async def test_tool_arguments_parse(client, report):
+    async def attempt() -> bool:
+        response = await client.chat(
+            QUESTION, tools=[WEATHER_TOOL], tool_choice="required"
+        )
+        assert response.tool_calls, "no tool call in the response"
+        return arguments_parse(response)
+
+    tally = await attempts(ATTEMPTS, attempt)
+    report.number(tally.rate, tally.summary)
+```
+
+The following rules apply to an attempt:
+
+- It passes when it returns `True`. It fails when it returns `False` or
+  when an `assert` in it fails. Any other return value raises a
+  `TypeError`, so an attempt that forgets its `return` does not count as a
+  pass or as a failure.
+- An `assert` that fails in a function the attempt calls counts too. That
+  lets attempts share a check as a function. It also holds for an `assert`
+  of a library, which the loop cannot tell from one of yours.
+- An `EndpointError` is not a failed attempt. It leaves the loop, and the
+  test gets status `error`. A fault of the endpoint that passes before the
+  test ends would otherwise be recorded as a lower pass rate of the model.
+- Any other exception is not a failed attempt either. It leaves the loop as an
+  `AttemptError`, and the test gets status `error`. Such an exception is most
+  often a mistake in the test, and a pass rate of 0 from a test that observed
+  nothing would match a baseline of `"[0, 0]"` or `any`. The error of the row
+  names the attempt, and the `location` of the row is the line in the attempt
+  that raised:
+
+  ```text
+  test_common.endpoint_behavior.attempts.AttemptError: attempt 4 of 10 raised, after 3 of 3 passed: KeyError: 'arguments'
+  ```
+
+- So an attempt that can get output that it cannot read, such as arguments
+  that are not JSON, turns that into `False` or a failed `assert` itself.
+  Without that, one such response ends the test with status `error`.
+- `tally.summary` is the text for the message of the report: the counts,
+  and the first attempt in which an `assert` failed. An attempt that
+  returns `False` has no message, so an earlier attempt than the one in
+  the summary can have failed.
+- The message of an attempt is the first line of its exception, cut at 200
+  characters. pytest adds the values of a failed `assert` on further lines,
+  and a row is not the place for a response. The whole response is in
+  `client.exchanges`.
+- `tally.outcomes` holds each attempt, with `passed` and `message`.
+
+A summary looks like this:
+
+```text
+7 of 10. First exception, attempt 3: AssertionError: no tool call in the response
+```
+
 ### Parametrize with explicit ids
 
 Give each parameter an id when pytest's own id has characters that an id
@@ -333,6 +396,43 @@ async def test_over_length_request(client, profile, report):
 
 Do not use a parameter to decide whether the test runs or what is correct.
 A parameter is an input of the request.
+
+### Use random inputs
+
+A test that needs a random input takes it from the `rng` fixture, which is
+a `random.Random`. Do not call the functions of the `random` module, and do
+not make a generator of your own. A run with the seed of an earlier run then
+sends the same inputs.
+
+```python
+@behavior_test(
+    description="A limit on the output tokens is obeyed",
+    result=ResultType.VERDICT,
+    default=True,
+)
+async def test_output_token_limit_is_obeyed(client, rng, report):
+    limit = rng.randrange(1, 17)
+    response = await client.chat(QUESTION, max_tokens=limit)
+    usage = response.usage
+    assert usage is not None and usage.completion_tokens is not None
+    report.verdict(usage.completion_tokens <= limit, f"limit {limit}")
+```
+
+The verdict of this test does not depend on the text that the model
+samples, because every answer must obey the limit. A test whose result
+depends on that text reports a pass rate, with or without random inputs.
+See [Report a pass rate](#report-a-pass-rate).
+
+The generator comes from the seed of the run and the id of the test. So a
+test gets the same inputs when it runs alone, with other tests or in
+another order. `--seed` gives the seed. A run without the flag picks one,
+writes it to the run record and prints it in the summary.
+
+The seed fixes the inputs of the tests and not the answers of the model. A
+test that wants the endpoint to sample with a seed sends one in its request.
+
+`rng` belongs to one test. A fixture with a wider scope, such as one that
+sends a request for a whole class, cannot take it.
 
 ## Model profiles
 
@@ -470,10 +570,14 @@ plugin lists every problem in one message.
 - A profile file that breaks one of the rules in
   [Model profiles](#model-profiles), or a `--profile` name that no file has.
 
-Each of these gives the test status `error`, and the run fails:
+Each of these gives the test status `error`, and the run fails. The `error`
+of the row is the first line of the reason, cut at 200 characters, because
+a reason can hold a text of the endpoint or of an exception. pytest's output
+has the whole reason.
 
 - An uncaught exception, in the test or in a fixture. A failed `assert` is
-  one.
+  one. The `location` of the row is the line of the test's file, and the
+  whole traceback is in pytest's output.
 - `pytest.skip()` or `pytest.xfail()` inside the test, or an xfail marker.
   A skip would remove the test's row. Every test runs on every model, and
   the baseline says what to expect where a model lacks a feature.
@@ -522,6 +626,7 @@ The following table lists the plugin's flags.
 | `--max-context-length N`  | The parameter of that name, without a profile                   | Required if a test of the run takes `profile` |
 | `--max-output-tokens N`   | The parameter of that name, without a profile                   | Required if a test of the run takes `profile` |
 | `--tests ID_OR_GROUP`     | Run only this test id or group. Repeat the flag for more.       | Every test                                    |
+| `--seed N`                | The seed of the random inputs from `rng`, from 0 to 4294967295  | The run picks one and records it              |
 | `--results-file PATH`     | Where to write the results                                      | `endpoint_behavior_results.jsonl`             |
 | `--recovery-wait SECONDS` | How long to wait for the endpoint after a failed health check   | 60                                            |
 
@@ -594,6 +699,8 @@ explanation are these:
 - `parameters`: the parameters of the profile. In a run without a profile
   these are the values of the flags, with `null` for a flag that was not
   given.
+- `seed`: the seed of the random inputs. Give it to `--seed` to send the
+  same inputs again.
 - `selection`: the names given to `--tests`.
 - `arguments`: the files and node ids that pytest was given, relative to
   pytest's root directory.
@@ -621,8 +728,9 @@ The following table lists the fields of a `result` line.
 | `unit`        | The unit of a number, if the test gave one                                                                                        |
 | `message`     | The note that the test gave with its result                                                                                       |
 | `status`      | `ok`, `error` or `not_run`                                                                                                        |
-| `error`       | Why a test with status `error` failed                                                                                             |
+| `error`       | Why a test with status `error` failed: the first line of the reason, cut at 200 characters                                        |
 | `phase`       | Where it failed: `setup`, `call`, `teardown` or `health_check`                                                                    |
+| `location`    | For an exception, the last line of the test's file that it passed, as `file:line`. `null` if it passed none.                      |
 | `outcome`     | `match`, `mismatch`, `error`, `pending`, `overdue` or `not_run`                                                                   |
 | `direction`   | `below` or `above` for a number outside its interval                                                                              |
 | `baseline`    | The baseline that judged the result, as it was written. `pending` for a pending result, and `null` for a test without a baseline. |
@@ -844,9 +952,10 @@ full reference.
 ## Change the framework
 
 The plugin's own tests are in `test_plugin.py`, the gate's are in
-`test_gate.py`, the tests for profile files are in `test_profiles.py`, and
-the tests for the presubmit check are in `test_consistency.py`. Run them all
-with this command:
+`test_gate.py`, the tests for profile files are in `test_profiles.py`, the
+tests for the presubmit check are in `test_consistency.py`, and the tests
+for the repeat loop are in `test_attempts.py`. Run them all with this
+command:
 
 ```bash
 ./bazelw test //max/tests/integration/test_common/endpoint_behavior:all
@@ -901,7 +1010,7 @@ Do not rely on these. Each one is planned and has no code:
   file is in the repository yet.
 - A command that adds rows to profile files and writes observed values into
   them. Until then, edit a profile file by hand.
-- A seed for random inputs, and a helper for repeat loops.
+- A random generator for a fixture with a wider scope than one test.
 - Tags on a group.
 - A rule for `pytest.mark.skip` and `pytest.mark.skipif`. Today such a test
   gets status `error`.

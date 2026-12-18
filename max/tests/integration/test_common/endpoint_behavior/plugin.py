@@ -31,6 +31,10 @@ The API key, if the endpoint needs one, comes from the environment variable
 model name, the parameters that tests read and the baseline of each test.
 A run without a profile takes ``--model`` and is judged against the
 defaults in the markers.
+
+``--seed`` gives the seed of the random inputs. A test takes them from the
+``rng`` fixture. A run without the flag picks a seed, and the run record
+holds it, so a later run can repeat the inputs.
 """
 
 from __future__ import annotations
@@ -41,7 +45,9 @@ import dataclasses
 import inspect
 import io
 import os
+import random
 import re
+import traceback
 from collections import Counter
 from collections.abc import AsyncIterator, Generator, Sequence
 from dataclasses import dataclass, field
@@ -92,6 +98,7 @@ from test_common.endpoint_behavior.results import (
     ResultRow,
     ResultsWriter,
     RunRecord,
+    first_line,
 )
 from test_common.endpoint_client.client import EndpointClient
 
@@ -99,6 +106,10 @@ API_KEY_ENV = "ENDPOINT_API_KEY"
 
 # pytest uses 0 to 5 for its own exit codes.
 EXIT_INCOMPLETE = 10
+
+# A seed is small enough to type again, and it fits a signed 64-bit column
+# and a JSON number in every reader.
+_SEED_LIMIT = 2**32
 
 _RESULTS_FILE = "endpoint_behavior_results.jsonl"
 _LOOP_SETTINGS = (
@@ -218,18 +229,29 @@ class _TestState:
     unit: str | None = None
     message: str = ""
     error: str | None = None
+    # The reason as it was given, for pytest's output.
+    whole_error: str | None = None
     phase: str | None = None
+    location: str | None = None
     duration_s: float | None = None
     position: int | None = None
     # Whether pytest's output already shows this test as failed.
     shown: bool = False
     health_checked: bool = False
 
-    def fail(self, phase: str, reason: str) -> None:
-        """Gives the test status ``error``. The first reason stays."""
+    def fail(
+        self, phase: str, reason: str, location: str | None = None
+    ) -> None:
+        """Gives the test status ``error``. The first reason stays.
+
+        The row gets the first line of the reason, cut at the limit of a
+        row. A reason can hold a text of the endpoint or of an exception.
+        """
         if self.error is None:
-            self.error = reason
+            self.error = first_line(reason)
+            self.whole_error = reason
             self.phase = phase
+            self.location = location
 
     def row(self, status: Status, today: date) -> ResultRow:
         value = self.value if status is Status.OK else None
@@ -252,6 +274,7 @@ class _TestState:
             status=status,
             error=self.error,
             phase=self.phase,
+            location=self.location,
             outcome=judgement.outcome,
             direction=judgement.direction,
             baseline=None if baseline is None else baseline.written,
@@ -276,6 +299,7 @@ class _Settings:
     recorded: dict[str, object]
     # One date for the whole run, so that no result goes overdue partway.
     today: date
+    seed: int
 
 
 class _Run:
@@ -337,6 +361,7 @@ class _Run:
                 model=settings.model,
                 profile=settings.profile.name if settings.profile else None,
                 parameters=settings.recorded,
+                seed=settings.seed,
                 selection=tuple(option.endpoint_tests),
                 arguments=tuple(
                     _portable(argument, config) for argument in config.args
@@ -497,6 +522,17 @@ def pytest_addoption(parser: pytest.Parser) -> None:
             "Run only this test id or this group. The id of a parametrized"
             " test without its parameter names every parameter. Repeat the"
             " flag for more."
+        ),
+    )
+    options.addoption(
+        "--seed",
+        dest="endpoint_seed",
+        type=int,
+        default=None,
+        help=(
+            "The seed of the random inputs that tests take from the rng"
+            f" fixture, from 0 to {_SEED_LIMIT - 1}. Without it, the run"
+            " picks one and records it."
         ),
     )
     options.addoption(
@@ -672,6 +708,13 @@ def _read_settings(
     """Reads the endpoint and the profile from the flags of the run."""
     option = config.option
     today = datetime.now(timezone.utc).date()
+    seed = option.endpoint_seed
+    if seed is None:
+        seed = random.SystemRandom().randrange(_SEED_LIMIT)
+    elif not 0 <= seed < _SEED_LIMIT:
+        raise pytest.UsageError(
+            f"--seed is {seed} and not from 0 to {_SEED_LIMIT - 1}."
+        )
     if not option.endpoint_url:
         raise pytest.UsageError(
             "--url is required to run endpoint behavior tests."
@@ -707,6 +750,7 @@ def _read_settings(
             parameters=profile.parameters,
             recorded=dataclasses.asdict(profile.parameters),
             today=today,
+            seed=seed,
         )
 
     model = flags["model"]
@@ -740,6 +784,7 @@ def _read_settings(
         parameters=None if missing else make_parameters(flags),
         recorded=flags,
         today=today,
+        seed=seed,
     )
 
 
@@ -963,7 +1008,38 @@ def _show(state: _TestState, report: pytest.TestReport, text: str) -> None:
         state.shown = True
 
 
+def _location(item: pytest.Item, error: BaseException) -> str | None:
+    """Finds the last line of the test's file that an exception passed.
+
+    The cause of an exception comes first, because it is nearer to the
+    mistake. An exception that never passed the file, such as one from a
+    fixture in another file, has no location.
+    """
+    test_file = os.path.realpath(item.path)
+    chain = [error]
+    while (cause := chain[-1].__cause__) is not None and cause not in chain:
+        chain.append(cause)
+    for one in reversed(chain):
+        lines = [
+            line
+            for frame, line in traceback.walk_tb(one.__traceback__)
+            if os.path.realpath(frame.f_code.co_filename) == test_file
+        ]
+        if lines:
+            return f"{_shown_path(item)}:{lines[-1]}"
+    return None
+
+
+def _shown_path(item: pytest.Item) -> str:
+    """Gives the test's file as a run on another machine also names it."""
+    try:
+        return item.path.relative_to(item.config.rootpath).as_posix()
+    except ValueError:
+        return item.path.name
+
+
 def _read_report(
+    item: pytest.Item,
     state: _TestState,
     report: pytest.TestReport,
     call: pytest.CallInfo[None],
@@ -978,17 +1054,22 @@ def _read_report(
     elif report.failed:
         # pytest fails a test without an exception when it passes with a
         # strict xfail marker.
-        state.fail(
-            phase,
-            call.excinfo.exconly()
-            if call.excinfo is not None
-            else report.longreprtext or "pytest marked the test as failed",
-        )
+        if call.excinfo is not None:
+            state.fail(
+                phase,
+                call.excinfo.exconly(),
+                _location(item, call.excinfo.value),
+            )
+        else:
+            state.fail(
+                phase,
+                report.longreprtext or "pytest marked the test as failed",
+            )
     elif phase == "call":
         _take_value(state)
 
-    if state.error is not None:
-        _show(state, report, state.error)
+    if state.whole_error is not None:
+        _show(state, report, state.whole_error)
     elif phase == "call":
         baseline = state.baseline
         assert baseline is not None
@@ -1029,7 +1110,7 @@ def pytest_runtest_makereport(
 
     phase = report.when or "call"
     try:
-        _read_report(state, report, call, phase, run.today)
+        _read_report(item, state, report, call, phase, run.today)
         if phase == "teardown":
             run.record(state)
     except Exception as error:
@@ -1038,7 +1119,7 @@ def pytest_runtest_makereport(
         # that a test supplies.
         state.fail(phase, f"the endpoint behavior plugin failed: {error!r}")
         state.unit, state.message = None, ""
-        _show(state, report, str(state.error))
+        _show(state, report, str(state.whole_error))
         if phase == "teardown":
             run.record(state)
     return report
@@ -1081,6 +1162,7 @@ def pytest_terminal_summary(
         if profile is not None
         else "profile: none, so each result was judged against its default"
     )
+    terminalreporter.line(f"seed: {config.stash[_SETTINGS].seed}")
     terminalreporter.line(f"conclusion: {run.conclusion.value} ({counts})")
     if run.rows_without_test:
         terminalreporter.line(
@@ -1136,6 +1218,19 @@ def profile(request: pytest.FixtureRequest) -> Parameters:
             pytrace=False,
         )
     return parameters
+
+
+@pytest.fixture
+def rng(request: pytest.FixtureRequest) -> random.Random:
+    """A random generator for the inputs of this test.
+
+    It comes from the seed of the run and the id of the test. So a test
+    gets the same inputs when it runs alone or in another order, and
+    ``--seed`` with the seed of an earlier run repeats them.
+    """
+    seed = request.config.stash[_SETTINGS].seed
+    test_id = request.node.stash[_STATE].spec.test_id
+    return random.Random(f"{seed}:{test_id}")
 
 
 @pytest.fixture
