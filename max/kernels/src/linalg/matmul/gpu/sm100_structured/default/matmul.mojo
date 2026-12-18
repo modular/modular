@@ -1088,7 +1088,9 @@ struct _SplitKContext(ImplicitlyCopyable, Movable):
     """The context's slot in each kernel's counter global, or -1."""
 
 
-def _splitk_context(ctx: DeviceContext) raises -> _SplitKContext:
+def _splitk_context(
+    ctx: DeviceContext, with_workspace: Bool = True
+) raises -> _SplitKContext:
     """Returns the context's parallel split-K state, creating it on first use.
 
     Each device context launches on its own stream, so each takes its own
@@ -1101,6 +1103,8 @@ def _splitk_context(ctx: DeviceContext) raises -> _SplitKContext:
 
     Args:
         ctx: The device context.
+        with_workspace: Whether to create the persistent workspace. A caller
+            that keeps its partials in a kernel global needs only the slot.
 
     Returns:
         The state; it lives as long as the process.
@@ -1113,7 +1117,13 @@ def _splitk_context(ctx: DeviceContext) raises -> _SplitKContext:
     )
     var cached = _get_global_or_null(key)
     if case .some(ptr) = cached:
-        return ptr.unsafe_bitcast[_SplitKContext]()[]
+        var state = ptr.unsafe_bitcast[_SplitKContext]()
+        if with_workspace and state[].slot >= 0 and not state[].workspace:
+            var buf = ctx.enqueue_create_buffer[DType.uint8](
+                _SPLITK_WORKSPACE_BYTES
+            )
+            state[].workspace = buf.take_ptr()
+        return state[]
     var slot = -1
     var device = ctx.device().id
     if device < _SPLITK_MAX_DEVICES:
@@ -1124,7 +1134,7 @@ def _splitk_context(ctx: DeviceContext) raises -> _SplitKContext:
         if taken < SPLITK_COUNTER_SLOTS:
             slot = taken
     var workspace = Optional[Pointer[UInt8, MutUntrackedOrigin]]()
-    if slot >= 0:
+    if slot >= 0 and with_workspace:
         var buf = ctx.enqueue_create_buffer[DType.uint8](
             _SPLITK_WORKSPACE_BYTES
         )

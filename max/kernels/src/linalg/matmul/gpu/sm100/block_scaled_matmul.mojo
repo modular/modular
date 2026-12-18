@@ -17,7 +17,7 @@ from std.math import align_up, ceildiv
 from std.math.uutils import umod, ufloordiv
 from std.sys import size_of
 
-from max.gpu import WARP_SIZE
+from max.gpu import WARP_SIZE, block_idx, grid_dim, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.primitives.cluster import (
     block_rank_in_cluster,
@@ -27,7 +27,7 @@ from max.gpu.primitives.cluster import (
     cluster_arrive_relaxed,
     cluster_sync,
 )
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceBuffer, DeviceContext
 from max.gpu.host.nvidia import GridBlockAttributeLaunchConfig
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.host.info import B200
@@ -78,6 +78,17 @@ from linalg.matmul.gpu.sm100_structured.structured_kernels.output_writer import 
 from linalg.matmul.gpu.sm100_structured.structured_kernels.tile_pipeline import (
     OutputStage,
 )
+from linalg.matmul.gpu.sm100_structured.structured_kernels.tile_scheduler_splitk import (
+    SPLITK_COUNTER_SLOTS,
+    SPLITK_COUNTER_STRIDE,
+    SPLITK_SLOT_WORDS,
+    SPLITK_TILE_COUNTERS,
+    SplitKTileCounters,
+    TileScheduler as SplitKTileScheduler,
+    splitk_k_tiles_per_split,
+    splitk_partials,
+    splitk_tile_counters,
+)
 
 from std.utils.coord import Coord
 from std.utils.index import Index
@@ -112,6 +123,9 @@ from linalg.fp4_utils import (
 )
 from .matmul import (
     WarpRole,
+)
+from linalg.matmul.gpu.sm100_structured.default.matmul import (
+    _splitk_context,
 )
 from linalg.matmul.gpu.sm100.block_scaled_matmul_small_bn import (
     _blackwell_block_scaled_matmul_small_bn_impl,
@@ -969,10 +983,24 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
     mnk: StaticTuple[UInt32, 3],
     workspace: Span[UInt64, MutUntrackedOrigin],
     alpha: Float32,
+    c_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
+    c_row_stride: UInt32,
+    counter_slot: Int32,
+    splitk_scratch: MutPointer[Scalar[DType.float32], MutUntrackedOrigin],
+    splitk_scratch_counters: MutPointer[UInt32, MutUntrackedOrigin],
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
 ):
     """Implements the warp-specialized block-scaled matmul kernel for SM100 GPUs using TMA for global-to-shared loads and UMMA for tensor core MMA.
+
+    With `config.num_split_k > 1` the grid's z extent indexes K splits instead
+    of the batch. The splits of a tile exchange fp32 partials through
+    the kernel's fp32 partials (a device global, one slice per `counter_slot`)
+    and sum them in the epilogue, which stores C through `c_ptr`. A negative
+    `counter_slot` means the context has no slot: the partials and the
+    zero-initialized tile counters are then the per-call `splitk_scratch` and
+    `splitk_scratch_counters`. Otherwise `c_ptr`, `c_row_stride`,
+    `counter_slot` and the scratch pointers are unused.
     """
     comptime assert transpose_b, "only support k-major B"
 
@@ -1303,7 +1331,24 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
     var peer_mask = 1 << Int(block_rank_in_cluster() + 1)
     var mma_complete_mask = self_mask | peer_mask
 
+    comptime batched = config.num_split_k == 1
+    comptime assert batched or (
+        config.num_clc_pipeline_stages == 0
+        and config.AB_swapped
+        and not has_epilogue_fn
+        and not has_compute_fn
+    ), "split-K needs a single wave, swapped A and B, and no fused epilogue"
     var num_iters: UInt32 = ceildiv(mnk[2], UInt32(BK))
+    # A split covers a whole number of K groups; the last may be shorter.
+    var k_iter0 = UInt32(0)
+    comptime if not batched:
+        var iters_per_split = UInt32(
+            splitk_k_tiles_per_split(
+                Int(num_iters), config.num_split_k, config.k_group_size
+            )
+        )
+        k_iter0 = UInt32(block_idx.z) * iters_per_split
+        num_iters = min(iters_per_split, num_iters - k_iter0)
 
     comptime MatmulProfilerType = MatmulProfileWarp[
         _, max_profiled_tiles_per_SM
@@ -1331,7 +1376,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                 var pf_work_coord = (
                     Int(work_info.m),
                     Int(work_info.n),
-                    Int(work_info.k_start),
+                    Int(work_info.k_start) if batched else 0,
                 )
 
                 # Phase 1: prefetch weight K-groups before PDL wait. The
@@ -1369,7 +1414,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                             load_mma_pipeline.producer_mbar(
                                 prefetch_stages[pf]
                             ),
-                            UInt32(pf * config.k_group_size),
+                            k_iter0 + UInt32(pf * config.k_group_size),
                             elect_one_cta,
                         )
                         load_mma_pipeline.producer_step()
@@ -1407,7 +1452,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                             load_mma_pipeline.producer_mbar(
                                 prefetch_stages[pf]
                             ),
-                            UInt32(pf * config.k_group_size),
+                            k_iter0 + UInt32(pf * config.k_group_size),
                         )
 
                 first_tile_pf_done = min(
@@ -1459,11 +1504,11 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                         (
                             Int(work_info.m),
                             Int(work_info.n),
-                            Int(work_info.k_start),
+                            Int(work_info.k_start) if batched else 0,
                         ),
                         a_multicast_mask,
                         b_multicast_mask,
-                        i * UInt32(config.k_group_size),
+                        k_iter0 + i * UInt32(config.k_group_size),
                         elect_one_cta,
                     )
                     load_mma_pipeline.producer_step()
@@ -1641,7 +1686,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
         # after that wait do not keep their read-only loads below it (see
         # `wait_on_dependent_grids`).
         comptime if pdl_level > PDLLevel.OFF and (
-            has_epilogue_fn or has_compute_fn
+            has_epilogue_fn or has_compute_fn or not batched
         ):
             wait_on_dependent_grids()
         named_barrier[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
@@ -1666,7 +1711,83 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
                 # TileWriter handles: TMEM load -> alpha scale -> SMEM write
                 # -> TMA store -> arrive_consumer()
-                comptime if has_epilogue_fn:
+                comptime if not batched:
+                    # Each split parks its fp32 partial, then every split sums
+                    # its slice of the tile over all splits and stores C.
+                    comptime SplitKReduce = SplitKTileScheduler[
+                        0,
+                        (BM, MMA_N, BK),
+                        config.cluster_shape,
+                        num_split_k=config.num_split_k,
+                    ]
+                    var tile = Int(
+                        work_info.m * UInt32(grid_dim.y) + work_info.n
+                    )
+                    var split = Int(block_idx.z)
+                    # Accumulator columns are output rows (swapped A and B);
+                    # those past M hold no data and skip the exchange.
+                    var valid_cols = min(
+                        MMA_N, max(0, Int(mnk[0]) - Int(work_info.n) * MMA_N)
+                    )
+                    # One partial tile per resident CTA, for each counter slot.
+                    comptime assert (
+                        MMA_N <= 64
+                    ), "the split-K partials are sized for MMA_N <= 64"
+                    comptime slot_words = B200.gpu_info().sm_count * BM * 64
+                    var tile_counters: SplitKTileCounters
+                    var splitk_workspace: MutPointer[
+                        Scalar[DType.float32], MutAnyOrigin
+                    ]
+                    if counter_slot >= 0:
+                        tile_counters = splitk_tile_counters().unsafe_offset(
+                            Int(counter_slot) * SPLITK_SLOT_WORDS
+                        )
+                        splitk_workspace = rebind[
+                            MutPointer[Scalar[DType.float32], MutAnyOrigin]
+                        ](
+                            splitk_partials[SPLITK_COUNTER_SLOTS * slot_words]()
+                            .unsafe_offset(Int(counter_slot) * slot_words)
+                            .unsafe_address_space_cast[AddressSpace.generic]()
+                        )
+                    else:
+                        tile_counters = (
+                            splitk_scratch_counters.unsafe_address_space_cast[
+                                AddressSpace.global
+                            ]()
+                        )
+                        splitk_workspace = rebind[
+                            MutPointer[Scalar[DType.float32], MutAnyOrigin]
+                        ](splitk_scratch)
+                    SplitKReduce.store_partial_slot_at(
+                        output_stage.tmem.address(),
+                        splitk_workspace,
+                        Int(thread_idx.x),
+                        tile,
+                        split,
+                        valid_cols,
+                    )
+                    output_stage.pipeline.arrive_consumer[config.cta_group](
+                        output_stage.index
+                    )
+                    SplitKReduce.reduce_slice_at[
+                        transpose_c=config.AB_swapped,
+                        pieces_per_batch=max(1, 96 // (4 * config.num_split_k)),
+                        monotonic_counters=True,
+                    ](
+                        splitk_workspace,
+                        tile_counters,
+                        c_ptr,
+                        Int(c_row_stride),
+                        Int(thread_idx.x),
+                        tile,
+                        split,
+                        Int(work_info.m),
+                        Int(work_info.n),
+                        (mnk[0], mnk[1]),
+                        alpha,
+                        valid_cols,
+                    )
+                elif has_epilogue_fn:
                     tile_writer.write_batched(
                         c_tiles,
                         output_stage,
@@ -1825,6 +1946,16 @@ def _create_tma_and_launch[
     comptime assert (
         ceildiv(K, BK) % config.k_group_size == 0
     ), "K iterations must be a multiple of k_group_size"
+
+    # A split that starts at or past the last K tile would wrap its iteration
+    # count and read beyond K.
+    comptime total_k_tiles = ceildiv(K, BK)
+    comptime assert (config.num_split_k - 1) * splitk_k_tiles_per_split(
+        total_k_tiles, config.num_split_k, config.k_group_size
+    ) < total_k_tiles, (
+        "num_split_k leaves an empty split for this K and k_group_size;"
+        " lower num_split_k"
+    )
 
     comptime assert K % 16 == 0, String(
         t"Due to TMA limitations, K must be a multiple of 16 elements but "
@@ -2044,11 +2175,11 @@ def _create_tma_and_launch[
         has_compute_fn=has_compute_fn,
     ]
 
-    # Grid and block dimensions
+    # Grid and block dimensions. The z extent is the batch, or the K splits.
     var grid_dim = (
         align_up(ceildiv(M_maybe_swapped, BM), cluster_shape[0]),
         align_up(ceildiv(N_maybe_swapped, MMA_N), cluster_shape[1]),
-        B,
+        B if config.num_split_k == 1 else config.num_split_k,
     )
 
     var cluster_dim = StaticTuple[Int32, 3](
@@ -2074,6 +2205,63 @@ def _create_tma_and_launch[
     else:
         workspace = {}
 
+    # Split-K state: the context's counter slot (see `_splitk_context`) or, for
+    # a context past the last slot, per-call partials and counters cleared in
+    # stream order. Unused, and left empty, without split-K.
+    var counter_slot = Int32(-1)
+    var scratch = Optional[DeviceBuffer[DType.float32]]()
+    var scratch_counters = Optional[DeviceBuffer[DType.uint32]]()
+    # Placeholders that the kernel does not read unless the slot is negative.
+    var scratch_ptr = rebind[
+        MutPointer[Scalar[DType.float32], MutUntrackedOrigin]
+    ](c_3d.unsafe_ptr())
+    var scratch_counters_ptr = rebind[MutPointer[UInt32, MutUntrackedOrigin]](
+        c_3d.unsafe_ptr()
+    )
+    comptime if config.num_split_k > 1:
+        if B != 1:
+            raise Error("split-K does not support a batched matmul")
+        var ctas = grid_dim[0] * grid_dim[1] * grid_dim[2]
+        # The partials global holds one tile per CTA of a B200.
+        var resident = min(
+            ctx.device().multiprocessor_count(), B200.gpu_info().sm_count
+        )
+        if ctas > resident:
+            raise Error(
+                "split-K needs every CTA resident: grid of ",
+                ctas,
+                " CTAs on ",
+                resident,
+                " SMs",
+            )
+        var tiles = grid_dim[0] * grid_dim[1]
+        if tiles > SPLITK_TILE_COUNTERS:
+            raise Error(
+                "split-K has ",
+                SPLITK_TILE_COUNTERS,
+                " tile counters; the grid has ",
+                tiles,
+                " tiles",
+            )
+        var state = _splitk_context(ctx, with_workspace=False)
+        counter_slot = Int32(state.slot)
+        if state.slot < 0:
+            var partials = ctx.enqueue_create_buffer[DType.float32](
+                ctas * BM * MMA_N
+            )
+            var counters = ctx.enqueue_create_buffer[DType.uint32](
+                tiles * SPLITK_COUNTER_STRIDE
+            )
+            ctx.enqueue_memset(counters, 0)
+            scratch_ptr = rebind[
+                MutPointer[Scalar[DType.float32], MutUntrackedOrigin]
+            ](partials.unsafe_ptr())
+            scratch_counters_ptr = rebind[
+                MutPointer[UInt32, MutUntrackedOrigin]
+            ](counters.unsafe_ptr())
+            scratch = partials^
+            scratch_counters = counters^
+
     # Launch kernel
     ctx.enqueue_function[kernel](
         a_tma_op,
@@ -2085,6 +2273,11 @@ def _create_tma_and_launch[
         mnk,
         workspace,
         alpha,
+        rebind[MutPointer[Scalar[c_type], MutAnyOrigin]](c_3d.unsafe_ptr()),
+        UInt32(c_3d.dynamic_stride(1)),
+        counter_slot,
+        scratch_ptr,
+        scratch_counters_ptr,
         execution_config=GridBlockAttributeLaunchConfig(
             grid_dim=grid_dim,
             # 1 TMA, 1 MMA, 1 Scheduler, 4 EPILOGUE warps
@@ -2102,6 +2295,9 @@ def _create_tma_and_launch[
         MatmulWarpSpecializationWorkSpaceManager[
             max_profiled_tiles
         ].dump_workspace_as_csv(ctx, workspace, "profile")
+
+    _ = scratch^
+    _ = scratch_counters^
 
 
 def _blackwell_block_scaled_matmul_tma_umma_warp_specialized[
@@ -2186,7 +2382,9 @@ def _blackwell_block_scaled_matmul_tma_umma_warp_specialized[
         2,
     ), "Only support cta_group == 1 or 2"
 
-    comptime assert config.num_split_k == 1, "Only support split_k == 1"
+    comptime assert (
+        config.num_split_k == 1 or not config.is_small_bn
+    ), "split-K is implemented in the main block-scaled kernel only"
     comptime assert (
         config.l2_prefetch_k_groups == 0
     ), "the L2 weight prefetch is implemented in the small-BN kernel only"

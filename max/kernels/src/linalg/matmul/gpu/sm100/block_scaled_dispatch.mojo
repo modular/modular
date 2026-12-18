@@ -376,7 +376,12 @@ def _heuristic_and_outliers_dispatch_impl[
                 num_accum_pipeline_stages=tuning_config.num_accum_pipeline_stages,
                 num_clc_pipeline_stages=tuning_config.num_clc_pipeline_stages,
                 k_group_size=tuning_config.k_group_size,
-                num_split_k=tuning_config.num_split_k,
+                # A fused closure needs the tile's output in the epilogue, so
+                # the split-K sum cannot feed it.
+                num_split_k=(
+                    1 if has_epilogue_fn
+                    or has_compute_fn else tuning_config.num_split_k
+                ),
                 num_pipeline_stages=Optional(
                     tuning_config.num_pipeline_stages
                 ) if tuning_config.num_pipeline_stages

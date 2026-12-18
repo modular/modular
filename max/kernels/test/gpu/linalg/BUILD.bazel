@@ -412,6 +412,7 @@ _B200_TESTS = [
     "test_matmul_sm100_block_scaled_mxfp8_small_bn.mojo",
     "test_matmul_sm100_block_scaled_mxfp8_small_bn_2sm.mojo",
     "test_block_scaled_matmul_mxfp8_dispatch.mojo",
+    "test_block_scaled_matmul_splitk_graph.mojo",
     "test_block_scaled_matmul_block_diagonal.mojo",
     "test_matmul_sm100_block_scaled_fp4_small_bn.mojo",
     "test_matmul_sm100_block_scaled_fp4_small_bn_2sm.mojo",
