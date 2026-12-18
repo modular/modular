@@ -10,7 +10,7 @@
 // CHECK-SAME:  [[CTX:[a-z_0-9]+]]: {{[^,]*}}DeviceContext) raises:
 // CHECK:       var [[OUT:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32, 2, True, extensibility.IO.Output
 // CHECK:       var [[VIEW:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_create_broadcast[
-// CHECK-NEXT:  builtin_primitives.primitives.view_copy_impl[_trace_name = "mo.broadcast_to"]([[OUT]], [[VIEW]], [[CTX]])
+// CHECK:       builtin_primitives.primitives.view_copy_impl[_trace_name = "mo.broadcast_to"]([[OUT]], [[VIEW]], [[CTX]])
 
 mogg.func @copy_broadcast private (%pi: !mogg.pointer, %po: !mogg.pointer, %ctx: !mogg.context) attributes {abi = #mogg.abi<MOGG>, constantResources = [], device = "gpu", fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"mo.broadcast_to">>} {
   %s_in = mogg.shape.create() <shape = #mosh<ape[8]> : !mosh.ape>

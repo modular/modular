@@ -10,17 +10,18 @@
 // The loop is flattened (`map-flatten-shapes`): each capture is read through a
 // collapse view of the merged shape.
 // CHECK:   var [[V0:.*]] = {{.*}}mogg_tensor_create_collapse[{{.*}}]([[MTS0]])
+// CHECK:   comptime [[SPEC0:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[{{.*}}type_of([[V0]]).RuntimeLayout]({{.*}})
 // CHECK:   var [[V1:.*]] = {{.*}}mogg_tensor_create_collapse[{{.*}}]([[MTS1]])
+// CHECK:   comptime [[SPEC1:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[{{.*}}type_of([[V1]]).RuntimeLayout]({{.*}})
 // CHECK:   var [[V2:.*]] = {{.*}}mogg_tensor_create_collapse[{{.*}}]([[MTS2]])
+// CHECK:   comptime [[SPEC2:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[{{.*}}type_of([[V2]]).RuntimeLayout]({{.*}})
 // CHECK:   var [[SHAPE:.*]] = layout.Coord(layout.Idx[4])
-// Each capture is projected to a tile plus its comptime StaticTensorSpec, which
-// carries the alignment, and accessed through the tile simd load/store.
+// Each capture is projected to a tile and accessed through the tile simd
+// load/store, with the alignment from the comptime StaticTensorSpec its view
+// recorded.
 // CHECK:   var [[TILE0:.*]] = [[V0]].to_tile_tensor()
-// CHECK:   comptime [[SPEC0:.*]] = [[V0]].static_spec
 // CHECK:   var [[TILE1:.*]] = [[V1]].to_tile_tensor()
-// CHECK:   comptime [[SPEC1:.*]] = [[V1]].static_spec
 // CHECK:   var [[TILE2:.*]] = [[V2]].to_tile_tensor()
-// CHECK:   comptime [[SPEC2:.*]] = [[V2]].static_spec
 // CHECK:   def [[LAMBDA:lambda_____[0-9]+]][width : Int, element_alignment : Int = 1](idx: layout.Coord) {var}:
 // CHECK:     var [[XV:.*]] = {{.*}}simd_load_from_tile[alignment = [[SPEC0]].alignment, simd_width = width, element_alignment = element_alignment]([[TILE0]], {{.*}})
 // CHECK:     var [[YV:.*]] = {{.*}}simd_load_from_tile[alignment = [[SPEC1]].alignment, simd_width = width, element_alignment = element_alignment]([[TILE1]], {{.*}})

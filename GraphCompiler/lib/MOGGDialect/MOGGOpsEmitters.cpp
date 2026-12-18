@@ -437,6 +437,37 @@ LogicalResult ShapeCreateOp::emitMojo(EmitMojoState &state) {
   return success();
 }
 
+// Records the comptime `StaticTensorSpec` of `tensor`: the layout of its tile
+// and `alignment`. A comptime alias in the enclosing scope, so closures and
+// functor instantiations can name it. The emitted assert checks the alignment
+// against the one the slice carries.
+static void recordTensorSpec(EmitMojoState &state, Value tensor,
+                             const MojoValue &dtype,
+                             const MojoValue &alignment) {
+  ManagedTensorSliceRef slice(state.getMojoValueFor(tensor));
+  MojoValue layout = slice.layoutType();
+  MojoValue spec = state.file->comptime(
+      kStructStaticTensorSpec[{dtype, layout.get(kParameterRank), layout}](
+          {alignment, kStructAddressSpace.get(kEnumAddressSpaceGeneric)}));
+  // TODO(GEX-4217): Delete this assert when generated tensors stop being
+  // `ManagedTensorSlice` values, as the slice's alignment goes with them.
+  state.file->verbatim(
+      llvm::formatv("comptime assert {0} == {1}, "
+                    "\"tracked spec differs from the slice's static spec\"",
+                    spec.get(kParameterAlignment).text,
+                    kFnTypeOf({slice.value}).get(kParameterAlignment).text)
+          .str());
+  state.setTensorSpecFor(tensor, spec);
+}
+
+// Records the spec of a view that keeps the dtype and alignment of the tensor
+// it views, whose spec is `inputSpec`.
+static void recordViewSpec(EmitMojoState &state, Value view,
+                           const MojoValue &inputSpec) {
+  recordTensorSpec(state, view, inputSpec.get(kParameterDType),
+                   inputSpec.get(kParameterAlignment));
+}
+
 LogicalResult TensorCreateOp::emitMojo(EmitMojoState &state) {
   // The rank comes from the op's own static shape attr; the opaque
   // `!mogg.shape` handle carries no attributes of its own.
@@ -473,6 +504,7 @@ LogicalResult TensorCreateOp::emitMojo(EmitMojoState &state) {
           {OpaquePointerRef(state.getMojoValueFor(getPtr()))
                .bitcast(kComptimeDTypeNoneType)(),
            layoutVar})));
+  recordTensorSpec(state, getTensor(), dTypeParam, alignmentParam);
 
   return success();
 }
@@ -516,6 +548,13 @@ LogicalResult TensorCreateSliceOp::emitMojo(EmitMojoState &state) {
            state.getMojoValueFor(getStops()),
            state.getMojoValueFor(getSteps())}));
   state.setMojoValueFor(getResult(), result);
+  const MojoValue &inputSpec = state.getTensorSpecFor(getInput());
+  MojoValue dtype = inputSpec.get(kParameterDType);
+  recordTensorSpec(
+      state, getResult(), dtype,
+      kFnMoggSliceViewAlignment[{dtype, inputSpec.get(kParameterStaticLayout),
+                                 staticStarts, staticSteps}](
+          {inputSpec.get(kParameterAlignment)}));
   return success();
 }
 
@@ -543,6 +582,7 @@ static LogicalResult emitShapedView(OpT op, EmitMojoState &state) {
           {state.getMojoValueFor(op.getInput()),
            state.getMojoValueFor(op.getRuntimeOutShape())}));
   state.setMojoValueFor(op.getResult(), result);
+  recordViewSpec(state, op.getResult(), state.getTensorSpecFor(op.getInput()));
   return success();
 }
 
@@ -761,6 +801,7 @@ LogicalResult TensorCreateTransposeOp::emitMojo(EmitMojoState &state) {
                  kParameterStaticPermutations.equal(staticPermutations)}](
           args));
   state.setMojoValueFor(getResult(), result);
+  recordViewSpec(state, getResult(), state.getTensorSpecFor(getInput()));
   return success();
 }
 
@@ -784,6 +825,7 @@ LogicalResult TensorCreateCollapseOp::emitMojo(EmitMojoState &state) {
           .equal(MojoValue(std::to_string(getOutShape().getRank())))}](
       {state.getMojoValueFor(getInput())}));
   state.setMojoValueFor(getResult(), result);
+  recordViewSpec(state, getResult(), state.getTensorSpecFor(getInput()));
   return success();
 }
 namespace {} // namespace
@@ -1246,15 +1288,13 @@ collectFusedCaptureInfos(EmitMojoState &state, Operation *op,
       return op->emitOpError("failed to convert capture dtype to Mojo");
 
     // Views have already folded their access pattern into the tile's layout.
-    // `spec` is a comptime alias in the enclosing scope so it is nameable
-    // where the functor is instantiated and inside a trivially-capturing
-    // foreach closure (where `mts.static_spec` would reference the uncaptured
-    // slice).
+    // `spec` is the comptime alias recorded when the capture was created, so
+    // functor instantiations and trivially-capturing foreach closures can name
+    // it without capturing the slice.
     ManagedTensorSliceRef capRef(state.getMojoValueFor(cap));
     MojoValue tile = state.file->var(capRef.toTileTensor());
-    MojoValue spec = state.file->comptime(capRef.staticSpec());
-    infos.push_back(
-        {tile, spec, state.mlirDTypeToMojoType(*capDtypeOr), create.getMut()});
+    infos.push_back({tile, state.getTensorSpecFor(cap),
+                     state.mlirDTypeToMojoType(*capDtypeOr), create.getMut()});
   }
   return infos;
 }

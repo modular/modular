@@ -2826,6 +2826,39 @@ def _mogg_slice_view_alignment[
     return alignment
 
 
+def mogg_slice_view_alignment[
+    dtype: DType,
+    InputLayout: TensorLayout,
+    static_starts: Coord,
+    static_steps: Coord,
+](input_alignment: Int) -> Int:
+    """Returns the alignment of the view `mogg.tensor.create.slice` builds.
+
+    The graph compiler calls this to track each view's alignment.
+
+    Parameters:
+        dtype: The element type of the sliced tensor.
+        InputLayout: The layout of the sliced tensor.
+        static_starts: The view's starting indices, where known at compile
+            time.
+        static_steps: The view's strides, where known at compile time.
+
+    Args:
+        input_alignment: The alignment of the sliced tensor, in bytes.
+
+    Returns:
+        The alignment of the view, in bytes.
+    """
+    return _mogg_slice_view_alignment[
+        InputLayout.rank,
+        dtype,
+        InputLayout._shape_types,
+        InputLayout._stride_types,
+        static_starts,
+        static_steps,
+    ](input_alignment)
+
+
 @register_internal("mogg.tensor.create.slice")
 def mogg_tensor_create_slice[
     dtype: DType,

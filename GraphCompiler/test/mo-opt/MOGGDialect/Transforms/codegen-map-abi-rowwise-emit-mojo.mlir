@@ -7,8 +7,10 @@
 
 // A static axis gives the Row a compile-time length.
 // CHECK-LABEL: def __reduce_add(
-// CHECK:       comptime [[SPEC_X:.*]] = [[MTS_X:.*]].static_spec
-// CHECK:       comptime [[SPEC_O:.*]] = [[MTS_O:.*]].static_spec
+// CHECK:       var [[X_MTS:var[_0-9]+]] = {{.*}}mogg_tensor_init[DType.float32, 2, False, extensibility.IO.Input
+// CHECK:       comptime [[SPEC_X:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[{{.*}}type_of([[X_MTS]]).RuntimeLayout]({{.*}})
+// CHECK:       var [[OUT_MTS:var[_0-9]+]] = {{.*}}mogg_tensor_init[DType.float32, 2, True, extensibility.IO.Output
+// CHECK:       comptime [[SPEC_OUT:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[{{.*}}type_of([[OUT_MTS]]).RuntimeLayout]({{.*}})
 // CHECK:       @inline(.always)
 // CHECK-NEXT:  def [[BODY:body_+[0-9]+]][params : algorithm.rowwise_types.ContextParams](row_coords: layout.Coord, mut row_ctx: algorithm.rowwise_types.Context[params]) {var}:
 // CHECK-NEXT:    comptime [[RANK:.*]] = row_coords.rank
@@ -27,7 +29,7 @@
 // CHECK-NEXT:    @__allow_legacy_any_origin_fields
 // CHECK-NEXT:    @inline(.always)
 // CHECK-NEXT:    def [[WRITE:write_+[0-9]+]](oc: std.utils.coord.DynamicCoord[DType.int, [[RANK]]]) {var}:
-// CHECK-NEXT:      managed_tensor_slice.simd_store_into_tile[alignment = [[SPEC_O]].alignment, element_alignment = 1]({{.*}}oc{{.*}}[[ACC]].acc.slice[params.emit_tile_width]()))
+// CHECK-NEXT:      managed_tensor_slice.simd_store_into_tile[alignment = [[SPEC_OUT]].alignment, element_alignment = 1]({{.*}}oc{{.*}}[[ACC]].acc.slice[params.emit_tile_width]()))
 // CHECK:         [[ROW]].emit([[WRITE]])
 // CHECK:       {{.*}}._rowwise[builtin_kernels.monoids.ReduceSum[dtype = DType.float32, W = 1], DType.float32, DType.float32, axis = 1, num_phases = 1, computationally_expensive = False, dtype_size = 0]([[BODY]], {{.*}})
 mo.graph @sum(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32> {

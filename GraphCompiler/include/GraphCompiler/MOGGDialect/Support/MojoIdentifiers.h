@@ -301,6 +301,8 @@ constexpr MojoStaticValue kFnGetSimdWidthForDtypes =
     "builtin_primitives.primitives.get_simd_width_for_dtypes";
 constexpr MojoStaticValue kFnPow2DivisorOfDims =
     "builtin_primitives.primitives.pow2_divisor_of_dims";
+constexpr MojoStaticValue kFnMoggSliceViewAlignment =
+    "builtin_primitives.primitives.mogg_slice_view_alignment";
 constexpr MojoStaticValue kFnShapeFuncResult =
     "builtin_primitives.primitives.shape_func_result";
 constexpr MojoStaticValue kFnUnpackBufferRef =
@@ -411,6 +413,7 @@ constexpr MojoStaticValue kParameterInput = "input";
 constexpr MojoStaticValue kParameterDType = "dtype";
 constexpr MojoStaticValue kParameterRank = "rank";
 constexpr MojoStaticValue kParameterWidth = "width";
+constexpr MojoStaticValue kParameterStaticLayout = "static_layout";
 constexpr MojoStaticValue kParameterSize = "size";
 constexpr MojoStaticValue kParameterLength = "length";
 constexpr MojoStaticValue kParameterSimdWidth = "simd_width";
@@ -536,6 +539,7 @@ public:
   static constexpr MojoStaticValue kStaticStridesTuple =
       "_static_strides_tuple";
   static constexpr MojoStaticValue kAlignment = "alignment";
+  static constexpr MojoStaticValue kRuntimeLayout = "RuntimeLayout";
   /// The raw storage pointer.
   static constexpr MojoStaticValue kPtr = "_ptr";
 
@@ -545,6 +549,10 @@ public:
     return value.get(kStaticStridesTuple);
   }
   MojoValue alignment() const { return value.get(kAlignment); }
+  /// The layout type of the slice's runtime layout.
+  MojoValue layoutType() const {
+    return kFnTypeOf({value}).get(kRuntimeLayout);
+  }
   MojoValue rawPtr() const { return value.get(kPtr); }
 
   MojoValue unsafePtr() const { return value.get(kUnsafePtr)(); }

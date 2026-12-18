@@ -183,9 +183,13 @@ private:
   llvm::ScopedHashTableScope<Value, MojoValue> outermostValueScope{
       mlirValueToMojoValue};
 
-  /// The decomposed `ManagedTensorSlice` components of a fused load/store
-  /// receiver (see `setFusedTensorArgFor`).
+  /// The tile and alignment of a fused load/store receiver (see
+  /// `setFusedTensorArgFor`).
   mlir::DenseMap<Value, FusedTensorArg> fusedTensorArgs;
+
+  /// The comptime `StaticTensorSpec` of each tensor a `TensorCreateInterface`
+  /// op creates (see `setTensorSpecFor`).
+  mlir::DenseMap<Value, MojoValue> tensorSpecs;
 
   /// Emit comments naming the IR op being processed.
   bool enableOpTraceComments;
@@ -223,6 +227,18 @@ public:
     auto it = fusedTensorArgs.find(val);
     ASSERT_STREAM(it != fusedTensorArgs.end(),
                   << "tensor value has no recorded fused-arg components");
+    return it->second;
+  }
+
+  /// Record the comptime `StaticTensorSpec` of the tensor `val`.
+  void setTensorSpecFor(Value val, MojoValue spec) {
+    tensorSpecs[val] = std::move(spec);
+  }
+
+  const MojoValue &getTensorSpecFor(Value val) const {
+    auto it = tensorSpecs.find(val);
+    ASSERT_STREAM(it != tensorSpecs.end(),
+                  << "tensor value has no recorded spec");
     return it->second;
   }
 
