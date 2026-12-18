@@ -833,8 +833,9 @@ def grouped_matmul_mxfp8_dispatch[
     pins them, and the decode k grouping comes from
     `MXFP8_DECODE_K_GROUPS`. Note: the dtype-routing dispatch
     `grouped_matmul_block_scaled_sm100_dispatch` sends all W4A8 here, and
-    MXFP8 only at one decode shape (N=6144, K=2048); every other MXFP8
-    shape launches plain with `AB_swapped=False, mma_bn=128, cta_group=1`.
+    MXFP8 only at one decode shape (N=6144, K=2048); Inkling 2's expert
+    shapes take `_inkling2_mxfp8_dispatch`, and every other MXFP8 shape
+    launches plain with `AB_swapped=False, mma_bn=128, cta_group=1`.
 
     When `fuse_swiglu=True`, the kernel emits packed MXFP8 plus a 5D
     E8M0 scale tile in place of the BF16 C store. Caller must
@@ -1056,6 +1057,138 @@ def grouped_matmul_mxfp8_dispatch[
             return
 
 
+comptime INKLING2_MXFP8_NARROW_AVG_M = 128
+"""Largest `estimated_total_m / num_active_experts` at which Inkling 2's MXFP8
+experts take the 32-token tile. Inkling 2 estimates every routed slot (tokens
+times top-8) over its 48 local experts, which is 8x the rows a device gets, so
+this is 16 rows per expert. Above it the 128-token tile wins: at 32 rows per
+expert gate/up takes 175 us on the 32-token tile and 167 us on the 128-token
+one, and down 86 and 83 us; at 15 rows down takes 81 and 83 us."""
+
+comptime INKLING2_MXFP8_WIDE_AVG_M = 1024
+"""Largest `estimated_total_m / num_active_experts` at which Inkling 2's MXFP8
+experts take the 128-token tile: 128 rows per expert, as above. Past it most
+experts span two 128-row tiles and the 256-token tile reads their weights
+once: at 154 rows per expert gate/up takes 223 us on the 128-token tile and
+202 us on the 256-token one, and down 117 and 115 us; at 124-126 the
+128-token tile still wins, 185 to 204 us for gate/up and 96 to 113 for
+down."""
+
+comptime INKLING2_MXFP8_DOWN_WIDE_MAX_AVG_M = 2048
+"""Largest `estimated_total_m / num_active_experts` at which Inkling 2's down
+projection (K 2304) takes the 256-token tile: 256 rows per expert. Past it
+most experts need a mostly empty second 256-row tile and the 128-token tile
+wins: at 257 rows per expert down takes 137 us on the 128-token tile and 154
+us on the 256-token one, at 386 rows 183 and 199 us. Gate/up stays within 3%
+either way (266 and 273 us at 257 rows, 355 and 358 at 386), so it keeps the
+256-token tile."""
+
+
+def _is_inkling2_mxfp8_expert[N: Int, K: Int]() -> Bool:
+    """Returns whether (N, K) is one of Inkling 2's MXFP8 expert matmuls.
+
+    Parameters:
+        N: Output N dimension.
+        K: Reduction dimension (unpacked element count).
+
+    Returns:
+        True for the gate/up (N 4608, K 4608) and down (N 4608, K 2304)
+        projections of hidden 4608, expert intermediate 2304.
+    """
+    return N == 4608 and (K == 4608 or K == 2304)
+
+
+def _inkling2_mxfp8_dispatch[
+    transpose_b: Bool,
+    pdl_level: PDLLevel,
+](
+    c: TileTensor,
+    a: TileTensor,
+    b: TileTensor,
+    a_scales: TileTensor,
+    b_scales: TileTensor,
+    a_offsets: TileTensor,
+    a_scale_offsets: TileTensor,
+    expert_ids: TileTensor,
+    expert_scales: TileTensor,
+    num_active_experts: Int,
+    estimated_total_m: Int,
+    ctx: DeviceContext,
+) raises:
+    """Launches Inkling 2's MXFP8 expert matmuls with B200-measured tiles.
+
+    The plain MXFP8 launch puts tokens on a 128-row M tile, so at decode each
+    tile streams a mostly empty activation tile: 51-85% of the HBM read
+    ceiling. Swapped tiles sized to the rows per expert reach 92-96% at
+    decode and 68-74% at 7k-token prefill. Outputs are bit-identical across
+    tiles.
+
+    Parameters:
+        transpose_b: Whether B is transposed (must be True).
+        pdl_level: Programmatic dependent launch level.
+
+    Args:
+        c: Output tensor (total_tokens, N).
+        a: Input A tensor (total_tokens, K), E4M3.
+        b: Weight tensor B (num_experts, N, K), E4M3.
+        a_scales: Scale factors for A (5D, E8M0).
+        b_scales: Scale factors for B (6D, E8M0).
+        a_offsets: Per-expert token offsets (num_active_experts + 1).
+        a_scale_offsets: Per-expert scale offsets (num_active_experts).
+        expert_ids: Active expert IDs (num_active_experts).
+        expert_scales: Per-expert output scaling (num_experts).
+        num_active_experts: Number of active experts.
+        estimated_total_m: Estimated number of total non-padded tokens.
+        ctx: Device context.
+    """
+
+    # No warp-scan first tile, even below one slot a group: with
+    # `moe_create_indices` putting the groups with rows first, it measured
+    # no faster at 1-5 tokens (within 1 us of 8-26 us, B200).
+    @inline(.always)
+    def _go[
+        mma_bn: Int, cta_group: Int, stages: Int, k_group: Int
+    ]() raises {imm}:
+        grouped_matmul_mxfp8_dispatch[
+            transpose_b,
+            override=True,
+            AB_swapped=True,
+            mma_bn=mma_bn,
+            cta_group=cta_group,
+            num_pipeline_stages=stages,
+            k_group_size=k_group,
+            pdl_level=pdl_level,
+        ](
+            c,
+            a,
+            b,
+            a_scales,
+            b_scales,
+            a_offsets,
+            a_scale_offsets,
+            expert_ids,
+            expert_scales,
+            num_active_experts,
+            estimated_total_m,
+            ctx,
+        )
+
+    comptime is_down = type_of(a).static_shape[1] == 2304
+    if estimated_total_m <= num_active_experts * INKLING2_MXFP8_NARROW_AVG_M:
+        _go[32, 1, 8, 2]()
+    elif (
+        estimated_total_m <= num_active_experts * INKLING2_MXFP8_WIDE_AVG_M
+        or (
+            is_down
+            and estimated_total_m
+            > num_active_experts * INKLING2_MXFP8_DOWN_WIDE_MAX_AVG_M
+        )
+    ):
+        _go[128, 2, -1, 2]()
+    else:
+        _go[256, 2, -1, 1]()
+
+
 def grouped_matmul_block_scaled_sm100_dispatch[
     transpose_b: Bool = True,
     pdl_level: PDLLevel = PDLLevel.ON,
@@ -1079,7 +1212,8 @@ def grouped_matmul_block_scaled_sm100_dispatch[
 
     Routes NVFP4 to shape-tuned decode/prefill dispatch, and MXFP4/MXFP8
     to a common launcher with default configs, except MXFP8 at one decode
-    shape, which takes the MXFP8 regime table.
+    shape, which takes the MXFP8 regime table, and Inkling 2's MXFP8 expert
+    shapes, which take their own measured tiles.
 
     Parameters:
         transpose_b: Whether B is transposed (must be True).
@@ -1168,6 +1302,24 @@ def grouped_matmul_block_scaled_sm100_dispatch[
             ctx,
         )
     elif scaling_kind == UMMAKind.KIND_MXF8F6F4:
+        comptime if _is_inkling2_mxfp8_expert[
+            type_of(c).static_shape[1], type_of(a).static_shape[1]
+        ]():
+            _inkling2_mxfp8_dispatch[transpose_b, pdl_level](
+                c,
+                a,
+                b,
+                a_scales,
+                b_scales,
+                a_offsets,
+                a_scale_offsets,
+                expert_ids,
+                expert_scales,
+                num_active_experts,
+                estimated_total_m,
+                ctx,
+            )
+            return
         # Hy4's routed-expert down projection at decode takes the MXFP8
         # regime table's tuned decode row; prefill keeps the 128-token tile.
         comptime if (
