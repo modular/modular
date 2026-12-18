@@ -42,6 +42,7 @@ from max.graph import (
     DeviceRef,
     Dim,
     DimLike,
+    StaticDim,
     TensorType,
     TensorValue,
     Value,
@@ -308,6 +309,27 @@ _BlockHiddenT = TypeVar("_BlockHiddenT")
 Handed from :meth:`BlockProposer.forward_block` straight to
 :meth:`BlockProposer.head`.
 """
+
+
+def _pad_draft_vocab(dists: TensorValue, vocab_size: int) -> TensorValue:
+    """Widens draft distributions to the target's padded vocabulary.
+
+    A drafter whose vocabulary stops at the model's real tokens never
+    proposes the ids the target pads its logits with, so their draft
+    probability is zero.
+
+    Args:
+        dists: The ``[..., drafter_vocab]`` draft distributions.
+        vocab_size: The target's logits width.
+
+    Returns:
+        The distributions, zero-padded to ``vocab_size`` when narrower.
+    """
+    width = dists.shape[-1]
+    if not isinstance(width, StaticDim) or int(width) >= vocab_size:
+        return dists
+    missing = vocab_size - int(width)
+    return ops.pad(dists, [0, 0] * (dists.rank - 1) + [0, missing])
 
 
 @tree.dataclass(frozen=True)
@@ -2061,7 +2083,7 @@ class BlockDriver(
                 accepted.num_accepted,
                 accepted.next_tokens.cast(DType.int32),
                 self._pad_draft_ids(batch, next_draft_tokens.rebind([rows, n])),
-                *dists,
+                *(_pad_draft_vocab(dist, self._vocab_size) for dist in dists),
                 *self._watermark_outputs(watermarks),
             )
         return (
@@ -2073,7 +2095,9 @@ class BlockDriver(
             # divides by it.
             self._pad_skipped_rows(
                 batch,
-                sampler.distributions().rebind([rows, n, self._vocab_size]),
+                _pad_draft_vocab(
+                    sampler.distributions(), self._vocab_size
+                ).rebind([rows, n, self._vocab_size]),
                 fill=0,
             ),
             *self._watermark_outputs(watermarks),
