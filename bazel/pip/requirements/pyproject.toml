@@ -67,7 +67,7 @@ dependencies = [
   "pydantic-settings>=2.5.2", # >=2.5.2 required by mcp>=1.30.0
   "pygame-ce",
   "pygments",
-  "pytest-asyncio==0.23.7",
+  "pytest-asyncio==0.26.0",
   "pytest-benchmark",
   "pytest-mock",
   "pytest>=7.2",

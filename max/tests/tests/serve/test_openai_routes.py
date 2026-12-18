@@ -4415,7 +4415,7 @@ async def test_completion_logprobs_with_speculative_decoding_rejected(
     _assert_speculative_logprobs_error(response)
 
 
-@pytest_asyncio.fixture(scope="function")
+@pytest.fixture
 def enable_echo_app(mock_pipeline_config: PipelineConfig) -> FastAPI:
     model = mock_pipeline_config.model.model_copy(update={"enable_echo": True})
     serving_settings = ServingTokenGeneratorSettings(
