@@ -334,7 +334,7 @@ struct _MoggOutputStoreFusionTensor[
 // _LegacyComputable & TileTensorable]`. The buffer is a bare `Pointer` so it
 // translates to a device address.
 static constexpr llvm::StringLiteral kLegacyComputeFusionDefinitions = R"mojo(
-from layout import Coord, TensorLayout, TileTensor
+from layout import Coord, DefaultEngine, TensorEngine, TensorLayout, TileTensor
 from extensibility import Fused, Output, TileTensorable, UnsafeFusedView, _LegacyComputable, _LegacyComputeOutput
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.memory import MutOpaquePointer
@@ -382,6 +382,9 @@ struct _MoggLegacyComputeTensor[
     comptime LayoutType = Self._LayoutType
     comptime rank = Self.LayoutType.rank
     comptime alignment = Self._alignment
+    # The projection rebuilds a tile from the bare buffer pointer, so its
+    # engine is the pointer engine on every target, not the target's default.
+    comptime Engine: TensorEngine = DefaultEngine[element_width=1]
     comptime mut = Self._mut
     comptime device_passable = Self._device_passable
     comptime access_enabled = Self._access_enabled

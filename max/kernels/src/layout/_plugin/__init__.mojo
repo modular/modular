@@ -25,8 +25,8 @@ def generic[
 ```
 
 The default build resolves to `DefaultEngine`. A hardware plugin implements
-`LayoutPluginHooks`, registers it in `_overlay.mojo`, and the same source picks
-up its engines.
+`LayoutPluginHooks` and names it in its targets' `opaque_plugin` payload, next
+to its stdlib plugin, and the same source picks up its engines.
 """
 
 from ._impl import (
@@ -34,6 +34,7 @@ from ._impl import (
     CurrentTensorEngine,
     DeviceGlobalAddressSpace,
     DeviceTensorEngine,
+    GlobalAddressSpaceForTarget,
     LayoutPluginForTarget,
     TensorEngineForTarget,
 )

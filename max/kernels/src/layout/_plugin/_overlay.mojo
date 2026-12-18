@@ -12,9 +12,10 @@
 # ===----------------------------------------------------------------------=== #
 """Registers the backends that customize `layout`.
 
-A hardware plugin overlays *only* this file to add its `LayoutPluginHooks`
-implementation, the same way it overlays `std/_plugin/_overlay.mojo` to add
-itself to `STD_PLUGINS`. A backend with no entry here takes
+A backend that ships its own target table names its `LayoutPluginHooks`
+implementation in the targets' `opaque_plugin` payload instead, so it needs no
+entry here. This list serves a target whose payload names no layout plugin,
+matched by the `name` of its stdlib plugin. A backend matched by neither takes
 `DefaultLayoutPlugin`, so `DefaultLayoutPlugin` must stay first.
 """
 
