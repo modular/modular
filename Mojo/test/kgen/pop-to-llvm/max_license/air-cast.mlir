@@ -3,7 +3,7 @@
 // RUN:   %s | FileCheck %s
 
 // A pop.cast to bool uses air.convert, as Apple's compiler does. A scalar
-// integer cast to bool is the exception: it uses the generic lowering.
+// integer cast to bool is the exception: it compares with zero.
 
 module attributes {M.target_info = #M.target<
     triple = "air64-apple-macosx",
@@ -34,7 +34,7 @@ kgen.func @test_v4si32_to_bool(%x: !kgen.simd<4, si32>) -> !kgen.simd<4, bool> {
 
 // CHECK-LABEL: @test_si32_to_bool
 // CHECK-NOT: air.convert
-// CHECK: llvm.trunc
+// CHECK: llvm.icmp "ne"
 kgen.func @test_si32_to_bool(%x: !kgen.scalar<si32>) -> !kgen.scalar<bool> {
   %r = pop.cast %x : !kgen.scalar<si32> to !kgen.scalar<bool>
   hlcf.return %r : !kgen.scalar<bool>

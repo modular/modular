@@ -1544,6 +1544,22 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPCast(CastOp op) {
       (outDType.isFloat() && outDType.getWidthInBits() <= 8))
     return op.emitError() << "illegal conversion";
 
+  // CastOp follows C casts, so a cast to bool tests for a nonzero value.
+  if (outDType.isBool() && !inDType.isBool()) {
+    Location loc = op.getLoc();
+    Value input = adaptor.getInput();
+    Value zero = LLVM::ZeroOp::create(*builder, loc, input.getType());
+    if (inDType.isFloat()) {
+      Type resultType = typeConverter->convertType(op.getOutput().getType());
+      builder->replaceOpWithNewOp<LLVM::FCmpOp>(
+          op, resultType, LLVM::FCmpPredicate::une, input, zero);
+    } else {
+      builder->replaceOpWithNewOp<LLVM::ICmpOp>(op, LLVM::ICmpPredicate::ne,
+                                                input, zero);
+    }
+    return success();
+  }
+
   auto getByteCount = [&](KGENDType dtype) -> int64_t {
     if (dtype.isIndex() || dtype.isUIndex())
       return typeConverter->getIndexTypeBitwidth() / CHAR_BIT;
@@ -1554,19 +1570,17 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPCast(CastOp op) {
   StringRef opName;
   if (inDType.isBool() || inDType.isInt() || inDType.isIndex() ||
       inDType.isUIndex()) {
-    if (outDType.isBool() || outDType.isInt() || outDType.isIndex() ||
-        outDType.isUIndex()) {
+    if (outDType.isInt() || outDType.isIndex() || outDType.isUIndex()) {
       if (outByteCount > inByteCount || inDType.isBool())
         opName = inDType.isSInt() ? LLVM::SExtOp::getOperationName()
                                   : LLVM::ZExtOp::getOperationName();
-      else if (outByteCount < inByteCount || outDType.isBool())
+      else if (outByteCount < inByteCount)
         opName = LLVM::TruncOp::getOperationName();
     } else {
       opName = inDType.isSInt() ? LLVM::SIToFPOp::getOperationName()
                                 : LLVM::UIToFPOp::getOperationName();
     }
-  } else if (outDType.isBool() || outDType.isInt() || outDType.isIndex() ||
-             outDType.isUIndex()) {
+  } else if (outDType.isInt() || outDType.isIndex() || outDType.isUIndex()) {
     opName = outDType.isSInt() ? LLVM::FPToSIOp::getOperationName()
                                : LLVM::FPToUIOp::getOperationName();
   } else if (outByteCount > inByteCount) {
