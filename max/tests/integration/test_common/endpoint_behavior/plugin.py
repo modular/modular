@@ -1,0 +1,879 @@
+# ===----------------------------------------------------------------------=== #
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ===----------------------------------------------------------------------=== #
+"""The pytest plugin that runs endpoint behavior tests.
+
+Load it with ``-p test_common.endpoint_behavior.plugin``. Every test of the
+session must then be an endpoint behavior test, and each one produces
+exactly one row in the results file, also when it fails or never starts.
+
+The tests share one client, and a client belongs to one event loop. So the
+run needs pytest-asyncio 0.26 or newer in auto mode, with these settings:
+
+.. code-block:: text
+
+    -o asyncio_default_fixture_loop_scope=session
+    -o asyncio_default_test_loop_scope=session
+
+The API key, if the endpoint needs one, comes from the environment variable
+``ENDPOINT_API_KEY``. A flag would put it in the process list and in logs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import os
+import re
+from collections import Counter
+from collections.abc import AsyncIterator, Generator, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+# The pinned pytest has no public name for this class.
+from _pytest.terminal import TerminalReporter
+from test_common.endpoint_behavior.gate import (
+    Baseline,
+    BaselineError,
+    Conclusion,
+    Outcome,
+    ResultType,
+    Status,
+    Value,
+    check_value,
+    conclude,
+    judge,
+    parse_expect,
+)
+from test_common.endpoint_behavior.markers import (
+    GROUP_MARKER,
+    TEST_MARKER,
+    register_markers,
+)
+from test_common.endpoint_behavior.results import (
+    ConclusionRecord,
+    ResultRow,
+    ResultsWriter,
+    RunRecord,
+)
+from test_common.endpoint_client.client import EndpointClient
+
+API_KEY_ENV = "ENDPOINT_API_KEY"
+
+# pytest uses 0 to 5 for its own exit codes.
+EXIT_INCOMPLETE = 10
+
+_RESULTS_FILE = "endpoint_behavior_results.jsonl"
+_LOOP_SETTINGS = (
+    "asyncio_default_fixture_loop_scope",
+    "asyncio_default_test_loop_scope",
+)
+_ONE_LOOP = (
+    "Endpoint behavior tests share one client, so they need one event loop."
+    " Run with pytest-asyncio 0.26 or newer, --asyncio-mode=auto,"
+    " -o asyncio_default_fixture_loop_scope=session and"
+    " -o asyncio_default_test_loop_scope=session."
+)
+_NO_SKIP = (
+    "pytest.skip and pytest.xfail are not allowed, because they remove the"
+    " row of the test"
+)
+_NAME = re.compile(r"[a-z0-9_]+")
+_PARAMETER_ID = re.compile(r"[a-z0-9_-]+")
+_NAME_RULE = "has characters other than lower case letters, digits and"
+_WORD_START = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+@dataclass(frozen=True)
+class _Spec:
+    """What the markers of one test declare."""
+
+    test_id: str
+    group: str
+    group_description: str | None
+    description: str
+    result_type: ResultType
+    baseline: Baseline
+
+    @property
+    def unparametrized_id(self) -> str:
+        """The id without the parameter, which names every parameter."""
+        return self.test_id.partition("[")[0]
+
+
+@dataclass(frozen=True)
+class _Reported:
+    result_type: ResultType
+    value: object
+    message: object
+    unit: object
+
+
+class Report:
+    """Takes the one result of a test.
+
+    A test calls exactly one of the methods, exactly once. The method must
+    be the one for the result type that the test's marker declares.
+    """
+
+    def __init__(self) -> None:
+        self._reported: list[_Reported] = []
+
+    def verdict(self, value: bool, message: object = "") -> None:
+        """Reports a verdict.
+
+        Args:
+            value: What the test observed.
+            message: A note for a person who reads the result. It is
+                recorded as text, so it can be an exception.
+        """
+        self._add(ResultType.VERDICT, value, message)
+
+    def number(
+        self, value: float, message: object = "", *, unit: str | None = None
+    ) -> None:
+        """Reports a number. A pass rate is a number from 0 to 1.
+
+        Args:
+            value: What the test measured.
+            message: A note for a person who reads the result, such as the
+                counts behind a pass rate. It is recorded as text.
+            unit: The unit of the value, if it has one.
+        """
+        self._add(ResultType.NUMBER, value, message, unit)
+
+    def category(self, label: str, message: object = "") -> None:
+        """Reports one label out of the outcomes that the test can observe.
+
+        Args:
+            label: The label of the outcome.
+            message: A note for a person who reads the result. It is
+                recorded as text, so it can be an exception.
+        """
+        self._add(ResultType.CATEGORY, label, message)
+
+    def results(self) -> tuple[_Reported, ...]:
+        """What the test reported, for the plugin to read when it ends."""
+        return tuple(self._reported)
+
+    def _add(
+        self,
+        result_type: ResultType,
+        value: object,
+        message: object,
+        unit: object = None,
+    ) -> None:
+        self._reported.append(_Reported(result_type, value, message, unit))
+
+
+@dataclass
+class _TestState:
+    """What is known about one test while it runs."""
+
+    spec: _Spec
+    report: Report = field(default_factory=Report)
+    value: Value | None = None
+    unit: str | None = None
+    message: str = ""
+    error: str | None = None
+    phase: str | None = None
+    duration_s: float | None = None
+    position: int | None = None
+    # Whether pytest's output already shows this test as failed.
+    shown: bool = False
+    health_checked: bool = False
+
+    def fail(self, phase: str, reason: str) -> None:
+        """Gives the test status ``error``. The first reason stays."""
+        if self.error is None:
+            self.error = reason
+            self.phase = phase
+
+    def row(self, status: Status) -> ResultRow:
+        value = self.value if status is Status.OK else None
+        judgement = judge(status, value, self.spec.baseline)
+        return ResultRow(
+            test_id=self.spec.test_id,
+            group=self.spec.group,
+            description=self.spec.description,
+            result_type=self.spec.result_type,
+            value=value,
+            unit=self.unit if status is Status.OK else None,
+            message=self.message,
+            status=status,
+            error=self.error,
+            phase=self.phase,
+            outcome=judgement.outcome,
+            direction=judgement.direction,
+            baseline=self.spec.baseline.written,
+            duration_s=self.duration_s,
+            position=self.position,
+        )
+
+
+class _Run:
+    """The state of one run and its results file."""
+
+    def __init__(
+        self, config: pytest.Config, items: Sequence[pytest.Item]
+    ) -> None:
+        option = config.option
+        self.recovery_wait: float = option.endpoint_recovery_wait
+        # Why no further test starts, once the endpoint is known to be down.
+        self.stopped: str | None = None
+        # A test that failed in setup ends without its health check, and the
+        # next test that reaches its setup runs it. After the last test
+        # nothing runs it: that test already has status error.
+        self.check_owed = False
+        self.conclusion: Conclusion | None = None
+        self.counts: Counter[str] = Counter()
+        self._states = [item.stash[_STATE] for item in items]
+        self._written: set[str] = set()
+        self._started = 0
+        groups: dict[str, str | None] = {}
+        for state in self._states:
+            spec = state.spec
+            groups[spec.group] = (
+                groups.get(spec.group) or spec.group_description
+            )
+        self.writer = ResultsWriter(
+            option.endpoint_results_file or _default_results_file()
+        )
+        self.writer.write(
+            RunRecord(
+                url=option.endpoint_url,
+                model=option.endpoint_model,
+                profile=None,
+                selection=tuple(option.endpoint_tests),
+                arguments=tuple(
+                    _portable(argument, config) for argument in config.args
+                ),
+                keyword_filter=option.keyword or None,
+                marker_filter=option.markexpr or None,
+                # pytest does not report the tests that a node id leaves
+                # out, as it does for the other filters.
+                partial=config.stash.get(_PARTIAL, False)
+                or any("::" in argument for argument in config.args),
+                groups=groups,
+                started_at=_now(),
+            )
+        )
+
+    def start(self, state: _TestState) -> None:
+        self._started += 1
+        state.position = self._started
+
+    def cancel_start(self, state: _TestState) -> None:
+        """Takes back the position of a test that a health check stopped."""
+        if state.position is not None:
+            self._started -= 1
+            state.position = None
+
+    def record(self, state: _TestState) -> None:
+        """Writes the row of a test that started."""
+        self.check_owed = not state.health_checked
+        self._write(
+            state.row(Status.OK if state.error is None else Status.ERROR)
+        )
+
+    def finish(self) -> None:
+        """Writes a row for each test that did not run, and the conclusion."""
+        for state in self._states:
+            if state.spec.test_id not in self._written:
+                # A test that pytest stopped partway has no result either.
+                state.position = None
+                self._write(state.row(Status.NOT_RUN))
+        self.conclusion = conclude(Outcome(name) for name in self.counts)
+        self.writer.write(
+            ConclusionRecord(
+                conclusion=self.conclusion,
+                counts=dict(self.counts),
+                finished_at=_now(),
+            )
+        )
+        self.writer.close()
+
+    def _write(self, row: ResultRow) -> None:
+        # A row counts only when it is in the file.
+        self.writer.write(row)
+        self._written.add(row.test_id)
+        self.counts[row.outcome.value] += 1
+
+
+_RUN = pytest.StashKey[_Run]()
+_STATE = pytest.StashKey[_TestState]()
+_PARTIAL = pytest.StashKey[bool]()
+# How many tests the plugin's own selection kept.
+_KEPT = pytest.StashKey[int]()
+# Set when the collected tests passed every check and the run has an endpoint.
+_CAN_RUN = pytest.StashKey[bool]()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _portable(argument: str, config: pytest.Config) -> str:
+    """Writes a pytest argument relative to the root directory.
+
+    An absolute path names a home directory or a sandbox, so the same run
+    on two machines would record two different arguments.
+    """
+    path, separator, node = argument.partition("::")
+    try:
+        relative = (config.invocation_params.dir / path).relative_to(
+            config.rootpath
+        )
+    except ValueError:
+        return argument
+    return f"{relative.as_posix()}{separator}{node}"
+
+
+def _default_results_file() -> Path:
+    # Bazel keeps what a test writes to this directory.
+    return Path(os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR", ".")) / (
+        _RESULTS_FILE
+    )
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    options = parser.getgroup("endpoint-behavior", "endpoint behavior tests")
+    options.addoption(
+        "--url",
+        dest="endpoint_url",
+        default=None,
+        help="The root URL of the endpoint under test.",
+    )
+    options.addoption(
+        "--model",
+        dest="endpoint_model",
+        default=None,
+        help="The model name that every request carries.",
+    )
+    options.addoption(
+        "--tests",
+        dest="endpoint_tests",
+        action="append",
+        default=[],
+        metavar="ID_OR_GROUP",
+        help=(
+            "Run only this test id or this group. The id of a parametrized"
+            " test without its parameter names every parameter. Repeat the"
+            " flag for more."
+        ),
+    )
+    options.addoption(
+        "--results-file",
+        dest="endpoint_results_file",
+        type=Path,
+        default=None,
+        help=f"Where to write the results. The default is {_RESULTS_FILE}.",
+    )
+    options.addoption(
+        "--recovery-wait",
+        dest="endpoint_recovery_wait",
+        type=float,
+        default=60.0,
+        metavar="SECONDS",
+        help=(
+            "How long to wait for the endpoint to recover after it fails a"
+            " health check. The default is 60."
+        ),
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    register_markers(config)
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    config = session.config
+    if config.option.collectonly:
+        return
+    if not config.pluginmanager.hasplugin("asyncio"):
+        raise pytest.UsageError(f"pytest-asyncio is not active. {_ONE_LOOP}")
+    for name in _LOOP_SETTINGS:
+        try:
+            value = config.getini(name)
+        except ValueError:
+            # A pytest-asyncio older than 0.26 does not know the setting.
+            raise pytest.UsageError(
+                f"{name} is not a known setting. {_ONE_LOOP}"
+            ) from None
+        if value != "session":
+            raise pytest.UsageError(
+                f"{name} is {value!r} and not 'session'. {_ONE_LOOP}"
+            )
+    # In strict mode pytest skips every test without an asyncio marker. The
+    # flag takes precedence over the setting, as in pytest-asyncio.
+    mode = config.getoption("asyncio_mode", None) or config.getini(
+        "asyncio_mode"
+    )
+    if mode != "auto":
+        raise pytest.UsageError(f"The asyncio mode is not auto. {_ONE_LOOP}")
+
+
+def _snake_case(name: str) -> str:
+    return _WORD_START.sub("_", name).lower()
+
+
+def _group_of(
+    item: pytest.Function, problems: list[str]
+) -> tuple[str, str | None]:
+    """Reads the name of a test's group, and its description if it has one."""
+    owner: object = None
+    name: object = None
+    description: str | None = None
+    for node, mark in item.iter_markers_with_node(GROUP_MARKER):
+        written = mark.kwargs.get("description")
+        if isinstance(written, str) and written.strip():
+            description = written.strip()
+        else:
+            problems.append("its group has no description")
+        owner, name = node, mark.kwargs.get("name")
+        break
+    if name is None:
+        if not isinstance(owner, pytest.Class | pytest.Module):
+            owner = item.getparent(pytest.Class) or item.getparent(
+                pytest.Module
+            )
+        if isinstance(owner, pytest.Class):
+            name = _snake_case(owner.name.removeprefix("Test"))
+        else:
+            assert isinstance(owner, pytest.Module)
+            name = owner.path.stem.removeprefix("test_")
+    if not isinstance(name, str) or not _NAME.fullmatch(name):
+        problems.append(f"its group name {name!r} {_NAME_RULE} underscores")
+    return str(name), description
+
+
+def _name_of(item: pytest.Function, problems: list[str]) -> str:
+    """Reads the part of a test id that follows the group."""
+    name = item.originalname.removeprefix("test_")
+    if not _NAME.fullmatch(name):
+        problems.append(f"its name {name!r} {_NAME_RULE} underscores")
+    callspec = getattr(item, "callspec", None)
+    if callspec is None:
+        return name
+    # The id is a key in a profile file and a name on the command line.
+    if not _PARAMETER_ID.fullmatch(callspec.id):
+        problems.append(
+            f"its parameter id {callspec.id!r} {_NAME_RULE} underscores and"
+            " hyphens. Give the parameter an id."
+        )
+    return f"{name}[{callspec.id}]"
+
+
+def _read_spec(item: pytest.Item, problems: list[str]) -> _Spec | None:
+    """Reads the markers of one test, and adds what is wrong to ``problems``."""
+    found: list[str] = []
+    spec = None
+    marker = item.get_closest_marker(TEST_MARKER)
+    if not isinstance(item, pytest.Function) or marker is None:
+        found.append("it has no @behavior_test marker")
+    else:
+        description = marker.kwargs.get("description")
+        result = marker.kwargs.get("result")
+        baseline = None
+        if not isinstance(description, str) or not description.strip():
+            found.append("it has no description")
+        if not isinstance(result, ResultType):
+            found.append(f"its result type {result!r} is not a ResultType")
+        else:
+            try:
+                baseline = parse_expect(result, marker.kwargs.get("default"))
+            except BaselineError as error:
+                found.append(f"its default is not a {result.value}: {error}")
+        if not inspect.iscoroutinefunction(inspect.unwrap(item.function)):
+            found.append("it is not an async def")
+        asyncio_marker = item.get_closest_marker("asyncio")
+        if asyncio_marker is not None:
+            scope = asyncio_marker.kwargs.get(
+                "loop_scope", asyncio_marker.kwargs.get("scope")
+            )
+            if scope not in (None, "session"):
+                found.append(
+                    f"its asyncio marker asks for the {scope} loop, and the"
+                    " shared client belongs to the session loop"
+                )
+        group, group_description = _group_of(item, found)
+        name = _name_of(item, found)
+        if not found:
+            assert isinstance(description, str)
+            assert isinstance(result, ResultType)
+            assert baseline is not None
+            spec = _Spec(
+                test_id=f"{group}/{name}",
+                group=group,
+                group_description=group_description,
+                description=description.strip(),
+                result_type=result,
+                baseline=baseline,
+            )
+    problems.extend(f"{item.nodeid}: {problem}" for problem in found)
+    return spec
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    problems: list[str] = []
+    first_with_id: dict[str, str] = {}
+    described: dict[str, tuple[str, str]] = {}
+    for item in items:
+        spec = _read_spec(item, problems)
+        if spec is None:
+            continue
+        other = first_with_id.setdefault(spec.test_id, item.nodeid)
+        if other != item.nodeid:
+            problems.append(
+                f"{item.nodeid}: its id {spec.test_id} is also the id of"
+                f" {other}"
+            )
+        if spec.group_description is not None:
+            text, where = described.setdefault(
+                spec.group, (spec.group_description, item.nodeid)
+            )
+            if text != spec.group_description:
+                problems.append(
+                    f"{item.nodeid}: its group {spec.group} has another"
+                    f" description at {where}"
+                )
+        item.stash[_STATE] = _TestState(spec)
+    if problems:
+        raise pytest.UsageError(
+            "These tests cannot run as endpoint behavior tests:\n  "
+            + "\n  ".join(problems)
+        )
+
+    selection: list[str] = config.option.endpoint_tests
+    if selection:
+        specs = [item.stash[_STATE].spec for item in items]
+        known = {
+            name
+            for spec in specs
+            for name in (spec.test_id, spec.unparametrized_id, spec.group)
+        }
+        unknown = [name for name in selection if name not in known]
+        if unknown:
+            raise pytest.UsageError(
+                "--tests names no test id and no group: " + ", ".join(unknown)
+            )
+        chosen = set(selection)
+        kept: list[pytest.Item] = []
+        left_out: list[pytest.Item] = []
+        for item, spec in zip(items, specs, strict=True):
+            selected = not chosen.isdisjoint(
+                (spec.test_id, spec.unparametrized_id, spec.group)
+            )
+            (kept if selected else left_out).append(item)
+        if left_out:
+            config.hook.pytest_deselected(items=left_out)
+            items[:] = kept
+    config.stash[_KEPT] = len(items)
+
+    if items and not config.option.collectonly:
+        for flag, value in (
+            ("--url", config.option.endpoint_url),
+            ("--model", config.option.endpoint_model),
+        ):
+            if not value:
+                raise pytest.UsageError(
+                    f"{flag} is required to run endpoint behavior tests."
+                )
+        config.stash[_CAN_RUN] = True
+
+
+def pytest_deselected(items: Sequence[pytest.Item]) -> None:
+    if items:
+        items[0].config.stash[_PARTIAL] = True
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    config = session.config
+    # A plugin can drop tests without a report, as the one that splits a
+    # target into shards does.
+    if len(session.items) < config.stash.get(_KEPT, 0):
+        config.stash[_PARTIAL] = True
+    if not config.stash.get(_CAN_RUN, False):
+        return
+    # A file that pytest could not import leaves tests out, so there is no
+    # complete run to record. pytest stops here by itself, unless it was
+    # told to go on.
+    if session.testsfailed:
+        if config.option.continue_on_collection_errors:
+            raise pytest.UsageError(
+                "A test file failed to import, so there is no complete run"
+                " to record. Endpoint behavior tests do not run with"
+                " --continue-on-collection-errors."
+            )
+        return
+    config.stash[_RUN] = _Run(config, session.items)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    run = item.config.stash.get(_RUN, None)
+    if run is None:
+        return
+    if run.stopped is not None:
+        pytest.skip(run.stopped)
+    run.start(item.stash[_STATE])
+
+
+def _take_value(state: _TestState) -> None:
+    reported = state.report.results()
+    declared = state.spec.result_type
+    if len(reported) != 1:
+        state.fail(
+            "call",
+            "the test returned without a report"
+            if not reported
+            else f"the test reported {len(reported)} results, and a test"
+            " reports exactly one",
+        )
+        return
+    one = reported[0]
+    if one.result_type is not declared:
+        state.fail(
+            "call",
+            f"the test reported a {one.result_type.value}, and its marker"
+            f" declares a {declared.value}",
+        )
+    elif reason := check_value(declared, one.value):
+        state.fail("call", reason)
+    elif one.unit is not None and not isinstance(one.unit, str):
+        state.fail("call", f"a unit is a string, and not {one.unit!r}")
+    else:
+        assert isinstance(one.value, bool | int | float | str)
+        state.value, state.unit = one.value, one.unit
+        # A test often passes the exception that it caught.
+        state.message = "" if one.message is None else str(one.message)
+
+
+def _show(state: _TestState, report: pytest.TestReport, text: str) -> None:
+    """Makes pytest show the test as failed, once per test."""
+    if report.failed:
+        state.shown = True
+    elif not state.shown:
+        report.outcome = "failed"
+        report.longrepr = f"{state.spec.test_id}: {text}"
+        state.shown = True
+
+
+def _read_report(
+    state: _TestState,
+    report: pytest.TestReport,
+    call: pytest.CallInfo[None],
+    phase: str,
+) -> None:
+    """Takes what one phase of a test says about its row."""
+    if phase == "call":
+        state.duration_s = round(report.duration, 3)
+    if report.skipped or hasattr(report, "wasxfail"):
+        state.fail(phase, _NO_SKIP)
+    elif report.failed:
+        # pytest fails a test without an exception when it passes with a
+        # strict xfail marker.
+        state.fail(
+            phase,
+            call.excinfo.exconly()
+            if call.excinfo is not None
+            else report.longreprtext or "pytest marked the test as failed",
+        )
+    elif phase == "call":
+        _take_value(state)
+
+    if state.error is not None:
+        _show(state, report, state.error)
+    elif phase == "call":
+        judgement = judge(Status.OK, state.value, state.spec.baseline)
+        if judgement.outcome is Outcome.MISMATCH:
+            side = f" ({judgement.direction})" if judgement.direction else ""
+            _show(
+                state,
+                report,
+                f"the result {state.value!r} does not match the baseline"
+                f" {state.spec.baseline.written!r}{side}",
+            )
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport(
+    item: pytest.Item, call: pytest.CallInfo[None]
+) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+    report = yield
+    run = item.config.stash.get(_RUN, None)
+    if run is None:
+        return report
+    state = item.stash[_STATE]
+    if report.when == "setup" and report.skipped and run.stopped is not None:
+        # The run stopped before this test. Its row is written at the end.
+        run.cancel_start(state)
+        return report
+    if state.position is None:
+        return report
+
+    phase = report.when or "call"
+    try:
+        _read_report(state, report, call, phase)
+        if phase == "teardown":
+            run.record(state)
+    except Exception as error:
+        # A fault here would end the session and take the rows of the tests
+        # that follow. The test gets an error and a row without the fields
+        # that a test supplies.
+        state.fail(phase, f"the endpoint behavior plugin failed: {error!r}")
+        state.unit, state.message = None, ""
+        _show(state, report, str(state.error))
+        if phase == "teardown":
+            run.record(state)
+    return report
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    run = session.config.stash.get(_RUN, None)
+    if run is None:
+        return
+    run.finish()
+    # Any other status means that pytest itself stopped the run, and the
+    # caller must see that.
+    if exitstatus in (pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED):
+        session.exitstatus = {
+            Conclusion.PASS: pytest.ExitCode.OK,
+            Conclusion.FAIL: pytest.ExitCode.TESTS_FAILED,
+            Conclusion.INCOMPLETE: EXIT_INCOMPLETE,
+        }[run.conclusion or Conclusion.INCOMPLETE]
+
+
+def pytest_terminal_summary(
+    terminalreporter: TerminalReporter, config: pytest.Config
+) -> None:
+    run = config.stash.get(_RUN, None)
+    if run is None or run.conclusion is None:
+        return
+    counts = ", ".join(
+        f"{count} {name}" for name, count in sorted(run.counts.items())
+    )
+    terminalreporter.section("endpoint behavior")
+    terminalreporter.line(f"conclusion: {run.conclusion.value} ({counts})")
+    if run.stopped is not None:
+        terminalreporter.line(f"stopped: {run.stopped}")
+    terminalreporter.line(f"results file: {run.writer.path}")
+
+
+@pytest.fixture(scope="session")
+async def client(
+    request: pytest.FixtureRequest,
+) -> AsyncIterator[EndpointClient]:
+    """The one client of the run. Every test and fixture can ask for it.
+
+    Its ``exchanges`` list is the history of the whole run, in order, and
+    the plugin never empties it. A test that reads its own records notes
+    the length of the list before it sends, and reads from there.
+    """
+    option = request.config.option
+    async with EndpointClient(
+        option.endpoint_url,
+        option.endpoint_model,
+        api_key=os.environ.get(API_KEY_ENV) or None,
+    ) as opened:
+        yield opened
+
+
+@pytest.fixture
+def report(request: pytest.FixtureRequest) -> Report:
+    """Takes the one result of the test."""
+    return request.node.stash[_STATE].report
+
+
+async def _recovers(client: EndpointClient, wait: float) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + wait
+    pause = min(5.0, wait / 10)
+    while (remaining := deadline - loop.time()) > 0:
+        await asyncio.sleep(min(pause, remaining))
+        check = await client.health_check(
+            timeout=max(min(30.0, deadline - loop.time()), 1.0)
+        )
+        if check.healthy:
+            return True
+    return False
+
+
+async def _check_endpoint(
+    run: _Run, client: EndpointClient, blamed: _TestState | None
+) -> None:
+    """Checks the endpoint, and stops the run if it stays down."""
+    check = await client.health_check()
+    if check.healthy:
+        return
+    if blamed is not None:
+        blamed.fail(
+            "health_check",
+            f"the endpoint failed the health check after the test:"
+            f" {check.detail}",
+        )
+    if not await _recovers(client, run.recovery_wait):
+        run.stopped = (
+            f"the endpoint did not recover within {run.recovery_wait:g} s of"
+            f" a failed health check: {check.detail}"
+        )
+
+
+@pytest.fixture(scope="session", autouse=True)
+async def _endpoint_preflight(
+    request: pytest.FixtureRequest, client: EndpointClient
+) -> None:
+    run = request.config.stash[_RUN]
+    check = await client.health_check()
+    if not check.healthy:
+        run.stopped = (
+            "the endpoint failed the health check before the first test:"
+            f" {check.detail}"
+        )
+        pytest.skip(run.stopped)
+
+
+@pytest.fixture(autouse=True)
+async def _endpoint_watch(
+    request: pytest.FixtureRequest,
+    client: EndpointClient,
+    _endpoint_preflight: None,
+) -> AsyncIterator[None]:
+    run = request.config.stash[_RUN]
+    state = request.node.stash[_STATE]
+    if run.check_owed:
+        await _check_endpoint(run, client, None)
+        if run.stopped is not None:
+            pytest.skip(run.stopped)
+    tasks = asyncio.all_tasks()
+    yield
+    # On the shared loop a task that a test leaves behind keeps running, and
+    # its requests would land in the middle of the next test.
+    left = asyncio.all_tasks() - tasks - {asyncio.current_task()}
+    for task in left:
+        task.cancel()
+    await asyncio.gather(*left, return_exceptions=True)
+    if left:
+        state.fail(
+            "teardown",
+            f"the test left {len(left)} task(s) running, and they were"
+            " cancelled",
+        )
+    state.health_checked = True
+    await _check_endpoint(run, client, state)
