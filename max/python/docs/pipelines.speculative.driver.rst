@@ -78,3 +78,4 @@ Functions
    replica_size
    slice_requests
    tensor_compat_verify
+   verify_width_scalar_of

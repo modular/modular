@@ -35,12 +35,10 @@ from max.pipelines.speculative.block_driver import (
     BlockBatch,
     BlockDriver,
     DraftSampler,
+    batch_verify_width_scalar,
 )
 from max.pipelines.speculative.draft_prefix import verify_rows
-from max.pipelines.speculative.ragged_token_merger import (
-    RaggedTokenMerger,
-    shape_to_scalar,
-)
+from max.pipelines.speculative.ragged_token_merger import RaggedTokenMerger
 from max.pipelines.speculative.spec_input_types import SpecDecodeInputTypeSpec
 from max.pipelines.speculative.spec_target import Verified
 from max.tensor import Tensor
@@ -104,8 +102,8 @@ class _PerRowProposer:
     ) -> TensorValue:
         self.accepted = accepted
         self.host_offsets = batch.host_merged_offsets
-        self.verify_width = shape_to_scalar(
-            batch.verify_width, DeviceRef.CPU()
+        self.verify_width = batch_verify_width_scalar(
+            batch, DeviceRef.CPU()
         ).broadcast_to([1])
         self.merged_counts = batch.verify_lengths
         self.prompt_chunk = batch.prompt_chunk

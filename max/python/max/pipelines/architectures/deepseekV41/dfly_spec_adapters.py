@@ -46,6 +46,8 @@ from max.pipelines.speculative.dfly import (
     MTPFusion,
     ReplicaDraw,
     capturing_taps,
+    head_free_score,
+    scored_draw,
     source_rows,
 )
 from max.pipelines.speculative.spec_target import (
@@ -499,8 +501,12 @@ class DFlyDeepseekV41Proposer(DFlyProposer[V41DFlyDrafter, DeepseekV41]):
         accepted: Accepted,
         sampler: DraftSampler,
         state: object = None,
-    ) -> TensorValue:
-        """Drafts the block's tokens one corrected slot at a time."""
+    ) -> TensorValue | tuple[TensorValue, TensorValue]:
+        """Drafts the block's tokens one corrected slot at a time.
+
+        With :attr:`confidence_outputs` the drafts come back beside one
+        head-free score per drafted slot, for a per-row verify.
+        """
         assert isinstance(state, _BlockState)
         swa = state.swa
         comp = state.comp
@@ -555,23 +561,27 @@ class DFlyDeepseekV41Proposer(DFlyProposer[V41DFlyDrafter, DeepseekV41]):
             swa.cache_lengths,
             embed=embed,
         )
+        # One head-free score per drafted slot, read off the pick's logits.
+        score = head_free_score if self.confidence_outputs else None
 
-        def draw_serial(h: Tensor, step: int) -> TensorValue:
-            return sampler.sample_next(
-                TensorValue(self.target.logits_all_rows(h)), step
-            )
+        def logits(corrected: Tensor) -> TensorValue:
+            return TensorValue(self.target.logits_all_rows(corrected))
+
+        draw = scored_draw(logits, sampler, score)
 
         if self.dp == 1:
-            return head(draw=draw_serial)
-        # Each replica draws its own rows' tokens; only the picked ids join.
-        draw = ReplicaDraw(
+            return head(draw=draw)
+        # Each replica draws and scores its own rows; the ids and the scores
+        # join.
+        replica_draw = ReplicaDraw(
             sampler,
             batch,
             self.target.head.weight,
             accepted.next_tokens.shape[0],
+            score=score,
         )
-        drafts = head(draw=draw)
-        draw.adopt_distributions()
+        drafts = head(draw=replica_draw)
+        replica_draw.adopt_distributions()
         return drafts
 
 
@@ -582,16 +592,19 @@ def block_proposer(
     speculative: SpeculativeConfig,
 ) -> DFlyDeepseekV41Proposer:
     """Returns the DFly2 proposer, on the verify's trunk."""
-    del draft_config, speculative
+    del draft_config
     assert isinstance(verify, DeepseekV41DFlyBlockTarget)
     assert isinstance(draft, V41DFlyDrafter)
-    return DFlyDeepseekV41Proposer(draft, verify.target)
+    proposer = DFlyDeepseekV41Proposer(draft, verify.target)
+    proposer.confidence_outputs = speculative.per_row_verify
+    return proposer
 
 
 DFLY_ADAPTER = replace(
     TRUNK_ADAPTER,
     verify=verify,
     block_proposer=block_proposer,
+    per_row_verify_methods=frozenset({"dfly"}),
 )
 
 # The registered adapter: the DSpark trunk's, with DFly2 as a method. It

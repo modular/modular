@@ -802,6 +802,21 @@ with no sidecar score-source record, because a pipeline artifact carries no
 `draft_score_source` field
 ([Gemma 4 31B](models/gemma-4-31b.md#per-row-verify)).
 
+Hy4-FP8's DFly2 drafter scores head-free off the target's head logits over its
+corrected block states, the drafter carrying no `lm_head` of its own, and
+serves per-row verify from its `max export` artifact
+([Hy4-FP8](models/hy4.md#per-row-verify)).
+
+DeepSeek-V4.1-Flash's DFly2 drafter scores head-free too, off the target's
+own head logits for each drafted slot; its per-row export needs a
+`decoder_replay: false` overlay
+([DeepSeek-V4.1-Flash](models/deepseek-v4.1-flash.md#dfly2-drafter)).
+
+GLM-5.3-Flash's DFly2 drafter serves per-row verify from its `max export`
+artifact too, scoring head-free through the target's `lm_head` over the
+drafter's normed hidden states
+([GLM-5.3-Flash](models/glm-5.3-flash.md#dfly2-drafter)).
+
 Per row shares the step's verify budget of `R * w` drafts per replica;
 it does not add a budget of its own. A row with fewer than K stored
 drafts has no proposal to verify, keeps no verify slot, and holds no

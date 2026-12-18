@@ -151,6 +151,20 @@ Then serve it as the fixture above, with the checkpoint's snapshot as
 and the decode rows' DFly2 verify share one step, instead of a separate
 verify step after each chunk.
 
+### Per-row verify
+
+The DFly2 export also takes `--per-row-verify` beside a width list,
+`--num-speculative-tokens 1,3,5`: the graph scores each of the drafter's five
+drafted slots from the target's head logits, head-free, and picks each row's
+own prefix on the device, K = 5 the ladder's top. It also takes
+`--adaptive-speculative-min-batch-size 8`: the export builds one graph per
+allowed width at each batch size from the floor up, and the 906 graphs of
+floor 1 ran out of device memory, while the 568 of floor 8 fit. The layout
+stays TP8: the model refuses data parallelism with or without the flag. The
+flag is opt-in and off by default, and without it the artifact records no
+`per_row_verify`. It acts at a width below K, which the width list supplies
+here ([per-row verify](../speculative-decoding.md#per-row-verify)).
+
 ## dKV
 
 Hy4 attaches the [dKV](../dkv.md) external KV tier through the artifact boot

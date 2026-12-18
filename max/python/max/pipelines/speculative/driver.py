@@ -134,6 +134,7 @@ __all__ = [
     "replica_size",
     "slice_requests",
     "tensor_compat_verify",
+    "verify_width_scalar_of",
 ]
 
 _T = TypeVar("_T", TensorValue, Tensor, default=TensorValue)
@@ -340,6 +341,10 @@ class SequentialBatch(Generic[_T, _B, _V]):
     verify_width: DimLike | None = None
     """The step's width for the state kernels: ``K`` once any draft packs,
     0 on a context step, since every row may merge ``K`` drafts."""
+
+    verify_width_scalar: Callable[[DeviceRef, DType], TensorValue] | None = None
+    """Builds :attr:`verify_width` as a device scalar, ``None`` off a per-row
+    export, so the scalar and the dim share one derivation."""
 
     @property
     def drafts_all_rows(self) -> bool:
@@ -699,6 +704,30 @@ def slice_requests(
             )
         )
     return Tensor.from_shard_values(shards, mapping)
+
+
+def verify_width_scalar_of(
+    packed: Dim, draft_steps: Dim, device: DeviceRef, dtype: DType
+) -> TensorValue:
+    """Returns the per-row verify width as a device scalar.
+
+    A row may merge ``K`` drafts however narrow the step, so the state
+    kernels read ``K`` once any draft packs and zero on a context step.
+
+    Args:
+        packed: The step's packed draft count, zero on a context step.
+        draft_steps: ``K``, the drafts a row may merge.
+        device: The device the scalar is built on.
+        dtype: The scalar's dtype.
+
+    Returns:
+        ``draft_steps`` once ``packed`` is positive, zero otherwise.
+    """
+    return ops.where(
+        _shape_to_scalar(packed, device, dtype) > 0,
+        _shape_to_scalar(draft_steps, device, dtype),
+        ops.constant(0, dtype, device),
+    )
 
 
 _VerifiedHiddenT = TypeVar("_VerifiedHiddenT")
@@ -1233,6 +1262,9 @@ class SequentialDriver(
             prompt_chunk: TensorValue | None = None
             packed: Dim | None = None
             verify_width: Dim | None = None
+            verify_width_scalar: (
+                Callable[[DeviceRef, DType], TensorValue] | None
+            ) = None
             if self._input_spec.include_per_row_verify:
                 assert draft_scores is not None
                 assert draft_score_coeffs is not None
@@ -1256,22 +1288,14 @@ class SequentialDriver(
                     dtype=DType.int64,
                 )
                 packed = packed_range.shape[0]
-                # A row may merge K drafts however narrow the step, so the
-                # state kernels read K once any draft packs and 0 otherwise.
-                host_packed = _shape_to_scalar(
-                    packed, DeviceRef.CPU(), DType.int64
+                verify_width_scalar = functools.partial(
+                    verify_width_scalar_of,
+                    packed,
+                    Dim(self.num_draft_steps),
                 )
                 verify_width = ops.range(
                     start=0,
-                    stop=ops.where(
-                        host_packed > 0,
-                        ops.constant(
-                            self.num_draft_steps,
-                            DType.int64,
-                            DeviceRef.CPU(),
-                        ),
-                        ops.constant(0, DType.int64, DeviceRef.CPU()),
-                    ),
+                    stop=verify_width_scalar(DeviceRef.CPU(), DType.int64),
                     out_dim="verify_draft_width",
                     device=DeviceRef.CPU(),
                     dtype=DType.int64,
@@ -1415,6 +1439,7 @@ class SequentialDriver(
                 merged_live_ends=merged_live_ends,
                 prompt_chunk=prompt_chunk,
                 verify_width=verify_width,
+                verify_width_scalar=verify_width_scalar,
             )
 
             verified = self._verify(batch)

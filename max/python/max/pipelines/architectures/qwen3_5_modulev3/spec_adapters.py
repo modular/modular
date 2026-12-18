@@ -68,6 +68,8 @@ from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.speculative._tensor_compat import as_tensors
 from max.pipelines.speculative.block_driver import (
     BlockBatch,
+    batch_verify_width,
+    batch_verify_width_scalar,
 )
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.draft_prefix import (
@@ -89,7 +91,6 @@ from max.pipelines.speculative.gated_delta_rollback import (
     replay_conv_pools,
     window_row_plan,
 )
-from max.pipelines.speculative.ragged_token_merger import shape_to_scalar
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
     always_takes_prefill_rows,
@@ -421,7 +422,7 @@ def _verify(
     recorder = TapRecorder((tap,))
     with state.capturing(
         batch.n_devs,
-        _verify_width(batch),
+        batch_verify_width(batch),
         prompt_chunk=_prompt_chunk(batch),
     ):
         h = model.hidden_states(
@@ -468,15 +469,6 @@ def _verify(
     )
 
 
-def _verify_width(batch: SequentialBatch | BlockBatch) -> Dim:
-    if isinstance(batch, BlockBatch):
-        return batch.verify_width
-    if batch.verify_width is not None:
-        # The buffer stays K wide on a step that verifies none.
-        return Dim(batch.verify_width)
-    return batch.num_draft_tokens
-
-
 def _prompt_chunk(batch: SequentialBatch | BlockBatch) -> TensorValue | None:
     return batch.prompt_chunk
 
@@ -489,7 +481,7 @@ def _roll_forward(
         state.verify_state(batch.passthrough_kv),
         merged_offsets=batch.merged_offsets,
         num_accepted=batch.num_accepted,
-        num_draft_tokens=shape_to_scalar(_verify_width(batch), batch.device0),
+        num_draft_tokens=batch_verify_width_scalar(batch, batch.device0),
         signal_buffers=batch.signal_buffers,
         device=batch.device0,
         # A per-row step binds all K drafts but merges each row's own

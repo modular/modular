@@ -332,7 +332,7 @@ def forward_block_step() -> SimpleNamespace:
                 state,
             )
             assert state.rows is not None
-            calls.out_shape = [int(d) for d in out.shape]
+            calls.selections = out
             calls.rows_shape = [int(d) for d in state.rows.shape]
     return calls
 
@@ -341,17 +341,20 @@ def test_forward_block_gathers_each_selection_at_the_committed_rows(
     forward_block_step: SimpleNamespace,
 ) -> None:
     """forward_block gathers every drafter layer's selection at the one
-    set of committed rows ``source_rows`` names, and stacks them.
+    set of committed rows ``source_rows`` names, one tensor per layer.
 
     Each selection reading its own indices, or the rows built twice,
     would put a request's selection at another request's last
-    committed row.
+    committed row. A stack of the layers would hand the drafter slices
+    that can start off the 32-byte alignment its row math loads at.
     """
     (source,) = forward_block_step.source_rows
     # One gather per target selection, all at the same source rows.
     assert sum(index is source for index in forward_block_step.gathers) >= 3
+    selections = forward_block_step.selections
+    assert isinstance(selections, list)
     # Three layers' selections, one row per request, two entries wide.
-    assert forward_block_step.out_shape == [3, 2, 2]
+    assert [[int(d) for d in t.shape] for t in selections] == [[2, 2]] * 3
 
 
 def test_forward_block_context_rows_hold_no_block_slots(
@@ -748,16 +751,12 @@ def test_drafter_collapses_with_the_last_ffn_pre() -> None:
             )
             drafter.final_norm = RMSNorm(HID, eps=1e-6)
             drafter.final_norm.weight = Tensor(norm_weight_np)
-            target_selection = F.stack(
+            out = drafter(
+                Tensor.from_graph_value(graph.inputs[0].tensor),
                 [
                     Tensor.from_graph_value(graph.inputs[i].tensor)
                     for i in (10, 11, 12)
                 ],
-                axis=0,
-            )
-            out = drafter(
-                Tensor.from_graph_value(graph.inputs[0].tensor),
-                target_selection,
                 kv,
                 Tensor.from_graph_value(graph.inputs[9].tensor),
                 Tensor.from_graph_value(graph.inputs[2].tensor),

@@ -711,8 +711,23 @@ def block_proposer(
 ) -> BlockProposer[Any, Any] | None:
     """Returns the proposer of a draft that runs on its target's own state.
 
-    ``None`` for every other draft, which its method's proposer runs.
+    ``None`` for every other draft, which its method's proposer runs. The
+    route refuses the ``head`` score source unless the method wires a
+    checkpoint confidence head, so the rule lives here, not in each
+    proposer.
+
+    Raises:
+        ValueError: If the config asks for the ``head`` score source and the
+            method's drafter wires no confidence head.
     """
+    route_error = draft_score_source_route_error(
+        wired_head=wires_head_score(
+            target_arch, speculative.speculative_method or ""
+        ),
+        score_source=speculative.draft_score_source,
+    )
+    if route_error is not None:
+        raise ValueError(route_error)
     return _adapter(target_arch, speculative.speculative_method).block_proposer(
         verify, draft, draft_config, speculative
     )

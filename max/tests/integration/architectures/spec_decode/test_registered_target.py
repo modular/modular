@@ -209,7 +209,10 @@ def test_a_target_with_two_methods_picks_its_adapter_by_method(
         )
         == "trunk"
     )
-    speculative = cast("Any", SimpleNamespace(speculative_method="dfly"))
+    speculative = cast(
+        "Any",
+        SimpleNamespace(speculative_method="dfly", draft_score_source=None),
+    )
     assert (
         spec_adapters.block_proposer(
             _NAME, cast("Any", None), target, None, speculative

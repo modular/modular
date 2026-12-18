@@ -306,7 +306,7 @@ class HYV4FlashDFlyProposer(DFlyProposer[HYV4FlashDFly, HYV4FlashTextModel]):
         accepted: Accepted,
         sampler: DraftSampler,
         state: object = None,
-    ) -> TensorValue:
+    ) -> TensorValue | tuple[TensorValue, TensorValue]:
         """Draws each draft from the slot after it, one slot at a time."""
         del batch, state
         return serial_corrected_head(

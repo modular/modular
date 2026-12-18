@@ -459,6 +459,10 @@ def test_the_adapter_dispatches_dfly_and_leaves_dspark_unchanged() -> None:
     assert "dspark" not in base.by_method
     dfly = base.by_method["dfly"]
     assert dfly is DFLY_ADAPTER
+    assert dfly.per_row_verify_methods == frozenset({"dfly"})
+    # DSV's `image_token_mask` input already pins the merged extent, so the
+    # DFly adapter declares no merged-rows marker.
+    assert not dfly.merged_rows_marker_methods
     assert dfly.verify is dfly_verify
     assert dfly.block_proposer is dfly_block_proposer
     assert dfly.primary_kv == spec_adapters.WINDOW_LEAF

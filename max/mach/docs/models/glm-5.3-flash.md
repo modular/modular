@@ -281,6 +281,14 @@ snapshot beside the target's:
 The drafter rides the same devices as the target, and its rows name the
 target's own cache, so the engine sizes no pool for it.
 
+A per-row verify export adds `--per-row-verify --num-speculative-tokens 1,3,5`.
+The graph scores each of a row's K = 5 drafts head-free, the top-token
+log-odds of the target's `lm_head` over the drafter's normed hidden states, and
+verifies, per row, a prefix of them picked on the device from the scores the
+previous step wrote back. The export sets no adaptive minimum batch size; where
+a lane states no max batch, export at the benchmark concurrency. See
+[per-row verify](../speculative-decoding.md#per-row-verify).
+
 ## Images and video
 
 The artifact's `vision_preprocess` graph readies an image on the host, as

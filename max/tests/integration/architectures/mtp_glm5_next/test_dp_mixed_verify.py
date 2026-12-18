@@ -26,7 +26,7 @@ import pytest
 from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession
-from max.graph import DeviceRef, Dim, Graph, TensorType, TensorValue
+from max.graph import DeviceRef, Graph, TensorType, TensorValue, ops
 from max.nn._graph_ops.state_space import kimi_delta
 from max.pipelines.architectures.glm5_next.layers.kda import carries_prompt_row
 from max.pipelines.speculative.gated_delta_rollback import (
@@ -92,10 +92,11 @@ def test_a_decode_only_replica_keeps_its_own_rows(
             inp.tensor for inp in graph.inputs
         )
         # One copy per device, as the DP verify stages them.
+        width = ops.constant(DRAFTS, DType.int64, cpu)
         replicas = replica_accept_inputs(
             [offsets, offsets],
             [accepted_in, accepted_in],
-            Dim(DRAFTS),
+            [width, width],
             splits_in,
             prefix="dp_mixed",
         )

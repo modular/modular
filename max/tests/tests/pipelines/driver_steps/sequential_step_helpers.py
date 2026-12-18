@@ -29,8 +29,8 @@ from max.graph import (
     TensorValue,
     ops,
 )
-from max.nn._graph_ops.state_space import verify_width_operand
 from max.nn.outputs import LogitRows, TapSpec
+from max.pipelines.speculative.block_driver import batch_verify_width_scalar
 from max.pipelines.speculative.driver import (
     CarryDimNames,
     DecodeKVSwap,
@@ -99,9 +99,9 @@ class RecordingProposer:
             for field in (batch.prompt_chunk, batch.verify_lengths)
             if field is not None
         )
-        if batch.verify_width is not None:
+        if batch.verify_width_scalar is not None:
             self.prefill_batch_fields += (
-                verify_width_operand(batch.verify_width),
+                batch_verify_width_scalar(batch, CPU_DEVICE),
             )
         if self.stop_at_prefill:
             raise PrefillReached

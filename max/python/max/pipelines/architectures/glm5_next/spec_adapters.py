@@ -58,9 +58,12 @@ from max.pipelines.lib.output_tail import (
 )
 from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.lib.utils import split_replicated_batch
+from max.pipelines.speculative._tensor_compat import as_tensors
 from max.pipelines.speculative.block_driver import (
     BlockBatch,
     batch_data_parallel_splits,
+    batch_verify_width,
+    batch_verify_width_scalar,
 )
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.dfly import capturing_taps
@@ -279,6 +282,12 @@ class Glm5NextTapBlockTarget(
         assert mesh is not None
         run = self.run_trunk(batch)
         h = run.stream
+        # Only the block driver binds a per-row verify; the sequential MTP
+        # route keeps the fixed tail. A data-parallel merge parks filler
+        # behind each row's live end, so its replicas gather from live ends.
+        per_row = (
+            isinstance(batch, BlockBatch) and batch.verify_lengths is not None
+        )
         # Under data parallelism each replica cuts its own rows' frame out of
         # the whole window's offsets, which ``run.pre`` no longer holds.
         logit_rows = verify_rows(
@@ -286,6 +295,12 @@ class Glm5NextTapBlockTarget(
                 batch.merged_offsets_per_dev, DeviceMapping.replicated(mesh)
             ),
             Tensor.from_graph_value(batch.return_n_logits),
+            lengths=as_tensors(batch.verify_lengths) if per_row else None,
+            live_ends=(
+                as_tensors(batch.merged_live_ends)
+                if per_row and batch.data_parallel_degree > 1
+                else None
+            ),
             splits=_graph_splits(batch),
             degree=batch.data_parallel_degree,
             mesh=mesh,
@@ -388,7 +403,7 @@ class Glm5NextTapBlockTarget(
                 captured = stack.enter_context(capturing_taps(self.layers))
             with state.capturing(
                 state_inputs,
-                batch.num_draft_tokens,
+                batch_verify_width(batch),
                 offsets,
                 total_tokens=[shard.shape[0] for shard in h.local_shards],
                 mixed_step_split=mla.mixed_step_split,
@@ -494,17 +509,28 @@ def _roll_forward(
     state: Glm5NextSpecState, batch: SequentialBatch | BlockBatch
 ) -> None:
     assert batch.num_accepted is not None
+    # Each replica rolls back on its own device; otherwise device 0 plans.
+    devices = (
+        [offsets.device for offsets in batch.merged_offsets_per_dev]
+        if batch.data_parallel_degree > 1
+        else [batch.device0]
+    )
     state.roll_forward(
         _state(batch),
         merged_offsets=batch.merged_offsets,
         merged_offsets_per_dev=batch.merged_offsets_per_dev,
         num_accepted=batch.num_accepted,
+        num_draft_tokens=[
+            batch_verify_width_scalar(batch, device) for device in devices
+        ],
         device=batch.device0,
         data_parallel_splits=(
             batch_data_parallel_splits(batch)
             if batch.data_parallel_degree > 1
             else None
         ),
+        # A per-row step merges each row's own draft count, not the width.
+        merged_drafts=batch.verify_lengths,
     )
 
 
@@ -785,6 +811,9 @@ _BASE = TargetAdapter(
     # The MTP layer reads the collapsed residual, the embedding and the head
     # the last stage builds, and the last slot of its caches.
     speculates_on_last_stage=True,
+    # A per-row DFly2 verify's width read is Dim("merged_seq_len"), a dim
+    # this graph pins nowhere else.
+    merged_rows_marker_methods=frozenset({"dfly"}),
 )
 
 
