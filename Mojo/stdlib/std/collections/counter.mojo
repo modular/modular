@@ -985,7 +985,7 @@ struct Counter[
         # output: [1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 6, 6, 7]
         ```
         """
-        var elements: List[Self.V] = List[Self.V]()
+        var elements = List[Self.V](capacity=len(self))
         for item in self.items():
             for _ in range(item.value):
                 elements.append(item.key.copy())
