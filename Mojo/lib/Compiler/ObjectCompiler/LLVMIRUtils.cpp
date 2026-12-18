@@ -330,13 +330,25 @@ SliceMaterializer::materialize(std::vector<unsigned> members) const {
   };
 }
 
+SmallVector<StringRef> KGEN::getDefinedFunctions(const llvm::Module &module) {
+  SmallVector<StringRef> names;
+  for (const llvm::Function &fn : module) {
+    if (!fn.isDeclaration())
+      names.push_back(fn.getName());
+  }
+  return names;
+}
+
 /// support for splitting an LLVM module into multiple parts using exported
 /// functions as anchors, and pull in all dependency on the call stack into one
 /// module.
 void KGEN::splitPerExported(
     LLVMModuleAndContext module, LLVMSplitProcessFn processFn,
     llvm::StringMap<llvm::GlobalValue::LinkageTypes> &symbolLinkageTypes,
-    bool outlineSharedSubtrees, unsigned threads) {
+    bool outlineSharedSubtrees, unsigned threads,
+    llvm::function_ref<void(size_t,
+                            llvm::StringMap<llvm::SmallVector<unsigned>>)>
+        recordSharedFunctions) {
   CompilerTimeTraceScope traceScope("splitPerExported");
   auto strtab = RCRef<StringConstantTable>::create();
   LLVMIRSplitGraph graph(*module, *strtab);
@@ -390,6 +402,29 @@ void KGEN::splitPerExported(
     fn->setLinkage(llvm::GlobalValue::WeakODRLinkage);
   }
 
+  if (recordSharedFunctions) {
+    // A function goes into `shared` once a second slice defines it.
+    constexpr unsigned kNoSlice = ~0u;
+    std::vector<unsigned> firstHolder(graph.values.size(), kNoSlice);
+    llvm::StringMap<llvm::SmallVector<unsigned>> shared;
+    for (auto [idx, slice] : llvm::enumerate(plan.slices)) {
+      for (unsigned member : slice) {
+        const auto *fn = dyn_cast<llvm::Function>(graph.values[member]);
+        if (!fn || fn->isDeclaration())
+          continue;
+        if (firstHolder[member] == kNoSlice) {
+          firstHolder[member] = idx;
+          continue;
+        }
+        llvm::SmallVector<unsigned> &holders = shared[fn->getName()];
+        if (holders.empty())
+          holders.push_back(firstHolder[member]);
+        holders.push_back(idx);
+      }
+    }
+    recordSharedFunctions(plan.slices.size(), std::move(shared));
+  }
+
   SliceMaterializer materializer(std::move(module), std::move(strtab));
   unsigned numFunctions = 0;
   for (auto [idx, slice] : llvm::enumerate(plan.slices)) {
@@ -399,18 +434,13 @@ void KGEN::splitPerExported(
   }
 }
 
-/// Drops from `slice` the functions that an earlier slice defines and the
-/// functions in `duplicatedFns`.
+/// Drops from `slice` the functions that an earlier slice defines.
 static void removeDuplicates(std::vector<unsigned> &slice,
                              ArrayRef<const llvm::GlobalValue *> values,
-                             llvm::StringSet<> &seenFns,
-                             const llvm::StringSet<> &duplicatedFns) {
+                             llvm::StringSet<> &seenFns) {
   llvm::erase_if(slice, [&](unsigned idx) {
     const auto *fn = dyn_cast<llvm::Function>(values[idx]);
-    if (!fn)
-      return false;
-    StringRef name = fn->getName();
-    return !seenFns.insert(name).second || duplicatedFns.contains(name);
+    return fn && !seenFns.insert(fn->getName()).second;
   });
 }
 
@@ -428,8 +458,11 @@ getNumFunctionsInSlice(ArrayRef<unsigned> slice,
 void KGEN::splitPerFunction(
     LLVMModuleAndContext module, LLVMSplitProcessFn processFn,
     llvm::StringMap<llvm::GlobalValue::LinkageTypes> &symbolLinkageTypes,
-    int64_t inputModuleIdx, unsigned numFunctionBase) {
+    int64_t inputModuleIdx, unsigned numFunctionBase,
+    const llvm::StringSet<> *holdFns, LLVMHeldParts *heldParts) {
   CompilerTimeTraceScope traceScope("splitPerFunction");
+  assert(!holdFns == !heldParts && "holdFns and heldParts go together");
+  assert((!heldParts || !*heldParts) && "heldParts must start empty");
   auto strtab = RCRef<StringConstantTable>::create();
   LLVMIRSplitGraph graph(*module, *strtab);
 
@@ -516,19 +549,28 @@ void KGEN::splitPerFunction(
     }
   }
 
-  if (plan.slices.size() <= 1)
+  if (plan.slices.empty() || (plan.slices.size() == 1 && !holdFns)) {
     return processFn(forwardModule(std::move(module)), std::nullopt,
                      numFunctionBase);
+  }
 
-  llvm::StringSet<> duplicatedFns = std::move(module.duplicatedFns);
-  SliceMaterializer materializer(std::move(module), std::move(strtab));
+  auto materializer =
+      std::make_shared<SliceMaterializer>(std::move(module), std::move(strtab));
+  struct HeldPart {
+    std::vector<unsigned> members;
+    /// Each member whose function `holdFns` names, with that name.
+    SmallVector<std::pair<unsigned, std::string>> heldMembers;
+    size_t idx;
+    unsigned numFunctions;
+  };
+  SmallVector<HeldPart> held;
   unsigned numFunctions = numFunctionBase;
   llvm::StringSet<> seenFns;
   for (auto [idx, slice] : llvm::enumerate(plan.slices)) {
     // Giving each function a unique ID across all splits for proper MC level
     // linking and codegen into one object file where duplicated functions
     // in each split will be deduplicated (with the linking).
-    removeDuplicates(slice, graph.values, seenFns, duplicatedFns);
+    removeDuplicates(slice, graph.values, seenFns);
     if (slice.empty())
       continue;
 
@@ -537,7 +579,37 @@ void KGEN::splitPerFunction(
     LLVM_DEBUG(llvm::dbgs() << "split function base id: " << numFunctions
                             << " set size: " << slice.size() << "\n";);
 
-    processFn(materializer.materialize(std::move(slice)), idx, numFunctions);
+    SmallVector<std::pair<unsigned, std::string>> heldMembers;
+    if (holdFns) {
+      for (unsigned member : slice) {
+        const auto *fn = dyn_cast<llvm::Function>(graph.values[member]);
+        if (fn && holdFns->contains(fn->getName()))
+          heldMembers.emplace_back(member, fn->getName().str());
+      }
+    }
+    if (heldMembers.empty()) {
+      processFn(materializer->materialize(std::move(slice)), idx, numFunctions);
+    } else {
+      held.push_back(
+          {std::move(slice), std::move(heldMembers), idx, numFunctions});
+    }
     numFunctions = next;
   }
+
+  if (held.empty())
+    return;
+  *heldParts = [materializer = std::move(materializer),
+                held = std::move(held)](const llvm::StringSet<> &dropFns,
+                                        LLVMSplitProcessFn process) mutable {
+    for (HeldPart &part : held) {
+      for (const auto &[member, name] : part.heldMembers) {
+        if (dropFns.contains(name))
+          llvm::erase(part.members, member);
+      }
+      if (part.members.empty())
+        continue;
+      process(materializer->materialize(std::move(part.members)), part.idx,
+              part.numFunctions);
+    }
+  };
 }
