@@ -271,22 +271,22 @@ kgen.func @unused_addressing_past_the_array() -> index {
   hlcf.return %l : index
 }
 
-// A struct gives an untagged union its store size, so the field after it
-// starts where the union's bytes end and not at the next multiple of the
-// union's alignment. This union holds three bytes and aligns to two, which
-// puts the second field at byte three.
-// CHECK-LABEL: @byte_after_a_union_shorter_than_its_slot
+// An untagged union's size is rounded up to its alignment, so the field
+// after it starts at the next multiple of the union's alignment. This union
+// holds three bytes and aligns to two, which puts the second field at byte
+// four.
+// CHECK-LABEL: @byte_after_a_union_padded_to_its_alignment
 // CHECK: pop.stack_allocation 1 x untagged_union<array<3, scalar<ui8>>, scalar<ui16>>
 // CHECK: %[[UF1:.*]] = pop.stack_allocation 1 x scalar<ui8>
 // CHECK-NOT: pop.stack_allocation 1 x struct
 // CHECK: pop.store %arg0, %[[UF1]]
 // CHECK: pop.load %[[UF1]]
-kgen.func @byte_after_a_union_shorter_than_its_slot(
+kgen.func @byte_after_a_union_padded_to_its_alignment(
     %x: !kgen.scalar<ui8>) -> !kgen.scalar<ui8> {
   %a = pop.stack_allocation 1 x !kgen.struct<(untagged_union<array<3, scalar<ui8>>, scalar<ui16>>, scalar<ui8>)>
   %b = pop.pointer.bitcast %a : !kgen.pointer<struct<(untagged_union<array<3, scalar<ui8>>, scalar<ui16>>, scalar<ui8>)>> to !kgen.pointer<scalar<ui8>>
-  %three = kgen.param.constant: scalar<index> = <3>
-  %o = pop.offset %b[%three] : !kgen.pointer<scalar<ui8>>
+  %four = kgen.param.constant: scalar<index> = <4>
+  %o = pop.offset %b[%four] : !kgen.pointer<scalar<ui8>>
   pop.store %x, %o : !kgen.pointer<scalar<ui8>>
   %g = kgen.struct.gep %a[1] : <struct<(untagged_union<array<3, scalar<ui8>>, scalar<ui16>>, scalar<ui8>)>>
   %v = pop.load %g : !kgen.pointer<scalar<ui8>>
