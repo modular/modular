@@ -316,6 +316,10 @@ struct OperandNeedingReEmission {
 
   bool isLambdas() const { return isa<Lambda>(storage); }
   const Lambda &getLambdas() const { return cast<Lambda>(storage); }
+
+  /// Materialize the re-emission to a concrete value.
+  AnyValue reEmit(ASTExprAnd<AnyValue> operand, ExprContext context,
+                  IREmitter &emitter) const;
 };
 
 using OperandsNeedingReEmissionList = std::vector<OperandNeedingReEmission>;
