@@ -87,8 +87,7 @@ pub mod graph_staging {
     };
 }
 pub mod hisparse;
-mod label_scores;
-mod logit;
+pub mod label_scorer;
 #[cfg(test)]
 mod minimax_h3_golden_replay;
 #[cfg(test)]

@@ -606,10 +606,10 @@ fn the_boot_cost_table_reaches_the_scheduler_and_narrows_the_choice() {
 
 // ---- ScoringExecutor ---------------------------------------------------------
 
-/// A [`FakeExecutor`] that scores like the samplers do: every row carrying a
-/// handle gets one log-probability of `-1` per candidate.
+/// An executor whose sampler scores labels, as the artifact's scorer does:
+/// every row carrying a handle gets one log-probability of `-1` per candidate,
+/// and no row samples a token.
 struct ScoringExecutor {
-    inner: FakeExecutor,
     scored_rows: Arc<AtomicUsize>,
 }
 
@@ -618,7 +618,6 @@ impl ScoringExecutor {
         let scored_rows = Arc::new(AtomicUsize::new(0));
         (
             Self {
-                inner: FakeExecutor::new().0,
                 scored_rows: Arc::clone(&scored_rows),
             },
             scored_rows,
@@ -627,7 +626,7 @@ impl ScoringExecutor {
 }
 
 impl ExecutorTrait for ScoringExecutor {
-    fn execute(&mut self, rt: &mut dyn RuntimeBridge, batch: ReadyBatch) -> ExecutionResult {
+    fn execute(&mut self, _: &mut dyn RuntimeBridge, batch: ReadyBatch) -> ExecutionResult {
         for scoring in batch
             .sequences
             .iter()
@@ -636,7 +635,12 @@ impl ExecutorTrait for ScoringExecutor {
             scoring.publish(Ok(vec![-1.0; scoring.token_ids().len()]));
             self.scored_rows.fetch_add(1, Ordering::Relaxed);
         }
-        self.inner.execute(rt, batch)
+        let rows = batch.batch_size();
+        ExecutionResult {
+            batch,
+            sampled_tokens: std::iter::repeat_with(SmallVec::new).take(rows).collect(),
+            ..ExecutionResult::default()
+        }
     }
 
     fn shutdown(&mut self) {}
@@ -652,7 +656,17 @@ impl ExecutorTrait for ScoringExecutor {
 #[test]
 fn a_label_scoring_request_publishes_through_the_executor_to_its_stream() {
     let (executor, scored_rows) = ScoringExecutor::new();
-    let mut engine = test_engine(Box::new(executor), None);
+    let mut parts = parts::plain_parts(
+        4,
+        32,
+        None,
+        Box::new(FakeRuntimeBridge::default()),
+        Box::new(executor),
+    );
+    // The default an artifact records for a checkpoint that names no
+    // temperature. A scoring request samples nothing, so it is still served.
+    parts.settings.sampler.temperature = 1.0;
+    let mut engine = engine_with(parts);
     assert!(engine.supports_label_scoring());
 
     let scoring = Arc::new(engine_core::LabelScoring::new(vec![3, 5]));
@@ -663,19 +677,20 @@ fn a_label_scoring_request_publishes_through_the_executor_to_its_stream() {
             kind: SubmitKind::LabelScoring(Arc::clone(&scoring)),
         })
         .expect("submit");
-    let plain = engine
-        .submit(Submission::text(&[7, 8], 1, true))
-        .expect("submit");
+    // A scoring engine samples no token, so it serves no generation.
+    assert!(matches!(
+        engine.submit(Submission::text(&[7, 8], 1, true)),
+        Err(engine_core::EngineError::FeatureNotSupported(_))
+    ));
     while engine.step() {}
 
     assert_eq!(scoring.result(), Some(&Ok(vec![-1.0, -1.0])));
-    assert!(stream.is_done(), "the request ends after its one step");
-    assert_eq!(finished_tokens(&plain), Some(vec![0_i64]));
     assert_eq!(
-        scored_rows.load(Ordering::Relaxed),
-        1,
-        "the unscored request carries no handle"
+        finished_tokens(&stream),
+        Some(Vec::new()),
+        "the request ends at its prompt, with no token"
     );
+    assert_eq!(scored_rows.load(Ordering::Relaxed), 1);
 }
 
 #[test]

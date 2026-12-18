@@ -33,7 +33,8 @@ use engine_rt::{
     kv_leaves::UnifiedKv,
     spec_feed::{FeedLayout, FeedModel, derive_prev_to_curr_map, replica_bounds},
     step_chain::{
-        ChainStep, ContextOutputs, Outputs, Retired, Step, StepChain, fill_images, tokens_result,
+        ChainStep, ContextOutputs, Outputs, Retired, Step, StepChain, fill_images, scored_result,
+        tokens_result,
     },
     unified_warmup,
 };
@@ -306,7 +307,7 @@ impl ModelExecutor {
                 spec.decode_replays();
                 Some(spec.as_mut())
             }
-            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) => None,
+            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => None,
         };
         let floor = forward::with_capture_target(inputs, &model.decoder, spec, |target| {
             forward::capture_decode(
@@ -355,7 +356,9 @@ impl ModelExecutor {
                 spec,
                 replayed: None,
             }),
-            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) => Box::new(forward),
+            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => {
+                Box::new(forward)
+            }
         };
         let costs = crate::artifact::verify_cost_sweep::run(
             &probes,
@@ -371,18 +374,20 @@ impl ModelExecutor {
         costs
     }
 
-    /// Launches a sampled decoder's steps on the overlap chain behind the
-    /// step in flight, each fed from that step's sampled tokens by `feed`,
-    /// reading their tokens back into page-locked pads pre-sized for
-    /// `max_tokens` tokens.
-    pub(crate) fn overlap(
-        &mut self,
-        rt: &mut dyn RuntimeBridge,
-        feed: FeedModel,
-        max_tokens: usize,
-    ) {
+    /// Launches a sampled or label-scoring decoder's steps on the overlap
+    /// chain behind the step in flight, each fed from that step's sampled
+    /// tokens by `feed`, reading their tokens, or scores, back into
+    /// page-locked pads pre-sized for `max_rows` rows.
+    pub(crate) fn overlap(&mut self, rt: &mut dyn RuntimeBridge, feed: FeedModel, max_rows: usize) {
         let mut chain = StepChain::new();
-        chain.warmup_token_pads(rt, max_tokens);
+        if matches!(
+            self.parts.as_ref().map(|p| &p.sampler),
+            Some(Tokens::LabelScores(_))
+        ) {
+            chain.warmup_score_pads(rt, max_rows);
+        } else {
+            chain.warmup_token_pads(rt, max_rows);
+        }
         self.overlap = Some(Box::new(Chained {
             chain,
             feed,
@@ -562,6 +567,23 @@ impl ModelExecutor {
                         feed,
                         capture,
                         outputs: Outputs::Sampled(sampler.as_mut()),
+                        forward_batch: None,
+                    },
+                )?
+            }
+            (Tokens::LabelScores(scorer), None) => {
+                let mut forward = forward;
+                let capture =
+                    (self.capture.as_mut()).map(|capture| capture as &mut dyn DecodeReplay);
+                (chained.chain).launch(
+                    rt,
+                    &batch,
+                    prev_step,
+                    Step {
+                        forward: &mut forward,
+                        feed,
+                        capture,
+                        outputs: Outputs::Scored(scorer.as_mut()),
                         forward_batch: None,
                     },
                 )?
@@ -982,7 +1004,7 @@ impl ModelExecutor {
         // block-diffusion warmup decode is the encoder's plain forward.
         let verify = match sampler {
             Tokens::Speculative(spec) => Some(spec.width()),
-            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) => None,
+            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => None,
         };
         let cache = self.kv.cache();
         let replicas = cache.replicas().max(1);
@@ -992,21 +1014,9 @@ impl ModelExecutor {
         let cache_len = max_seq_len.saturating_sub(1 + verify.unwrap_or(0)).max(1);
         // The batch bound is global: spread it over the replicas.
         let steps = unified_warmup::decode_warmup_counts(rows, replicas);
-        // A sampler that does not know the forward's logits output (an
-        // artifact without an output tree) finds it in the first warmup
-        // forward's outputs, so the plain decode chain takes the first served
-        // step instead of running it synchronously to learn the name.
-        let mut probe = match sampler {
-            Tokens::Sampled(sampler) => Some(sampler),
-            Tokens::Speculative(_) | Tokens::BlockDiffusion(_) => None,
-        };
         let mut forward = |rt: &mut dyn RuntimeBridge, batch: &mut ReadyBatch| {
             inputs.update(rt, batch);
-            let mut outputs = rt.execute_model_with(batch.batch_id, &model.decoder, inputs.map());
-            if let Some(sampler) = probe.take() {
-                drop(sampler.label_logits(rt, &mut outputs));
-            }
-            drop(outputs);
+            drop(rt.execute_model_with(batch.batch_id, &model.decoder, inputs.map()));
             true
         };
         let ran = unified_warmup::stand_in_decode(
@@ -1104,7 +1114,7 @@ impl engine_core::Executor for ModelExecutor {
         let run = padded.as_deref().unwrap_or(&batch);
         let spec = match sampler {
             Tokens::Speculative(spec) => Some(spec.as_mut()),
-            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) => None,
+            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => None,
         };
         forward::stage(rt, inputs, run, self.successor_replay, spec);
         // Only a sampled decode verify step opens a new bracket.
@@ -1159,12 +1169,17 @@ impl engine_core::Executor for ModelExecutor {
                 return result;
             }
             Tokens::BlockDiffusion(bd) => return bd_finish(rt, bd, batch),
+            Tokens::LabelScores(scorer) => {
+                phase!(Phase::ExecSample);
+                // A step pads only when no row scores (`forward::align`), so
+                // the padded batch just keeps the rows aligned with the
+                // forward's logits.
+                scorer.score(rt, output, padded.as_deref().unwrap_or(&batch));
+                return scored_result(batch);
+            }
         };
         let mut tokens: SmallVec<[SampledToken; 32]> = {
             phase!(Phase::ExecSample);
-            if batch.has_label_scoring() {
-                sampler.score_labels(rt, output, &batch);
-            }
             let launched = sampler.sample(rt, output, padded.as_deref().unwrap_or(&batch));
             match &real {
                 // A pad row's token is dropped with the row.
@@ -1266,8 +1281,25 @@ impl engine_core::Executor for ModelExecutor {
                     Ok(Retired::Tokens(tokens)) => {
                         Ok(unpad(tokens_result(retired.batch, tokens), padded))
                     }
-                    Ok(Retired::Spec(_)) | Err(_) => Err(OverlapError(
+                    Ok(Retired::Spec(_) | Retired::Scored) | Err(_) => Err(OverlapError(
                         "a sampled step retired without its tokens".into(),
+                    )),
+                };
+            }
+            Tokens::LabelScores(scorer) => {
+                let capture =
+                    (self.capture.as_mut()).map(|capture| capture as &mut dyn DecodeReplay);
+                let retired = (chained.chain).retire(
+                    rt,
+                    launched,
+                    Outputs::Scored(scorer.as_mut()),
+                    capture,
+                    0,
+                )?;
+                return match retired.outputs {
+                    Ok(Retired::Scored) => Ok(unpad(scored_result(retired.batch), padded)),
+                    Ok(Retired::Tokens(_) | Retired::Spec(_)) | Err(_) => Err(OverlapError(
+                        "a label-scoring step retired without its scores".into(),
                     )),
                 };
             }
@@ -1303,7 +1335,7 @@ impl engine_core::Executor for ModelExecutor {
         let predecessor = fed_from.and_then(|from| steps.drafted.take_if(|p| p.seq == from));
         let outputs = match retired.outputs {
             Ok(Retired::Spec(outputs)) => Ok(outputs),
-            Ok(Retired::Tokens(_)) => Err(OverlapError(
+            Ok(Retired::Tokens(_) | Retired::Scored) => Err(OverlapError(
                 "spec context retire: a fused step without its outputs".into(),
             )),
             Err(e) => Err(OverlapError(format!("spec context retire: {e:?}"))),
@@ -1381,6 +1413,11 @@ impl engine_core::Executor for ModelExecutor {
                     (self.capture.as_mut()).map(|capture| capture as &mut dyn DecodeReplay);
                 (chained.chain).finish(rt, launched, Outputs::Sampled(sampler.as_mut()), capture)
             }
+            (Tokens::LabelScores(scorer), None) => {
+                let capture =
+                    (self.capture.as_mut()).map(|capture| capture as &mut dyn DecodeReplay);
+                (chained.chain).finish(rt, launched, Outputs::Scored(scorer.as_mut()), capture)
+            }
             (Tokens::Speculative(spec), Some(steps)) => {
                 (chained.chain).finish(rt, launched, Outputs::Fused(&steps.outputs), None)?;
                 let probs = (ChainStep::of_mut(launched))
@@ -1404,7 +1441,7 @@ impl engine_core::Executor for ModelExecutor {
     fn spec_metrics_snapshot(&self) -> Option<engine_core::SpecMetricsSnapshot> {
         match &self.parts.as_ref()?.sampler {
             Tokens::Speculative(spec) => Some(spec.metrics_snapshot()),
-            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) => None,
+            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => None,
         }
     }
 
@@ -1417,12 +1454,11 @@ impl engine_core::Executor for ModelExecutor {
             sampler: parts.map_or_else(SamplerCapabilities::none, |parts| match &parts.sampler {
                 Tokens::Sampled(sampler) => sampler.capabilities(),
                 Tokens::Speculative(spec) => spec.capabilities(),
-                // The denoiser replaces sampling: its argmax IS the output.
-                Tokens::BlockDiffusion(_) => SamplerCapabilities::none(),
+                // The denoiser replaces sampling: its argmax IS the output. The
+                // scorer samples nothing.
+                Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => SamplerCapabilities::none(),
             }),
-            // The fused speculative graph and the denoiser both sample
-            // themselves and leave no logits to score.
-            label_scoring: matches!(parts.map(|p| &p.sampler), Some(Tokens::Sampled(_))),
+            label_scoring: matches!(parts.map(|p| &p.sampler), Some(Tokens::LabelScores(_))),
             vision_cache: vision.map(|vision| Arc::clone(vision.cache())),
             device_images: vision.and_then(Vision::arena_layout),
             ..ExecutorFacts::default()
@@ -1514,7 +1550,7 @@ pub(crate) mod tests {
         let plan = capture.decode_plan();
         let spec = match sampler {
             Tokens::Speculative(spec) => Some(spec.as_mut()),
-            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) => None,
+            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => None,
         };
         forward::with_capture_target(inputs, &model.decoder, spec, |target| {
             capture.warmup(rt, target, &executor.kv, &plan);
@@ -2646,54 +2682,6 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(rows, [16, 1]);
         assert_eq!(executor.kv.cache().stats().seated, 0);
-    }
-
-    /// A sampler that probes the forward for its logits output once, as the
-    /// one-time learning a probing `GPUSampler` does.
-    struct ProbingSampler(Arc<std::sync::atomic::AtomicUsize>);
-
-    impl Sampler for ProbingSampler {
-        fn sample(
-            &mut self,
-            _: &mut dyn RuntimeBridge,
-            _: &mut TensorMapHandle,
-            _: &engine_core::ReadyBatch,
-        ) -> SmallVec<[SampledToken; 32]> {
-            unreachable!("the warmup samples nothing")
-        }
-
-        fn label_logits(
-            &mut self,
-            _: &mut dyn RuntimeBridge,
-            _: &mut TensorMapHandle,
-        ) -> Option<engine_core::traits::LabelLogits> {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            None
-        }
-    }
-
-    /// The decode warmup shows the sampler its first forward's outputs, so
-    /// one that must probe for the logits output (an artifact without an
-    /// output tree) knows it before the first served step, which the plain
-    /// decode chain then takes instead of running it synchronously.
-    #[test]
-    fn the_decode_warmup_teaches_the_sampler_its_logits_output() {
-        let mut rt = FakeBridge::new().with_execute_recording();
-        let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let sampler = ProbingSampler(Arc::clone(&probes));
-        let mut executor = executor_over(
-            "model-executor-decode-warmup-probe",
-            &mut rt,
-            &paged_decoder(),
-            true,
-            |weights| Model::fake(ModelHandle::test_sentinel(3), Box::new(sampler), weights),
-        );
-        assert!(executor.warmup_decode(&mut rt));
-        assert_eq!(
-            probes.load(std::sync::atomic::Ordering::Relaxed),
-            1,
-            "one probe, of the first warmup forward's outputs"
-        );
     }
 
     /// A pool allocated at its final size runs the decode warmup on its null

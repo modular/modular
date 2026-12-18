@@ -741,8 +741,8 @@ impl ReadyBatch {
             .unwrap_or(self.batch_size())
     }
 
-    /// Whether any row asks to be scored. Executors gate every label-scoring
-    /// cost on it, so a batch without one pays an O(rows) scan and nothing else.
+    /// Whether any row asks to be scored. `forward::align` does not pad such a
+    /// step to a captured shape.
     #[must_use]
     pub fn has_label_scoring(&self) -> bool {
         self.sequences.iter().any(|s| s.label_scoring.is_some())
@@ -1250,7 +1250,8 @@ pub struct ExecutionResult {
     /// `sampled_tokens[i]` corresponds to `batch.sequences[i]`
     /// positionally. Each inner vector contains one or more tokens
     /// (multiple for speculative decoding; exactly one for standard
-    /// decode).
+    /// decode), or none for a row of a label-scoring step, which samples
+    /// no token.
     pub sampled_tokens: SmallVec<[SmallVec<[SampledToken; 4]>; 32]>,
     /// Per-row next-round draft tokens produced by a speculative step
     /// (shape `[batch_size, k]`), for the scheduler to store into

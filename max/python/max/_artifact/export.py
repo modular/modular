@@ -1677,20 +1677,23 @@ def _check_label_scoring(pipeline_config: PipelineConfig) -> None:
 
     Raises:
         ArtifactError: If the decider is exported with speculative decoding,
-            cut into pipeline stages or with variable logits.
+            cut into pipeline stages, with variable logits, or to sample on
+            the host, which would copy the whole logits there.
     """
     model = pipeline_config.model
     speculative = pipeline_config.speculative
+    sampling = pipeline_config.sampling
     if (
         (speculative is not None and speculative.speculative_method is not None)
         or model.pipeline_stage is not None
-        or pipeline_config.sampling.enable_variable_logits
+        or sampling.enable_variable_logits
+        or sampling.sample_on_host
     ):
         raise ArtifactError(
             f"{model.model_path} ships decider_config.json, so its artifact"
-            " scores each request's last logits row, which an export with"
-            " speculative decoding, pipeline stages or variable logits does"
-            " not return"
+            " scores each request's last logits row on the decoder's device,"
+            " which an export with speculative decoding, pipeline stages,"
+            " variable logits or sampling on the host does not allow"
         )
     logger.info(
         "%s ships decider_config.json, so the artifact's sampler scores"

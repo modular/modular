@@ -121,7 +121,7 @@ pub use kv_manager::{
     LeafId, LeafLut, LeafRole, LeafRows, ReplicaPages, SparseLuts, StepPhase, TransferPoll,
 };
 pub use kv_step_adapt::{paged_group_leaves, paged_leaf_of_group};
-pub use label_scoring::{LabelScoring, LabelScoringError};
+pub use label_scoring::{LabelScoring, LabelScoringError, MAX_SCORE_LABELS};
 pub use media_ingest::{
     ClipItemPreprocessor, ExternalEmbedding, FrameItemPreprocessor, ImageItemPreprocessor,
     MediaIngestError, MediaInput, MediaModality, PreparedClipItem, PreparedImageItem,

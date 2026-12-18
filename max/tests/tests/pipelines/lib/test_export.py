@@ -3478,13 +3478,15 @@ def _decider_export(
     *,
     speculative: SpeculativeConfig | None = None,
     enable_variable_logits: bool = False,
+    sample_on_host: bool = False,
     pipeline_stage: PipelineStage | None = None,
 ) -> PipelineConfig:
     """An export's config for a checkpoint that ships decider_config.json."""
     (checkpoint / "decider_config.json").write_text("{}")
     config = _pipeline_config(
         sampling=SamplingConfig.model_construct(
-            enable_variable_logits=enable_variable_logits
+            enable_variable_logits=enable_variable_logits,
+            sample_on_host=sample_on_host,
         ),
         speculative=speculative,
         model_path=str(checkpoint),
@@ -3520,13 +3522,14 @@ def test_a_decider_export_records_a_label_scoring_sampler(
         },
         {"pipeline_stage": PipelineStage(1, 2, range(2, 4))},
         {"enable_variable_logits": True},
+        {"sample_on_host": True},
     ],
-    ids=["speculative", "pipeline_stage", "variable_logits"],
+    ids=["speculative", "pipeline_stage", "variable_logits", "host"],
 )
 def test_a_decider_export_without_a_last_logits_row_is_refused(
     tmp_path: Path, refused: dict[str, Any]
 ) -> None:
-    with pytest.raises(ArtifactError, match="pipeline stages or variable"):
+    with pytest.raises(ArtifactError, match="sampling on the host does not"):
         _check_label_scoring(_decider_export(tmp_path, **refused))
 
 

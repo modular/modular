@@ -734,11 +734,13 @@ impl EngineConfig {
 
 impl PipelineArtifact {
     /// The sampler graph `engine_config` selects: `sampler_bitmask` when the
-    /// export took structured-output bitmasks, else `sampler`.
+    /// export took structured-output bitmasks, else `sampler`. A label-scoring
+    /// sampler takes the logits and the candidate ids, the one layout its
+    /// export writes, so only a token sampler's inputs are checked.
     ///
     /// # Errors
-    /// No such graph, or one whose inputs are not the layout `engine_config`
-    /// implies.
+    /// No such graph, or a token sampler whose inputs are not the layout
+    /// `engine_config` implies.
     pub fn sampler(&self) -> Result<&CompiledGraph, String> {
         let dir = self.dir.display();
         let sampling = &self.engine_config.sampling;
@@ -754,6 +756,9 @@ impl PipelineArtifact {
                 role.as_str()
             )
         })?;
+        if sampling.label_scores {
+            return Ok(sampler);
+        }
         check_sampler_inputs(
             &sampler.inputs,
             sampling.needs_bitmask_constraints,

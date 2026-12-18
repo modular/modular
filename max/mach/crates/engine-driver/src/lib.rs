@@ -966,8 +966,8 @@ impl Engine {
     }
 
     /// Whether a [`SubmitKind::LabelScoring`] request is answered: the
-    /// executor scores before it samples on every path it runs, and no
-    /// speculation or hand-off role routes the prompt elsewhere.
+    /// artifact's sampler scores labels, and no speculation or hand-off role
+    /// routes the prompt elsewhere.
     #[must_use]
     pub fn supports_label_scoring(&self) -> bool {
         self.facts.label_scoring
@@ -1841,6 +1841,11 @@ impl Engine {
         let mut diffusion = None;
         let mut label_scoring = None;
         let text = match kind {
+            SubmitKind::Text(_) if self.facts.label_scoring => {
+                return Err(EngineError::FeatureNotSupported(
+                    "text generation on an artifact whose sampler scores labels".into(),
+                ));
+            }
             SubmitKind::Text(text) => {
                 let has_media =
                     !text.media.images.is_empty() || !text.media.content_keys.is_empty();
@@ -2020,7 +2025,10 @@ impl Engine {
                     )));
                 }
                 label_scoring = Some(scoring);
-                // One greedy prefill step whose token the caller discards.
+                // The step that ends the prompt scores it and ends the
+                // request, sampling no token. A one-token budget keeps the
+                // row out of a decode step built behind that step, and a
+                // greedy row asks the scorer for no sampling parameter.
                 TextSubmit {
                     max_new_tokens: 1,
                     sampling: SamplerOverrides {

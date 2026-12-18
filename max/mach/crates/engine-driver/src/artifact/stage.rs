@@ -548,7 +548,7 @@ impl StageForward for ArtifactStage {
                         .into_vec(),
                 })
             }
-            Some(Tokens::BlockDiffusion(_)) | None => {
+            Some(Tokens::BlockDiffusion(_) | Tokens::LabelScores(_)) | None => {
                 Err("a pipeline stage with no tokens to sample finished a sampling forward".into())
             }
         }

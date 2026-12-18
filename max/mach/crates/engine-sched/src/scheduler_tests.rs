@@ -6694,19 +6694,35 @@ fn a_successor_replay_prompt_requeues_with_its_boundary_token() {
 }
 
 /// A label-scoring prompt's next chunk rides the step behind its chunk in
-/// flight: the scores are read at the retire of the chunk that ends it.
+/// flight. Each scoring step returns an empty window: a chunk commits only
+/// its own tokens, and the chunk that ends the prompt ends the request.
 #[test]
 fn a_label_scoring_prompt_requeues_its_next_chunk() {
+    let scored = |batch: ReadyBatch| {
+        let rows = batch.batch_size();
+        ExecutionResult {
+            batch,
+            sampled_tokens: std::iter::repeat_with(SmallVec::new).take(rows).collect(),
+            ..Default::default()
+        }
+    };
     let mut sched = requeue_sched(false);
     let prompt = prompt_of(80);
     let mut req = make_req(1, &prompt);
     req.label_scoring = Some(Arc::new(engine_core::LabelScoring::new(vec![9])));
     sched.enqueue(req);
-    let _first = sched.construct_batch().expect("the first chunk");
+    let first = sched.construct_batch().expect("the first chunk");
     let second = sched
         .construct_batch()
         .expect("the next chunk behind the first, in flight");
     assert_eq!(prompt_row(&second), (1, 32, prompt[32..64].to_vec()));
+    sched.advance(&scored(first));
+    assert_eq!(processed(&sched, 1), 32);
+    let third = sched.construct_batch().expect("the last chunk");
+    assert_eq!(prompt_row(&third), (1, 64, prompt[64..].to_vec()));
+    sched.advance(&scored(second));
+    sched.advance(&scored(third));
+    assert!(!sched.has_work(), "the prompt's end ends the request");
 }
 
 /// On a spec engine whose executor takes prompt continuations, a lone
