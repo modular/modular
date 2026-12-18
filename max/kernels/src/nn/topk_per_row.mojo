@@ -81,7 +81,8 @@ struct _PerRowSink[dtype: DType, with_values: Bool](TopkSink):
 
 @fieldwise_init
 struct _PerRowBound[dtype: DType, with_values: Bool, scalar_k: Bool](RowBound):
-    """Hands every row to the top-k whole, with the sink for its picks.
+    """Hands each row to the top-k whole, or empty when it has no picks, with
+    the sink for its picks.
 
     Parameters:
         dtype: Score and value dtype, float32 or bfloat16.
@@ -120,7 +121,9 @@ struct _PerRowBound[dtype: DType, with_values: Bool, scalar_k: Bool](RowBound):
             out_idxs: Unused. The sink writes the int64 output directly.
 
         Returns:
-            All `n` columns, and the sink for the row's picks.
+            All `n` columns, or none for a row with no picks, so the top-k
+            pads it without reading its scores; and the sink for the row's
+            picks.
         """
         var n = Int(self.n)
         var max_k = Int(self.max_k)
@@ -128,7 +131,7 @@ struct _PerRowBound[dtype: DType, with_values: Bool, scalar_k: Bool](RowBound):
         comptime if not Self.scalar_k:
             picks = min(Int(self.k[row]), max_k)
         return (
-            n,
+            n if picks > 0 else 0,
             Self.Sink(
                 self.scores.unsafe_offset(row * n),
                 self.out_vals,
