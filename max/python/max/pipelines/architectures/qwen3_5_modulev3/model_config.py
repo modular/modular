@@ -635,6 +635,18 @@ class Qwen3_5Config(
         return params
 
     @staticmethod
+    def _linear_head_dims(text_config: AutoConfig) -> tuple[int, int]:
+        """Returns the linear layers' key and value head widths.
+
+        The fallbacks are the published Qwen3.5 geometry. The checkpoint gate
+        and the declared regions both read them here, so they agree.
+        """
+        return (
+            getattr(text_config, "linear_key_head_dim", 128),
+            getattr(text_config, "linear_value_head_dim", 128),
+        )
+
+    @staticmethod
     def _state_regions(
         text_config: AutoConfig,
         *,
@@ -651,11 +663,14 @@ class Qwen3_5Config(
         speculative verify's ring leaf, and ``in_forward_checkpoints``
         declares the live leaves written inside the forward.
         """
+        key_head_dim, value_head_dim = Qwen3_5Config._linear_head_dims(
+            text_config
+        )
         return linear_state_regions(
             num_linear_layers=num_linear_layers,
-            key_head_dim=getattr(text_config, "linear_key_head_dim", 128),
+            key_head_dim=key_head_dim,
             num_key_heads=getattr(text_config, "linear_num_key_heads", 16),
-            value_head_dim=getattr(text_config, "linear_value_head_dim", 128),
+            value_head_dim=value_head_dim,
             num_value_heads=getattr(text_config, "linear_num_value_heads", 48),
             conv_kernel_dim=getattr(text_config, "linear_conv_kernel_dim", 4),
             dtype=dtype,
@@ -712,9 +727,12 @@ class Qwen3_5Config(
         )
         # Whether every prompt path writes the state checkpoints in the
         # forward, so the engine needs no page-boundary cut for them.
+        key_head_dim, value_head_dim = Qwen3_5Config._linear_head_dims(
+            text_config
+        )
         in_forward = gated_delta_in_forward_checkpoints(
-            key_head_dim=getattr(text_config, "linear_key_head_dim", 128),
-            value_head_dim=getattr(text_config, "linear_value_head_dim", 128),
+            key_head_dim=key_head_dim,
+            value_head_dim=value_head_dim,
             state_dtype=state_dtype,
             page_size=attn.page_size,
             staged=pipeline_config.model.pipeline_stage is not None,

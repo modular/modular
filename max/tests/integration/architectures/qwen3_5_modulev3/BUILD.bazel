@@ -118,13 +118,27 @@ modular_py_library(
     ],
 )
 
+# The checkpoint gate in state_cache and the kda predicates in kimi_delta
+# it reads.
 modular_py_test(
     name = "test_in_forward_checkpoints",
     srcs = ["test_in_forward_checkpoints.py"],
     deps = [
         "//max/python/max/dtype",
+        "//max/python/max/graph",
         "//max/python/max/nn/_graph_ops",
         "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
+    ],
+)
+
+modular_py_test(
+    name = "test_token_serial_checkpoints",
+    srcs = ["test_token_serial_checkpoints.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
         "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
     ],
 )
@@ -140,7 +154,10 @@ modular_py_test(
 )
 
 # The bt16 chain the checkpoints ride runs on SM100 only, so the target asks
-# for a B200; the skip only guards a local run elsewhere.
+# for a B200; the skip only guards a local run elsewhere. In presubmit because
+# only this composed run catches the verify conv, the ring and
+# kda_chunk_rows disagreeing on which rows are prompt rows; each op's own
+# test fixes that split itself.
 modular_py_test(
     name = "test_verify_checkpoints",
     srcs = ["test_verify_checkpoints.py"],
@@ -148,6 +165,7 @@ modular_py_test(
         "test.resources:gpu-memory": "2",
     },
     gpu_constraints = ["//:b200_gpu"],
+    precompile_mefs = True,
     tags = ["gpu"],
     # Needs kda_chunk, registered only by the closed-source kernels.
     target_compatible_with = select({

@@ -150,8 +150,8 @@ def gated_delta_in_forward_checkpoints(
         staged: Whether this export is one pipeline stage.
         speculative: Whether the graph verifies drafts.
         per_row_verify: Whether a verify's rows each take their own draft
-            count. Its graph does not compile with the checkpoint ops in
-            (the scheduler finds a cycle), so it keeps the cut.
+            count. That graph does not support the checkpoint ops yet, so it
+            keeps the cut.
     """
     # TODO(MXSERV-1534): the per-row verify graph keeps the cut until it
     # compiles with the checkpoint ops in.

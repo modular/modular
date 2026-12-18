@@ -1424,22 +1424,6 @@ def kda_chunk_rows(
         checkpoint_rows,
         state_indices.shape[0],
     )
-    if extra_inputs and not _bt16_contract(
-        q,
-        v,
-        raw_gate,
-        state_pool,
-        output_dtype=output_dtype,
-        use_computebound=True,
-        gate_mode=gate_mode,
-        beta_mode=beta_mode,
-        state_layout=state_layout,
-    ):
-        raise ValueError(
-            "kda_chunk_rows writes checkpoints only on the SM100 bt16 chain"
-            " (gate_mode='original', beta_mode='probability', K_FIRST, bf16"
-            " q/k/v and pool, float32 gates and output, 128-wide heads)"
-        )
     if output_dtype != DType.float32:
         raise ValueError(
             f"kda_chunk_rows starts from an fp32 passthrough, got {output_dtype}"
@@ -1484,6 +1468,23 @@ def kda_chunk_rows(
         state_indices,
         state_layout,
     )
+    # After the shape checks, which give a clear error for a wrong rank.
+    if extra_inputs and not _bt16_contract(
+        q,
+        v,
+        raw_gate,
+        state_pool,
+        output_dtype=output_dtype,
+        use_computebound=True,
+        gate_mode=gate_mode,
+        beta_mode=beta_mode,
+        state_layout=state_layout,
+    ):
+        raise ValueError(
+            "kda_chunk_rows writes checkpoints only on the SM100 bt16 chain"
+            " (gate_mode='original', beta_mode='probability', K_FIRST, bf16"
+            " q/k/v and pool, float32 gates and output, 128-wide heads)"
+        )
     total_tokens, num_value_heads, value_head_dim = v.shape
     results = ops.inplace_custom(
         "kda_chunk_rows_checkpoint" if extra_inputs else "kda_chunk_rows",

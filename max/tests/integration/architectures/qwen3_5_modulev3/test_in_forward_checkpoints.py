@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import pytest
 from max.dtype import DType
+from max.graph import Graph
 from max.nn._graph_ops.state_space import kimi_delta
 from max.nn.kv_cache import (
     CheckpointNone,
@@ -24,7 +25,6 @@ from max.nn.kv_cache import (
 )
 from max.pipelines.architectures.qwen3_5_modulev3 import state_cache
 from max.pipelines.architectures.qwen3_5_modulev3.state_cache import (
-    GDN_CHECKPOINT_GRANULARITY,
     gated_delta_in_forward_checkpoints,
     linear_state_regions,
 )
@@ -50,10 +50,14 @@ def _regions(
 def test_the_state_is_written_at_a_chunk_and_the_conv_anywhere() -> None:
     conv, recurrent = _regions(True)
     assert conv.checkpoint == CheckpointWritten(granularity=1)
-    assert recurrent.checkpoint == CheckpointWritten(
-        granularity=GDN_CHECKPOINT_GRANULARITY
+    # The engine stamps the state's rungs at multiples of the declared
+    # granularity, so each must be a chunk end the bt16 chain writes.
+    assert isinstance(recurrent.checkpoint, CheckpointWritten)
+    assert (
+        recurrent.checkpoint.granularity
+        % kimi_delta.KDA_BT16_CHECKPOINT_GRANULARITY
+        == 0
     )
-    assert GDN_CHECKPOINT_GRANULARITY == 16
 
 
 def test_without_in_forward_checkpoints_the_leaves_keep_the_cut() -> None:
@@ -64,9 +68,7 @@ def test_without_in_forward_checkpoints_the_leaves_keep_the_cut() -> None:
 def test_a_cache_with_a_verify_ring_writes_its_live_leaves() -> None:
     conv, recurrent, ring = _regions(True, ring_len=4)
     assert conv.checkpoint == CheckpointWritten(granularity=1)
-    assert recurrent.checkpoint == CheckpointWritten(
-        granularity=GDN_CHECKPOINT_GRANULARITY
-    )
+    assert isinstance(recurrent.checkpoint, CheckpointWritten)
     assert ring.scratch
 
 
@@ -176,6 +178,10 @@ def test_without_the_chunk_op_a_verify_keeps_the_cut(
     assert got is want
 
 
-def test_the_build_check_needs_no_graph() -> None:
-    """The cache asks before any graph exists, so this must not raise."""
-    assert kimi_delta.kda_chunk_is_built() in (True, False)
+def test_the_build_check_agrees_with_a_graphs() -> None:
+    """The cache asks before any graph exists and the layer asks its graph;
+    the two must agree, or the cache declares checkpoints the layer can't
+    write. Holds with or without the closed-source kernels."""
+    built = kimi_delta.kda_chunk_is_built()
+    with Graph("g"):
+        assert kimi_delta.kda_chunk_is_registered() == built

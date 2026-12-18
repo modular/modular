@@ -31,8 +31,6 @@ references are, so it needs no case of its own.
 
 from __future__ import annotations
 
-from typing import Any
-
 import max.driver as md
 import numpy as np
 import numpy.typing as npt
@@ -288,7 +286,7 @@ def _bf16_host(buf: md.Buffer) -> npt.NDArray[np.float32]:
     return (bits << 16).view(np.float32)
 
 
-def _dev(x: npt.NDArray[Any], dev: md.Device) -> md.Buffer:
+def _dev(x: npt.NDArray[np.generic], dev: md.Device) -> md.Buffer:
     return md.Buffer.from_numpy(np.ascontiguousarray(x)).to(dev)
 
 
@@ -299,7 +297,7 @@ def test_a_verify_writes_its_prompt_rows_checkpoints() -> None:
     verify = {ck: _verify_graph(session, ck) for ck in (False, True)}
     prefill = _prefill_graph(session)
 
-    def run_verify(ck: bool) -> tuple[npt.NDArray[Any], ...]:
+    def run_verify(ck: bool) -> tuple[npt.NDArray[np.float32], ...]:
         conv_pool = _bf16_buffer(c.conv_pool, dev)
         rec_pool = _bf16_buffer(c.rec_pool, dev)
         ring = _dev(
