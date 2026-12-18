@@ -2991,7 +2991,8 @@ def perm(n: Int) -> Int:
         n: The total number of items. Must be non-negative.
 
     Returns:
-        `n!`, the same as `factorial(n)`. Asserts if `n` is negative.
+        `n!`, the same as `factorial(n)`. Asserts if `n` is negative or `n!`
+        doesn't fit in an `Int`.
 
     Examples:
 

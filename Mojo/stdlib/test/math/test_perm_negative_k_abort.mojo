@@ -25,5 +25,32 @@ def test_perm_negative_k_aborts() raises:
     _assert_aborts(trigger, contains="k must be between 0 and n")
 
 
+def test_perm_negative_k_keyword_aborts() raises:
+    var k = -1
+
+    def trigger() raises {k} -> None:
+        _ = perm(5, k=k)
+
+    _assert_aborts(trigger, contains="k must be between 0 and n")
+
+
+def test_perm_k_greater_than_n_aborts() raises:
+    var k = 6
+
+    def trigger() raises {k} -> None:
+        _ = perm(5, k)
+
+    _assert_aborts(trigger, contains="k must be between 0 and n")
+
+
+def test_perm_negative_n_aborts() raises:
+    var n = -1
+
+    def trigger() raises {n} -> None:
+        _ = perm(n)
+
+    _assert_aborts(trigger, contains="n must be non-negative")
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
