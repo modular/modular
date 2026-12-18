@@ -3545,6 +3545,45 @@ mod tests {
         assert!(refusal(node).contains("xml_python_literals"));
     }
 
+    /// The Qwen reader strips one whitespace character off each end of a value,
+    /// so a bounded value may be framed with one. MiMo-V2's reader keeps every
+    /// byte, so with `xml_value_framing_kept` a bounded value is framed with
+    /// none, and `^\s$` takes exactly one whitespace character.
+    #[test]
+    fn a_kept_value_framing_frames_a_bounded_value_with_no_whitespace() {
+        let one_space = json!({"type": "string", "pattern": "^\\s$"});
+        let stripped = qwen_xml_node(one_space);
+        let mut kept = stripped.clone();
+        kept["xml_value_framing_kept"] = json!(true);
+        let member = |value: &str| format!("<parameter=v>{value}</parameter>");
+
+        assert!(node_writes(&stripped, &member("\n \n")));
+        assert!(
+            node_writes(&stripped, &member("  ")),
+            "a stripping reader's framing takes a space beside the value"
+        );
+
+        assert!(node_writes(&kept, &member(" ")));
+        assert!(
+            !node_writes(&kept, &member("  ")),
+            "a kept framing admits no space beside the value"
+        );
+        assert!(!node_writes(&kept, &member("\n \n")));
+
+        let literal = json!({"const": "a"});
+        let mut kept_literal = qwen_xml_node(literal);
+        kept_literal["xml_value_framing_kept"] = json!(true);
+        assert!(node_writes(&kept_literal, &member("a")));
+        assert!(!node_writes(&kept_literal, &member("a ")));
+
+        let mut other = m3_arguments_node(
+            json!({"type": "object", "properties": {"v": {"type": "string"}}}),
+            false,
+        );
+        other["xml_value_framing_kept"] = json!(true);
+        assert!(refusal(other).contains("xml_value_framing_kept"));
+    }
+
     /// References that fan out reach one definition along exponentially many
     /// paths within a small schema; deciding a member's nullability or a
     /// value's Python spellings visits a bounded number of nodes, so the

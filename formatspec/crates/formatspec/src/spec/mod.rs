@@ -536,10 +536,12 @@ impl GlmXmlDialect {
 /// What a chat template writes between a `parameter_tags` value and the tags
 /// around it, which the parser takes back off.
 ///
-/// The grammar admits one whitespace character at each end either way, as
-/// xgrammar's parameter style does, so under [`ValueSeam::Empty`] a string
-/// value keeps one the model wrote there, and a typed value no form reads raw
-/// reads as the one-whitespace seam would.
+/// Under [`ValueSeam::OneWhitespace`] the grammar admits one whitespace
+/// character at each end of a value. Under [`ValueSeam::Empty`] it admits none
+/// around a bounded string (a pattern, format, length or literal), which would
+/// otherwise read the whitespace in, but still one around any other value: an
+/// unbounded string keeps one the model wrote there, and a typed value no form
+/// reads raw reads as the one-whitespace seam would.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ValueSeam {
     /// One whitespace character at each end (Qwen 3.5's `\n`).

@@ -114,9 +114,10 @@ fn strip_seams(raw: &str) -> &str {
 }
 
 /// The value `raw` spells under `seam`. An empty seam makes every byte the
-/// value's, but the grammar still admits one seam character at each end, so a
-/// value no form reads raw (a padded `true`, `null` or enum member) reads as
-/// the one-whitespace seam would. An unbounded string always reads raw.
+/// value's, but the grammar still admits one seam character at each end of a
+/// value it does not bound, so a value no form reads raw (a padded `true` or
+/// `null`) reads as the one-whitespace seam would. An unbounded string always
+/// reads raw.
 fn decode_value(plan: &ValuePlan, raw: &str, seam: ValueSeam) -> Option<Value> {
     match seam {
         ValueSeam::OneWhitespace => plan.decode(strip_seams(raw)),
