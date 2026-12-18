@@ -16,17 +16,11 @@ export function ShardMappingViz({
   initialCell,
   placementLabel,
 }: ShardMappingVizProps) {
-  const captionId = useId();
-  const instructionsId = useId();
   const keyboardInstructionsId = useId();
   const [selected, setSelected] = useState<Cell>(initialCell);
 
   return (
-    <figure className={styles.root} aria-describedby={captionId}>
-      <p className={styles.instructions} id={instructionsId}>
-        Colors show which local shard holds each row. Select a cell for its
-        coordinate mapping.
-      </p>
+    <div className={styles.root}>
       <span className={styles.srOnly} id={keyboardInstructionsId}>
         Use the arrow keys to move between cells. Each cell includes its global
         coordinate and corresponding local shard.
@@ -47,14 +41,24 @@ export function ShardMappingViz({
             interactive
             onSelect={setSelected}
             label="Cells of x"
-            describedBy={`${instructionsId} ${keyboardInstructionsId}`}
+            describedBy={keyboardInstructionsId}
           />
         </div>
 
         <div className={styles.connector} aria-hidden="true">
           <span className={styles.connectorLabel}>{placementLabel}</span>
           <span className={styles.connectorLine} />
-          <span className={styles.connectorArrow}>→</span>
+          <svg
+            className={styles.connectorArrow}
+            viewBox="0 0 9 12"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M1 1 L8.5 6 L1 11" />
+          </svg>
         </div>
 
         <div className={styles.devices}>
@@ -96,11 +100,11 @@ export function ShardMappingViz({
         </div>
       </div>
 
-      <figcaption className={styles.mapping} id={captionId}>
+      <div className={styles.mapping}>
         <code aria-live="polite" aria-atomic="true">
           {cellMappingCode(selected, shardRows)}
         </code>
-      </figcaption>
-    </figure>
+      </div>
+    </div>
   );
 }
