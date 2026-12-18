@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, ClassVar
 
+import numpy as np
 from max import functional as F
 from max import tree
 from max.driver import CPU
@@ -212,8 +213,19 @@ def distributed_state(
 
     A pool holds its own device's heads, so it is split on its head axis;
     a request's rows are the same on every device, so they take the
-    replicated ``mapping``.
+    replicated ``mapping``, as do the in-forward checkpoint rows and
+    offsets when the cache declares them.
     """
+
+    def replicated(values: list[TensorValue | None]) -> Tensor | None:
+        present = [value for value in values if value is not None]
+        if not present:
+            return None
+        assert len(present) == len(values), (
+            "every device's state carries the in-forward checkpoints or none"
+        )
+        return cache_tensor(present, mapping)
+
     leaves: list[RecurrentLeafInputs[Tensor, Tensor]] = []
     for index in range(len(per_device[0].leaves)):
         pools = [device.leaves[index].pool for device in per_device]
@@ -228,9 +240,20 @@ def distributed_state(
                     ],
                     mapping,
                 ),
+                checkpoint_row_ids=replicated(
+                    [
+                        device.leaves[index].checkpoint_row_ids
+                        for device in per_device
+                    ]
+                ),
             )
         )
-    return RecurrentStateInputsPerDevice(leaves=tuple(leaves))
+    return RecurrentStateInputsPerDevice(
+        leaves=tuple(leaves),
+        checkpoint_tokens=replicated(
+            [device.checkpoint_tokens for device in per_device]
+        ),
+    )
 
 
 class Qwen3_5TextModel(Module[..., ModuleV3Outputs]):
@@ -399,6 +422,16 @@ class Qwen3_5TextModel(Module[..., ModuleV3Outputs]):
                 # own rows here.
                 conv, recurrent = leaves[:2]
                 ring = leaves[2] if len(leaves) > 2 else None
+                assert state is not None
+                checkpoint_tokens = state.checkpoint_tokens
+                # The cache declares the tables for both live leaves or for
+                # neither (`linear_state_regions`). The layer reads its own
+                # row only in a step that can take a checkpoint.
+                assert (
+                    (checkpoint_tokens is None)
+                    == (conv.checkpoint_row_ids is None)
+                    == (recurrent.checkpoint_row_ids is None)
+                )
                 mixer_args = (
                     GatedDeltaStateAccess(
                         conv_pool=conv.pool,
@@ -410,6 +443,16 @@ class Qwen3_5TextModel(Module[..., ModuleV3Outputs]):
                             None
                             if ring is None
                             else ring.live_row_ids[linear_index]
+                        ),
+                        checkpoint_tokens=checkpoint_tokens,
+                        conv_checkpoint_rows=conv.checkpoint_row_ids,
+                        recurrent_checkpoint_rows=recurrent.checkpoint_row_ids,
+                        checkpoint_layer=None
+                        if checkpoint_tokens is None
+                        else F.constant(
+                            np.array([linear_index], dtype=np.int32),
+                            DType.int32,
+                            device=mesh,
                         ),
                     ),
                     input_row_offsets,

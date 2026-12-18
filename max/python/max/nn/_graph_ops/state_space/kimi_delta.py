@@ -33,9 +33,11 @@ from max.graph import (
     Dim,
     DimLike,
     Graph,
+    KernelLibrary,
     StaticDim,
     TensorType,
     TensorValue,
+    default_custom_extensions,
     ops,
 )
 from max.nn._graph_ops import (
@@ -48,6 +50,7 @@ from max.nn._graph_ops import (
 from .checkpoints import checkpoint_operands
 
 __all__ = [
+    "KDA_BT16_CHECKPOINT_GRANULARITY",
     "KDA_GATE_LOWER_BOUND",
     "STATE_LAYOUT",
     "TCGEN05_ARCHITECTURES",
@@ -59,6 +62,7 @@ __all__ = [
     "amd_kda_chunk_workspace_bytes",
     "amd_kda_long_row_scratch_bytes",
     "has_blackwell_tcgen05",
+    "kda_bt16_checkpoints_servable",
     "kda_chunk",
     "kda_chunk_conv",
     "kda_chunk_max_segments",
@@ -132,6 +136,23 @@ def kda_chunk_is_registered() -> bool:
         ``True`` when ``kda_chunk`` can be added to the current graph.
     """
     return "kda_chunk" in Graph.current._kernel_library
+
+
+def kda_chunk_is_built() -> bool:
+    """Reports whether the build's kernel library registers ``kda_chunk``.
+
+    :func:`kda_chunk_is_registered` asks the current graph, so a caller
+    that decides before any graph exists, such as a cache declaration,
+    asks this instead. It reads the library every graph starts from (with
+    the process's default extensions), so where it holds, any graph built
+    after registers the op too.
+
+    Returns:
+        ``True`` when a new graph can add ``kda_chunk``.
+    """
+    library = KernelLibrary()
+    library.load_paths(default_custom_extensions())
+    return "kda_chunk" in library
 
 
 def kda_chunk_supports_head_dims(
@@ -810,17 +831,35 @@ def _check_chunk_checkpoint(
     On AMD every launch the op runs is the gfx950 chunk pipeline, which
     writes checkpoints, so :func:`_check_amd_chunk_contract` covers it. On
     NVIDIA, raises when the launch's static contract keeps ``kda_chunk``
-    off the SM100 pool prefill, the only arm there that writes them. What
-    only the run knows (dense operands, a dynamic head count) the op checks
-    itself, and it traps on the device if a row asks for a checkpoint on
-    another arm.
+    off both arms there that write them: the SM100 pool prefill
+    (:func:`kda_sm100_checkpoints_servable`) and the SM100 bt16 chain
+    (:func:`kda_bt16_checkpoints_servable`). What only the run knows (dense
+    operands, a dynamic head count) the op checks itself, and it traps on
+    the device if a row asks for a checkpoint on another arm.
     """
     if accelerator_api() == "hip":
         return
-    heads = v.shape[1]
     reasons = []
     if accelerator_api() != "cuda" or not has_blackwell_tcgen05():
         reasons.append("an accelerator with tcgen05 (SM100) or gfx950")
+    if _bt16_contract(
+        q,
+        v,
+        raw_gate,
+        state_pool,
+        output_dtype=output_dtype,
+        use_computebound=use_computebound,
+        gate_mode=gate_mode,
+        beta_mode=beta_mode,
+        state_layout=state_layout,
+    ):
+        if reasons:
+            raise ValueError(
+                "kda_chunk writes checkpoints on NVIDIA only on SM100, which"
+                " needs " + "; ".join(reasons)
+            )
+        return
+    heads = v.shape[1]
     if not (
         gate_mode == "safe"
         and beta_mode == "logits"
@@ -856,8 +895,45 @@ def _check_chunk_checkpoint(
     if reasons:
         raise ValueError(
             "kda_chunk writes checkpoints on NVIDIA only on its SM100 pool"
-            " prefill, which needs " + "; ".join(reasons)
+            " prefill, which needs " + "; ".join(reasons) + ", or on its"
+            " SM100 bt16 chain, which needs gate_mode='original',"
+            " beta_mode='probability', state_layout='K_FIRST',"
+            " use_computebound=True, bf16 q/k/v, float32 gates, a bf16 pool,"
+            " a float32 output and 128-wide heads"
         )
+
+
+def _bt16_contract(
+    q: TensorValue,
+    v: TensorValue,
+    raw_gate: TensorValue,
+    state_pool: BufferValue,
+    *,
+    output_dtype: DType,
+    use_computebound: bool,
+    gate_mode: KdaGateMode,
+    beta_mode: KdaBetaMode,
+    state_layout: KdaStateLayout,
+) -> bool:
+    """Returns whether a launch takes the SM100 bt16 chain's contract.
+
+    That is Qwen3.5's, and the chain writes checkpoints at its 16-token
+    chunk ends.
+    """
+    # TODO(MXSERV-1534): only the SM100 bt16 chain writes Qwen3.5's
+    # checkpoints; no shared-code arm takes this contract elsewhere.
+    return (
+        gate_mode == "original"
+        and beta_mode == "probability"
+        and state_layout == "K_FIRST"
+        and use_computebound
+        and q.dtype == DType.bfloat16
+        and raw_gate.dtype == DType.float32
+        and state_pool.dtype == DType.bfloat16
+        and output_dtype == DType.float32
+        and q.shape[2] == _FUSED_HEAD_DIM
+        and v.shape[2] == _FUSED_HEAD_DIM
+    )
 
 
 def _kda_recurrence(
@@ -1151,13 +1227,16 @@ def kda_chunk(
     ``checkpoint_rows[b, c]``, in the pool's dtype and layout and rounded as
     the final state is. Outputs and final states are unchanged. The SM100
     pool prefill and the gfx950 chunk pipeline write checkpoints, and on
-    both each ``t`` must be a multiple of 32 with ``0 < t < len_b``. The op
-    raises at graph build when the static contract rules those paths out.
-    When a row asks for a checkpoint that the run cannot write (a ``t`` off
-    that rule, or on NVIDIA an arm other than the SM100 prefill chosen at
-    run time for strided operands or a head count outside ``(16, 8)``), the
-    op traps on the device: it never runs on without a requested
-    checkpoint.
+    both each ``t`` must be a multiple of 32 with ``0 < t < len_b``. The
+    SM100 bt16 chain, under Qwen3.5's contract (the ``"original"`` gate,
+    probability beta, a bf16 pool), writes them too; there each ``t`` must
+    be a multiple of its 16-token chunk with ``0 < t < len_b``. The op
+    raises at graph build when the static contract rules out every one of
+    those arms. When a row asks for a checkpoint that the run cannot write
+    (a ``t`` off its arm's rule, or on NVIDIA an arm other than the SM100
+    prefill or the bt16 chain chosen at run time, for strided operands or
+    a head count outside ``(16, 8)``), the op traps on the device: it never
+    runs on without a requested checkpoint.
 
     Args:
         q: The queries, ``[total_tokens, num_key_heads, key_head_dim]``.
@@ -1203,9 +1282,9 @@ def kda_chunk(
     Raises:
         ValueError: If the dtype groupings bind no kernel, the ranks and
             extents disagree, on AMD, the arguments fall outside the AMD
-            contract, checkpoints are asked for on NVIDIA off the SM100
-            pool prefill's static contract, or with only one of their
-            operands.
+            contract, checkpoints are asked for on NVIDIA off the static
+            contracts of both the SM100 pool prefill and the bt16 chain, or
+            with only one of their operands.
             The kernel's own shape guards are ``debug_assert`` on NVIDIA, so
             they are absent from a production build.
     """
@@ -1273,6 +1352,8 @@ def kda_chunk_rows(
     gate_mode: KdaGateMode = "original",
     beta_mode: KdaBetaMode = "logits",
     state_layout: KdaStateLayout = "K_FIRST",
+    checkpoint_tokens: TensorValue | None = None,
+    checkpoint_rows: TensorValue | None = None,
 ) -> TensorValue:
     """Runs the KDA chunk recurrence over the rows a ring leaves to the caller.
 
@@ -1280,6 +1361,15 @@ def kda_chunk_rows(
     ``len - K`` tokens, where ``K`` is ``verify_width``'s length; every
     other row keeps the values ``passthrough`` holds, including its pool
     row, whose updates the ring records for the fold.
+
+    With ``checkpoint_tokens`` and ``checkpoint_rows`` (see
+    :mod:`~max.nn._graph_ops.state_space.checkpoints`) the op also writes a
+    long row's state after its first ``t`` tokens into pool row
+    ``checkpoint_rows[b, c]``, as :func:`kda_chunk` does. Only the SM100
+    bt16 chain writes them, under :func:`kda_bt16_checkpoints_servable`'s
+    contract: each ``t`` must be a multiple of 16 with
+    ``0 < t < len_b - K``, and a row of at most ``K + 1`` tokens takes none.
+    The op traps on the device on any other request.
 
     Args:
         q: The queries, ``[total_tokens, num_key_heads, key_head_dim]``, as
@@ -1311,6 +1401,11 @@ def kda_chunk_rows(
             ``"logits"``.
         state_layout: The pool axis order, as for :func:`kda_chunk`.
             Defaults to ``"K_FIRST"``.
+        checkpoint_tokens: The int32 ``[batch_size, C]`` token offsets of
+            each row's checkpoints, ``-1`` for none. Needs
+            ``checkpoint_rows``.
+        checkpoint_rows: The uint32 ``[batch_size, C]`` pool rows that take
+            the checkpoints. Needs ``checkpoint_tokens``.
 
     Returns:
         The float32 readout, ``[total_tokens, num_value_heads,
@@ -1320,8 +1415,31 @@ def kda_chunk_rows(
         ValueError: If ``output_dtype`` or ``passthrough`` is not float32,
             ``verify_width`` is not a rank-1 int64 tensor, ``passthrough``'s
             shape differs from ``v``'s, or the KDA operands' dtypes, ranks,
-            or extents disagree.
+            or extents disagree, or checkpoints are asked for off the bt16
+            chain's static contract.
     """
+    extra_inputs = checkpoint_operands(
+        "kda_chunk_rows",
+        checkpoint_tokens,
+        checkpoint_rows,
+        state_indices.shape[0],
+    )
+    if extra_inputs and not _bt16_contract(
+        q,
+        v,
+        raw_gate,
+        state_pool,
+        output_dtype=output_dtype,
+        use_computebound=True,
+        gate_mode=gate_mode,
+        beta_mode=beta_mode,
+        state_layout=state_layout,
+    ):
+        raise ValueError(
+            "kda_chunk_rows writes checkpoints only on the SM100 bt16 chain"
+            " (gate_mode='original', beta_mode='probability', K_FIRST, bf16"
+            " q/k/v and pool, float32 gates and output, 128-wide heads)"
+        )
     if output_dtype != DType.float32:
         raise ValueError(
             f"kda_chunk_rows starts from an fp32 passthrough, got {output_dtype}"
@@ -1368,7 +1486,7 @@ def kda_chunk_rows(
     )
     total_tokens, num_value_heads, value_head_dim = v.shape
     results = ops.inplace_custom(
-        "kda_chunk_rows",
+        "kda_chunk_rows_checkpoint" if extra_inputs else "kda_chunk_rows",
         v.device,
         [
             ops.unsqueeze(q, 0),
@@ -1383,6 +1501,7 @@ def kda_chunk_rows(
             state_indices,
             ops.unsqueeze(passthrough, 0),
             verify_width,
+            *extra_inputs,
         ],
         [
             TensorType(
@@ -2143,6 +2262,37 @@ def kda_sm100_checkpoints_servable(num_value_heads: int, head_dim: int) -> bool:
     return (
         kda_sm100_long_rows_servable(head_dim)
         and num_value_heads in _SM100_PREFILL_HEADS
+    )
+
+
+KDA_BT16_CHECKPOINT_GRANULARITY = 16
+"""Token multiple the SM100 bt16 chain writes checkpoints at: its chunk."""
+
+
+def kda_bt16_checkpoints_servable(
+    key_head_dim: int, value_head_dim: int, pool_dtype: DType
+) -> bool:
+    """Returns whether :func:`kda_chunk` writes checkpoints on the bt16 chain.
+
+    The chain serves Qwen3.5's contract (the ``"original"`` gate,
+    probability beta, a bf16 K_FIRST pool, 128-wide heads) at any head
+    count and grouping, and writes checkpoints at multiples of
+    :data:`KDA_BT16_CHECKPOINT_GRANULARITY`. It needs no graph, so it does
+    not ask whether the build registers the op.
+
+    Args:
+        key_head_dim: Key head width.
+        value_head_dim: Value head width.
+        pool_dtype: Storage dtype of the state pool.
+    """
+    # TODO(MXSERV-1534): SM100 and a bf16 pool only, as the bt16 chain is
+    # the one SM100 arm that writes this contract's checkpoints.
+    return (
+        accelerator_api() == "cuda"
+        and has_blackwell_tcgen05()
+        and key_head_dim == _FUSED_HEAD_DIM
+        and value_head_dim == _FUSED_HEAD_DIM
+        and pool_dtype == DType.bfloat16
     )
 
 

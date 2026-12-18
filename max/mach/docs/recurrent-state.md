@@ -210,6 +210,24 @@ speculation, the gfx950 chunk pipeline. Its indexer tail ring is always
 `empty_at_page_boundary`. Elsewhere the KDA leaves are `none` and the engine
 cuts as before.
 
+Qwen3.5 (`qwen3_5_modulev3`) declares its gated-DeltaNet conv (`G = 1`) and
+recurrent (`G = 16`) leaves `written`, with `C = 2`, where every prompt path
+writes them: no pipeline stage, a page that is a multiple of 16 tokens, no
+per-row verify, and either the SM100 chunk path with a bf16 pool at head dims
+the bt16 chain serves (and, with speculation, that `kda_chunk_rows` serves),
+or, without speculation, any path off it. Elsewhere the leaves are `none` and
+the engine cuts as before. On SM100 a prompt row's recurrence runs the bt16
+chain of `kda_chunk` (or of `kda_chunk_rows` for a verify's prompt rows),
+which writes the state at its 16-token chunk ends; the verify conv writes
+the prompt rows' windows. Elsewhere the token-serial
+`gated_delta_recurrence_fwd` writes the state at any token. A speculative
+graph off SM100 runs its prompt rows through verify rings that write none,
+which is why it keeps the cut. The bt16 chain and
+`gated_delta_recurrence_fwd` both walk on from the stored (rounded) state,
+so a hit reproduces the forward that wrote it. The checkpoint ops, and each
+layer's read of its row of the tables, run only in steps that carry a prompt
+row, so decode and pure verify steps launch what they did before.
+
 ### Rung policy
 
 There are no checkpoint flags. Rungs are cached pages that compete in eviction,

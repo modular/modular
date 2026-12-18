@@ -1304,6 +1304,39 @@ fn an_in_forward_rung_lands_the_prompt_end_without_a_cut() {
     s.check().unwrap();
 }
 
+/// A state written only at multiples of half a page, beside a conv written at
+/// any token, still lands the prompt-end rung inside the forward, as a state
+/// written at any token does.
+#[test]
+fn a_chunk_granular_state_lands_its_rung_inside_the_forward() {
+    let spec = hybrid().checkpoint(&["conv"], written(2)).checkpoint(
+        &["state"],
+        InForwardCheckpoint::Written {
+            granularity: PAGE as u32 / 2,
+            slots: 2,
+        },
+    );
+    let mut s = Sim::without_tails(&spec, 40);
+    let t = prompt(2, 8, 5); // 133 tokens: the last page boundary is 128
+    s.admit(r(1), &t, &[], 133).unwrap();
+    assert_eq!(s.eng.chunk_hint(r(1), 133), 133, "no cut for the rung");
+    s.forward_to(r(1), 133).unwrap();
+    let meta = s.eng.step_metadata(s.next_forward() - 1, &[(r(1), 0)], 2);
+    assert_eq!(meta.checkpoint_tokens, vec![128, -1, -1, -1]);
+    s.retire_all(r(1));
+    assert!(rung_at(&s, &t, 8), "the prompt-end rung");
+    assert_eq!(s.eng.stats().rungs_in_forward, 1);
+    assert_eq!(s.eng.stats().in_forward_cut_fallbacks, 0);
+    s.release(r(1), Release::Finish);
+    s.drop_all_leases();
+    s.check().unwrap();
+    let mut next = t.clone();
+    next.extend([7, 8, 9]);
+    let adm = s.admit(r(2), &next, &[], 136).unwrap();
+    assert_eq!(adm.cached_tokens, 128);
+    s.check().unwrap();
+}
+
 /// A fork and a prompt end inside one forward both publish from it.
 #[test]
 fn one_forward_lands_the_branch_point_and_the_prompt_end() {

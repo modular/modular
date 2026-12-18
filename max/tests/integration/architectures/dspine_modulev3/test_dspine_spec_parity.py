@@ -149,7 +149,12 @@ def _seeded_weights(
 def _state_inputs(
     params: RecurrentStateParams, device: Accelerator, batch: int
 ) -> RecurrentStateInputsPerDevice[Buffer, Buffer]:
-    """Zero-filled state pools, one row per request, as the kernels bind."""
+    """Zero-filled state pools, one row per request, as the kernels bind.
+
+    A cache that checkpoints in the forward also takes its checkpoint
+    tables; every token is -1, so the forward writes none.
+    """
+    slots = params.checkpoint_slots
     leaves = [
         RecurrentLeafInputs(
             pool=Buffer.zeros(
@@ -158,10 +163,22 @@ def _state_inputs(
             live_row_ids=_host(
                 np.arange(batch, dtype=np.uint32).reshape(1, batch)
             ).to(device),
+            checkpoint_row_ids=_host(
+                np.full((1, batch, slots), POOL_ROWS - 1, dtype=np.uint32)
+            ).to(device)
+            if region.writes_checkpoints
+            else None,
         )
         for region in params.regions
     ]
-    return RecurrentStateInputsPerDevice(leaves=tuple(leaves))
+    return RecurrentStateInputsPerDevice(
+        leaves=tuple(leaves),
+        checkpoint_tokens=_host(np.full((batch, slots), -1, dtype=np.int32)).to(
+            device
+        )
+        if slots
+        else None,
+    )
 
 
 def _attn_at(

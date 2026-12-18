@@ -158,6 +158,7 @@ from state_space.gated_delta_conv1d import (
 )
 from state_space.gated_delta import (
     gated_delta_conv_replay_gpu,
+    gated_delta_recurrence_fwd_checkpoint_gpu,
     gated_delta_recurrence_fwd_gpu,
     gated_delta_recurrence_verify_ring_gpu,
     gated_delta_recurrence_verify_ring_v2_gpu,
@@ -5028,11 +5029,9 @@ struct GatedDeltaConv1dFwd[write_state: Bool = True, silu: Bool = False]:
         `gated_delta_conv1d_fwd_checkpoint_gpu` runs instead and also writes
         each row's checkpoint windows from `checkpoint_rows` and
         `checkpoint_tokens` (`[batch_size, checkpoint_slots]` each, required
-        then).
+        then). Under both, a row the window copy holds takes no checkpoint
+        and a longer row's last `num_draft_tokens` tokens take none.
         """
-        comptime assert not (
-            checkpoint and capture_input
-        ), "gated_delta_conv1d_fwd: a verify's launch takes no checkpoint"
         comptime assert conv_output_ragged.rank == 2
         comptime assert qkv_input_ragged.rank == 2
         comptime assert conv_weight.rank == 2
@@ -5525,6 +5524,120 @@ struct GatedDeltaConv1dVerifyFwd[rollback: Bool, silu: Bool = False]:
             )
 
 
+@extensibility.register("gated_delta_conv1d_verify_fwd_checkpoint")
+struct GatedDeltaConv1dVerifyFwdCheckpoint[silu: Bool = False]:
+    """The forward launch of `gated_delta_conv1d_verify_fwd` that also writes
+    its prompt rows' checkpoint windows.
+
+    Takes `gated_delta_conv1d_verify_fwd`'s tensors, then
+    `checkpoint_tokens` (int32) and `checkpoint_rows` (uint32),
+    `[batch_size, C]` each, as `gated_delta_conv1d_fwd_checkpoint` takes
+    them. At `K == 0` it is that op. At `K > 0` a row of at most `K + 1`
+    tokens (a token and its drafts) takes no checkpoint, and a longer row (a
+    prompt chunk) ends in `K` tokens no state keeps: each `t` must be
+    `0 < t < len_b - K`. The kernel traps on any other request.
+
+    Parameters:
+        silu: As `gated_delta_conv1d_verify_fwd`'s.
+    """
+
+    @staticmethod
+    def execute(
+        conv_output_ragged: Some[Output & Tensor],
+        qkv_window: Some[Output & Tensor],
+        qkv_input_ragged: Some[Input & Tensor],
+        conv_weight: Some[Input & Tensor],
+        conv_state: Some[MutableInput & Tensor],
+        slot_idx: Some[Input & Tensor],
+        input_row_offsets: Some[Input & Tensor],
+        verify_width: Some[Input & Tensor],
+        checkpoint_tokens: Some[Input & Tensor],
+        checkpoint_rows: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(conv_output_ragged), TileTensorable)
+        comptime assert conforms_to(type_of(qkv_window), TileTensorable)
+        comptime assert conforms_to(type_of(qkv_input_ragged), TileTensorable)
+        comptime assert conforms_to(type_of(conv_weight), TileTensorable)
+        comptime assert conforms_to(type_of(conv_state), TileTensorable)
+        comptime assert conforms_to(type_of(slot_idx), TileTensorable)
+        comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(verify_width), TileTensorable)
+        comptime assert conforms_to(type_of(checkpoint_tokens), TileTensorable)
+        comptime assert conforms_to(type_of(checkpoint_rows), TileTensorable)
+        comptime work_dtype = type_of(conv_output_ragged).dtype
+        comptime assert type_of(qkv_window).rank == 2
+        comptime assert type_of(verify_width).rank == 1
+        comptime assert type_of(verify_width).dtype == DType.int64
+        comptime assert type_of(checkpoint_tokens).rank == 2
+        comptime assert type_of(checkpoint_rows).rank == 2
+        comptime assert type_of(checkpoint_tokens).dtype == DType.int32
+        comptime assert type_of(checkpoint_rows).dtype == DType.uint32
+        var num_draft_tokens = Int(verify_width.shape()[0].value())
+        if num_draft_tokens == 0:
+            GatedDeltaConv1dFwdCheckpoint[
+                write_state=True, silu=Self.silu
+            ].execute(
+                conv_output_ragged,
+                qkv_input_ragged,
+                conv_weight,
+                conv_state,
+                slot_idx,
+                input_row_offsets,
+                checkpoint_tokens,
+                checkpoint_rows,
+                ctx,
+            )
+            return
+        var batch_size = Int(slot_idx.shape()[0].value())
+        var tokens_tt = checkpoint_tokens.to_tile_tensor[.int32]()
+        var rows_tt = checkpoint_rows.to_tile_tensor[.uint32]()
+        var slots = Int(tokens_tt.dim[1]())
+        if (
+            Int(tokens_tt.dim[0]()) != batch_size
+            or Int(rows_tt.dim[0]()) != batch_size
+            or Int(rows_tt.dim[1]()) != slots
+        ):
+            raise Error(
+                "gated_delta_conv1d_verify_fwd_checkpoint: checkpoint_tokens"
+                " and checkpoint_rows must be [batch_size, C] each"
+            )
+        if (
+            batch_size > 0
+            and slots > 0
+            and not (
+                Int(tokens_tt.dynamic_stride(1)) == 1
+                and Int(tokens_tt.dynamic_stride(0)) == slots
+                and Int(rows_tt.dynamic_stride(1)) == 1
+                and Int(rows_tt.dynamic_stride(0)) == slots
+            )
+        ):
+            raise Error(
+                "gated_delta_conv1d_verify_fwd_checkpoint: checkpoint_tokens"
+                " and checkpoint_rows must be dense"
+            )
+        GatedDeltaConv1dFwd[write_state=False, silu=Self.silu].launch[
+            capture_input=True, checkpoint=True
+        ](
+            conv_output_ragged.to_tile_tensor(),
+            qkv_input_ragged.to_tile_tensor[work_dtype](),
+            conv_weight.to_tile_tensor[work_dtype](),
+            conv_state.to_tile_tensor(),
+            slot_idx.to_tile_tensor[.uint32](),
+            input_row_offsets.to_tile_tensor[.uint32](),
+            qkv_window.to_tile_tensor[work_dtype](),
+            num_draft_tokens,
+            ctx,
+            checkpoint_slots=slots,
+            checkpoint_rows=rows_tt.as_imm()
+            .unsafe_ptr()
+            .as_unsafe_any_origin(),
+            checkpoint_tokens=tokens_tt.as_imm()
+            .unsafe_ptr()
+            .as_unsafe_any_origin(),
+        )
+
+
 @extensibility.register("gated_delta_conv_replay")
 struct GatedDeltaConvReplay:
     """Lands every layer's conv window at the accepted length, in one launch.
@@ -5848,29 +5961,61 @@ struct GatedDeltaRecurrenceFwd:
         comptime assert conforms_to(type_of(slot_idx), TileTensorable)
         comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
         comptime work_dtype = type_of(recurrence_output).dtype
-        comptime state_dtype = type_of(recurrent_state).dtype
-        comptime assert type_of(recurrence_output).rank == 2
-        comptime assert type_of(qkv_conv_output).rank == 2
-        comptime assert type_of(decay_per_token).rank == 2
-        comptime assert type_of(beta_per_token).rank == 2
-        comptime assert type_of(recurrent_state).rank == 4
-        comptime assert type_of(slot_idx).rank == 1
-        comptime assert type_of(input_row_offsets).rank == 1
-        var recurrence_output_tt = recurrence_output.to_tile_tensor()
-        var qkv_conv_output_tt = qkv_conv_output.to_tile_tensor[work_dtype]()
-        var decay_per_token_tt = decay_per_token.to_tile_tensor[work_dtype]()
-        var beta_per_token_tt = beta_per_token.to_tile_tensor[work_dtype]()
-        var recurrent_state_tt = recurrent_state.to_tile_tensor()
-        var slot_idx_tt = slot_idx.to_tile_tensor[.uint32]()
-        var input_row_offsets_tt = input_row_offsets.to_tile_tensor[.uint32]()
-        var shape = _GatedDeltaRecurrenceShape.of["gated_delta_recurrence_fwd"](
-            recurrence_output_tt,
-            qkv_conv_output_tt,
-            decay_per_token_tt,
-            beta_per_token_tt,
-            recurrent_state_tt,
-            slot_idx_tt,
-            input_row_offsets_tt,
+        Self.launch["gated_delta_recurrence_fwd", checkpoint=False](
+            recurrence_output.to_tile_tensor(),
+            qkv_conv_output.to_tile_tensor[work_dtype](),
+            decay_per_token.to_tile_tensor[work_dtype](),
+            beta_per_token.to_tile_tensor[work_dtype](),
+            recurrent_state.to_tile_tensor(),
+            slot_idx.to_tile_tensor[.uint32](),
+            input_row_offsets.to_tile_tensor[.uint32](),
+            ctx,
+        )
+
+    @staticmethod
+    def launch[
+        work_dtype: DType,
+        state_dtype: DType,
+        //,
+        op_name: StaticString,
+        checkpoint: Bool,
+    ](
+        recurrence_output: TileTensor[mut=True, work_dtype, ...],
+        qkv_conv_output: TileTensor[work_dtype, ...],
+        decay_per_token: TileTensor[work_dtype, ...],
+        beta_per_token: TileTensor[work_dtype, ...],
+        recurrent_state: TileTensor[mut=True, state_dtype, ...],
+        slot_idx: TileTensor[DType.uint32, ...],
+        input_row_offsets: TileTensor[DType.uint32, ...],
+        ctx: DeviceContext,
+        checkpoint_slots: Int = 0,
+        checkpoint_rows: Optional[
+            ImmPointer[Scalar[DType.uint32], ImmAnyOrigin]
+        ] = None,
+        checkpoint_tokens: Optional[
+            ImmPointer[Scalar[DType.int32], ImmAnyOrigin]
+        ] = None,
+    ) raises:
+        """Launches the recurrence. With `checkpoint`,
+        `gated_delta_recurrence_fwd_checkpoint_gpu` runs instead and also
+        writes each row's checkpoint states from `checkpoint_rows` and
+        `checkpoint_tokens` (`[batch_size, checkpoint_slots]` each, required
+        then)."""
+        comptime assert recurrence_output.rank == 2
+        comptime assert qkv_conv_output.rank == 2
+        comptime assert decay_per_token.rank == 2
+        comptime assert beta_per_token.rank == 2
+        comptime assert recurrent_state.rank == 4
+        comptime assert slot_idx.rank == 1
+        comptime assert input_row_offsets.rank == 1
+        var shape = _GatedDeltaRecurrenceShape.of[op_name](
+            recurrence_output,
+            qkv_conv_output,
+            decay_per_token,
+            beta_per_token,
+            recurrent_state,
+            slot_idx,
+            input_row_offsets,
         )
 
         comptime assert (
@@ -5883,50 +6028,220 @@ struct GatedDeltaRecurrenceFwd:
         if shape.key_head_dim == 128 and shape.value_head_dim == 128:
             comptime kKD = 128
             comptime kVD = 128
-            ctx.enqueue_function[
-                gated_delta_recurrence_fwd_gpu[
-                    work_dtype,
-                    state_dtype,
-                    kKD,
-                    kVD,
-                    recurrence_output_tt.LayoutType,
-                    qkv_conv_output_tt.LayoutType,
-                    decay_per_token_tt.LayoutType,
-                    beta_per_token_tt.LayoutType,
-                    recurrent_state_tt.LayoutType,
-                    slot_idx_tt.LayoutType,
-                    input_row_offsets_tt.LayoutType,
-                    recurrence_output_tt.Engine,
-                ]
-            ](
-                Int32(shape.batch_size),
-                Int32(shape.num_value_heads),
-                Int32(shape.num_key_heads),
-                Int32(shape.key_dim),
-                recurrence_output_tt,
-                recurrent_state_tt,
-                slot_idx_tt,
-                qkv_conv_output_tt,
-                decay_per_token_tt,
-                beta_per_token_tt,
-                input_row_offsets_tt,
-                execution_config=pdl_launch_config(
-                    # One CTA per (batch_item, value_head).
-                    grid_dim=(shape.batch_size * shape.num_value_heads,),
-                    block_dim=(kVD,),
-                    pdl_level=PDLLevel.ON,
-                ),
+            # One CTA per (batch_item, value_head).
+            var config = pdl_launch_config(
+                grid_dim=(shape.batch_size * shape.num_value_heads,),
+                block_dim=(kVD,),
+                pdl_level=PDLLevel.ON,
             )
+            comptime if checkpoint:
+                if not checkpoint_rows or not checkpoint_tokens:
+                    raise Error(
+                        op_name,
+                        (
+                            ": a checkpoint launch needs checkpoint_rows and"
+                            " checkpoint_tokens"
+                        ),
+                    )
+                ctx.enqueue_function[
+                    gated_delta_recurrence_fwd_checkpoint_gpu[
+                        work_dtype,
+                        state_dtype,
+                        kKD,
+                        kVD,
+                        recurrence_output.LayoutType,
+                        qkv_conv_output.LayoutType,
+                        decay_per_token.LayoutType,
+                        beta_per_token.LayoutType,
+                        recurrent_state.LayoutType,
+                        slot_idx.LayoutType,
+                        input_row_offsets.LayoutType,
+                        recurrence_output.Engine,
+                    ]
+                ](
+                    Int32(shape.batch_size),
+                    Int32(shape.num_value_heads),
+                    Int32(shape.num_key_heads),
+                    Int32(shape.key_dim),
+                    recurrence_output,
+                    recurrent_state,
+                    slot_idx,
+                    qkv_conv_output,
+                    decay_per_token,
+                    beta_per_token,
+                    input_row_offsets,
+                    Int32(checkpoint_slots),
+                    checkpoint_rows.value(),
+                    checkpoint_tokens.value(),
+                    execution_config=config,
+                )
+            else:
+                ctx.enqueue_function[
+                    gated_delta_recurrence_fwd_gpu[
+                        work_dtype,
+                        state_dtype,
+                        kKD,
+                        kVD,
+                        recurrence_output.LayoutType,
+                        qkv_conv_output.LayoutType,
+                        decay_per_token.LayoutType,
+                        beta_per_token.LayoutType,
+                        recurrent_state.LayoutType,
+                        slot_idx.LayoutType,
+                        input_row_offsets.LayoutType,
+                        recurrence_output.Engine,
+                    ]
+                ](
+                    Int32(shape.batch_size),
+                    Int32(shape.num_value_heads),
+                    Int32(shape.num_key_heads),
+                    Int32(shape.key_dim),
+                    recurrence_output,
+                    recurrent_state,
+                    slot_idx,
+                    qkv_conv_output,
+                    decay_per_token,
+                    beta_per_token,
+                    input_row_offsets,
+                    execution_config=config,
+                )
         else:
             raise Error(
                 String(
-                    t"gated_delta_recurrence_fwd: unsupported (key_head_dim, "
+                    t"{op_name}: unsupported (key_head_dim, "
                     t"value_head_dim) = ({shape.key_head_dim}, "
                     t"{shape.value_head_dim}). Only (128, 128) is currently "
                     t"compiled; add a new elif branch in kernels to support "
                     t"other sizes."
                 )
             )
+
+
+@extensibility.register("gated_delta_recurrence_fwd_checkpoint")
+struct GatedDeltaRecurrenceFwdCheckpoint:
+    """`gated_delta_recurrence_fwd` that also writes rows' states at given
+    tokens.
+
+    Takes `gated_delta_recurrence_fwd`'s tensors, then two more,
+    `[batch_size, C]` each:
+
+    - checkpoint_tokens: int32. Row b's slot c asks for the state as it
+      stands after the row's first `t = checkpoint_tokens[b, c]` tokens in
+      this call, or for none with -1. Used slots come first, in ascending
+      `t`, each `0 < t < len_b`; the kernel traps otherwise.
+    - checkpoint_rows: uint32. The pool slot, in `slot_idx`'s space, that
+      takes that state.
+
+    A requested slot gets what a call that ended at `t` would leave in the
+    row's own slot. The output and every other pool slot are those of
+    `gated_delta_recurrence_fwd`. A checkpoint slot must be no row's
+    `slot_idx` slot, nor another checkpoint's slot.
+    """
+
+    @staticmethod
+    def execute(
+        recurrence_output: Some[Output & Tensor],
+        qkv_conv_output: Some[Input & Tensor],
+        decay_per_token: Some[Input & Tensor],
+        beta_per_token: Some[Input & Tensor],
+        recurrent_state: Some[MutableInput & Tensor],
+        slot_idx: Some[Input & Tensor],
+        input_row_offsets: Some[Input & Tensor],
+        checkpoint_tokens: Some[Input & Tensor],
+        checkpoint_rows: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(recurrence_output), TileTensorable)
+        comptime assert conforms_to(type_of(qkv_conv_output), TileTensorable)
+        comptime assert conforms_to(type_of(decay_per_token), TileTensorable)
+        comptime assert conforms_to(type_of(beta_per_token), TileTensorable)
+        comptime assert conforms_to(type_of(recurrent_state), TileTensorable)
+        comptime assert conforms_to(type_of(slot_idx), TileTensorable)
+        comptime assert conforms_to(type_of(input_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(checkpoint_tokens), TileTensorable)
+        comptime assert conforms_to(type_of(checkpoint_rows), TileTensorable)
+        comptime assert type_of(checkpoint_tokens).rank == 2
+        comptime assert type_of(checkpoint_rows).rank == 2
+        comptime assert type_of(checkpoint_tokens).dtype == DType.int32
+        comptime assert type_of(checkpoint_rows).dtype == DType.uint32
+        comptime work_dtype = type_of(recurrence_output).dtype
+        var batch_size = Int(slot_idx.shape()[0].value())
+        var tokens_tt = checkpoint_tokens.to_tile_tensor[.int32]()
+        var rows_tt = checkpoint_rows.to_tile_tensor[.uint32]()
+        var slots = Int(tokens_tt.dim[1]())
+        if (
+            Int(tokens_tt.dim[0]()) != batch_size
+            or Int(rows_tt.dim[0]()) != batch_size
+            or Int(rows_tt.dim[1]()) != slots
+        ):
+            raise Error(
+                t"gated_delta_recurrence_fwd_checkpoint: checkpoint_tokens"
+                t" and checkpoint_rows must be [{batch_size}, C] each, got"
+                t" [{Int(tokens_tt.dim[0]())}, {slots}] and"
+                t" [{Int(rows_tt.dim[0]())}, {Int(rows_tt.dim[1]())}]"
+            )
+        if (
+            batch_size > 0
+            and slots > 0
+            and not (
+                Int(tokens_tt.dynamic_stride(1)) == 1
+                and Int(tokens_tt.dynamic_stride(0)) == slots
+                and Int(rows_tt.dynamic_stride(1)) == 1
+                and Int(rows_tt.dynamic_stride(0)) == slots
+            )
+        ):
+            raise Error(
+                "gated_delta_recurrence_fwd_checkpoint: checkpoint_tokens and"
+                " checkpoint_rows must be dense"
+            )
+        GatedDeltaRecurrenceFwd.launch[
+            "gated_delta_recurrence_fwd_checkpoint", checkpoint=True
+        ](
+            recurrence_output.to_tile_tensor(),
+            qkv_conv_output.to_tile_tensor[work_dtype](),
+            decay_per_token.to_tile_tensor[work_dtype](),
+            beta_per_token.to_tile_tensor[work_dtype](),
+            recurrent_state.to_tile_tensor(),
+            slot_idx.to_tile_tensor[.uint32](),
+            input_row_offsets.to_tile_tensor[.uint32](),
+            ctx,
+            checkpoint_slots=slots,
+            checkpoint_rows=rows_tt.as_imm()
+            .unsafe_ptr()
+            .as_unsafe_any_origin(),
+            checkpoint_tokens=tokens_tt.as_imm()
+            .unsafe_ptr()
+            .as_unsafe_any_origin(),
+        )
+
+
+@extensibility.register_shape_function("gated_delta_recurrence_fwd_checkpoint")
+def gated_delta_recurrence_fwd_checkpoint_shape(
+    qkv_conv_output: Some[Tensor],
+    decay_per_token: Some[Tensor],
+    beta_per_token: Some[Tensor],
+    recurrent_state: Some[Tensor],
+    slot_idx: Some[Tensor],
+    input_row_offsets: Some[Tensor],
+    checkpoint_tokens: Some[Tensor],
+    checkpoint_rows: Some[Tensor],
+) -> DynamicCoord[.int, 2]:
+    """Computes the output shape for `gated_delta_recurrence_fwd_checkpoint`:
+    as `gated_delta_recurrence_fwd`'s."""
+    comptime assert (
+        type_of(checkpoint_tokens).rank == 2
+    ), "checkpoint_tokens must be rank 2"
+    comptime assert (
+        type_of(checkpoint_rows).rank == 2
+    ), "checkpoint_rows must be rank 2"
+    return gated_delta_recurrence_fwd_shape(
+        qkv_conv_output,
+        decay_per_token,
+        beta_per_token,
+        recurrent_state,
+        slot_idx,
+        input_row_offsets,
+    )
 
 
 @extensibility.register_shape_function("gated_delta_recurrence_fwd")
