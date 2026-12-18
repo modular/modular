@@ -298,16 +298,37 @@ DATA, SIGNAL and TCM, each an address and a size in bytes."""
 def _write_regions_kernel(
     words: Pointer[Int64, MutUnsafeAnyOrigin],
     data: Int64,
+    data_bytes: Int64,
     signal: Int64,
+    signal_bytes: Int64,
     tcm: Int64,
+    tcm_bytes: Int64,
 ):
     if Int(npu_thread_idx()) == 0:
         words.unsafe_offset(0)[] = data
-        words.unsafe_offset(1)[] = Int64(_AR_DATA_BUF_BYTES)
+        words.unsafe_offset(1)[] = data_bytes
         words.unsafe_offset(2)[] = signal
-        words.unsafe_offset(3)[] = Int64(_AR_SIGNAL_BUF_BYTES)
+        words.unsafe_offset(3)[] = signal_bytes
         words.unsafe_offset(4)[] = tcm
-        words.unsafe_offset(5)[] = Int64(_AR_TCM_BUF_BYTES)
+        words.unsafe_offset(5)[] = tcm_bytes
+
+
+def _setup_builds_flat_group[
+    num_devices: Int
+](dev_ctxs: DeviceContextArray) raises -> Bool:
+    """Whether `qshmem_setup` without EP regions builds one flat qshmem group
+    of the contiguous `dev_ctxs`, the only group whose regions a graph reads.
+
+    Must match the routes `qshmem_setup` takes.
+    """
+    if not qshmem_enabled(dev_ctxs[0]):
+        return False
+    comptime if FORCE_QCCL_ALLREDUCE or num_devices > _HIER_MAX_GROUP:
+        return False
+    comptime if _hier_group_size(num_devices, mode=1) >= 2:
+        if _hier_forced() != 0:
+            return False
+    return _collective_group_stride[num_devices](dev_ctxs) == 1
 
 
 # Multi-device for the same reasons as the setup op: one placement input per
@@ -323,6 +344,12 @@ struct DragonflyQshmemRegions:
     the two. It builds and resets nothing. The regions are the group's own, so
     an op that reads them shares the group's call counters with the host
     collectives.
+
+    Where setup builds no flat group of these contiguous devices, because
+    the collectives route through QCCL or take the two-level route or the
+    devices are spaced, it writes zeros for every word. Those collectives
+    still work, setting themselves up when they first run; only an op that
+    reads the regions can't run.
 
     The group is hidden process-global state: setup stores it in a runtime
     global keyed by the group's size and first device, and this op and every
@@ -354,16 +381,17 @@ struct DragonflyQshmemRegions:
 
         Args:
             regions: One `int64[6]` per device, set to that rank's DATA,
-                SIGNAL and TCM address and size in bytes, in that order.
+                SIGNAL and TCM address and size in bytes, in that order, or
+                to zeros when setup builds no flat group of these devices.
                 `regions[i]` must live on `placement[i]`'s device.
             placement: One tensor per device, in rank order; only where it
                 lives is read.
             dev_ctxs: The participating devices, in rank order.
 
         Raises:
-            If the devices are not one contiguous qshmem group that
-            `distributed.dragonfly.collectives.setup` built, or a later group
-            took over its SIGNAL level.
+            If the devices are not evenly spaced, if setup should have built
+            their flat group but didn't run, or if a later group took over
+            its SIGNAL level.
         """
         comptime assert HAL_DEVICE_CONTEXT, (
             "distributed.dragonfly.qshmem.regions: qshmem regions are named by"
@@ -393,19 +421,35 @@ struct DragonflyQshmemRegions:
                     " elements",
                 )
 
-        # A rank finds its group by the device of rank 0, which it derives
-        # assuming a contiguous run; on spaced devices that names another
-        # group.
-        _check_collective_group[num_devices](
+        _check_collective_group[num_devices, strided=True](
             dev_ctxs, "distributed.dragonfly.qshmem.regions"
         )
+        var has_group = _setup_builds_flat_group[num_devices](dev_ctxs)
         comptime for i in range(num_devices):
             var ctx = dev_ctxs[i]
-            if not qshmem_enabled(ctx):
-                raise Error(
-                    "distributed.dragonfly.qshmem.regions: the collectives use"
-                    " QCCL, not qshmem"
+            comptime assert conforms_to(type_of(regions[i]), TileTensorable)
+            var words = (
+                regions[i]
+                .to_tile_tensor[DType.int64]()
+                .as_unsafe_any_origin()
+                .unsafe_ptr()
+                .unsafe_mut_cast[True]()
+            )
+            # On the device's queue, so the write is ordered with the graph.
+            var compiled = ctx.compile_function[_write_regions_kernel]()
+            if not has_group:
+                ctx.enqueue_function(
+                    NPUExecutionConfiguration(num_threads=1),
+                    compiled,
+                    words,
+                    Int64(0),
+                    Int64(0),
+                    Int64(0),
+                    Int64(0),
+                    Int64(0),
+                    Int64(0),
                 )
+                continue
             # Look the group up only: building one needs every rank at once,
             # and this op visits the ranks one after another.
             guard case .some(set) = _qshmem_ready_set(
@@ -418,23 +462,17 @@ struct DragonflyQshmemRegions:
                     ),
                     num_devices,
                     " contiguous devices exists. Run",
-                    " distributed.dragonfly.collectives.setup first, without",
-                    " QAIC_HIER_COLLECTIVES or FORCE_QCCL_ALLREDUCE, which",
-                    " make it build two-level groups or none",
+                    " distributed.dragonfly.collectives.setup first",
                 )
             _qshmem_check_not_retired(set)
-            comptime assert conforms_to(type_of(regions[i]), TileTensorable)
-            # On the device's queue, so the write is ordered with the graph.
-            var compiled = ctx.compile_function[_write_regions_kernel]()
             ctx.enqueue_function(
                 NPUExecutionConfiguration(num_threads=1),
                 compiled,
-                regions[i]
-                .to_tile_tensor[DType.int64]()
-                .as_unsafe_any_origin()
-                .unsafe_ptr()
-                .unsafe_mut_cast[True](),
+                words,
                 Int64(Int(set[].data_bufs[i])),
+                Int64(_AR_DATA_BUF_BYTES),
                 Int64(Int(set[].signal_bufs[i])),
+                Int64(_AR_SIGNAL_BUF_BYTES),
                 Int64(Int(set[].tcm_bufs[i])),
+                Int64(_AR_TCM_BUF_BYTES),
             )

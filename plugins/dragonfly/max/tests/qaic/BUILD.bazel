@@ -1,6 +1,7 @@
 load(
     "//bazel:api.bzl",
     "modular_py_library",
+    "modular_py_test",
     "mojo_library",
     "requirement",
 )
@@ -55,6 +56,18 @@ dragonfly_py_test(
     ],
 )
 
+# The `collective_init` graph spec a pipeline exports. It touches no device.
+modular_py_test(
+    name = "test_collective_init_spec",
+    size = "small",
+    srcs = ["test_collective_init_spec.py"],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//plugins/dragonfly/max/collectives",
+    ],
+)
+
 # The startup graph that sets up the qshmem group and returns each device's
 # regions. Setup lasts for the process, so the lookup without it runs in a
 # process of its own. The `-k` keyword must not appear in a target name,
@@ -64,7 +77,7 @@ dragonfly_py_test(
     srcs = ["test_collective_init.py"],
     args = [
         "-k",
-        "'not fresh_process'",
+        "'not fresh_process and not without_qshmem'",
     ],
     env = {"QAIC_DEVICE_COUNT": "4"},
     mojo_deps = [":ops"],
@@ -90,6 +103,32 @@ dragonfly_py_test(
         "fresh_process",
     ],
     env = {"QAIC_DEVICE_COUNT": "4"},
+    mojo_deps = [":ops"],
+    tags = [
+        "manual",
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//plugins/dragonfly/max/collectives",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_collective_init_qccl_4dev",
+    srcs = ["test_collective_init.py"],
+    args = [
+        "-k",
+        "without_qshmem",
+    ],
+    env = {
+        "QAIC_DEVICE_COUNT": "4",
+        "QAIC_ENABLE_QSHMEM": "0",
+    },
     mojo_deps = [":ops"],
     tags = [
         "manual",
