@@ -148,3 +148,7 @@ This version is still a work in progress.
   on. A bool vector packs one bit per element in memory, so
   `size_of[SIMD[DType.bool, 8]]()` and its `align_of` are 1 byte rather than 8
   bytes. A scalar `Bool` still takes 1 byte.
+
+- [#7869](https://github.com/modular/modular/issues/7869) - `perm(n, -1)` now
+  asserts like any other negative `k`. It used to return `n!`, the result of
+  `perm(n)`.

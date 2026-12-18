@@ -2982,7 +2982,29 @@ def comb(n: Int, k: Int) -> Int:
     return result
 
 
-def perm(n: Int, k: Int = -1) -> Int:
+def perm(n: Int) -> Int:
+    """Computes the number of ways to arrange all `n` items (`n!`).
+
+    Equivalent to Python's `math.perm(n)`.
+
+    Args:
+        n: The total number of items. Must be non-negative.
+
+    Returns:
+        `n!`, the same as `factorial(n)`. Asserts if `n` is negative.
+
+    Examples:
+
+    ```mojo
+    from std.math import perm
+    print(perm(5))  # 120
+    ```
+    """
+    assert n >= 0, "n must be non-negative"
+    return factorial(n)
+
+
+def perm(n: Int, k: Int) -> Int:
     """Computes the number of ways to arrange `k` items from `n` items without
     repetition (permutations).
 
@@ -2991,7 +3013,6 @@ def perm(n: Int, k: Int = -1) -> Int:
     Args:
         n: The total number of items. Must be non-negative.
         k: The number of items to arrange. Must be non-negative and at most `n`.
-           If omitted (default), returns `n!` via `factorial(n)`.
 
     Returns:
         The number of permutations P(n, k) = n! / (n-k)!. Asserts if `n` is
@@ -3002,13 +3023,10 @@ def perm(n: Int, k: Int = -1) -> Int:
     ```mojo
     from std.math import perm
     print(perm(5, 2))  # 20
-    print(perm(5))     # 120  (same as factorial(5))
     print(perm(5, 0))  # 1
     ```
     """
     assert n >= 0, "n must be non-negative"
-    if k == -1:
-        return factorial(n)
     assert 0 <= k <= n, "k must be between 0 and n"
     var result = 1
     for i in range(k):
