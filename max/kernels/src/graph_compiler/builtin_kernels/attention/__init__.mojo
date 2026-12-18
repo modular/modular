@@ -1499,8 +1499,8 @@ def _mla_indexer_ragged_float8_paged_execute[
     )
 
     # The split cuts only query rows, and a pooled row's pool ids are its own
-    # request's, so pooled arms split too. AMD keeps one whole-batch route.
-    comptime if ctx.target.is_nvidia_gpu():
+    # request's, so pooled arms split too.
+    comptime if ctx.target.is_nvidia_gpu() or ctx.target.is_amd_gpu():
         if case .some(record) = mixed_step_split:
             var batch = Int(input_row_offsets.dim[0]()) - 1
             var max_q_len = Int(k_collection.max_seq_length)
@@ -7558,9 +7558,9 @@ trait _MLADecodeGraphBF16PagedSparseOp:
     reads it.
 
     `mixed_step_split` is the KV cache's split record
-    (`kv_cache.mixed_step_split`): on NVIDIA a valid one runs the decode
-    rows and the prompt rows of a mixed step as two views, each with its own
-    launch; elsewhere, and with zeros, the batch runs whole.
+    (`kv_cache.mixed_step_split`): on NVIDIA and AMD gfx950 a valid one
+    runs the decode rows and the prompt rows of a mixed step as two views,
+    each with its own launch; elsewhere, and with zeros, the batch runs whole.
     """
 
     comptime kernels: MLAGraphKernels

@@ -863,16 +863,11 @@ def kda_core(
             pin_fma=True,
         )
 
-    def chunk(qkv_io: tuple[Tensor, Tensor, Tensor] | None = None) -> Tensor:
-        q_io, k_io, v_io = qkv_io or (
+    def chunk() -> Tensor:
+        return _chunk_core(
             q.cast(DType.bfloat16),
             k.cast(DType.bfloat16),
             v.cast(DType.bfloat16),
-        )
-        return _chunk_core(
-            q_io,
-            k_io,
-            v_io,
             operands,
             recurrent_pool,
             gate_mode,
@@ -942,21 +937,16 @@ def kda_core(
         # forward's chunked kernel. A verify stays on the sequential
         # recurrence, whose arithmetic the ring records and the fold replays.
         no_drafts = F.equal(F.shape_to_tensor(verify_width.shape)[0], 0)
-        # TODO(KERN-3993): every verify computes this bf16 cast, and only the
-        # chunk branch reads it. The cast alone cannot move into that branch:
-        # mo-hoist-param-exprs then leaves its result on the outer token dim
-        # and the graph fails to verify (KERN-3879). Make the conv inside each
-        # branch too, as `_kgroup_conv_verify` does. One cast of the whole
-        # conv output rides in the q/k/v split's kernel; casting q, k and v
-        # apart launches two more kernels per layer.
-        conv_io = conv_out.cast(DType.bfloat16)
+        # The chunk branch rounds q, k and v to bf16 itself: a cast of the
+        # conv output out here would launch on every verify, and only that
+        # branch reads it.
         (core,) = F.cond(
             F.logical_and(
                 no_drafts,
                 _chunk_predicate(total_tokens, batch_size),
             ),
             out_types,
-            lambda: [chunk(_split_heads(conv_io, head_shape))],
+            lambda: [chunk()],
             lambda: [verify_ring()],
         )
     else:

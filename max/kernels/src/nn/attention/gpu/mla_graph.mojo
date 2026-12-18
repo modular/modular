@@ -5840,7 +5840,9 @@ def mla_decode_branch_bf16[
 
     # One self-call per view, so each view's kernel geometry and split-K
     # count follow its own max query length; refused splits stay whole.
-    comptime if allow_split and ctx.target.is_nvidia_gpu():
+    comptime if allow_split and (
+        ctx.target.is_nvidia_gpu() or ctx.target.is_amd_gpu()
+    ):
         if case .some(split) = mixed_split:
             if (
                 is_packed(q)

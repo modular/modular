@@ -331,6 +331,7 @@ def _check_mixed_step(heads: int, prompt_tokens: int) -> None:
             decode,
             rtol=1e-5,
             atol=1e-6,
+            equal_nan=False,
             err_msg="the decode rows' readouts",
         )
     else:
