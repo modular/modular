@@ -268,6 +268,7 @@ fn build(
                     seed.clone(),
                     literals.clone(),
                     replay,
+                    spec.parses_section_opener_without_namespace(),
                 )),
                 // The builder pairs this topology with `namespace_xml` and id
                 // frame markers only. The walker resolves the reasoning channel

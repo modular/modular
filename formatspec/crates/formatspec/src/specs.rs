@@ -35,6 +35,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("mimo_v2", MIMO_V2),
     ("nemotron_3_5", NEMOTRON_3_5),
     ("minimax_m3", MINIMAX_M3),
+    ("minimax_m4", MINIMAX_M4),
     ("muse", MUSE),
     ("deepseek_v41", DEEPSEEK_V41),
     ("deepseek_v4", DEEPSEEK_V4),
@@ -179,6 +180,14 @@ pub const GLM5_3: &str = include_str!(
 /// MAX Serve, a turn a `response_format` answers reads none, since a JSON
 /// string can spell the `special: false` markers.
 pub const MINIMAX_M3: &str = include_str!("../specs/minimax_m3.json");
+/// MiniMax-M4: MiniMax-M3's surface, whose checkpoints can drop the namespace
+/// from a section's opener alone, mostly on a call the conversation history
+/// names but the request does not declare. The model vendor's API reads that
+/// turn as a call, so this document [parses a section opener without its
+/// namespace](crate::FormatSpec::parses_section_opener_without_namespace)
+/// when a namespaced invoke head follows it. It is otherwise byte for byte
+/// MiniMax-M3's, so a grammar built from either admits the same calls.
+pub const MINIMAX_M4: &str = include_str!("../specs/minimax_m4.json");
 /// Muse Glimmer: a channelled turn — `<|start|>assistant to=RECIPIENT
 /// <|message|> BODY <|eom|>` — whose `to=self` channel is reasoning, whose
 /// `to=user` (or recipient-less) channel is the answer, and whose other
@@ -397,17 +406,46 @@ mod tests {
     }
 
     /// MAX Serve parses a request that declares no tools for MiniMax-M3 alone,
-    /// so no other shipped document may read calls without tools.
+    /// so no shipped document but M3's and M4's may read calls without tools.
     #[test]
-    fn only_minimax_m3_reads_calls_without_tools() {
+    fn only_minimax_reads_calls_without_tools() {
         for (key, document) in ALL {
             let spec = spec_from_json(document).expect("a shipped spec loads");
             assert_eq!(
                 spec.parses_calls_without_tools(),
-                *key == "minimax_m3",
+                ["minimax_m3", "minimax_m4"].contains(key),
                 "{key}"
             );
         }
+    }
+
+    /// Only MiniMax-M4's checkpoints are known to drop a section opener's
+    /// namespace, so no other shipped document may read a bare opener.
+    #[test]
+    fn only_minimax_m4_reads_a_section_opener_without_its_namespace() {
+        for (key, document) in ALL {
+            let spec = spec_from_json(document).expect("a shipped spec loads");
+            assert_eq!(
+                spec.parses_section_opener_without_namespace(),
+                *key == "minimax_m4",
+                "{key}"
+            );
+        }
+    }
+
+    /// M4's document is M3's with the bare-opener field set, and nothing else.
+    #[test]
+    fn minimax_m4_is_minimax_m3_reading_a_bare_section_opener() {
+        let mut m4: serde_json::Value =
+            serde_json::from_str(MINIMAX_M4).expect("the shipped MiniMax-M4 spec is JSON");
+        let m3: serde_json::Value =
+            serde_json::from_str(MINIMAX_M3).expect("the shipped MiniMax-M3 spec is JSON");
+        let field = m4
+            .as_object_mut()
+            .expect("an object")
+            .remove("parses_section_opener_without_namespace");
+        assert_eq!(field, Some(serde_json::Value::Bool(true)));
+        assert_eq!(m4, m3);
     }
 
     /// The replay rule (AGENT-923) is derived from the surface: every
@@ -1247,6 +1285,7 @@ mod tests {
                 "mimo_v2",
                 "nemotron_3_5",
                 "minimax_m3",
+                "minimax_m4",
                 "deepseek_v41",
                 "deepseek_v4",
                 "lfm3",

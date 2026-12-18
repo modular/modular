@@ -272,6 +272,15 @@ const SURFACES: &[Surface] = &[
         tail: "",
     },
     Surface {
+        key: "minimax_m4",
+        intent: ReasoningIntent::On,
+        lead: "",
+        close: "</mm:think>",
+        after_close: "",
+        block: minimax_m3,
+        tail: "",
+    },
+    Surface {
         key: "gemma4",
         intent: ReasoningIntent::On,
         lead: "thought\n",
