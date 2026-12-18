@@ -86,6 +86,11 @@ This version is still a work in progress.
   the type relies on to keep its invariants. `forget_deinit()` remains as a
   deprecated alias.
 
+- `Optional.or_else()` has a new overload that takes a closure and calls it
+  only when the `Optional` is empty, so an expensive fallback is computed only
+  when needed: `opt.or_else(lambda: compute_default())`. Unlike the overload
+  that takes a value, it also accepts element types that aren't `Deinitable`.
+
 ## GPU programming
 
 ## Tooling changes
