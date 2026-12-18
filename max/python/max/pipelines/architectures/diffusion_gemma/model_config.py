@@ -31,6 +31,7 @@ from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
 from max.nn.legacy.quant_config import QuantConfig
 from max.nn.legacy.rotary_embedding import LinearScalingParams
 from max.nn.legacy.transformer import ReturnHiddenStates, ReturnLogits
+from max.nn.rope_scaling import ProportionalScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
@@ -58,7 +59,6 @@ from transformers import AutoConfig, PretrainedConfig
 from typing_extensions import Self, override
 
 from .hybrid_kv_params import hybrid_swa_full_kv_params
-from .rope_scaling import ProportionalScalingParams
 
 
 @dataclass(kw_only=True)

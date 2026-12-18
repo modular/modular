@@ -19,6 +19,7 @@ from typing import Any, ClassVar
 
 from max.dtype import DType
 from max.graph import DeviceRef
+from max.nn.rope_scaling import ProportionalScalingParams
 from max.pipelines.lib import (
     KVCacheConfig,
     MAXModelConfig,
@@ -28,7 +29,6 @@ from max.pipelines.modeling.config_enums import SupportedEncoding
 from transformers import AutoConfig, PretrainedConfig
 from typing_extensions import Self
 
-from .layers.rotary_embedding import ProportionalScalingParams
 from .model_config import _HIDDEN_ACTIVATION_MAP
 
 # Use the native config if available once transformers ships support,

@@ -25,6 +25,7 @@ from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import QuantConfig
+from max.nn.rope_scaling import ProportionalScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import (
     KVCacheConfig,
@@ -60,7 +61,6 @@ from transformers import AutoConfig, PretrainedConfig
 from typing_extensions import Self, override
 
 from .kv_cache_params import hybrid_swa_full_kv_params
-from .layers.rotary_embedding import ProportionalScalingParams
 from .weight_adapters import GEMMA4_VISION_PREFIXES, GEMMA4_WEIGHT_RULES
 
 _HIDDEN_ACTIVATION_MAP = {
