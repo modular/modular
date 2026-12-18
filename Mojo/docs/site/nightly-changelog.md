@@ -44,6 +44,11 @@ This version is still a work in progress.
 
 ## Library changes
 
+- `PrefetchRW`, `PrefetchLocality` and `PrefetchCache` in `std.sys` are now
+  `enum`s and conform to `Equatable` and `Hashable`. Their `value` field and
+  integer constructor are gone, so build them from their cases, such as
+  `PrefetchLocality.high`, or through the `PrefetchOptions` methods.
+
 - `compile_info()` now takes its `emission_kind` parameter as the new
   `EmissionKind` enum from `std.compile`, with cases `asm`, `llvm`,
   `llvm_bitcode`, `llvm_opt`, `llvm_opt_bitcode`, and `object`, so you can

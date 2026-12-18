@@ -273,7 +273,9 @@ comptime _PrefetchPluginHookFnType[address_space: AddressSpace] = def(
 """Plugin-hook signature for `PluginHooks.prefetch_fn`; keep in sync with `prefetch`."""
 
 
-struct PrefetchLocality(TrivialRegisterPassable):
+enum PrefetchLocality(
+    Equatable, Hashable, ImplicitlyCopyable, TrivialRegisterPassable
+):
     """The prefetch locality.
 
     The locality, rw, and cache type correspond to LLVM prefetch intrinsic's
@@ -281,15 +283,13 @@ struct PrefetchLocality(TrivialRegisterPassable):
     [LLVM prefetch locality](https://llvm.org/docs/LangRef.html#llvm-prefetch-intrinsic))
     """
 
-    var value: Int32
-    """The prefetch locality to use. It should be a value in [0, 3]."""
-    comptime none = PrefetchLocality(0)
+    case none
     """No locality."""
-    comptime low = PrefetchLocality(1)
+    case low
     """Low locality."""
-    comptime medium = PrefetchLocality(2)
+    case medium
     """Medium locality."""
-    comptime high = PrefetchLocality(3)
+    case high
     """Extremely local locality (keep in cache)."""
 
     @deprecated(use=none)
@@ -308,25 +308,15 @@ struct PrefetchLocality(TrivialRegisterPassable):
     comptime HIGH = Self.high
     """Deprecated: The former name of `high`."""
 
-    @inline(.nodebug)
-    def __init__(out self, value: Int):
-        """Constructs a prefetch locality option.
 
-        Args:
-            value: An integer value representing the locality. Should be a value
-                   in the range `[0, 3]`.
-        """
-        self.value = Int32(value)
-
-
-struct PrefetchRW(TrivialRegisterPassable):
+enum PrefetchRW(
+    Equatable, Hashable, ImplicitlyCopyable, TrivialRegisterPassable
+):
     """Prefetch read or write."""
 
-    var value: Int32
-    """The read-write prefetch. It should be in [0, 1]."""
-    comptime read = PrefetchRW(0)
+    case read
     """Read prefetch."""
-    comptime write = PrefetchRW(1)
+    case write
     """Write prefetch."""
 
     @deprecated(use=read)
@@ -337,38 +327,16 @@ struct PrefetchRW(TrivialRegisterPassable):
     comptime WRITE = Self.write
     """Deprecated: The former name of `write`."""
 
-    @inline(.nodebug)
-    def __init__(out self, value: Int):
-        """Constructs a prefetch read-write option.
-
-        Args:
-            value: An integer value representing the prefetch read-write option
-                   to be used. Should be a value in the range `[0, 1]`.
-        """
-        self.value = Int32(value)
-
-    @inline(.always)
-    def __eq__(self, other: Self) -> Bool:
-        """Checks if two prefetch read-write options are equal.
-
-        Args:
-            other: The option to compare with.
-
-        Returns:
-            True if the two prefetch read-write options are equal and False otherwise.
-        """
-        return self.value == other.value
-
 
 # LLVM prefetch cache type
-struct PrefetchCache(TrivialRegisterPassable):
+enum PrefetchCache(
+    Equatable, Hashable, ImplicitlyCopyable, TrivialRegisterPassable
+):
     """Prefetch cache type."""
 
-    var value: Int32
-    """The cache prefetch. It should be in [0, 1]."""
-    comptime instruction = PrefetchCache(0)
+    case instruction
     """The instruction prefetching option."""
-    comptime data = PrefetchCache(1)
+    case data
     """The data prefetching option."""
 
     @deprecated(use=instruction)
@@ -378,16 +346,6 @@ struct PrefetchCache(TrivialRegisterPassable):
     @deprecated(use=data)
     comptime DATA = Self.data
     """Deprecated: The former name of `data`."""
-
-    @inline(.nodebug)
-    def __init__(out self, value: Int):
-        """Constructs a prefetch option.
-
-        Args:
-            value: An integer value representing the prefetch cache option to be
-                   used. Should be a value in the range `[0, 1]`.
-        """
-        self.value = Int32(value)
 
 
 struct PrefetchOptions(Defaultable, TrivialRegisterPassable):
@@ -549,9 +507,10 @@ def prefetch[
     else:
         llvm_intrinsic["llvm.prefetch", NoneType](
             addr.unsafe_bitcast[NoneType](),
-            params.rw.value,
-            params.locality.value,
-            params.cache.value,
+            # The case order matches the LLVM operand values.
+            Int32(params.rw._get_enum_discriminant()),
+            Int32(params.locality._get_enum_discriminant()),
+            Int32(params.cache._get_enum_discriminant()),
         )
 
 
