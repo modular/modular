@@ -30,6 +30,7 @@ from extensibility import (
     OutputFusionTile,
 )
 from std.collections import Array
+from max.gpu.primitives.grid_controls import PDLLevel
 from max.gpu import block_idx
 from max.gpu.host import DeviceContext, DeviceBuffer, default_accelerator
 from max.gpu.host import Dim, GridBlockExecutionConfig, GridBlockLaunchConfig
@@ -2306,6 +2307,7 @@ def _foreach[
         elementwise[
             simd_width=width,
             _trace_description=_trace_name,
+            pdl_level=PDLLevel.OVERLAP_AT_BEGINNING,
         ](lambda_, shape, ctx)
     else:
         var limit = Int(max_simd_width.value())
@@ -2316,12 +2318,14 @@ def _foreach[
                 elementwise[
                     simd_width=1,
                     _trace_description=_trace_name,
+                    pdl_level=PDLLevel.OVERLAP_AT_BEGINNING,
                 ](lambda_, shape, ctx)
             else:
                 if limit % width == 0:
                     elementwise[
                         simd_width=width,
                         _trace_description=_trace_name,
+                        pdl_level=PDLLevel.OVERLAP_AT_BEGINNING,
                     ](lambda_, shape, ctx)
                     return
 
