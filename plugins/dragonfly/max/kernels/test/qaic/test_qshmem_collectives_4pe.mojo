@@ -30,8 +30,8 @@ Cases, in the order `main` runs them:
    fp16 calls on the same group;
 2. 2-stage reduce-scatter + allgather, including a size change, empty
    partitions and an over-capacity payload the launcher has to chunk;
-   then its two stages as separate calls, with work on the output between
-   them, interleaved with full calls;
+   then the one-launch pipelined kernel, then its two stages as separate
+   calls, with work on the output between them, interleaved with full calls;
 3. allgather, the same protocol without the reduction;
 3b. allgather with alternating payload sizes (the PLE + logits decode pattern),
    synced and co-queued, which must issue no host drain;
@@ -328,15 +328,18 @@ def _check_allreduce_mixed_dtypes(
 comptime _AR2_MAX_ELEMENTS: Int = 2600000
 
 
-def _ar2_run_once(
+def _ar2_run_once[
+    pipe_pieces: Int = 0
+](
     dev_ctxs: DeviceContextArray[NUM_DEVICES, default_qaic_accelerator()],
     mut in_devs: Array[DeviceBuffer[DTYPE], NUM_DEVICES],
     mut out_devs: Array[DeviceBuffer[DTYPE], NUM_DEVICES],
     host_buf: MutPointer[Scalar[DTYPE], _],
     nelems: Int,
+    in_place: Bool = False,
 ) raises -> Int:
     var in_ptrs = qshmem_test_ptrs(in_devs)
-    var out_ptrs = qshmem_test_ptrs(out_devs)
+    var out_ptrs = in_ptrs.copy() if in_place else qshmem_test_ptrs(out_devs)
     var counts = Array[Int, NUM_DEVICES](fill=nelems)
     for i in range(NUM_DEVICES):
         for j in range(nelems):
@@ -345,14 +348,19 @@ def _ar2_run_once(
     for i in range(NUM_DEVICES):
         dev_ctxs[i].synchronize()
 
-    qshmem_allreduce_2stage[DTYPE](in_ptrs, out_ptrs, counts, dev_ctxs)
+    qshmem_allreduce_2stage[DTYPE, pipe_pieces=pipe_pieces](
+        in_ptrs, out_ptrs, counts, dev_ctxs
+    )
 
     # Sum over ranks of (rank+1) is n(n+1)/2; the element-varying term
     # contributes NUM_DEVICES * (j % 7). Small integers, exact in fp16.
     var errors = 0
     for i in range(NUM_DEVICES):
         dev_ctxs[i].synchronize()
-        dev_ctxs[i].enqueue_copy(host_buf, out_devs[i])
+        if in_place:
+            dev_ctxs[i].enqueue_copy(host_buf, in_devs[i])
+        else:
+            dev_ctxs[i].enqueue_copy(host_buf, out_devs[i])
         dev_ctxs[i].synchronize()
         for j in range(nelems):
             var expected = Scalar[DTYPE](
@@ -384,6 +392,66 @@ def _case_allreduce_2stage() raises:
         )
         print("    errors:", errors)
         assert_equal(errors, 0)
+
+    print("PASS")
+
+
+# ===-----------------------------------------------------------------------===#
+# Case: allreduce 2stage, pipelined
+# ===-----------------------------------------------------------------------===#
+#
+# The one-launch pipelined kernel (`pipe_pieces`) over the same buffers and
+# state as the chain:
+#
+# 1. the slot capacity exactly (one chunk, cut into pieces);
+# 2. 17 elements past it (two chunks, the second shorter than one piece);
+# 3. 2,400,003 elements (three equal odd chunks no partition divides);
+# 4. 6,291,457 elements (four chunks, the last one element, so both slot sets
+#    are reused and most partitions of the last chunk are empty);
+# 5. chain, then pipelined, at one size, so the two kernels share the header
+#    sequence and the signal words in both orders;
+# 6. in place, with the input as output.
+
+
+comptime _AR2P_MAX_ELEMENTS: Int = 6291457
+
+
+def _case_allreduce_2stage_pipe() raises:
+    print("\n==== qshmem allreduce_2stage pipe: ", NUM_DEVICES, "-PE ====")
+
+    var dev_ctxs = qshmem_test_contexts[NUM_DEVICES]()
+
+    def make_dev(i: Int) raises {imm} -> DeviceBuffer[DTYPE]:
+        return dev_ctxs[i].enqueue_create_buffer[DTYPE](_AR2P_MAX_ELEMENTS)
+
+    var in_devs = Array[DeviceBuffer[DTYPE], NUM_DEVICES](fill_with=make_dev)
+    var out_devs = Array[DeviceBuffer[DTYPE], NUM_DEVICES](fill_with=make_dev)
+    var host_buf = List(length=_AR2P_MAX_ELEMENTS, fill=Scalar[DTYPE](0))
+    var host = host_buf.unsafe_ptr()
+
+    var sizes: Array[Int, 4] = [2097152, 2097169, 2400003, _AR2P_MAX_ELEMENTS]
+    for step in range(4):
+        print("  pipe:", sizes[step], "elements...")
+        var errors = _ar2_run_once[pipe_pieces=2](
+            dev_ctxs, in_devs, out_devs, host, sizes[step]
+        )
+        print("    errors:", errors)
+        assert_equal(errors, 0)
+
+    print("  chain then pipe: 2400003 elements...")
+    var errors = _ar2_run_once(dev_ctxs, in_devs, out_devs, host, 2400003)
+    errors += _ar2_run_once[pipe_pieces=2](
+        dev_ctxs, in_devs, out_devs, host, 2400003
+    )
+    print("    errors:", errors)
+    assert_equal(errors, 0)
+
+    print("  pipe in place: 2400003 elements...")
+    errors = _ar2_run_once[pipe_pieces=2](
+        dev_ctxs, in_devs, out_devs, host, 2400003, in_place=True
+    )
+    print("    errors:", errors)
+    assert_equal(errors, 0)
 
     print("PASS")
 
@@ -1062,6 +1130,7 @@ def main() raises:
     _case_allreduce_1stage()
     _case_allreduce_put()
     _case_allreduce_2stage()
+    _case_allreduce_2stage_pipe()
     _case_two_stage_split()
     _case_allgather()
     _case_allgather_alternating()

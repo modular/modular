@@ -57,7 +57,7 @@ def qshmem_test_contexts[
     comptime Ctx = DeviceContext[default_qaic_accelerator()]
 
     def make_ctx(i: Int) raises -> Ctx:
-        return DeviceContext.qaic(i)
+        return Ctx(device_id=i, api="qaic")
 
     var ctxs = Array[Ctx, n](fill_with=make_ctx)
     return DeviceContextArray[n, default_qaic_accelerator()](ctxs^)

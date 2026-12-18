@@ -114,7 +114,9 @@ sample number instead of hanging silently; the butterfly additionally dumps ever
 rank's `qshmem_allreduce_read_progress` marker on a raised failure.
 
 Runtime arguments (all `--key=value`):
-  --variant          butterfly | 1stage | 2stage | hier | hier_full
+  --variant          butterfly | 1stage | 2stage | 2stage_pipe | 2stage_check
+                     | 2stage_ab
+                     | hier | hier_full
                      | mesh | mesh_reduce | mesh_reduce_hvx | qccl | launch
                      (default butterfly)
   --n_pes            ranks / devices: 2 up to the rank cap, or 24, 32, 48,
@@ -125,6 +127,8 @@ Runtime arguments (all `--key=value`):
   --iters            timed samples                      (default 2000)
   --inner            collectives per timed sample       (default 1)
   --warmup           untimed samples before timing      (default 3)
+  --pieces           pieces per chunk for 2stage_pipe, 2stage_check and
+                     2stage_ab: 1, 2, 4 or 8             (default 1)
   --progress_every   flush a progress line every N      (default 100)
   --experiment       free-form tag echoed in the CSV     (default adhoc)
 
@@ -514,6 +518,7 @@ def _call_allreduce[
     two_stage: Bool,
     hier: Int,
     group_arg: Int = 0,
+    pipe: Int = 0,
 ) raises:
     """One collective of the selected route; `hier` is 1 for the reduce-scatter
     route, 2 for the full inner and outer allreduces, 0 for neither."""
@@ -562,7 +567,19 @@ def _call_allreduce[
         raise Error("past the rank cap only the hier variants run")
     else:
         if two_stage:
-            qshmem_allreduce_2stage[DTYPE](in_ptrs, out_ptrs, counts, dev_ctxs)
+            if pipe > 0:
+                comptime for e in range(4):
+                    comptime q = 1 << e
+                    if pipe == q:
+                        qshmem_allreduce_2stage[DTYPE, pipe_pieces=q](
+                            in_ptrs, out_ptrs, counts, dev_ctxs
+                        )
+                        return
+                raise Error("--pieces must be 1, 2, 4 or 8, got ", pipe)
+            else:
+                qshmem_allreduce_2stage[DTYPE](
+                    in_ptrs, out_ptrs, counts, dev_ctxs
+                )
         else:
             qshmem_allreduce_1stage[DTYPE](in_ptrs, out_ptrs, counts, dev_ctxs)
 
@@ -578,6 +595,7 @@ def _run_butterfly[
     two_stage: Bool = False,
     hier: Int = 0,
     group_arg: Int = 0,
+    pipe: Int = 0,
 ) raises:
     comptime Ctx = DeviceContext[default_qaic_accelerator()]
 
@@ -627,7 +645,9 @@ def _run_butterfly[
     _ = host_buf^
 
     var variant: StaticString = "1stage"
-    if hier == 1:
+    if pipe > 0:
+        variant = "2stage_pipe"
+    elif hier == 1:
         variant = "hier"
     elif hier == 2:
         variant = "hier_full"
@@ -649,7 +669,14 @@ def _run_butterfly[
     for it in range(warmup):
         try:
             _call_allreduce(
-                in_ptrs, out_ptrs, counts, dev_ctxs, two_stage, hier, group_arg
+                in_ptrs,
+                out_ptrs,
+                counts,
+                dev_ctxs,
+                two_stage,
+                hier,
+                group_arg,
+                pipe,
             )
         except e:
             print("FAILED during warmup call", it, ":", e, flush=True)
@@ -670,7 +697,14 @@ def _run_butterfly[
         var t0 = perf_counter_ns()
         try:
             _call_allreduce(
-                in_ptrs, out_ptrs, counts, dev_ctxs, two_stage, hier, group_arg
+                in_ptrs,
+                out_ptrs,
+                counts,
+                dev_ctxs,
+                two_stage,
+                hier,
+                group_arg,
+                pipe,
             )
         except e:
             print(
@@ -760,6 +794,299 @@ def _run_butterfly[
         st,
         warm_errors + final_errors,
     )
+
+
+# ===-----------------------------------------------------------------------===#
+# Variant 1c: pipelined 2-stage correctness check
+# ===-----------------------------------------------------------------------===#
+
+
+def _pipe_value(kind: Int, rank: Int, i: Int) -> Scalar[DTYPE]:
+    """Input element `i` of `rank`. Kind 0 is a small integer, so every sum is
+    exact in fp16; kind 1 is a pseudo-random fraction whose fp32 sum rounds
+    differently under a different reduction order."""
+    if kind == 0:
+        return Scalar[DTYPE](((i * 7 + rank * 13 + (i >> 10) * 5) % 61) - 30)
+    var x = UInt64(i) * 2654435761 + UInt64(rank) * 40503 + 12345
+    x = (x ^ (x >> 13)) * 1274126177
+    x = x ^ (x >> 16)
+    return Scalar[DTYPE](Float32(Int((x >> 3) & 0xFFFF)) / 16384.0 - 2.0)
+
+
+def _check_2stage_pipe[num_devices: Int](pieces: Int) raises:
+    """Runs the pipelined 2-stage allreduce against the single-slot chain and a
+    CPU reference over sizes around the chunk boundaries.
+
+    Per size and input kind: four back-to-back calls (pipelined, pipelined,
+    chain, pipelined) with no sync between them, then every output is read back
+    and compared (a) bit for bit against the chain's, which also fixes the
+    reduction order, and (b) against the CPU sum within a fp16-scale
+    tolerance. Outputs start as a sentinel, so a
+    write past `nelems` or a skipped partition shows up too.
+    """
+    comptime Ctx = DeviceContext[default_qaic_accelerator()]
+    comptime sentinel = Scalar[DTYPE](77)
+    var sizes: List[Int] = [
+        100003,
+        2097153,
+        70,
+        4198401,
+        2097152,
+        773,
+        6291457,
+        8388608,
+        1048577,
+        262144,
+        524287,
+        3145729,
+        12582917,
+    ]
+    var max_n = 0
+    for n in sizes:
+        max_n = max(max_n, n)
+
+    def make_ctx(i: Int) raises -> Ctx:
+        return DeviceContext.qaic(i)
+
+    var ctx_arr = Array[Ctx, num_devices](fill_with=make_ctx)
+    var dev_ctxs = DeviceContextArray[num_devices, default_qaic_accelerator()](
+        ctx_arr^
+    )
+
+    def make_dev(i: Int) raises {imm} -> DeviceBuffer[DTYPE]:
+        return dev_ctxs[i].enqueue_create_buffer[DTYPE](max_n)
+
+    var in_devs = Array[DeviceBuffer[DTYPE], num_devices](fill_with=make_dev)
+    var pipe_devs = Array[DeviceBuffer[DTYPE], num_devices](fill_with=make_dev)
+    var main_devs = Array[DeviceBuffer[DTYPE], num_devices](fill_with=make_dev)
+
+    comptime RawPtr = MutPointer[NoneType, MutAnyOrigin]
+    var in_ptrs = Array[RawPtr, num_devices](
+        fill_with=lambda i {ref}: in_devs[i]
+        .unsafe_ptr()
+        .unsafe_bitcast[NoneType]()
+        .unsafe_origin_cast[MutAnyOrigin]()
+    )
+    var pipe_ptrs = Array[RawPtr, num_devices](
+        fill_with=lambda i {ref}: pipe_devs[i]
+        .unsafe_ptr()
+        .unsafe_bitcast[NoneType]()
+        .unsafe_origin_cast[MutAnyOrigin]()
+    )
+    var main_ptrs = Array[RawPtr, num_devices](
+        fill_with=lambda i {ref}: main_devs[i]
+        .unsafe_ptr()
+        .unsafe_bitcast[NoneType]()
+        .unsafe_origin_cast[MutAnyOrigin]()
+    )
+
+    var host = List(length=max_n, fill=Scalar[DTYPE](0))
+    var host_pipe = List(length=max_n, fill=Scalar[DTYPE](0))
+    var host_main = List(length=max_n, fill=Scalar[DTYPE](0))
+    var failures = 0
+
+    for kind in range(2):
+        for size_idx in range(len(sizes)):
+            var nelems = sizes[size_idx]
+            var counts = Array[Int, num_devices](fill=nelems)
+            for r in range(num_devices):
+                for i in range(max_n):
+                    host[i] = _pipe_value(kind, r, i) if i < nelems else 0
+                dev_ctxs[r].enqueue_copy(in_devs[r], host)
+                for i in range(max_n):
+                    host[i] = sentinel
+                dev_ctxs[r].enqueue_copy(pipe_devs[r], host)
+                dev_ctxs[r].enqueue_copy(main_devs[r], host)
+            for r in range(num_devices):
+                dev_ctxs[r].synchronize()
+
+            _call_allreduce(
+                in_ptrs, pipe_ptrs, counts, dev_ctxs, True, 0, 0, pieces
+            )
+            _call_allreduce(
+                in_ptrs, pipe_ptrs, counts, dev_ctxs, True, 0, 0, pieces
+            )
+            _call_allreduce(in_ptrs, main_ptrs, counts, dev_ctxs, True, 0, 0, 0)
+            _call_allreduce(
+                in_ptrs, pipe_ptrs, counts, dev_ctxs, True, 0, 0, pieces
+            )
+
+            var bad_vs_main = 0
+            var bad_vs_cpu = 0
+            var bad_tail = 0
+            for r in range(num_devices):
+                dev_ctxs[r].synchronize()
+                dev_ctxs[r].enqueue_copy(host_pipe, pipe_devs[r])
+                dev_ctxs[r].enqueue_copy(host_main, main_devs[r])
+                dev_ctxs[r].synchronize()
+                for i in range(max_n):
+                    if i >= nelems:
+                        if host_pipe[i] != sentinel:
+                            bad_tail += 1
+                        continue
+                    if host_pipe[i] != host_main[i]:
+                        if bad_vs_main < 3:
+                            print(
+                                "  MISMATCH vs chain: rank",
+                                r,
+                                "elem",
+                                i,
+                                "pipe",
+                                host_pipe[i],
+                                "chain",
+                                host_main[i],
+                                flush=True,
+                            )
+                        bad_vs_main += 1
+                    var acc = Float32(0)
+                    for q in range(num_devices):
+                        acc += _pipe_value(kind, q, i).cast[DType.float32]()
+                    var got = host_pipe[i].cast[DType.float32]()
+                    var tol = abs(acc) * 0.002 + 0.002
+                    if abs(got - acc) > tol:
+                        if bad_vs_cpu < 3:
+                            print(
+                                "  MISMATCH vs cpu: rank",
+                                r,
+                                "elem",
+                                i,
+                                "pipe",
+                                got,
+                                "cpu",
+                                acc,
+                                flush=True,
+                            )
+                        bad_vs_cpu += 1
+            var ok = bad_vs_main == 0 and bad_vs_cpu == 0 and bad_tail == 0
+            if not ok:
+                failures += 1
+            print(
+                "CHECK2STAGEPIPE kind",
+                kind,
+                "nelems",
+                nelems,
+                "vs_chain",
+                bad_vs_main,
+                "vs_cpu",
+                bad_vs_cpu,
+                "tail",
+                bad_tail,
+                "PASS" if ok else "FAIL",
+                flush=True,
+            )
+    _ = host^
+    if failures != 0:
+        raise Error("2stage_pipe check: ", failures, " cases failed")
+    print("CHECK2STAGEPIPE ALL PASS", flush=True)
+
+
+def _run_2stage_ab[
+    num_devices: Int
+](nelems: Int, iters: Int, rounds: Int, warmup: Int, pieces: Int) raises:
+    """Interleaved A/B of the single-slot chain (A) against the pipelined kernel
+    (B) in one process.
+
+    Each round times both paths, the leader alternating from round to round;
+    each path is timed as a back-to-back batch of `iters / 4` calls and one of
+    `iters` calls, each ended by a drain of every rank. The per-call cost is the
+    slope between the two batches, which cancels the launch, the pipeline fill
+    and any one-off cost. Prints one `QSHMEMAB,...` row per path and round:
+    `size_bytes,path,round,per_call_us,bus_GBps`, bus bandwidth being
+    `2 (n - 1) / n x bytes / time`. `--inner` is the round count.
+    """
+    comptime Ctx = DeviceContext[default_qaic_accelerator()]
+
+    def make_ctx(i: Int) raises -> Ctx:
+        return DeviceContext.qaic(i)
+
+    var ctx_arr = Array[Ctx, num_devices](fill_with=make_ctx)
+    var dev_ctxs = DeviceContextArray[num_devices, default_qaic_accelerator()](
+        ctx_arr^
+    )
+
+    def make_dev(i: Int) raises {imm} -> DeviceBuffer[DTYPE]:
+        return dev_ctxs[i].enqueue_create_buffer[DTYPE](nelems)
+
+    var in_devs = Array[DeviceBuffer[DTYPE], num_devices](fill_with=make_dev)
+    var out_devs = Array[DeviceBuffer[DTYPE], num_devices](fill_with=make_dev)
+    comptime RawPtr = MutPointer[NoneType, MutAnyOrigin]
+    var in_ptrs = Array[RawPtr, num_devices](
+        fill_with=lambda i {ref}: in_devs[i]
+        .unsafe_ptr()
+        .unsafe_bitcast[NoneType]()
+        .unsafe_origin_cast[MutAnyOrigin]()
+    )
+    var out_ptrs = Array[RawPtr, num_devices](
+        fill_with=lambda i {ref}: out_devs[i]
+        .unsafe_ptr()
+        .unsafe_bitcast[NoneType]()
+        .unsafe_origin_cast[MutAnyOrigin]()
+    )
+    var counts = Array[Int, num_devices](fill=nelems)
+    var host = List(length=nelems, fill=Scalar[DTYPE](0))
+    for r in range(num_devices):
+        for i in range(nelems):
+            host[i] = Scalar[DTYPE](r + 1)
+        dev_ctxs[r].enqueue_copy(in_devs[r], host)
+    for r in range(num_devices):
+        dev_ctxs[r].synchronize()
+    _ = host^
+
+    var n_small = max(2, iters // 4)
+    if iters <= n_small:
+        raise Error("2stage_ab needs --iters above 2, got ", iters)
+    var bytes = nelems * 2
+    var per_call = List(length=2, fill=Float64(0))
+
+    def run_batch(n: Int, pipe: Int) raises {imm} -> UInt64:
+        var t0 = perf_counter_ns()
+        for _ in range(n):
+            _call_allreduce(
+                in_ptrs, out_ptrs, counts, dev_ctxs, True, 0, 0, pipe
+            )
+        for r in range(num_devices):
+            dev_ctxs[r].synchronize()
+        return UInt64(perf_counter_ns() - t0)
+
+    for _ in range(warmup):
+        _ = run_batch(1, 0)
+        _ = run_batch(1, pieces)
+
+    for rd in range(rounds):
+        for k in range(2):
+            var is_pipe = (k == 1) != (rd % 2 == 1)
+            var pipe = pieces if is_pipe else 0
+            var t_small = run_batch(n_small, pipe)
+            var t_big = run_batch(iters, pipe)
+            var us = (
+                Float64(Int(t_big) - Int(t_small))
+                / Float64(iters - n_small)
+                / 1000.0
+            )
+            var gbps = (
+                2.0
+                * Float64(num_devices - 1)
+                / Float64(num_devices)
+                * Float64(bytes)
+                / (us * 1000.0)
+            )
+            print(
+                "QSHMEMAB,",
+                bytes,
+                ",",
+                ("pipe" + String(pieces)) if is_pipe else "chain",
+                ",",
+                rd,
+                ",",
+                us,
+                ",",
+                gbps,
+                sep="",
+                flush=True,
+            )
+    # The raw pointers above hide the buffers' uses from the compiler.
+    _ = in_devs^
+    _ = out_devs^
 
 
 # ===-----------------------------------------------------------------------===#
@@ -1838,6 +2165,7 @@ def main() raises:
     var variant = arg_parse("variant", String("butterfly"))
     var n_pes = arg_parse("n_pes", 4)
     var group_arg = arg_parse("group", 0)
+    var pieces = arg_parse("pieces", 1)
     var nelems = arg_parse("nelems", 5376)
     var iters = arg_parse("iters", 2000)
     var inner = arg_parse("inner", 1)
@@ -1896,8 +2224,27 @@ def main() raises:
         )
         return
     var hier = 1 if variant == "hier" else 2 if variant == "hier_full" else 0
-    var two_stage = variant == "2stage" or hier != 0
-    if variant == "1stage" or variant == "2stage" or hier != 0:
+    if (
+        variant == "2stage_pipe"
+        or variant == "2stage_check"
+        or variant == "2stage_ab"
+    ) and not (pieces == 1 or pieces == 2 or pieces == 4 or pieces == 8):
+        raise Error("--pieces must be 1, 2, 4 or 8, got ", pieces)
+    var pipe = pieces if variant == "2stage_pipe" else 0
+    var two_stage = variant == "2stage" or pipe > 0 or hier != 0
+    if variant == "2stage_ab":
+        comptime for n in range(2, _QSHMEM_AR_MAX_RANKS + 1):
+            if n_pes == n:
+                _run_2stage_ab[n](nelems, iters, inner, warmup, pieces)
+                return
+        raise Error("--n_pes ", n_pes, " is outside the rank cap")
+    if variant == "2stage_check":
+        comptime for n in range(2, _QSHMEM_AR_MAX_RANKS + 1):
+            if n_pes == n:
+                _check_2stage_pipe[n](pieces)
+                return
+        raise Error("--n_pes ", n_pes, " is outside the rank cap")
+    if variant == "1stage" or variant == "2stage" or pipe > 0 or hier != 0:
         variant = String("butterfly")
 
     if variant != "butterfly":
@@ -1906,7 +2253,8 @@ def main() raises:
             variant,
             (
                 "-- expected butterfly, mesh, mesh_reduce, mesh_reduce_hvx,"
-                " hier, hier_full, qccl, or launch"
+                " hier, hier_full, 2stage_pipe, 2stage_check, 2stage_ab, qccl,"
+                " or launch"
             ),
         )
         return
@@ -1943,6 +2291,7 @@ def main() raises:
                 two_stage,
                 hier,
                 group_arg,
+                pipe,
             )
             return
     # Past one rank set only the two-level variants run, at each count the
