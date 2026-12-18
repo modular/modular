@@ -24809,6 +24809,177 @@ def mhc_post(
     )[0].tensor
 
 
+def mhc_post_pre(
+    streams: TensorValue,
+    y: TensorValue,
+    post: TensorValue,
+    comb: TensorValue,
+    hc_fn: TensorValue,
+    base: TensorValue,
+    scale: TensorValue,
+    *,
+    hc_sinkhorn_iters: int,
+    rms_eps: float,
+    hc_eps: float,
+    gamma: TensorValue | None = None,
+    norm_eps: float | None = None,
+) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue, TensorValue]:
+    r"""Writes a sublayer output back into the streams, then runs the next mHC site.
+
+    Equals :func:`mhc_post` on ``streams``, ``y``, ``post`` and ``comb``
+    followed by :func:`mhc_pre` on the updated streams, bit for bit, in one
+    op. At decode-sized token counts the write-back runs inside the projection
+    launch, which saves one kernel launch per site. gfx950 only; the streams
+    and ``hc_fn`` follow :func:`mhc_pre_supports`.
+
+    Args:
+        streams: The incoming residual streams, bfloat16. Shape:
+            ``[total_seq_len, hc_mult, hidden_size]``.
+        y: The sublayer output, bfloat16. Shape: ``[total_seq_len,
+            hidden_size]``.
+        post: The previous site's ``post``, float32. Shape:
+            ``[total_seq_len, hc_mult]``.
+        comb: The previous site's stream mixer, float32. Shape:
+            ``[total_seq_len, hc_mult, hc_mult]``.
+        hc_fn: The new site's stream projection, as for :func:`mhc_pre`.
+        base: The new site's per-output bias, as for :func:`mhc_pre`.
+        scale: The new site's per-output scale, as for :func:`mhc_pre`.
+        hc_sinkhorn_iters: The number of Sinkhorn-Knopp iterations.
+        rms_eps: The epsilon of the unweighted RMS scale on the projection.
+        hc_eps: The epsilon guarding the gates and the Sinkhorn divisions.
+        gamma: The weight of an RMSNorm on the collapsed row, or ``None``.
+        norm_eps: The epsilon of that RMSNorm; required with ``gamma``.
+
+    Returns:
+        ``(streams, post, comb, collapsed, pre)``: the updated streams, and
+        the new site's outputs as :func:`mhc_pre` returns them.
+
+    Raises:
+        ValueError: If a dtype, rank, shape or device does not match, as for
+            :func:`mhc_pre` and :func:`mhc_post`.
+    """
+    _check_rank(3, streams=streams, comb=comb)
+    _check_rank(2, y=y, post=post, hc_fn=hc_fn)
+    _check_rank(1, base=base, scale=scale)
+    _check_dtype(DType.bfloat16, streams=streams, y=y)
+    _check_dtype(DType.float32, post=post, comb=comb)
+    _check_same_device(
+        streams=streams,
+        y=y,
+        post=post,
+        comb=comb,
+        hc_fn=hc_fn,
+        base=base,
+        scale=scale,
+    )
+    # The new site's checks are `mhc_pre`'s, which this op shares.
+    if not streams.device.is_gpu():
+        raise ValueError(f"mhc_post_pre runs on GPU only, got {streams.device}")
+    hc_dim, hidden_dim = streams.shape[1], streams.shape[2]
+    if not isinstance(hc_dim, StaticDim) or not isinstance(
+        hidden_dim, StaticDim
+    ):
+        raise ValueError(
+            "expected static hc_mult and hidden_size in streams, got"
+            f" {streams.shape}"
+        )
+    hc_mult, hidden_size = int(hc_dim), int(hidden_dim)
+    if hc_mult != _MHC_PRE_HC_MULT or not _mhc_pre_supports_hidden_size(
+        hidden_size
+    ):
+        raise ValueError(
+            f"expected hc_mult {_MHC_PRE_HC_MULT} and a hidden_size multiple"
+            f" of {_MHC_PRE_HIDDEN_STEP} in [{_MHC_PRE_HIDDEN_STEP},"
+            f" {_MHC_PRE_MAX_HIDDEN}], got streams {streams.shape}"
+        )
+    if (
+        y.shape[1] != hidden_size
+        or post.shape[1] != hc_mult
+        or comb.shape[1] != hc_mult
+        or comb.shape[2] != hc_mult
+    ):
+        raise ValueError(
+            f"expected y [T, {hidden_size}], post [T, {hc_mult}] and comb"
+            f" [T, {hc_mult}, {hc_mult}] for streams {streams.shape}, got"
+            f" {y.shape}, {post.shape} and {comb.shape}"
+        )
+    mix_width = 2 * hc_mult + hc_mult**2
+    if (
+        hc_fn.dtype not in (DType.float32, DType.bfloat16)
+        or hc_fn.shape[0] != mix_width
+        or hc_fn.shape[1] != hc_mult * hidden_size
+        or base.shape[0] != mix_width
+        or scale.shape[0] != 3
+    ):
+        raise ValueError(
+            f"expected float32 or bfloat16 hc_fn [{mix_width},"
+            f" {hc_mult * hidden_size}], base [{mix_width}] and scale [3],"
+            f" got {hc_fn.dtype} {hc_fn.shape}, {base.shape} and {scale.shape}"
+        )
+    _check_dtype(DType.float32, base=base, scale=scale)
+    if (gamma is None) != (norm_eps is None):
+        raise ValueError("expected gamma and norm_eps together")
+    if hc_sinkhorn_iters < 1:
+        raise ValueError(
+            f"expected hc_sinkhorn_iters >= 1, got {hc_sinkhorn_iters}"
+        )
+
+    device = streams.device
+    if gamma is None:
+        gamma = ops.constant([0.0], streams.dtype, device=device)
+    else:
+        _check_rank(1, gamma=gamma)
+        _check_same_dtype(streams=streams, gamma=gamma)
+        _check_same_device(streams=streams, gamma=gamma)
+        if gamma.shape[0] != hidden_size:
+            raise ValueError(
+                f"expected gamma [{hidden_size}], got {gamma.shape}"
+            )
+
+    rows = streams.shape[0]
+    results = ops.custom(
+        "hyper_connection.mhc.post_pre",
+        device=device,
+        values=[
+            streams,
+            y,
+            post,
+            comb,
+            hc_fn,
+            base,
+            scale,
+            gamma,
+            ops.constant(rms_eps, DType.float32, device=DeviceRef.CPU()),
+            ops.constant(hc_eps, DType.float32, device=DeviceRef.CPU()),
+            ops.constant(
+                0.0 if norm_eps is None else norm_eps,
+                DType.float32,
+                device=DeviceRef.CPU(),
+            ),
+        ],
+        out_types=[
+            TensorType(streams.dtype, streams.shape, device=device),
+            TensorType(DType.float32, [rows, hc_mult], device=device),
+            TensorType(DType.float32, [rows, hc_mult, hc_mult], device=device),
+            TensorType(streams.dtype, [rows, hidden_size], device=device),
+            TensorType(DType.float32, [rows, hc_mult], device=device),
+        ],
+        parameters={
+            "hc_mult": hc_mult,
+            "hidden_size": hidden_size,
+            "hc_sinkhorn_iters": hc_sinkhorn_iters,
+            "has_norm": norm_eps is not None,
+        },
+    )
+    return (
+        results[0].tensor,
+        results[1].tensor,
+        results[2].tensor,
+        results[3].tensor,
+        results[4].tensor,
+    )
+
+
 MEGA_MHC_COUNTERS = 1136
 """Arrival counters one ``hyper_connection.mega_mhc`` call keeps. The op checks
 the count."""

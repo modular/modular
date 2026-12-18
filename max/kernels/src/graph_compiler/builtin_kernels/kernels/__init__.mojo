@@ -98,6 +98,7 @@ from nn.mhc import (
     hyper_connection_gates,
     mhc_post,
     mhc_post_block_size,
+    mhc_post_pre,
     mhc_pre,
 )
 from nn.moe_indices_packed import PackedIndicesArgs, moe_indices_packed
@@ -3911,6 +3912,95 @@ struct Struct_mhc_post:
             y.to_tile_tensor[dtype, mut=False](),
             post.to_tile_tensor[.float32, mut=False](),
             comb.to_tile_tensor[.float32, mut=False](),
+            context,
+        )
+
+
+@extensibility.register("hyper_connection.mhc.post_pre")
+struct Struct_mhc_post_pre:
+    """Registers the `hyper_connection.mhc.post_pre` graph op with the graph compiler.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        hc_mult: Int,
+        hidden_size: Int,
+        hc_sinkhorn_iters: Int,
+        has_norm: Bool,
+    ](
+        output: Some[Output & Tensor],
+        post: Some[Output & Tensor],
+        comb: Some[Output & Tensor],
+        collapsed: Some[Output & Tensor],
+        pre: Some[Output & Tensor],
+        streams: Some[Input & Tensor],
+        y: Some[Input & Tensor],
+        post_prev: Some[Input & Tensor],
+        comb_prev: Some[Input & Tensor],
+        hc_fn: Some[Input & Tensor],
+        base: Some[Input & Tensor],
+        scale: Some[Input & Tensor],
+        gamma: Some[Input & Tensor],
+        rms_eps: Float32,
+        hc_eps: Float32,
+        norm_eps: Float32,
+        context: DeviceContext,
+    ) raises:
+        # Callers gate on `mhc_pre_supports`: the projection issues
+        # CDNA4-only MFMA.
+        comptime assert (
+            _accelerator_arch() == "amdgpu:gfx950"
+        ), "hyper_connection.mhc.post_pre requires gfx950"
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(post), TileTensorable)
+        comptime assert conforms_to(type_of(comb), TileTensorable)
+        comptime assert conforms_to(type_of(collapsed), TileTensorable)
+        comptime assert conforms_to(type_of(pre), TileTensorable)
+        comptime assert conforms_to(type_of(streams), TileTensorable)
+        comptime assert conforms_to(type_of(y), TileTensorable)
+        comptime assert conforms_to(type_of(post_prev), TileTensorable)
+        comptime assert conforms_to(type_of(comb_prev), TileTensorable)
+        comptime assert conforms_to(type_of(hc_fn), TileTensorable)
+        comptime assert conforms_to(type_of(base), TileTensorable)
+        comptime assert conforms_to(type_of(scale), TileTensorable)
+        comptime assert conforms_to(type_of(gamma), TileTensorable)
+        comptime dtype = type_of(output).dtype
+        comptime assert type_of(output).rank == 3
+        comptime assert type_of(post).rank == 2
+        comptime assert type_of(comb).rank == 3
+        comptime assert type_of(collapsed).rank == 2
+        comptime assert type_of(pre).rank == 2
+        comptime assert type_of(streams).rank == 3
+        comptime assert type_of(y).rank == 2
+        comptime assert type_of(post_prev).rank == 2
+        comptime assert type_of(comb_prev).rank == 3
+        comptime assert type_of(hc_fn).rank == 2
+        comptime assert type_of(base).rank == 1
+        comptime assert type_of(scale).rank == 1
+        comptime assert type_of(gamma).rank == 1
+        mhc_post_pre[
+            hc_mult=hc_mult,
+            hidden_size=hidden_size,
+            hc_sinkhorn_iters=hc_sinkhorn_iters,
+            has_norm=has_norm,
+        ](
+            output.to_tile_tensor(),
+            post.to_tile_tensor[.float32](),
+            comb.to_tile_tensor[.float32](),
+            collapsed.to_tile_tensor[dtype](),
+            pre.to_tile_tensor[.float32](),
+            streams.to_tile_tensor[dtype]().as_imm(),
+            y.to_tile_tensor[dtype]().as_imm(),
+            post_prev.to_tile_tensor[.float32]().as_imm(),
+            comb_prev.to_tile_tensor[.float32]().as_imm(),
+            hc_fn.to_tile_tensor().as_imm(),
+            base.to_tile_tensor[.float32]().as_imm(),
+            scale.to_tile_tensor[.float32]().as_imm(),
+            gamma.to_tile_tensor[dtype]().as_imm(),
+            rms_eps,
+            hc_eps,
+            norm_eps,
             context,
         )
 
