@@ -56,6 +56,9 @@ This version is still a work in progress.
 
 ## Library changes
 
+- `FastMathFlag` is now an `enum`. It now conforms to `Hashable` and
+  `TrivialRegisterPassable`, and can no longer be built from an integer.
+
 - `Span.as_ref()` is deprecated. Use `Span.unsafe_ptr()`, which returns the
   same pointer.
 

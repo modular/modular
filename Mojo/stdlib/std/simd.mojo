@@ -65,7 +65,6 @@ from std.sys import (
 from std.sys.info import is_32bit
 
 from std.bit import bit_width, byte_swap, log2_floor, pop_count
-from std.builtin._enum import EnumLike
 from std.builtin._format_float import _write_float
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.format_int import _write_int
@@ -324,9 +323,8 @@ def _shift_mask[size: Int, shift: Int]() -> Array[SIMDLength, size]:
 # ===----------------------------------------------------------------------=== #
 
 
-@fieldwise_init
-struct FastMathFlag(
-    EnumLike, Equatable, ImplicitlyCopyable, RegisterPassable, Writable
+enum FastMathFlag(
+    Equatable, Hashable, ImplicitlyCopyable, TrivialRegisterPassable, Writable
 ):
     """Flags for controlling fast-math optimizations in floating-point operations.
 
@@ -359,33 +357,31 @@ struct FastMathFlag(
         ```
     """
 
-    var _value: UInt8
-
-    comptime none = Self(0)
+    case none
     """No fast-math optimizations enabled."""
 
-    comptime nnan = Self(1)
+    case nnan
     """Assume no NaN values."""
 
-    comptime ninf = Self(2)
+    case ninf
     """Assume no infinite values."""
 
-    comptime nsz = Self(3)
+    case nsz
     """Treat the sign of zero as insignificant."""
 
-    comptime arcp = Self(4)
+    case arcp
     """Allow reciprocal approximations."""
 
-    comptime contract = Self(5)
+    case contract
     """Allow floating-point contraction."""
 
-    comptime afn = Self(6)
+    case afn
     """Allow approximate function implementations."""
 
-    comptime reassoc = Self(7)
+    case reassoc
     """Allow reassociation of operations."""
 
-    comptime fast = Self(8)
+    case fast
     """Enable all fast-math optimizations."""
 
     @deprecated(use=none)
@@ -424,101 +420,52 @@ struct FastMathFlag(
     comptime FAST = Self.fast
     """Deprecated: The former name of `fast`."""
 
-    comptime _enum_case_names = ParameterList.Of[
-        "none".value,
-        "nnan".value,
-        "ninf".value,
-        "nsz".value,
-        "arcp".value,
-        "contract".value,
-        "afn".value,
-        "reassoc".value,
-        "fast".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "FastMathFlag has no payload"
-
-    def __eq__(self, other: Self) -> Bool:
-        """Compares two FastMathFlag values for identity.
-
-        Args:
-            other: The FastMathFlag to compare against.
-
-        Returns:
-            True if both flags have the same value, False otherwise.
-        """
-        return self._value == other._value
-
     def write_to(self, mut writer: Some[Writer]):
         """Writes a string representation of the `FastMathFlag` to the provided writer.
 
         Args:
             writer: The object to write to.
         """
-        if self == .none:
-            writer.write_string("none")
-        elif self == .nnan:
-            writer.write_string("nnan")
-        elif self == .ninf:
-            writer.write_string("ninf")
-        elif self == .nsz:
-            writer.write_string("nsz")
-        elif self == .arcp:
-            writer.write_string("arcp")
-        elif self == .contract:
-            writer.write_string("contract")
-        elif self == .afn:
-            writer.write_string("afn")
-        elif self == .reassoc:
-            writer.write_string("reassoc")
-        elif self == .fast:
-            writer.write_string("fast")
-        else:
-            writer.write_string("<<unknown>>")
-
-    def write_repr_to(self, mut writer: Some[Writer]):
-        """Writes a repr string of the `FastMathFlag` to the provided writer.
-
-        Args:
-            writer: The object to write to.
-        """
-        writer.write("FastMathFlag.", self)
+        match self:
+            case .none:
+                writer.write_string("none")
+            case .nnan:
+                writer.write_string("nnan")
+            case .ninf:
+                writer.write_string("ninf")
+            case .nsz:
+                writer.write_string("nsz")
+            case .arcp:
+                writer.write_string("arcp")
+            case .contract:
+                writer.write_string("contract")
+            case .afn:
+                writer.write_string("afn")
+            case .reassoc:
+                writer.write_string("reassoc")
+            case .fast:
+                writer.write_string("fast")
 
     def _mlir_attr(self) -> __mlir_type.`!kgen.deferred`:
-        if self == .none:
-            return __mlir_attr.`#pop.fmf<none>`
-        if self == .nnan:
-            return __mlir_attr.`#pop.fmf<nnan>`
-        if self == .ninf:
-            return __mlir_attr.`#pop.fmf<ninf>`
-        if self == .nsz:
-            return __mlir_attr.`#pop.fmf<nsz>`
-        if self == .arcp:
-            return __mlir_attr.`#pop.fmf<arcp>`
-        if self == .contract:
-            return __mlir_attr.`#pop.fmf<contract>`
-        if self == .afn:
-            return __mlir_attr.`#pop.fmf<afn>`
-        if self == .reassoc:
-            return __mlir_attr.`#pop.fmf<reassoc>`
-        if self == .fast:
-            return __mlir_attr.`#pop.fmf<fast>`
-
-        return __mlir_attr.`#pop.fmf<none>`
+        match self:
+            case .none:
+                return __mlir_attr.`#pop.fmf<none>`
+            case .nnan:
+                return __mlir_attr.`#pop.fmf<nnan>`
+            case .ninf:
+                return __mlir_attr.`#pop.fmf<ninf>`
+            case .nsz:
+                return __mlir_attr.`#pop.fmf<nsz>`
+            case .arcp:
+                return __mlir_attr.`#pop.fmf<arcp>`
+            case .contract:
+                return __mlir_attr.`#pop.fmf<contract>`
+            case .afn:
+                return __mlir_attr.`#pop.fmf<afn>`
+            case .reassoc:
+                return __mlir_attr.`#pop.fmf<reassoc>`
+            case .fast:
+                return __mlir_attr.`#pop.fmf<fast>`
 
 
 # ===----------------------------------------------------------------------=== #

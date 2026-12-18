@@ -12,8 +12,9 @@
 # ===----------------------------------------------------------------------=== #
 """Exercises runtime `match` on the stdlib's enum-like structs.
 
-Each helper names every case so the match fails to compile if
-`_enum_case_names` drifts from the comptime case constants.
+Each helper names every case so the match fails to compile if a hand-written
+`_enum_case_names` drifts from the comptime case constants, and keeps
+compiler-synthesized `enum` conformances covered.
 """
 
 from std.testing import (
