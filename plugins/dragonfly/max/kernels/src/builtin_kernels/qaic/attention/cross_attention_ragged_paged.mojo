@@ -42,9 +42,12 @@ from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
 from layout import Coord, TileTensor
 from max.gpu.host import DeviceContext
 from nn.attention.mha_mask import MaskName
-from qaic_std.target import npu_core_idx, npu_thread_idx
+from qaic_max.target import (
+    npu_core_idx,
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+)
 from qaic_max import NPUExecutionConfiguration
-from qaic_max.target import NPU_ALL_THREADS
 
 from .._device import DRAGONFLY
 from ..utils import pointer_tile, require_packed_pages

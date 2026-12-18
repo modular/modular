@@ -50,7 +50,7 @@ The following table lists each piece, its files and its status.
 
 | Piece | Files | Status |
 |---|---|---|
-| Codegen backend | `KGEN/lib/` | Traits, lowering and backend; SPIR-V through LLVM, plus an address-space pass |
+| Codegen backend | `Mojo/lib/` | Traits, lowering and backend; SPIR-V through LLVM, plus an address-space pass |
 | Target + stdlib hooks | `max/mojo/max/_plugin/opencl/targets.mojo`, `std_plugin.mojo` | Three targets with `GPUInfo` from device queries; `device_kind` is `gpu` |
 | MAX hooks | `max/mojo/max/_plugin/opencl/__init__.mojo` | `warp_size` per target (32 for `bmg-g21`, 16 for `intel-cpu`, 1 for `pocl-cpu`); `barrier_fn` |
 | Layout hooks (optional, part of MAX hooks) | None | Not shipped |
@@ -220,7 +220,7 @@ runtime, run the C++ tests with the device's config too; see
 ./bazelw test --config=opencl-intel-cpu //plugins/opencl/max/test:opencl_device_selection.mojo.test --test_output=all --nocache_test_results
 
 # M4a: the address-space pass's lit tests, then Mojo to SPIR-V.
-./bazelw test //plugins/opencl/KGEN/... --nocache_test_results
+./bazelw test //plugins/opencl/Mojo/... --nocache_test_results
 ./bazelw test --config=opencl-pocl //plugins/opencl/max/test:test_opencl_spirv_codegen.mojo.test --test_output=all --nocache_test_results
 
 # M4b: the SPIR-V parameter parser (no runtime) and the driver's launch cases,
@@ -399,7 +399,7 @@ CHANGES.md                    every edit outside this directory, and why
 BUILD.bazel                   constraints, hal_enabled_setting, three platforms
 docs/                         bring-up, driver plugin, SPIR-V, template gaps
 bazel/toolchain/BUILD.bazel   mojo toolchain and three copts toolchains
-KGEN/                         compiler plugin, address-space pass, lit tests
+Mojo/                         compiler plugin, address-space pass, lit tests
 Target/lib/OpenCLDriver/      driver plugin: loader, filter, USM, SPIR-V, M_driver_*
 Target/test/                  contract, parser, filter tests, SPIR-V fixtures
 max/mojo/max/, max_hal/       Mojo overlay layers, and the max that max_mojo selects

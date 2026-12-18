@@ -38,16 +38,16 @@ from qaic_max._qaic_target_info import default_qaic_accelerator
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import INVALID_UDMA_HANDLE
-from qaic_std.sync import sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.qshim import INVALID_UDMA_HANDLE
+from qaic_max.sync import sync_hvx_threads
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     is_aic100,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..gemv_mxfp6 import (
     MXFP6_GEMV_WIN_CHUNKS,
@@ -72,7 +72,6 @@ from ..mxfp4 import MXFP4_NUM_BYTES_PER_CHUNK
 from ..mxfp8 import MXFP8_NUM_BYTES_PER_CHUNK
 from ..matmul.matmul_smem_alloc import GENERIC_VTCM_SLACK, GENERIC_VTCM_TOTAL
 from ..gemma4_moe_route import (
-    _counting_sort,
     _counting_sort_distinct,
     _route_softmax_row,
     _route_topk_sum,
@@ -80,7 +79,7 @@ from ..gemma4_moe_route import (
 )
 from ..topk import _topk_row
 from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, global_barrier
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .ffn_activation import ffn_act_type, ffn_gelu_tanh
 from .ffn_gemv_arm import (
     FFN_GEMV_ARM_MAX_ROWS,

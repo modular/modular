@@ -41,7 +41,7 @@ from builtin_kernels.qaic.ffn_mega_moe.ffn_activation import (
     ffn_clamped_silu,
     ffn_clamped_silu_library,
 )
-from qaic_std.target import npu_core_idx, npu_thread_idx
+from qaic_max.target import npu_core_idx, npu_thread_idx
 
 comptime LIMIT: Float32 = 10.0
 comptime CORES: Int = 16

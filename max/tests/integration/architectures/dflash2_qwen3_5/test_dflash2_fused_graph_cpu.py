@@ -132,8 +132,8 @@ def test_block_inputs(
     assert not getattr(driver._proposer, "confidence_outputs", False)
     assert _graph_outputs(graph) == {
         "spec.num_accepted": DType.int64,
-        "spec.next_tokens": DType.int64,
-        "spec.next_draft_tokens": DType.int64,
+        "spec.next_tokens": DType.int32,
+        "spec.next_draft_tokens": DType.int32,
     }
 
 

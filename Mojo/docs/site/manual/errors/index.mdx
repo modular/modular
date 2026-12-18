@@ -216,7 +216,7 @@ You can also raise a different error from within an `except` clause.
 Re-raising copies the error, which is cheap because both its message and its
 optional stack trace are reference counted. To avoid the copy, transfer the
 error with the
-[transfer sigil](/docs/manual/values/ownership/#transfer-arguments-var-and-):
+[transfer sigil](/docs/manual/values/#transferring-values):
 `raise e^`. A [custom error type](#typed-errors) that doesn't conform to
 [`ImplicitlyCopyable`](/docs/std/traits/copyable/ImplicitlyCopyable/) requires
 the transfer sigil to re-raise.

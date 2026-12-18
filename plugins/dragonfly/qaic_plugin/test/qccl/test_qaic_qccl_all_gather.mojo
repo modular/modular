@@ -54,7 +54,6 @@ from qaic_max.host.qccl import (
     qccl_get_unique_id,
 )
 from qaic_max.host.qaic import (
-    QAicBuf,
     qaic_allocate_jit_buffer,
     qaic_copy_jit_buffer,
     qaic_create_jit_stream,

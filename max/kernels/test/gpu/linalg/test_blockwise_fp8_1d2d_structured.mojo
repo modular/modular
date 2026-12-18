@@ -395,4 +395,20 @@ def main() raises:
             expert_shape=(2048, 7168),
         ](4, [20, 1500, 300, 28], [0, 3, 5, 7], ctx)
 
+        # Compacted layout: active groups first, empty groups between, non-empty
+        # and empty last group. Exceeds SM count so CTAs cross the jump across
+        # persistent iterations.
+        test_blockwise_fp8_1d2d_structured[
+            .float8_e4m3fn,
+            .bfloat16,
+            num_experts=8,
+            expert_shape=(7168, 2048),
+        ](8, [20, 140, 0, 0, 0, 0, 0, 16], [0, 3, 1, 2, 4, 5, 6, 7], ctx)
+        test_blockwise_fp8_1d2d_structured[
+            .float8_e4m3fn,
+            .bfloat16,
+            num_experts=8,
+            expert_shape=(7168, 2048),
+        ](8, [20, 40, 0, 0, 0, 0, 0, 0], [0, 3, 1, 2, 4, 5, 6, 7], ctx)
+
     print("\nAll blockwise FP8 1D2D structured kernel tests passed!")

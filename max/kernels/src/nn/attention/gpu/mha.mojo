@@ -133,7 +133,7 @@ from nn.attention.gpu.mha_decode_partition_heuristic import (
     mha_decoding_num_partitions,
 )
 from nn.attention.gpu.nvidia.sm90.mha import mha_sm90_dispatch
-from nn.attention.gpu.nvidia.common import (
+from nn.attention.mha_utils import (
     ImmutTileTensor1D,
     immut_tile_tensor_1d,
 )
@@ -540,10 +540,11 @@ def depth_supported_by_gpu[
     """
 
     comptime is_sm100 = _is_sm10x_gpu(info)
-    comptime is_sm90or100 = is_sm100 or (info == H100)
+    comptime is_sm90or100 = is_sm100 or (info == H100.gpu_info())
 
     comptime head_depth_supported = depth == 128 or (
-        depth == 64 and (is_sm90or100 or info == A100 or target.is_amd_gpu())
+        depth == 64
+        and (is_sm90or100 or info == A100.gpu_info() or target.is_amd_gpu())
     ) or (
         depth in (72, 80)
         and config.dtype == .bfloat16
@@ -1056,7 +1057,7 @@ def flash_attention_dispatch[
     comptime warp_size = ctx.default_device_info.warp_size
 
     # K V smem is only separate for GPUs with shared memory greater or equal to A100's.
-    comptime is_shared_kv = ctx.default_device_info.shared_memory_per_multiprocessor < A100.shared_memory_per_multiprocessor
+    comptime is_shared_kv = ctx.default_device_info.shared_memory_per_multiprocessor < A100.gpu_info().shared_memory_per_multiprocessor
 
     comptime assert depth == q.static_shape[q.rank - 1]
     comptime assert num_heads == q.static_shape[q.rank - 2]
@@ -1086,7 +1087,7 @@ def flash_attention_dispatch[
     ), "a per-token mask sink needs the flash attention route"
 
     comptime if _is_flash_attention_applicable:
-        comptime is_sm90 = ctx.default_device_info == H100
+        comptime is_sm90 = ctx.default_device_info == H100.gpu_info()
         comptime is_sm100 = _is_sm10x_gpu(ctx.default_device_info)
         # The half-float arm needs `(ragged or not _use_valid_length)` because
         # FA4 DROPS `valid_length` when `ragged` is False, so a padded caller
@@ -2568,6 +2569,7 @@ def flash_attention_ragged[
     ),
     decoding_warp_split_k: Bool = False,
     naive_kernel: Bool = False,
+    sink: Bool = False,
 ](
     output: TileTensor[mut=True, address_space=.generic, ...],
     q: TileTensor[mut=False, type, q_layout, address_space=.generic, ...],
@@ -2582,6 +2584,7 @@ def flash_attention_ragged[
     ctx: DeviceContext,
     # if not set, we select num_partitions based on heuristics
     num_partitions: Optional[Int] = None,
+    sink_weights: OptionalReg[ImmutTileTensor1D[type]] = None,
 ) raises:
     """Run flash attention on ragged (variable-length) batch inputs.
 
@@ -2598,6 +2601,7 @@ def flash_attention_ragged[
         config: Tile/pipeline configuration; defaults from query shape.
         decoding_warp_split_k: Enable warp-level split-K for decode.
         naive_kernel: Force the fallback naive attention kernel.
+        sink: `True` to enable attention-sink mode; needs `sink_weights`.
 
     Args:
         output: Mutable output tensor, same shape as Q.
@@ -2610,6 +2614,9 @@ def flash_attention_ragged[
         scale: Softmax temperature scale.
         ctx: GPU device context.
         num_partitions: Override split-K partition count; `None` for auto.
+        sink_weights: Per-head sink logits `[num_heads]`. Each adds
+            `exp(sink)` to the softmax denominator of every query row and
+            contributes nothing to the output (a virtual key with no value).
 
     Raises:
         If `input_row_offsets` does not have unit stride.
@@ -2667,6 +2674,7 @@ def flash_attention_ragged[
         _is_flash_attention_applicable=flash_attention_applicable,
         _is_cache_length_accurate=True,
         decoding_warp_split_k=decoding_warp_split_k,
+        sink=sink,
     ](
         output,
         q,
@@ -2681,6 +2689,7 @@ def flash_attention_ragged[
         OptionalReg[ImmutTileTensor1D[.uint32]](cache_row_offsets),
         None,
         num_partitions,
+        sink_weights,
     )
 
 

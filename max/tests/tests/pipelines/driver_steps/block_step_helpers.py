@@ -156,6 +156,7 @@ def _per_row_driver(
         _verify=verify,
         _bitmask_side_stream=False,
         _skips_draft_rows=False,
+        _watermark=None,
         _sampled=False,
         _replica_verify=False,
         _replica_probs=False,

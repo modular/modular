@@ -36,7 +36,7 @@ from layout import TileTensor
 from layout.layout import RowMajorLayout
 from layout.coord import ComptimeInt
 
-from qaic_std.target import (
+from qaic_max.target import (
     npu_arg_kind,
     npu_slot_count,
     looks_like_static_tile_tensor,

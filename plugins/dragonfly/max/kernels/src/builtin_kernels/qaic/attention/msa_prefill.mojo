@@ -52,19 +52,19 @@ item count rather than its token count.
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMX_ALIGNMENT,
     HMXMatmulDims,
     hmx_crouton_matmul_16b,
     hmx_matmul_bias_init_16b,
 )
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_multicast_xfer,
     qshim_sync_nsps,
     qshim_udma_wait,
     qshim_wait_on_multicast,
 )
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     hmx_thread_id,
     is_aic200,
@@ -72,9 +72,11 @@ from qaic_std.target import (
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.sync import _syncht
-from qaic_max.sync import sync_threads
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.sync import (
+    _syncht,
+    sync_threads,
+)
+from qaic_max.vtcm import VTCMAllocator
 from max.gpu.host import DeviceContext
 from std.bit import count_trailing_zeros, log2_floor, next_power_of_two
 from std.math import ceildiv, iota as std_iota
@@ -102,7 +104,7 @@ from ..utils import (
     read_cycle_counter,
     require_packed_pages,
 )
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .online_softmax import _word0_sf
 from ._mha_per_tile import BM, _submit_kv_tile_sparse
 from ._mha_per_tile_split_barrier import (

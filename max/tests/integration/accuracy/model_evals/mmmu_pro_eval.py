@@ -57,6 +57,7 @@ from eval_common import (
     ChatClient,
     GenParams,
     chat_completion,
+    count_retried,
     dump_config,
     dump_score,
     make_client,
@@ -375,6 +376,7 @@ def run_config(
             "correct": correct,
             "total": total,
             "errors": errors,
+            "retried": count_retried(results),
             "mean_output_tokens": mean_output_tokens,
             "p50_output_tokens": p50_output_tokens,
             "truncated": truncated,
@@ -382,7 +384,8 @@ def run_config(
         },
     )
     print(
-        f"{hf_config}: {accuracy:.4f} ({correct}/{total}) "
+        f"{hf_config}: {accuracy:.4f} ({correct}/{total}, {errors} errors, "
+        f"{count_retried(results)} retried) "
         f"mean_out_tok={mean_output_tokens:.1f} p50_out_tok={p50_output_tokens:.1f} "
         f"stop_ratio={stop_ratio:.4f}"
     )
@@ -514,32 +517,32 @@ def main(
     out_root = Path(out_dir)
 
     results_by_config: dict[str, dict[str, Any]] = {}
-    if run_standard:
-        results_by_config["standard"] = run_config(
-            client,
-            model,
-            "standard (10 options)",
-            out_root / "standard",
-            limit,
-            row_ids,
-            params,
-            workers,
-            base_url,
-            dataset_revision=dataset_revision,
-        )
-    if run_vision:
-        results_by_config["vision"] = run_config(
-            client,
-            model,
-            "vision",
-            out_root / "vision",
-            limit,
-            row_ids,
-            params,
-            workers,
-            base_url,
-            dataset_revision=dataset_revision,
-        )
+    failed = False
+    for name, hf_config, run in (
+        ("standard", "standard (10 options)", run_standard),
+        ("vision", "vision", run_vision),
+    ):
+        if not run:
+            continue
+        try:
+            results_by_config[name] = run_config(
+                client,
+                model,
+                hf_config,
+                out_root / name,
+                limit,
+                row_ids,
+                params,
+                workers,
+                base_url,
+                dataset_revision=dataset_revision,
+            )
+        except SystemExit:
+            # dump_score wrote this config's score.json before it failed the
+            # run. Run the other config too, so its results are kept.
+            failed = True
+    if failed:
+        raise SystemExit(1)
 
     scores = {k: v["accuracy"] for k, v in results_by_config.items()}
     # Overall is the mean over whichever configs actually ran.

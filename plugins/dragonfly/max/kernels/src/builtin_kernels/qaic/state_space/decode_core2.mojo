@@ -16,9 +16,9 @@ rewrite): the column-split core of `decode_core.mojo` (`_ColPlan`, one (unit."""
 # TODO(lane S mc_exchange): exchange the gated norm's sum of squares with the
 # partner core and all-gather the normed rows by multicast.
 
-from qaic_std.qshim import hexagon_dm_wait
+from qaic_max.qshim import hexagon_dm_wait
 from qaic_max.sync import sync_threads
-from qaic_std.target import npu_thread_idx
+from qaic_max.target import npu_thread_idx
 
 from ..glm53.kda_conv import _submit_bytes, _submit_rows
 from .decode_core import (

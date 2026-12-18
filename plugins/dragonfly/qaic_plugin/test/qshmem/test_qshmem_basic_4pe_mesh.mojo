@@ -66,7 +66,7 @@ from qaic_max.host.qaic import (
     qaic_launch,
 )
 
-from qaic_std.qshmem_device import (
+from qaic_max.qshmem_device import (
     QSHMEM_CMP_EQ,
     QSHMEM_ERROR_AGAIN,
     QSHMEM_SIGNAL_SET,

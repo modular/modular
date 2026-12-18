@@ -49,6 +49,12 @@ comptime QSHIM_QUERY_VTCM_SIZE: UInt32 = 4
 comptime QSHIM_QUERY_NUM_HVX_UNITS: UInt32 = 5
 comptime QSHIM_QUERY_HMX_THREAD_ID: UInt32 = 6
 
+comptime AIC_JIT_UDMA_DESC_TYPE_2D: UInt32 = 0
+comptime AIC_JIT_UDMA_DESC_TYPE_2D_EXT_VA: UInt32 = 2
+comptime AIC_JIT_UDMA_DESC_TYPE_CONST_FILL: UInt32 = 8
+comptime AIC_JIT_UDMA_DESC_TYPE_2D_WIDE: UInt32 = 9
+comptime AIC_JIT_UDMA_DESC_TYPE_2D_WIDE_EXT_VA: UInt32 = 10
+
 
 @fieldwise_init
 struct QShimUdmaDescCommonAttrs(TrivialRegisterPassable):
@@ -71,6 +77,28 @@ struct QShim2DUdmaDescAttrs[common_origin: MutOrigin = MutUntrackedOrigin](
     var height_width: UInt32
     var dest_stride_src_stride: UInt32
     var reserved: UInt32
+
+    var common_attrs: OptionalReg[
+        MutPointer[QShimUdmaDescCommonAttrs, Self.common_origin]
+    ]
+
+
+@fieldwise_init
+struct AicJit2DUdmaDescParams[common_origin: MutOrigin = MutUntrackedOrigin](
+    TrivialRegisterPassable
+):
+    """Mirrors `AicJit2DUdmaDescParams`.
+
+    Parameters:
+        common_origin: The origin of the attributes `common_attrs` points to.
+    """
+
+    var desc_type: UInt32
+    var height: UInt32
+    var width: UInt32
+    var dest_stride: UInt32
+    var src_stride: UInt32
+    var fill_value: UInt32
 
     var common_attrs: OptionalReg[
         MutPointer[QShimUdmaDescCommonAttrs, Self.common_origin]

@@ -10,9 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-from std.sys.info import size_of
-from qaic_std.vtcm import VTCMAllocator
-from qaic_std.hmx import (
+from qaic_max.vtcm import VTCMAllocator
+from qaic_max.hmx import (
     HMXMatmulDims,
     QAicHMXDims,
     hmx_crouton_dims_from_flat,

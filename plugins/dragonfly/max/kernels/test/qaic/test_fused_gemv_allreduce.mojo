@@ -24,7 +24,6 @@ ends on a ragged, odd-length chunk. A fourth runs the FFN shape over an MXFP6
 fixed-grid weight against the MXFP6 gemv.
 """
 
-from std.memory import alloc
 from std.testing import assert_equal
 from std.math import ceildiv
 

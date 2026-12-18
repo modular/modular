@@ -32,7 +32,6 @@ behind `sync_hvx_threads` before the reduce writes back.
 """
 
 from std.math import ceildiv
-from std.memory import alloc
 from std.sys import size_of
 
 from qaic_max import NPUExecutionConfiguration
@@ -45,12 +44,12 @@ from qaic_max.host.qaic import (
     qaic_get_jit_buffer,
 )
 
-from qaic_std.target import (
+from qaic_max.target import (
     is_hvx,
     npu_core_idx,
     npu_thread_idx,
+    NPU_ALL_THREADS,
 )
-from qaic_max.target import NPU_ALL_THREADS
 
 import extensibility
 from extensibility import Input, Output, Tensor, TileTensorable
@@ -68,8 +67,8 @@ from .fused_batch_mxfp6 import (
 )
 from .tile.batch_crouton import BATCH_CROUTON_ROWS
 from .gemv import gemv_kernel
-from .gemv_mxfp6 import gemv_mxfp6_kernel
 from .gemv_mxfp6 import (
+    gemv_mxfp6_kernel,
     MXFP6_GEMV_WIN_CHUNKS,
     gemv_mxfp6_gelu_gate_up,
     gemv_mxfp6_vtcm_bytes,

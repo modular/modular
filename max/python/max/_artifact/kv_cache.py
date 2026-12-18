@@ -327,6 +327,48 @@ class MLAKVCache:
 
 
 @dataclass(frozen=True)
+class CheckpointNone:
+    """A state the engine publishes only where a forward ends.
+
+    It mirrors MAX's ``CheckpointNone``. JSON: ``"none"``.
+    """
+
+
+@dataclass(frozen=True)
+class CheckpointEmptyAtPageBoundary:
+    """A state that is empty at every page boundary, so a zeroed page is it.
+
+    It mirrors MAX's ``CheckpointEmptyAtPageBoundary``. JSON:
+    ``"empty_at_page_boundary"``.
+    """
+
+
+@dataclass(frozen=True)
+class CheckpointWritten:
+    """A state the graph writes at page boundaries inside a forward.
+
+    It mirrors MAX's ``CheckpointWritten``. JSON:
+    ``{"written": {"granularity": G}}``.
+
+    Args:
+        granularity: Tokens every checkpoint offset is a multiple of.
+    """
+
+    granularity: int
+
+
+RegionCheckpoint: TypeAlias = (
+    CheckpointNone | CheckpointEmptyAtPageBoundary | CheckpointWritten
+)
+"""What a recurrent state holds at a page boundary inside a forward.
+
+Temporary: it exists only while recurrent-state kernels move to writing
+checkpoints inside the forward, and goes away with the engine's
+page-boundary cut once every one does.
+"""
+
+
+@dataclass(frozen=True)
 class StateRegion:
     """One kind of recurrent state.
 
@@ -339,6 +381,8 @@ class StateRegion:
         dtype: The dtype of the state.
         scratch: Whether the state is per-request scratch rather than a
             checkpoint.
+        checkpoint: What the state holds at a page boundary inside a
+            forward. Temporary, as :data:`RegionCheckpoint` says.
         held_layers: As for :class:`MHAKVCache`.
     """
 
@@ -347,6 +391,7 @@ class StateRegion:
     row_shape: tuple[int, ...]
     dtype: DType
     scratch: bool
+    checkpoint: RegionCheckpoint
     held_layers: int | None = None
 
 
@@ -360,6 +405,11 @@ class RecurrentStateCache:
         name: The cache's path in the cache tree.
         regions: The states one request occupies, in flatten order.
         leaves: The pool leaves the cache occupies.
+        checkpoint_slots: The checkpoints a forward writes per row into the
+            regions that are :class:`CheckpointWritten`, the last dimension
+            of the graphs' ``checkpoint_tokens`` and ``checkpoint_row_ids``;
+            0 when no region is. Temporary, as :data:`RegionCheckpoint`
+            says.
     """
 
     kind: ClassVar[str] = "recurrent"
@@ -368,6 +418,7 @@ class RecurrentStateCache:
     name: str
     regions: tuple[StateRegion, ...]
     leaves: tuple[KVPoolLeaf, ...]
+    checkpoint_slots: int
 
 
 KVCache = (
@@ -466,6 +517,7 @@ def _serialize_cache(cache: KVCache) -> dict[str, ArtifactType]:
     if isinstance(cache, RecurrentStateCache):
         return common | {
             "regions": [_serialize_region(region) for region in cache.regions],
+            "checkpoint_slots": cache.checkpoint_slots,
         }
     attention: dict[str, ArtifactType] = {
         "dtype": cache.dtype.name,
@@ -519,10 +571,21 @@ def _serialize_region(region: StateRegion) -> dict[str, ArtifactType]:
         "row_shape": list(region.row_shape),
         "dtype": region.dtype.name,
         "scratch": region.scratch,
+        "checkpoint": _serialize_checkpoint(region.checkpoint),
     }
     if region.held_layers is not None:
         value["held_layers"] = region.held_layers
     return value
+
+
+def _serialize_checkpoint(checkpoint: RegionCheckpoint) -> ArtifactType:
+    match checkpoint:
+        case CheckpointNone():
+            return "none"
+        case CheckpointEmptyAtPageBoundary():
+            return "empty_at_page_boundary"
+        case CheckpointWritten(granularity=granularity):
+            return {"written": {"granularity": granularity}}
 
 
 def _serialize_dispatch(
@@ -626,6 +689,7 @@ def _cache(value: ArtifactType) -> KVCache:
             name=_str(obj["name"]),
             regions=_tuple(_region)(obj["regions"]),
             leaves=_tuple(_leaf)(obj["leaves"]),
+            checkpoint_slots=_int(obj["checkpoint_slots"]),
         )
     raise ValueError(f"unknown cache kind {kind!r}")
 
@@ -730,8 +794,21 @@ def _region(value: ArtifactType) -> StateRegion:
         row_shape=_tuple(_int)(obj["row_shape"]),
         dtype=_dtype(obj["dtype"]),
         scratch=_bool(obj["scratch"]),
+        checkpoint=_checkpoint(obj["checkpoint"]),
         held_layers=decode_optional(_int)(obj.get("held_layers")),
     )
+
+
+def _checkpoint(value: ArtifactType) -> RegionCheckpoint:
+    if value == "none":
+        return CheckpointNone()
+    if value == "empty_at_page_boundary":
+        return CheckpointEmptyAtPageBoundary()
+    obj = expect(value, dict)
+    if set(obj) != {"written"}:
+        raise ValueError(f"unknown region checkpoint {value!r}")
+    written = decode_object(obj["written"], CheckpointWritten)
+    return CheckpointWritten(granularity=_int(written["granularity"]))
 
 
 def _leaf(value: ArtifactType) -> KVPoolLeaf:

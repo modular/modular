@@ -78,11 +78,11 @@ from max.gpu.host import DeviceContext
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_max.sync import sync_threads
-from qaic_std.target import npu_core_idx, npu_thread_idx
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.target import npu_core_idx, npu_thread_idx
+from qaic_max.vtcm import VTCMAllocator
 
 from ..utils import DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .hvx import (
     COMPUTE_THREADS,
     DMA_THREAD,

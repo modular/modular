@@ -14,7 +14,7 @@
 
 from layout import CoordLike, MutTileTensor
 from layout.layout import Layout
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 
 @inline(.always)

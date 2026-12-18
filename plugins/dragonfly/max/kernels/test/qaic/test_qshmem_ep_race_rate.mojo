@@ -39,8 +39,8 @@ from max.gpu.host import DeviceBuffer, DeviceContext, DeviceContextArray
 from qaic_max import NPUExecutionConfiguration
 from qaic_max._qaic_target_info import default_qaic_accelerator
 
-from qaic_std.target import npu_thread_idx
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.target import npu_thread_idx
+from qaic_max.vtcm import VTCMAllocator
 
 from builtin_kernels.qaic.qshmem_allreduce import (
     QshmemEpConfig,
@@ -62,7 +62,7 @@ from builtin_kernels.qaic.qshmem_sp import (
     sp_rows,
     sp_valid_rows,
 )
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 from qshmem_test_utils import ep_add_expert_ids, qshmem_test_has_devices
 

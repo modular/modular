@@ -16,12 +16,12 @@ DMA thread and the HVX threads of one core, and the weight stream."""
 from std.atomic import Atomic, Ordering
 from std.utils import StaticTuple
 
-from qaic_std.qshim import LOG_MASK_FATAL, qshim_log
-from qaic_std.sync import _relax, _syncht
-from qaic_std.target import HVX_VECTOR_SIZE
+from qaic_max.qshim import LOG_MASK_FATAL, qshim_log
+from qaic_max.sync import _relax, _syncht
+from qaic_max.target import HVX_VECTOR_SIZE
 
 from ..glm53.layer_common import U8Ptr
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 comptime LS_LINE: Int = HVX_VECTOR_SIZE
 """Bytes of one flag line."""

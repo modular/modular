@@ -1,0 +1,758 @@
+{
+  "schema_version": 2,
+  "model_id": "replicated-externals-fixture",
+  "stages": [
+    {
+      "name": "h3_vision_encoder",
+      "placement": "primary",
+      "mef": "h3_vision_encoder.mef",
+      "mef_sha256": "68e4f02b6d4b46933a37242f31fb4d512f14594bdd53890d26a1859c792e0a73",
+      "weights": "h3_vision_encoder.weights.safetensors",
+      "inputs": [
+        {
+          "name": "pixel_values",
+          "kind": "pixel_values",
+          "dtype": "float32",
+          "shape": [
+            -1,
+            1536
+          ],
+          "host": false
+        },
+        {
+          "name": "pos_weights",
+          "kind": "vision_pos_weights",
+          "dtype": "float32",
+          "shape": [
+            4,
+            -1,
+            1
+          ],
+          "host": false
+        },
+        {
+          "name": "pos_indices",
+          "kind": "vision_pos_indices",
+          "dtype": "int64",
+          "shape": [
+            4,
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "rot_pos_ids",
+          "kind": "vision_rot_pos_ids",
+          "dtype": "int32",
+          "shape": [
+            -1,
+            2
+          ],
+          "host": false
+        },
+        {
+          "name": "max_grid_size",
+          "kind": "vision_max_grid_size",
+          "dtype": "int32",
+          "shape": [],
+          "host": true
+        },
+        {
+          "name": "grid_thw",
+          "kind": "image_grid_thw",
+          "dtype": "int64",
+          "shape": [
+            -1,
+            3
+          ],
+          "host": false
+        },
+        {
+          "name": "cu_seqlens",
+          "kind": "vision_cu_seqlens",
+          "dtype": "uint32",
+          "shape": [
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "max_seqlen",
+          "kind": "vision_max_seqlen",
+          "dtype": "uint32",
+          "shape": [
+            1
+          ],
+          "host": true
+        }
+      ],
+      "outputs": [
+        "output0",
+        "output1",
+        "output2",
+        "output3"
+      ]
+    },
+    {
+      "name": "h3_text_encoder",
+      "placement": "primary",
+      "mef": "h3_text_encoder.mef",
+      "mef_sha256": "261df5df301130cab39c1a57ffff2ded8d0286b9f16544b7048295ff757e9d6c",
+      "weights": "h3_text_encoder.weights.safetensors",
+      "inputs": [
+        {
+          "name": "token_ids",
+          "kind": "token_ids",
+          "dtype": "int64",
+          "shape": [
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "attention_bias",
+          "kind": "attention_mask",
+          "dtype": "float32",
+          "shape": [
+            1,
+            1,
+            -1,
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "position_ids",
+          "kind": "mrope_position_ids",
+          "dtype": "int64",
+          "shape": [
+            3,
+            -1
+          ],
+          "host": true
+        },
+        {
+          "name": "image_embeds",
+          "kind": "image_embeds",
+          "dtype": "bfloat16",
+          "shape": [
+            -1,
+            5120
+          ],
+          "host": false,
+          "source": {
+            "stage": "h3_vision_encoder",
+            "output": "output0"
+          }
+        },
+        {
+          "name": "image_token_indices",
+          "kind": "image_token_index",
+          "dtype": "int32",
+          "shape": [
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "deepstack_embeds_0",
+          "kind": "deepstack_embeds",
+          "dtype": "bfloat16",
+          "shape": [
+            -1,
+            5120
+          ],
+          "host": false,
+          "source": {
+            "stage": "h3_vision_encoder",
+            "output": "output1"
+          }
+        },
+        {
+          "name": "deepstack_embeds_1",
+          "kind": "deepstack_embeds",
+          "dtype": "bfloat16",
+          "shape": [
+            -1,
+            5120
+          ],
+          "host": false,
+          "source": {
+            "stage": "h3_vision_encoder",
+            "output": "output2"
+          }
+        },
+        {
+          "name": "deepstack_embeds_2",
+          "kind": "deepstack_embeds",
+          "dtype": "bfloat16",
+          "shape": [
+            -1,
+            5120
+          ],
+          "host": false,
+          "source": {
+            "stage": "h3_vision_encoder",
+            "output": "output3"
+          }
+        }
+      ],
+      "outputs": [
+        "output0"
+      ]
+    },
+    {
+      "name": "h3_keyframe_vae_encoder",
+      "placement": "primary",
+      "mef": "h3_keyframe_vae_encoder.mef",
+      "mef_sha256": "459e874733f40caffb78afcac738c76d685eb4a932ab548a4a5505b1e83e06ce",
+      "weights": "h3_keyframe_vae_encoder.weights.safetensors",
+      "inputs": [
+        {
+          "name": "image",
+          "kind": "keyframe_image",
+          "dtype": "uint8",
+          "shape": [
+            768,
+            1344,
+            3
+          ],
+          "host": false
+        },
+        {
+          "name": "eps",
+          "kind": "keyframe_eps",
+          "dtype": "float32",
+          "shape": [
+            24,
+            48,
+            84
+          ],
+          "host": false
+        }
+      ],
+      "outputs": [
+        "output0"
+      ]
+    },
+    {
+      "name": "denoise_compute",
+      "placement": "mesh",
+      "mef": "denoise_compute.mef",
+      "mef_sha256": "38d29ca20fdab6c68c8464766520fb827d7938aeb5e694feaffffbd8323e9a0a",
+      "weights": "denoise_compute.weights.safetensors",
+      "external_weights": [
+        "w._shard.0",
+        "w._shard.1",
+        "b"
+      ],
+      "inputs": [
+        {
+          "name": "video_rows",
+          "kind": "video_img_rows",
+          "dtype": "float32",
+          "shape": [
+            -1,
+            96
+          ],
+          "host": false
+        },
+        {
+          "name": "audio_rows",
+          "kind": "audio_latents",
+          "dtype": "float32",
+          "shape": [
+            -1,
+            32
+          ],
+          "host": false
+        },
+        {
+          "name": "prompt_embeds",
+          "kind": "text_embeds",
+          "dtype": "bfloat16",
+          "shape": [
+            -1,
+            5120
+          ],
+          "host": false
+        },
+        {
+          "name": "row_source",
+          "kind": "row_source",
+          "dtype": "int64",
+          "shape": [
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "rope_cos",
+          "kind": "rope_cos",
+          "dtype": "float32",
+          "shape": [
+            -1,
+            48
+          ],
+          "host": false
+        },
+        {
+          "name": "rope_sin",
+          "kind": "rope_sin",
+          "dtype": "float32",
+          "shape": [
+            -1,
+            48
+          ],
+          "host": false
+        },
+        {
+          "name": "combined_indices",
+          "kind": "adaln_index",
+          "dtype": "int64",
+          "shape": [
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "inverse_indices",
+          "kind": "timestep_index",
+          "dtype": "int64",
+          "shape": [
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "timesteps",
+          "kind": "timestep_table",
+          "dtype": "float32",
+          "shape": [
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "cu_seqlens",
+          "kind": "cu_seqlens",
+          "dtype": "uint32",
+          "shape": [
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "max_seq_len",
+          "kind": "max_seq_len",
+          "dtype": "uint32",
+          "shape": [
+            1
+          ],
+          "host": true
+        },
+        {
+          "name": "video_target_rows",
+          "kind": "video_target_rows",
+          "dtype": "int64",
+          "shape": [
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "audio_rows_index",
+          "kind": "audio_row_index",
+          "dtype": "int64",
+          "shape": [
+            -1
+          ],
+          "host": false
+        }
+      ],
+      "outputs": [
+        "output0",
+        "output1"
+      ]
+    },
+    {
+      "name": "denoise_predict",
+      "placement": "primary",
+      "mef": "denoise_predict.mef",
+      "mef_sha256": "6e10f699668fb60c741756708641724df808455a749a1b3e6d11ac38ea11241d",
+      "weights": "denoise_predict.weights.safetensors",
+      "inputs": [
+        {
+          "name": "latents_video",
+          "kind": "video_latents",
+          "dtype": "float32",
+          "shape": [
+            -1,
+            96
+          ],
+          "host": false
+        },
+        {
+          "name": "latents_audio",
+          "kind": "audio_latents",
+          "dtype": "float32",
+          "shape": [
+            -1,
+            32
+          ],
+          "host": false
+        },
+        {
+          "name": "pred_video",
+          "kind": "prev_output",
+          "dtype": "float32",
+          "shape": [
+            -1,
+            96
+          ],
+          "host": false,
+          "source": {
+            "stage": "denoise_compute",
+            "output": "output0"
+          }
+        },
+        {
+          "name": "pred_audio",
+          "kind": "prev_output",
+          "dtype": "float32",
+          "shape": [
+            -1,
+            32
+          ],
+          "host": false,
+          "source": {
+            "stage": "denoise_compute",
+            "output": "output1"
+          }
+        },
+        {
+          "name": "timestep_video",
+          "kind": "video_timestep",
+          "dtype": "float32",
+          "shape": [
+            1
+          ],
+          "host": false
+        },
+        {
+          "name": "timestep_audio",
+          "kind": "audio_timestep",
+          "dtype": "float32",
+          "shape": [
+            1
+          ],
+          "host": false
+        },
+        {
+          "name": "sigma_ratio_video",
+          "kind": "video_sigma_ratio",
+          "dtype": "float32",
+          "shape": [
+            1
+          ],
+          "host": false
+        },
+        {
+          "name": "sigma_ratio_audio",
+          "kind": "audio_sigma_ratio",
+          "dtype": "float32",
+          "shape": [
+            1
+          ],
+          "host": false
+        }
+      ],
+      "outputs": [
+        "output0",
+        "output1"
+      ],
+      "output_streams": {
+        "output0": "video",
+        "output1": "audio"
+      }
+    },
+    {
+      "name": "vae_decode",
+      "placement": "primary",
+      "mef": "vae_decode.mef",
+      "mef_sha256": "bd3169f9d2fc32f481bf25b9e360ac45dc9c7d80d4efc6d20b371637057225b2",
+      "weights": "vae_decode.weights.safetensors",
+      "inputs": [
+        {
+          "name": "latents",
+          "kind": "video_latents",
+          "dtype": "float32",
+          "shape": [
+            1,
+            24,
+            7,
+            -1,
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "tile_rows",
+          "kind": "vae_tile_rows",
+          "dtype": "int64",
+          "shape": [
+            -1,
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "tile_cols",
+          "kind": "vae_tile_cols",
+          "dtype": "int64",
+          "shape": [
+            -1,
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "rope_cos",
+          "kind": "vae_rope_cos",
+          "dtype": "float32",
+          "shape": [
+            -1,
+            48
+          ],
+          "host": false
+        },
+        {
+          "name": "rope_sin",
+          "kind": "vae_rope_sin",
+          "dtype": "float32",
+          "shape": [
+            -1,
+            48
+          ],
+          "host": false
+        },
+        {
+          "name": "row_c",
+          "kind": "vae_row_c",
+          "dtype": "int64",
+          "shape": [
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "row_u",
+          "kind": "vae_row_u",
+          "dtype": "int64",
+          "shape": [
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "col_c",
+          "kind": "vae_col_c",
+          "dtype": "int64",
+          "shape": [
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "col_l",
+          "kind": "vae_col_l",
+          "dtype": "int64",
+          "shape": [
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "wy",
+          "kind": "vae_wy",
+          "dtype": "float32",
+          "shape": [
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "wx",
+          "kind": "vae_wx",
+          "dtype": "float32",
+          "shape": [
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "prev_tail",
+          "kind": "vae_prev_tail",
+          "dtype": "float32",
+          "shape": [
+            1,
+            3,
+            5,
+            -1,
+            -1
+          ],
+          "host": false
+        },
+        {
+          "name": "temporal_ramp",
+          "kind": "vae_temporal_ramp",
+          "dtype": "float32",
+          "shape": [
+            5
+          ],
+          "host": false
+        }
+      ],
+      "outputs": [
+        "output0",
+        "output1",
+        "output2"
+      ],
+      "output_streams": {
+        "output0": "video"
+      }
+    },
+    {
+      "name": "audio_vae_decode",
+      "placement": "primary",
+      "mef": "audio_vae_decode.mef",
+      "mef_sha256": "0d0d248fcea2784ad515bc36f73c1e4ccccee90ccdf1c883ba5240482015e00e",
+      "weights": "audio_vae_decode.weights.safetensors",
+      "inputs": [
+        {
+          "name": "latents",
+          "kind": "audio_latents",
+          "dtype": "float32",
+          "shape": [
+            2,
+            32,
+            -1
+          ],
+          "host": false
+        }
+      ],
+      "outputs": [
+        "output0"
+      ],
+      "output_streams": {
+        "output0": "audio"
+      }
+    }
+  ],
+  "geometry": {
+    "width": 1344,
+    "height": 768,
+    "batch_size": 1,
+    "max_prompt_tokens": 4096,
+    "pad_token_id": 151643,
+    "vocab_size": 151936,
+    "audio_video": {
+      "min_duration_s": 4.0,
+      "max_duration_s": 15.0,
+      "video": {
+        "dtype": "float32",
+        "latent_shape": [
+          24,
+          -1,
+          48,
+          84
+        ],
+        "state_shape": [
+          -1,
+          96
+        ],
+        "next_state": {
+          "stage": "denoise_predict",
+          "output": "output0"
+        }
+      },
+      "audio": {
+        "dtype": "float32",
+        "latent_shape": [
+          2,
+          32,
+          -1
+        ],
+        "state_shape": [
+          -1,
+          32
+        ],
+        "next_state": {
+          "stage": "denoise_predict",
+          "output": "output1"
+        }
+      }
+    }
+  },
+  "schedule": {
+    "default_steps": 50,
+    "min_steps": 1,
+    "max_steps": 50,
+    "default_guidance": 0.0,
+    "use_empirical_mu": false,
+    "shift_terminal": null,
+    "shift_streams": [
+      {
+        "name": "video",
+        "shift": 12.0
+      },
+      {
+        "name": "audio",
+        "shift": 3.0
+      }
+    ]
+  },
+  "output": {
+    "video": {
+      "source": {
+        "stage": "vae_decode",
+        "output": "output0"
+      },
+      "format": "f32_unit_bcthw",
+      "fps": 24
+    },
+    "audio": {
+      "source": {
+        "stage": "audio_vae_decode",
+        "output": "output0"
+      },
+      "format": "f32_planar",
+      "sample_rate": 32000,
+      "samples_per_latent": 800
+    },
+    "container": "mp4"
+  },
+  "host_plan": {
+    "dit_rope_theta": 10000.0,
+    "imgvid_cond_noise_aug": 0.999,
+    "vae": {
+      "clip_frames": 17,
+      "token_drop": 3,
+      "temporal_stride": 4,
+      "spatial_stride": 16,
+      "tile_px": 256,
+      "tile_overlap_min_px": 64,
+      "rope_dim": 48,
+      "rope_theta": 100.0,
+      "suffix_tokens": 5
+    }
+  },
+  "encoding": "bf16",
+  "devices": {
+    "api": "cuda",
+    "ordinals": [
+      0,
+      1
+    ]
+  }
+}

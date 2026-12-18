@@ -33,7 +33,7 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import npu_core_idx, npu_thread_idx
+from qaic_max.target import npu_core_idx, npu_thread_idx
 
 from builtin_kernels.qaic.matmul.device_adapter import matmul_hmx_geometry
 from builtin_kernels.qaic.matmul.matmul_hmx import get_matmul_params_generic

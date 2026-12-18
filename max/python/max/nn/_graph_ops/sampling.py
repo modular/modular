@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Protocol, runtime_checkable
 
 import numpy as np
 from max.dtype import DType
@@ -38,6 +38,7 @@ from max.nn._graph_ops import (
     gumbel_argmax_from_residual,
     keyed_uniform,
     topk_fused_sampling,
+    topk_fused_sampling_with_dist,
     topk_topp_masked_probs,
 )
 
@@ -821,6 +822,82 @@ def greedy_acceptance_sampler(
     return first_rejected_idx, target_tokens_draft, bonus_tokens
 
 
+@dataclass(frozen=True)
+class TargetSelection:
+    """Token IDs and a boolean selection mask, both ``[rows, steps + 1]``.
+
+    The token IDs are int64, like the draft tokens.
+    """
+
+    tokens: TensorValue
+    mask: TensorValue
+
+
+@runtime_checkable
+class TargetSelector(Protocol):
+    """Optional capability of a watermark that chooses before verification."""
+
+    def select_targets(
+        self,
+        logits: TensorValue,
+        drafts: TensorValue,
+        verify_lengths: TensorValue,
+        *,
+        temperature: TensorValue,
+        top_k: TensorValue,
+        top_p: TensorValue,
+    ) -> TargetSelection:
+        """Selects targets from masked logits without advancing persistent state.
+
+        Position j assumes drafts before j were accepted. The profile masks
+        inactive rows and ineligible contexts. Only ``emit()`` sees which of
+        these tentative choices survived verification.
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class SampledStep:
+    """One replica's sampled verdict and the distributions behind it.
+
+    The target and proposal have shape ``[rows, steps, vocab]``. A nonnegative
+    entry in ``fallback`` replaces that proposal with a point mass at the
+    given token. At positions at or beyond each row's ``verified`` count,
+    the proposal is zero and ``fallback`` is ``-1``, so the residual is the
+    full target distribution. The bonus distribution has shape
+    ``[rows, vocab]``. These distributions are the ordinary sampler's.
+
+    For a target selector, ``selected`` marks its choices on the committed
+    path only, including the final token at ``accepted``. The selector commits
+    state in ``emit()`` and returns ``next_tokens`` unchanged.
+    """
+
+    drafts: TensorValue
+    verified: TensorValue
+    accepted: TensorValue
+    target: TensorValue
+    proposal: TensorValue
+    fallback: TensorValue
+    bonus: TensorValue
+    next_tokens: TensorValue
+    seed: TensorValue
+    selected: TensorValue | None = None
+
+
+class AcceptanceWatermark(Protocol):
+    """A text watermark's hooks into the acceptance of a sampled block."""
+
+    def limits(
+        self, top_k: TensorValue, drafts: TensorValue
+    ) -> tuple[TensorValue, TensorValue]:
+        """Returns per-row top-k and a boolean block-end mask shaped like drafts."""
+        ...
+
+    def emit(self, step: SampledStep) -> TensorValue:
+        """Returns the token following each row's accepted prefix."""
+        ...
+
+
 class AcceptanceSampler:
     """Dispatches between greedy, synthetic, and stochastic acceptance.
 
@@ -961,6 +1038,7 @@ class AcceptanceSampler:
         penalties: LogitPenalties | None = None,
         rows: DimLike = "batch_size",
         verify_lengths: TensorValue | None = None,
+        watermark: AcceptanceWatermark | None = None,
     ) -> tuple[TensorValue, TensorValue, TensorValue]:
         """Returns ``(first_rejected_idx, recovered_tokens, bonus_tokens)``.
 
@@ -1005,6 +1083,7 @@ class AcceptanceSampler:
                 ``target_logits``, subtracted before anything is sampled.
             rows: The name of the batch dimension, for a caller that verifies
                 a slice of the batch.
+            watermark: The replica's text watermark, for sampled proposals.
             verify_lengths: Each row's verified draft count ``[batch]``
                 int32, in ``0..=num_steps`` (the sampled-proposal stochastic
                 path only). Argmax-family callers mask the draft ids past
@@ -1012,6 +1091,8 @@ class AcceptanceSampler:
                 raises; a synthetic rate refuses the pair at config
                 validation.
         """
+        if watermark is not None and self.acceptance_rule != "stochastic":
+            raise ValueError("a watermark requires stochastic acceptance")
         if verify_lengths is not None and self._draft_proposal != "sampled":
             raise ValueError(
                 "verify_lengths needs draft_proposal='sampled': the"
@@ -1078,6 +1159,7 @@ class AcceptanceSampler:
                 rows=rows,
                 fold_index_glue=self._fold_index_glue,
                 verify_lengths=verify_lengths,
+                watermark=watermark,
             )
         return greedy_acceptance_sampler(
             draft_tokens,
@@ -1104,7 +1186,7 @@ def _sampled_draft_verdict(
     *,
     fold_index_glue: bool = False,
     verify_lengths: TensorValue | None = None,
-) -> tuple[TensorValue, TensorValue]:
+) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue, TensorValue]:
     """Judges sampled draft proposals with the exact rejection-sampling test.
 
     Accepts each draft token with probability ``min(1, p_target / q_draft)``
@@ -1121,7 +1203,12 @@ def _sampled_draft_verdict(
     verified there.
 
     Returns:
-        ``(rejected, recovered)``, both ``[batch, num_steps]``.
+        The rejection mask (bool) and recovered token ids (int64), both
+        ``[rows, num_steps]``, followed by the target and proposal used for
+        recovery, both float32 ``[rows, num_steps, vocab_size]``. The final
+        value holds int64 fallback ids ``[rows * num_steps]``. A nonnegative
+        id substitutes a one-hot proposal at that token. A value of ``-1``
+        uses the returned proposal unchanged.
     """
     bk_shape = [Dim(rows), Dim(num_steps)]
     bkv_shape: list[Dim] = [
@@ -1263,7 +1350,7 @@ def _sampled_draft_verdict(
         ),
         bk_shape,
     )
-    return rejected, recovered
+    return rejected, recovered, target_masked, dist, fallback
 
 
 def _argmax_draft_verdict(
@@ -1487,6 +1574,7 @@ def stochastic_acceptance_sampler(
     *,
     fold_index_glue: bool = False,
     verify_lengths: TensorValue | None = None,
+    watermark: AcceptanceWatermark | None = None,
 ) -> tuple[TensorValue, TensorValue, TensorValue]:
     """Verifies speculative draft tokens against the target model.
 
@@ -1540,6 +1628,9 @@ def stochastic_acceptance_sampler(
     (sampled proposals only); the argmax-family verdicts take masked draft
     ids instead, so passing it with ``draft_proposal="argmax"`` raises.
 
+    A ``watermark`` can end a block at a token boundary and transform its
+    final draw using the same distributions as the accept and recovery tests.
+
     Returns:
         Tuple of ``(first_rejected_idx, recovered_tokens, bonus_tokens)``:
         - first_rejected_idx: Index of first rejected draft position ``[batch]``
@@ -1570,6 +1661,13 @@ def stochastic_acceptance_sampler(
             "verify_lengths needs draft_proposal='sampled': the"
             " argmax-family verdicts reject a masked draft id instead"
         )
+    if watermark is not None:
+        if draft_proposal != "sampled" or verify_lengths is None:
+            raise ValueError(
+                "a watermark needs draft_proposal='sampled' and verify_lengths"
+            )
+        top_k, end_block = watermark.limits(top_k, draft_tokens)
+
     if seed.rank == 1 and seed.shape[0] == 1:
         # A rank-1 ``[1]`` tensor is the graph-level :func:`SeedType` input —
         # ONE seed shared by the whole batch, whatever the batch size — not a
@@ -1641,6 +1739,18 @@ def stochastic_acceptance_sampler(
             penalties.apply(target_logits), target_logits_3d.shape
         )
 
+    selection = None
+    if isinstance(watermark, TargetSelector):
+        assert verify_lengths is not None
+        selection = watermark.select_targets(
+            target_logits_3d,
+            draft_tokens,
+            verify_lengths,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+        )
+
     draft_verification_logits = target_logits_3d[:, :-1]
 
     batch_size = draft_tokens.shape[0]
@@ -1651,21 +1761,23 @@ def stochastic_acceptance_sampler(
     if draft_proposal == "sampled":
         assert draft_probs_full is not None
         assert vocab_size is not None
-        rejected_strict, recovered_strict = _sampled_draft_verdict(
-            draft_verification_logits,
-            token_indices,
-            draft_probs_full,
-            vocab_size,
-            top_k,
-            temperature,
-            top_p,
-            seed,
-            batch_size,
-            num_steps,
-            device,
-            rows,
-            fold_index_glue=fold_index_glue,
-            verify_lengths=verify_lengths,
+        rejected_strict, recovered_strict, target, proposal, fallback = (
+            _sampled_draft_verdict(
+                draft_verification_logits,
+                token_indices,
+                draft_probs_full,
+                vocab_size,
+                top_k,
+                temperature,
+                top_p,
+                seed,
+                batch_size,
+                num_steps,
+                device,
+                rows,
+                fold_index_glue=fold_index_glue,
+                verify_lengths=verify_lengths,
+            )
         )
     else:
         rejected_strict, recovered_strict, sampled_bonus = (
@@ -1745,6 +1857,32 @@ def stochastic_acceptance_sampler(
             is_greedy_bk, recovered_greedy, recovered_token_ids
         )
 
+    if selection is not None:
+        assert verify_lengths is not None
+        # A point target accepts exactly a matching draft. At the first
+        # unverified position there is no draft, even if its placeholder
+        # happens to match. Keep these overrides off the vocabulary axis.
+        width = Dim(num_steps) + 1
+        positions = ops.range(
+            0, width, 1, out_dim=width, device=device, dtype=DType.int64
+        )
+        lengths = ops.unsqueeze(verify_lengths.cast(DType.int64), axis=1)
+        sampled = ops.logical_and(ops.logical_not(is_greedy_row), top_k != 1)
+        selected = ops.logical_and(
+            selection.mask,
+            ops.logical_and(
+                ops.unsqueeze(sampled, axis=1), positions <= lengths
+            ),
+        )
+        choices = selection.tokens[:, :-1].rebind(token_indices.shape)
+        matches = ops.equal(choices, token_indices)
+        verified = (positions[:-1] < lengths).rebind(rejected.shape)
+        rejected = ops.where(
+            selected[:, :-1].rebind(rejected.shape),
+            ops.logical_not(ops.logical_and(verified, matches)),
+            rejected,
+        )
+
     if draft_proposal == "sampled":
         # Commit the draft token where accepted so ``recovered`` is the
         # emitted token per position: callers feed the whole vector back to
@@ -1756,6 +1894,11 @@ def stochastic_acceptance_sampler(
             recovered_token_ids,
             token_indices.cast(recovered_token_ids.dtype),
         )
+
+    if watermark is not None:
+        # An accepted boundary becomes the last emitted token. Its recovered
+        # slot already holds the draft. A rejected one keeps its recovery.
+        rejected = ops.logical_or(rejected, end_block.rebind(rejected.shape))
 
     first_rejected_idx = ops.squeeze(
         _find_first_rejected(
@@ -1777,6 +1920,47 @@ def stochastic_acceptance_sampler(
         # proposal, whose step 0 uses the bare seed, and spaced by row so
         # co-resident requests do not share a quantile.
         seed_per_batch = _bonus_seed_rows(seed, batch_size, device)
+        if watermark is not None:
+            assert verify_lengths is not None and draft_probs_full is not None
+            bonus_tokens, bonus_probs = topk_fused_sampling_with_dist(
+                bonus_logits,
+                top_k=top_k.cast(DType.int64).rebind([rows]),
+                temperature=temperature.cast(DType.float32).rebind([rows]),
+                top_p=top_p.cast(DType.float32).rebind([rows]),
+                seed=seed_per_batch.rebind([rows]),
+            )
+            tokens = ops.concat(
+                [recovered_token_ids, ops.unsqueeze(bonus_tokens, axis=1)],
+                axis=1,
+            )
+            committed = None
+            if selection is not None:
+                # The residual of a rejected point target and its bonus
+                # both have a single possible token.
+                tokens = ops.where(selected, selection.tokens, tokens)
+                committed = ops.logical_and(
+                    selected,
+                    positions <= ops.unsqueeze(first_rejected_idx, axis=1),
+                )
+            index = ops.unsqueeze(first_rejected_idx, axis=1)
+            emitted = watermark.emit(
+                SampledStep(
+                    drafts=token_indices,
+                    verified=verify_lengths,
+                    accepted=first_rejected_idx,
+                    target=target,
+                    proposal=proposal,
+                    fallback=fallback.reshape([rows, num_steps]),
+                    bonus=bonus_probs,
+                    next_tokens=ops.gather_nd(tokens, index, batch_dims=1),
+                    seed=seed,
+                    selected=committed,
+                )
+            )
+            tokens = ops.scatter(
+                tokens, ops.unsqueeze(emitted, axis=1), index, axis=1
+            )
+            return first_rejected_idx, tokens[:, :-1], tokens[:, -1:]
         bonus_token_tensor = topk_fused_sampling(
             logits=bonus_logits,
             top_k=top_k,

@@ -283,10 +283,8 @@ def _sampled_draft_vocab_size(
 def _next_draft_tokens_dtype(model: object) -> DType:
     """The dtype the compiled graph emits ``next_draft_tokens`` at.
 
-    Most graphs emit the engine's int64 token ids, but a graph may declare
-    narrower ones (DeepSeek-V4.1's ModuleV3 DSpark drafts int32), so the
-    buffers that receive them follow the graph and widen where they feed an
-    int64 input.
+    The shared speculative drivers emit int32 drafts, and the buffers that
+    receive them follow the graph's declared dtype rather than assume it.
 
     A virtual-device boot never runs a step, and the compile-only stand-in
     its load returns refuses the metadata read, so the default serves it:
@@ -625,7 +623,7 @@ class SpecDecodeState:
     persistent_bonus_tokens_pinned: Buffer | None = None
     """Pinned memory for async callback: bonus tokens (next_tokens) per request.
 
-    Shape: [total_max_batch]. DType int64. Reused across iterations; the
+    Shape: [total_max_batch]. DType int32. Reused across iterations; the
     callback captures a DLPack view that is valid when the callback body runs
     (D2H completes before the callback fires on the same CUDA stream).
     None when structured output is disabled globally.
@@ -865,7 +863,7 @@ class SpecDecodeState:
         accepted_token_pinned: Buffer | None = None
         if vocab_size is not None and not is_virtual_device_mode():
             persistent_bonus_tokens_pinned = Buffer(
-                dtype=DType.int64,
+                dtype=DType.int32,
                 shape=(total_max_batch,),
                 device=model.devices[0],
                 usage=Usage.STAGING | Usage.UNTRACKED,
@@ -1434,7 +1432,7 @@ def build_realize_future_token_graph(
             device=device0,
         ),
         prev_generated_tokens=TensorType(
-            DType.int64,
+            DType.int32,
             shape=[SymbolicDim("prev_batch_size")],
             device=device0,
         ),
@@ -1469,7 +1467,7 @@ def build_realize_future_token_graph(
         )
         realized_tokens = kernels.scatter_nd_skip_oob_indices(
             input=input_values.curr_tokens,
-            updates=input_values.prev_generated_tokens,
+            updates=input_values.prev_generated_tokens.cast(DType.int64),
             indices=ops.unsqueeze(prev_to_curr_token_indices, axis=-1),
         )
 
@@ -2303,7 +2301,7 @@ class OverlapTextGenerationPipeline(
         ):
             self._pinned_new_tokens = Buffer(
                 shape=(max_batch_size,),
-                dtype=DType.int64,
+                dtype=DType.int32,
                 device=self._sampler_device,
                 usage=Usage.STAGING | Usage.UNTRACKED,
             )
@@ -3654,12 +3652,8 @@ class OverlapTextGenerationPipeline(
                 batch_logit_offsets=sample_offsets,
                 batch_processors=[sampling_processor],
             )
-        generated_tokens = sampling_processor.generated_tokens
-        # [B, 1] -> [B]
-        generated_tokens = generated_tokens.view(
-            dtype=generated_tokens.dtype,
-            shape=(generated_tokens.shape[0],),
-        )
+        generated_tokens = sampling_processor.new_tokens
+        assert generated_tokens is not None
         return self._async_batch(
             inputs,
             generated_tokens,
@@ -3860,7 +3854,7 @@ class OverlapTextGenerationPipeline(
         self,
         context_batch: list[TextGenerationContextType],
         output_context_batch: list[TextGenerationContextType],
-        bonus_tokens_np: npt.NDArray[np.int64],
+        bonus_tokens_np: npt.NDArray[np.int32],
         num_accepted_np: npt.NDArray[np.int64],
         accepted_draft_tokens_np: npt.NDArray[np.int64],
         next_draft_tokens_np: npt.NDArray[np.int64],
@@ -4234,7 +4228,7 @@ class OverlapTextGenerationPipeline(
                 spec_state.persistent_bonus_tokens_pinned,
                 batch_size,
                 1,
-            ).view(DType.int64, (batch_size,)).inplace_copy_from(
+            ).view(DType.int32, (batch_size,)).inplace_copy_from(
                 next_tokens_device
             )
             _contiguous_prefix_2d(

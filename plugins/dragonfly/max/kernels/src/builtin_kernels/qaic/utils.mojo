@@ -13,11 +13,11 @@
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.dma import DMAOps
-from qaic_std.qshim import qshim_udma_wait
+from qaic_max.dma import DMAOps
+from qaic_max.qshim import qshim_udma_wait
 
 from qaic_max._qaic_target_info import default_qaic_gpu_info
-from qaic_std.target import (
+from qaic_max.target import (
     npu_core_idx,
     npu_thread_idx,
     dma_thread_id,

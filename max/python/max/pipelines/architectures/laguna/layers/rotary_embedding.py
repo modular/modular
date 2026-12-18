@@ -32,26 +32,17 @@ from __future__ import annotations
 
 from max.dtype import DType
 from max.graph import DeviceRef, Dim, TensorValue, TensorValueLike, ops
-from max.nn.legacy.rotary_embedding import YarnRotaryEmbedding
+from max.nn.legacy.rotary_embedding import RotaryEmbedding, YarnRotaryEmbedding
 from max.nn.rope_scaling import (
     YarnScalingParams,
     _yarn_find_correction_range,
     _yarn_get_mscale,
     _yarn_linear_ramp_mask,
 )
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    ProportionalRotaryEmbedding,
-)
 
 
-class LagunaRotaryEmbedding(ProportionalRotaryEmbedding):
-    """Partial RoPE where ``inv_freq`` is normalized by ``rotary_dim``, not ``head_dim``.
-
-    Gemma4's ``ProportionalRotaryEmbedding`` computes:
-
-    .. code-block:: text
-
-        inv_freq = 1/(theta^(iota / head_dim))
+class LagunaRotaryEmbedding(RotaryEmbedding):
+    """Partial RoPE where ``inv_freq`` is normalized by ``rotary_dim``.
 
     Laguna's HF reference computes:
 
@@ -59,23 +50,50 @@ class LagunaRotaryEmbedding(ProportionalRotaryEmbedding):
 
         inv_freq = 1/(theta^(iota / rotary_dim))
 
-    When ``partial_rotary_factor < 1`` (so ``rotary_dim`` < ``head_dim``),
-    Gemma4's frequencies would be off in the exponent and weaken positional
-    encoding; normalizing by ``rotary_dim`` corrects this. Laguna builds this
-    table for unscaled (``rope_type: default``) tables, which in every released
-    checkpoint are full-rotary; the partial-rotary tables are all YaRN and use
+    Normalizing by ``head_dim`` instead would weaken positional encoding when
+    ``partial_rotary_factor < 1``. Laguna builds this table for unscaled
+    (``rope_type: default``) tables, which in every released checkpoint are
+    full-rotary; the partial-rotary tables are all YaRN and use
     :class:`LagunaYarnPartialRotaryEmbedding` instead.
+
+    Args:
+        dim: The model's hidden dimension.
+        n_heads: The number of attention heads.
+        theta: The base for computing RoPE frequencies.
+        max_seq_len: The maximum sequence length for model input.
+        head_dim: The per-head dimension. Defaults to ``dim // n_heads`` if
+            ``None``.
+        interleaved: Whether to apply RoPE using interleaved complex
+            representation.
+        partial_rotary_factor: The fraction of ``head_dim`` that is rotated.
     """
+
+    partial_rotary_factor: float = 1.0
+    """The fraction of ``head_dim`` that is rotated."""
+
+    def __init__(
+        self,
+        dim: int,
+        n_heads: int,
+        theta: float,
+        max_seq_len: int,
+        head_dim: int | None = None,
+        interleaved: bool = False,
+        partial_rotary_factor: float = 1.0,
+    ) -> None:
+        super().__init__(
+            dim,
+            n_heads,
+            theta,
+            max_seq_len,
+            head_dim,
+            interleaved=interleaved,
+        )
+        self.partial_rotary_factor = partial_rotary_factor
 
     def _compute_inv_freqs(self) -> TensorValue:
         n = self.head_dim
-        partial_rotary_factor = (
-            self.scaling_params.partial_rotary_factor
-            if self.scaling_params is not None
-            else 1.0
-        )
-
-        rotary_dim = int(partial_rotary_factor * n)
+        rotary_dim = int(self.partial_rotary_factor * n)
         rope_angles = rotary_dim // 2
 
         iota = ops.range(

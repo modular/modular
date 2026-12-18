@@ -55,8 +55,10 @@ from qaic_max.host.qaic import (
     qaic_release_jit_function,
 )
 
-from qaic_std.target import npu_thread_idx
-from qaic_max.target import compile_info_npu
+from qaic_max.target import (
+    npu_thread_idx,
+    compile_info_npu,
+)
 
 
 comptime N: Int = 1024  # uint32 elements touched by the kernels (4 KiB)

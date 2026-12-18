@@ -110,6 +110,15 @@ M_driver_status_t M_driver_memory_host_unregister(M_driver_context_t context,
   return context->hostUnregister(memory);
 }
 
+M_driver_status_t
+M_driver_memory_bytes_to_allocation_end(M_driver_context_t context,
+                                        M_driver_memory_t memory,
+                                        uint64_t offset, uint64_t *bytes) {
+  if (M_driver_status_t status = checkArgs(context, memory, bytes))
+    return status;
+  return context->bytesToAllocationEnd(memory, offset, bytes);
+}
+
 M_driver_status_t M_driver_memory_alloc_async(M_driver_queue_t queue,
                                               uint64_t size,
                                               M_driver_memory_t *memory) {

@@ -366,7 +366,7 @@ struct OptionalGroup[G: HALSymbolGroup](
 
     A field of this type states that the set's target can have the group `G`.
     The field holds the group's symbols when the loaded plugin exports them.
-    Read it through `HALExtensions.get` or `HALExtensions.try_get`.
+    Read it through `extension` or `try_extension`, after checking `has`.
 
     Parameters:
         G: The group.

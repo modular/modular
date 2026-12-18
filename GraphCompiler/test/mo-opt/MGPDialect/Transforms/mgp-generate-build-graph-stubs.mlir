@@ -564,3 +564,37 @@ mgp.model @dg_fused device_graph devices [#M.device_ref<"gpu", 0>] init (%weight
   }
   mef.output %ch0 : !mef.chain
 }
+
+// -----
+
+// A host stub (a shape function here) records nothing: it runs while the body
+// is built, so its call stays as it is and no recording sibling is generated.
+// CHECK: mogg.func @shape_1 private
+// CHECK-NOT: mogg.func @shape_1_build_graph
+mogg.func @shape_1 private dispatch(deferred) (%p: !mogg.pointer, %ctx: !mogg.context) -> !mogg.shape_func_result<1> attributes {abi = #mogg.abi<MOGG>, constantResources = [], device = "cpu", fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"shapeof(test.k)">>} {
+  %r = "test.shape_result"() : () -> !mogg.shape_func_result<1>
+  mogg.output %r : !mogg.shape_func_result<1>
+}
+
+// CHECK-LABEL: mgp.model @host_stub
+// CHECK: mgp.device_graph.collective builder(%{{.*}}) stable() <"gpu", 0> {
+// CHECK: %[[CTX:.*]] = "test.cpu_context"
+// CHECK: mogg.call @shape_1 %{{.*}}, %[[CTX]] : !mogg.pointer, !mogg.context -> !mogg.shape_func_result<1>
+mgp.model @host_stub device_graph devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) {
+  %ch0 = grt.chain.create ()
+  %ctx = mgp.context.create 1
+  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"gpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.weights_registry, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
+  mgp.device_graph.collective builder(%b) stable() <"gpu", 0> {
+    %node = mgp.device_graph.dependencies builder(%b) dependencies() {
+    ^bb0(%dep_builder: !mgp.device_graph.builder):
+      %p = "test.pointer"() : () -> !mogg.pointer
+      %cpu = "test.cpu_context"() : () -> !mogg.context
+      %r = mogg.call @shape_1 %p, %cpu : !mogg.pointer, !mogg.context -> !mogg.shape_func_result<1>
+      "test.use"(%r) : (!mogg.shape_func_result<1>) -> ()
+      mgp.device_graph.dependencies.yield
+    }
+    mgp.device_graph.collective.yield
+  }
+  mef.output %ch0 : !mef.chain
+}

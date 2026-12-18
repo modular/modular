@@ -13,10 +13,10 @@
 """QAIC MAX plugin hooks."""
 
 from max.gpu.primitives.grid_controls import PDLLevel
-from qaic_std.backend import QAICBackend
+from qaic_max.backend import QAICBackend
 from .sync import sync_threads_across_nsps
 from .target import NPU_ALL_THREADS, NPU_NUM_CORES
-from qaic_std.target import (
+from qaic_max.target import (
     NpuGridConfig,
     hvx_mask,
     make_npu_wrapper_closure,
@@ -26,7 +26,6 @@ from qaic_std.target import (
     num_hvx_threads,
 )
 from std.builtin.device_passable import DevicePassable
-from std.builtin.rebind import downcast
 from std.collections.optional import OptionalReg
 from std.math import ceildiv
 from std.reflection import SourceLocation
@@ -255,7 +254,7 @@ struct QAICMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim],
+        cluster_dim: Optional[Dim],
         shared_mem_bytes: OptionalReg[Int],
         var attributes: List[LaunchAttribute],
         var constant_memory: List[ConstantMemoryMapping],

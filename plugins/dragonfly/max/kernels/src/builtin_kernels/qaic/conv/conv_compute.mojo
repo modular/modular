@@ -12,12 +12,12 @@
 # ===----------------------------------------------------------------------=== #
 """HMX computation for FP16 implicit-GEMM Conv2D tiles."""
 
-from qaic_std.hmx import hmx_crouton_matmul_16b, hmx_matmul_bias_init_16b
+from qaic_max.hmx import hmx_crouton_matmul_16b, hmx_matmul_bias_init_16b
 from ..tile.hmx_crouton import (
     hmx_matmul_crouton_to_rm_16b,
 )
 from qaic_max.sync import sync_threads
-from qaic_std.target import num_hvx_threads
+from qaic_max.target import num_hvx_threads
 
 from .conv_vtcm import Conv2DVtcm
 

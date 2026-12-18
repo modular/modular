@@ -8,6 +8,8 @@
 *REPO.bazel @modular/sdlc
 /Cargo.toml @modular/sdlc
 /Cargo.lock @modular/sdlc
+/rust-toolchain.toml @modular/sdlc
+/.cargo/ @modular/sdlc
 /dkv/ @modular/sdlc
 /tools/** @modular/sdlc
 /.bazel* @modular/sdlc
@@ -53,6 +55,7 @@
 /bazel/public-patches/rules_python_wheel.patch @modular/sdlc
 /bazel/public-patches/rules_rust_link_interface_libraries.patch @modular/sdlc
 /bazel/public-patches/rules_rust_pyo3_no_rustfmt_aspect.patch @modular/sdlc
+/bazel/public-patches/rules_rs-path-package-workspace.patch @modular/sdlc
 /bazel/public-patches/jemalloc-no-debug.patch @modular/sdlc
 /bazel/public-patches/jemalloc-no-private-namespace.patch @modular/sdlc
 /bazel/public-patches/tomlplusplus-visibility.patch @modular/sdlc
@@ -65,6 +68,9 @@
 /bazel/public-patches/nixl-libfabric-reestablish-reply.patch @modular/runtime
 /bazel/public-patches/nixl-libfabric-parked-posts.patch @modular/runtime
 /bazel/public-patches/llvm-lldb-exports.patch @modular/mojo-tooling
+/bazel/public-patches/llvm-lldb-python.patch @modular/mojo-tooling
+/bazel/public-patches/llvm-lldb-dynamic-shlib-dir.patch @modular/mojo-tooling
+/bazel/public-patches/llvm-lldb-python-local.patch @modular/mojo-tooling
 /bazel/public-patches/llvm-hexagon-hvx-trunc-bool.patch @modular/mojo-compiler
 /bazel/public-patches/llvm-hexagon-qfp-phi-spill.patch @modular/mojo-compiler
 /bazel/public-patches/llvm-hexagon-store-merge-no-autohvx.patch @modular/mojo-compiler
@@ -104,6 +110,8 @@
 /Mojo/python/ @modular/mojo-tooling
 /Mojo/stdlib/ @modular/stdlib
 /Mojo/stdlib/std/runtime @modular/mojo-compiler
+/Mojo/stdlib/std/utils/coord.mojo @modular/hardware-abstractions
+/Mojo/stdlib/test/utils/test_coord.mojo @modular/hardware-abstractions
 /Mojo/test/ @modular/mojo-compiler
 /Mojo/test/mojo-debug/ @modular/mojo-tooling @modular/mojo-compiler
 /Mojo/test/mojo-jupyter/ @modular/mojo-tooling
@@ -136,26 +144,26 @@
 /Mojo/**/ToolCommon @modular/mojo-compiler @modular/mojo-tooling
 /max/BUILD.bazel @modular/sdlc
 /max/contrib/ @modular/max-sdk
-/max/mojo/max/__init__.mojo @modular/stdlib @modular/kernels @copilot-pull-request-reviewer @modular/driver
+/max/mojo/max/__init__.mojo @modular/hardware-abstractions @modular/kernels @copilot-pull-request-reviewer @modular/driver
 /max/mojo/max/_category_.json @modular/mojo-docs
-/max/mojo/max/BUILD.bazel @modular/stdlib
-/max/mojo/max/REVIEW.md @modular/stdlib
-/max/mojo/max/DESIGN_PRINCIPLES.md @modular/stdlib
-/max/mojo/max/algorithm/ @modular/stdlib @modular/hardware-abstractions @copilot-pull-request-reviewer
-/max/mojo/max/benchmark/ @modular/stdlib @copilot-pull-request-reviewer
-/max/mojo/max/gpu/ @modular/stdlib @modular/hardware-abstractions @copilot-pull-request-reviewer
-/max/mojo/max/gpu/host @modular/stdlib @modular/kernels @modular/driver @copilot-pull-request-reviewer
-/max/mojo/max/runtime @modular/stdlib @modular/mojo-compiler @copilot-pull-request-reviewer
-/max/mojo/max/_plugin/ @modular/stdlib @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/max/BUILD.bazel @modular/hardware-abstractions
+/max/mojo/max/REVIEW.md @modular/hardware-abstractions
+/max/mojo/max/DESIGN_PRINCIPLES.md @modular/hardware-abstractions
+/max/mojo/max/algorithm/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/max/benchmark/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/max/gpu/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/max/gpu/host @modular/hardware-abstractions @modular/kernels @modular/driver @copilot-pull-request-reviewer
+/max/mojo/max/runtime @modular/hardware-abstractions @modular/mojo-compiler @copilot-pull-request-reviewer
+/max/mojo/max/_plugin/ @modular/hardware-abstractions @copilot-pull-request-reviewer
 /max/mojo/max/_driver/ @modular/driver
-/max/mojo/test/atomic/ @modular/stdlib @copilot-pull-request-reviewer
-/max/mojo/test/algorithm/ @modular/stdlib @modular/hardware-abstractions @copilot-pull-request-reviewer
-/max/mojo/test/asyncrt/ @modular/stdlib @modular/kernels @modular/runtime @copilot-pull-request-reviewer
-/max/mojo/test/benchmark/ @modular/stdlib @copilot-pull-request-reviewer
-/max/mojo/test/compile/ @modular/stdlib @copilot-pull-request-reviewer
-/max/mojo/test/gpu/ @modular/stdlib @modular/hardware-abstractions @copilot-pull-request-reviewer
-/max/mojo/test/math/ @modular/stdlib @copilot-pull-request-reviewer
-/max/mojo/test/runtime/ @modular/stdlib @copilot-pull-request-reviewer
+/max/mojo/test/atomic/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/test/algorithm/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/test/asyncrt/ @modular/hardware-abstractions @modular/kernels @modular/runtime @copilot-pull-request-reviewer
+/max/mojo/test/benchmark/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/test/compile/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/test/gpu/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/test/math/ @modular/hardware-abstractions @copilot-pull-request-reviewer
+/max/mojo/test/runtime/ @modular/hardware-abstractions @copilot-pull-request-reviewer
 /max/include/ @modular/GraphExecution
 /max/kernels @modular/kernels @copilot-pull-request-reviewer
 /max/kernels/benchmarks/autotune @modular/max-sdk @modular/kernels @copilot-pull-request-reviewer
@@ -221,6 +229,8 @@
 /max/tests/integration/serve/ @modular/max-serve
 /max/tests/integration/cascade_contract/ @modular/max-serve
 /max/tests/integration/tensor @modular/max-sdk
+/max/tests/integration/test_common/endpoint_behavior/ @modular/max-serve
+/max/tests/integration/test_common/endpoint_client/ @modular/max-serve
 /max/tests/integration/unorganized/sampling @modular/max-serve
 /max/tests/integration/xarch_warm/ @modular/max-sdk
 /max/tests/tests/benchmark/ @modular/max-sdk

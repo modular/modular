@@ -451,7 +451,7 @@ def grouped_matmul_block_scaled[
     comptime kernel = matmul_kernel.run
 
     var grid_dim = (
-        B200.sm_count * grid_scale,
+        B200.gpu_info().sm_count * grid_scale,
         1,
         1,
     )

@@ -57,7 +57,7 @@ def consume(
 # that reports PDL wrongly fails the test.
 comptime _HAS_PDL = (
     DeviceContext[].target.is_nvidia_gpu()
-    and DeviceContext[].default_device_info.compute >= H100.compute
+    and DeviceContext[].default_device_info.compute >= H100.gpu_info().compute
 )
 
 

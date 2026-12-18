@@ -26,7 +26,7 @@ from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.context import TextContext
 
 if TYPE_CHECKING:
-    from ..block_driver import BlockProposer
+    from ..block_driver import BlockProposer, SpecWatermark
     from ..config import SpeculativeConfig
     from ..driver import SequentialProposer
     from . import VerifyFn
@@ -492,6 +492,10 @@ class TargetAdapter:
     """Returns how the target traces the fused ModuleV3 graph, given the
     pipeline config and the largest batch, or ``None`` for one trace over
     symbolic dims."""
+
+    watermark: SpecWatermark | None = None
+    """The text watermark a ``speculative.watermark`` export builds into the
+    target's block draft, or ``None`` for a target that provides none."""
 
     by_method: Mapping[str, TargetAdapter] = field(default_factory=dict)
     """The adapter to use under a speculative method, where it differs.

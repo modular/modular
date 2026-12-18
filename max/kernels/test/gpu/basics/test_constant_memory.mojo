@@ -28,7 +28,7 @@ def test_constant_memory_compile(ctx: DeviceContext) raises:
     assert_true(".const .align 4 .b8 " in _compile_code[_alloc[20]]())
     assert_true(
         "internal addrspace(4) global [20 x float]"
-        in _compile_code[_alloc[20], emission_kind="llvm"]()
+        in _compile_code[_alloc[20], emission_kind=.llvm]()
     )
 
 

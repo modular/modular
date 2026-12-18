@@ -21,15 +21,15 @@ from `fa_decode_hvx_ragged_paged`; only the byte->f16 convert path, the dequant
 scale ring and the entry point live here, so the two cache layouts cannot drift
 apart in the helpers.
 """
-from qaic_std.hmx import HMX_ALIGNMENT
-from qaic_std.qshim import (
+from qaic_max.hmx import HMX_ALIGNMENT
+from qaic_max.qshim import (
     qshim_multicast_xfer,
     qshim_sync_nsps,
     qshim_udma_wait,
     qshim_wait_on_multicast,
 )
-from qaic_std.vtcm import VTCMAllocator
-from qaic_std.target import (
+from qaic_max.vtcm import VTCMAllocator
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
@@ -41,7 +41,7 @@ from std.sys import size_of
 from std.sys.intrinsics import llvm_intrinsic
 
 from ..utils import read_cycle_counter
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from ..tile.batch_crouton import BATCH_CROUTON_ROWS
 
 from ._mha_per_tile import (

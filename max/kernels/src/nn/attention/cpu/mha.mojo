@@ -60,7 +60,7 @@ from std.memory.alloc import (
     ManagedAllocation,
     Layout as AllocLayout,
 )
-from nn.attention.gpu.nvidia.common import ImmutTileTensor1D
+from nn.attention.mha_utils import ImmutTileTensor1D
 from nn.attention.mha_mask import MHAMask
 from max.runtime.asyncrt import parallelism_level
 from max.runtime.tracing import Trace, TraceLevel, trace_arg

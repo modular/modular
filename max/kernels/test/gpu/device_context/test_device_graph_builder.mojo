@@ -1417,7 +1417,9 @@ def test_add_host_input(ctx: DeviceContext[]) raises:
     # The host "dispatch value" the recording bakes in.
     var caller_buf = ctx.enqueue_create_host_buffer[DType.uint8](1)
     caller_buf[0] = 0x2B
-    var caller_input = _HostValueInput(caller_buf.unsafe_ptr(), 1)
+    var caller_input = _HostValueInput(
+        caller_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), 1
+    )
 
     var cache = DeviceGraphCache()
     var build_count = 0
@@ -1482,22 +1484,24 @@ def test_host_input_key_bakes_contents(ctx: DeviceContext[]) raises:
     b[0] = 1
     b[1] = 3
 
-    var key_a = DeviceGraphCache.make_key(
-        build, _HostValueInput(a.unsafe_ptr(), 2)
-    )
-    var key_b = DeviceGraphCache.make_key(
-        build, _HostValueInput(b.unsafe_ptr(), 2)
-    )
+    var a_ptr = a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var b_ptr = b.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var key_a = DeviceGraphCache.make_key(build, _HostValueInput(a_ptr, 2))
+    var key_b = DeviceGraphCache.make_key(build, _HostValueInput(b_ptr, 2))
+    # Keeps the buffers alive: `_HostValueInput` holds an untracked pointer.
+    _ = a^
+    _ = b^
     assert_not_equal(key_a, key_b)
 
     # Same contents at a different address must agree: the key is the value.
     var a2 = ctx.enqueue_create_host_buffer[DType.uint8](2)
     a2[0] = 1
     a2[1] = 2
+    var a2_ptr = a2.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     assert_equal(
-        key_a,
-        DeviceGraphCache.make_key(build, _HostValueInput(a2.unsafe_ptr(), 2)),
+        key_a, DeviceGraphCache.make_key(build, _HostValueInput(a2_ptr, 2))
     )
+    _ = a2^
 
 
 def test_cache_key_separates_inputs() raises:

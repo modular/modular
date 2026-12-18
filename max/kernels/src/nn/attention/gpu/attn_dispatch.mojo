@@ -293,10 +293,11 @@ def mla_decode_dispatch_scalars(
         The batch size, the query width, the partition count and the kernel
         variant. The variant separates launches that share a partition
         count; only the SM100 sparse decode has more than one.
+        A device that is neither HIP nor CUDA runs the decode unsplit,
+        as one partition of variant 0.
 
     Raises:
-        If the device is neither HIP nor CUDA, or the kernels do not
-        support the shape.
+        If the kernels do not support the shape.
     """
     var api = ctx.api()
     if api == "hip":
@@ -326,9 +327,7 @@ def mla_decode_dispatch_scalars(
             depth=depth,
             row_invariant_verify=row_invariant_verify,
         )
-    raise Error(
-        "MLA decode dispatch supports only HIP (AMD) and CUDA (NVIDIA) devices."
-    )
+    return (batch_size, q_max_seq_len, 1, 0)
 
 
 struct MLADispatchPolicy(AttnDispatchPolicy):

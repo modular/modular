@@ -15,7 +15,6 @@
 This module provides low-level access to QAIC JIT Profiling API.
 """
 
-from std.ffi import CStringSpan
 
 from max.gpu.host import DeviceContext
 from max.gpu.host import (
@@ -24,19 +23,17 @@ from max.gpu.host import (
     _DeviceContextPtr,
 )
 
-from qaic_std._qaic_dynload import _get_qaic_function
+from qaic_max._qaic_dynload import _get_qaic_function
 from qaic_sdk.host.qaic_runtime_types import (
-    QAIC_PROFILING_INFERENCE_LATENCY_TYPE,
-    QAIC_PROFILING_INFERENCE_RAW_DEVICE_STATS_TYPE,
     QAIC_PROFILING_INFERENCE_TRACE_TYPE,
-    QAIC_PROFILING_TYPE_RESERVED,
 )
 from std.collections import OptionalReg
 from std.sys.info import CompilationTarget
 
+from max._driver.max_license.hal.extensions.traits import extension
+
 from qaic_max.hal.extensions import (
     DragonflyProfiling,
-    SupportsDragonflyProfilingV1,
 )
 from max._driver.max_license.device_context_dispatch.backend_selection import (
     HAL_DEVICE_CONTEXT,
@@ -48,10 +45,8 @@ def _extension[
 ](ctx: DeviceContext[target]) raises -> DragonflyProfiling:
     var hal = ctx.unwrap_hal()
     comptime Ext = type_of(hal._context[].extensions())
-    comptime if conforms_to(Ext, SupportsDragonflyProfilingV1):
-        return rebind[DragonflyProfiling](
-            hal._context[].extensions().dragonfly_profiling()
-        )
+    comptime if Ext.has[DragonflyProfiling]():
+        return extension[DragonflyProfiling](hal._context[].extensions())
     else:
         raise Error("QAIC profiling needs the dragonfly HAL plugin")
 

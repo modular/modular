@@ -1,0 +1,29 @@
+[package]
+name = "formatspec-xgrammar"
+edition.workspace = true
+version.workspace = true
+license-file = "../../../Licenses/MAX_LICENSE"
+publish.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[features]
+default = []
+# The byte-level vocabulary fixtures, for a crate that drives this backend from
+# outside and would otherwise keep its own copy.
+test-util = []
+xgrammar-ffi = []
+
+[dependencies]
+formatspec-engine = { path = "../formatspec-engine" }
+formatspec-wire = { path = "../formatspec-wire" }
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["arbitrary_precision", "preserve_order", "raw_value"] }

@@ -2834,6 +2834,8 @@ void MemoryManager::growChunkSizeTo(size_t newChunkSize) {
                         // Avoid overflowing the subtraction by guarding
                         // against cacheSize_ being larger than maxCacheSize_.
                         std::min<size_t>(maxCacheSize_, cacheSize_));
+  if (options_.maxChunkSize != 0)
+    newChunkSize = std::min(newChunkSize, options_.maxChunkSize);
 
   // Ensure to not fall below current chunkSize_.
   size_t oldChunkSize = chunkSize_;

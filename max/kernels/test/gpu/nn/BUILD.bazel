@@ -19,6 +19,13 @@ _EXTRA_CONSTRAINTS = {
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    # The default kernel runs on `grouped_matmul`'s GPUs.
+    "test_moe_expert_ffn.mojo": select({
+        "//:h100_gpu": [],
+        "//:b200_gpu": [],
+        "//:amd_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     # The decode context-parallel indexer runs on the SM100 and gfx950 FP8
     # scorers.
     "test_mla_index_fp8_cp.mojo": select({
@@ -691,6 +698,12 @@ _EXTRA_CONSTRAINTS = {
     }),
     # SM100 FA4 workspace split-K combine under PDL. B200-only.
     "attention/test_fa4_splitk_combine_pdl.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    # SM100 ragged attention with the two-sided sliding-window band mask
+    # against a host reference. B200-only.
+    "attention/test_mha_sm100_band_mask.mojo": select({
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),

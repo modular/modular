@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 #
-# The cubin arch of an NVIDIA `emission_kind="object"` offload comes from the
+# The cubin arch of an NVIDIA `emission_kind=.object` offload comes from the
 # offload target itself, never from `--target-accelerator`. Both accelerators
 # below disagree with the sm_90a offload target: `nvidia:sm_75` names a lower
 # arch, and the bare `sm_90a` spelling has no `nvidia:` prefix to strip.
@@ -31,7 +31,7 @@ def add_one(dst: Pointer[Float32, MutAnyOrigin], x: Float32):
 
 def main():
     var cubin = compile_info[
-        add_one, emission_kind="object", target=get_gpu_target["sm_90a"]()
+        add_one, emission_kind=.object, target=get_gpu_target["sm_90a"]()
     ]().asm.as_bytes()
     # A cubin is an ELF64, whose `e_flags` word starts at byte 48. A cubin keeps
     # its SM version in the second of those bytes (llvm `ELF::EF_CUDA_SM_MASK`

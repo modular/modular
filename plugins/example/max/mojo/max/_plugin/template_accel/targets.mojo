@@ -54,15 +54,21 @@ from std._gpu.host.info import (
     TargetAccelerator,
     TargetAcceleratorCollection,
     TargetAcceleratorType,
+    TargetInfo,
 )
 
 from .max_plugin import TemplateMaxPlugin
 from .std_plugin import TemplateStdPlugin
 
 comptime TEMPLATE_PLUGINS = TypeList.Of[
-    TemplateStdPlugin, TemplateMaxPlugin
+    Trait=AnyType, TemplateStdPlugin, TemplateMaxPlugin
 ]().values
 """The `opaque_plugin` payload of the template target."""
+
+comptime _template_plugins_with[info: GPUInfo] = TypeList._Concat[
+    TEMPLATE_PLUGINS, TypeList.Of[TargetInfo[info]]().values
+]().values
+"""The `opaque_plugin` payload of a target that carries `info`."""
 
 
 struct TemplateTargets(TargetAcceleratorCollection):
@@ -71,7 +77,7 @@ struct TemplateTargets(TargetAcceleratorCollection):
     # fmt: off
     comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
-        TargetAccelerator[TEMPLATE_ACCEL, _templateisa_target, ["templateisa"]],
+        TargetAccelerator[TEMPLATE_ISA, ["templateisa"]],
     ]().values
     # fmt: on
 
@@ -96,39 +102,36 @@ comptime TemplateAccelFamily = AcceleratorArchitectureFamily(
 """Fictional architecture family for this template's mock accelerator."""
 
 
-comptime TEMPLATE_ACCEL = GPUInfo.from_family(
-    family=TemplateAccelFamily,
-    name="Template Accelerator",
-    # See constraints 1 and 2 in the module docstring.
-    api="template",
-    # See constraint 3 in the module docstring.
-    arch_name="templateisa",
-    # A device version number; 1.0 is a placeholder.
-    compute=1.0,
-    version="templateisa",
-    sm_count=4,
-)
-"""Fictional device info for this template's mock accelerator."""
-
-
 # The triple names no real backend. That is safe only because this template
 # compiles no kernels: the triple reaches LLVM only on the offload paths.
 # `data_layout` is empty on purpose; an empty layout is valid, invented text
 # is not.
-comptime _templateisa_target = CompilationTarget[
+comptime TEMPLATE_ISA = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<`,
         `triple = "templateisa-unknown-unknown", `,
         `arch = "templateisa", `,
         `stdlib_plugin = "template", `,
-        `opaque_plugin = `,
-        TEMPLATE_PLUGINS,
-        `, `,
         `features = "", `,
         `data_layout = "", `,
         `index_bit_width = 64, `,
         `simd_bit_width = 64, `,
-        `accelerator_arch = "template"`,
+        `accelerator_arch = "template",`,
+        `opaque_plugin = `,
+        _template_plugins_with[
+            GPUInfo.from_family(
+                family=TemplateAccelFamily,
+                name="Template Accelerator",
+                # See constraints 1 and 2 in the module docstring.
+                api="template",
+                # See constraint 3 in the module docstring.
+                arch_name="templateisa",
+                # A device version number; 1.0 is a placeholder.
+                compute=1.0,
+                version="templateisa",
+                sm_count=4,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()

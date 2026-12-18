@@ -451,8 +451,8 @@ def main() raises:
         ](1, 600, CausalMask(), ctx)
 
         comptime if (
-            ctx.default_device_info == A100
-            or ctx.default_device_info == H100
+            ctx.default_device_info == A100.gpu_info()
+            or ctx.default_device_info == H100.gpu_info()
             or _is_sm10x_gpu(ctx.default_device_info)
         ):
             test[

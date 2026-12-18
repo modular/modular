@@ -16,11 +16,11 @@ from std.testing import TestSuite
 
 from max._plugin import MaxPluginForTarget
 from max._plugin.template_accel import TemplateMaxPluginHooks
-from max._plugin.template_accel.targets import _templateisa_target
+from max._plugin.template_accel.targets import TEMPLATE_ISA
 
 
 def test_templateisa_selects_template_max_plugin() raises:
-    comptime target = _templateisa_target
+    comptime target = TEMPLATE_ISA
     comptime assert MaxPluginForTarget[target] == TemplateMaxPluginHooks
 
 

@@ -233,5 +233,5 @@ def main() raises:
 
         test_buffer_lds[.float32, 1](ctx)
 
-        comptime if ctx.default_device_info == MI355X:
+        comptime if ctx.default_device_info == MI355X.gpu_info():
             test_buffer_lds[.bfloat16, 8](ctx)

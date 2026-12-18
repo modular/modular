@@ -13,7 +13,7 @@ mojo_library(
     name = "qaic_sdk",
     srcs = glob(["qaic_sdk/**/*.mojo"]),
     ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
-    # Incompatibility propagates to every dependent, like `qaic_std`.
+    # Incompatibility propagates to every dependent, like `qaic_max`.
     target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
     validate_missing_docs = False,
     deps = ["@mojo//:std"],

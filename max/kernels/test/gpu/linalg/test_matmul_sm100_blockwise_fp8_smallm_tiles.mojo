@@ -184,7 +184,7 @@ def _run_one[
     # grid was wide. Its 256-wide tile mis-scales 64-wide scales, so it is
     # only a valid baseline at 128.
     comptime if n_g == 128:
-        comptime old_wide = ceildiv(N, 128) >= B200.sm_count // 4
+        comptime old_wide = ceildiv(N, 128) >= B200.gpu_info().sm_count // 4
         comptime old_config = MatmulConfig[a_type, a_type, c_type, True](
             cluster_shape=(2, 1, 1),
             mma_shape=(128, 256 if old_wide else 128, 32),

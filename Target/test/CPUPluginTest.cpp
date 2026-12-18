@@ -36,6 +36,8 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_FALSE(completion_flag_reset_group.present());
   EXPECT_FALSE(completion_flag_address_group.present());
   EXPECT_FALSE(vmm_group.present());
+  EXPECT_FALSE(allocation_range_group.present());
+  EXPECT_FALSE(dmabuf_export_group.present());
 }
 
 TEST_F(DriverPluginTest, CustomStatusMessage) {

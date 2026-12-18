@@ -22,15 +22,17 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import hexagon_dm_wait
-from qaic_std.sync import sync_hvx_threads
-from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.qshim import hexagon_dm_wait
+from qaic_max.sync import (
+    sync_hvx_threads,
+    sync_threads,
+)
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..glm53.common import split_range
 from ..glm53.kda_conv import _submit_bytes, _submit_rows

@@ -12,9 +12,9 @@
 # ===----------------------------------------------------------------------=== #
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
@@ -23,7 +23,7 @@ from qaic_std.target import (
 )
 
 from layout import TileTensor, TensorLayout
-from max.gpu.host import DeviceContext, DeviceBuffer
+from max.gpu.host import DeviceContext
 from std.math import ceildiv, sqrt
 from std.sys import align_of, masked_load, masked_store, simd_width_of, size_of
 from std.utils import StaticTuple
@@ -32,7 +32,7 @@ from qaic_max.sync import sync_threads
 from ._device import DRAGONFLY
 from .topk import _core_row_range
 from .utils import DoubleBufferState, DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .softmax.exp import pred
 from .softmax.reduce import reduce_add, reduce_tuple
 from .softmax.only_softmax import get_unroll_factor

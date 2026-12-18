@@ -19,12 +19,12 @@ set. Each rank's communicator lives on its plugin context.
 from std.sys.info import CompilationTarget
 
 from max._driver.max_license.hal.plugins import ContextHandle
+from max._driver.max_license.hal.extensions.traits import extension
 from max.gpu.host import DeviceContext, DeviceContextArray
 
 from qaic_max.hal.extensions import (
     DragonflyCollectives,
     DragonflyCommHandle,
-    SupportsDragonflyCollectivesV1,
 )
 
 from .qccl_comms import _launch_per_device
@@ -36,10 +36,8 @@ def _collectives[
 ](ctx: DeviceContext[target]) raises -> DragonflyCollectives:
     var hal = ctx.unwrap_hal()
     comptime Ext = type_of(hal._context[].extensions())
-    comptime if conforms_to(Ext, SupportsDragonflyCollectivesV1):
-        return rebind[DragonflyCollectives](
-            hal._context[].extensions().dragonfly_collectives()
-        )
+    comptime if Ext.has[DragonflyCollectives]():
+        return extension[DragonflyCollectives](hal._context[].extensions())
     else:
         raise Error("dragonfly collectives need the dragonfly HAL plugin")
 

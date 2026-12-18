@@ -35,8 +35,11 @@ from qaic_max.host.qaic import (
     QAicJitScalarArg,
 )
 
-from qaic_std.target import npu_core_idx, npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.target import (
+    npu_core_idx,
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+)
 from std.sys import size_of
 from std.utils import StaticTuple
 
@@ -84,7 +87,7 @@ from .ffn_layer_gemv import (
     ffn_layer_gemv_dispatch,
 )
 from .ffn_mega import FFN_NUM_CORES
-from qaic_std.qshim import INVALID_UDMA_HANDLE
+from qaic_max.qshim import INVALID_UDMA_HANDLE
 from std.math import ceildiv
 
 comptime _TILE_ROWS: Int = 32

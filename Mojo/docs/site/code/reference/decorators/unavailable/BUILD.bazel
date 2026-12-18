@@ -1,0 +1,39 @@
+load("//bazel:api.bzl", "lit_tests", "modular_run_binary_test", "mojo_binary")
+
+package(default_visibility = ["//visibility:private"])
+
+LIT_SRCS = glob(["*_lit.mojo"])
+
+MOJO_SRCS = glob(
+    ["*.mojo"],
+    exclude = LIT_SRCS,
+)
+
+[
+    mojo_binary(
+        name = src.split(".")[0],
+        srcs = [src],
+        deps = [
+            "@mojo//:std",
+        ],
+    )
+    for src in MOJO_SRCS
+]
+
+[
+    modular_run_binary_test(
+        name = src.split(".")[0] + "_test",
+        size = "small",
+        binary = src.split(".")[0],
+    )
+    for src in MOJO_SRCS
+]
+
+lit_tests(
+    name = "lit_tests",
+    srcs = LIT_SRCS,
+    mojo_deps = [
+        "@mojo//:std",
+    ],
+    tools = ["//Mojo/tools/mojo"],
+)

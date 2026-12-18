@@ -659,11 +659,10 @@ mlir::Value squashPointlessCasts(mlir::Value v);
 
 /// Return the byte alignment of the memory that `ptrType` points to. If the
 /// caller gives `alignmentAttr`, it must be an integer attribute, and the
-/// result is its value. If the pointee contains an untagged union, the result
-/// is the KGEN alignment of the pointee, because its LLVM type can have a
-/// smaller alignment. Otherwise the result is the LLVM ABI alignment of the
-/// converted pointee. Without `alignmentAttr`, `tc` must not be null and the
-/// pointee layout must be known.
+/// result is its value. Otherwise the result is the KGEN alignment of the
+/// pointee. A pointee without a KGEN layout, such as `f80` or an LLVM dialect
+/// type, gets the LLVM ABI alignment of its converted type. Without
+/// `alignmentAttr`, `tc` must not be null.
 unsigned getAlignment(const POPToLLVMTypeConverter *tc, PointerType ptrType,
                       mlir::TypedAttr alignmentAttr = {});
 

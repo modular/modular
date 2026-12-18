@@ -155,7 +155,7 @@ def main() raises:
 
         comptime fp8_type = (
             DType.float8_e4m3fn if ctx.default_device_info
-            == MI355X else DType.float8_e4m3fnuz
+            == MI355X.gpu_info() else DType.float8_e4m3fnuz
         )
         comptime fp8_config = _amdgpu_matmul_config_from_block_shape[
             .bfloat16, fp8_type, fp8_type, True, 512

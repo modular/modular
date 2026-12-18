@@ -17,6 +17,7 @@
 #include "Support/ErrorOr.h"
 #include "Support/LLVMForwardDecls.h"
 #include "llvm/ADT/FunctionExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/IR/Module.h"
 
@@ -45,8 +46,6 @@ public:
 
   void reset();
 
-  llvm::StringSet<> duplicatedFns;
-
 private:
   /// LLVM context stored in a unique pointer so that we can move this type.
   std::unique_ptr<llvm::LLVMContext> ctx =
@@ -63,6 +62,15 @@ using LLVMSplitProcessFn =
     function_ref<void(llvm::unique_function<LLVMModuleAndContext()>,
                       std::optional<int64_t>, unsigned)>;
 
+/// Passes the parts that `splitPerFunction` held back to `processFn`, without
+/// the functions in `dropFns`.
+using LLVMHeldParts = llvm::unique_function<void(
+    const llvm::StringSet<> &dropFns, LLVMSplitProcessFn processFn)>;
+
+/// Returns the names of the functions that `module` defines.
+llvm::SmallVector<llvm::StringRef>
+getDefinedFunctions(const llvm::Module &module);
+
 /// Helper to create a lambda that just forwards a preexisting modu.e.
 inline llvm::unique_function<LLVMModuleAndContext()>
 forwardModule(LLVMModuleAndContext &&module) {
@@ -78,17 +86,31 @@ forwardModule(LLVMModuleAndContext &&module) {
 /// is recorded in `symbolLinkageTypes` for `MCLinker` to restore. Accelerator
 /// callers pass false: a kernel module must be self-contained to be
 /// loadable.
+///
+/// When the module splits, `recordSharedFunctions` gets the number of parts.
+/// It also maps each function that more than one part defines to those parts,
+/// in increasing order. It runs before the first `processFn` call.
 void splitPerExported(
     LLVMModuleAndContext module, LLVMSplitProcessFn processFn,
     llvm::StringMap<llvm::GlobalValue::LinkageTypes> &symbolLinkageTypes,
-    bool outlineSharedSubtrees = false, unsigned threads = 2);
+    bool outlineSharedSubtrees = false, unsigned threads = 2,
+    llvm::function_ref<void(size_t,
+                            llvm::StringMap<llvm::SmallVector<unsigned>>)>
+        recordSharedFunctions = nullptr);
 
 /// support for splitting an LLVM module into multiple parts with each part
 /// contains only one function (with exception for coroutine related functions.)
+///
+/// The parts that define a function in `holdFns` go to `heldParts` instead of
+/// `processFn`. `*heldParts` must be empty on entry. The caller calls
+/// `heldParts` once it knows which of those functions to drop. A held part
+/// reserves function numbers for all its functions, dropped ones included.
 void splitPerFunction(
     LLVMModuleAndContext module, LLVMSplitProcessFn processFn,
     llvm::StringMap<llvm::GlobalValue::LinkageTypes> &symbolLinkageTypes,
-    int64_t inputModuleIdx = 0, unsigned numFunctionBase = 0);
+    int64_t inputModuleIdx = 0, unsigned numFunctionBase = 0,
+    const llvm::StringSet<> *holdFns = nullptr,
+    LLVMHeldParts *heldParts = nullptr);
 
 } // namespace M::KGEN
 

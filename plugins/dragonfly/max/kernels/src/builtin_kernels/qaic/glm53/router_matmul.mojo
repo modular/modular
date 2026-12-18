@@ -13,7 +13,7 @@
 """`moe.glm53.router.matmul_f32`: the MoE router's fp32 logits, `x @ W^T`.
 
 Target: AI100 (aic100); nothing here is aic100-specific beyond the thread
-counts `qaic_std.target` supplies.
+counts `qaic_max.target` supplies.
 
 GLM-5.3-Flash computes its router logits in fp32: `glm5_next` builds the gate
 as DeepSeek-V3.2's `DeepseekV3_2TopKRouter`, whose `FloatCastingLinear` casts
@@ -40,17 +40,17 @@ from max.gpu.host import DeviceContext
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY
 from ..softmax.reduce import reduce_add
 from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .common import (
     DMA_THREAD,
     NUM_COMPUTE_THREADS,

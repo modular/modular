@@ -17,7 +17,6 @@ and enqueues this collective after the first two, on the same stream."""
 from max.gpu.host import DeviceContext
 from std.math import align_up, ceildiv
 from std.sys.info import size_of
-from std.utils import StaticTuple
 
 from qaic_max.host.qaic import (
     QAIC_DEV_BUF_RESIDENT_CMD_BUF,
@@ -26,7 +25,6 @@ from qaic_max.host.qaic import (
     qaic_launch,
 )
 
-from qaic_max.target import NPU_ALL_THREADS
 
 from ..qshmem_allreduce import (
     HVX_LANES,
@@ -34,7 +32,6 @@ from ..qshmem_allreduce import (
     QSHMEM_ALLREDUCE_2STAGE_MAX_ELEMS,
     _AR2_DATA_BUF_BYTES,
     _QSHMEM_AR_MAX_RANKS,
-    _AR_NUM_COMPUTE_THREADS,
     _ar_desc,
     _ar_require_pow2,
     _ar2_data_buf_bytes_for,
@@ -42,7 +39,6 @@ from ..qshmem_allreduce import (
     _qshmem_allreduce_state_for_rank,
     _qshmem_ar2_big_for_rank,
     qshmem_allreduce_2stage_kernel,
-    qshmem_allreduce_put_body,
 )
 from ..utils import DRAGONFLY_NUM_CORES
 from .moe_prefill import PREFILL_ROWS

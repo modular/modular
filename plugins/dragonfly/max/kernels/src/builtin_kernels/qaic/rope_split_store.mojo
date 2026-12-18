@@ -45,7 +45,7 @@ from layout import Coord, coord_to_index_list
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import (
+from qaic_max.target import (
     hvx_mask,
     npu_core_idx,
     npu_num_cores,

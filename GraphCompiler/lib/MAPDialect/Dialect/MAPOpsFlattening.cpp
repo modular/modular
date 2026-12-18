@@ -125,14 +125,11 @@ std::optional<Layout> M::MAP::layoutOf(Value value) {
 }
 
 // Whether the slice keeps all of dim `d` from its start: start 0 and the same
-// extent in and out. Equal unknown extents (`?`) can be different values, so
-// with a run-time stop only a static extent shows the dim is whole.
+// extent in and out.
 static bool keepsWholeDim(SliceSpecAttr spec, size_t d) {
   TypedAttr in = spec.getSignature().getIn().getValues()[d];
   TypedAttr out = spec.getSignature().getOut().getValues()[d];
-  return spec.getStarts()[d] == 0 && out == in &&
-         (!ShapedType::isDynamic(spec.getStops()[d]) ||
-          MOSH::ShapeAttr::getStaticDim(out));
+  return spec.getStarts()[d] == 0 && out == in;
 }
 
 static bool isCut(SliceSpecAttr spec, size_t d) {

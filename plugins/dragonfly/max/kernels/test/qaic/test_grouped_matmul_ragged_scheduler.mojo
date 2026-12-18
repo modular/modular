@@ -46,12 +46,10 @@ Coverage dimensions:
   - Regime: decode (M_e=1), short/long prefill.
 """
 
-from std.math import ceildiv
 from std.testing import assert_equal, assert_true
 
 from builtin_kernels.qaic.grouped_matmul_ragged.tile_scheduler import (
     QAICGroupedMatmulRaggedScheduler,
-    WorkInfo,
 )
 
 

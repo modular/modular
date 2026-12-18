@@ -15,6 +15,12 @@ This version is still a work in progress.
   and union payload values. List and dictionary patterns do not yet
   support moving elements out of the matched value.
 
+- A lambda with no contextual type now gets its error type from its body when
+  it leaves out both `->` and `raises`. For example,
+  `var parse = lambda (text: String): Int(text)` raises the error that
+  `Int(text)` raises. Before, such a lambda couldn't call a function that
+  raises.
+
 ## Language changes
 
 - Delete `RaisingCoroutine`. We are rebuilding the library components for Mojo
@@ -34,6 +40,18 @@ This version is still a work in progress.
 
 ## Library stabilizations
 
+<!-- rumdl-disable MD013 -->
+- `Span.__init__(out self, *, unsafe_ptr: Pointer[Self.T, Self.origin, address_space=Self.address_space], length: Int)`
+- `Span.__bool__(self) -> Bool`
+- `Span.__eq__(self, rhs_exact: Self, /) -> Bool`
+- `Span.__eq__(self, rhs: ImmSpan[Self.T, _], /) -> Bool`
+- `Span.__ne__(self, rhs_exact: Self, /) -> Bool`
+- `Span.__ne__(self, rhs: ImmSpan[Self.T, _], /) -> Bool`
+- `Span.unsafe_ptr(self) -> Pointer[Self.T, Self.origin, address_space=Self.address_space]`
+- `Span.copy_from(self, other: ImmSpan[Self.T, _], /)`
+- `Span.fill(self, value: Self.T, /)`
+<!-- rumdl-enable MD013 -->
+
 ## Library performance improvements
 
 ## Library changes
@@ -42,6 +60,9 @@ This version is still a work in progress.
   and it is now `Hashable`. A `match` over `Level` is exhaustive, so remove any
   `case _` arm. A `Level` can no longer be built from an integer, and its
   `_value` field is gone.
+
+- `Span.as_ref()` is deprecated. Use `Span.unsafe_ptr()`, which returns the
+  same pointer.
 
 - `compile_info()` now takes its `emission_kind` parameter as the new
   `EmissionKind` enum from `std.compile`, with cases `asm`, `llvm`,
@@ -83,6 +104,13 @@ This version is still a work in progress.
   The plugin ships in the `mojo-compiler` package, which every `mojo` install
   includes. The compiler loads it from the install's
   `lib/mojo-compiler-plugins/` directory.
+
+- The Mojo debugger now supports LLDB's Python scripting. In `mojo debug`,
+  the `script` command, the `lldb` Python module, and commands written in
+  Python and loaded with `command script import` now work. The debugger uses
+  the Python of the environment Mojo is installed in. To use a different
+  Python, set `LLDB_PYTHON_LIBRARY` to the path of its `libpython` shared
+  library.
 
 ## Removed
 
@@ -134,3 +162,9 @@ This version is still a work in progress.
   `Float8_e4m3fnuz` or `Float8_e5m2fnuz` literal that rounds away to zero, such
   as `Float8_e4m3fnuz(-1e-10)`, is now `0.0` instead of NaN. These formats have
   no negative zero, and the sign bit alone is their NaN.
+
+- [#8010](https://github.com/modular/modular/issues/8010) - A `List` of
+  `SIMD[DType.bool, N]` vectors now returns the correct elements from index 1
+  on. A bool vector packs one bit per element in memory, so
+  `size_of[SIMD[DType.bool, 8]]()` and its `align_of` are 1 byte rather than 8
+  bytes. A scalar `Bool` still takes 1 byte.

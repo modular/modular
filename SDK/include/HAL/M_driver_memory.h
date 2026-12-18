@@ -176,11 +176,13 @@ M_driver_status_t M_driver_memory_alloc_async(M_driver_queue_t queue,
 typedef M_driver_status_t (*M_driver_memory_alloc_async_func_ptr_t)(
     M_driver_queue_t queue, uint64_t size, M_driver_memory_t *memory);
 
-M_DRIVER_API_EXPORT
-M_driver_status_t M_driver_memory_free_async(M_driver_queue_t queue,
-                                             M_driver_memory_t memory);
 /**
  * Asynchronously free memory on the given queue.
+ *
+ * The free is ordered after the work enqueued on @p queue before this call,
+ * not after work on other queues. If work on another queue may still use the
+ * memory, the caller must order it before the free, for example by making
+ * @p queue wait on an event that work recorded.
  *
  * @param[in] queue The queue to free the memory from.
  * @param[in] memory The memory to free. Freeing null does nothing and
@@ -188,6 +190,10 @@ M_driver_status_t M_driver_memory_free_async(M_driver_queue_t queue,
  * @return Standard Status Protocol or M_DRIVER_STATUS_BAD_QUEUE if the
  *         queue is not valid.
  */
+M_DRIVER_API_EXPORT
+M_driver_status_t M_driver_memory_free_async(M_driver_queue_t queue,
+                                             M_driver_memory_t memory);
+
 typedef M_driver_status_t (*M_driver_memory_free_async_func_ptr_t)(
     M_driver_queue_t queue, M_driver_memory_t memory);
 

@@ -389,10 +389,10 @@ class TopKSampler(Module):
             )
 
             all_logits = ops.concat([existing_logits, new_logits], -1)
-            tokens = ops.squeeze(tokens, -1)
+            tokens = ops.squeeze(tokens, -1).cast(DType.int32)
             return tokens, all_tokens, all_logits, seed
         else:
-            tokens = ops.squeeze(tokens, -1)
+            tokens = ops.squeeze(tokens, -1).cast(DType.int32)
             return tokens, all_tokens, seed
 
 

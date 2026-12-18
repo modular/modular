@@ -1,7 +1,7 @@
 """Helpers for running lit tests in bazel"""
 
 load("@rules_python//python/private:py_test_rule.bzl", upstream_py_test = "py_test")  # buildifier: disable=bzl-visibility
-load("//bazel/internal:config.bzl", "GPU_TEST_ENV", "RUNTIME_SANITIZER_DATA", "env_for_available_tools", "get_default_exec_properties", "get_default_test_env", "runtime_sanitizer_env", "validate_gpu_tags")  # buildifier: disable=bzl-visibility
+load("//bazel/internal:config.bzl", "GPU_TEST_ENV", "HAL_DRIVER_PLUGINS_ENV", "RUNTIME_SANITIZER_DATA", "env_for_available_tools", "get_default_exec_properties", "get_default_test_env", "runtime_sanitizer_env", "validate_gpu_tags")  # buildifier: disable=bzl-visibility
 load(":mojo_test_environment.bzl", "mojo_test_environment")  # buildifier: disable=bzl-visibility
 
 _HEADER_PATH_ADDITIONS = """
@@ -245,11 +245,13 @@ EOF
 
     mojo_test_deps = []
     mojo_test_env = {}
-    compiler_plugin_env = {}
+    plugin_env = {}
     extra_tool_paths = []
     if mojo_deps:
         mojo_test_deps.append(name + "_mojo_deps")
-        compiler_plugin_env = {"MODULAR_COMPILER_PLUGINS": "$(MODULAR_COMPILER_PLUGINS)"}
+        plugin_env = {
+            "MODULAR_COMPILER_PLUGINS": "$(MODULAR_COMPILER_PLUGINS)",
+        } | HAL_DRIVER_PLUGINS_ENV
         mojo_test_env = {
             "MODULAR_MOJO_MAX_COMPILERRT_PATH": "$(COMPILER_RT_PATH)",
             "MODULAR_MOJO_MAX_DRIVER_PATH": "$(MOJO_BINARY_PATH)",
@@ -308,9 +310,9 @@ EOF
             "@llvm-project//llvm:FileCheck",
             "@llvm-project//llvm:not",
         ],
-        # A suite that names its own compiler plugin in `env` overrides the
+        # A suite that names its own plugins in `env` overrides the
         # toolchain's.
-        "env": env_for_available_tools() | default_env | compiler_plugin_env | env | mojo_test_env,
+        "env": env_for_available_tools() | default_env | plugin_env | env | mojo_test_env,
         "env_inherit": env_inherit,
         "size": size,
         "exec_properties": all_exec_properties,

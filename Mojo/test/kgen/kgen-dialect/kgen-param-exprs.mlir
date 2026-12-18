@@ -525,6 +525,22 @@ kgen.generator @datalayout_operators() {
   // CHECK-NEXT: <1>
   kgen.param.constant: scalar<index> = <get_alignof(!kgen.simd<0, f32>, #target)>
 
+  // A scalar bool takes one byte. A bool vector packs one bit per element.
+  // CHECK-NEXT: <1>
+  kgen.param.constant: scalar<index> = <get_sizeof(!kgen.scalar<bool>, #target)>
+  // CHECK-NEXT: <1>
+  kgen.param.constant: scalar<index> = <get_sizeof(!kgen.simd<4, bool>, #target)>
+  // CHECK-NEXT: <1>
+  kgen.param.constant: scalar<index> = <get_sizeof(!kgen.simd<8, bool>, #target)>
+  // CHECK-NEXT: <2>
+  kgen.param.constant: scalar<index> = <get_sizeof(!kgen.simd<16, bool>, #target)>
+  // CHECK-NEXT: <8>
+  kgen.param.constant: scalar<index> = <get_sizeof(!kgen.simd<64, bool>, #target)>
+  // CHECK-NEXT: <1>
+  kgen.param.constant: scalar<index> = <get_alignof(!kgen.simd<8, bool>, #target)>
+  // CHECK-NEXT: <8>
+  kgen.param.constant: scalar<index> = <get_alignof(!kgen.simd<64, bool>, #target)>
+
   hlcf.return
 }
 

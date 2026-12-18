@@ -62,7 +62,7 @@ from max.gpu.primitives.warp import shuffle_idx
 from max.gpu.host import DeviceContext
 from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.sync import barrier
-from shmem.ep_comm import BLOCK_SCOPE
+from max.gpu.sync import BLOCK_SCOPE
 
 from kv_cache.context_parallel import CPRankPtr
 

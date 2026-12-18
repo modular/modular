@@ -5,7 +5,7 @@ package(default_visibility = ["//visibility:public"])
 
 mojo_toolchain(
     name = "example_toolchain_impl",
-    compiler_plugin = "//plugins/example/KGEN:mojo-compiler-plugin",
+    compiler_plugin = "//plugins/example/Mojo:mojo-compiler-plugin",
     # The `name@` prefix of MODULAR_DRIVER_PLUGINS. The HAL DeviceContext
     # matches it against the requested API, so it must equal `GPUInfo.api`.
     driver_plugins = {

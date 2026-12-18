@@ -16,8 +16,11 @@
 Writes accumulated results from TMEM → Registers → SMEM → GMEM (via TMA).
 
 Usage:
-    var writer = TileWriter[config=..., ...](Pointer(to=c_tma_op))
-    writer.write(smem.c_tiles(), stage, coord, shape, elect)
+
+```mojo
+var writer = TileWriter[config=..., ...](Pointer(to=c_tma_op))
+writer.write(smem.c_tiles(), stage, coord, shape, elect)
+```
 """
 
 from std.collections import Array

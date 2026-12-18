@@ -15,8 +15,8 @@
 import extensibility
 from extensibility import ElementwiseUnaryOp
 from nn.activations import silu
-from qaic_std import hvx_math
-from qaic_std.target import HVX_VECTOR_SIZE
+from qaic_max import hvx_math
+from qaic_max.target import HVX_VECTOR_SIZE
 from std.sys import size_of
 
 from ._device import DRAGONFLY

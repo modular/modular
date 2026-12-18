@@ -60,7 +60,7 @@ from layout.layout import (
 
 from nn.attention.mha_mask import MHAMask
 from nn.attention.mha_operand import MHAOperand
-from nn.attention.gpu.nvidia.common import ImmutTileTensor1D
+from nn.attention.mha_utils import ImmutTileTensor1D
 
 comptime BN = 16  # KV keys per producer tile step
 comptime NEG_INF = Float32(-3.0e38)

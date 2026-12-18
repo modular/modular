@@ -10,5 +10,5 @@ Some files are not covered by the MAX License. They carry their own notice
 and are listed, with their licenses, in packaging/NOTICE. In particular, the
 qaic_sdk/ directory holds declarations reproduced from the Qualcomm Cloud AI
 SDK, which remain under Qualcomm's terms, and
-qaic_plugin/mojo/qaic_std/_qhmath/ holds code derived from Qualcomm's QHLHub
+qaic_plugin/mojo/qaic_max/_qhmath/ holds code derived from Qualcomm's QHLHub
 under the BSD-3-Clause-Clear license.

@@ -395,7 +395,7 @@ def main() raises:
         ]([257], [901], "prefill+global+long_prefix", ctx)
 
         # TODO: Investigate MI355
-        comptime if ctx.default_device_info == B200:
+        comptime if ctx.default_device_info == B200.gpu_info():
             execute_rel_logits_flash_attention_test[
                 window=512,
                 num_q_heads=32,
@@ -454,7 +454,7 @@ def main() raises:
 
         # Blackwell consumer (GB10) takes the FA2 route, which seeds the
         # per-token sink in its own prefill and decode kernels.
-        comptime if ctx.default_device_info == B200 or (
+        comptime if ctx.default_device_info == B200.gpu_info() or (
             ctx.default_device_info.compute >= 12.0
             and ctx.default_device_info.compute < 13.0
         ):

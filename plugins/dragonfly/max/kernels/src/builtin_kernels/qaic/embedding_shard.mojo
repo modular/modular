@@ -24,6 +24,9 @@ launches' weights out of the cores' address windows, and remapping it costs
 far more than the lookup. The launch defers its mapping instead: for a few
 tokens, as in decode, the core a token falls to maps just that token's row;
 for more, each core maps the shard once.
+
+`vocab_shard_lookup`, the custom op `max.nn.VocabParallelEmbedding` stages
+on a device that registers it, runs the same kernel with a scale of 1.
 """
 
 import extensibility
@@ -39,17 +42,17 @@ from qaic_max.host.qaic import (
     qaic_launch,
 )
 
-from qaic_std.qshim import qshim_mmap, qshim_unmap
-from qaic_std.sync import sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.qshim import qshim_mmap, qshim_unmap
+from qaic_max.sync import sync_hvx_threads
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
     num_hvx_threads,
+    NPU_ALL_THREADS,
 )
-from qaic_max.target import NPU_ALL_THREADS
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 from std.memory import bitcast
 from std.os import abort
 from std.sys import size_of
@@ -95,6 +98,19 @@ def _map(
 
 
 @always_inline
+def _shard_row(token: Int64, vocab_start: Int, shard_rows: Int) -> Int:
+    """Returns the token's row in the shard, or -1 for a token outside it.
+
+    The bounds are checked on the int64 token. A device `Int` is 32-bit, so
+    a token narrowed first can land on a row of the shard it is not in.
+    """
+    var first = Int64(vocab_start)
+    if token < first or token >= first + Int64(shard_rows):
+        return -1
+    return Int(token - first)
+
+
+@always_inline
 def _rows_one_by_one(
     output: Pointer[Float16, MutUnsafeAnyOrigin],
     tokens: Pointer[Int64, MutUnsafeAnyOrigin],
@@ -112,8 +128,8 @@ def _rows_one_by_one(
     var row_bytes = hidden * size_of[Float16]()
     for i in range(core, n_tokens, cores):
         var dst = output.unsafe_offset(i * hidden)
-        var local = Int(tokens[i]) - vocab_start
-        if local < 0 or local >= shard_rows:
+        var local = _shard_row(tokens[i], vocab_start, shard_rows)
+        if local < 0:
             _zero_row(dst, hidden, 0, _VEC)
             continue
         var start = local * row_bytes
@@ -223,8 +239,8 @@ def scaled_embedding_shard_kernel(
     var mapped = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(slot[0]))
     for i in range(core, n_tokens, cores):
         var dst = output.unsafe_offset(i * hidden)
-        var local = Int(tokens[i]) - vocab_start
-        if local < 0 or local >= shard_rows:
+        var local = _shard_row(tokens[i], vocab_start, shard_rows)
+        if local < 0:
             _zero_row(dst, hidden, thread_id * _VEC, _THREADS * _VEC)
         else:
             _scale_row(
@@ -244,9 +260,9 @@ def scaled_embedding_shard_kernel(
 
 def scaled_embedding_shard_launch(
     ctx: DeviceContext,
-    output: Pointer[Float16, MutUnsafeAnyOrigin],
-    tokens: Pointer[Int64, MutUnsafeAnyOrigin],
-    table: Pointer[Float16, MutUnsafeAnyOrigin],
+    output: MutPointer[Float16, _],
+    tokens: ImmPointer[Int64, _],
+    table: ImmPointer[Float16, _],
     n_tokens: Int,
     vocab_start: Int,
     shard_rows: Int,
@@ -262,9 +278,30 @@ def scaled_embedding_shard_launch(
             "dragonfly.scaled_embedding_shard: hidden must be a multiple of "
             + String(_VEC)
         )
-    var ob = qaic_get_jit_buffer(ctx, output.unsafe_bitcast[NoneType]())
-    var tb = qaic_get_jit_buffer(ctx, tokens.unsafe_bitcast[NoneType]())
-    var wb = qaic_get_jit_buffer(ctx, table.unsafe_bitcast[NoneType]())
+    # The kernel takes the start as a device `Int`, which is 32-bit.
+    if vocab_start < -(1 << 31) or vocab_start >= 1 << 31:
+        raise Error(
+            t"dragonfly.scaled_embedding_shard: vocab_start {vocab_start} is"
+            t" outside the device's 32-bit Int"
+        )
+    # SAFETY: The pointers name device buffers, and the host never reads or
+    # writes through them. `qaic_get_jit_buffer` only finds the buffer each
+    # one is in, and it takes a mutable pointer of any origin for that.
+    var ob = qaic_get_jit_buffer(
+        ctx, output.unsafe_bitcast[NoneType]().as_unsafe_any_origin()
+    )
+    var tb = qaic_get_jit_buffer(
+        ctx,
+        tokens.unsafe_bitcast[NoneType]()
+        .unsafe_mut_cast[True]()
+        .as_unsafe_any_origin(),
+    )
+    var wb = qaic_get_jit_buffer(
+        ctx,
+        table.unsafe_bitcast[NoneType]()
+        .unsafe_mut_cast[True]()
+        .as_unsafe_any_origin(),
+    )
     var row_bytes = hidden * size_of[Float16]()
     # Byte offsets into the shard are device `Int`s, which are 32-bit.
     if shard_rows * row_bytes >= 1 << 31:
@@ -360,22 +397,75 @@ struct ScaledEmbeddingShard:
                 "dragonfly.scaled_embedding_shard: output and table widths"
                 " differ"
             )
+        # SAFETY: The operands outlive the launch, which only names the device
+        # buffers these pointers are in.
         scaled_embedding_shard_launch(
             ctx,
-            output.to_tile_tensor[DType.float16]()
-            .as_unsafe_any_origin()
-            .unsafe_ptr(),
-            tokens.to_tile_tensor[DType.int64]()
-            .as_unsafe_any_origin()
-            .unsafe_ptr()
-            .unsafe_mut_cast[True](),
-            table.to_tile_tensor[DType.float16]()
-            .as_unsafe_any_origin()
-            .unsafe_ptr()
-            .unsafe_mut_cast[True](),
+            output.to_tile_tensor[DType.float16]().unsafe_ptr(),
+            tokens.to_tile_tensor[DType.int64]().unsafe_ptr(),
+            table.to_tile_tensor[DType.float16]().unsafe_ptr(),
             Int(tokens.shape()[0].value()),
             vocab_start,
             Int(table.shape()[0].value()),
             Int(table.shape()[1].value()),
             bitcast[DType.float16](UInt16(scale_bits)).cast[DType.float32](),
+        )
+
+
+@extensibility.register("vocab_shard_lookup", DRAGONFLY)
+struct VocabShardLookup:
+    """`output[i] = weight[indices[i] - vocab_start]` for an index in
+    `[vocab_start, vocab_end)`, zeros otherwise.
+
+    Runs the kernel of `dragonfly.scaled_embedding_shard` with a scale of 1,
+    which leaves a float16 row as it is. So it takes what that kernel takes:
+    float16 weights, int64 indices, and a row width that is a multiple of the
+    HVX vector. `ops.vocab_shard_lookup` selects a kernel by name and device
+    only, so another signature fails to compile instead of using a gather.
+    """
+
+    @staticmethod
+    def execute[
+        _trace_name: StaticString,
+        vocab_start: Int,
+        vocab_end: Int,
+    ](
+        output: Some[Output & Tensor],
+        weight: Some[Input & Tensor],
+        indices: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(weight), TileTensorable)
+        comptime assert conforms_to(type_of(indices), TileTensorable)
+        comptime assert (
+            type_of(weight).dtype == DType.float16
+            and type_of(output).dtype == DType.float16
+        ), "vocab_shard_lookup on dragonfly: float16 only"
+        comptime assert (
+            type_of(indices).dtype == DType.int64
+        ), "vocab_shard_lookup on dragonfly: int64 indices only"
+        comptime assert type_of(weight).rank == 2
+        comptime assert type_of(output).rank == type_of(indices).rank + 1
+        var rows = Int(weight.shape()[0].value())
+        comptime span = vocab_end - vocab_start
+        # `ops.vocab_shard_lookup` checks the row count only when it is static,
+        # so a symbolic one is first known here.
+        if rows != span:
+            raise Error(
+                t"vocab_shard_lookup: the weight has {rows} rows, but "
+                t"[vocab_start, vocab_end) spans {span}"
+            )
+        # SAFETY: The operands outlive the launch, which only names the device
+        # buffers these pointers are in.
+        scaled_embedding_shard_launch(
+            ctx,
+            output.to_tile_tensor[DType.float16]().unsafe_ptr(),
+            indices.to_tile_tensor[DType.int64]().unsafe_ptr(),
+            weight.to_tile_tensor[DType.float16]().unsafe_ptr(),
+            Int(indices.shape().product()),
+            vocab_start,
+            rows,
+            Int(weight.shape()[1].value()),
+            1.0,
         )

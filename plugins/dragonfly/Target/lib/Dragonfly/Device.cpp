@@ -32,8 +32,10 @@ DriverResult<M_driver_device_t> M_driver_device::create(M_driver_driver &drv,
     return tl::unexpected(M_DRIVER_STATUS_BAD_DEVICE);
 
   uint8_t nspTotal = devInfo.devData.resourceInfo.nspTotal;
+  uint32_t hwVersion = devInfo.devData.hwVersion;
   return new M_driver_device(drv, static_cast<int>(deviceId), *qidOr, nspTotal,
-                             qaicArchName(devInfo.devData.hwVersion, nspTotal));
+                             qaicArchName(hwVersion, nspTotal),
+                             qaicSupportsHsv39(hwVersion));
 }
 
 M_driver_status_t M_driver_device::property(const char *propertyName,

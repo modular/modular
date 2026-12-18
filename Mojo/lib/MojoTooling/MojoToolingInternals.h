@@ -17,6 +17,8 @@
 #include "Mojo/MojoParser/SharedState.h"
 #include "Mojo/MojoTooling/ParserDriver.h"
 
+#include <filesystem>
+
 namespace M::KGEN::LIT {
 class ASTDecl;
 class DeclResolver;
@@ -36,6 +38,12 @@ void resolveForLSP(KGEN::LIT::DeclResolver &resolver, KGEN::LIT::ASTDecl &decl);
 /// children of a container, this step covers transitive dependencies that were
 /// pulled in during resolution.
 void resolveSignaturesForLSP(KGEN::LIT::DeclResolver &resolver);
+
+/// Return the package name to use for the given outermost Mojo source package
+/// directory. A directory's whole name is the package name: any periods in it
+/// belong to the name itself (importable via an escaped identifier), not an
+/// extension.
+std::string getNameForSourcePackage(const std::filesystem::path &path);
 
 } // namespace M
 

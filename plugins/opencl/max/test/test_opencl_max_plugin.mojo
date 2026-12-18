@@ -20,27 +20,27 @@ from max._plugin import MaxPluginForTarget
 from max._plugin._overlay import TARGETS
 from max._plugin.opencl import OpenCLMaxPluginHooks
 from max._plugin.opencl.targets import (
-    _bmg_g21_target,
-    _intel_cpu_target,
-    _pocl_cpu_target,
+    INTEL_ARC_B580,
+    INTEL_CPU,
+    POCL_CPU,
 )
 
 
 def test_targets_select_opencl_max_plugin() raises:
-    comptime bmg = _bmg_g21_target
+    comptime bmg = INTEL_ARC_B580
     comptime assert MaxPluginForTarget[bmg] == OpenCLMaxPluginHooks[bmg]
-    comptime pocl = _pocl_cpu_target
+    comptime pocl = POCL_CPU
     comptime assert MaxPluginForTarget[pocl] == OpenCLMaxPluginHooks[pocl]
-    comptime intel_cpu = _intel_cpu_target
+    comptime intel_cpu = INTEL_CPU
     comptime assert (
         MaxPluginForTarget[intel_cpu] == OpenCLMaxPluginHooks[intel_cpu]
     )
 
 
 def test_warp_size_per_target() raises:
-    assert_equal(OpenCLMaxPluginHooks[_bmg_g21_target].warp_size, 32)
-    assert_equal(OpenCLMaxPluginHooks[_pocl_cpu_target].warp_size, 1)
-    assert_equal(OpenCLMaxPluginHooks[_intel_cpu_target].warp_size, 16)
+    assert_equal(OpenCLMaxPluginHooks[INTEL_ARC_B580].warp_size, 32)
+    assert_equal(OpenCLMaxPluginHooks[POCL_CPU].warp_size, 1)
+    assert_equal(OpenCLMaxPluginHooks[INTEL_CPU].warp_size, 16)
 
 
 def test_warp_size_of_built_target() raises:

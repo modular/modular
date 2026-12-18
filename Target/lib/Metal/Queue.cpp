@@ -36,6 +36,7 @@ M_driver_queue::create(M_driver_context_t context) {
       NS::TransferPtr(context->device->mDevice->newCommandQueue());
   if (!commandQueue)
     return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
+  context->attachResidency(commandQueue.get());
 
   NS::SharedPtr<MTL::Fence> orderFence =
       NS::TransferPtr(context->device->mDevice->newFence());
@@ -61,10 +62,12 @@ M_driver_queue::create(M_driver_context_t context) {
       /*mCommitSeq=*/0, /*mDrainedSeq=*/0, /*mMutex=*/{}, timeline};
   if (!queue)
     return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
+  context->registerQueue(queue);
   return queue;
 }
 
 M_driver_status_t M_driver_queue::destroy(M_driver_queue_t queue) {
+  queue->context->unregisterQueue(queue);
   delete queue;
   return M_DRIVER_STATUS_SUCCESS;
 }
@@ -99,6 +102,7 @@ bool M_driver_queue::allDonatedWaitsCarried() const {
 void M_driver_queue::commitWithTimeline(MTL::CommandBuffer *cb) {
   cb->encodeSignalEvent(mTimeline.get(), ++mTimelineSeq);
   cb->commit();
+  mLastCommitted = NS::RetainPtr(cb);
   // Every caller encodes all pending waits into cb first.
   for (DonatedWait &wait : mDonatedWaits)
     wait.carried = true;
@@ -263,6 +267,7 @@ M_driver_status_t M_driver_queue::enqueueBlit(MTL::Buffer *dst,
   if (encoder == nullptr)
     return context->device->driver->status.create(
         "Failed to create blit command encoder");
+  encoder->waitForFence(mOrderingFence.get());
   encoder->copyFromBuffer(src, srcOffset, dst, dstOffset, size);
   encoder->updateFence(mOrderingFence.get());
   encoder->endEncoding();
@@ -427,6 +432,7 @@ M_driver_status_t M_driver_queue::fillMemory(M_driver_memory_t dst,
     if (encoder == nullptr)
       return context->device->driver->status.create(
           "Failed to create blit encoder for fill");
+    encoder->waitForFence(mOrderingFence.get());
     encoder->fillBuffer(dst->mBuffer, NS::Range(dstOffset, size), fillByte);
     encoder->updateFence(mOrderingFence.get());
     encoder->endEncoding();
@@ -435,6 +441,7 @@ M_driver_status_t M_driver_queue::fillMemory(M_driver_memory_t dst,
     if (encoder == nullptr)
       return context->device->driver->status.create(
           "Failed to create compute encoder for fill");
+    encoder->waitForFence(mOrderingFence.get());
     encodePatternFill(encoder, pipeline, dst->mBuffer, dstOffset, size, value,
                       valueSize);
     encoder->updateFence(mOrderingFence.get());
@@ -473,7 +480,7 @@ M_driver_queue::execute(M_driver_function_t function,
     if (argSizes[i] == 0)
       return context->device->driver->status.create(
           "Unknown argument size at index " + std::to_string(i));
-    if (argSizes[i] >= maxBufferLength)
+    if (argSizes[i] > maxBufferLength)
       return context->device->driver->status.create(
           "Failed to allocate MTL Buffer of a size " +
           std::to_string(argSizes[i]) + " bytes which is larger than allowed " +
@@ -533,6 +540,7 @@ M_driver_queue::execute(M_driver_function_t function,
   if (encoder == nullptr)
     return context->device->driver->status.create(
         "Failed to create compute command encoder");
+  encoder->waitForFence(mOrderingFence.get());
   encoder->setComputePipelineState(function->pipelineState.get());
 
   for (uint32_t i = 0; i < function->argumentCount; ++i) {
@@ -542,9 +550,9 @@ M_driver_queue::execute(M_driver_function_t function,
       encoder->setBytes(args[i], argSizes[i], i);
   }
 
-  // Set resources that might be used by the kernel
-  // FIXME: only set resources that are used by the kernel
-  context->useAllBuffers(encoder);
+  // Kernels reach buffers through raw GPU addresses, so the residency set
+  // must hold every live buffer when this command buffer is scheduled.
+  context->reapRetired();
 
   // Bind dynamic threadgroup (shared) memory if the kernel requested it.
   if (sharedMemBytes > 0)
@@ -563,7 +571,13 @@ M_driver_queue::execute(M_driver_function_t function,
   return M_DRIVER_STATUS_SUCCESS;
 }
 
-M_driver_status_t M_driver_queue::synchronize() { return drainPriorWork(); }
+M_driver_status_t M_driver_queue::synchronize() {
+  if (M_driver_status_t status = drainPriorWork();
+      status != M_DRIVER_STATUS_SUCCESS)
+    return status;
+  context->reapRetired();
+  return M_DRIVER_STATUS_SUCCESS;
+}
 
 M_driver_status_t M_driver_queue::freeAsync(M_driver_memory_t memory) {
   // A non-owning handle wraps a buffer something else frees.
@@ -587,18 +601,14 @@ M_driver_status_t M_driver_queue::freeAsync(M_driver_memory_t memory) {
   blit->waitForFence(mOrderingFence.get());
   blit->endEncoding();
 
-  // Untracking drops the context's reference, so later launches stop making
-  // the buffer resident; this one keeps it alive until the work queued ahead
-  // of the free, which may still read it, has completed.
-  MTL::Buffer *buffer = memory->mBuffer;
-  buffer->retain();
-  cmdBuffer->addCompletedHandler(^(MTL::CommandBuffer *) {
-    buffer->release();
-  });
-  M_driver_status_t status = context->free(memory);
+  // The blit waits for the work queued ahead of the free, which may still use
+  // the buffer, so the buffer stays alive and resident until it completes.
+  context->retireBuffer(memory->mBuffer->contents(),
+                        {{mRetireList, NS::RetainPtr(cmdBuffer)}});
+  delete memory;
   commitWithTimeline(cmdBuffer);
   mCommitSeq += 1;
-  return status;
+  return M_DRIVER_STATUS_SUCCESS;
 }
 
 M_driver_status_t M_driver_queue::recordEvent(M_driver_event_t event) {
@@ -712,6 +722,38 @@ M_driver_queue::waitFlag(M_driver_flag_t flag, uint64_t value,
   wait.sharedView = event.get();
   wait.value = value;
   mDonatedWaits.push_back(std::move(wait));
+  mCommitSeq += 1;
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
+M_driver_status_t M_driver_queue::signalFlag(M_driver_flag_t flag,
+                                             uint64_t value) {
+  // The command buffer retains the event, so a later reset or destroy cannot
+  // free it. A reset after this call leaves the signal on the old event.
+  NS::SharedPtr<MTL::SharedEvent> event = flag->currentEvent();
+  if (value < event->signaledValue())
+    return M_DRIVER_STATUS_INVALID_ARG;
+
+  NS::SharedPtr<NS::AutoreleasePool> autoreleasePool =
+      NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+
+  std::lock_guard<std::mutex> lock(mMutex);
+
+  MTL::CommandBuffer *cmdBuffer = mCommandQueue->commandBuffer();
+  if (cmdBuffer == nullptr)
+    return context->device->driver->status.create(
+        "Failed to create command buffer for queue_signal_flag");
+
+  // Donated waits + the fence wait gather everything committed before us.
+  encodeDonatedWaits(cmdBuffer);
+  MTL::BlitCommandEncoder *blit = cmdBuffer->blitCommandEncoder();
+  if (blit == nullptr)
+    return context->device->driver->status.create(
+        "Failed to create blit encoder for queue_signal_flag");
+  blit->waitForFence(mOrderingFence.get());
+  blit->endEncoding();
+  cmdBuffer->encodeSignalEvent(event.get(), value);
+  commitWithTimeline(cmdBuffer);
   mCommitSeq += 1;
   return M_DRIVER_STATUS_SUCCESS;
 }
@@ -838,6 +880,14 @@ M_driver_queue_wait_flag(M_driver_queue_t queue, M_driver_flag_t flag,
   if (condition == 0 || (condition & (condition - 1)) != 0)
     return M_DRIVER_STATUS_INVALID_ARG;
   return queue->waitFlag(flag, value, condition);
+}
+
+M_driver_status_t M_driver_queue_signal_flag(M_driver_queue_t queue,
+                                             M_driver_flag_t flag,
+                                             uint64_t value) {
+  if (M_driver_status_t status = checkArgs(queue, flag))
+    return status;
+  return queue->signalFlag(flag, value);
 }
 
 M_driver_status_t M_driver_queue_synchronize(M_driver_queue_t queue) {

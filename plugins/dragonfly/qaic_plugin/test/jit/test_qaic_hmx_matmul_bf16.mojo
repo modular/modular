@@ -42,7 +42,7 @@ from qaic_max.host.qaic import (
     qaic_release_jit_buffer,
     qaic_release_jit_function,
 )
-from qaic_std.target import is_aic200
+from qaic_max.target import is_aic200
 
 # One BF16 rounding is at most 2^-8 relative; the rest covers the
 # accumulation order, which differs between HMX and the CPU reference.

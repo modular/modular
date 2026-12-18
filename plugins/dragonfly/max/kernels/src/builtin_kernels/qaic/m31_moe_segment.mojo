@@ -40,15 +40,16 @@ from std.math import exp, min
 from std.sys import simd_width_of
 
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.sync import sync_hvx_threads
-from qaic_std.target import npu_core_idx, npu_num_cores, npu_thread_idx
+from qaic_max.sync import sync_hvx_threads
+from qaic_max.target import npu_core_idx, npu_num_cores, npu_thread_idx
 
-from .gemv_mxfp6 import MXFP6_GEMV_WIN_CHUNKS, _NUM_COMPUTE_THREADS
-from .gemv_mxfp6 import gemv_mxfp6_kernel
-from .grouped_matmul_ragged.grouped_gemv_mxfp4 import (
-    GROUPED_GEMV_SMALL_ROWS_MAX,
+from .gemv_mxfp6 import (
+    MXFP6_GEMV_WIN_CHUNKS,
+    _NUM_COMPUTE_THREADS,
+    gemv_mxfp6_kernel,
 )
 from .grouped_matmul_ragged.grouped_gemv_mxfp4 import (
+    GROUPED_GEMV_SMALL_ROWS_MAX,
     grouped_gemv_mxfp4_applies,
     grouped_gemv_mxfp4_kernel,
 )

@@ -15,6 +15,7 @@
 #include "Driver.h"
 #include "HAL/M_driver_common.h"
 #include "HAL/M_driver_device.h"
+#include "HAL/M_driver_peer.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 #include <cstring>
@@ -116,6 +117,27 @@ M_driver_status_t M_driver_device::canAccessPeer(const M_driver_device &peer,
   return M_DRIVER_STATUS_SUCCESS;
 }
 
+M_driver_status_t M_driver_device::peerProperty(const M_driver_device &peer,
+                                                llvm::StringRef name,
+                                                int64_t *value) {
+  if (deviceId == peer.deviceId)
+    return M_DRIVER_STATUS_INVALID_ARG;
+  hipDeviceP2PAttr attribute;
+  if (name == M_DRIVER_PEER_PROPERTY_ACCESS)
+    attribute = hipDevP2PAttrAccessSupported;
+  else if (name == M_DRIVER_PEER_PROPERTY_NATIVE_ATOMICS)
+    attribute = hipDevP2PAttrNativeAtomicSupported;
+  else
+    return M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME;
+  int result = 0;
+  if (hipError_t r = driver.hip().hipDeviceGetP2PAttribute(
+          &result, attribute, deviceId, peer.deviceId);
+      r != hipSuccess)
+    return hipErrorStatus(&driver, r, "hipDeviceGetP2PAttribute");
+  *value = result;
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
 // CUDA `CUdevice_attribute` enum values used by callers. We translate them
 // into HIP's `hipDeviceAttribute_t` since the two enums have different
 // numeric layouts. Extend as new attributes are needed by real callers.
@@ -133,6 +155,12 @@ static hipDeviceAttribute_t cudaToHipAttribute(int32_t cudaAttr) {
     return hipDeviceAttributeMaxSharedMemoryPerBlock;
   case 16: // CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT
     return hipDeviceAttributeMultiprocessorCount;
+  case 33: // CU_DEVICE_ATTRIBUTE_PCI_BUS_ID
+    return hipDeviceAttributePciBusId;
+  case 34: // CU_DEVICE_ATTRIBUTE_PCI_DEVICE_ID
+    return hipDeviceAttributePciDeviceId;
+  case 50: // CU_DEVICE_ATTRIBUTE_PCI_DOMAIN_ID
+    return hipDeviceAttributePciDomainID;
   case 75: // CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR
     return hipDeviceAttributeComputeCapabilityMajor;
   case 76: // CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR

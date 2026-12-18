@@ -24,8 +24,8 @@
 
 from qaic_max import DeviceContext  # extend DeviceContext
 
-from qaic_std.target import npu_thread_idx
-from qaic_std.sync import sync_hvx_threads
+from qaic_max.target import npu_thread_idx
+from qaic_max.sync import sync_hvx_threads
 
 
 @inline(.never)

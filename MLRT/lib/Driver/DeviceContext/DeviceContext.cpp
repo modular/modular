@@ -1752,7 +1752,8 @@ DeviceContext::createHostBuffer(size_t byteSize) {
 }
 
 MODULAR_CXX_EXPORT ErrorOr<DeviceBufferRef>
-DeviceContext::wrapHostMemory(void *ptr, size_t byteSize) {
+DeviceContext::wrapHostMemory(void *ptr, size_t byteSize,
+                              HostRegisterFlags flags) {
   if (ptr == nullptr)
     RETURN_ERROR("wrapHostMemory: pointer is null");
   // Unlike `memAlloc`, not a no-op: a zero length means a miscomputed range.
@@ -1760,7 +1761,7 @@ DeviceContext::wrapHostMemory(void *ptr, size_t byteSize) {
     RETURN_ERROR("wrapHostMemory: byteSize is zero");
 
   void *devPtr = nullptr;
-  RETURN_IF_ERROR(memWrap(&devPtr, ptr, byteSize));
+  RETURN_IF_ERROR(memWrap(&devPtr, ptr, byteSize, flags));
   // `isHost` stays true: the deferred release and `recordUsedOnContext`
   // ordering both key off it. Only the address differs.
   return DeviceBufferRef::take(

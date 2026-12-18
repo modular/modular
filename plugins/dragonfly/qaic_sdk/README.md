@@ -17,7 +17,7 @@ This directory has two parts:
 - `qaic_sdk/`: the `qaic_sdk` Mojo package, built by the `:qaic_sdk` target.
   It depends only on the Mojo standard library. `qaic_sdk.host` holds the
   runtime declarations that `qaic_max` uses, and `qaic_sdk.device` holds the
-  device declarations and code that `qaic_std` and the QAIC kernels use.
+  device declarations and code that `qaic_max` and the QAIC kernels use.
 
 | File                                        | Source headers                                                   |
 |---------------------------------------------|------------------------------------------------------------------|

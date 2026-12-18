@@ -1,0 +1,32 @@
+[package]
+name = "formatspec"
+edition.workspace = true
+version.workspace = true
+license-file = "../../../Licenses/MAX_LICENSE"
+publish.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[features]
+# Off by default: the real xgrammar backend needs a C++ toolchain and the vendored
+# source, which a plain `cargo test` has neither of. Bazel enables it.
+xgrammar-e2e = ["formatspec-xgrammar/xgrammar-ffi"]
+
+[dependencies]
+formatspec-wire = { path = "../formatspec-wire" }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["arbitrary_precision", "preserve_order", "raw_value"] }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# Dev-only, so the orchestrator half still depends on nothing but the wire.
+formatspec-engine = { path = "../formatspec-engine" }
+formatspec-xgrammar = { path = "../formatspec-xgrammar" }

@@ -26,6 +26,8 @@ struct M_driver_device {
   int32_t coreCount;
   // From `qaicArchName`; null for an unrecognized part.
   const char *arch;
+  // Whether a DDR buffer can be mapped as HSV39.
+  bool supportsHsv39;
 
   [[nodiscard]] static DriverResult<M_driver_device_t>
   create(M_driver_driver &drv, int64_t deviceId);
@@ -33,9 +35,10 @@ struct M_driver_device {
   static M_driver_status_t destroy(M_driver_device_t device);
 
   explicit M_driver_device(M_driver_driver &driver, int deviceId, QID qid,
-                           int32_t coreCount, const char *arch)
+                           int32_t coreCount, const char *arch,
+                           bool supportsHsv39)
       : driver(driver), deviceId(deviceId), qid(qid), coreCount(coreCount),
-        arch(arch) {}
+        arch(arch), supportsHsv39(supportsHsv39) {}
 
   int id() const { return deviceId; }
   QID qaicId() const { return qid; }

@@ -53,14 +53,14 @@ from qaic_max.host.qaic import (
 )
 
 from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES, read_cycle_counter
-from qaic_std.qshim import qshim_mmap, qshim_unmap
-from qaic_std.target import (
+from qaic_max.qshim import qshim_mmap, qshim_unmap
+from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
     npu_core_idx,
     npu_get_buffer,
+    compile_info_npu,
 )
-from qaic_max.target import compile_info_npu
 
 comptime BUF_BYTES: Int = 1 << 30
 comptime PAGE: Int = 1 << 16

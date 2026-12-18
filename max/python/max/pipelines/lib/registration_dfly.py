@@ -23,6 +23,7 @@ from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.context import TextContext
 from max.pipelines.modeling.config_enums import SupportedEncoding
 from max.pipelines.modeling.types import PipelineTask, PipelineTokenizer
+from max.pipelines.speculative import SpeculativeConfig
 from transformers import PretrainedConfig
 
 from .arch_lookup import SupportedArchitecture
@@ -58,15 +59,19 @@ def dfly_draft_arch(
     name: str,
     drafter: type[Module[..., Any]],
     config: type[ArchConfig],
-    configure: Callable[
-        [ModelLoadContext, Mapping[str, WeightData]], ArchConfig
-    ],
+    configure: Callable[[ModelLoadContext, Mapping[str, WeightData]], object],
+    target_hidden_states: Callable[
+        [SpeculativeConfig, Any], TargetHiddenStates
+    ] = _target_hidden_states,
     weight_rules: Callable[[PretrainedConfig], Sequence[WeightRule]],
     default_encoding: SupportedEncoding,
     supported_encodings: set[SupportedEncoding],
     example_repo_ids: Sequence[str],
     context_type: type[TextContext],
     tokenizer: Callable[..., PipelineTokenizer[Any, Any, Any]],
+    checkpoint_draft_width: (
+        Callable[[SpeculativeConfig, Any, Any], int] | None
+    ) = None,
 ) -> SupportedArchitecture:
     """Builds a DFly2 drafter's architecture entry.
 
@@ -76,6 +81,12 @@ def dfly_draft_arch(
     architecture from the target's either way. The registration is the
     shared machinery; the config class and weight rules are the
     model's.
+
+    ``checkpoint_draft_width`` returns the draft width the checkpoint
+    was trained for, so an omitted ``--num-speculative-tokens`` resolves
+    instead of leaving the pipeline config at ``None``.
+    ``target_hidden_states`` names the target layers the verify captures
+    for the drafter; the default names none.
     """
     return SupportedArchitecture(
         name=name,
@@ -88,7 +99,7 @@ def dfly_draft_arch(
         draft=DraftRegistration(
             method="dfly",
             configure=configure,
-            target_hidden_states=_target_hidden_states,
+            target_hidden_states=target_hidden_states,
         ),
         tokenizer=tokenizer,
         context_type=context_type,
@@ -96,4 +107,5 @@ def dfly_draft_arch(
         weight_rules=weight_rules,
         use_weight_rules=True,
         config=config,
+        checkpoint_draft_width=checkpoint_draft_width,
     )

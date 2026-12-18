@@ -170,7 +170,7 @@ def _check_bodies[
     """Checks the bodies `kernel` holds: only `branch`'s with the whole shape
     static; otherwise every one for a transposed B, and only the two generic
     variants for a row-major B, which never runs a GEMV."""
-    var counts = _bodies(compile_info_npu[kernel, emission_kind="asm"]().asm)
+    var counts = _bodies(compile_info_npu[kernel, emission_kind=.asm]().asm)
     var expected: String
     comptime if static_M >= 0 and static_K >= 0 and static_N >= 0:
         if branch == "gemv":

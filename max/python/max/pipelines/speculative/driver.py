@@ -1109,7 +1109,7 @@ class SequentialDriver(
             else False
         )
         if speculative_config is not None:
-            speculative_config.check_per_row_acceptance()
+            speculative_config.check_acceptance()
             if speculative_config.per_row_verify and not (
                 _reads_verify_lengths(proposer)
             ):
@@ -1841,8 +1841,13 @@ class SequentialDriver(
                 new_token = ops.unsqueeze(all_draft_tokens[0], -1)
 
         # The output order is the one spec_decode_outputs names: scores,
-        # then verify_lengths, then the distributions.
-        outputs: list[TensorValue] = [num_accepted, next_tokens, new_token]
+        # then verify_lengths, then the distributions. Sampled and draft tokens
+        # leave the graph as int32, whatever dtype the sampler drew them in.
+        outputs: list[TensorValue] = [
+            num_accepted,
+            next_tokens.cast(DType.int32),
+            new_token.cast(DType.int32),
+        ]
         if all_draft_scores is not None:
             outputs.append(ops.stack(all_draft_scores, axis=1))
         if verify_lengths is not None:

@@ -17,9 +17,12 @@ in a slot at the top of VTCM; the default build adds nothing."""
 from std.sys import inlined_assembly
 from std.sys.defines import get_defined_bool, get_defined_int
 
-from qaic_std.qshim import qshim_get_base_vtcm_addr, qshim_get_vtcm_size
-from qaic_std.target import npu_core_idx, npu_thread_idx
-from qaic_max.target import NPU_NUM_THREADS
+from qaic_max.qshim import qshim_get_base_vtcm_addr, qshim_get_vtcm_size
+from qaic_max.target import (
+    npu_core_idx,
+    npu_thread_idx,
+    NPU_NUM_THREADS,
+)
 
 from ..utils import (
     DRAGONFLY_NUM_CORES,

@@ -36,29 +36,13 @@ from max.gpu.host import (
 )
 from .qaic import QAicBuf, QAicDevice, QAicStream
 from qaic_sdk.host.qaic_runtime_types import (
-    QAIC_SEM_CHK_EQ,
     QAIC_SEM_CHK_GE,
-    QAIC_SEM_CHK_GT,
-    QAIC_SEM_CHK_LE,
-    QAIC_SEM_CHK_LT,
-    QAIC_SEM_OP_DEC,
     QAIC_SEM_OP_INC,
-    QAIC_SEM_OP_INIT,
     QCCL_DTYPE_BFLOAT16,
     QCCL_DTYPE_FLOAT,
     QCCL_DTYPE_FLOAT16,
-    QCCL_DTYPE_FLOAT64_C,
-    QCCL_DTYPE_FLOAT8_E4M3UZ,
-    QCCL_DTYPE_INT16_Q,
     QCCL_DTYPE_INT32_I,
-    QCCL_DTYPE_INT32_Q,
     QCCL_DTYPE_INT64_I,
-    QCCL_DTYPE_INT8,
-    QCCL_DTYPE_INT8_Q,
-    QCCL_DTYPE_UINT8,
-    QCCL_DTYPE_UINT8_Q,
-    QCCL_REDUCE_OP_INVALID,
-    QCCL_REDUCE_OP_NOP,
     QCCL_REDUCE_OP_SUM,
     QCCL_UNIQUE_ID_BYTES,
     QAicQcclComm,
@@ -69,7 +53,7 @@ from qaic_sdk.host.qaic_runtime_types import (
     QAicSemaphoreWait,
     QAicSemaphoreWaitList,
 )
-from qaic_std._qaic_dynload import _get_qaic_function
+from qaic_max._qaic_dynload import _get_qaic_function
 
 
 # ===-----------------------------------------------------------------------===#

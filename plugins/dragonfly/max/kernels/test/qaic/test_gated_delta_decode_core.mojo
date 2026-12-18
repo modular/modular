@@ -37,7 +37,7 @@ from max.gpu.host import DeviceBuffer, DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import npu_core_idx, npu_thread_idx
+from qaic_max.target import npu_core_idx, npu_thread_idx
 
 from builtin_kernels.qaic.qwen4_exp.hc_site import _x_slot
 from builtin_kernels.qaic.qwen4_exp.vtcm_map import (
@@ -71,7 +71,7 @@ from builtin_kernels.qaic.state_space.decode_core2 import (
     _stage_store_state_cols2,
 )
 from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES, global_barrier
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 comptime KD = 128
 comptime VD = 128

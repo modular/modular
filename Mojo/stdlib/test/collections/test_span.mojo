@@ -276,10 +276,10 @@ def test_fill_multibyte() raises:
         assert_equal(s[i], -1)
 
 
-def test_ref() raises:
+def test_unsafe_ptr() raises:
     var l: Array[Int, 3] = [1, 2, 3]
     var s = Span(l)
-    assert_true(s.as_ref() == Pointer(to=l.ptr()[]))
+    assert_true(s.unsafe_ptr() == Pointer(to=l.ptr()[]))
 
 
 def test_reversed() raises:
@@ -320,6 +320,10 @@ def test_swap_elements() raises:
 
     with assert_raises(contains="index out of bounds"):
         s2.swap_elements(0, 4)
+    with assert_raises(contains="index out of bounds"):
+        s2.swap_elements(0, 3)
+    with assert_raises(contains="index out of bounds"):
+        s2.swap_elements(3, 0)
 
 
 def test_merge() raises:

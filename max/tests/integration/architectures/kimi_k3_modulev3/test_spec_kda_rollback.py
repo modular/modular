@@ -43,11 +43,15 @@ accepted-only reference, proving the bit-identity oracle can fail.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
-from max.driver import Accelerator, accelerator_architecture_name
+from max import functional as F
+from max.driver import Accelerator, Buffer, accelerator_architecture_name
 from max.dtype import DType
-from max.graph import DeviceRef, Dim, TensorValue
+from max.graph import BufferType, DeviceRef, Dim, TensorType, TensorValue
+from max.nn import Module, ModuleList
 from max.nn.kv_cache import (
     RecurrentLeafInputs,
     RecurrentStateInputsPerDevice,
@@ -136,6 +140,24 @@ def _ring_row_shape(
     return ring.row_shape
 
 
+def _weight_tensor(array: np.ndarray, dtype: DType) -> Tensor:
+    """Builds a weight tensor in ``dtype`` without launching a device cast."""
+    if dtype == DType.bfloat16:
+        f32 = array.astype(np.float32)
+        u = f32.view(np.uint32)
+        # Round-to-nearest-even fp32 -> bf16 to match `.cast(DType.bfloat16)`.
+        bits = ((u.astype(np.uint64) + 0x7FFF + ((u >> 16) & 1)) >> 16).astype(
+            np.uint16
+        )
+        nan = np.isnan(f32)
+        bits[nan] = ((u[nan] >> 16) | 0x0040).astype(np.uint16)
+        buf = Buffer.from_dlpack(bits).view(
+            dtype=DType.bfloat16, shape=tuple(int(d) for d in array.shape)
+        )
+        return Tensor(buf, dtype=DType.bfloat16)
+    return Tensor(array, dtype=dtype)
+
+
 def _build_layers(
     mesh: DeviceMesh, dtype: DType = DType.float32, num_heads: int = _HEADS
 ) -> list[KimiK3KDAAttention]:
@@ -174,16 +196,14 @@ def _build_layers(
             "o_proj": _sparse(rng, _HIDDEN, inner, 0.5),
         }
         for name, weight in projections.items():
-            getattr(layer, name).weight = Tensor(
-                weight, dtype=DType.float32
-            ).cast(dtype)
+            getattr(layer, name).weight = _weight_tensor(weight, dtype)
         layer.q_conv1d, layer.k_conv1d, layer.v_conv1d = (
             Tensor(conv.reshape(inner, 1, _CONV_KERNEL), dtype=DType.float32)
             for conv in np.split(conv_weight, 3)
         )
-        layer.o_norm.weight = Tensor(
-            np.ones(_HEAD_DIM, dtype=np.float32), dtype=DType.float32
-        ).cast(dtype)
+        layer.o_norm.weight = _weight_tensor(
+            np.ones(_HEAD_DIM, dtype=np.float32), dtype
+        )
         # One coefficient per head.
         layer.a_log = Tensor(
             (rng.integers(-4, 5, size=num_heads) / 8).astype(np.float32),
@@ -346,15 +366,237 @@ def _decode_steps(
     return steps
 
 
-@pytest.mark.compile_on_gpu(
-    "the verify, fold and conv replay mutate their pools in place"
-)
+class _Tp1VerifyAndRollback(Module[..., Tensor]):
+    """Single-device KDA verify + rollback compiled once for precompile_mefs."""
+
+    def __init__(
+        self,
+        layers: list[KimiK3KDAAttention],
+        *,
+        window: int,
+        chain_hidden: bool = False,
+        input_dtype: DType = DType.float32,
+    ) -> None:
+        super().__init__()
+        self.layers = ModuleList(layers)
+        self._window = window
+        self._chain_hidden = chain_hidden
+        self._input_dtype = input_dtype
+
+    def forward(
+        self,
+        x_window: Tensor,
+        window_offsets: Tensor,
+        conv_pool: Tensor,
+        recurrent_pool: Tensor,
+        ring_pool: Tensor,
+        live_rows_table: Tensor,
+        ring_rows_table: Tensor,
+        live_rows_per_layer: list[Tensor],
+        num_accepted: Tensor,
+    ) -> Tensor:
+        spec_state = KimiK3RecurrentState(list(self.layers))
+        state = [
+            RecurrentStateInputsPerDevice(
+                leaves=(
+                    RecurrentLeafInputs(
+                        pool=conv_pool, live_row_ids=live_rows_table
+                    ),
+                    RecurrentLeafInputs(
+                        pool=recurrent_pool, live_row_ids=live_rows_table
+                    ),
+                    RecurrentLeafInputs(
+                        pool=ring_pool, live_row_ids=ring_rows_table
+                    ),
+                )
+            )
+        ]
+        h = (
+            x_window
+            if self._input_dtype == DType.float32
+            else x_window.cast(self._input_dtype)
+        )
+        with spec_state.capturing(Dim(self._window - 1), state):
+            for position, layer in enumerate(self.layers):
+                out = layer(
+                    h,
+                    conv_pool,
+                    live_rows_per_layer[position],
+                    recurrent_pool,
+                    live_rows_per_layer[position],
+                    window_offsets,
+                )
+                if self._chain_hidden:
+                    h = out
+        spec_state.roll_forward(
+            state,
+            merged_offsets=window_offsets,
+            merged_offsets_per_dev=[window_offsets],
+            num_accepted=num_accepted,
+            signal_buffers=[],
+            device=DeviceRef.GPU(0),
+        )
+        # The rollback spends the capture: a later build that skips
+        # `capturing` must not replay this one's values.
+        assert spec_state.verify_width is None
+        assert not spec_state.captures
+        assert spec_state.num_draft_tokens is None
+        return h.cast(DType.float32) if self._chain_hidden else num_accepted
+
+
+class _Tp1PlainDecodeStep(Module[..., Tensor]):
+    """Single-device plain KDA step (decode or prefill) for precompile_mefs."""
+
+    def __init__(
+        self,
+        layers: list[KimiK3KDAAttention],
+        *,
+        chain_hidden: bool = False,
+        input_dtype: DType = DType.float32,
+    ) -> None:
+        super().__init__()
+        self.layers = ModuleList(layers)
+        self._chain_hidden = chain_hidden
+        self._input_dtype = input_dtype
+
+    def forward(
+        self,
+        x_t: Tensor,
+        step_offsets: Tensor,
+        conv_pool: Tensor,
+        recurrent_pool: Tensor,
+        step_rows_per_layer: list[Tensor],
+    ) -> Tensor:
+        h = (
+            x_t
+            if self._input_dtype == DType.float32
+            else x_t.cast(self._input_dtype)
+        )
+        out = h
+        for position, layer in enumerate(self.layers):
+            out = layer(
+                h,
+                conv_pool,
+                step_rows_per_layer[position],
+                recurrent_pool,
+                step_rows_per_layer[position],
+                step_offsets,
+            )
+            if self._chain_hidden:
+                h = out
+        return h.cast(DType.float32) if self._chain_hidden else out
+
+
+def _compile_tp1_verify_and_rollback(
+    device: Accelerator,
+    mesh: DeviceMesh,
+    window: int,
+    *,
+    num_heads: int = _HEADS,
+    dtype: DType = DType.float32,
+    seq_len: int | None = None,
+    batch: int = _BATCH,
+    chain_hidden: bool = False,
+) -> Callable[..., Tensor]:
+    dev_ref = DeviceRef.from_device(device)
+    conv_dim = 3 * num_heads * _HEAD_DIM
+    total_tokens = batch * window if seq_len is None else seq_len
+    with default_device(device):
+        with F.lazy():
+            module = _Tp1VerifyAndRollback(
+                _build_layers(mesh, dtype=dtype, num_heads=num_heads),
+                window=window,
+                chain_hidden=chain_hidden,
+                input_dtype=dtype,
+            )
+        return module.compile(
+            TensorType(DType.float32, [total_tokens, _HIDDEN], device=dev_ref),
+            TensorType(DType.uint32, [batch + 1], device=dev_ref),
+            BufferType(
+                DType.float32,
+                [_POOL_ROWS, conv_dim, _CONV_KERNEL - 1],
+                device=dev_ref,
+            ),
+            BufferType(
+                DType.float32,
+                [_POOL_ROWS, num_heads, _HEAD_DIM, _HEAD_DIM],
+                device=dev_ref,
+            ),
+            BufferType(
+                DType.float32,
+                [
+                    _RING_ROWS_ALLOC,
+                    num_heads,
+                    *_ring_row_shape(1, num_heads)[1:],
+                ],
+                device=dev_ref,
+            ),
+            TensorType(DType.uint32, [_NUM_LAYERS, batch], device=dev_ref),
+            TensorType(DType.uint32, [_NUM_LAYERS, batch], device=dev_ref),
+            [
+                TensorType(DType.uint32, [batch], device=dev_ref)
+                for _ in range(_NUM_LAYERS)
+            ],
+            TensorType(DType.int64, [batch], device=dev_ref),
+        )
+
+
+def _compile_tp1_plain_decode_step(
+    device: Accelerator,
+    mesh: DeviceMesh,
+    *,
+    num_heads: int = _HEADS,
+    dtype: DType = DType.float32,
+    seq_len: int | None = None,
+    batch: int | None = None,
+    chain_hidden: bool = False,
+) -> Callable[..., Tensor]:
+    dev_ref = DeviceRef.from_device(device)
+    conv_dim = 3 * num_heads * _HEAD_DIM
+    seq_dim: int | Dim = Dim("active") if seq_len is None else seq_len
+    batch_dim: int | Dim = Dim("active") if batch is None else batch
+    offsets_dim: int | Dim = Dim("offsets_len") if batch is None else batch + 1
+    with default_device(device):
+        with F.lazy():
+            module = _Tp1PlainDecodeStep(
+                _build_layers(mesh, dtype=dtype, num_heads=num_heads),
+                chain_hidden=chain_hidden,
+                input_dtype=dtype,
+            )
+        return module.compile(
+            TensorType(DType.float32, [seq_dim, _HIDDEN], device=dev_ref),
+            TensorType(DType.uint32, [offsets_dim], device=dev_ref),
+            BufferType(
+                DType.float32,
+                [_POOL_ROWS, conv_dim, _CONV_KERNEL - 1],
+                device=dev_ref,
+            ),
+            BufferType(
+                DType.float32,
+                [_POOL_ROWS, num_heads, _HEAD_DIM, _HEAD_DIM],
+                device=dev_ref,
+            ),
+            [
+                TensorType(DType.uint32, [batch_dim], device=dev_ref)
+                for _ in range(_NUM_LAYERS)
+            ],
+        )
+
+
 @pytest.mark.parametrize(
     ("num_devices", "window", "accepted"),
     [
         pytest.param(1, _WINDOW, [0, 3, 7, 1], id="tp1_ragged"),
         pytest.param(1, 1, [0] * _BATCH, id="tp1_committed"),
-        pytest.param(2, _WINDOW, [0, 3, 7, 1], id="tp2_ragged"),
+        pytest.param(
+            2,
+            _WINDOW,
+            [0, 3, 7, 1],
+            id="tp2_ragged",
+            marks=pytest.mark.compile_on_gpu(
+                "the verify, fold and conv replay mutate their pools in place"
+            ),
+        ),
     ],
 )
 def test_rollback_lands_the_pools_on_the_accepted_prefix(
@@ -373,6 +615,77 @@ def test_rollback_lands_the_pools_on_the_accepted_prefix(
     mesh = DeviceMesh(
         devices=tuple(devices), mesh_shape=(num_devices,), axis_names=("tp",)
     )
+    if num_devices == 1:
+        device = devices[0]
+        verify_and_rollback = _compile_tp1_verify_and_rollback(
+            device, mesh, window
+        )
+        plain_decode_step = _compile_tp1_plain_decode_step(device, mesh)
+        with default_device(mesh):
+            conv_init, rec_init = _pool_inits()
+            spec_pools = _ArmPools(conv_init, rec_init, mesh, ring=True)
+            ref_pools = _ArmPools(conv_init, rec_init, mesh, ring=False)
+            assert spec_pools.ring is not None
+            x_window = Tensor(x, dtype=DType.float32, device=device)
+            offsets_t = Tensor(
+                window_offsets, dtype=DType.uint32, device=device
+            )
+            num_accepted = Tensor(
+                np.array(accepted, dtype=np.int64),
+                dtype=DType.int64,
+                device=device,
+            )
+            live_rows = [
+                Tensor(live[position], dtype=DType.uint32, device=device)
+                for position in range(_NUM_LAYERS)
+            ]
+            verify_and_rollback(
+                x_window,
+                offsets_t,
+                spec_pools.conv.local_shards[0],
+                spec_pools.recurrent.local_shards[0],
+                spec_pools.ring.local_shards[0],
+                spec_pools.rows[0],
+                spec_pools.ring_rows[0],
+                live_rows,
+                num_accepted,
+            )
+            for t in range(max(keep)):
+                members = [b for b in range(_BATCH) if keep[b] > t]
+                plain_decode_step(
+                    Tensor(
+                        x[[b * window + t for b in members]],
+                        dtype=DType.float32,
+                        device=device,
+                    ),
+                    Tensor(
+                        np.arange(len(members) + 1, dtype=np.uint32),
+                        dtype=DType.uint32,
+                        device=device,
+                    ),
+                    ref_pools.conv.local_shards[0],
+                    ref_pools.recurrent.local_shards[0],
+                    [
+                        Tensor(
+                            live[position, members],
+                            dtype=DType.uint32,
+                            device=device,
+                        )
+                        for position in range(_NUM_LAYERS)
+                    ],
+                )
+        np.testing.assert_array_equal(
+            spec_pools.conv.local_shards[0].to_numpy(),
+            ref_pools.conv.local_shards[0].to_numpy(),
+            err_msg=f"conv pool, device {device}",
+        )
+        np.testing.assert_array_equal(
+            spec_pools.recurrent.local_shards[0].to_numpy(),
+            ref_pools.recurrent.local_shards[0].to_numpy(),
+            err_msg=f"recurrent pool, device {device}",
+        )
+        return
+
     with default_device(mesh):
         layers = _build_layers(mesh)
         # Both arms start from identically-initialized pools.
@@ -571,9 +884,6 @@ def test_mixed_rollback_leaves_the_prompt_row_and_folds_the_decode_rows() -> (
         )
 
 
-@pytest.mark.compile_on_gpu(
-    "the verify, fold and conv replay mutate their pools in place"
-)
 @pytest.mark.skipif(
     not accelerator_architecture_name().startswith("gfx950"),
     reason="a mixed verify's prompt rows run on the gfx950 chunk pipeline",
@@ -607,9 +917,42 @@ def test_mixed_verify_matches_separate_prefill_and_decode(
     live, ring_rows = _row_tables()
     device = Accelerator()
     mesh = DeviceMesh(devices=(device,), mesh_shape=(1,), axis_names=("tp",))
+    decode_members = list(range(1, _BATCH))
+    decode_start = int(offsets_np[1])
+
+    # Compile all three arms before allocating device buffers so
+    # precompile_mefs records every graph on CPU.
+    mixed_verify = _compile_tp1_verify_and_rollback(
+        device,
+        mesh,
+        _WINDOW,
+        num_heads=num_heads,
+        dtype=DType.bfloat16,
+        seq_len=int(offsets_np[-1]),
+        batch=_BATCH,
+        chain_hidden=True,
+    )
+    plain_prefill = _compile_tp1_plain_decode_step(
+        device,
+        mesh,
+        num_heads=num_heads,
+        dtype=DType.bfloat16,
+        seq_len=prompt_real,
+        batch=1,
+        chain_hidden=True,
+    )
+    decode_verify = _compile_tp1_verify_and_rollback(
+        device,
+        mesh,
+        _WINDOW,
+        num_heads=num_heads,
+        dtype=DType.bfloat16,
+        seq_len=int(offsets_np[-1]) - decode_start,
+        batch=len(decode_members),
+        chain_hidden=True,
+    )
 
     with default_device(mesh):
-        layers = _build_layers(mesh, DType.bfloat16, num_heads=num_heads)
         conv_init, rec_init = _pool_inits(num_heads=num_heads)
         mixed_pools = _ArmPools(
             conv_init, rec_init, mesh, ring=True, num_heads=num_heads
@@ -620,104 +963,75 @@ def test_mixed_verify_matches_separate_prefill_and_decode(
         decode_pools = _ArmPools(
             conv_init, rec_init, mesh, ring=True, num_heads=num_heads
         )
+        assert mixed_pools.ring is not None
+        assert decode_pools.ring is not None
 
         # Arm 1: mixed verify + rollback (prompt row 0 + decode rows 1..3).
-        mixed_offsets = Tensor(offsets_np, dtype=DType.uint32).to(device)
-        mixed_x = Tensor(x, dtype=DType.float32).cast(DType.bfloat16)
-        mixed_live_rows = _row_table_tensors(live)
-        with ensure_context():
-            spec_state = KimiK3RecurrentState(layers)
-            state = mixed_pools.state()
-            h_mixed = mixed_x
-            with spec_state.capturing(Dim(drafts), state):
-                for position, layer in enumerate(layers):
-                    h_mixed = layer(
-                        h_mixed,
-                        mixed_pools.conv,
-                        mixed_live_rows[position],
-                        mixed_pools.recurrent,
-                        mixed_live_rows[position],
-                        mixed_offsets,
-                    )
-            spec_state.roll_forward(
-                state,
-                merged_offsets=mixed_offsets,
-                merged_offsets_per_dev=[mixed_offsets],
-                num_accepted=Tensor(
-                    np.array(accepted, dtype=np.int64), dtype=DType.int64
-                ).to(device),
-                signal_buffers=[],
-                device=DeviceRef.GPU(0),
-            )
-        mixed_out = h_mixed.cast(DType.float32).to_numpy()
+        mixed_out = mixed_verify(
+            Tensor(x, dtype=DType.float32, device=device),
+            Tensor(offsets_np, dtype=DType.uint32, device=device),
+            mixed_pools.conv.local_shards[0],
+            mixed_pools.recurrent.local_shards[0],
+            mixed_pools.ring.local_shards[0],
+            mixed_pools.rows[0],
+            mixed_pools.ring_rows[0],
+            [
+                Tensor(live[position], dtype=DType.uint32, device=device)
+                for position in range(_NUM_LAYERS)
+            ],
+            Tensor(
+                np.array(accepted, dtype=np.int64),
+                dtype=DType.int64,
+                device=device,
+            ),
+        ).to_numpy()
 
         # Arm 2: plain prefill reference over row 0's real tokens only.
-        prefill_x = Tensor(x[:prompt_real], dtype=DType.float32).cast(
-            DType.bfloat16
-        )
-        prefill_offsets = Tensor(
-            np.array([0, prompt_real], dtype=np.uint32), dtype=DType.uint32
-        ).to(device)
-        prefill_live_rows = _row_table_tensors(live[:, :1])
-        with ensure_context():
-            h_prefill = prefill_x
-            for position, layer in enumerate(layers):
-                h_prefill = layer(
-                    h_prefill,
-                    prefill_pools.conv,
-                    prefill_live_rows[position],
-                    prefill_pools.recurrent,
-                    prefill_live_rows[position],
-                    prefill_offsets,
-                )
-        prefill_out = h_prefill.cast(DType.float32).to_numpy()
+        prefill_out = plain_prefill(
+            Tensor(x[:prompt_real], dtype=DType.float32, device=device),
+            Tensor(
+                np.array([0, prompt_real], dtype=np.uint32),
+                dtype=DType.uint32,
+                device=device,
+            ),
+            prefill_pools.conv.local_shards[0],
+            prefill_pools.recurrent.local_shards[0],
+            [
+                Tensor(live[position, :1], dtype=DType.uint32, device=device)
+                for position in range(_NUM_LAYERS)
+            ],
+        ).to_numpy()
 
         # Arm 3: decode-only verify + rollback over rows 1..3.
-        decode_members = list(range(1, _BATCH))
-        decode_pools.rows = [
-            Tensor(live[:, decode_members], dtype=DType.uint32).to(device)
-        ]
-        decode_pools.ring_rows = [
-            Tensor(ring_rows[:, decode_members], dtype=DType.uint32).to(device)
-        ]
-        decode_start = int(offsets_np[1])
-        decode_x = Tensor(x[decode_start:], dtype=DType.float32).cast(
-            DType.bfloat16
-        )
-        decode_offsets = Tensor(
-            np.arange(len(decode_members) + 1, dtype=np.uint32)
-            * np.uint32(_WINDOW),
-            dtype=DType.uint32,
-        ).to(device)
-        decode_live_rows = _row_table_tensors(live[:, decode_members])
-        with ensure_context():
-            dec_state = KimiK3RecurrentState(layers)
-            state = decode_pools.state()
-            h_decode = decode_x
-            with dec_state.capturing(Dim(drafts), state):
-                for position, layer in enumerate(layers):
-                    h_decode = layer(
-                        h_decode,
-                        decode_pools.conv,
-                        decode_live_rows[position],
-                        decode_pools.recurrent,
-                        decode_live_rows[position],
-                        decode_offsets,
-                    )
-            dec_state.roll_forward(
-                state,
-                merged_offsets=decode_offsets,
-                merged_offsets_per_dev=[decode_offsets],
-                num_accepted=Tensor(
-                    np.array(
-                        [accepted[b] for b in decode_members], dtype=np.int64
-                    ),
-                    dtype=DType.int64,
-                ).to(device),
-                signal_buffers=[],
-                device=DeviceRef.GPU(0),
-            )
-        decode_out = h_decode.cast(DType.float32).to_numpy()
+        decode_out = decode_verify(
+            Tensor(x[decode_start:], dtype=DType.float32, device=device),
+            Tensor(
+                np.arange(len(decode_members) + 1, dtype=np.uint32)
+                * np.uint32(_WINDOW),
+                dtype=DType.uint32,
+                device=device,
+            ),
+            decode_pools.conv.local_shards[0],
+            decode_pools.recurrent.local_shards[0],
+            decode_pools.ring.local_shards[0],
+            Tensor(live[:, decode_members], dtype=DType.uint32, device=device),
+            Tensor(
+                ring_rows[:, decode_members], dtype=DType.uint32, device=device
+            ),
+            [
+                Tensor(
+                    live[position, decode_members],
+                    dtype=DType.uint32,
+                    device=device,
+                )
+                for position in range(_NUM_LAYERS)
+            ],
+            Tensor(
+                np.array([accepted[b] for b in decode_members], dtype=np.int64),
+                dtype=DType.int64,
+                device=device,
+            ),
+        ).to_numpy()
 
     prompt_rows = live[:, 0]
     decode_rows = live[:, 1:].ravel()
@@ -766,9 +1080,6 @@ def test_mixed_verify_matches_separate_prefill_and_decode(
     )
 
 
-@pytest.mark.compile_on_gpu(
-    "the verify, fold and conv replay mutate their pools in place"
-)
 def test_fold_past_the_accepted_count_diverges() -> None:
     """RED control: one record past the accepted count leaves a trace.
 
@@ -785,40 +1096,34 @@ def test_fold_past_the_accepted_count_diverges() -> None:
     device = Accelerator()
     mesh = DeviceMesh((device,), (1,), ("tp",))
     live, _ = _row_tables()
+    verify_and_rollback = _compile_tp1_verify_and_rollback(device, mesh, window)
     with default_device(mesh):
-        layers = _build_layers(mesh)
         conv_init, rec_init = _pool_inits()
+        offsets = Tensor(window_offsets, dtype=DType.uint32, device=device)
+        x_window = Tensor(x, dtype=DType.float32, device=device)
+        live_rows = [
+            Tensor(live[position], dtype=DType.uint32, device=device)
+            for position in range(_NUM_LAYERS)
+        ]
 
         def run(over_count: list[int]) -> tuple[np.ndarray, np.ndarray]:
             pools = _ArmPools(conv_init, rec_init, mesh, ring=True)
-            spec_state = KimiK3RecurrentState(layers)
-            offsets = Tensor(window_offsets, dtype=DType.uint32).to(device)
-            # Realized before the context opens, like the oracle above.
-            x_window = Tensor(x, dtype=DType.float32)
-            live_rows = _row_table_tensors(live)
-            state = pools.state()
-            with ensure_context():
-                with spec_state.capturing(Dim(num_drafts), state):
-                    for position, layer in enumerate(layers):
-                        layer(
-                            x_window,
-                            pools.conv,
-                            live_rows[position],
-                            pools.recurrent,
-                            live_rows[position],
-                            offsets,
-                        )
-                spec_state.roll_forward(
-                    state,
-                    merged_offsets=offsets,
-                    merged_offsets_per_dev=[offsets],
-                    num_accepted=Tensor(
-                        np.array(over_count, dtype=np.int64),
-                        dtype=DType.int64,
-                    ).to(device),
-                    signal_buffers=[],
-                    device=DeviceRef.GPU(),
-                )
+            assert pools.ring is not None
+            verify_and_rollback(
+                x_window,
+                offsets,
+                pools.conv.local_shards[0],
+                pools.recurrent.local_shards[0],
+                pools.ring.local_shards[0],
+                pools.rows[0],
+                pools.ring_rows[0],
+                live_rows,
+                Tensor(
+                    np.array(over_count, dtype=np.int64),
+                    dtype=DType.int64,
+                    device=device,
+                ),
+            )
             return (
                 pools.conv.local_shards[0].to_numpy(),
                 pools.recurrent.local_shards[0].to_numpy(),
@@ -1035,7 +1340,7 @@ def test_the_ring_role_is_asserted_by_its_shape() -> None:
     )
 
     def pool(shape: tuple[int, ...]) -> Tensor:
-        return Tensor.zeros(shape, dtype=DType.float32)
+        return Tensor(np.zeros(shape, dtype=np.float32), dtype=DType.float32)
 
     state: list[RecurrentStateInputsPerDevice[Tensor, Tensor]] = [
         RecurrentStateInputsPerDevice(
@@ -1064,14 +1369,14 @@ def test_capturing_refuses_a_cache_with_no_ring() -> None:
     """A verify against a ring-less cache fails loudly at bind time."""
     device = Accelerator()
     mesh = DeviceMesh((device,), (1,), ("tp",))
-    with default_device(mesh):
+    with default_device(mesh), F.lazy():
         layers = _build_layers(mesh)
     rows = Tensor(
         np.zeros((_NUM_LAYERS, _BATCH), dtype=np.uint32), dtype=DType.uint32
     )
 
     def pool(shape: tuple[int, ...]) -> Tensor:
-        return Tensor.zeros(shape, dtype=DType.float32)
+        return Tensor(np.zeros(shape, dtype=np.float32), dtype=DType.float32)
 
     state: list[RecurrentStateInputsPerDevice[Tensor, Tensor]] = [
         RecurrentStateInputsPerDevice(
@@ -1102,14 +1407,14 @@ def test_roll_forward_refuses_a_verify_that_captured_nothing() -> None:
     """
     device = Accelerator()
     mesh = DeviceMesh((device,), (1,), ("tp",))
-    with default_device(mesh):
+    with default_device(mesh), F.lazy():
         layers = _build_layers(mesh)
     rows = Tensor(
         np.zeros((_NUM_LAYERS, _BATCH), dtype=np.uint32), dtype=DType.uint32
     )
 
     def pool(shape: tuple[int, ...]) -> Tensor:
-        return Tensor.zeros(shape, dtype=DType.float32)
+        return Tensor(np.zeros(shape, dtype=np.float32), dtype=DType.float32)
 
     state: list[RecurrentStateInputsPerDevice[Tensor, Tensor]] = [
         RecurrentStateInputsPerDevice(

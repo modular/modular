@@ -2,7 +2,7 @@
 
 load("@rules_python//python:defs.bzl", "py_binary")
 load("//bazel:config.bzl", "ALLOW_UNUSED_TAG")
-load("//bazel/internal:config.bzl", "RUNTIME_SANITIZER_DATA", "env_for_available_tools", "runtime_sanitizer_env")  # buildifier: disable=bzl-visibility
+load("//bazel/internal:config.bzl", "HAL_DRIVER_PLUGINS_ENV", "RUNTIME_SANITIZER_DATA", "env_for_available_tools", "runtime_sanitizer_env")  # buildifier: disable=bzl-visibility
 load("//bazel/pip/pydeps:pydeps_test.bzl", "pydeps_test")
 load(":modular_py_library.bzl", "modular_py_library")
 load(":modular_py_venv.bzl", "modular_py_venv")
@@ -94,7 +94,7 @@ def modular_py_binary(
         ],
         srcs = srcs,
         main = main,
-        env = env_for_available_tools() | extra_env | env | {"MODULAR_CANNOT_DEBUG": "1"},
+        env = env_for_available_tools() | extra_env | HAL_DRIVER_PLUGINS_ENV | env | {"MODULAR_CANNOT_DEBUG": "1"},
         toolchains = extra_toolchains + toolchains,
         imports = imports,
         tags = tags,

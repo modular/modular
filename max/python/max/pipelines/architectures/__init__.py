@@ -167,8 +167,8 @@ def register_all_models() -> None:
         ),
         _LazyArch(
             "DFlyHYV4FlashDraftModel",
-            ".dfly_hy_v4_flash",
-            "dfly_hy_v4_flash_draft_arch",
+            ".hy_v4_flash.dfly_arch",
+            "hy_v4_flash_dfly_draft_arch",
         ),
         _LazyArch(
             "DSparkDeepseekV41DraftModel",

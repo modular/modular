@@ -14,6 +14,7 @@
 
 import functools
 import importlib.util
+import itertools
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -34,6 +35,7 @@ from max.graph import (
     ops,
 )
 from max.nn import _graph_ops as kernels
+from max.nn.activation import GatedActivation
 from max.nn.attention_mask import MHAMaskVariant
 from max.nn.kv_cache import PACKED_PAGE_STRIDE
 from max.nn.kv_cache.input_types import MIXED_STEP_SPLIT_SIZE
@@ -1259,6 +1261,199 @@ def test_qaic_mha_no_cache_short_query_matches_builtin_alignment(
     expected = expected.transpose(0, 2, 1, 3).astype(np.float16)
     np.testing.assert_allclose(
         result.to_numpy(), expected, rtol=5e-2, atol=5e-2
+    )
+
+
+def _ragged_attention_reference(
+    q: np.ndarray, k: np.ndarray, v: np.ndarray, offsets: np.ndarray
+) -> np.ndarray:
+    """Unmasked attention within each sequence, in fp32, at a scale of 1."""
+    expected = np.empty(q.shape, dtype=np.float32)
+    for start, end in itertools.pairwise(offsets):
+        q_f32 = q[start:end].astype(np.float32).transpose(1, 0, 2)
+        k_f32 = k[start:end].astype(np.float32).transpose(1, 0, 2)
+        v_f32 = v[start:end].astype(np.float32).transpose(1, 0, 2)
+        scores = np.einsum("hqd,hkd->hqk", q_f32, k_f32)
+        scores -= scores.max(axis=-1, keepdims=True)
+        weights = np.exp(scores)
+        attn = weights / weights.sum(axis=-1, keepdims=True)
+        expected[start:end] = np.einsum("hqk,hkd->hqd", attn, v_f32).transpose(
+            1, 0, 2
+        )
+    return expected
+
+
+def _ragged_no_cache_declarative(
+    q: TensorValue, k: TensorValue, v: TensorValue, offsets: TensorValue
+) -> TensorValue:
+    """Calls `attention.mha.ragged.no_cache.declarative` at a scale of 1."""
+    return ops.custom(
+        "attention.mha.ragged.no_cache.declarative",
+        device=q.device,
+        values=[
+            q,
+            k,
+            v,
+            offsets,
+            ops.constant(1.0, dtype=DType.float32, device=DeviceRef.CPU()),
+        ],
+        out_types=[TensorType(dtype=q.dtype, shape=q.shape, device=q.device)],
+    )[0].tensor
+
+
+@pytest.mark.parametrize(
+    ("seq_lens", "num_heads", "head_dim", "rms_normalized", "declarative"),
+    [
+        # The Gemma 4 vision tower: 16 heads of 72, which the op pads to 96.
+        ([300, 64, 700], 16, 72, False, False),
+        ([2520], 16, 72, False, False),
+        # A head dimension that needs no padding.
+        ([130, 257], 4, 96, False, False),
+        # Q and K as the tower's RMS norms leave them.
+        ([300, 64, 700], 16, 72, True, False),
+        # The declarative op, which pads in its workspace.
+        ([300, 64, 700], 16, 72, False, True),
+        ([130, 257], 4, 96, False, True),
+    ],
+)
+def test_qaic_mha_ragged_no_cache_null_mask(
+    seq_lens: list[int],
+    num_heads: int,
+    head_dim: int,
+    rms_normalized: bool,
+    declarative: bool,
+) -> None:
+    """Attends within each sequence of a ragged batch, with no mask."""
+    dev = Accelerator(0)
+    total = sum(seq_lens)
+    offsets_np = np.concatenate([[0], np.cumsum(seq_lens)]).astype(np.uint32)
+    rng = np.random.default_rng(seed=29)
+    shape = (total, num_heads, head_dim)
+    q_np, k_np, v_np = (
+        rng.standard_normal(shape).astype(np.float16) for _ in range(3)
+    )
+    if rms_normalized:
+        # Each head vector has an RMS of 1, so the logits spread over about
+        # `sqrt(head_dim)` and the softmax is sharp.
+        q_np, k_np = (
+            (
+                x
+                / np.sqrt(
+                    np.mean(
+                        np.square(x, dtype=np.float32), axis=-1, keepdims=True
+                    )
+                )
+            ).astype(np.float16)
+            for x in (q_np, k_np)
+        )
+    else:
+        # Keep the logits near 1, where the softmax is broad.
+        q_np /= np.float16(np.sqrt(head_dim))
+
+    dev_ref = DeviceRef.from_device(dev)
+    tensor_type = TensorType(dtype=DType.float16, shape=shape, device=dev_ref)
+    input_types = [
+        tensor_type,
+        tensor_type,
+        tensor_type,
+        TensorType(DType.uint32, [len(seq_lens) + 1], device=dev_ref),
+    ]
+    if not declarative:
+        input_types.append(TensorType(DType.uint32, [], device=DeviceRef.CPU()))
+    with Graph(
+        "qaic_mha_ragged_no_cache_null_mask", input_types=input_types
+    ) as graph:
+        q, k, v, offsets = (x.tensor for x in graph.inputs[:4])
+        if declarative:
+            graph.output(_ragged_no_cache_declarative(q, k, v, offsets))
+        else:
+            graph.output(
+                kernels.flash_attention_ragged_gpu(
+                    q,
+                    k,
+                    v,
+                    input_row_offsets=offsets,
+                    max_seq_len=graph.inputs[4],
+                    mask_variant=MHAMaskVariant.NULL_MASK,
+                    scale=1.0,
+                )
+            )
+
+    model = InferenceSession(devices=[dev]).load(graph)
+    args = [
+        Buffer.from_numpy(q_np).to(dev),
+        Buffer.from_numpy(k_np).to(dev),
+        Buffer.from_numpy(v_np).to(dev),
+        Buffer.from_numpy(offsets_np).to(dev),
+    ]
+    if not declarative:
+        args.append(Buffer.from_numpy(np.array(max(seq_lens), dtype=np.uint32)))
+    # The second run gets device memory that the first run used.
+    results = [model.execute(*args)[0] for _ in range(2)]
+    if declarative:
+        # One launch for every image, with the padding inside it.
+        assert launches_for_one_execute(model.execute, args, [dev]) == 1
+
+    expected = _ragged_attention_reference(q_np, k_np, v_np, offsets_np)
+    for result in results:
+        assert isinstance(result, Buffer)
+        np.testing.assert_allclose(
+            result.to_numpy(),
+            expected.astype(np.float16),
+            rtol=5e-2,
+            atol=5e-2,
+        )
+
+
+def test_qaic_mha_ragged_no_cache_declarative_graph_blob(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Launches two chained declarative ragged attentions as one graph blob.
+
+    Each one pads in its workspace and waits at its own barriers.
+    """
+    seq_lens, num_heads, head_dim = [300, 64, 700], 16, 72
+    dev = Accelerator(0)
+    total = sum(seq_lens)
+    offsets_np = np.concatenate([[0], np.cumsum(seq_lens)]).astype(np.uint32)
+    rng = np.random.default_rng(seed=31)
+    shape = (total, num_heads, head_dim)
+    q_np, k_np, v_np = (
+        rng.standard_normal(shape).astype(np.float16) for _ in range(3)
+    )
+    q_np /= np.float16(np.sqrt(head_dim))
+
+    dev_ref = DeviceRef.from_device(dev)
+    tensor_type = TensorType(dtype=DType.float16, shape=shape, device=dev_ref)
+    with Graph(
+        "qaic_mha_ragged_no_cache_declarative_graph_blob",
+        input_types=[
+            tensor_type,
+            tensor_type,
+            tensor_type,
+            TensorType(DType.uint32, [len(seq_lens) + 1], device=dev_ref),
+        ],
+    ) as graph:
+        q, k, v, offsets = (x.tensor for x in graph.inputs)
+        first = _ragged_no_cache_declarative(q, k, v, offsets)
+        graph.output(_ragged_no_cache_declarative(first, k, v, offsets))
+
+    monkeypatch.setenv("MODULAR_MAX_DEBUG_GRAPH_BLOB_MAX_CALLS", "8")
+    model = InferenceSession(devices=[dev]).load(graph)
+    args = [
+        Buffer.from_numpy(x).to(dev) for x in (q_np, k_np, v_np, offsets_np)
+    ]
+    result = model.execute(*args)[0]
+    assert launches_for_one_execute(model.execute, args, [dev]) == 1
+
+    # The second attention reads the first one's fp16 result.
+    first_np = _ragged_attention_reference(q_np, k_np, v_np, offsets_np)
+    expected = _ragged_attention_reference(
+        first_np.astype(np.float16), k_np, v_np, offsets_np
+    )
+    assert isinstance(result, Buffer)
+    np.testing.assert_allclose(
+        result.to_numpy(), expected.astype(np.float16), rtol=5e-2, atol=5e-2
     )
 
 
@@ -3413,10 +3608,17 @@ def _ffn_mega_reference(
     expert_ids: np.ndarray,
     gate_up: np.ndarray,
     down: np.ndarray,
+    activation: str = "gelu_tanh",
+    gate_up_bias: np.ndarray | None = None,
+    interleaved: bool = False,
+    alpha: float = 0.0,
+    limit: float = 0.0,
 ) -> np.ndarray:
-    """Runs each slot's rows of ``a`` through its expert's gate-up, gelu-tanh
-    gate and down projection, holding the activation in fp16 as the kernel
-    does."""
+    """Runs each slot's rows of ``a`` through its expert's gate-up, plus
+    ``gate_up_bias``, the gated ``activation`` (``gelu_tanh``, ``silu`` or
+    ``swigluoai``) and the down projection, holding the activation in fp16 as
+    the kernel does. With ``interleaved``, each expert's gate and up rows
+    come in pairs."""
     moe_dim = down.shape[2]
     leg = gate_up.shape[1] // 2
     out = np.zeros((a.shape[0], down.shape[1]), dtype=np.float32)
@@ -3428,13 +3630,25 @@ def _ffn_mega_reference(
             assert rows.start == rows.stop, "an idle slot must have no rows"
             continue
         h = a[rows].astype(np.float32) @ gate_up[expert].T
-        gate = h[:, :moe_dim]
-        gelu = (
-            0.5
-            * gate
-            * (1 + np.tanh(0.7978845608 * (gate + 0.044715 * gate**3)))
-        )
-        mid = (gelu * h[:, leg : leg + moe_dim]).astype(np.float16)
+        if gate_up_bias is not None:
+            h = h + gate_up_bias[expert].astype(np.float32)
+        if interleaved:
+            gate, up = h[:, 0::2], h[:, 1::2]
+        else:
+            gate, up = h[:, :moe_dim], h[:, leg : leg + moe_dim]
+        if activation == "swigluoai":
+            gate = np.minimum(gate, limit)
+            up = np.clip(up, -limit, limit) + 1
+            act = gate / (1 + np.exp(-alpha * gate))
+        elif activation == "silu":
+            act = gate / (1 + np.exp(-gate))
+        else:
+            act = (
+                0.5
+                * gate
+                * (1 + np.tanh(0.7978845608 * (gate + 0.044715 * gate**3)))
+            )
+        mid = (act * up).astype(np.float16)
         out[rows] = mid.astype(np.float32) @ down[expert].T
     return out
 
@@ -3660,6 +3874,351 @@ def test_qaic_moe_ffn_mega_mxfp6_graph_blob(
     np.testing.assert_array_equal(outputs[True], outputs[False])
     expert_ref = _ffn_mega_reference(
         x[token_of_row], starts, expert_ids, gate_up, down
+    ).astype(np.float16)
+    combined_ref = np.einsum(
+        "tk,tkh->th",
+        router_weight.astype(np.float32),
+        expert_ref[restore]
+        .reshape(num_tokens, top_k, hidden)
+        .astype(np.float32),
+    )
+    np.testing.assert_allclose(
+        outputs[True].astype(np.float32), combined_ref, rtol=2e-2, atol=2e-2
+    )
+
+
+def _fp16_ffn_weights(
+    rng: np.random.Generator, num_experts: int, hidden: int, moe_dim: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Returns fp16 gate-up ``[E, 2 * moe_dim, hidden]``, gate rows then up
+    rows, and down ``[E, hidden, moe_dim]``, as ``moe.expert.ffn`` reads
+    them."""
+    gate_up = rng.standard_normal((num_experts, 2 * moe_dim, hidden)) * 0.05
+    down = rng.standard_normal((num_experts, hidden, moe_dim)) * 0.05
+    return gate_up.astype(np.float16), down.astype(np.float16)
+
+
+def _expert_ffn(
+    a: TensorValue,
+    w_gate_up: TensorValue,
+    w_down: TensorValue,
+    expert_start_indices: TensorValue,
+    expert_ids: TensorValue,
+    expert_usage_stats: TensorValue,
+    activation: str = "gelu_tanh",
+) -> TensorValue:
+    """Stages the builtin ``moe.expert.ffn``, by default with Gemma 4's
+    activation."""
+    return kernels.moe_expert_ffn(
+        a,
+        w_gate_up,
+        w_down,
+        expert_start_indices,
+        expert_ids,
+        expert_usage_stats,
+        activation=GatedActivation(fused_activation=activation),
+    )
+
+
+@pytest.mark.parametrize(
+    "moe_dim, activation",
+    [(176, "gelu_tanh"), (704, "gelu_tanh"), (176, "silu")],
+)
+def test_qaic_moe_expert_ffn(moe_dim: int, activation: str) -> None:
+    """The builtin ``moe.expert.ffn`` runs each slot's rows through its
+    expert's gate-up, gated ``activation`` and down projection, in one launch.
+
+    ``moe_dim`` 176 and 704 are Gemma4 26B-A4B's expert width at TP4 and TP1,
+    with its gelu-tanh; ``silu`` is the op's default activation.
+    One graph runs 8 rows (one decode token's top 8) and 1024 rows (prefill),
+    whose tile points differ, so the device's tile search must find each
+    point ``execute_configuration`` found. Slot 1 is idle and the slots map to
+    the weight stack out of order, as an expert-parallel shard's do."""
+    hidden, num_weight_experts = 2816, 4
+    expert_ids = np.array([2, -1, 0, 3, 1], dtype=np.int32)
+    rng = np.random.default_rng(seed=moe_dim)
+    w_gate_up, w_down = _fp16_ffn_weights(
+        rng, num_weight_experts, hidden, moe_dim
+    )
+
+    dev = Accelerator(0)
+    dev_ref = DeviceRef.from_device(dev)
+    num_slots = len(expert_ids)
+    with Graph(
+        f"qaic_moe_expert_ffn_{moe_dim}_{activation}",
+        input_types=[
+            TensorType(DType.float16, ("rows", hidden), device=dev_ref),
+            TensorType(DType.float16, w_gate_up.shape, device=dev_ref),
+            TensorType(DType.float16, w_down.shape, device=dev_ref),
+            TensorType(DType.uint32, (num_slots + 1,), device=dev_ref),
+            TensorType(DType.int32, (num_slots,), device=dev_ref),
+            TensorType(DType.uint32, (2,), device=dev_ref),
+        ],
+    ) as graph:
+        a, w_gu, w_dn, starts, ids, stats = (inp.tensor for inp in graph.inputs)
+        graph.output(_expert_ffn(a, w_gu, w_dn, starts, ids, stats, activation))
+    model = InferenceSession(devices=[dev]).load(graph)
+
+    weights = [
+        Buffer.from_numpy(w_gate_up).to(dev),
+        Buffer.from_numpy(w_down).to(dev),
+    ]
+    active_slots = np.flatnonzero(expert_ids >= 0)
+    for rows in (8, 1024):
+        counts = np.bincount(
+            rng.choice(active_slots, size=rows), minlength=num_slots
+        )
+        starts_np = np.concatenate([[0], np.cumsum(counts)]).astype(np.uint32)
+        a_np = (rng.standard_normal((rows, hidden)) * 0.5).astype(np.float16)
+        args = [
+            Buffer.from_numpy(a_np).to(dev),
+            *weights,
+            Buffer.from_numpy(starts_np).to(dev),
+            Buffer.from_numpy(expert_ids).to(dev),
+            Buffer.from_numpy(
+                np.array([counts.max(), len(active_slots)], dtype=np.uint32)
+            ).to(dev),
+        ]
+        (out,) = model.execute(*args)
+        np.testing.assert_allclose(
+            out.to_numpy().astype(np.float32),
+            _ffn_mega_reference(
+                a_np,
+                starts_np,
+                expert_ids,
+                w_gate_up.astype(np.float32),
+                w_down.astype(np.float32),
+                activation,
+            ),
+            rtol=2e-2,
+            atol=2e-2,
+            err_msg=f"{rows} rows",
+        )
+        launches = launches_for_one_execute(model.execute, args, [dev])
+        assert launches == 1, f"{rows} rows: expected 1 launch, got {launches}"
+
+
+@pytest.mark.parametrize(
+    "hidden, moe_dim, activation, interleaved",
+    [
+        (2880, 720, "swigluoai", True),
+        (2880, 2880, "swigluoai", True),
+        (2816, 176, "silu", False),
+    ],
+)
+def test_qaic_moe_expert_ffn_bias(
+    hidden: int, moe_dim: int, activation: str, interleaved: bool
+) -> None:
+    """The builtin ``moe.expert.ffn.bias``, staged without a down bias, adds
+    each expert's gate/up bias before the activation, in one launch.
+
+    The ``swigluoai`` cases are gpt-oss's experts at TP4 and TP1: gate and up
+    rows interleaved, alpha 1.702 and limit 7. Its TP4 width, 720, is not a
+    multiple of the 32-column tile. The ``silu`` case has ``[gate | up]``
+    rows. As in ``test_qaic_moe_expert_ffn``, the graph runs 8 and 1024 rows,
+    slot 1 is idle and the slots map to the weight stack out of order."""
+    num_weight_experts = 4
+    alpha, limit = (1.702, 7.0) if activation == "swigluoai" else (0.0, 0.0)
+    expert_ids = np.array([2, -1, 0, 3, 1], dtype=np.int32)
+    rng = np.random.default_rng(seed=moe_dim + hidden)
+    w_gate_up, w_down = _fp16_ffn_weights(
+        rng, num_weight_experts, hidden, moe_dim
+    )
+    bias = (
+        rng.standard_normal((num_weight_experts, 2 * moe_dim)) * 0.5
+    ).astype(np.float16)
+
+    dev = Accelerator(0)
+    dev_ref = DeviceRef.from_device(dev)
+    num_slots = len(expert_ids)
+    with Graph(
+        f"qaic_moe_expert_ffn_bias_{hidden}_{moe_dim}_{activation}",
+        input_types=[
+            TensorType(DType.float16, ("rows", hidden), device=dev_ref),
+            TensorType(DType.float16, w_gate_up.shape, device=dev_ref),
+            TensorType(DType.float16, w_down.shape, device=dev_ref),
+            TensorType(DType.float16, bias.shape, device=dev_ref),
+            TensorType(DType.uint32, (num_slots + 1,), device=dev_ref),
+            TensorType(DType.int32, (num_slots,), device=dev_ref),
+            TensorType(DType.uint32, (2,), device=dev_ref),
+        ],
+    ) as graph:
+        a, w_gu, w_dn, b_gu, starts, ids, stats = (
+            inp.tensor for inp in graph.inputs
+        )
+        graph.output(
+            kernels.moe_expert_ffn(
+                a,
+                w_gu,
+                w_dn,
+                starts,
+                ids,
+                stats,
+                activation=GatedActivation(
+                    fused_activation=activation, alpha=alpha, limit=limit
+                ),
+                interleaved=interleaved,
+                gate_up_bias=b_gu,
+            )
+        )
+    model = InferenceSession(devices=[dev]).load(graph)
+
+    weights = [
+        Buffer.from_numpy(w_gate_up).to(dev),
+        Buffer.from_numpy(w_down).to(dev),
+        Buffer.from_numpy(bias).to(dev),
+    ]
+    active_slots = np.flatnonzero(expert_ids >= 0)
+    for rows in (8, 1024):
+        counts = np.bincount(
+            rng.choice(active_slots, size=rows), minlength=num_slots
+        )
+        starts_np = np.concatenate([[0], np.cumsum(counts)]).astype(np.uint32)
+        a_np = (rng.standard_normal((rows, hidden)) * 0.5).astype(np.float16)
+        args = [
+            Buffer.from_numpy(a_np).to(dev),
+            *weights,
+            Buffer.from_numpy(starts_np).to(dev),
+            Buffer.from_numpy(expert_ids).to(dev),
+            Buffer.from_numpy(
+                np.array([counts.max(), len(active_slots)], dtype=np.uint32)
+            ).to(dev),
+        ]
+        (out,) = model.execute(*args)
+        np.testing.assert_allclose(
+            out.to_numpy().astype(np.float32),
+            _ffn_mega_reference(
+                a_np,
+                starts_np,
+                expert_ids,
+                w_gate_up.astype(np.float32),
+                w_down.astype(np.float32),
+                activation,
+                gate_up_bias=bias,
+                interleaved=interleaved,
+                alpha=alpha,
+                limit=limit,
+            ),
+            rtol=2e-2,
+            atol=2e-2,
+            err_msg=f"{rows} rows",
+        )
+        launches = launches_for_one_execute(model.execute, args, [dev])
+        assert launches == 1, f"{rows} rows: expected 1 launch, got {launches}"
+
+
+def test_qaic_moe_expert_ffn_graph_blob(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With graph blobs on, the stock MoE expert path (the permute gather,
+    ``moe.expert.ffn``, the un-permute gather and ``moe.combine``) runs as one
+    launch and gives the same bytes as with blobs off.
+
+    The gathers and ``moe.combine`` run vector code on threads 0 to 3, so
+    this also checks that the FFN keeps its vector lanes on those threads:
+    with a lane on thread 4, the blob hangs.
+    """
+    hidden, moe_dim, num_experts, top_k, num_tokens = 2816, 176, 4, 2, 4
+    n = num_tokens * top_k
+    rng = np.random.default_rng(seed=31)
+    w_gate_up, w_down = _fp16_ffn_weights(rng, num_experts, hidden, moe_dim)
+    topk_ids = np.argsort(rng.random((num_tokens, num_experts)), axis=1)[
+        :, :top_k
+    ]
+    order, starts, restore, expert_ids, stats = _moe_create_indices_numpy(
+        topk_ids.reshape(-1).astype(np.int32), num_experts
+    )
+    router_weight = rng.random((num_tokens, top_k)).astype(np.float16)
+    x = (rng.standard_normal((num_tokens, hidden)) * 0.5).astype(np.float16)
+    token_of_row = (order // top_k).astype(np.int32)
+
+    dev = Accelerator(0)
+    dev_ref = DeviceRef.from_device(dev)
+    with Graph(
+        "qaic_moe_expert_ffn_graph_blob",
+        input_types=[
+            TensorType(DType.float16, (num_tokens, hidden), device=dev_ref),
+            TensorType(DType.int32, (n,), device=dev_ref),
+            TensorType(DType.float16, w_gate_up.shape, device=dev_ref),
+            TensorType(DType.float16, w_down.shape, device=dev_ref),
+            TensorType(DType.uint32, (num_experts + 1,), device=dev_ref),
+            TensorType(DType.int32, (num_experts,), device=dev_ref),
+            TensorType(DType.uint32, (2,), device=dev_ref),
+            TensorType(DType.uint32, (n,), device=dev_ref),
+            TensorType(DType.float16, (num_tokens, top_k), device=dev_ref),
+        ],
+    ) as graph:
+        (
+            x_in,
+            token_of_row_in,
+            w_gu,
+            w_dn,
+            starts_in,
+            ids_in,
+            stats_in,
+            restore_in,
+            weight_in,
+        ) = (inp.tensor for inp in graph.inputs)
+        expert_out = _expert_ffn(
+            ops.gather(x_in, token_of_row_in, axis=0),
+            w_gu,
+            w_dn,
+            starts_in,
+            ids_in,
+            stats_in,
+        )
+        unpermuted = ops.gather(expert_out, restore_in, axis=0).reshape(
+            (num_tokens, top_k, hidden)
+        )
+        graph.output(
+            ops.custom(
+                "moe.combine",
+                device=dev_ref,
+                values=[unpermuted, weight_in],
+                out_types=[
+                    TensorType(
+                        DType.float16, (num_tokens, hidden), device=dev_ref
+                    )
+                ],
+            )[0].tensor
+        )
+
+    args = [
+        Buffer.from_numpy(a).to(dev)
+        for a in (
+            x,
+            token_of_row,
+            w_gate_up,
+            w_down,
+            starts,
+            expert_ids,
+            stats,
+            restore,
+            router_weight,
+        )
+    ]
+    outputs = {}
+    launches = {}
+    for blobs in (False, True):
+        if blobs:
+            monkeypatch.setenv("MODULAR_MAX_DEBUG_GRAPH_BLOB_MAX_CALLS", "8")
+        else:
+            monkeypatch.delenv(
+                "MODULAR_MAX_DEBUG_GRAPH_BLOB_MAX_CALLS", raising=False
+            )
+        model = InferenceSession(devices=[dev]).load(graph)
+        outputs[blobs] = model.execute(*args)[0].to_numpy()
+        launches[blobs] = launches_for_one_execute(model.execute, args, [dev])
+
+    assert launches[False] > 1, f"blobs off: {launches[False]} launches"
+    assert launches[True] == 1, f"blobs on: {launches[True]} launches"
+    np.testing.assert_array_equal(outputs[True], outputs[False])
+    expert_ref = _ffn_mega_reference(
+        x[token_of_row],
+        starts,
+        expert_ids,
+        w_gate_up.astype(np.float32),
+        w_down.astype(np.float32),
     ).astype(np.float16)
     combined_ref = np.einsum(
         "tk,tkh->th",

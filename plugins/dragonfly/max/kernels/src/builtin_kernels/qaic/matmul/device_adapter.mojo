@@ -30,7 +30,7 @@ The `has_epilogue: Bool` comptime flag selects fused vs unfused output:
 
 from std.math import ceildiv
 from std.sys import size_of
-from qaic_std.target import (
+from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
     npu_num_cores,
@@ -46,7 +46,7 @@ from .matmul_smem_alloc import (
     generic_b_scratch_elems,
     generic_use_prepack,
 )
-from .epilogue import EpilogueStore, NoMatmulEpilogue, matmul_no_epilogue
+from .epilogue import EpilogueStore, matmul_no_epilogue
 from ..gemv import gemv_impl
 
 

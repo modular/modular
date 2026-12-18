@@ -27,22 +27,21 @@ Shared work-distribution types / helpers / ring-stage constants
 imported from `_mha_per_tile` so the two files stay type-compatible across the
 `mha_ragged_paged` call boundary.
 """
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMXMatmulDims,
     QAicHMXDims,
     hmx_crouton_matmul_16b,
 )
 from ..tile.hmx_crouton import (
     hmx_cm_matmul_rhs_to_crouton_16b,
-    hmx_rm_matmul_lhs_to_crouton_16b,
     hmx_rm_matmul_rhs_to_crouton_16b,
 )
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     LOG_MASK_FATAL,
     qshim_log,
     qshim_udma_wait,
 )
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     dma_thread_id,
     hmx_thread_id,
@@ -58,7 +57,6 @@ from ._kv_crouton import (
 )
 from std.sys.defines import get_defined_bool
 from std.sys.intrinsics import llvm_intrinsic
-from std.utils.numerics import min_or_neg_inf
 
 from .online_softmax import (
     FA_O_ACC_DTYPE,
@@ -78,14 +76,14 @@ from ..pipeline import (
     QaicPipelineProducer,
     _QAicCounter,
 )
-from qaic_std.sync import qaic_sync_threads
-from qaic_max.sync import sync_threads
-from ..softmax.exp import pred
-from ..softmax.reduce import reduce_add
+from qaic_max.sync import (
+    qaic_sync_threads,
+    sync_threads,
+)
 from ..softmax.only_softmax import OnlineState
 from ..sparse_gather import GatherSource, gather_rows
 from ..utils import read_cycle_counter
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 from ._mha_per_tile import (
     BM,

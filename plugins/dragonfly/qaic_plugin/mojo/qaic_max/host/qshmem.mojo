@@ -29,7 +29,7 @@ Required lifecycle (mirrors the vendor header):
    `size`.
 4. The application attaches the returned buffers to its command buffers and
    dispatches kernels that use the device-side qshmem API (see
-   `qaic_std.qshmem_device`).
+   `qaic_max.qshmem_device`).
 5. The application releases every qshmem buffer, then calls
    `qshmem_finalize`.
 
@@ -42,6 +42,8 @@ context, and a buffer is plugin memory named by its device address.
 from std.ffi import _Global
 from std.os import getenv
 from std.sys.info import CompilationTarget
+
+from max._driver.max_license.hal.extensions.traits import extension
 
 from max.gpu.host import DeviceBuffer, DeviceContext
 from max.gpu.host import (
@@ -67,10 +69,9 @@ from qaic_sdk.host.qaic_runtime_types import (
     QAicQshmemComm,
     QAicQshmemUniqueId,
 )
-from qaic_std._qaic_dynload import _get_qaic_function
+from qaic_max._qaic_dynload import _get_qaic_function
 from qaic_max.hal.extensions import (
     DragonflyQshmem,
-    SupportsDragonflyQshmemV1,
 )
 from max._driver.max_license.device_context_dispatch.backend_selection import (
     HAL_DEVICE_CONTEXT,
@@ -82,10 +83,8 @@ def _extension[
 ](ctx: DeviceContext[target]) raises -> DragonflyQshmem:
     var hal = ctx.unwrap_hal()
     comptime Ext = type_of(hal._context[].extensions())
-    comptime if conforms_to(Ext, SupportsDragonflyQshmemV1):
-        return rebind[DragonflyQshmem](
-            hal._context[].extensions().dragonfly_qshmem()
-        )
+    comptime if Ext.has[DragonflyQshmem]():
+        return extension[DragonflyQshmem](hal._context[].extensions())
     else:
         raise Error("qshmem needs the dragonfly HAL plugin")
 

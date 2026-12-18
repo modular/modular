@@ -311,6 +311,10 @@ public:
 };
 
 template <typename ConcreteType>
+class MOTakesSignalBuffers
+    : public mlir::OpTrait::TraitBase<ConcreteType, MOTakesSignalBuffers> {};
+
+template <typename ConcreteType>
 class MOExplicitDevice
     : public mlir::OpTrait::TraitBase<ConcreteType, MOExplicitDevice> {
 public:

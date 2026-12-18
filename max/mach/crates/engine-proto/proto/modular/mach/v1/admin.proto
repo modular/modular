@@ -1,0 +1,70 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026, Modular Inc. All rights reserved.
+//
+// Licensed under the MAX License:
+// https://modular.com/legal/max-license
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//===----------------------------------------------------------------------===//
+syntax = "proto3";
+
+package modular.mach.v1;
+
+// Operator controls for a running engine, served on the engine's gRPC port
+// beside InferenceEngine. A separate service so that adding a control never
+// adds a required method to the InferenceEngine server trait clients
+// implement in their tests. An engine built before a control existed answers
+// UNIMPLEMENTED.
+service EngineAdmin {
+  // Downgrades how a decoder holds KV for imported output, from incremental
+  // to full, without a restart. It never upgrades: incremental starts only
+  // from the startup flag, whose checks run at boot. Idempotent: an engine
+  // already in full, or one serving no imports (colocated), answers success.
+  // Requests for incremental, and requests to an export-only engine, answer
+  // FAILED_PRECONDITION.
+  //
+  // The engine records the downgrade under its runtime state directory before
+  // answering, so a container restart comes back in full. It applies at the
+  // engine loop's next scheduling pass; rows admitted before it keep the
+  // pricing they were admitted under until they finish.
+  rpc SetImportOutputReserve(SetImportOutputReserveRequest) returns (SetImportOutputReserveResponse);
+}
+
+// How a decoder holds KV for an imported request's output.
+enum ImportOutputReserveMode {
+  // Not a mode; a request carrying it is invalid.
+  IMPORT_OUTPUT_RESERVE_MODE_UNSPECIFIED = 0;
+  // A grant claims the prompt and the whole requested output.
+  IMPORT_OUTPUT_RESERVE_MODE_FULL = 1;
+  // A grant claims the prompt and the first decode step, and admission
+  // prices output at a flat budget.
+  IMPORT_OUTPUT_RESERVE_MODE_INCREMENTAL = 2;
+}
+
+// Asks the engine to hold imported output in `mode`.
+message SetImportOutputReserveRequest {
+  // The mode to switch to. Only IMPORT_OUTPUT_RESERVE_MODE_FULL is accepted.
+  ImportOutputReserveMode mode = 1;
+  // Report what the call would do, changing and writing nothing.
+  bool dry_run = 2;
+}
+
+// The engine's modes around the call.
+message SetImportOutputReserveResponse {
+  // The mode the startup flag selected, which a downgrade never changes.
+  ImportOutputReserveMode startup_mode = 1;
+  // The accepted mode before this call.
+  ImportOutputReserveMode previous_mode = 2;
+  // The accepted mode after this call. The engine loop applies it at its
+  // next scheduling pass. Equal to previous_mode for a dry run.
+  ImportOutputReserveMode current_mode = 3;
+  // Whether a container restart comes back in current_mode: true for an
+  // engine started in full and for a downgrade recorded on disk, false when
+  // recording it failed (the downgrade still applies; call again to retry
+  // the write) or, on a dry run, when nothing is recorded yet.
+  bool persisted = 4;
+}

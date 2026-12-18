@@ -69,7 +69,7 @@ def main() raises:
     seed(0)
     var ctx = DeviceContext()
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "test_mxfp6_send_buf requires MI355X (CDNA4)"
 
     print("===> MXFP6 send buffer vs quantize_mxfp6_amd")

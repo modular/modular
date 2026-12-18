@@ -23,12 +23,12 @@ A kernel takes these steps, in order. The Mojo paths are under
    HAL context's `_compile_inner` (`hal/context.mojo`), which compiles the
    kernel with `kgen.compile_offload` for the target's `spirv64` triple.
 2. The compiler resolves this plugin by that triple. Its lowering
-   (`KGEN/lib/KGENToLLVM/Target/OpenCL/OpenCLLowering.cpp`) marks the kernel
+   (`Mojo/lib/KGENToLLVM/Target/OpenCL/OpenCLLowering.cpp`) marks the kernel
    `spir_kernel`, makes the barrier `convergent` and checks the argument types.
    Its backend
-   (`KGEN/lib/Compiler/ObjectCompiler/Target/OpenCL/OpenCLBackend.cpp`) runs the
+   (`Mojo/lib/Compiler/ObjectCompiler/Target/OpenCL/OpenCLBackend.cpp`) runs the
    address-space pass
-   (`KGEN/lib/Compiler/ObjectCompiler/Target/OpenCL/LLVM/Transforms/SPIRVAddressSpacePass.cpp`)
+   (`Mojo/lib/Compiler/ObjectCompiler/Target/OpenCL/LLVM/Transforms/SPIRVAddressSpacePass.cpp`)
    at the start of the optimization pipeline, and LLVM's SPIR-V backend writes
    the module. The module is the object; nothing is linked.
 3. The constructor then calls `get_or_load_function` (`hal/context.mojo`),
@@ -55,14 +55,14 @@ The sections below describe each piece.
 
 ## Compiler plugin
 
-`//plugins/opencl/KGEN:mojo-compiler-plugin` exports the three
+`//plugins/opencl/Mojo:mojo-compiler-plugin` exports the three
 `M_KGEN_*` entry points. Each returns the plugin's object for one part of the
 compile:
 
-- Traits (`KGEN/lib/Target/OpenCL/OpenCLTraits.cpp`). The plugin claims every
+- Traits (`Mojo/lib/Target/OpenCL/OpenCLTraits.cpp`). The plugin claims every
   SPIR-V triple; every target uses `spirv64-unknown-unknown`. It is a GPU
   target, and its object files are `.spv` and its assembly `.spvasm`.
-- Lowering (`KGEN/lib/KGENToLLVM/Target/OpenCL/OpenCLLowering.cpp`). Kernels
+- Lowering (`Mojo/lib/KGENToLLVM/Target/OpenCL/OpenCLLowering.cpp`). Kernels
   get the `spir_kernel` calling convention, which the backend turns into an
   `OpEntryPoint Kernel`. The OpenCL work-group barrier, `_Z7barrierj`, is
   lowered to a `convergent` call on a `convergent` declaration, so the
@@ -70,7 +70,7 @@ compile:
   kernel argument that is not a scalar, a pointer, or an unpacked struct,
   array or vector of these passed by value. It also rejects a `Bool`, and a
   vector whose length is not 2, 3, 4, 8 or 16.
-- Backend (`KGEN/lib/Compiler/ObjectCompiler/Target/OpenCL/OpenCLBackend.cpp`).
+- Backend (`Mojo/lib/Compiler/ObjectCompiler/Target/OpenCL/OpenCLBackend.cpp`).
   The host's `runLlc` path writes the object, and that object is the SPIR-V
   module itself, so nothing is linked. The backend clears the target CPU and
   strips `target-cpu` and `target-features` from every function, because the
@@ -303,7 +303,7 @@ On the Intel CPU, leave `opencl_struct_args` out: it is incompatible there.
 
 ```bash
 # The address-space pass's lit tests and the plugin-loaded check.
-./bazelw test //plugins/opencl/KGEN/... --nocache_test_results
+./bazelw test //plugins/opencl/Mojo/... --nocache_test_results
 
 # The SPIR-V parameter parser; it needs no runtime.
 ./bazelw test //plugins/opencl/Target:SpirvReflectTest --test_output=all --nocache_test_results

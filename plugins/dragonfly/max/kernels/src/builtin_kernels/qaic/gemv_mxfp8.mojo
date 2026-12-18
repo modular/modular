@@ -42,8 +42,8 @@ from std.math import align_up, ceildiv
 from std.memory import stack_allocation
 from std.utils import StaticTuple
 
-from qaic_std.vtcm import VTCMAllocator
-from qaic_std.target import (
+from qaic_max.vtcm import VTCMAllocator
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     is_aic200,
     npu_core_idx,
@@ -79,10 +79,10 @@ from .gemv_mxfp6 import (
     _stage_chunk_rows,
     _window_chunks,
 )
-from qaic_std.sync import sync_hvx_threads
+from qaic_max.sync import sync_hvx_threads
 from .rms_norm import RMSNorm2Pass
 from .utils import _prefetch_code_box, extract_word, fmac_sf_hf, splat_word_hf
-from qaic_std.dma import DMAOps, UINT16_MAX_U32
+from qaic_max.dma import DMAOps, UINT16_MAX_U32
 
 # Chunk stride of this grid (4224 bytes: 4096 E4M3 codes + 128 scale bytes),
 # the one constant the shared window plumbing cannot supply.

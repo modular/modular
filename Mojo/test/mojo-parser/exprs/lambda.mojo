@@ -369,8 +369,8 @@ def paramBound[N: Int]() -> Int:
 
 # CHECK-LABEL: lit.fn @"nestedInElidedReturn()"
 # CHECK: lit.call_indirect
-# CHECK: lit.fn @"{{.*}}`lambda_0(::SIMD[DType.int, 1]){{.*}}"(%x: !Int) -> !alias_Int1
-# CHECK: lit.call @{{.*}}`lambda_0(::SIMD[DType.int, 1])::`lambda_2::__storage"::@"__init__(::SIMD[DType.int, 1])"
+# CHECK: lit.fn @"{{.*}}`lambda_1(::SIMD[DType.int, 1]){{.*}}"(%x: !Int) -> !alias_Int1
+# CHECK: lit.call @{{.*}}`lambda_1(::SIMD[DType.int, 1])::`lambda_2::__storage"::@"__init__(::SIMD[DType.int, 1])"
 # CHECK: lit.call @{{.*}}::@"take[
 
 

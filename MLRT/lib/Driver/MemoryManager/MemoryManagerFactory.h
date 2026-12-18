@@ -56,6 +56,8 @@ public:
   virtual size_t defaultLargeAllocAlignment() const { return 0; }
   // Whether the device gets a host manager with a budget.
   virtual bool hostMemoryManagerSupported() const { return true; }
+  // The largest chunk `makeChunks()` can allocate at once; 0 means no limit.
+  virtual size_t maxChunkSize() const = 0;
 
   // Read `key` from the driver's "device-context" config. `isDefault`, when
   // not null, is set when the key is unset or does not parse.

@@ -70,10 +70,10 @@
 # shape (see the printed dims in the test output) and are re-asserted at
 # runtime so a future re-tuning of the generic tile search fails loudly here
 # instead of silently comparing at the wrong tile shape.
-from std.math import ceildiv, align_up
+from std.math import ceildiv
 from std.random import seed, randn_float64
-from std.testing import TestSuite, assert_equal
-from max.gpu.host import DeviceBuffer, Dim
+from std.testing import TestSuite
+from max.gpu.host import Dim
 from layout import TileTensor, row_major
 from linalg.matmul import matmul as max_matmul
 

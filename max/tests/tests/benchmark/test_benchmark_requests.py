@@ -871,31 +871,6 @@ class TestOpenAIStreamRecorder:
         assert isinstance(stats.completion_tokens, int)
         assert not isinstance(stats.completion_tokens, bool)
 
-    def test_usage_without_prompt_details_reports_no_cached_tokens(
-        self,
-    ) -> None:
-        """A server that omits ``prompt_tokens_details`` reports nothing."""
-        recorder = OpenAIStreamRecorder(prompt_len=1, chat=True)
-
-        recorder.on_read(
-            [
-                json.dumps(
-                    {
-                        "choices": [{"delta": {"content": "x"}}],
-                        "usage": {
-                            "prompt_tokens": 3,
-                            "completion_tokens": 1,
-                            "total_tokens": 4,
-                        },
-                    }
-                )
-            ]
-        )
-
-        stats = recorder.output.server_token_stats
-        assert stats.cached_tokens == 0
-        assert not stats.cached_tokens_reported
-
     def test_finish_without_content_fails(self) -> None:
         """Choices present but no modeled text field must fail."""
         recorder = OpenAIStreamRecorder(prompt_len=1, chat=True)
@@ -1890,11 +1865,7 @@ class TestRequestDriver:
         keep the request waiting on a ``[DONE]`` that never came.
         """
         request_input = make_request_input(
-            "http://localhost:8000/v1/chat/completions",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/v1/chat/completions"
         )
         body = StreamBody(
             [
@@ -1934,11 +1905,7 @@ class TestRequestDriver:
         ``[DONE]`` that never comes, or records the failure as a success.
         """
         request_input = make_request_input(
-            "http://localhost:8000/v1/chat/completions",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/v1/chat/completions"
         )
         body = StreamBody(
             [
@@ -1999,11 +1966,7 @@ class TestRequestDriver:
         are what keep that read from waiting on a ``[DONE]``.
         """
         request_input = make_request_input(
-            "http://localhost:8000/v1/chat/completions",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/v1/chat/completions"
         )
         body = StreamBody(
             [
@@ -2036,11 +1999,7 @@ class TestRequestDriver:
     ) -> None:
         """A malformed chunk does not discard the events read before it."""
         request_input = make_request_input(
-            "http://localhost:8000/v1/chat/completions",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/v1/chat/completions"
         )
         mock_aiohttp_session.setup_post_response(
             _streaming_response(
@@ -2077,11 +2036,7 @@ class TestRequestDriver:
         deferred parse and nothing else.
         """
         request_input = make_request_input(
-            "http://localhost:8000/v1/chat/completions",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/v1/chat/completions"
         )
         mock_aiohttp_session.setup_post_response(
             _streaming_response(
@@ -2225,11 +2180,7 @@ class TestRequestDriver:
     ) -> None:
         """Nothing after ``[DONE]`` is parsed, and the body is drained."""
         request_input = make_request_input(
-            "http://localhost:8000/v1/chat/completions",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/v1/chat/completions"
         )
 
         mock_response_data = [
@@ -2364,11 +2315,7 @@ class TestRequestDriver:
     ) -> None:
         """A chunk that is not JSON fails the request, quoting the payload."""
         request_input = make_request_input(
-            "http://localhost:8000/v1/chat/completions",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/v1/chat/completions"
         )
 
         mock_response_data = [
@@ -2464,11 +2411,7 @@ class TestRequestDriver:
     ) -> None:
         """A chunk the client cannot read fails the request, not the run."""
         request_input = make_request_input(
-            "http://localhost:8000/generate_stream",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/generate_stream"
         )
 
         mock_aiohttp_session.setup_post_response(
@@ -2494,11 +2437,7 @@ class TestRequestDriver:
     ) -> None:
         """TRT-LLM's chunks get TPOT from the post-run pass, not usage."""
         request_input = make_request_input(
-            "http://localhost:8000/generate_stream",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/generate_stream"
         )
 
         mock_aiohttp_session.setup_post_response(
@@ -2560,11 +2499,7 @@ class TestRequestDriver:
     ) -> None:
         """TTFT is the read taken before the chunk is appended, not after."""
         request_input = make_request_input(
-            "http://localhost:8000/generate_stream",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/generate_stream"
         )
 
         mock_aiohttp_session.setup_post_response(
@@ -2577,21 +2512,8 @@ class TestRequestDriver:
             )
         )
 
-        class _SteppingClock:
-            """Advances 1.0 s per read, so a read's value is its position."""
-
-            def __init__(self) -> None:
-                self.now = 0.0
-
-            def perf_counter(self) -> float:
-                self.now += 1.0
-                return self.now
-
-            def __getattr__(self, name: str) -> Any:
-                return getattr(time, name)
-
         mocker.patch(
-            "max.benchmark.benchmark_shared.request.time", _SteppingClock()
+            "max.benchmark.benchmark_shared.request.time", _CountingClock()
         )
 
         result = await TRTLLMRequestDriver(
@@ -2871,11 +2793,7 @@ class TestSerializeBeforeTheClock:
     ) -> None:
         """TTFT is measured from a stamp the encode precedes."""
         request_input = make_request_input(
-            "http://localhost:8000/generate_stream",
-            prompt="Test prompt",
-            prompt_len=10,
-            max_tokens=100,
-            ignore_eos=False,
+            "http://localhost:8000/generate_stream"
         )
         clock = _CountingClock()
         encode_times = _record_encode_times(mocker, clock)

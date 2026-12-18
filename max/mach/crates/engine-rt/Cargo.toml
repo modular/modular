@@ -1,0 +1,75 @@
+[package]
+name = "engine-rt"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "MAX runtime bridge, sampler, graph capture, executor, and the spec, vision and diffusion adapters."
+autotests = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+# Each sets environment variables the runtime reads, which other files' tests
+# would see.
+[[test]]
+name = "sampler_fake_bridge_test"
+path = "tests/sampler_fake_bridge_test.rs"
+
+[[test]]
+name = "vision_preprocess_graph_test"
+path = "tests/vision_preprocess_graph_test.rs"
+
+[[test]]
+name = "vision_preprocess_graph_m3_test"
+path = "tests/vision_preprocess_graph_m3_test.rs"
+
+[dependencies]
+engine-batch = { path = "../engine-batch" }
+engine-core = { path = "../engine-core" }
+engine-pp = { path = "../engine-pp" }
+engine-proto = { path = "../engine-proto" }
+engine-kv = { path = "../engine-kv" }
+engine-telemetry = { path = "../engine-telemetry" }
+engine-spec-step = { path = "../engine-spec-step" }
+hashbrown = "0.17"
+libc.workspace = true
+max-sys = { path = "../max-sys" }
+max-sys-internal = { path = "../max-sys-internal" }
+multimodal = { path = "../multimodal" }
+serde_json.workspace = true
+smallvec = "1.13"
+tracing.workspace = true
+vision-preprocess = { path = "../vision-preprocess" }
+zerocopy.workspace = true
+
+[dev-dependencies]
+av-mux = { path = "../av-mux" }
+engine-sched = { path = "../engine-sched" }
+sha2 = "0.10"
+formatspec-engine = { workspace = true, features = ["test-util"] }
+# Enables `engine_core::test_util` (FakeBridge + sentinel handles)
+# for engine-rt's own integration tests. Production builds never
+# enable the feature.
+engine-core = { path = "../engine-core", features = ["test-util"] }
+# `UnifiedKvCache::for_test` / `TestSpec` for the leaf-wiring tests.
+engine-kv = { path = "../engine-kv", features = ["test-util"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde.workspace = true
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[build-dependencies]
+engine-build-helper = { path = "../engine-build-helper" }

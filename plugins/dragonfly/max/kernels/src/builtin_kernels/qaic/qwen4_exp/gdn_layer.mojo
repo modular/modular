@@ -23,22 +23,18 @@ from extensibility import (
     TileTensorable,
 )
 
-from std.math import align_up, ceildiv
 from std.utils import StaticTuple
 
 from max.gpu.host import DeviceContext
-from qaic_std.target import npu_core_idx
 
 from .._device import DRAGONFLY
 from ..glm53.layer_common import (
     F16Ptr,
     F32Ptr,
-    I32Ptr,
     Scratch,
     U8Ptr,
     U32Ptr,
     allreduce_end,
-    core_barrier,
     enqueue_layer,
     gemm_fp16_stage,
     gemm_mxfp8_stage,
@@ -62,17 +58,11 @@ from ..glm53.layer_trace import (
     ST_GL_GEMV_OUT,
     ST_GL_GEMV_QKV,
     ST_GL_GEMV_Z,
-    ST_GL_HC_A_DOWN,
     ST_GL_HC_A_NORM,
     ST_GL_HC_A_READ,
-    ST_GL_HC_A_SILU,
-    ST_GL_HC_A_UP,
     ST_GL_HC_A_WRITE,
-    ST_GL_HC_B_DOWN,
     ST_GL_HC_B_NORM,
     ST_GL_HC_B_READ,
-    ST_GL_HC_B_SILU,
-    ST_GL_HC_B_UP,
     ST_GL_HC_B_WRITE,
     ST_GL_LOAD,
     ST_GL_NEXT_HCA_WAIT,
@@ -147,7 +137,6 @@ from .hc_site import (
     WF_EXPERT_MX4,
     WF_SHARED_MX8,
     _gemv_pair_prestaged,
-    _gemv_rows,
     _gemv_rows_prestaged,
     _stage_x,
     _x_slot,
@@ -160,7 +149,6 @@ from .hc_site import (
     hc_read_prefill_body,
     hc_write_body,
     qwen4_exp_allreduce_begin,
-    qwen4_exp_allreduce_phase,
 )
 from .layer_arena import prefill_row_class, dragonfly_layer_decode_arena
 from .sp_hc import (

@@ -25,7 +25,7 @@ that must agree, and where each lives, are listed in the following table.
 | String | Where | Must equal |
 |---|---|---|
 | `"opencl"` (API name) | `driver_plugins` of `opencl_toolchain_impl` in `bazel/toolchain/BUILD.bazel` | `GPUInfo.api` (`INTEL_ARC_B580`, `POCL_CPU` and `INTEL_CPU` in `max/mojo/max/_plugin/opencl/targets.mojo`), `name@` in the `MODULAR_DRIVER_PLUGINS` `env` entries of `Target/BUILD.bazel`, the driver's `api` property (`M_driver_property` in `Target/lib/OpenCLDriver/M_driver_driver.cpp`) |
-| `"opencl"` (hooks name) | `stdlib_plugin` of `_bmg_g21_target`, `_pocl_cpu_target` and `_intel_cpu_target` in `targets.mojo` | `OpenCLPlugin.name` in `max/mojo/max/_plugin/opencl/std_plugin.mojo` |
+| `"opencl"` (hooks name) | `stdlib_plugin` of `INTEL_ARC_B580`, `POCL_CPU` and `INTEL_CPU` in `targets.mojo` | `OpenCLPlugin.name` in `max/mojo/max/_plugin/opencl/std_plugin.mojo` |
 | `"bmg-g21"`, `"intel-cpu"`, `"pocl-cpu"` | `classify` in `Target/lib/OpenCLDriver/Arch.cpp` | `GPUInfo.arch_name` (`INTEL_ARC_B580`, `POCL_CPU` and `INTEL_CPU` in `targets.mojo`), the target `arch`, and the `local_defines` select in `Target/BUILD.bazel` |
 | `"opencl:<arch>"` | `copts` of the `opencl_*_copts_toolchain_impl` targets in `bazel/toolchain/BUILD.bazel` | `OpenCLTargetCollection.normalize_target_arch` in `targets.mojo`, which strips only `opencl:` |
 
@@ -105,10 +105,10 @@ Done check: as in the template, plus toolchain resolution per device. With
 
 ## Step 3: compiler plugin
 
-The template's stub is replaced by a SPIR-V backend in `KGEN/lib/`: traits,
+The template's stub is replaced by a SPIR-V backend in `Mojo/lib/`: traits,
 lowering and backend objects behind the three `M_KGEN_*` entry points, and an
 LLVM module pass that maps Mojo's address spaces to SPIR-V's. It still prints
-`Plugin enabled` when it loads, which `KGEN/test/plugin_enabled.mojo` checks.
+`Plugin enabled` when it loads, which `Mojo/test/plugin_enabled.mojo` checks.
 The [compiler plugin section in the SPIR-V doc](spirv.md#compiler-plugin)
 describes it.
 
@@ -240,9 +240,9 @@ on each device.
 ## Registration overlays
 
 As in the template. `TARGETS` in `max/mojo/max/_plugin/_overlay.mojo`
-appends `OpenCLTargetCollection` after the base collections, with
-`DefaultTargets` first. `MAX_PLUGINS` keeps its base value, because each target
-carries its MAX plugin in its payload.
+appends `OpenCLTargetCollection` after the base collections. `MAX_PLUGINS`
+keeps its base value, because each target carries its MAX plugin in its
+payload.
 
 ## Hardware tests
 

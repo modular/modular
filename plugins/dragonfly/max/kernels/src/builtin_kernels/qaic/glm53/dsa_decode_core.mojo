@@ -103,10 +103,12 @@ from max.gpu.host import DeviceBuffer, DeviceContext, Dim
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import qshim_get_base_vtcm_addr
-from qaic_std.sync import _syncht
-from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.qshim import qshim_get_base_vtcm_addr
+from qaic_max.sync import (
+    _syncht,
+    sync_threads,
+)
+from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
     npu_thread_idx,
@@ -137,7 +139,7 @@ from ..attention.msa_indexer_ops import (
 )
 from ..pipeline import sync_threads_in_mask_all_nsps
 from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .common import NUM_COMPUTE_THREADS
 from .indexer import (
     F16Ptr,

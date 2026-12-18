@@ -1598,13 +1598,20 @@ ErrorOrSuccess HIPDeviceContext::memAlloc(void **ptr, size_t byteSize,
 }
 
 ErrorOrSuccess HIPDeviceContext::memWrap(void **devPtr, void *hostPtr,
-                                         size_t byteSize) {
+                                         size_t byteSize,
+                                         HostRegisterFlags flags) {
   M_PROFILE_SPAN("HIPDeviceContext::memWrap", M_PROFILE_COLOR_PURPLE);
   HIP_WITH_CTX_ERR(*this);
-  // hipHostRegisterPortable (0x1): the registration is visible from every
-  // device in the process, matching the hipHostMalloc host-alloc path.
-  constexpr unsigned int kFlags = 0x1;
-  HIP_CHECK_ERR(driver_.hipHostRegister(hostPtr, byteSize, kFlags));
+  // Share the registration across devices, as for portable host allocations.
+  unsigned int registerFlags = 0x1; // hipHostRegisterPortable
+  // Request a device mapping for BAR pages so hipHostGetDevicePointer can
+  // return the GPU address.
+  if (flags == HostRegisterFlags::IoMemory)
+    registerFlags |=
+        0x2 | 0x4; // hipHostRegisterMapped | hipHostRegisterIoMemory
+  else if (flags != HostRegisterFlags::None)
+    return Error("memWrap: unsupported host registration flags");
+  HIP_CHECK_ERR(driver_.hipHostRegister(hostPtr, byteSize, registerFlags));
 
   // A registered range is mapped at a driver-chosen address, not at `hostPtr`.
   hipDeviceptr_t mapped = nullptr;

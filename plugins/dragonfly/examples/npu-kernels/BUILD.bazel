@@ -35,7 +35,7 @@ mojo_library(
     validate_missing_docs = False,
     deps = [
         "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
-        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
         "@mojo//:std",
     ],
 )

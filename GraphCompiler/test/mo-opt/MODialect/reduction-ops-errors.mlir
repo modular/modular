@@ -2,42 +2,42 @@
 
 // COM: These tests are specific to ops, but verify properties that apply to all reduction ops.
 
-mo.graph @input_res_rank_mismatch(%input: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?], f32> {
+mo.graph @input_res_rank_mismatch<A, B>(%input: !mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B], f32> {
   // expected-error @below {{input and output ranks must match}}
-  %output = mo.reduce.add(%input) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?], f32>
-  mo.output %output : !mo.tensor<[?, ?], f32>
+  %output = mo.reduce.add(%input) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B], f32>
+  mo.output %output : !mo.tensor<[A, B], f32>
 }
 
 // -----
 
-mo.graph @axis_too_big(%input: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, ?], si64> {
+mo.graph @axis_too_big<A, B>(%input: !mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], si64> {
   // expected-error @below {{'mo.reduce.arg_min' op axis must be between [-3, 2] found 3}}
-  %output = mo.reduce.arg_min(%input) [axis = 3] : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, ?], si64>
-  mo.output %output : !mo.tensor<[?, ?, ?], si64>
+  %output = mo.reduce.arg_min(%input) [axis = 3] : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], si64>
+  mo.output %output : !mo.tensor<[A, B, 1], si64>
 }
 
 // -----
 
-mo.graph @axis_too_small(%input: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, ?], si64> {
+mo.graph @axis_too_small<A, B>(%input: !mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], si64> {
   // expected-error @below {{'mo.reduce.arg_max' op axis must be between [-3, 2] found -4}}
-  %output = mo.reduce.arg_max(%input) [axis = -4] : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, ?], si64>
-  mo.output %output : !mo.tensor<[?, ?, ?], si64>
+  %output = mo.reduce.arg_max(%input) [axis = -4] : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], si64>
+  mo.output %output : !mo.tensor<[A, B, 1], si64>
 }
 
 // -----
 
-mo.graph @reduced_dim_not_one(%input: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 2], f32> {
+mo.graph @reduced_dim_not_one<A, B>(%input: !mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 2], f32> {
   // expected-error @below {{'mo.reduce.add' op must turn exactly one input dimension into 1}}
-  %output = mo.reduce.add(%input) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 2], f32>
-  mo.output %output : !mo.tensor<[?, ?, 2], f32>
+  %output = mo.reduce.add(%input) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 2], f32>
+  mo.output %output : !mo.tensor<[A, B, 2], f32>
 }
 
 // -----
 
-mo.graph @reduced_dim_dynamic(%input: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, ?], f32> {
+mo.graph @reduced_dim_dynamic<A, B, R>(%input: !mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, R], f32> {
   // expected-error @below {{'mo.reduce.max' op must turn exactly one input dimension into 1}}
-  %output = mo.reduce.max(%input) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, ?], f32>
-  mo.output %output : !mo.tensor<[?, ?, ?], f32>
+  %output = mo.reduce.max(%input) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, R], f32>
+  mo.output %output : !mo.tensor<[A, B, R], f32>
 }
 
 // -----
@@ -50,18 +50,18 @@ mo.graph @two_reduced_dims(%input: !mo.tensor<[4, 3, 5], f32>) -> !mo.tensor<[4,
 
 // -----
 
-mo.graph @mixed_dtypes_float_to_int(%input: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], si32> {
+mo.graph @mixed_dtypes_float_to_int<A, B>(%input: !mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], si32> {
   // expected-error @below {{'mo.reduce.add' op failed to verify that all of {input, result} have same dtype}}
-  %output = mo.reduce.add(%input) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], si32>
-  mo.output %output : !mo.tensor<[?, ?, 1], si32>
+  %output = mo.reduce.add(%input) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], si32>
+  mo.output %output : !mo.tensor<[A, B, 1], si32>
 }
 
 // -----
 
-mo.graph @mixed_dtypes_float_to_float(%input: !mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f16> {
+mo.graph @mixed_dtypes_float_to_float<A, B>(%input: !mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f16> {
   // expected-error @below {{'mo.reduce.max' op failed to verify that all of {input, result} have same dtype}}
-  %output = mo.reduce.max(%input) : (!mo.tensor<[?, ?, 5], f32>) -> !mo.tensor<[?, ?, 1], f16>
-  mo.output %output : !mo.tensor<[?, ?, 1], f16>
+  %output = mo.reduce.max(%input) : (!mo.tensor<[A, B, 5], f32>) -> !mo.tensor<[A, B, 1], f16>
+  mo.output %output : !mo.tensor<[A, B, 1], f16>
 }
 
 // -----

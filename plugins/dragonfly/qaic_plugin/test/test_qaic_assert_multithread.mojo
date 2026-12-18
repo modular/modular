@@ -17,7 +17,7 @@ run the same kernel; exactly one of them (id == _ASSERT_THREAD) hits a
 failing assert and calls `abort()`. The implementation must:
 
   - Route that thread's longjmp back to *its own* setjmp frame (not some
-    other thread's), via the per-thread unwind slots in qaic_std/target.mojo.
+    other thread's), via the per-thread unwind slots in qaic_max/target.mojo.
   - Let the other threads continue executing normally.
   - Surface a kernel error to the host so enqueue_function raises.
 
@@ -36,7 +36,7 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import qshim_get_thread_id
+from qaic_max.qshim import qshim_get_thread_id
 
 
 # ===-----------------------------------------------------------------------===#

@@ -773,7 +773,7 @@ def blackwell_kernel_7[
 
     # Configure shared memory usage
     # Total size = capacity - 1KB_reserved_by_L1
-    comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
+    comptime b200_smem = B200.gpu_info().shared_memory_per_multiprocessor - 1024
     # A and B per pipeline stage
     comptime AB_smem_per_stage = BM * BK * size_of[
         a_type

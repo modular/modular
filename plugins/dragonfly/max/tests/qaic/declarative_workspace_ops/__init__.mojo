@@ -26,7 +26,7 @@ from extensibility import (
     workspace_to_tile_tensor,
 )
 from builtin_kernels.qaic.declarative import LaunchConfig
-from qaic_std.target import npu_core_idx, npu_thread_idx
+from qaic_max.target import npu_core_idx, npu_thread_idx
 
 
 @extensibility.register("declarative_copy_through_workspace")

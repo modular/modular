@@ -55,6 +55,7 @@ CUDA_FN(cuStreamCreateWithPriority)
 CUDA_FN(cuStreamDestroy)
 CUDA_FN(cuStreamSynchronize)
 CUDA_FN(cuStreamWaitValue64)
+CUDA_FN(cuStreamWriteValue64)
 CUDA_FN(cuStreamWaitEvent)
 
 CUDA_FN(cuMemAllocHost)
@@ -65,6 +66,8 @@ CUDA_FN(cuMemAlloc)
 CUDA_FN(cuMemFree)
 CUDA_FN(cuMemHostRegister)
 CUDA_FN(cuMemHostUnregister)
+CUDA_FN(cuMemGetAddressRange)
+CUDA_FN(cuMemGetHandleForAddressRange)
 
 CUDA_FN(cuMemPoolSetAccess)
 

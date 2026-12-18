@@ -57,8 +57,8 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.backend import _is_qaic
-from qaic_std.target import npu_thread_idx
+from qaic_max.backend import _is_qaic
+from qaic_max.target import npu_thread_idx
 
 from builtin_kernels.qaic.mxfp4 import (
     MXFP4_NUM_BYTES_PER_CHUNK,

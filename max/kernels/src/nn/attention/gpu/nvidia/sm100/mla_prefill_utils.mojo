@@ -111,7 +111,8 @@ struct MLAConfig[
     comptime rope_mma_dtype_size: Int = size_of[Self.rope_mma_dtype]()
     comptime rope_gmem_dtype_size: Int = size_of[Self.rope_gmem_dtype]()
     comptime sm100_smem_carveout = (
-        B200.shared_memory_per_multiprocessor - SM100_RESERVED_SMEM_BYTES
+        B200.gpu_info().shared_memory_per_multiprocessor
+        - SM100_RESERVED_SMEM_BYTES
     )
     comptime sm100_tmem_cols = 512
     comptime mbar_size = size_of[DType.int64]()

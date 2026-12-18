@@ -17,9 +17,9 @@ from std.math import align_up, ceildiv, exp, sqrt, tanh
 from std.sys.defines import get_defined_bool, get_defined_int
 from std.utils import StaticTuple
 
-from qaic_std.qshim import hexagon_dm_wait
-from qaic_std.sync import _syncht, sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.qshim import hexagon_dm_wait
+from qaic_max.sync import _syncht, sync_hvx_threads
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     dma_thread_id,
     hmx_thread_id,
@@ -28,7 +28,7 @@ from qaic_std.target import (
     npu_thread_idx,
     num_hvx_threads,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..gemv import (
     gemv_batched_kernel,
@@ -41,9 +41,13 @@ from ..gemv_mxfp6 import (
     MXFP6_GEMV_WIN_CHUNKS,
     gemv_mxfp6_batched_kernel,
     gemv_mxfp6_kernel,
+    _ACC_BYTES,
+    _CHUNK_K,
+    _HALF_LANES,
+    _LANES,
+    _TILE_ROWS,
 )
 from ..ffn_mega_moe.ffn_layer_gemv import FFN_W_MXFP8, _w_chunk_bytes
-from ..gemv_mxfp6 import _ACC_BYTES, _CHUNK_K, _HALF_LANES, _LANES, _TILE_ROWS
 from ..gemv_mxfp8 import (
     _gemv_accumulate_mxfp8,
     _gemv_accumulate_mxfp8_batched,
@@ -82,7 +86,7 @@ from ..utils import (
     fmac_sf_hf,
     global_barrier,
 )
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 from .layer_stream import (
     ls_line,
     ls_publish,

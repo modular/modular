@@ -84,7 +84,7 @@ from std.sys import simd_width_of
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import (
+from qaic_max.target import (
     npu_core_idx,
     npu_thread_idx,
     num_hvx_threads,
@@ -898,6 +898,148 @@ def _step_d_draw[
     out_idxs[b] = Int64(chosen)
 
 
+@inline(.always)
+def _row_threshold[
+    dtype: DType, //, num_cores: Int, num_pivots: Int
+](
+    row: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    scratch: Pointer[Float32, MutUnsafeAnyOrigin],
+    inv_t: Float32,
+    k: Int,
+    top_p: Float32,
+    core: Int,
+    thread: UInt32,
+    row_start: Int,
+    row_end: Int,
+    bisect_iters: Int,
+) -> Tuple[Float32, Float32, Float32]:
+    """Runs steps A to C on one row, on every thread of every core.
+
+    Leaves the row max, the total mass and the largest probability in the
+    scalar slots of `scratch`.
+
+    Returns:
+        `(row_max, max_prob, tau)`, where `tau` is the smallest threshold the
+        search accepted, or `max_prob` when it accepted none.
+    """
+    var sbase = _scalar_base(num_cores)
+
+    # --- Step A: row max of logit*inv_t ---
+    _step_a_row_max[num_cores](
+        row, scratch, inv_t, core, thread, row_start, row_end
+    )
+    global_barrier[num_cores]()
+
+    if core == 0 and thread == 0:
+        var rmax = _NEG_INF_F32
+        for s in range(_lanes(num_cores)):
+            var v = scratch[s]
+            if v > rmax:
+                rmax = v
+        scratch[sbase + _SCALAR_ROW_MAX] = rmax
+    global_barrier[num_cores]()
+
+    var row_max = scratch[sbase + _SCALAR_ROW_MAX]
+
+    # --- Step B: exp-sum + max_prob ---
+    _step_b_exp_sum[num_cores](
+        row, scratch, inv_t, row_max, core, thread, row_start, row_end
+    )
+    global_barrier[num_cores]()
+
+    if core == 0 and thread == 0:
+        var tsum = Float32(0)
+        var mprob = Float32(0)
+        for s in range(_lanes(num_cores)):
+            tsum += scratch[_lanes(num_cores) + s]
+            # max-p partials live in the A region (slots [0..L-1]).
+            var mp_s = scratch[s]
+            if mp_s > mprob:
+                mprob = mp_s
+        scratch[sbase + _SCALAR_TOTAL_SUM] = tsum
+        # Bisect over un-normalized p (= exp_approx(z)). The true achievable
+        # max is the folded per-lane max (~1.0 but not exactly), so tau* can
+        # never exceed it -> the argmax lane is always keepable at T->0.
+        scratch[sbase + _SCALAR_MAX_PROB] = mprob
+    global_barrier[num_cores]()
+
+    var total_sum = scratch[sbase + _SCALAR_TOTAL_SUM]
+    var max_prob = scratch[sbase + _SCALAR_MAX_PROB]
+
+    # --- Step C: k-ary bisection over [0, max_prob] for tau* ---
+    # accept(tau) := {p_i >= tau} fits both caps (cnt <= k AND mass <=
+    # p*total_sum). Higher tau -> smaller set, so accept is MONOTONE
+    # increasing in tau (once true, stays true). Each pass tests M ordered
+    # pivots tau_0 < .. < tau_{M-1} in ONE vocab pass; `hi` moves to the
+    # smallest accepted pivot (still >= tau*) and `lo` to the largest
+    # rejected one, so `[lo,hi]` shrinks by (M+1)x per pass and `hi` stays the
+    # smallest-known accepted threshold -- it never drops below the true tau*
+    # (subset guarantee). When NO pivot is accepted `hi` is left untouched,
+    # so at T->0 (no lane keepable below max_prob) `hi` stays at `max_prob`
+    # and the kept set is exactly the argmax lane (greedy-equivalence). M=1
+    # recovers the plain single-pivot midpoint bisection.
+    var lo = Float32(0)
+    var hi = max_prob
+    var mass_budget = top_p * total_sum
+
+    for _it in range(bisect_iters):
+        _step_c_count_mass_kary[num_cores, num_pivots](
+            row,
+            scratch,
+            inv_t,
+            row_max,
+            lo,
+            hi,
+            core,
+            thread,
+            row_start,
+            row_end,
+        )
+        global_barrier[num_cores]()
+
+        if core == 0 and thread == 0:
+            # Fold the M pivots and find j* = smallest accepted index (accept
+            # is monotone increasing in j). Then: new hi = tau_{j*} (smallest
+            # accepted), new lo = tau_{j*-1} (largest rejected, or old lo when
+            # j*=0). No pivot accepted -> raise lo to tau_{M-1}, keep hi.
+            # new_lo/new_hi are verified rejected/accepted by construction, so
+            # the invariant holds even if the fold were not perfectly
+            # monotone.
+            var span = hi - lo
+            var cnt_base = _cnt_base(num_cores)
+            var mass_base = _mass_base(num_cores)
+            var stride = _lanes(num_cores)
+            var accepted_j = -1
+            comptime for j in range(num_pivots):
+                if accepted_j < 0:
+                    var cnt = Float32(0)
+                    var mass = Float32(0)
+                    for s in range(stride):
+                        cnt += scratch[cnt_base + j * stride + s]
+                        mass += scratch[mass_base + j * stride + s]
+                    if (cnt <= Float32(k)) and (mass <= mass_budget):
+                        accepted_j = j
+            # Reconstruct bounds with the SAME `_kary_pivot` the count pass
+            # tested, so `new_hi` is bit-identical to the accepted pivot (no
+            # <=1 ULP drift that could admit an extra token past cnt<=k).
+            var new_lo = lo
+            var new_hi = hi
+            if accepted_j < 0:
+                new_lo = _kary_pivot(lo, span, num_pivots, num_pivots)
+            else:
+                new_hi = _kary_pivot(lo, span, accepted_j + 1, num_pivots)
+                if accepted_j > 0:
+                    new_lo = _kary_pivot(lo, span, accepted_j, num_pivots)
+            scratch[sbase + _SCALAR_LO] = new_lo
+            scratch[sbase + _SCALAR_HI] = new_hi
+        global_barrier[num_cores]()
+
+        lo = scratch[sbase + _SCALAR_LO]
+        hi = scratch[sbase + _SCALAR_HI]
+
+    return (row_max, max_prob, hi)
+
+
 @inline(.never)
 def fused_token_sampling_kernel[
     dtype: DType, //, num_cores: Int, num_pivots: Int = _DEFAULT_NUM_PIVOTS
@@ -949,122 +1091,20 @@ def fused_token_sampling_kernel[
         var mp = min_p[b]
         var row = logits.unsafe_offset(b * vocab)
 
-        # --- Step A: row max of logit*inv_t ---
-        _step_a_row_max[num_cores](
-            row, scratch, inv_t, core, thread, row_start, row_end
+        var row_max, max_prob, tau_star = _row_threshold[
+            num_cores=num_cores, num_pivots=num_pivots
+        ](
+            row,
+            scratch,
+            inv_t,
+            k,
+            p,
+            core,
+            thread,
+            row_start,
+            row_end,
+            bisect_iters,
         )
-        global_barrier[num_cores]()
-
-        if core == 0 and thread == 0:
-            var rmax = _NEG_INF_F32
-            for s in range(_lanes(num_cores)):
-                var v = scratch[s]
-                if v > rmax:
-                    rmax = v
-            scratch[sbase + _SCALAR_ROW_MAX] = rmax
-        global_barrier[num_cores]()
-
-        var row_max = scratch[sbase + _SCALAR_ROW_MAX]
-
-        # --- Step B: exp-sum + max_prob ---
-        _step_b_exp_sum[num_cores](
-            row, scratch, inv_t, row_max, core, thread, row_start, row_end
-        )
-        global_barrier[num_cores]()
-
-        if core == 0 and thread == 0:
-            var tsum = Float32(0)
-            var mprob = Float32(0)
-            for s in range(_lanes(num_cores)):
-                tsum += scratch[_lanes(num_cores) + s]
-                # max-p partials live in the A region (slots [0..L-1]).
-                var mp_s = scratch[s]
-                if mp_s > mprob:
-                    mprob = mp_s
-            scratch[sbase + _SCALAR_TOTAL_SUM] = tsum
-            # Bisect over un-normalized p (= exp_approx(z)). The true achievable
-            # max is the folded per-lane max (~1.0 but not exactly), so tau* can
-            # never exceed it -> the argmax lane is always keepable at T->0.
-            scratch[sbase + _SCALAR_MAX_PROB] = mprob
-        global_barrier[num_cores]()
-
-        var total_sum = scratch[sbase + _SCALAR_TOTAL_SUM]
-        var max_prob = scratch[sbase + _SCALAR_MAX_PROB]
-
-        # --- Step C: k-ary bisection over [0, max_prob] for tau* ---
-        # accept(tau) := {p_i >= tau} fits both caps (cnt <= k AND mass <=
-        # p*total_sum). Higher tau -> smaller set, so accept is MONOTONE
-        # increasing in tau (once true, stays true). Each pass tests M ordered
-        # pivots tau_0 < .. < tau_{M-1} in ONE vocab pass; `hi` moves to the
-        # smallest accepted pivot (still >= tau*) and `lo` to the largest
-        # rejected one, so `[lo,hi]` shrinks by (M+1)x per pass and `hi` stays the
-        # smallest-known accepted threshold -- it never drops below the true tau*
-        # (subset guarantee). When NO pivot is accepted `hi` is left untouched,
-        # so at T->0 (no lane keepable below max_prob) `hi` stays at `max_prob`
-        # and the kept set is exactly the argmax lane (greedy-equivalence). M=1
-        # recovers the plain single-pivot midpoint bisection.
-        var lo = Float32(0)
-        var hi = max_prob
-        var mass_budget = p * total_sum
-
-        for _it in range(bisect_iters):
-            _step_c_count_mass_kary[num_cores, num_pivots](
-                row,
-                scratch,
-                inv_t,
-                row_max,
-                lo,
-                hi,
-                core,
-                thread,
-                row_start,
-                row_end,
-            )
-            global_barrier[num_cores]()
-
-            if core == 0 and thread == 0:
-                # Fold the M pivots and find j* = smallest accepted index (accept
-                # is monotone increasing in j). Then: new hi = tau_{j*} (smallest
-                # accepted), new lo = tau_{j*-1} (largest rejected, or old lo when
-                # j*=0). No pivot accepted -> raise lo to tau_{M-1}, keep hi.
-                # new_lo/new_hi are verified rejected/accepted by construction, so
-                # the invariant holds even if the fold were not perfectly
-                # monotone.
-                var span = hi - lo
-                var cnt_base = _cnt_base(num_cores)
-                var mass_base = _mass_base(num_cores)
-                var stride = _lanes(num_cores)
-                var accepted_j = -1
-                comptime for j in range(num_pivots):
-                    if accepted_j < 0:
-                        var cnt = Float32(0)
-                        var mass = Float32(0)
-                        for s in range(stride):
-                            cnt += scratch[cnt_base + j * stride + s]
-                            mass += scratch[mass_base + j * stride + s]
-                        if (cnt <= Float32(k)) and (mass <= mass_budget):
-                            accepted_j = j
-                # Reconstruct bounds with the SAME `_kary_pivot` the count pass
-                # tested, so `new_hi` is bit-identical to the accepted pivot (no
-                # <=1 ULP drift that could admit an extra token past cnt<=k).
-                var new_lo = lo
-                var new_hi = hi
-                if accepted_j < 0:
-                    new_lo = _kary_pivot(lo, span, num_pivots, num_pivots)
-                else:
-                    new_hi = _kary_pivot(lo, span, accepted_j + 1, num_pivots)
-                    if accepted_j > 0:
-                        new_lo = _kary_pivot(lo, span, accepted_j, num_pivots)
-                scratch[sbase + _SCALAR_LO] = new_lo
-                scratch[sbase + _SCALAR_HI] = new_hi
-            global_barrier[num_cores]()
-
-            lo = scratch[sbase + _SCALAR_LO]
-            hi = scratch[sbase + _SCALAR_HI]
-
-        # After the loop `hi` is the smallest-known accepted threshold (or the
-        # initial `max_prob` when nothing was accepted). Use hi as tau*.
-        var tau_star = hi
 
         # --- Step C': min_p ---
         if mp != Float32(0):

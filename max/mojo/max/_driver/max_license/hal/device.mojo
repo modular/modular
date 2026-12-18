@@ -21,8 +21,10 @@ from .plugin import (
     M_driver_dlpack_device,
 )
 from max._plugin import MaxPluginForTarget
+from .extensions.required_groups import check_plugin_groups
 from .status import STATUS_SUCCESS, STATUS_INVALID_ARG, HALError
 
+from std.atomic import Atomic
 from std.collections import Array
 from std.ffi import c_char
 
@@ -133,9 +135,12 @@ struct Device[target: CompilationTarget](
             unchecked_from_core: The target-independent state of the device.
         """
         ref raw = unchecked_from_core[]._raw[]
-        _ = raw._unsafe_mut_extension_cache().get_or_build[Self.Extensions](
-            raw._raw._lib, raw._raw.so_path
-        )
+        ref extensions = raw._unsafe_mut_extension_cache().get_or_build[
+            Self.Extensions
+        ](raw._raw._lib, raw._raw.so_path)
+        if not Atomic.load(Pointer(to=raw._groups_checked)):
+            check_plugin_groups(extensions, raw._raw.name, raw._raw.so_path)
+            Atomic.store(Pointer(to=raw._groups_checked), 1)
         self._core = unchecked_from_core
 
     # ===-------------------------------------------------------------------===#

@@ -74,15 +74,15 @@ from qaic_max.host.qaic import (
     QAIC_COPY_FROM_DEVICE,
 )
 
-from qaic_std.target import (
+from qaic_max.target import (
     npu_core_idx,
     npu_thread_idx,
     npu_num_cores,
     npu_num_threads,
     npu_global_idx,
+    compile_info_npu,
 )
-from qaic_max.target import compile_info_npu
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_get_num_hvx_units,
     qshim_linear_udma_submit,
@@ -90,7 +90,7 @@ from qaic_std.qshim import (
     QShimUdmaDescCommonAttrs,
     to_aic_jit_ptr,
 )
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMXMatmulDims,
     hmx_flat_dims_yd,
     hmx_crouton_dims_from_flat,

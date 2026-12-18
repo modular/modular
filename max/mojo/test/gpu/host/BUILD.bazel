@@ -36,7 +36,7 @@ mojo_test(
 # Tests programmatic Metal GPU frame capture. The test handles non-Metal
 # contexts gracefully, so it is not restricted to the Apple GPU toolchain.
 # It does need a GPU build, though: `DeviceContext` resolves
-# `get_gpu_info()` at compile time, which fails the
+# the default accelerator's `GPUInfo` at compile time, which fails the
 # "Unknown GPU architecture" constraint on CPU-only platforms (e.g. Graviton).
 # `//:has_gpu` keeps it vendor-agnostic while excluding CPU-only build configs.
 # Under the HAL `DeviceContext` on Apple GPUs, capture goes through the Metal
@@ -142,7 +142,7 @@ mojo_test(
         copts = copts,
         # The host compiler has no NVIDIA target, so a test that compiles for an
         # NVIDIA GPU loads the NVPTX compiler plugin in its build.
-        override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin" if src in [
+        override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in [
             "test_dump_forms.mojo",
             "test_dump_kernel.mojo",
         ] else None,

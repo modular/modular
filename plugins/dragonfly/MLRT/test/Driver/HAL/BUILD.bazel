@@ -52,7 +52,6 @@ _HAL_DEVICE_CONTEXT_ONLY = select({
         deps = [
             "//max:max_mojo",
             "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
-            "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
             "@mojo//:std",
         ],
     )

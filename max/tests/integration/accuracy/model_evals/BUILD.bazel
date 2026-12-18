@@ -499,6 +499,27 @@ modular_py_test(
     deps = [
         ":eval_common",
         ":scicode_eval",
+        requirement("click"),
+    ],
+)
+
+modular_py_test(
+    name = "test_hle_eval",
+    size = "small",
+    srcs = ["test_hle_eval.py"],
+    deps = [
+        ":eval_common",
+        ":hle_eval",
+    ],
+)
+
+modular_py_test(
+    name = "test_mmmu_pro_eval",
+    size = "small",
+    srcs = ["test_mmmu_pro_eval.py"],
+    deps = [
+        ":mmmu_pro_eval",
+        requirement("click"),
     ],
 )
 

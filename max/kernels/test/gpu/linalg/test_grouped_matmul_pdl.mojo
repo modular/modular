@@ -519,7 +519,7 @@ def _offsets_ptx[
 ]() raises -> String:
     return _compile_code[
         _offsets_after_wait[invariant_offsets, warp_scan],
-        emission_kind="asm",
+        emission_kind=.asm,
         target=get_gpu_target["sm_100a"](),
     ]().asm
 

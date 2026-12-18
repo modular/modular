@@ -30,7 +30,7 @@
 from std.sys import get_defined_string
 
 from max.gpu.host import default_accelerator
-from max.gpu.host.info import TargetAccelerator, get_gpu_info
+from max.gpu.host.info import TargetAccelerator
 
 from max._plugin._overlay import TARGETS
 
@@ -44,6 +44,6 @@ def main() raises:
         comptime assert not default_accelerator().is_apple_gpu()
         comptime if expect == "amd_default_accelerator":
             comptime target = TargetAccelerator.DefaultAccelerator[TARGETS]
-            comptime assert target.gpu_info == get_gpu_info()
+            comptime assert target.gpu_info == default_accelerator().gpu_info()
     else:
         comptime assert False, "unknown EXPECT value"

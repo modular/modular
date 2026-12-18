@@ -50,7 +50,6 @@ time), pass ``--row-ids`` instead of ``--sample-size``::
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import statistics
@@ -66,7 +65,10 @@ from eval_common import (
     ChatClient,
     GenParams,
     chat_completion,
+    count_retried,
     dump_config,
+    dump_jsonl,
+    dump_score,
     make_client,
     response_fields,
     run_parallel,
@@ -355,11 +357,15 @@ def run_eval(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Runs SciCode over ``indexed_dataset`` and returns ``(step_results, summary)``.
 
-    A problem whose inference raises keeps one errored row per sub-step in
-    ``step_results`` but is left out of the summary (its sub-steps are not
-    scored), matching the historical inline behavior. When ``out_dir`` is set,
-    results stream to ``<out_dir>/results.jsonl`` as they complete, so a crash
-    mid-run doesn't lose already-finished problems.
+    A problem whose inference still raises after
+    :func:`eval_common.run_parallel`'s retry rounds keeps one errored row per
+    sub-step in ``step_results``. Its sub-steps score as failed and count in
+    the summary's ``errors``, so :func:`eval_common.dump_score` holds them to
+    the error budget. A retried problem runs again from its first step, and
+    each of its step rows carries the problem's ``attempts``; ``retried``
+    counts those rows. When ``out_dir`` is set, results stream to
+    ``<out_dir>/results.jsonl`` as they complete, so a crash mid-run doesn't
+    lose already-finished problems.
 
     Args:
         client: OpenAI-compatible chat client.
@@ -422,23 +428,22 @@ def run_eval(
     )
 
     all_results: list[dict[str, Any]] = []
-    scored: list[dict[str, Any]] = []
     call_output_tokens: list[int] = []
     problem_output_tokens: list[int] = []
     for r in results:
         # An errored problem's steps have no time of their own; they take
         # the time the problem started, which run_parallel stamped.
         all_results.extend(
-            {"timestamp": r["timestamp"], **step} for step in r["step_results"]
+            {"timestamp": r["timestamp"], "attempts": r["attempts"], **step}
+            for step in r["step_results"]
         )
         if "error" in r:
             continue
-        scored.extend(r["step_results"])
         call_output_tokens.extend(r["call_output_tokens"])
         problem_output_tokens.append(r["problem_output_tokens"])
 
-    passed = sum(1 for r in scored if r["passed"])
-    pass_at1 = passed / len(scored) if scored else 0.0
+    passed = sum(1 for r in all_results if r["passed"])
+    pass_at1 = passed / len(all_results) if all_results else 0.0
     # Primary metric: per-call completion tokens (one entry per sub-step
     # generation request), matching the per-call reference baseline.
     mean_output_tokens = (
@@ -465,7 +470,9 @@ def run_eval(
     summary = {
         "pass_at_1": pass_at1,
         "passed": passed,
-        "total": len(scored),
+        "total": len(all_results),
+        "errors": sum(1 for r in all_results if "error" in r),
+        "retried": count_retried(all_results),
         "mean_output_tokens": mean_output_tokens,
         "p50_output_tokens": p50_output_tokens,
         "mean_problem_output_tokens": mean_problem_tokens,
@@ -573,13 +580,12 @@ def main(
         test_timeout=test_timeout,
     )
 
-    with open(os.path.join(out_dir, "results.jsonl"), "w") as f:
-        f.write("\n".join(json.dumps(r) for r in all_results))
-    with open(os.path.join(out_dir, "score.json"), "w") as f:
-        json.dump(summary, f, indent=2)
+    dump_jsonl(out_dir, all_results)
+    dump_score(out_dir, summary)
     print(
         f"SciCode pass@1: {summary['pass_at_1']:.4f} "
-        f"({summary['passed']}/{summary['total']}) | "
+        f"({summary['passed']}/{summary['total']}, {summary['errors']} "
+        f"errors, {summary['retried']} retried) | "
         f"per-call mean output tokens: {summary['mean_output_tokens']:.1f} | "
         f"per-call p50 output tokens: {summary['p50_output_tokens']:.1f} | "
         f"per-problem mean: {summary['mean_problem_output_tokens']:.1f} | "

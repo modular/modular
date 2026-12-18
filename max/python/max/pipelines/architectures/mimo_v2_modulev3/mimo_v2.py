@@ -49,8 +49,13 @@ from max.pipelines.lib.data_parallel import (
     gather_last_tokens,
     split_replicas,
 )
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.role_contracts import (
+    DecoderInputs,
+    DecoderOutputs,
+    VisionInputs,
+)
 from max.pipelines.lib.utils import _replica_live_ends
+from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.pipelines.speculative.driver import (
     gather_verify_prefix,
     replica_verify_prefix,
@@ -504,6 +509,21 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
             h, input_row_offsets, distance
         ).rebind_mapping(h.mapping)
 
+    def _embed(
+        self, tokens: Tensor, vision: VisionInputs[Tensor] | None
+    ) -> Tensor:
+        """Embeds the tokens, with the media rows at their placeholders.
+
+        It runs before the replica split, because the scatter indices
+        address the whole batch.
+        """
+        h = self.embed_tokens(tokens)
+        if vision is None:
+            return h
+        return F_merge_multimodal_embeddings(
+            h, vision.embeddings, vision.scatter_indices
+        )
+
     def _forward(
         self,
         tokens: Tensor,
@@ -511,6 +531,7 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
         input_row_offsets: Tensor,
         *kv_inputs: Tensor,
         ep: EPBuffers | None = None,
+        vision: VisionInputs[Tensor] | None = None,
     ) -> ModuleV3Outputs:
         """Runs the language graph over tokens and its KV inputs."""
         if self.return_logits == ReturnLogits.VARIABLE:
@@ -538,7 +559,7 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
         tokens, input_row_offsets = self._place(tokens, input_row_offsets)
         kv_by_group = {SLIDING: list(sliding_kv), FULL: list(full_kv)}
 
-        h = self.embed_tokens(tokens)
+        h = self._embed(tokens, vision)
         if self.dp_attention:
             # The forward and the spec target's verify split through the
             # same helper, so the two cannot drift.
@@ -654,6 +675,7 @@ class _MiMoV2SpecTarget(_MiMoV2):
         ep: EPBuffers | None = None,
         verify_lengths: Tensor | None = None,
         merged_live_ends: Tensor | None = None,
+        vision: VisionInputs[Tensor] | None = None,
     ) -> tuple[Tensor, list[Tensor]]:
         """Runs the target over the merged rows, at verify width.
 
@@ -672,6 +694,9 @@ class _MiMoV2SpecTarget(_MiMoV2):
                 verifies a different number of drafts per row.
             merged_live_ends: Each row's live end in the merged frame,
                 when the merge can park filler behind it.
+            vision: The media rows and their positions in the merged rows.
+                Only a step that verifies no drafts carries them, so the
+                positions the scheduler gave for the prompt rows hold.
 
         Returns:
             The ``[batch * count, vocab]`` float32 logits and the residual
@@ -679,7 +704,7 @@ class _MiMoV2SpecTarget(_MiMoV2):
             over tensor parallelism.
         """
         h, offsets, global_offsets, taps = self._verify_stream(
-            tokens, input_row_offsets, kv_by_group, ep, None, None
+            tokens, input_row_offsets, kv_by_group, ep, None, None, vision
         )
         if verify_lengths is not None:
             rows, _ = gather_verify_prefix(
@@ -708,6 +733,7 @@ class _MiMoV2SpecTarget(_MiMoV2):
         verify_lengths: Tensor | None,
         merged_live_ends: Tensor | None,
         data_parallel_degree: int,
+        vision: VisionInputs[Tensor] | None = None,
     ) -> tuple[list[Tensor], list[Tensor]]:
         """Runs the target over the merged rows under data parallelism.
 
@@ -728,6 +754,7 @@ class _MiMoV2SpecTarget(_MiMoV2):
             verify_lengths: As :meth:`verify` takes them.
             merged_live_ends: As :meth:`verify` takes them.
             data_parallel_degree: The replicas the batch splits across.
+            vision: As :meth:`verify` takes them.
 
         Returns:
             One ``[replica rows * count, vocab]`` float32 logits tensor per
@@ -741,6 +768,7 @@ class _MiMoV2SpecTarget(_MiMoV2):
             ep,
             host_merged_offsets,
             data_parallel_splits,
+            vision,
         )
         if verify_lengths is not None:
             rows = replica_verify_prefix(
@@ -770,6 +798,7 @@ class _MiMoV2SpecTarget(_MiMoV2):
         ep: EPBuffers | None,
         host_merged_offsets: Tensor | None,
         data_parallel_splits: Tensor | None,
+        vision: VisionInputs[Tensor] | None = None,
     ) -> tuple[Tensor, Tensor, Tensor, list[Tensor]]:
         """Returns the last layer's rows at verify width.
 
@@ -778,7 +807,7 @@ class _MiMoV2SpecTarget(_MiMoV2):
         after each tapped layer.
         """
         tokens, input_row_offsets = self._place(tokens, input_row_offsets)
-        h = self.embed_tokens(tokens)
+        h = self._embed(tokens, vision)
         global_offsets = input_row_offsets
         if self.dp_attention:
             assert host_merged_offsets is not None
@@ -865,6 +894,9 @@ class MiMoV2Decoder(_MiMoV2SpecTarget):
 
     graph_name: ClassVar[str] = "MiMoV2"
     supports_data_parallel: ClassVar[bool] = True
+    consumes_vision: ClassVar[bool] = True
+    # A config with no ``vision_config`` builds no tower, so its graph takes
+    # no ``vision`` input and keeps its layout.
     input_layout: ClassVar[tuple[str, ...]] = (
         "tokens",
         "return_n_logits",
@@ -872,6 +904,7 @@ class MiMoV2Decoder(_MiMoV2SpecTarget):
         "data_parallel_splits",
         "host_input_row_offsets",
         "kv",
+        "vision",
         "ep",
     )
 
@@ -898,4 +931,5 @@ class MiMoV2Decoder(_MiMoV2SpecTarget):
             *split_inputs,
             *tree.leaves(inputs.kv),
             ep=inputs.ep,
+            vision=inputs.vision,
         )

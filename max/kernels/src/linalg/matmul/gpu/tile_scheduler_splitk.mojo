@@ -59,7 +59,7 @@ def _check_scheduler_constraints[
     ), "Currently SplitK only supports Deterministic reduction"
 
     comptime assert splits <= UInt32(
-        H100.sm_count
+        H100.gpu_info().sm_count
     ), "splits must be less than or equal to the number of SMs"
 
     comptime assert splits <= UInt32(
@@ -481,14 +481,18 @@ struct SplitKTileScheduler[
 
         if cluster_size == 1:
             if dyn_raster_order == RasterOrder.AlongN:
-                launch_grid_shape[1] = H100.sm_count
+                launch_grid_shape[1] = H100.gpu_info().sm_count
             else:
-                launch_grid_shape[0] = H100.sm_count
+                launch_grid_shape[0] = H100.gpu_info().sm_count
         else:
             if dyn_raster_order == RasterOrder.AlongN:
-                launch_grid_shape[1] = H100.sm_count // dyn_cluster_shape[0]
+                launch_grid_shape[1] = (
+                    H100.gpu_info().sm_count // dyn_cluster_shape[0]
+                )
             else:
-                launch_grid_shape[0] = H100.sm_count // dyn_cluster_shape[1]
+                launch_grid_shape[0] = (
+                    H100.gpu_info().sm_count // dyn_cluster_shape[1]
+                )
 
         return launch_grid_shape
 

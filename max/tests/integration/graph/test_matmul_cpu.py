@@ -15,7 +15,8 @@
 The cases cover the shapes and graph forms that take a distinct lowering on
 CPU: symbolic batched operands, degenerate M, N and K, fused epilogues that
 read a transposed operand, constant B operands that the compiler packs at
-compile time, and a rank-2 operand broadcast to a batched one.
+compile time, a computed B read through its transpose, and a rank-2 operand
+broadcast to a batched one.
 
 Every graph is built into one `Module` at import and compiled by a single
 `load_all`: each compile has a fixed cost that is most of the cost of these
@@ -318,6 +319,26 @@ def test_matmul_constant_b_through_transpose_reshape(
         models[matmul_packb_reshape.name], np.ones((2, 2), dtype=np.float32)
     )
     np.testing.assert_array_equal(out, [[3.0, 7.0, 11.0], [3.0, 7.0, 11.0]])
+
+
+with _graph(
+    "matmul_computed_transposed_b", [4, 8], [3, 8]
+) as matmul_computed_b:
+    x, w = (v.tensor for v in matmul_computed_b.inputs)
+    matmul_computed_b.output(ops.matmul(x, ops.transpose(w * w, 0, 1)))
+
+
+def test_matmul_computed_b_through_transpose(models: dict[str, Model]) -> None:
+    """A matmul reads a B that the graph computes through its transpose, with
+    no transpose kernel."""
+    model = models[matmul_computed_b.name]
+    assert not any("mo.transpose" in s for s in model.kernel_summaries), (
+        model.kernel_summaries
+    )
+    x = np.random.default_rng(1).standard_normal((4, 8), dtype=np.float32)
+    w = np.random.default_rng(2).standard_normal((3, 8), dtype=np.float32)
+    (out,) = execute(model, x, w)
+    np.testing.assert_allclose(out, x @ (w * w).T, rtol=1e-5, atol=1e-5)
 
 
 with _graph("batch_matmul_broadcast_rhs", [4, 3, 2], [2, 3]) as bmm_broadcast:

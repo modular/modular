@@ -3741,13 +3741,11 @@ struct DistributedAllReducePostNormResidualRMSNorm:
             comptime assert conforms_to(type_of(gammas[index]), TileTensorable)
             comptime assert conforms_to(type_of(gammas2[index]), TileTensorable)
             comptime assert conforms_to(type_of(mixes[index]), TileTensorable)
-            # `src`, `normed` and `gamma` take the pointer types of the shared
-            # Lamport launcher.
+            # `normed` and `gamma` take the pointer types of the shared Lamport
+            # launcher.
             lamport_allreduce_post_norm_residual_rmsnorm(
                 index,
-                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
-                    inputs[index].to_tile_tensor[dtype]().unsafe_ptr()
-                ),
+                inputs[index].to_tile_tensor[dtype]().as_imm(),
                 residuals[index].to_tile_tensor[dtype]().as_imm(),
                 outputs_joined[index].to_tile_tensor[dtype](),
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](

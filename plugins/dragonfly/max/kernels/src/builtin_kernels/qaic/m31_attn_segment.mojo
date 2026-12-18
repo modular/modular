@@ -46,7 +46,10 @@ from qaic_max.host.qaic import (
     qaic_launch,
 )
 
-from qaic_std.target import npu_thread_idx
+from qaic_max.target import (
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+)
 
 from ._device import DRAGONFLY
 from .attention.msa_indexer import (
@@ -75,6 +78,12 @@ from .qshmem_allreduce import (
     _AR2_DATA_BUF_BYTES,
     _AR_NUM_COMPUTE_THREADS,
     qshmem_allreduce_2stage_kernel,
+    _AR_DATA_BUF_BYTES,
+    _AR_TCM_BUF_BYTES,
+    _ar_desc,
+    _ar_sync_header_nbytes,
+    _qshmem_allreduce_state_for_rank,
+    QSHMEM_ALLREDUCE_2STAGE_MAX_ELEMS,
 )
 from .rms_norm import residual_add_rms_norm_kernel
 from .utils import DRAGONFLY_NUM_CORES, global_barrier
@@ -664,18 +673,6 @@ def m31_attn_segment_kernel[
 # regions are raw _QAicBuf pointers outside the JIT buffer map, so the plain
 # FAM enqueue cannot carry them).
 # ===----------------------------------------------------------------------=== #
-
-
-from qaic_max.target import NPU_ALL_THREADS
-
-from .qshmem_allreduce import (
-    _AR_DATA_BUF_BYTES,
-    _AR_TCM_BUF_BYTES,
-    _ar_desc,
-    _ar_sync_header_nbytes,
-    _qshmem_allreduce_state_for_rank,
-    QSHMEM_ALLREDUCE_2STAGE_MAX_ELEMS,
-)
 
 
 # The shard geometry the segment is compiled for: 8 query heads (M3.1's 64

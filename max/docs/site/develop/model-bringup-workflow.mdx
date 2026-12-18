@@ -88,9 +88,12 @@ Each file serves a distinct role:
   architecture's pipeline model, and override the parts that differ.
 - `batch_processor.py` (optional): batch processor that prepares model inputs
   for each scheduled batch and declares the input types your module compiles
-  against. Role-registered decoders use MAX's built-in batching and don't need
-  one. A custom pipeline model does: the pipeline model base ships no batch
-  processor, so register one through the
+  against. Role-registered text decoders use MAX's built-in batching and don't
+  need one. A registration that also carries a `GraphRole.VISION` module does
+  need one: its processor implements
+  [`VisionBatchProcessor`](/api/python/generated/max.pipelines.lib.module_registration.VisionBatchProcessor/),
+  as `gemma4_modulev3`'s does. A custom pipeline model does too: the pipeline
+  model base ships no batch processor, so register one through the
   [`batching`](/api/python/generated/max.pipelines.lib.registry.SupportedArchitecture/#max.pipelines.lib.registry.SupportedArchitecture.batching)
   field in `arch.py` (a family's processor when batching matches an existing
   family, your own `batch_processor.py` when it doesn't), or set
@@ -769,9 +772,10 @@ If your decoder implements the role contract (`Module[[DecoderInputs],
 DecoderOutputs]`, as `Olmo3` does above), you can skip `model.py` and
 `batch_processor.py`. Register `modules={GraphRole.DECODER: YourDecoder}`
 (importing `GraphRole` from `max.pipelines.lib`) instead of `pipeline_model`
-and `batching`, and MAX builds the pipeline around your module. Keep a custom
-pipeline model when your architecture needs serving behavior the shared
-decoder path doesn't provide.
+and `batching`, and MAX builds the pipeline around your module. A
+vision-language registration still needs a batch processor (see above). Keep
+a custom pipeline model when your architecture needs serving behavior the
+shared decoder path doesn't provide.
 
 After you create a `SupportedArchitecture` instance, expose it through your
 package's `__init__.py` so MAX can register it when serving:

@@ -226,7 +226,7 @@ class Glm5NextVideoPreprocess(_Glm5NextPreprocess):
     """Turns one temporal patch of a clip into the tower's inputs.
 
     Takes
-    :func:`~max.nn.legacy.image_preprocess.video_preprocess_input_types` with
+    :func:`~max.nn.image_preprocess.video_preprocess_input_types` with
     ``temporal_patch_size`` frames and two sizes: the content size, then the
     aligned canvas, both the clip's. The content size depends on the clip's
     sampled frame count, which only the engine that sampled the clip knows.

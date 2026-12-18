@@ -184,13 +184,16 @@ async def build_pipeline(
         # Mach decides capture for itself, so its worker gets the serve flag
         # as given. Resolution turns an unset flag off for architectures the
         # Python engine can't capture, which would turn Mach's capture off
-        # too.
+        # too. A synthesized device graph cannot run under stream capture, so
+        # synthesis keeps the resolved capture off.
         config = config.model_copy(
             update={
                 "runtime": config.runtime.model_copy(
                     update={
                         "device_graph_capture": (
-                            args.runtime.device_graph_capture
+                            False
+                            if config.runtime.experimental_device_graph_synthesis
+                            else args.runtime.device_graph_capture
                         )
                     }
                 )

@@ -206,3 +206,101 @@ mo.graph @distributed_allgather(
     -> (!mo.tensor<[2], f32, gpu:0>, !mo.tensor<[3], f32, gpu:0>, !mo.tensor<[2], f32, gpu:1>, !mo.tensor<[3], f32, gpu:1>, !mo.chain)
   mo.output %0, %1, %2, %3, %och : !mo.tensor<[2], f32, gpu:0>, !mo.tensor<[3], f32, gpu:0>, !mo.tensor<[2], f32, gpu:1>, !mo.tensor<[3], f32, gpu:1>, !mo.chain
 }
+
+// -----
+
+// A fused `mo.composite.distributed.allreduce_add_rms_norm_quant_fp8` expands
+// like the plain allreduce: one bundled copy per device, each with that
+// device's residual, gamma and scale bound, its rank, the norm's attributes,
+// and every peer input read through a stable slot.
+// CHECK-LABEL: mo.graph @distributed_allreduce_add_rms_norm_quant_fp8
+// CHECK-SAME: (%[[A:.*]]: !mo.tensor<[4, 8], bf16, gpu:0>, %[[B:.*]]: !mo.tensor<[4, 8], bf16, gpu:1>, %[[SA:.*]]: !mo.buffer<[1], ui8, gpu:0>, %[[SB:.*]]: !mo.buffer<[1], ui8, gpu:1>, %[[RA:.*]]: !mo.tensor<[4, 8], bf16, gpu:0>, %[[RB:.*]]: !mo.tensor<[4, 8], bf16, gpu:1>, %[[GA:.*]]: !mo.tensor<[8], bf16, gpu:0>, %[[GB:.*]]: !mo.tensor<[8], bf16, gpu:1>)
+// CHECK: %[[CH:.*]] = mo.chain.create()
+// CHECK: %[[UB:.*]] = mo.constant
+// CHECK-DAG: %[[STA:.*]] = mo.stable.create %[[A]] : !mo.tensor<[4, 8], bf16, gpu:0, {stable}>
+// CHECK-DAG: %[[STB:.*]] = mo.stable.create %[[B]] : !mo.tensor<[4, 8], bf16, gpu:1, {stable}>
+// CHECK: %[[O0:.*]], %[[S0:.*]], %[[R0:.*]], %[[C0:.*]] = mo.composite.bundled.allreduce_add_rms_norm_quant_fp8(%[[STA]], %[[STB]], %[[SA]], %[[SB]], %[[RA]], %[[GA]], %[[UB]], %[[CH]]) {epsilon = #M.dense_array<9.99999997E-7> : tensor<f32>, weight_offset = #M.dense_array<0.000000e+00> : tensor<f32>, multiply_before_cast = true, peer_rank = 0} : ({{.*}}) -> (!mo.tensor<[4, 8], f8e4m3fn, gpu:0>, !mo.tensor<[1, 4], f32, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:0>, !mo.chain)
+// CHECK: %[[O1:.*]], %[[S1:.*]], %[[R1:.*]], %[[C1:.*]] = mo.composite.bundled.allreduce_add_rms_norm_quant_fp8(%[[STA]], %[[STB]], %[[SA]], %[[SB]], %[[RB]], %[[GB]], %[[UB]], %[[CH]]) {epsilon = #M.dense_array<9.99999997E-7> : tensor<f32>, weight_offset = #M.dense_array<0.000000e+00> : tensor<f32>, multiply_before_cast = true, peer_rank = 1} : ({{.*}}) -> (!mo.tensor<[4, 8], f8e4m3fn, gpu:1>, !mo.tensor<[1, 4], f32, gpu:1>, !mo.tensor<[4, 8], bf16, gpu:1>, !mo.chain)
+// CHECK: %[[DONE:.*]] = mo.chain.create(%[[C0]], %[[C1]])
+// CHECK-NOT: mo.composite.distributed.allreduce_add_rms_norm_quant_fp8
+// CHECK: mo.output %[[O0]], %[[O1]], %[[S0]], %[[S1]], %[[R0]], %[[R1]], %[[DONE]]
+// The bundled kernel registers for CUDA, HIP and Metal, so the graph's GPUs
+// need a concrete API for it to resolve.
+module attributes {mo.device_info_mapping = {
+    gpu = #M.device_info<"gpu", "cuda", "sm_90a", "NVIDIA H100">}} {
+mo.graph @distributed_allreduce_add_rms_norm_quant_fp8(
+    %arg0: !mo.tensor<[4, 8], bf16, gpu:0>, %arg1: !mo.tensor<[4, 8], bf16, gpu:1>,
+    %sig0: !mo.buffer<[1], ui8, gpu:0>, %sig1: !mo.buffer<[1], ui8, gpu:1>,
+    %res0: !mo.tensor<[4, 8], bf16, gpu:0>, %res1: !mo.tensor<[4, 8], bf16, gpu:1>,
+    %gamma0: !mo.tensor<[8], bf16, gpu:0>, %gamma1: !mo.tensor<[8], bf16, gpu:1>
+) -> (!mo.tensor<[4, 8], f8e4m3fn, gpu:0>, !mo.tensor<[4, 8], f8e4m3fn, gpu:1>,
+      !mo.tensor<[1, 4], f32, gpu:0>, !mo.tensor<[1, 4], f32, gpu:1>,
+      !mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:1>, !mo.chain)
+    attributes {isDeviceGraph} {
+  %ch = mo.chain.create()
+  %scale_ub = mo.constant <#M.dense_array<1.200000e+03> : tensor<f32>> : !mo.tensor<[], f32>
+  %q0, %q1, %s0, %s1, %r0, %r1, %och = mo.composite.distributed.allreduce_add_rms_norm_quant_fp8(
+      %arg0, %arg1, %sig0, %sig1, %res0, %res1, %gamma0, %gamma1, %scale_ub, %scale_ub, %ch)
+    {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>, multiply_before_cast = true}
+    : (!mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:1>,
+       !mo.buffer<[1], ui8, gpu:0>, !mo.buffer<[1], ui8, gpu:1>,
+       !mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:1>,
+       !mo.tensor<[8], bf16, gpu:0>, !mo.tensor<[8], bf16, gpu:1>,
+       !mo.tensor<[], f32>, !mo.tensor<[], f32>, !mo.chain)
+    -> (!mo.tensor<[4, 8], f8e4m3fn, gpu:0>, !mo.tensor<[4, 8], f8e4m3fn, gpu:1>,
+        !mo.tensor<[1, 4], f32, gpu:0>, !mo.tensor<[1, 4], f32, gpu:1>,
+        !mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:1>, !mo.chain)
+  mo.output %q0, %q1, %s0, %s1, %r0, %r1, %och
+    : !mo.tensor<[4, 8], f8e4m3fn, gpu:0>, !mo.tensor<[4, 8], f8e4m3fn, gpu:1>,
+      !mo.tensor<[1, 4], f32, gpu:0>, !mo.tensor<[1, 4], f32, gpu:1>,
+      !mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:1>, !mo.chain
+}
+}
+
+// -----
+
+// The no-quantize form carries a cast-first norm, so the expansion copies
+// `multiply_before_cast` rather than fixing it.
+// CHECK-LABEL: mo.graph @distributed_allreduce_add_rms_norm_cast_first
+// CHECK-SAME: (%[[A:.*]]: !mo.tensor<[4, 8], bf16, gpu:0>, %[[B:.*]]: !mo.tensor<[4, 8], bf16, gpu:1>, %[[SA:.*]]: !mo.buffer<[1], ui8, gpu:0>, %[[SB:.*]]: !mo.buffer<[1], ui8, gpu:1>, %[[RA:.*]]: !mo.tensor<[4, 8], bf16, gpu:0>, %[[RB:.*]]: !mo.tensor<[4, 8], bf16, gpu:1>, %[[GA:.*]]: !mo.tensor<[8], bf16, gpu:0>, %[[GB:.*]]: !mo.tensor<[8], bf16, gpu:1>)
+// CHECK: %[[CH:.*]] = mo.chain.create()
+// CHECK: %[[UB:.*]] = mo.constant
+// CHECK-DAG: %[[STA:.*]] = mo.stable.create %[[A]] : !mo.tensor<[4, 8], bf16, gpu:0, {stable}>
+// CHECK-DAG: %[[STB:.*]] = mo.stable.create %[[B]] : !mo.tensor<[4, 8], bf16, gpu:1, {stable}>
+// CHECK: %[[O0:.*]], %[[S0:.*]], %[[R0:.*]], %[[C0:.*]] = mo.composite.bundled.allreduce_add_rms_norm_quant_fp8(%[[STA]], %[[STB]], %[[SA]], %[[SB]], %[[RA]], %[[GA]], %[[UB]], %[[CH]]) {epsilon = #M.dense_array<9.99999997E-7> : tensor<f32>, weight_offset = #M.dense_array<0.000000e+00> : tensor<f32>, multiply_before_cast = false, peer_rank = 0} : ({{.*}}) -> (!mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[1, 4], f32, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:0>, !mo.chain)
+// CHECK: %[[O1:.*]], %[[S1:.*]], %[[R1:.*]], %[[C1:.*]] = mo.composite.bundled.allreduce_add_rms_norm_quant_fp8(%[[STA]], %[[STB]], %[[SA]], %[[SB]], %[[RB]], %[[GB]], %[[UB]], %[[CH]]) {epsilon = #M.dense_array<9.99999997E-7> : tensor<f32>, weight_offset = #M.dense_array<0.000000e+00> : tensor<f32>, multiply_before_cast = false, peer_rank = 1} : ({{.*}}) -> (!mo.tensor<[4, 8], bf16, gpu:1>, !mo.tensor<[1, 4], f32, gpu:1>, !mo.tensor<[4, 8], bf16, gpu:1>, !mo.chain)
+// CHECK: %[[DONE:.*]] = mo.chain.create(%[[C0]], %[[C1]])
+// CHECK-NOT: mo.composite.distributed.allreduce_add_rms_norm_quant_fp8
+// CHECK: mo.output %[[O0]], %[[O1]], %[[S0]], %[[S1]], %[[R0]], %[[R1]], %[[DONE]]
+// The bundled kernel registers for CUDA, HIP and Metal, so the graph's GPUs
+// need a concrete API for it to resolve.
+module attributes {mo.device_info_mapping = {
+    gpu = #M.device_info<"gpu", "cuda", "sm_90a", "NVIDIA H100">}} {
+mo.graph @distributed_allreduce_add_rms_norm_cast_first(
+    %arg0: !mo.tensor<[4, 8], bf16, gpu:0>, %arg1: !mo.tensor<[4, 8], bf16, gpu:1>,
+    %sig0: !mo.buffer<[1], ui8, gpu:0>, %sig1: !mo.buffer<[1], ui8, gpu:1>,
+    %res0: !mo.tensor<[4, 8], bf16, gpu:0>, %res1: !mo.tensor<[4, 8], bf16, gpu:1>,
+    %gamma0: !mo.tensor<[8], bf16, gpu:0>, %gamma1: !mo.tensor<[8], bf16, gpu:1>
+) -> (!mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:1>,
+      !mo.tensor<[1, 4], f32, gpu:0>, !mo.tensor<[1, 4], f32, gpu:1>,
+      !mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:1>, !mo.chain)
+    attributes {isDeviceGraph} {
+  %ch = mo.chain.create()
+  %scale_ub = mo.constant <#M.dense_array<1.200000e+03> : tensor<f32>> : !mo.tensor<[], f32>
+  %q0, %q1, %s0, %s1, %r0, %r1, %och = mo.composite.distributed.allreduce_add_rms_norm_quant_fp8(
+      %arg0, %arg1, %sig0, %sig1, %res0, %res1, %gamma0, %gamma1, %scale_ub, %scale_ub, %ch)
+    {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>, multiply_before_cast = false}
+    : (!mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:1>,
+       !mo.buffer<[1], ui8, gpu:0>, !mo.buffer<[1], ui8, gpu:1>,
+       !mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:1>,
+       !mo.tensor<[8], bf16, gpu:0>, !mo.tensor<[8], bf16, gpu:1>,
+       !mo.tensor<[], f32>, !mo.tensor<[], f32>, !mo.chain)
+    -> (!mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:1>,
+        !mo.tensor<[1, 4], f32, gpu:0>, !mo.tensor<[1, 4], f32, gpu:1>,
+        !mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:1>, !mo.chain)
+  mo.output %q0, %q1, %s0, %s1, %r0, %r1, %och
+    : !mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:1>,
+      !mo.tensor<[1, 4], f32, gpu:0>, !mo.tensor<[1, 4], f32, gpu:1>,
+      !mo.tensor<[4, 8], bf16, gpu:0>, !mo.tensor<[4, 8], bf16, gpu:1>, !mo.chain
+}
+}

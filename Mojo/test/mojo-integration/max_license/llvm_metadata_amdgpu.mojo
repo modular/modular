@@ -46,14 +46,14 @@ def main():
     print(
         _compile_code[
             my_kernel,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=get_gpu_target["mi355x"](),
         ]()
     )
     print(
         _compile_code[
             duplicated_metadata,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=get_gpu_target["mi355x"](),
         ]()
     )

@@ -62,7 +62,6 @@ OUTPUT_LABELS: dict[str, str] = {
 # to announce, by module directory.
 UNLISTED_MODULES: frozenset[str] = frozenset(
     {
-        "dfly_hy_v4_flash",
         "ergo_modulev3",
         "hy_v4",
         "hy_v4_flash",

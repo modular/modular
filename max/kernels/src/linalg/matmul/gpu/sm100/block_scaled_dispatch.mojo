@@ -436,7 +436,7 @@ def _heuristic_and_outliers_dispatch_impl[
     # Skipping small-BN exposes heuristic misses to the vendor fallback.
     comptime two_m_tiles_fit_one_wave = (
         scaling_kind != UMMAKind.KIND_MXF8F6F4
-        or ceildiv(static_N, 128) * 2 <= B200.sm_count
+        or ceildiv(static_N, 128) * 2 <= B200.gpu_info().sm_count
     )
     if m <= 8 or (m <= 16 and two_m_tiles_fit_one_wave):
         # Larger k-groups shorten the mainloop for this latency-bound skinny

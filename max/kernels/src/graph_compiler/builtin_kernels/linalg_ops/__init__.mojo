@@ -358,7 +358,13 @@ struct MatmulCPU:
         )
 
 
-@extensibility.register("mo.matmul", extensibility.ACCELERATOR)
+# Names the GPU APIs rather than using `ACCELERATOR`, which also matches
+# accelerators that register their own `mo.matmul` kernels. The predicate
+# has no negation, so the three GPU APIs are spelled out.
+@extensibility.register(
+    "mo.matmul",
+    extensibility.CUDA | extensibility.HIP | extensibility.METAL,
+)
 struct MatmulGPU:
     """Registers the `mo.matmul` graph op for GPU devices.
 
@@ -1328,7 +1334,8 @@ struct Struct_grouped_matmul_swiglu_nvfp4:
             a_row_scales: Per-row input scales of shape (total_tokens,),
                 multiplied into each row with its expert scale before the
                 SwiGLU. Unread unless `has_a_row_scales`.
-            c_input_scales: Per-expert SiLU input scale (= 1/output_inv_scale).
+            c_input_scales: Per-expert SiLU input scale (= 1/output_inv_scale),
+                read at the expert id of each group, shape (num_experts,).
             estimated_total_m: The estimated total number of tokens.
             num_active_experts: The number of active experts.
             context: The device context pointer.

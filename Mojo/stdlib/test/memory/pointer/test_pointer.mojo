@@ -713,7 +713,7 @@ def _ptr_to_int(ptr: Pointer[Int, MutUntrackedOrigin]) -> Int:
 
 
 def test_ptr_to_int_llvm_lowering() raises:
-    var info = compile_info[_ptr_to_int, emission_kind="llvm-opt"]()
+    var info = compile_info[_ptr_to_int, emission_kind=.llvm_opt]()
     # https://llvm.org/docs/LangRef.html#ptrtoint-to-instruction
     # We need to check `ptrtoint` is used instead of `ptrtoaddr` to ensure
     # pointer provenance is preserved for the default ptr -> int conversion.
@@ -726,7 +726,7 @@ def _from_address(x: Int, out result: Pointer[Int, MutUntrackedOrigin]):
 
 
 def test_unsafe_from_address_llvm_lowering() raises:
-    var info = compile_info[_from_address, emission_kind="llvm-opt"]()
+    var info = compile_info[_from_address, emission_kind=.llvm_opt]()
     assert_true("inttoptr" in info.asm)
 
 
@@ -843,7 +843,7 @@ def _test_lower(pointer: Optional[Pointer[Int32, MutAnyOrigin]]) -> Bool:
 
 
 def test_optional_unsafe_pointer_llvm_lowering() raises:
-    var info = String(compile_info[_test_lower, emission_kind="llvm-opt"]())
+    var info = String(compile_info[_test_lower, emission_kind=.llvm_opt]())
 
     for line in info.splitlines():
         if "define" in line and "::_test_lower" in line:

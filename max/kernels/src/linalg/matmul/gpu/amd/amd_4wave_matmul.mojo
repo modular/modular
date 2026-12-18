@@ -681,7 +681,7 @@ struct AMD4WaveMatmul[
     # register allocation. Static `stack_allocation` works up to the
     # full 160 KB on CDNA4 — `amd_ping_pong_matmul` already runs at
     # 128 KB without `MAX_DYNAMIC_SHARED_SIZE_BYTES`.
-    comptime _SMEM_LIMIT_BYTES = MI355X.shared_memory_per_multiprocessor
+    comptime _SMEM_LIMIT_BYTES = MI355X.gpu_info().shared_memory_per_multiprocessor
 
     @staticmethod
     def is_valid_config() -> Bool:

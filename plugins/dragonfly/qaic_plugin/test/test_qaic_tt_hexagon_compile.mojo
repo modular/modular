@@ -35,7 +35,7 @@ from std.utils.coord import ComptimeInt
 
 from std.compile import compile_info
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.target import make_npu_wrapper
+from qaic_max.target import make_npu_wrapper
 
 
 # ===-----------------------------------------------------------------------===#

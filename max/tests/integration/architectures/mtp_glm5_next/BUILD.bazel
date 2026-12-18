@@ -117,6 +117,7 @@ modular_py_test(
     # Both runs' graphs compile in a CPU build action.
     precompile_device_count = 2,
     precompile_mefs = True,
+    precompile_shards = 3,
     # The layer rollback and graph signature tests cover presubmit.
     tags = [
         "gpu",
@@ -184,11 +185,14 @@ modular_py_test(
     name = "test_kda_mixed_verify",
     size = "large",
     srcs = ["test_kda_mixed_verify.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "2",
+    },
     # The fold must read each decode row's conv window where the mixed conv
     # wrote it, at `b * (K + 1)` rather than at the row's verify offset, and
     # the unfused norm must match the K-group op's fused one bit for bit:
-    # each op's own test passes when they disagree. The SM100 prefill that
-    # commits the prompt row needs a B200.
+    # each op's own test passes when they disagree. The prompt row commits on
+    # the SM100 prefill at 8 heads or the fused kernel at 32, on a B200.
     gpu_constraints = ["//:b200_gpu"],
     precompile_mefs = True,
     tags = ["gpu"],

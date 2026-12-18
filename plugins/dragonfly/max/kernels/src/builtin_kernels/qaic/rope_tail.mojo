@@ -40,17 +40,17 @@ from max.gpu.host import DeviceContext
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ._device import DRAGONFLY
 from .glm53.common import DMA_THREAD, NUM_COMPUTE_THREADS, split_range
 from .utils import DRAGONFLY_NUM_CORES
-from qaic_std.dma import DMAOps
+from qaic_max.dma import DMAOps
 
 comptime ROPE_TAIL_DIM: Int = 64
 """Trailing channels of a head that rotate, 32 interleaved pairs."""

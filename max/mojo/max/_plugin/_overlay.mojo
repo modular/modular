@@ -18,7 +18,7 @@ Overlay builds shadow this file to add their own collection and plugin.
 from std._plugin.selector import PluginSelector
 from std._gpu.host.info import TargetAcceleratorCollection
 
-from ._trait import DefaultTargets, MaxPlugin
+from ._trait import MaxPlugin
 from .cuda.targets import CudaTargets
 from .hip.targets import HipTargets
 from .metal.targets import MetalTargets
@@ -28,11 +28,8 @@ from .metal.targets import MetalTargets
 # cannot name MAX types.
 comptime MAX_PLUGINS = PluginSelector[Trait=MaxPlugin]
 
-# `DefaultTargets` must stay first: it holds the "no accelerator" placeholder
-# that target-list consumers skip by position.
 comptime TARGETS = TypeList.Of[
     Trait=TargetAcceleratorCollection,
-    DefaultTargets,
     CudaTargets,
     HipTargets,
     MetalTargets,

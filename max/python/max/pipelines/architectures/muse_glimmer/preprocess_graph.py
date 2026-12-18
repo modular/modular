@@ -120,7 +120,7 @@ class MuseGlimmerImagePreprocess(Module[..., OrderedDict[str, object]]):
     """Turns one RGBA8 image into the Muse Glimmer tower's inputs.
 
     Takes
-    :func:`~max.nn.legacy.image_preprocess.image_preprocess_input_types`, the
+    :func:`~max.nn.image_preprocess.image_preprocess_input_types`, the
     size being the tokenizer's ``smart_resize`` target. Returns the tower's
     named input tree for the image, on the CPU.
     """

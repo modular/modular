@@ -14,10 +14,10 @@
 
 from ..utils import DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
 from std.collections import Array
-from std.math import ceildiv, iota
+from std.math import ceildiv
 
-from qaic_std.sync import sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.sync import sync_hvx_threads
+from qaic_max.target import (
     hmx_thread_id,
     is_hvx,
     npu_core_idx,
@@ -25,7 +25,10 @@ from qaic_std.target import (
     npu_thread_idx,
 )
 
-from ..glm53.dsa_decode_core import _copy
+from ..glm53.dsa_decode_core import (
+    _copy,
+    _vt,
+)
 from ..glm53.dsa_prefill import (
     _SelectVtcm,
     _expand_ids,
@@ -41,7 +44,6 @@ from ..glm53.indexer import (
     I32Ptr,
 )
 from ..attention.msa_indexer_ops import I32x32, select_row_positional
-from ..glm53.dsa_decode_core import _vt
 from ..glm53.layer_trace import (
     ST_QL_SELECT_BOUND,
     ST_QL_SELECT_SORT,

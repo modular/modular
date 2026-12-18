@@ -45,8 +45,8 @@ from std.utils import StaticTuple
 from std.utils.numerics import FPUtils
 from std.sys import size_of
 
-from qaic_std.backend import _is_qaic
-from qaic_std.target import npu_thread_idx, HVX_VECTOR_SIZE
+from qaic_max.backend import _is_qaic
+from qaic_max.target import npu_thread_idx, HVX_VECTOR_SIZE
 
 # Per the OCP MX specification
 comptime MXFP6_BLOCK_SIZE = 32

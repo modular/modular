@@ -1370,3 +1370,40 @@ kgen.generator @padded_field_layout() {
   %0 = kgen.param.constant = <apply(:() -> index @padded_field_offset)>
   hlcf.return
 }
+
+// -----
+
+// A bool vector packs one bit per element in memory. On a little-endian target
+// element 0 is in the lowest bit. The interpreter uses that order on every
+// target, as it does for ui1/2/4 (MOCO-5771). The second of two
+// simd<4, bool> elements is one byte after the first.
+kgen.generator @bool_vector_byte() -> !kgen.scalar<ui8> {
+  %v0 = kgen.param.constant: simd<4, bool> = <<false, true, true, true>>
+  %v1 = kgen.param.constant: simd<4, bool> = <<true, false, true, true>>
+  %one = kgen.param.constant: scalar<index> = <1>
+  %p0 = pop.stack_allocation 2 x simd<4, bool>
+  %p1 = pop.offset %p0[%one] : !kgen.pointer<simd<4, bool>>
+  pop.store %v0, %p0 : !kgen.pointer<simd<4, bool>>
+  pop.store %v1, %p1 : !kgen.pointer<simd<4, bool>>
+  %b0 = pop.pointer.bitcast %p0 : !kgen.pointer<simd<4, bool>> to !kgen.pointer<scalar<ui8>>
+  %b1 = pop.offset %b0[%one] : !kgen.pointer<scalar<ui8>>
+  %r = pop.load %b1 : !kgen.pointer<scalar<ui8>>
+  hlcf.return %r : !kgen.scalar<ui8>
+}
+
+kgen.generator @bool_vector_round_trip() -> !kgen.simd<16, bool> {
+  %v = kgen.param.constant: simd<16, bool> = <<true, false, false, true, true, true, false, false, false, false, false, false, true, false, true, true>>
+  %p = pop.stack_allocation 1 x simd<16, bool>
+  pop.store %v, %p : !kgen.pointer<simd<16, bool>>
+  %r = pop.load %p : !kgen.pointer<simd<16, bool>>
+  hlcf.return %r : !kgen.simd<16, bool>
+}
+
+// CHECK-LABEL: kgen.func @bool_vector_layout
+kgen.generator @bool_vector_layout() {
+  // CHECK-NEXT: = <13>
+  %0 = kgen.param.constant: scalar<ui8> = <apply(:() -> !kgen.scalar<ui8> @bool_vector_byte)>
+  // CHECK-NEXT: = <<true, false, false, true, true, true, false, false, false, false, false, false, true, false, true, true>>
+  %1 = kgen.param.constant: simd<16, bool> = <apply(:() -> !kgen.simd<16, bool> @bool_vector_round_trip)>
+  hlcf.return
+}

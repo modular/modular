@@ -32,17 +32,17 @@ from builtin_kernels.qaic.tile.crouton_layout import (
     crouton_layout,
     crouton_tile_rows,
 )
-from qaic_std.hmx import HMX_ALIGNMENT
+from qaic_max.hmx import HMX_ALIGNMENT
 from qaic_max.sync import sync_threads_across_nsps
-from qaic_std.target import (
+from qaic_max.target import (
     dma_thread_id,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
     num_hvx_threads,
+    NPU_NUM_CORES,
 )
-from qaic_max.target import NPU_NUM_CORES
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 comptime _GUARD = 128
 """Elements after each restored matrix that the unpack must leave alone."""

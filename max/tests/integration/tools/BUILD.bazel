@@ -249,6 +249,7 @@ modular_py_binary(
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
         "//max/python/max/serve:config",
+        "//max/python/max/support:host_cpu",
         "//max/tests/integration/accuracy/logit_verification:logit_verification_config",
         requirement("click"),
     ],
