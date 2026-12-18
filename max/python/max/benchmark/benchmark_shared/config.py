@@ -989,7 +989,8 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
 
     warmup_concurrency: int = Field(
         default=128,
-        description="Maximum in-flight requests during prefix-cache priming (--warm-shared-prefix) and multi-turn session warmup (--warmup-multiturn).",
+        ge=1,
+        description="Maximum in-flight requests during prefix-cache priming (--warm-shared-prefix), image-pool priming (--image-reuse-fraction), and multi-turn session warmup (--warmup-multiturn).",
         json_schema_extra={"group": "Traffic Control"},
     )
 
@@ -1101,8 +1102,9 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
         description=(
             "Fraction (0.0-1.0) of the image-bearing requests or sessions "
             "(see --image-fraction) whose images come from a shared pool, so "
-            "the same bytes reach the server in several sessions. 0 draws "
-            "every image fresh."
+            "the same bytes reach the server in several sessions. Before it "
+            "measures, the benchmark sends each pooled image once to warm the "
+            "server's caches. 0 draws every image fresh."
         ),
         json_schema_extra={"group": "Multimodal"},
     )
@@ -1111,9 +1113,7 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
         ge=1,
         description=(
             "Number of distinct images in the pool that "
-            "--image-reuse-fraction draws from. Each entry's first use misses "
-            "the server's preprocess cache, so keep the pool small and within "
-            "that cache's capacity."
+            "--image-reuse-fraction draws from."
         ),
         json_schema_extra={"group": "Multimodal"},
     )

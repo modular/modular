@@ -219,13 +219,14 @@ class _ImagePool:
         )
 
 
+def _pooled_image(url: str) -> OpenAIImage:
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
 def _render_images(plan: _ImagePlan, rng: Stream) -> list[OpenAIImage]:
     """Generates and encodes the images ``plan`` describes."""
     if plan.pooled_urls:
-        return [
-            {"type": "image_url", "image_url": {"url": url}}
-            for url in plan.pooled_urls
-        ]
+        return [_pooled_image(url) for url in plan.pooled_urls]
     return [
         encode_image(generate_random_image(height, width, rng))
         for width, height in plan.dimensions
@@ -512,7 +513,7 @@ def _augment_request_samples(
                 len(plan.dimensions), seeds.image_reuse(index).stream()
             )
     added_images = 0
-    pooled_images = 0
+    pooled_urls: list[str] = []
     for index in selection.taken:
         plan = plans[index]
         assert isinstance(plan, _ImagePlan)
@@ -522,7 +523,7 @@ def _augment_request_samples(
         )
         request.prompt_len += plan.tokens
         added_images += len(plan.dimensions)
-        pooled_images += len(plan.pooled_urls)
+        pooled_urls.extend(plan.pooled_urls)
     augmented = len(selection.taken)
     no_user_message = len(selection.refused)
     if no_user_message:
@@ -541,21 +542,28 @@ def _augment_request_samples(
         added_images,
         added_images / total if total else 0.0,
     )
-    _log_reuse(reuse, pooled_images, added_images)
+    _record_reuse(samples, reuse, pooled_urls, added_images)
 
 
-def _log_reuse(
-    reuse: _Reuse | None, pooled_images: int, added_images: int
+def _record_reuse(
+    samples: RequestSamples | ChatSamples,
+    reuse: _Reuse | None,
+    pooled_urls: Sequence[str],
+    added_images: int,
 ) -> None:
+    """Logs the pooled share and lists the pool images the samples send."""
     if reuse is None:
         return
     logger.info(
         "Image augmentation: %d of %d image(s) (%.3f) reuse a pool of %d",
-        pooled_images,
+        len(pooled_urls),
         added_images,
-        pooled_images / added_images if added_images else 0.0,
+        len(pooled_urls) / added_images if added_images else 0.0,
         reuse.pool.size,
     )
+    samples.shared_images = [
+        _pooled_image(url) for url in dict.fromkeys(pooled_urls)
+    ]
 
 
 def _sends_no_measured_turns(
@@ -689,7 +697,7 @@ def _augment_chat_samples(
         for position in reuse.select(selection.taken, accepts_pool):
             plans[position] = pooled_plans[position]
     added_images = 0
-    pooled_images = 0
+    pooled_urls: list[str] = []
     for position in selection.taken:
         session_plan = plans[position]
         assert isinstance(session_plan, _SessionPlan)
@@ -700,7 +708,7 @@ def _augment_chat_samples(
             session.messages[idx].images.extend(_render_images(image_plan, rng))
             session.messages[idx].num_tokens += image_plan.tokens
             added_images += len(image_plan.dimensions)
-            pooled_images += len(image_plan.pooled_urls)
+            pooled_urls.extend(image_plan.pooled_urls)
     augmented = len(selection.taken)
     unmeasurable = [
         samples.chat_sessions[position].id
@@ -747,4 +755,4 @@ def _augment_chat_samples(
         100.0 * carrying_turns / total_turns if total_turns else 0.0,
         carried_images / carrying_turns if carrying_turns else 0.0,
     )
-    _log_reuse(reuse, pooled_images, added_images)
+    _record_reuse(samples, reuse, pooled_urls, added_images)

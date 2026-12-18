@@ -1572,6 +1572,11 @@ class TestImageFlags:
         with pytest.raises(ValidationError):
             ServingBenchmarkConfig(image_fraction=0.1, image_reuse_pool_size=0)
 
+    def test_rejects_zero_warmup_concurrency(self) -> None:
+        """Priming waits on a semaphore of this size, so zero would hang."""
+        with pytest.raises(ValidationError):
+            ServingBenchmarkConfig(warmup_concurrency=0)
+
     def test_workload_may_set_reuse_before_fraction(self) -> None:
         """A workload YAML assigns its keys one at a time, in file order."""
         config = ServingBenchmarkConfig()

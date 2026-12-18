@@ -169,13 +169,36 @@ a pool-size sample of the distribution, not a fresh draw per image. For a wide
 or heavy-tailed distribution, a small pool can shift the mean image tokens, and
 so the encoder load, of the pooled sessions.
 
-Each pool entry's first use misses the server's preprocess cache. With a cold
-cache and no eviction, the extra hit rate is at most (pooled images − distinct
-pool entries used) / all image parts sent, history resends included. It is
-lower when fresh images evict pool entries. Keep the pool small next to the
-run's pooled image count and small enough to fit in the preprocess cache, then
-raise `--image-reuse-fraction` until the server's hit rate matches
+A production server has already seen the images that clients send again, so
+their first use in a run hits its preprocess cache. To match that, the benchmark
+primes the pool before each measured run (each load point and `--num-iters`
+iteration): it sends each pool entry that the sampled requests carry once (at
+most `--image-reuse-pool-size` requests per run), in a request with one image, a
+short text prompt, and a one-token output, at up to `--warmup-concurrency`
+requests in flight. Priming also warms the vision encoder cache, which lowers
+TTFT for pooled images. Priming finishes before the benchmark captures its
+baseline server metrics, so the priming requests count in neither the results
+nor the server metric deltas.
+
+After priming, with no eviction and one server process, every pooled image
+hits, so the extra hit rate is at most pooled images / all image parts sent,
+history resends included. The server drops preprocess cache entries that stay
+idle longer than `max_media_preprocess_cache_idle_seconds` (300 s by default).
+Keep the preprocessed pool within the cache budget,
+`max_vision_preprocess_cache_bytes` (10 GiB by default, capped by host memory);
+a pool that overflows it evicts its own entries, and fresh images compete for
+the same space. Priming removes most of the effect of the pool size on the hit
+rate, but not all of it: in a short run, a pool of 256 still hits a few points
+less often than a pool of 64. So pick the pool size once, then raise
+`--image-reuse-fraction` until the server's images encoded per request match
 production's.
+
+A pooled session takes all its images from the pool, and other image sessions
+draw all of theirs fresh, but a real client can mix reused and new images in one
+request. For the same number of fresh images, the total encoder work is the same
+either way, but fresh images arrive in larger bursts per request, so the spread
+of encoder work across requests, and with it the tail latency of image requests,
+can differ from production's.
 
 ## Matching a real image-size distribution
 

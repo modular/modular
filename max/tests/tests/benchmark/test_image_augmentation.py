@@ -15,10 +15,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 
 import pytest
+from max.benchmark.benchmark_shared.config import SamplingConfig
 from max.benchmark.benchmark_shared.datasets.chat_judge import (
     ChatJudgeChatSamples,
 )
@@ -41,8 +43,17 @@ from max.benchmark.benchmark_shared.datasets.types import (
     SessionMessage,
     TurnSelector,
 )
+from max.benchmark.benchmark_shared.request import (
+    BaseRequestFuncInput,
+    RequestFuncOutput,
+)
 from max.benchmark.benchmark_shared.seeds import Seeds
-from tests.benchmark.benchmark_fakes import make_sampled_request, make_session
+from max.benchmark.benchmark_shared.single_turn import prime_image_pool
+from tests.benchmark.benchmark_fakes import (
+    CapturingDriver,
+    make_sampled_request,
+    make_session,
+)
 
 
 def _dist(param: str | float) -> BaseDistribution:
@@ -852,3 +863,106 @@ def test_augment_rejects_bad_reuse_settings(
             reuse_fraction=reuse_fraction,
             reuse_pool_size=reuse_pool_size,
         )
+
+
+def _prime(
+    samples: RequestSamples | ChatSamples,
+    driver: CapturingDriver | None = None,
+) -> CapturingDriver:
+    driver = driver or CapturingDriver()
+    asyncio.run(
+        prime_image_pool(
+            model_id="test",
+            api_url="http://localhost:8000/v1/chat/completions",
+            samples=samples,
+            request_driver=driver,
+            sampling=SamplingConfig(),
+            max_concurrency=4,
+            disable_tqdm=True,
+        )
+    )
+    return driver
+
+
+def _primed_urls(driver: CapturingDriver) -> list[str]:
+    assert all(len(call.images) == 1 for call in driver.calls)
+    assert all(call.max_tokens == 1 for call in driver.calls)
+    assert all(call.is_cache_warmup for call in driver.calls)
+    return [call.images[0]["image_url"]["url"] for call in driver.calls]
+
+
+@pytest.mark.parametrize("reuse_fraction", [0.5, 1.0])
+def test_priming_sends_each_pooled_image_once(reuse_fraction: float) -> None:
+    """Priming sends every pool entry the sessions use, once, with the bytes
+    the sessions send, and none of the fresh images."""
+    fresh = _image_urls(_augment_with_reuse(5, reuse_fraction=0.0))
+    samples = _augment_with_reuse(
+        5, reuse_fraction=reuse_fraction, reuse_pool_size=4
+    )
+    sent = {url for urls in _image_urls(samples) for url in urls}
+    pooled = sent - {url for urls in fresh for url in urls}
+    assert pooled
+
+    primed = _primed_urls(_prime(samples))
+
+    assert len(primed) == len(set(primed))
+    assert set(primed) == pooled
+
+
+def test_priming_covers_pooled_single_turn_requests() -> None:
+    samples = RequestSamples(requests=[_make_request() for _ in range(8)])
+    augment_samples_with_images(
+        samples,
+        fraction=1.0,
+        image_count=2,
+        image_long_side=32,
+        image_aspect_ratio=1.0,
+        seeds=Seeds(0),
+        reuse_fraction=1.0,
+        reuse_pool_size=3,
+    )
+    sent = {
+        image["image_url"]["url"]
+        for request in samples.requests
+        for image in request.encoded_images
+    }
+
+    primed = _primed_urls(_prime(samples))
+
+    assert sorted(primed) == sorted(sent)
+
+
+class _FailingDriver(CapturingDriver):
+    async def request(
+        self, request_func_input: BaseRequestFuncInput
+    ) -> RequestFuncOutput:
+        output = await super().request(request_func_input)
+        output.success = False
+        output.error = "boom"
+        return output
+
+
+def test_a_failed_priming_request_aborts_the_run() -> None:
+    samples = _augment_with_reuse(5, reuse_fraction=1.0, reuse_pool_size=4)
+
+    with pytest.raises(
+        ValueError, match=r"Image-pool warmup request \d+ failed: boom"
+    ):
+        _prime(samples, _FailingDriver())
+
+
+def test_priming_without_pooled_images_warns_and_sends_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        driver = _prime(RequestSamples(requests=[_make_request()]))
+
+    assert driver.calls == []
+    assert "image pool was not primed" in caplog.text
+
+
+def test_nothing_is_primed_without_reuse() -> None:
+    samples = _augment_with_reuse(5, reuse_fraction=0.0)
+
+    assert samples.shared_images == []
+    assert _prime(samples).calls == []

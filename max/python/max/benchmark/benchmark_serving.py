@@ -142,6 +142,7 @@ from max.benchmark.benchmark_shared.serving_result_output import (
     print_workload_stats,
 )
 from max.benchmark.benchmark_shared.single_turn import (
+    prime_image_pool,
     prime_shared_contexts,
     run_single_test_prompt,
     run_single_turn_benchmark,
@@ -494,6 +495,18 @@ async def _benchmark_with_client(
             run_prefix=run_prefix,
             run_prefix_len=run_prefix_len,
             max_concurrency=args.warmup_concurrency,
+            disable_tqdm=args.disable_tqdm,
+        )
+
+    if args.image_reuse_fraction > 0:
+        await prime_image_pool(
+            model_id=session.model_id,
+            api_url=session.api_url,
+            samples=session.samples,
+            request_driver=test_request_driver,
+            sampling=args.sampling,
+            max_concurrency=args.warmup_concurrency,
+            run_prefix=run_prefix,
             disable_tqdm=args.disable_tqdm,
         )
 
