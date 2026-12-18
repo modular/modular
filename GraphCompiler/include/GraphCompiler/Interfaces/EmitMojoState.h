@@ -46,16 +46,13 @@ struct KernelDeclAdaptor;
 class PrimitiveDeclOp;
 class ShapeFunctionDeclOp;
 
-/// A fused load/store receiver's `ManagedTensorSlice` decomposed into a bare
-/// pointer, runtime shape/strides, and comptime `StaticTensorSpec`, all
-/// device-passable, so fusion lanes capture these instead of the slice and
+/// A fused load/store receiver: its `TileTensor`, which fusion lanes capture,
+/// and its comptime static alignment.
 /// `TensorLoadOp`/`TensorStoreOp::emitMojo` go through
-/// `simd_{load_from,store_into}_tensor_pointer`.
+/// `simd_{load_from,store_into}_tile` on these.
 struct FusedTensorArg {
-  MojoValue ptr;
-  MojoValue shape;
-  MojoValue strides;
-  MojoValue spec;
+  MojoValue tile;
+  MojoValue alignment;
 };
 
 /// State for lowering MOGG operations to Mojo text.

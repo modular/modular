@@ -1161,19 +1161,16 @@ static MojoValue simdLoadFromCapture(const FusedTensorArg &arg,
                                      const MojoValue &width,
                                      const MojoValue &alignment,
                                      const MojoValue &coord) {
-  return kFnMsSimdLoadFromTensorPointer[{
-      kParameterStaticSpec.equal(arg.spec), kParameterSimdWidth.equal(width),
-      kParameterElementAlignment.equal(alignment)}](
-      {arg.ptr, arg.shape, arg.strides, coord});
+  return kFnSimdLoadFromTile[{kParameterAlignment.equal(arg.alignment),
+                              kParameterSimdWidth.equal(width),
+                              kParameterElementAlignment.equal(alignment)}](
+      {arg.tile, coord});
 }
 
 LogicalResult TensorLoadOp::emitMojo(EmitMojoState &state) {
   // The enclosing lambda installs its width and alignment, so they are read
   // from the state rather than assumed. Every fusion lane records its
-  // receiver's decomposed `ManagedTensorSlice` (ptr/shape/strides + comptime
-  // `StaticTensorSpec`) via `setFusedTensorArgFor`, so
-  // `simd_load_from_tensor_pointer` honors the spec's static layout
-  // (stride-correct for fused views) and alignment.
+  // receiver's tile and static alignment via `setFusedTensorArgFor`.
   const FusedTensorArg &arg = state.getFusedTensorArgFor(getTensor());
   const MojoValue &idx = state.getMojoValueFor(getIndex());
   const ElementwiseLambdaRegion &parameters =
@@ -1195,15 +1192,14 @@ LogicalResult TensorStoreOp::emitMojo(EmitMojoState &state) {
       state.currentRegion<ElementwiseLambdaRegion>();
 
   // The method's generic `dtype` comptime parameter isn't statically known to
-  // equal the store target's own spec dtype, so the stored value needs an
-  // explicit rebind to the capture spec's own dtype.
-  MojoValue rebound = value.rebind(
-      kStructSIMD[{arg.spec.get(kParameterDType), parameters.width()}]);
-  state.file->call(kFnMsSimdStoreIntoTensorPointer,
-                   {kParameterStaticSpec.equal(arg.spec),
-                    kParameterSimdWidth.equal(parameters.width()),
+  // equal the store target's own dtype, so the stored value needs an explicit
+  // rebind to the tile's dtype.
+  MojoValue rebound = value.rebind(kStructSIMD[{
+      kFnTypeOf({arg.tile}).get(kParameterDType), parameters.width()}]);
+  state.file->call(kFnSimdStoreIntoTile,
+                   {kParameterAlignment.equal(arg.alignment),
                     kParameterElementAlignment.equal(parameters.alignment())},
-                   {arg.ptr, arg.shape, arg.strides, idx, rebound});
+                   {arg.tile, idx, rebound});
   return success();
 }
 
@@ -1221,13 +1217,9 @@ LogicalResult TileStoreOp::emitMojo(EmitMojoState &) {
 /// `!mogg.tensor` is opaque, so shape / dtype / mutability are read from the
 /// op that creates the capture, as in `CallForeachOp::emitMojo`.
 struct FusedCaptureInfo {
-  /// The capture's `ManagedTensorSlice`, decomposed into device-passable parts:
-  /// pointer and runtime shape/strides as enclosing-function locals, and
-  /// `spec`, the comptime `StaticTensorSpec`. Load/store go through
-  /// `simd_{load_from,store_into}` on these.
-  MojoValue ptr;
-  MojoValue shape;
-  MojoValue strides;
+  /// The capture's `TileTensor`, an enclosing-function local, and `spec`, its
+  /// comptime `StaticTensorSpec`, which carries the static alignment.
+  MojoValue tile;
   MojoValue spec;
   /// Literals, baked directly into the functor's field/param types.
   MojoValue dtype;
@@ -1253,20 +1245,16 @@ collectFusedCaptureInfos(EmitMojoState &state, Operation *op,
     if (capDtypeOr.isError())
       return op->emitOpError("failed to convert capture dtype to Mojo");
 
-    // Views have already folded their access pattern into the decomposed
-    // pointer/shape/strides. `spec` is a comptime alias in the enclosing scope
-    // so it is nameable where the functor is instantiated and inside a
-    // trivially-capturing foreach closure (where `mts.static_spec` would
-    // reference the uncaptured slice).
+    // Views have already folded their access pattern into the tile's layout.
+    // `spec` is a comptime alias in the enclosing scope so it is nameable
+    // where the functor is instantiated and inside a trivially-capturing
+    // foreach closure (where `mts.static_spec` would reference the uncaptured
+    // slice).
     ManagedTensorSliceRef capRef(state.getMojoValueFor(cap));
-    // `unsafe_ptr()` erases the origin to `MutAnyOrigin`, matching the
-    // functor's pointer field and `simd_*_tensor_pointer`'s `ptr` parameter.
-    MojoValue ptr = state.file->var(capRef.unsafePtr());
-    MojoValue shape = state.file->var(capRef.shapeCoord());
-    MojoValue strides = state.file->var(capRef.stridesCoord());
+    MojoValue tile = state.file->var(capRef.toTileTensor());
     MojoValue spec = state.file->comptime(capRef.staticSpec());
-    infos.push_back({ptr, shape, strides, spec,
-                     state.mlirDTypeToMojoType(*capDtypeOr), create.getMut()});
+    infos.push_back(
+        {tile, spec, state.mlirDTypeToMojoType(*capDtypeOr), create.getMut()});
   }
   return infos;
 }
@@ -1362,9 +1350,9 @@ emitMapFusionFunctor(EmitMojoState &state, Region &region,
   MojoValue structNameVal = state.file.declarations().newVar(
       state.file.declarations().getIdentifier(lane.structName.str()));
   // One comptime `StaticTensorSpec` param per capture with a concrete dtype
-  // (so `simd_*_tensor_pointer` infers it) but inferred rank/layout (`_`: a
-  // view's symbolic rank wouldn't unify with a literal). Read back as
-  // `sb.parameters[j]`.
+  // but inferred rank/layout (`_`: a view's symbolic rank wouldn't unify with
+  // a literal). It types the capture's tile field and carries its alignment.
+  // Read back as `sb.parameters[j]`.
   SmallVector<NamedMojoDef> structParams;
   for (unsigned j = 0; j < numCaptures; ++j)
     structParams.push_back(NamedMojoDef(
@@ -1376,12 +1364,10 @@ emitMapFusionFunctor(EmitMojoState &state, Region &region,
   // `Coord` fields, typed by each capture's static/dynamic split.
   SmallVector<MojoValue> shapeCaptureFields(numShapeCaptures);
 
-  // Functor-side names per capture: the (ptr, shape, strides) fields and the
-  // `Self.`-qualified spec param, minted in the struct callback below and read
-  // back in the method body.
-  SmallVector<MojoValue> selfPtrFields(numCaptures);
-  SmallVector<MojoValue> selfShapeFields(numCaptures);
-  SmallVector<MojoValue> selfStridesFields(numCaptures);
+  // Functor-side names per capture: the tile field and the `Self.`-qualified
+  // spec param, minted in the struct callback below and read back in the
+  // method body.
+  SmallVector<MojoValue> selfTileFields(numCaptures);
   SmallVector<MojoValue> selfSpecParams(numCaptures);
 
   bool errOccurred = false;
@@ -1394,22 +1380,9 @@ emitMapFusionFunctor(EmitMojoState &state, Region &region,
           for (unsigned j = 0; j < numCaptures; ++j) {
             FusedCaptureInfo &capture = captureInfos[j];
             selfSpecParams[j] = MojoValue("Self").get(sb.parameters[j]);
-            // Shape/strides fields are dynamic `Coord`s of the spec's rank;
-            // the spec still carries the static dims. A field typed by the
-            // spec's layout crashes the compiler when a device launch
-            // reflects over the functor's fields.
-            MojoValue coordType =
-                dynamicIntCoord(selfSpecParams[j].get(kParameterRank));
-            MojoValue scalarType = scalarOfDType(capture.dtype);
-            // A `MutAnyOrigin` pointer field (mutable-any, matching
-            // `simd_*_tensor_pointer`'s `ptr` parameter) needs the legacy
-            // any-origin opt-in the Mojo parser otherwise rejects.
-            state.file.declarations().verbatim(
-                "@__allow_legacy_any_origin_fields");
-            selfPtrFields[j] = state.file.declarations().varDecl(
-                kStructPointer[{scalarType, kComptimeMutAnyOrigin}]);
-            selfShapeFields[j] = state.file.declarations().varDecl(coordType);
-            selfStridesFields[j] = state.file.declarations().varDecl(coordType);
+            selfTileFields[j] = state.file.declarations().varDecl(
+                TileTensorRef::captureFieldType(capture.dtype.text,
+                                                selfSpecParams[j].text));
           }
           for (unsigned k = 0; k < numShapeCaptures; ++k)
             shapeCaptureFields[k] =
@@ -1471,15 +1444,12 @@ emitMapFusionFunctor(EmitMojoState &state, Region &region,
                 }
 
                 for (unsigned j = 0; j < numCaptures; ++j) {
-                  // Each capture gets a fresh block arg. Record its decomposed
-                  // MTS components off the struct's fields/param for the body's
-                  // loads/stores; the spec carries the static alignment.
-                  Value captureArg = region.getArgument(captureBase + j);
+                  // Each capture's block arg reads its tile field; the spec
+                  // carries the static alignment.
                   state.setFusedTensorArgFor(
-                      captureArg, {kParameterSelf.get(selfPtrFields[j]),
-                                   kParameterSelf.get(selfShapeFields[j]),
-                                   kParameterSelf.get(selfStridesFields[j]),
-                                   selfSpecParams[j]});
+                      region.getArgument(captureBase + j),
+                      {kParameterSelf.get(selfTileFields[j]),
+                       selfSpecParams[j].get(kParameterAlignment)});
                 }
 
                 // Shape captures follow the tensor captures as trailing block
@@ -1515,19 +1485,16 @@ emitMapFusionFunctor(EmitMojoState &state, Region &region,
     return failure();
 
   // Instantiate the functor: per capture, the comptime `StaticTensorSpec` and
-  // the (ptr, shape, strides) instance fields, in the declared order. The spec
-  // param's inferred rank/layout are resolved from each passed spec.
+  // the tile field, in the declared order. The spec param's inferred
+  // rank/layout are resolved from each passed spec.
   SmallVector<MojoValue> comptimeArgs;
   SmallVector<MojoValue> instanceArgs;
   for (const FusedCaptureInfo &capture : captureInfos) {
     comptimeArgs.push_back(capture.spec);
-    MojoValue rank = capture.spec.get(kParameterRank);
-    instanceArgs.push_back(capture.ptr);
-    instanceArgs.push_back(toDynamicIntCoord(capture.shape, rank));
-    instanceArgs.push_back(toDynamicIntCoord(capture.strides, rank));
+    instanceArgs.push_back(capture.tile);
   }
-  // Shape captures' `Coord`s follow the (ptr, shape, strides) triples, in the
-  // trailing field order the struct was declared with.
+  // Shape captures' `Coord`s follow the tiles, in the trailing field order the
+  // struct was declared with.
   for (MojoValue shapeArg : shapeCaptureArgs)
     instanceArgs.push_back(shapeArg);
   return state.file->var(structNameVal[comptimeArgs](instanceArgs));
@@ -1710,7 +1677,7 @@ LogicalResult CallRowwiseOp::emitMojo(EmitMojoState &state) {
   ArrayRef<BlockArgument> args = body.getArguments();
   for (auto [arg, info] : llvm::zip(args, *captureInfosOr))
     state.setFusedTensorArgFor(arg,
-                               {info.ptr, info.shape, info.strides, info.spec});
+                               {info.tile, info.spec.get(kParameterAlignment)});
 
   SmallVector<RowwiseReduceOp> folds =
       llvm::to_vector(body.getOps<RowwiseReduceOp>());
@@ -3143,9 +3110,8 @@ struct ForeachClosure {
 // `capturing`. The loop primitive's `Lambda` parameter needs a blanket `{var}`
 // capture clause, the only convention that works for a closure capturing
 // register-passable values (see `MojoBuilder::lambda`'s `captureConvention`).
-// As in the fusion functors, each source is captured as its decomposed
-// `ManagedTensorSlice` components, so loads/stores go through
-// `simd_{load_from,store_into}_tensor_pointer`.
+// As in the fusion functors, each source is captured as its tile, so
+// loads/stores go through `simd_{load_from,store_into}_tile`.
 //
 // The closure's comptime parameters are `[width, element_alignment]`;
 // `TensorLoadOp`/`TensorStoreOp` read them from the context pushed below.
@@ -3153,10 +3119,10 @@ static FailureOr<ForeachClosure> emitForeachClosure(EmitMojoState &state,
                                                     Operation *op,
                                                     ValueRange capturing,
                                                     Region &body) {
-  // Decompose each capture into the (ptr, layout) the closure captures plus its
-  // static alignment, exactly as `emitMapFusionFunctor` does. Built here, in
-  // the enclosing scope, so the `{var}` closure captures the (ptr, layout)
-  // locals (not the slice) and can name the comptime alignment alias.
+  // Project each capture to the tile the closure captures plus its static
+  // alignment, exactly as `emitMapFusionFunctor` does. Built here, in the
+  // enclosing scope, so the `{var}` closure captures the tile locals (not the
+  // slice) and can name the comptime spec alias.
   FailureOr<SmallVector<FusedCaptureInfo>> captureInfosOr =
       collectFusedCaptureInfos(state, op, capturing);
   if (failed(captureInfosOr))
@@ -3185,12 +3151,11 @@ static FailureOr<ForeachClosure> emitForeachClosure(EmitMojoState &state,
         Block &block = body.front();
         ArrayRef<BlockArgument> args = block.getArguments();
         for (unsigned i = 0; i < captureInfos.size(); ++i) {
-          // Record the captured decomposed MTS components for the body's
-          // loads/stores; the closure captures trivial values only, so all are
-          // nameable here.
+          // Record the captured tile for the body's loads/stores; the
+          // closure captures trivial values only, so all are nameable here.
           const FusedCaptureInfo &info = captureInfos[i];
           state.setFusedTensorArgFor(
-              args[i], {info.ptr, info.shape, info.strides, info.spec});
+              args[i], {info.tile, info.spec.get(kParameterAlignment)});
         }
         state.setMojoValueFor(args.back(),
                               functionBody.arguments[0].resolvedName);

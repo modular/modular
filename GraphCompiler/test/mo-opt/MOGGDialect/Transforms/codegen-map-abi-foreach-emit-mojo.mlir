@@ -13,26 +13,19 @@
 // CHECK:   var [[V1:.*]] = {{.*}}mogg_tensor_create_collapse[{{.*}}]([[MTS1]])
 // CHECK:   var [[V2:.*]] = {{.*}}mogg_tensor_create_collapse[{{.*}}]([[MTS2]])
 // CHECK:   var [[SHAPE:.*]] = layout.Coord(layout.Idx[4])
-// Each capture is decomposed into (ptr, shape, strides) plus its comptime
-// StaticTensorSpec, and accessed through the pointer-based simd load/store -- no
-// TileTensor is materialized.
-// CHECK:   var [[PTR0:.*]] = [[V0]].unsafe_ptr()
-// CHECK:   var [[SH0:.*]] = [[V0]].shape_coord()
-// CHECK:   var [[ST0:.*]] = [[V0]].strides_coord()
+// Each capture is projected to a tile plus its comptime StaticTensorSpec, which
+// carries the alignment, and accessed through the tile simd load/store.
+// CHECK:   var [[TILE0:.*]] = [[V0]].to_tile_tensor()
 // CHECK:   comptime [[SPEC0:.*]] = [[V0]].static_spec
-// CHECK:   var [[PTR1:.*]] = [[V1]].unsafe_ptr()
-// CHECK:   var [[SH1:.*]] = [[V1]].shape_coord()
-// CHECK:   var [[ST1:.*]] = [[V1]].strides_coord()
+// CHECK:   var [[TILE1:.*]] = [[V1]].to_tile_tensor()
 // CHECK:   comptime [[SPEC1:.*]] = [[V1]].static_spec
-// CHECK:   var [[PTR2:.*]] = [[V2]].unsafe_ptr()
-// CHECK:   var [[SH2:.*]] = [[V2]].shape_coord()
-// CHECK:   var [[ST2:.*]] = [[V2]].strides_coord()
+// CHECK:   var [[TILE2:.*]] = [[V2]].to_tile_tensor()
 // CHECK:   comptime [[SPEC2:.*]] = [[V2]].static_spec
 // CHECK:   def [[LAMBDA:lambda_____[0-9]+]][width : Int, element_alignment : Int = 1](idx: layout.Coord) {var}:
-// CHECK:     var [[XV:.*]] = {{.*}}simd_load_from_tensor_pointer[static_spec = [[SPEC0]], simd_width = width, element_alignment = element_alignment]([[PTR0]], [[SH0]], [[ST0]], {{.*}})
-// CHECK:     var [[YV:.*]] = {{.*}}simd_load_from_tensor_pointer[static_spec = [[SPEC1]], simd_width = width, element_alignment = element_alignment]([[PTR1]], [[SH1]], [[ST1]], {{.*}})
+// CHECK:     var [[XV:.*]] = {{.*}}simd_load_from_tile[alignment = [[SPEC0]].alignment, simd_width = width, element_alignment = element_alignment]([[TILE0]], {{.*}})
+// CHECK:     var [[YV:.*]] = {{.*}}simd_load_from_tile[alignment = [[SPEC1]].alignment, simd_width = width, element_alignment = element_alignment]([[TILE1]], {{.*}})
 // CHECK:     var [[RES:.*]] = builtin_kernels.elementwise.Add.elementwise[dtype = DType.float32]([[XV]], [[YV]])
-// CHECK:     {{.*}}simd_store_into_tensor_pointer[static_spec = [[SPEC2]], simd_width = width, element_alignment = element_alignment]([[PTR2]], [[SH2]], [[ST2]], {{.*}}, rebind[SIMD[{{.*}}, width]]([[RES]]))
+// CHECK:     {{.*}}simd_store_into_tile[alignment = [[SPEC2]].alignment, element_alignment = element_alignment]([[TILE2]], {{.*}}, rebind[SIMD[{{.*}}, width]]([[RES]]))
 // CHECK:   {{.*}}_foreach[simd_width = {{.*}}get_simd_width_for_dtypes[{{.*}}]()]([[SHAPE]], [[LAMBDA]], [[CTX]])
 
 mo.graph @add(%arg0: !mo.tensor<[2, 2], f32>, %arg1: !mo.tensor<[2, 2], f32>) -> !mo.tensor<[2, 2], f32> {

@@ -295,10 +295,6 @@ constexpr MojoStaticValue kFnStackAllocation = "std.memory.stack_allocation";
 /// For special float values with no Mojo literal spelling.
 constexpr MojoStaticValue kFnNumericsNan = "std.utils.numerics.nan";
 constexpr MojoStaticValue kFnNumericsInf = "std.utils.numerics.inf";
-constexpr MojoStaticValue kFnSimdLoadFromTensorPointer =
-    "managed_tensor_slice.simd_load_from_tensor_pointer";
-constexpr MojoStaticValue kFnSimdStoreIntoTensorPointer =
-    "managed_tensor_slice.simd_store_into_tensor_pointer";
 constexpr MojoStaticValue kFnUnpackTensorSpec =
     "builtin_primitives.primitives.unpack_tensor_spec";
 constexpr MojoStaticValue kFnGetSimdWidthForDtypes =
@@ -329,10 +325,10 @@ constexpr MojoStaticValue kFnMoggAsyncErrorValue =
     "builtin_primitives.primitives.mogg_async_error_value";
 constexpr MojoStaticValue kFnMoggAssignAsyncValue =
     "builtin_primitives.primitives.mogg_assign_async_value";
-constexpr MojoStaticValue kFnMsSimdLoadFromTensorPointer =
-    "managed_tensor_slice.simd_load_from_tensor_pointer";
-constexpr MojoStaticValue kFnMsSimdStoreIntoTensorPointer =
-    "managed_tensor_slice.simd_store_into_tensor_pointer";
+constexpr MojoStaticValue kFnSimdLoadFromTile =
+    "managed_tensor_slice.simd_load_from_tile";
+constexpr MojoStaticValue kFnSimdStoreIntoTile =
+    "managed_tensor_slice.simd_store_into_tile";
 /// Returns a tile kernel's `(rows, cols)` tile shape.
 constexpr MojoStaticValue kFnGetKernelTileShape =
     "managed_tensor_slice.get_kernel_tile_shape";
@@ -415,7 +411,6 @@ constexpr MojoStaticValue kParameterInput = "input";
 constexpr MojoStaticValue kParameterDType = "dtype";
 constexpr MojoStaticValue kParameterRank = "rank";
 constexpr MojoStaticValue kParameterWidth = "width";
-constexpr MojoStaticValue kParameterStaticSpec = "static_spec";
 constexpr MojoStaticValue kParameterSize = "size";
 constexpr MojoStaticValue kParameterLength = "length";
 constexpr MojoStaticValue kParameterSimdWidth = "simd_width";
@@ -535,8 +530,6 @@ public:
   explicit ManagedTensorSliceRef(MojoValue v) : value(std::move(v)) {}
 
   static constexpr MojoStaticValue kUnsafePtr = "unsafe_ptr";
-  static constexpr MojoStaticValue kShapeCoord = "shape_coord";
-  static constexpr MojoStaticValue kStridesCoord = "strides_coord";
   static constexpr MojoStaticValue kToTileTensor = "to_tile_tensor";
   static constexpr MojoStaticValue kStaticSpec = "static_spec";
   static constexpr MojoStaticValue kStaticShapeTuple = "_static_shape_tuple";
@@ -555,8 +548,6 @@ public:
   MojoValue rawPtr() const { return value.get(kPtr); }
 
   MojoValue unsafePtr() const { return value.get(kUnsafePtr)(); }
-  MojoValue shapeCoord() const { return value.get(kShapeCoord)(); }
-  MojoValue stridesCoord() const { return value.get(kStridesCoord)(); }
   MojoValue toTileTensor() const { return value.get(kToTileTensor)(); }
 
   MojoValue value;
@@ -845,19 +836,6 @@ public:
 /// `layout.row_major(<shape>)`: the row-major layout of a shape.
 inline MojoValue rowMajorLayout(const MojoValue &shape) {
   return kFnRowMajor({shape});
-}
-
-/// `DynamicCoord[DType.int, <rank>]`.
-inline MojoValue dynamicIntCoord(const MojoValue &rank) {
-  return kAliasDynamicCoord[{kStructDType.get(kEnumDTypeInt), rank}];
-}
-
-/// `<coord>` with every element a runtime `Scalar[DType.int]`, typed as
-/// `DynamicCoord[DType.int, <rank>]`.
-inline MojoValue toDynamicIntCoord(const MojoValue &coord,
-                                   const MojoValue &rank) {
-  return coord.get(MojoValue("make_dynamic"))[kStructDType.get(kEnumDTypeInt)]()
-      .rebind(dynamicIntCoord(rank));
 }
 
 /// `Scalar[<dtype>]`.
