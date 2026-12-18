@@ -13,6 +13,7 @@ through `engine-executor`.
 |-----------------------------------------------------|------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
 | [DeepSeek-V4.1-Flash](deepseek-v4.1-flash.md)       | Artifact   | DP4/EP4 from a `max export` artifact: six KV leaves, DSpark or DFly2 serving, images on DSpark.                                                  |
 | [MiMo-V2.6-Flash](mimo-v2.6-flash.md)               | Artifact   | ModuleV3 from a `max export` artifact at TP2/TP4, DFlash speculative decoding.                                                                   |
+| [MiMo-V2.6-Pro](mimo-v2.6-pro.md)                   | Artifact   | ModuleV3 text at TP8 from a `max export` artifact, the sliding-window KV group.                                                                  |
 | [Kimi K3](kimi-k3.md)                               | Artifact   | ModuleV3 MXFP4 at TP8 on MI355X from a `max export` artifact: text and images, or text with the Inferact DSpark drafter.                         |
 | [Kimi K3.1 Pro](kimi-k3.1-pro.md)                   | Artifact   | Gated-DSA ModuleV3 from a `max export` artifact: TP8 with or without its DSpark drafter, DCP8 for the target alone.                              |
 | [GLM-5.3](glm-5.3.md)                               | Artifact   | ModuleV3 NVFP4 at TP8/EP8 from a `max export` artifact: MTP, DCP and PCP, DP8; pipeline stages with MTP.                                         |

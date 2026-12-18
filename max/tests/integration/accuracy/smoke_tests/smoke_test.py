@@ -250,6 +250,7 @@ def is_vision_model(model: str) -> bool:
             "inkling",
             "liquidai/d1-",
             "minimax-m3",
+            "mimo-v2.6-pro",
             "muse-glimmer",
             "muse-spark",
             "qwen3-vl",
