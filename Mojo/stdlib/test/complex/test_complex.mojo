@@ -77,6 +77,46 @@ def test_math() raises:
     assert_almost_equal(t.im, 1)
 
 
+def test_div_large_and_small_values() raises:
+    # Dividing by `re*re + im*im` overflowed or underflowed for these, giving
+    # `nan`, `inf` or `0`. The expected values match Python's `complex`.
+    var big = ComplexFloat64(1e200, 1e200)
+    assert_equal(big / big, ComplexFloat64(1, 0))
+    var tiny = ComplexFloat64(1e-170, 0)
+    assert_equal(tiny / tiny, ComplexFloat64(1, 0))
+    assert_equal(
+        ComplexFloat64(1, 1) / ComplexFloat64(1e-200, 1e-200),
+        ComplexFloat64(1e200, 0),
+    )
+    assert_equal(
+        ComplexFloat64(1, 0) / ComplexFloat64(1e200, 0),
+        ComplexFloat64(1e-200, 0),
+    )
+    assert_equal(
+        ComplexFloat64(1e300, 1e300) / ComplexFloat64(2e300, 0),
+        ComplexFloat64(0.5, 0.5),
+    )
+    assert_equal(
+        ComplexFloat64(5, 0) / ComplexFloat64(0, 2), ComplexFloat64(0, -2.5)
+    )
+
+    var big32 = ComplexFloat32(1e20, 1e20)
+    assert_equal(big32 / big32, ComplexFloat32(1, 0))
+
+    comptime ComplexF16 = ComplexSIMD[.float16, 1]
+    var big16 = ComplexF16(300, 0)
+    assert_equal(big16 / big16, ComplexF16(1, 0))
+
+    # Each lane picks its own larger part of the divisor.
+    comptime ComplexF64_2 = ComplexSIMD[.float64, 2]
+    comptime F64_2 = SIMD[.float64, 2]
+    var u = ComplexF64_2(F64_2(1, 1), F64_2(2, 2)) / ComplexF64_2(
+        F64_2(3, 4), F64_2(4, 3)
+    )
+    assert_almost_equal(u.re, F64_2(0.44, 0.4))
+    assert_almost_equal(u.im, F64_2(0.08, 0.2))
+
+
 def test_abs() raises:
     assert_equal(abs(ComplexFloat32(0, 0)), 0)
     assert_equal(abs(ComplexFloat32(1, 0)), 1)
