@@ -111,6 +111,28 @@ def test_emoji_zwj_sequence() raises:
     assert_equal(family.count_graphemes(), 1)
 
 
+def test_emoji_zwj_sequence_ends_at_second_zwj() raises:
+    # GB11 is ExtPict Extend* ZWJ x ExtPict: a second ZWJ, or an Extend mark
+    # after the ZWJ, ends the chain, so the next emoji starts a new grapheme.
+    var man = 0x1F468
+    var woman = 0x1F469
+    var zwj = 0x200D
+    var mark = 0x0301
+    # Joined: ExtPict Extend ZWJ ExtPict.
+    var joined = _string_from_codepoints(man, mark, zwj, woman)
+    assert_equal(joined.count_graphemes(), 1)
+    # Broken: ExtPict ZWJ ZWJ | ExtPict.
+    var double_zwj = _string_from_codepoints(man, zwj, zwj, woman)
+    assert_equal(double_zwj.count_graphemes(), 2)
+    # Broken: ExtPict ZWJ Extend ZWJ | ExtPict.
+    var mark_after_zwj = _string_from_codepoints(man, zwj, mark, zwj, woman)
+    assert_equal(mark_after_zwj.count_graphemes(), 2)
+
+    var it = StringSpan(double_zwj).graphemes()
+    assert_equal(it.next_back().value(), chr(woman))
+    assert_equal(it.next_back().value(), _string_from_codepoints(man, zwj, zwj))
+
+
 def test_flag_emoji() raises:
     # US flag: Regional Indicator U + Regional Indicator S = 1 grapheme
     var us_flag = _string_from_codepoints(0x1F1FA, 0x1F1F8)

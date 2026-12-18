@@ -263,10 +263,11 @@ def _is_grapheme_break(mut state: _GraphemeBreakState, cp: UInt32) -> Bool:
     # Update Extended_Pictographic sequence tracking (for GB11)
     if gbp == gbp_extended_pictographic:
         state.in_ext_pict_seq = True
-    elif gbp == gbp_extend:
-        pass  # Keep in_ext_pict_seq unchanged
-    elif gbp == gbp_zwj:
-        pass  # Keep in_ext_pict_seq unchanged
+    elif gbp == gbp_extend or gbp == gbp_zwj:
+        # GB11 is `ExtPict Extend* ZWJ`: the ZWJ must come right after the
+        # Extend run, so an Extend or ZWJ that follows a ZWJ ends the sequence.
+        if prev == gbp_zwj:
+            state.in_ext_pict_seq = False
     else:
         state.in_ext_pict_seq = False
 
