@@ -199,6 +199,11 @@ Type ParamType::get(TypedAttr param) {
   if (auto upcast = sugarDynCast<UpcastAttr>(param))
     return get(upcast.getInputTypeValue());
 
+  // A rebind that only realigns sugar, e.g. binding a value to a parameter
+  // whose bound is a trait alias, must not block the folds above.
+  if (isSugarOnlyRebind(param))
+    return get(sugarCast<ParamOperatorAttr>(param).getOperand(0));
+
   // An extension is physically transparent: it augments the trait view but its
   // underlying physical type is its anchor.
   if (auto extension = sugarDynCast<ExtensionAttr>(param))

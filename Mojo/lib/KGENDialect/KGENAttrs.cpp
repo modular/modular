@@ -1398,12 +1398,9 @@ Type BindParamsAttr::inferResultType(
 static TypedAttr stripSugarAndSugarRebinds(TypedAttr value) {
   while (true) {
     value = SugarAttr::strip(value);
-    auto rebind = dyn_cast<ParamOperatorAttr>(value);
-    // FIXME(MOCO-5297): Recognize sugar-only rebinds structurally.
-    if (!rebind || rebind.getOpcode() != POC::Rebind ||
-        !isEqualCanon(rebind.getOperand(0).getType(), rebind.getType()))
+    if (!isSugarOnlyRebind(value))
       return value;
-    value = rebind.getOperand(0);
+    value = cast<ParamOperatorAttr>(value).getOperand(0);
   }
 }
 
@@ -5875,6 +5872,13 @@ bool KGEN::isEqualCanon(TypedAttr ta1, TypedAttr ta2) {
   if (ta1 == ta2)
     return true;
   return getCanonicalAttr(ta1) == getCanonicalAttr(ta2);
+}
+
+bool KGEN::isSugarOnlyRebind(TypedAttr attr) {
+  auto rebind = sugarDynCast<ParamOperatorAttr>(attr);
+  // FIXME(MOCO-5297): Recognize sugar-only rebinds structurally.
+  return rebind && rebind.getOpcode() == POC::Rebind &&
+         isEqualCanon(rebind.getOperand(0).getType(), rebind.getType());
 }
 
 TypedAttr KGEN::stripIdentityWrappers(TypedAttr attr) {
