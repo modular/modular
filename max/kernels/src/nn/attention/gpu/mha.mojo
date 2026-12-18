@@ -2568,6 +2568,7 @@ def flash_attention_ragged[
     ),
     decoding_warp_split_k: Bool = False,
     naive_kernel: Bool = False,
+    sink: Bool = False,
 ](
     output: TileTensor[mut=True, address_space=.generic, ...],
     q: TileTensor[mut=False, type, q_layout, address_space=.generic, ...],
@@ -2582,6 +2583,7 @@ def flash_attention_ragged[
     ctx: DeviceContext,
     # if not set, we select num_partitions based on heuristics
     num_partitions: Optional[Int] = None,
+    sink_weights: OptionalReg[ImmutTileTensor1D[type]] = None,
 ) raises:
     """Run flash attention on ragged (variable-length) batch inputs.
 
@@ -2598,6 +2600,7 @@ def flash_attention_ragged[
         config: Tile/pipeline configuration; defaults from query shape.
         decoding_warp_split_k: Enable warp-level split-K for decode.
         naive_kernel: Force the fallback naive attention kernel.
+        sink: `True` to enable attention-sink mode; needs `sink_weights`.
 
     Args:
         output: Mutable output tensor, same shape as Q.
@@ -2610,6 +2613,9 @@ def flash_attention_ragged[
         scale: Softmax temperature scale.
         ctx: GPU device context.
         num_partitions: Override split-K partition count; `None` for auto.
+        sink_weights: Per-head sink logits `[num_heads]`. Each adds
+            `exp(sink)` to the softmax denominator of every query row and
+            contributes nothing to the output (a virtual key with no value).
 
     Raises:
         If `input_row_offsets` does not have unit stride.
@@ -2667,6 +2673,7 @@ def flash_attention_ragged[
         _is_flash_attention_applicable=flash_attention_applicable,
         _is_cache_length_accurate=True,
         decoding_warp_split_k=decoding_warp_split_k,
+        sink=sink,
     ](
         output,
         q,
@@ -2681,6 +2688,7 @@ def flash_attention_ragged[
         OptionalReg[ImmutTileTensor1D[.uint32]](cache_row_offsets),
         None,
         num_partitions,
+        sink_weights,
     )
 
 

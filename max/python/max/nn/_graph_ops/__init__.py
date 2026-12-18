@@ -7951,6 +7951,7 @@ def flash_attention_ragged_gpu(
     scale: float,
     local_window_size: int = -1,
     segment_ids: TensorValueLike | None = None,
+    sink_weights: TensorValueLike | None = None,
 ) -> TensorValue:
     """Computes flash attention for ragged inputs without a KV cache.
 
@@ -7982,6 +7983,11 @@ def flash_attention_ragged_gpu(
             sees a key if and only if either token's id is -1 or the ids are
             equal. Within each sequence the ids must be nondecreasing, with
             -1 the only negative id.
+        sink_weights: The optional attention sink logit of each head, of shape
+            ``[num_heads]`` and ``q``'s dtype. It acts as one extra key per
+            head with no value: ``exp(sink)`` joins every query's softmax
+            denominator and adds nothing to the output. It works with every
+            mask variant but not with ``segment_ids``.
 
     Returns:
         The output tensor, with the shape and dtype of ``q``.
@@ -8166,6 +8172,23 @@ def flash_attention_ragged_gpu(
         max_seq_len,
         ops.constant(scale, dtype=DType.float32, device=DeviceRef.CPU()),
     ]
+    op_name = "attention.mha.ragged.no_cache"
+    if sink_weights is not None:
+        if segment_ids is not None:
+            raise ValueError(
+                "sink_weights is not supported together with segment_ids"
+            )
+        sink_weights = TensorValue(sink_weights)
+        _check_rank(1, sink_weights=sink_weights)
+        _check_same_dtype(q=q, sink_weights=sink_weights)
+        if sink_weights.shape[0] != num_heads:
+            raise ValueError(
+                f"expected sink_weights to have shape [{num_heads}], "
+                f"got {sink_weights.shape}"
+            )
+        op_name = "attention.mha.ragged.no_cache.sink_weights"
+        # The mask's operands, if any, trail the sink.
+        values.append(sink_weights)
     parameters: dict[str, int | str | DType]
     if segment_ids is None:
         parameters = _mha_parameters(
@@ -8200,7 +8223,7 @@ def flash_attention_ragged_gpu(
         values += [segment_ids, input_row_offsets]
 
     return ops.custom(
-        "attention.mha.ragged.no_cache",
+        op_name,
         values=values,
         out_types=[
             TensorType(
