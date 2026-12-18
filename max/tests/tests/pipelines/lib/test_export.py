@@ -130,7 +130,9 @@ from max.nn.legacy.graph_groups import Logits, MRoPEPositions, RaggedBatch
 from max.nn.legacy.transformer import DecoderOutputs
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines import lib as pipelines_lib
-from max.pipelines.architectures.gemma4.arch import gemma4_arch
+from max.pipelines.architectures.gemma4_modulev3.arch import (
+    gemma4_modulev3_arch,
+)
 from max.pipelines.architectures.llama3.arch import llama_arch
 from max.pipelines.context import SamplingParamsGenerationConfigDefaults
 from max.pipelines.lib import (
@@ -1067,8 +1069,12 @@ def test_checkpoint_tokenizer_files_are_referenced_at_the_cached_commit(
 @pytest.mark.parametrize(
     ("arch", "repo_id", "family"),
     [
-        (gemma4_arch, "google/gemma-4-31B-it", ("gemma4", "thinking")),
-        (gemma4_arch, "google/gemma-4-E4B-it", ("gemma4", "nonthinking")),
+        (gemma4_modulev3_arch, "google/gemma-4-31B-it", ("gemma4", "thinking")),
+        (
+            gemma4_modulev3_arch,
+            "google/gemma-4-E4B-it",
+            ("gemma4", "nonthinking"),
+        ),
         (
             llama_arch,
             "meta-llama/Llama-3.1-8B-Instruct",
@@ -1083,12 +1089,12 @@ def test_checkpoint_tokenizer_files_are_referenced_at_the_cached_commit(
         ),
         (llama_arch, "mlabonne/Meta-Llama-3-120B-Instruct", None),
         (
-            gemma4_arch,
+            gemma4_modulev3_arch,
             "/hub/models--google--gemma-4-31B-it/snapshots/0e2b4e4b",
             ("gemma4", "thinking"),
         ),
         (
-            gemma4_arch,
+            gemma4_modulev3_arch,
             "/hub/models--google--gemma-4-E2B-it/snapshots/0e2b4e4b",
             ("gemma4", "nonthinking"),
         ),
@@ -1109,7 +1115,7 @@ def test_architecture_names_the_checkpoints_tokenizer_family(
         "beam_modulev3",
         "deepseekV41",
         "ergo_modulev3",
-        "gemma4",
+        "gemma4_modulev3",
         "glm5_1_modulev3",
         "inkling",
         "laguna",
