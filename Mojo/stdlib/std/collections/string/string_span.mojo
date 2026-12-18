@@ -2267,7 +2267,7 @@ struct StringSpan[origin: ImmOrigin](
             The number of occurrences of `substr`.
         """
         if not substr:
-            return self.byte_length() + 1
+            return self.count_codepoints() + 1
 
         var res = 0
         var offset = 0
