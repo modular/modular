@@ -572,6 +572,25 @@ def _mega_moe_tp_flag(on: bool) -> Iterator[None]:
 
 
 @pytest.fixture(scope="module", autouse=True)
+def _no_amd_fp8_decode_ops() -> Iterator[None]:
+    """Keeps the gfx950 one-launch FP8 decode ops out of the staged graphs.
+
+    The graphs here are SM100's. The decode ops rewrite the same FP8 block
+    matmuls on an AMD host, and a process on one would stage another graph.
+    """
+    name = "MODULAR_FP8_DECODE_GEMM"
+    saved = os.environ.get(name)
+    os.environ[name] = "0"
+    try:
+        yield
+    finally:
+        if saved is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = saved
+
+
+@pytest.fixture(scope="module", autouse=True)
 def _both_flags_armed() -> Iterator[None]:
     """Sets both flags to ``1`` for the module, before any graph is staged.
 
