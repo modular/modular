@@ -24,25 +24,27 @@ comptime time_t = c_long
 @__annotation(CStruct(rename="passwd"))
 struct _CPasswd(ImplicitlyCopyable, RegisterPassable):
     @__annotation(CField(c_type="char *"))
-    var pw_name: Optional[CStringSpan[ImmUntrackedOrigin]]
+    var pw_name: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]]
 
     @__annotation(CField(c_type="char *"))
-    var pw_passwd: Optional[CStringSpan[ImmUntrackedOrigin]]
+    var pw_passwd: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]]
     var pw_uid: uid_t
     var pw_gid: gid_t
     var pw_change: time_t  # Always 0
 
     @__annotation(CField(c_type="char *"))
-    var pw_class: Optional[CStringSpan[ImmUntrackedOrigin]]  # Always empty
+    var pw_class: Optional[
+        CStringSpan[ImmUnsafeUntrackedOrigin]
+    ]  # Always empty
 
     @__annotation(CField(c_type="char *"))
-    var pw_gecos: Optional[CStringSpan[ImmUntrackedOrigin]]
+    var pw_gecos: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]]
 
     @__annotation(CField(c_type="char *"))
-    var pw_dir: Optional[CStringSpan[ImmUntrackedOrigin]]
+    var pw_dir: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]]
 
     @__annotation(CField(c_type="char *"))
-    var pw_shell: Optional[CStringSpan[ImmUntrackedOrigin]]
+    var pw_shell: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]]
     var pw_expire: time_t  # Always 0
 
 

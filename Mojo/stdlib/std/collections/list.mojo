@@ -352,7 +352,7 @@ struct List[T: AnyType, /](
         T: The type of elements stored in the list.
     """
 
-    comptime _PointerType = Pointer[Self.T, MutUntrackedOrigin]
+    comptime _PointerType = Pointer[Self.T, MutUnsafeUntrackedOrigin]
 
     comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
         "element"
@@ -997,7 +997,9 @@ struct List[T: AnyType, /](
         self._annotate_increase()
 
         # UntrackedOrigin is needed to prevent exclusivity violations
-        var data = self.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var data = self.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
         unsafe_uninit_move_n[overlapping=True](
             dest=data.unsafe_offset(i + 1),
             src=data.unsafe_offset(i),
@@ -1179,7 +1181,9 @@ struct List[T: AnyType, /](
         """
         check_bounds(i, length=len(self))
         # UntrackedOrigin is needed to prevent exclusivity violations
-        var data = self.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var data = self.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
         var ret_val = data.unsafe_offset(i).unsafe_take_pointee()
         unsafe_uninit_move_n[overlapping=True](
             dest=data.unsafe_offset(i),

@@ -40,7 +40,7 @@ struct _Chain(Boolable, Defaultable, ImplicitlyCopyable, RegisterPassable):
     """A proxy for the C++ runtime's AsyncValueRef<_Chain> type."""
 
     # Actually an AsyncValueRef<_Chain>, which is just an AsyncValue*
-    var storage: Optional[Pointer[Int, MutUntrackedOrigin]]
+    var storage: Optional[Pointer[Int, MutUnsafeUntrackedOrigin]]
 
     def __init__(out self):
         self.storage = {}
@@ -108,7 +108,7 @@ def _async_execute[T: AnyType](handle: AnyCoroutine, desired_worker_id: Int):
 # ===-----------------------------------------------------------------------===#
 
 
-comptime Callback = def(MutOpaquePointer[MutUntrackedOrigin]) thin -> None
+comptime Callback = def(MutOpaquePointer[MutUnsafeUntrackedOrigin]) thin -> None
 """The C ABI AsyncRT runs a type-erased task through: `callback(handle)`."""
 
 
@@ -147,14 +147,14 @@ struct _Lane[F: ImplicitlyCopyable & Deinitable & def(Int) -> None](
 ):
     """The arguments of lane `i` of a `ForkJoin`."""
 
-    var func: MutPointer[Self.F, MutUntrackedOrigin]
-    var latch: MutPointer[_Latch, MutUntrackedOrigin]
+    var func: MutPointer[Self.F, MutUnsafeUntrackedOrigin]
+    var latch: MutPointer[_Latch, MutUnsafeUntrackedOrigin]
     var i: Int
 
 
 def _run_lane[
     F: ImplicitlyCopyable & Deinitable & def(Int) -> None
-](handle: MutOpaquePointer[MutUntrackedOrigin]):
+](handle: MutOpaquePointer[MutUnsafeUntrackedOrigin]):
     """The `Callback` for a `ForkJoin` lane: runs the body, then counts down."""
     ref lane = handle.unsafe_bitcast[_Lane[F]]()[]
     lane.func[](lane.i)
@@ -189,10 +189,10 @@ struct ForkJoin[F: ImplicitlyCopyable & Deinitable & def(Int) -> None](
         self._latch = _Latch(count)
         self._lanes = List[_Lane[Self.F]](capacity=count)
         var func_ptr = Pointer(to=self._func).unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         var latch_ptr = Pointer(to=self._latch).unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         for i in range(count):
             self._lanes.append(_Lane(func_ptr, latch_ptr, i))
@@ -209,7 +209,7 @@ struct ForkJoin[F: ImplicitlyCopyable & Deinitable & def(Int) -> None](
             callback,
             self._lanes.unsafe_ptr()
             .unsafe_offset(i)
-            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
             .unsafe_bitcast[NoneType](),
             desired_worker_id,
         )
@@ -402,7 +402,7 @@ struct TaskGroupContext(TrivialRegisterPassable):
     var callback: Self.tg_callback_fn_type
     """Callback function to be invoked on the TaskGroup when an operation completes."""
 
-    var task_group: Pointer[TaskGroup, MutUntrackedOrigin]
+    var task_group: Pointer[TaskGroup, MutUnsafeUntrackedOrigin]
     """Pointer to the TaskGroup that owns or is associated with this context."""
 
 
@@ -491,7 +491,7 @@ struct TaskGroup(Defaultable):
         self.counter += 1
         task._get_ctx[TaskGroupContext]()[] = TaskGroupContext(
             Self._task_complete_callback,
-            Pointer(to=self).unsafe_origin_cast[MutUntrackedOrigin](),
+            Pointer(to=self).unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         )
         _async_execute[NoneType](task._handle, desired_worker_id)
         self.tasks.append(_TaskGroupBox(task^))

@@ -108,7 +108,7 @@ struct Coroutine[T: Deinitable, origins: OriginSet](
     @inline(.always)
     def _get_ctx[
         CtxType: AnyType
-    ](self) -> Pointer[CtxType, MutUntrackedOrigin]:
+    ](self) -> Pointer[CtxType, MutUnsafeUntrackedOrigin]:
         """Returns the pointer to the coroutine context.
 
         Parameters:

@@ -88,10 +88,10 @@ comptime PyCFunctionWithKeywords = def(
 # in CPython and is guaranteed non-null by the vectorcall protocol (PEP
 # 590); we therefore model it as a plain `Pointer` rather than an
 # `Optional[Pointer]`. The pointer is owned by CPython, so the origin
-# is `MutUntrackedOrigin`.
+# is `MutUnsafeUntrackedOrigin`.
 # ref: https://docs.python.org/3/c-api/structures.html#c.PyCFunctionFast
 comptime PyCFunctionFast = def(
-    PyObjectPtr, Pointer[PyObjectPtr, MutUntrackedOrigin], Py_ssize_t
+    PyObjectPtr, Pointer[PyObjectPtr, MutUnsafeUntrackedOrigin], Py_ssize_t
 ) thin abi(.c) -> PyObjectPtr
 
 # Flag passed to newmethodobject
@@ -159,7 +159,7 @@ struct PyObjectPtr(
     # Fields
     # ===-------------------------------------------------------------------===#
 
-    var _unsized_obj_ptr: Optional[Pointer[PyObject, MutUntrackedOrigin]]
+    var _unsized_obj_ptr: Optional[Pointer[PyObject, MutUnsafeUntrackedOrigin]]
     """Raw pointer to the underlying PyObject struct instance.
 
     It is not valid to read or write a `PyObject` directly from this pointer.
@@ -186,7 +186,7 @@ struct PyObjectPtr(
     @inline(.always)
     def __init__[
         T: AnyType, //
-    ](out self, *, upcast_from: Optional[Pointer[T, MutUntrackedOrigin]]):
+    ](out self, *, upcast_from: Optional[Pointer[T, MutUnsafeUntrackedOrigin]]):
         self._unsized_obj_ptr = unsafe_cast[Type=PyObject](upcast_from)
 
     # ===-------------------------------------------------------------------===#
@@ -224,7 +224,9 @@ struct PyObjectPtr(
     # Methods
     # ===-------------------------------------------------------------------===#
 
-    def bitcast[T: AnyType](self) -> Optional[Pointer[T, MutUntrackedOrigin]]:
+    def bitcast[
+        T: AnyType
+    ](self) -> Optional[Pointer[T, MutUnsafeUntrackedOrigin]]:
         """Bitcasts the `PyObjectPtr` to a pointer of type `T`.
 
         Parameters:
@@ -327,7 +329,7 @@ struct PyMethodDef(Defaultable, ImplicitlyCopyable):
         called `ml_name` in CPython.
     """
 
-    var method_impl: Optional[Pointer[NoneType, MutUntrackedOrigin]]
+    var method_impl: Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]]
     """A function pointer to the implementation of the method."""
 
     var method_flags: c_int
@@ -430,16 +432,20 @@ def _null_fn_ptr[T: TrivialRegisterPassable]() -> T:
 
 def _fn_ptr_as_opaque[
     T: TrivialRegisterPassable
-](func: T) -> OpaquePointer[MutUntrackedOrigin]:
+](func: T) -> OpaquePointer[MutUnsafeUntrackedOrigin]:
     """Reinterprets a C ABI function as the `void *` CPython stores it in."""
     return {
         kgen_pointer = __mlir_op.`pop.pointer.bitcast`[
-            _type=OpaquePointer[MutUntrackedOrigin]._mlir_kgen_pointer_type
+            _type=OpaquePointer[
+                MutUnsafeUntrackedOrigin
+            ]._mlir_kgen_pointer_type
         ](func)
     }
 
 
-comptime PyTypeObjectPtr = Optional[Pointer[PyTypeObject, MutUntrackedOrigin]]
+comptime PyTypeObjectPtr = Optional[
+    Pointer[PyTypeObject, MutUnsafeUntrackedOrigin]
+]
 
 
 struct PyTypeObject:
@@ -513,7 +519,7 @@ struct PyType_Slot(ImplicitlyCopyable, RegisterPassable):
     """
 
     var slot: c_int
-    var pfunc: Optional[Pointer[NoneType, MutUntrackedOrigin]]
+    var pfunc: Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]]
 
     @staticmethod
     def tp_dealloc(func: destructor) -> Self:
@@ -528,7 +534,7 @@ struct PyType_Slot(ImplicitlyCopyable, RegisterPassable):
 
     @staticmethod
     def tp_methods(
-        methods: Optional[Pointer[PyMethodDef, MutUntrackedOrigin]]
+        methods: Optional[Pointer[PyMethodDef, MutUnsafeUntrackedOrigin]]
     ) -> Self:
         return PyType_Slot(
             Py_tp_methods,
@@ -679,7 +685,7 @@ struct PyModuleDef_Slot:
     """
 
     var slot: c_int
-    var value: OpaquePointer[MutUntrackedOrigin]
+    var value: OpaquePointer[MutUnsafeUntrackedOrigin]
 
 
 struct PyModuleDef(Movable, Writable):
@@ -701,19 +707,21 @@ struct PyModuleDef(Movable, Writable):
     var size: Py_ssize_t
     """Size of per-module data."""
 
-    var methods: Optional[Pointer[PyMethodDef, MutUntrackedOrigin]]
+    var methods: Optional[Pointer[PyMethodDef, MutUnsafeUntrackedOrigin]]
     """A pointer to a table of module-level functions. Can be null if there
     are no functions present."""
 
-    var slots: Optional[Pointer[PyModuleDef_Slot, MutUntrackedOrigin]]
+    var slots: Optional[Pointer[PyModuleDef_Slot, MutUnsafeUntrackedOrigin]]
     """An array of slot definitions for multi-phase initialization, terminated
     by a `{0, NULL}` entry."""
 
     comptime _visitproc_fn_type = def(
-        PyObjectPtr, OpaquePointer[MutUntrackedOrigin]
+        PyObjectPtr, OpaquePointer[MutUnsafeUntrackedOrigin]
     ) thin abi(.c) -> c_int
     comptime _traverse_fn_type = def(
-        PyObjectPtr, Self._visitproc_fn_type, OpaquePointer[MutUntrackedOrigin]
+        PyObjectPtr,
+        Self._visitproc_fn_type,
+        OpaquePointer[MutUnsafeUntrackedOrigin],
     ) thin abi(.c) -> c_int
     var traverse_fn: Self._traverse_fn_type
     """A traversal function to call during GC traversal of the module object,
@@ -724,9 +732,9 @@ struct PyModuleDef(Movable, Writable):
     """A clear function to call during GC clearing of the module object,
     or `NULL` if not needed."""
 
-    comptime _free_fn_type = def(OpaquePointer[MutUntrackedOrigin]) thin abi(
-        "C"
-    ) -> OpaquePointer[MutUntrackedOrigin]
+    comptime _free_fn_type = def(
+        OpaquePointer[MutUnsafeUntrackedOrigin]
+    ) thin abi("C") -> OpaquePointer[MutUnsafeUntrackedOrigin]
     var free_fn: Self._free_fn_type
     """A function to call during deallocation of the module object,
     or `NULL` if not needed."""
@@ -897,13 +905,15 @@ comptime PyErr_Fetch = ExternalFunction[
 comptime PyEval_SaveThread = ExternalFunction[
     "PyEval_SaveThread",
     # PyThreadState *PyEval_SaveThread()
-    def() thin abi(.c) -> Optional[Pointer[PyThreadState, MutUntrackedOrigin]],
+    def() thin abi(.c) -> Optional[
+        Pointer[PyThreadState, MutUnsafeUntrackedOrigin]
+    ],
 ]
 comptime PyEval_RestoreThread = ExternalFunction[
     "PyEval_RestoreThread",
     # void PyEval_RestoreThread(PyThreadState *tstate)
     def(
-        Optional[Pointer[PyThreadState, MutUntrackedOrigin]]
+        Optional[Pointer[PyThreadState, MutUnsafeUntrackedOrigin]]
     ) thin abi(.c) -> None,
 ]
 comptime PyGILState_Ensure = ExternalFunction[
@@ -1343,7 +1353,7 @@ comptime PyModule_Create2 = ExternalFunction[
     "PyModule_Create2",
     # PyObject *PyModule_Create2(PyModuleDef *def, int module_api_version)
     def(
-        Optional[Pointer[PyModuleDef, MutUntrackedOrigin]], c_int
+        Optional[Pointer[PyModuleDef, MutUnsafeUntrackedOrigin]], c_int
     ) thin abi(.c) -> PyObjectPtr,
 ]
 comptime PyModule_AddFunctions = ExternalFunction[
@@ -1379,7 +1389,7 @@ comptime PyCapsule_New = ExternalFunction[
     "PyCapsule_New",
     # PyObject *PyCapsule_New(void *pointer, const char *name, PyCapsule_Destructor destructor)
     def(
-        OpaquePointer[MutUntrackedOrigin],
+        OpaquePointer[MutUnsafeUntrackedOrigin],
         Optional[Pointer[c_char, ImmAnyOrigin]],
         PyCapsule_Destructor,
     ) thin abi(.c) -> PyObjectPtr,
@@ -1389,14 +1399,16 @@ comptime PyCapsule_GetPointer = ExternalFunction[
     # void *PyCapsule_GetPointer(PyObject *capsule, const char *name)
     def(
         PyObjectPtr, Optional[Pointer[c_char, ImmAnyOrigin]]
-    ) thin abi(.c) -> OpaquePointer[MutUntrackedOrigin],
+    ) thin abi(.c) -> OpaquePointer[MutUnsafeUntrackedOrigin],
 ]
 
 # Memory Management
 comptime PyObject_Free = ExternalFunction[
     "PyObject_Free",
     # void PyObject_Free(void *p)
-    def(Optional[Pointer[NoneType, MutUntrackedOrigin]]) thin abi(.c) -> None,
+    def(
+        Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]]
+    ) thin abi(.c) -> None,
 ]
 
 # Object Implementation Support
@@ -1492,7 +1504,7 @@ struct GILReleased(Movable):
 
     var python: Python
     """Reference to the CPython instance."""
-    var thread_state: Optional[Pointer[PyThreadState, MutUntrackedOrigin]]
+    var thread_state: Optional[Pointer[PyThreadState, MutUnsafeUntrackedOrigin]]
     """The thread state returned by PyEval_SaveThread."""
 
     def __init__(out self, python: Python):
@@ -1516,7 +1528,7 @@ struct GILReleased(Movable):
 def _untracked_symbol[
     T: AnyType
 ](mut lib: OwnedDLHandle, name: StringSpan) -> Optional[
-    Pointer[T, MutUntrackedOrigin]
+    Pointer[T, MutUnsafeUntrackedOrigin]
 ]:
     """Resolves a symbol and drops the borrow tying it to `lib`.
 
@@ -1539,7 +1551,7 @@ def _untracked_symbol[
     """
     guard case .some(ptr) = lib.get_symbol[T](name) else:
         return None
-    return ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+    return ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
 
 @fieldwise_init
@@ -2320,7 +2332,7 @@ struct CPython(Defaultable, Movable):
 
     def PyEval_SaveThread(
         self,
-    ) -> Optional[Pointer[PyThreadState, MutUntrackedOrigin]]:
+    ) -> Optional[Pointer[PyThreadState, MutUnsafeUntrackedOrigin]]:
         """Release the global interpreter lock (if it has been created) and
         reset the thread state to `NULL`, returning the previous thread state
         (which is not `NULL`).
@@ -2331,7 +2343,7 @@ struct CPython(Defaultable, Movable):
         return self._PyEval_SaveThread()
 
     def PyEval_RestoreThread(
-        self, state: Optional[Pointer[PyThreadState, MutUntrackedOrigin]]
+        self, state: Optional[Pointer[PyThreadState, MutUnsafeUntrackedOrigin]]
     ):
         """Acquire the global interpreter lock (if it has been created) and
         set the thread state to tstate, which must not be `NULL`.
@@ -3055,7 +3067,7 @@ struct CPython(Defaultable, Movable):
         return self._PyType_GenericAlloc(type, nitems)
 
     def PyType_GetName(
-        self, type: Optional[Pointer[PyTypeObject, MutUntrackedOrigin]]
+        self, type: Optional[Pointer[PyTypeObject, MutUnsafeUntrackedOrigin]]
     ) -> PyObjectPtr:
         """Returns the type's name.
 
@@ -3625,7 +3637,7 @@ struct CPython(Defaultable, Movable):
 
     def PyCapsule_New(
         self,
-        pointer: OpaquePointer[MutUntrackedOrigin],
+        pointer: OpaquePointer[MutUnsafeUntrackedOrigin],
         name: StaticString,
         destructor: PyCapsule_Destructor,
     ) -> PyObjectPtr:
@@ -3657,7 +3669,7 @@ struct CPython(Defaultable, Movable):
         self,
         capsule: PyObjectPtr,
         var name: String,
-    ) raises -> OpaquePointer[MutUntrackedOrigin]:
+    ) raises -> OpaquePointer[MutUnsafeUntrackedOrigin]:
         """Retrieves the pointer stored in the capsule. On failure, sets an
         exception and returns `NULL`.
 
@@ -3678,7 +3690,7 @@ struct CPython(Defaultable, Movable):
     # ===-------------------------------------------------------------------===#
 
     def PyObject_Free(
-        self, ptr: Optional[Pointer[NoneType, MutUntrackedOrigin]]
+        self, ptr: Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]]
     ):
         """Frees the memory block pointed to by `ptr`, which must have been
         returned by a previous call to `PyObject_Malloc()`, `PyObject_Realloc()`

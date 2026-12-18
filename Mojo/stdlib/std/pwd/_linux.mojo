@@ -23,21 +23,21 @@ comptime gid_t = UInt32
 @__annotation(CStruct(rename="passwd"))
 struct _CPasswd(ImplicitlyCopyable, RegisterPassable):
     @__annotation(CField(c_type="char *"))
-    var pw_name: Optional[CStringSpan[ImmUntrackedOrigin]]
+    var pw_name: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]]
 
     @__annotation(CField(c_type="char *"))
-    var pw_passwd: Optional[CStringSpan[ImmUntrackedOrigin]]
+    var pw_passwd: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]]
     var pw_uid: uid_t
     var pw_gid: gid_t
 
     @__annotation(CField(c_type="char *"))
-    var pw_gecos: Optional[CStringSpan[ImmUntrackedOrigin]]
+    var pw_gecos: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]]
 
     @__annotation(CField(c_type="char *"))
-    var pw_dir: Optional[CStringSpan[ImmUntrackedOrigin]]
+    var pw_dir: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]]
 
     @__annotation(CField(c_type="char *"))
-    var pw_shell: Optional[CStringSpan[ImmUntrackedOrigin]]
+    var pw_shell: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]]
 
 
 def _build_pw_struct(passwd_ptr: ImmPointer[_CPasswd, _]) -> Passwd:

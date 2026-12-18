@@ -709,9 +709,9 @@ struct AbortOnCopy(ImplicitlyCopyable):
 
 struct Observable[
     *,
-    CopyOrigin: MutOrigin = MutUntrackedOrigin,
-    MoveOrigin: MutOrigin = MutUntrackedOrigin,
-    DelOrigin: MutOrigin = MutUntrackedOrigin,
+    CopyOrigin: MutOrigin = MutUnsafeUntrackedOrigin,
+    MoveOrigin: MutOrigin = MutUnsafeUntrackedOrigin,
+    DelOrigin: MutOrigin = MutUnsafeUntrackedOrigin,
     opt_into_unsafe_niche: Bool = False,
 ](Copyable, UnsafeNicheable where opt_into_unsafe_niche):
     """A type that tracks the number of times it has been copied, moved, and destroyed.

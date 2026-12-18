@@ -109,7 +109,7 @@ comptime _readdir_symbol = (
 struct _DirHandle:
     """Handle to an open directory descriptor opened via opendir."""
 
-    var _handle: OpaquePointer[MutUntrackedOrigin]
+    var _handle: OpaquePointer[MutUnsafeUntrackedOrigin]
 
     def __init__(out self, var path: String) raises IOError:
         """Constructs the _DirHandle using the path provided.
@@ -149,7 +149,7 @@ struct _DirHandle:
         var res = List[String]()
 
         while case .some(ep) = external_call[
-            "readdir", Optional[Pointer[_DirentLinux, MutUntrackedOrigin]]
+            "readdir", Optional[Pointer[_DirentLinux, MutUnsafeUntrackedOrigin]]
         ](self._handle):
             ref name = ep.unsafe_take_pointee().d_name
             var name_ptr = name.ptr().unsafe_bitcast[Byte]()
@@ -176,7 +176,8 @@ struct _DirHandle:
         var res = List[String]()
 
         while case .some(ep) = external_call[
-            _readdir_symbol, Optional[Pointer[_DirentMacOS, MutUntrackedOrigin]]
+            _readdir_symbol,
+            Optional[Pointer[_DirentMacOS, MutUnsafeUntrackedOrigin]],
         ](self._handle):
             ref name = ep.unsafe_take_pointee().d_name
             var name_ptr = name.ptr().unsafe_bitcast[Byte]()

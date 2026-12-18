@@ -931,7 +931,7 @@ def test_memmove_overlapping_regions() raises:
 def shift_up_with_memmove() -> List[Int]:
     var list: List[Int] = [1, 2, 3, 4, 5, 6, 7]
     # UntrackedOrigin is needed to prevent exclusivity violations
-    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     unsafe_memmove(dest=ptr.unsafe_offset(2), src=ptr, count=5)
     return list^
 
@@ -939,7 +939,7 @@ def shift_up_with_memmove() -> List[Int]:
 def shift_down_with_memmove() -> List[Int]:
     var list: List[Int] = [1, 2, 3, 4, 5, 6, 7]
     # UntrackedOrigin is needed to prevent exclusivity violations
-    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     unsafe_memmove(dest=ptr, src=ptr.unsafe_offset(2), count=5)
     return list^
 
@@ -947,7 +947,7 @@ def shift_down_with_memmove() -> List[Int]:
 def shift_strings_up_with_memmove() -> List[String]:
     var list: List[String] = ["a", "b", "c"]
     # UntrackedOrigin is needed to prevent exclusivity violations
-    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var last = ptr.unsafe_offset(2).unsafe_take_pointee()
     unsafe_memmove(dest=ptr.unsafe_offset(1), src=ptr, count=2)
     ptr.unsafe_write(last^)
@@ -1124,8 +1124,10 @@ def test_uninit_copy_n_nontrivial() raises:
 # checker allows only for an untracked origin.
 def _untracked[
     T: AnyType
-](mut allocation: Allocation[T]) -> Pointer[T, MutUntrackedOrigin]:
-    return allocation.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+](mut allocation: Allocation[T]) -> Pointer[T, MutUnsafeUntrackedOrigin]:
+    return allocation.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
 
 def test_uninit_move_n_overlapping_trivial() raises:

@@ -461,7 +461,7 @@ struct Pointer[
     comptime layout = Layout[Int].single()
 
     # A field that may or may not point to a heap-allocated Int.
-    var maybe_ptr: Optional[Pointer[Int, MutUntrackedOrigin]] = None
+    var maybe_ptr: Optional[Pointer[Int, MutUnsafeUntrackedOrigin]] = None
 
     # Maybe populate it later. `Optional` stores a raw pointer, so leak
     # the allocation and later pair it back with its layout to free it.
@@ -1216,15 +1216,15 @@ struct Pointer[
             return TypeList.Of[
                 Self,
                 Self._OriginCastType[MutAnyOrigin],
-                Self._OriginCastType[MutUntrackedOrigin],
+                Self._OriginCastType[MutUnsafeUntrackedOrigin],
                 Self._OriginCastType[ImmAnyOrigin],
-                Self._OriginCastType[ImmUntrackedOrigin],
+                Self._OriginCastType[ImmUnsafeUntrackedOrigin],
             ]().contains[U]()
         else:
             return TypeList.Of[
                 Self,
                 Self._OriginCastType[ImmAnyOrigin],
-                Self._OriginCastType[ImmUntrackedOrigin],
+                Self._OriginCastType[ImmUnsafeUntrackedOrigin],
             ]().contains[U]()
 
     def _to_device_type(
@@ -1418,7 +1418,7 @@ struct Pointer[
         Example:
 
         ```mojo
-        var ptr = Pointer[Int, MutUntrackedOrigin].unsafe_dangling()
+        var ptr = Pointer[Int, MutUnsafeUntrackedOrigin].unsafe_dangling()
         # Important: don't try to access the value of `ptr` without
         # initializing it first! The pointer is not null but isn't valid either!
         ```

@@ -387,7 +387,9 @@ def test_unsafepointer_alloc_origin() raises:
 
     dealloc(
         Allocation(
-            unsafe_owned_ptr=ptr_1.unsafe_origin_cast[MutUntrackedOrigin](),
+            unsafe_owned_ptr=ptr_1.unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
             layout={length = 1},
         )
     )
@@ -708,7 +710,7 @@ def test_unsafe_origin_cast() raises:
     _ref_to[origin_of(y)](ptr.unsafe_origin_cast[origin_of(y)]()[])
 
 
-def _ptr_to_int(ptr: Pointer[Int, MutUntrackedOrigin]) -> Int:
+def _ptr_to_int(ptr: Pointer[Int, MutUnsafeUntrackedOrigin]) -> Int:
     return Int(ptr)
 
 
@@ -721,7 +723,7 @@ def test_ptr_to_int_llvm_lowering() raises:
     assert_false("ptrtoaddr" in info.asm)
 
 
-def _from_address(x: Int, out result: Pointer[Int, MutUntrackedOrigin]):
+def _from_address(x: Int, out result: Pointer[Int, MutUnsafeUntrackedOrigin]):
     result = type_of(result)(unsafe_from_address=x)
 
 
@@ -744,8 +746,10 @@ def test_unsafe_from_address_pointer_width() raises:
     # `Int`, so the check is elided) while SHARED pointers are 32-bit.
     comptime AMD_TARGET = get_gpu_target["mi355x"]()
 
-    comptime GenericPtr = Pointer[Int, MutUntrackedOrigin]
-    comptime SharedPtr = Pointer[Int, MutUntrackedOrigin, address_space=.shared]
+    comptime GenericPtr = Pointer[Int, MutUnsafeUntrackedOrigin]
+    comptime SharedPtr = Pointer[
+        Int, MutUnsafeUntrackedOrigin, address_space=.shared
+    ]
 
     assert_equal(
         bit_width_of[GenericPtr, target=AMD_TARGET](),
@@ -813,10 +817,10 @@ def test_unsafe_pointer_niche() raises:
 
 
 def test_unsafe_pointer_dangling() raises:
-    var int_ptr = Pointer[Int, MutUntrackedOrigin].unsafe_dangling()
+    var int_ptr = Pointer[Int, MutUnsafeUntrackedOrigin].unsafe_dangling()
     assert_equal(Int(int_ptr) % align_of[Int](), 0)
 
-    var str_ptr = Pointer[String, MutUntrackedOrigin].unsafe_dangling()
+    var str_ptr = Pointer[String, MutUnsafeUntrackedOrigin].unsafe_dangling()
     assert_equal(Int(str_ptr) % align_of[String](), 0)
 
 
