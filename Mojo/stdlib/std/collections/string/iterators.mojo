@@ -724,16 +724,17 @@ struct GraphemeSliceIter[
 
         The UAX #29 state machine is inherently forward-scanning, so
         `next_back()` backs up to a guaranteed grapheme boundary — a
-        Control/CR/LF codepoint or the start of the string — and then
-        forward-scans from that boundary. The safe boundary, once found,
-        is cached and reused across subsequent reverse calls (a forward
-        `next()` invalidates the cache because it moves the front pointer).
-        Per-call cost is therefore dominated by the forward scan length:
-        roughly proportional to the distance from the most recent Control/
-        CR/LF codepoint to the cluster being returned. For text containing
-        line breaks or whitespace this is small; for long runs without
-        Control/CR/LF the forward scan extends back toward the start of
-        the string and the per-call cost grows accordingly.
+        Control/CR/LF codepoint, a printable ASCII codepoint not preceded
+        by a Prepend, or the start of the string — and then forward-scans
+        from that boundary. The safe boundary, once found, is cached and
+        reused across subsequent reverse calls (a forward `next()`
+        invalidates the cache because it moves the front pointer).
+        Per-call cost is therefore roughly proportional to the distance
+        from the nearest such boundary to the cluster being returned. For
+        text containing ASCII letters, spaces or line breaks this is small;
+        for long runs with none of them (e.g., CJK text without spaces) the
+        forward scan extends back toward the start of the string and the
+        per-call cost grows accordingly.
 
         Returns:
             The last grapheme cluster as a `StringSpan`, or `None`.
