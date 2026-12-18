@@ -71,9 +71,9 @@ struct QualcommTargetCollection(TargetAcceleratorCollection):
         # The Hexagon arch names are listed too because `get_gpu_target`
         # looks up by the target's `arch` field. AIC080 shares its target with
         # AIC100, so a target alone resolves to AIC100.
-        TargetAccelerator[QAIC_AIC080, _qaic_aic100_target, ["aic080"]],
-        TargetAccelerator[_qaic_aic100_target.gpu_info(), _qaic_aic100_target, ["aic100", "hexagonv68"]],
-        TargetAccelerator[_qaic_aic200_target.gpu_info(), _qaic_aic200_target, ["aic200", "hexagonv81"]],
+        TargetAccelerator[_qaic_aic100_target, ["aic080"]],
+        TargetAccelerator[_qaic_aic100_target, ["aic100", "hexagonv68"]],
+        TargetAccelerator[_qaic_aic200_target, ["aic200", "hexagonv81"]],
     ]().values
     # fmt: on
 

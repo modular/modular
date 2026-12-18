@@ -412,74 +412,38 @@ comptime _metal_m6_metal4_target = CompilationTarget[
 """Target configuration for M6 Metal GPU with Metal 4.0."""
 
 
-comptime MetalM1 = TargetAccelerator[
-    _metal_m1_target.gpu_info(),
-    _metal_m1_target,
-]()
+comptime MetalM1 = TargetAccelerator[_metal_m1_target]()
 """Apple M1 GPU configuration."""
 
-comptime MetalM2 = TargetAccelerator[
-    _metal_m2_target.gpu_info(),
-    _metal_m2_target,
-]()
+comptime MetalM2 = TargetAccelerator[_metal_m2_target]()
 """Apple M2 GPU configuration."""
 
-comptime MetalM3 = TargetAccelerator[
-    _metal_m3_target.gpu_info(),
-    _metal_m3_target,
-]()
+comptime MetalM3 = TargetAccelerator[_metal_m3_target]()
 """Apple M3 GPU configuration."""
 
-comptime MetalM4 = TargetAccelerator[
-    _metal_m4_target.gpu_info(),
-    _metal_m4_target,
-]()
+comptime MetalM4 = TargetAccelerator[_metal_m4_target]()
 """Apple M4 GPU configuration."""
 
-comptime MetalM5 = TargetAccelerator[
-    _metal_m5_target.gpu_info(),
-    _metal_m5_target,
-]()
+comptime MetalM5 = TargetAccelerator[_metal_m5_target]()
 """Apple M5 GPU configuration."""
 
-comptime MetalM6 = TargetAccelerator[
-    _metal_m6_target.gpu_info(),
-    _metal_m6_target,
-]()
+comptime MetalM6 = TargetAccelerator[_metal_m6_target]()
 """Apple M6 GPU configuration."""
 
-comptime MetalM1Metal4 = TargetAccelerator[
-    _metal_m1_metal4_target.gpu_info(),
-    _metal_m1_metal4_target,
-]()
+comptime MetalM1Metal4 = TargetAccelerator[_metal_m1_metal4_target]()
 """Apple M1 GPU configuration for Metal 4."""
 
-comptime MetalM2Metal4 = TargetAccelerator[
-    _metal_m2_metal4_target.gpu_info(),
-    _metal_m2_metal4_target,
-]()
+comptime MetalM2Metal4 = TargetAccelerator[_metal_m2_metal4_target]()
 """Apple M2 GPU configuration for Metal 4."""
 
-comptime MetalM3Metal4 = TargetAccelerator[
-    _metal_m3_metal4_target.gpu_info(),
-    _metal_m3_metal4_target,
-]()
+comptime MetalM3Metal4 = TargetAccelerator[_metal_m3_metal4_target]()
 """Apple M3 GPU configuration for Metal 4."""
 
-comptime MetalM4Metal4 = TargetAccelerator[
-    _metal_m4_metal4_target.gpu_info(),
-    _metal_m4_metal4_target,
-]()
+comptime MetalM4Metal4 = TargetAccelerator[_metal_m4_metal4_target]()
 """Apple M4 GPU configuration for Metal 4."""
 
-comptime MetalM5Metal4 = TargetAccelerator[
-    _metal_m5_metal4_target.gpu_info(),
-    _metal_m5_metal4_target,
-]()
+comptime MetalM5Metal4 = TargetAccelerator[_metal_m5_metal4_target]()
 """Apple M5 GPU configuration for Metal 4."""
 
-comptime MetalM6Metal4 = TargetAccelerator[
-    _metal_m6_metal4_target.gpu_info(),
-    _metal_m6_metal4_target,
-]()
+comptime MetalM6Metal4 = TargetAccelerator[_metal_m6_metal4_target]()
 """Apple M6 GPU configuration for Metal 4."""

@@ -253,10 +253,7 @@ comptime _a100_target = CompilationTarget[
 """Target configuration for NVIDIA A100 GPU."""
 
 
-comptime A100 = TargetAccelerator[
-    _a100_target.gpu_info(),
-    _a100_target,
-]()
+comptime A100 = TargetAccelerator[_a100_target]()
 """NVIDIA A100 GPU configuration."""
 
 # ===-----------------------------------------------------------------------===#
@@ -292,10 +289,7 @@ comptime _a10_target = CompilationTarget[
 """Target configuration for NVIDIA A10 GPU."""
 
 
-comptime A10 = TargetAccelerator[
-    _a10_target.gpu_info(),
-    _a10_target,
-]()
+comptime A10 = TargetAccelerator[_a10_target]()
 """NVIDIA A10 GPU configuration."""
 
 # ===-----------------------------------------------------------------------===#
@@ -331,10 +325,7 @@ comptime _orin_nano_target = CompilationTarget[
 """Target configuration for NVIDIA Jetson Orin Nano GPU."""
 
 
-comptime OrinNano = TargetAccelerator[
-    _orin_nano_target.gpu_info(),
-    _orin_nano_target,
-]()
+comptime OrinNano = TargetAccelerator[_orin_nano_target]()
 """NVIDIA Orin Nano GPU configuration."""
 
 # ===-----------------------------------------------------------------------===#
@@ -370,10 +361,7 @@ comptime _jetson_thor_target = CompilationTarget[
 """Target configuration for NVIDIA Jetson Thor."""
 
 
-comptime JetsonThor = TargetAccelerator[
-    _jetson_thor_target.gpu_info(),
-    _jetson_thor_target,
-]()
+comptime JetsonThor = TargetAccelerator[_jetson_thor_target]()
 """NVIDIA Jetson Thor GPU configuration."""
 
 # ===-----------------------------------------------------------------------===#
@@ -409,10 +397,7 @@ comptime _dgx_spark_target = CompilationTarget[
 """Target configuration for NVIDIA DGX Spark."""
 
 
-comptime DGXSpark = TargetAccelerator[
-    _dgx_spark_target.gpu_info(),
-    _dgx_spark_target,
-]()
+comptime DGXSpark = TargetAccelerator[_dgx_spark_target]()
 """NVIDIA DGX Spark GPU configuration."""
 
 # ===-----------------------------------------------------------------------===#
@@ -448,10 +433,7 @@ comptime _l4_target = CompilationTarget[
 """Target configuration for NVIDIA L4 GPU."""
 
 
-comptime L4 = TargetAccelerator[
-    _l4_target.gpu_info(),
-    _l4_target,
-]()
+comptime L4 = TargetAccelerator[_l4_target]()
 """NVIDIA L4 GPU configuration."""
 
 # ===-----------------------------------------------------------------------===#
@@ -487,10 +469,7 @@ comptime _rtx4080super_target = CompilationTarget[
 """Target configuration for NVIDIA RTX 4080 SUPER."""
 
 
-comptime RTX4080SUPER = TargetAccelerator[
-    _rtx4080super_target.gpu_info(),
-    _rtx4080super_target,
-]()
+comptime RTX4080SUPER = TargetAccelerator[_rtx4080super_target]()
 """NVIDIA RTX 4080 SUPER GPU configuration."""
 
 
@@ -527,10 +506,7 @@ comptime _rtx4090m_target = CompilationTarget[
 """Target configuration for NVIDIA RTX 4090 Mobile GPU."""
 
 
-comptime RTX4090m = TargetAccelerator[
-    _rtx4090m_target.gpu_info(),
-    _rtx4090m_target,
-]()
+comptime RTX4090m = TargetAccelerator[_rtx4090m_target]()
 """NVIDIA RTX 4090 Mobile GPU configuration."""
 
 # ===-----------------------------------------------------------------------===#
@@ -566,10 +542,7 @@ comptime _rtx4090_target = CompilationTarget[
 """Target configuration for NVIDIA RTX 4090."""
 
 
-comptime RTX4090 = TargetAccelerator[
-    _rtx4090_target.gpu_info(),
-    _rtx4090_target,
-]()
+comptime RTX4090 = TargetAccelerator[_rtx4090_target]()
 """NVIDIA RTX 4090 GPU configuration."""
 
 
@@ -607,10 +580,7 @@ comptime _h100_target = CompilationTarget[
 
 
 # https://resources.nvidia.com/en-us-tensor-core/gtc22-whitepaper-hopper
-comptime H100 = TargetAccelerator[
-    _h100_target.gpu_info(),
-    _h100_target,
-]()
+comptime H100 = TargetAccelerator[_h100_target]()
 """NVIDIA H100 GPU configuration."""
 
 # ===-----------------------------------------------------------------------===#
@@ -648,26 +618,12 @@ comptime _b100_target = CompilationTarget[
 
 # https://resources.nvidia.com/en-us-blackwell-architecture
 # TODO: Update once we have B100 access.
-comptime B100 = TargetAccelerator[
-    GPUInfo.from_family(
-        family=NvidiaBlackwellFamily,
-        name="B100",
-        api="cuda",
-        arch_name="blackwell",
-        compute=10.0,
-        version="sm_100a",
-        sm_count=132,
-    ),
-    _b100_target,
-]()
+comptime B100 = TargetAccelerator[_b100_target]()
 """NVIDIA B100 GPU configuration."""
 
-comptime B200 = TargetAccelerator[
-    _b100_target.gpu_info(),
-    # FIXME (KERN-1814): Unlike H100 and H200, blackwell devices (B100 vs B200)
-    # architecture wise are different. We need to differentiate between them here.
-    _b100_target,
-]()
+# FIXME (KERN-1814): Unlike H100 and H200, blackwell devices (B100 vs B200)
+# architecture wise are different. We need to differentiate between them here.
+comptime B200 = TargetAccelerator[_b100_target]()
 """NVIDIA B200 GPU configuration."""
 
 # ===-----------------------------------------------------------------------===#
@@ -703,10 +659,7 @@ comptime _b300_target = CompilationTarget[
 """Target configuration for NVIDIA B300 GPU."""
 
 
-comptime B300 = TargetAccelerator[
-    _b300_target.gpu_info(),
-    _b300_target,
-]()
+comptime B300 = TargetAccelerator[_b300_target]()
 """NVIDIA B300 GPU configuration."""
 
 # ===-----------------------------------------------------------------------===#
@@ -746,10 +699,7 @@ comptime _rubin_target = CompilationTarget[
 """Target configuration for NVIDIA Rubin GPU."""
 
 
-comptime Rubin = TargetAccelerator[
-    _rubin_target.gpu_info(),
-    _rubin_target,
-]()
+comptime Rubin = TargetAccelerator[_rubin_target]()
 """NVIDIA Rubin GPU configuration."""
 
 
@@ -824,10 +774,7 @@ comptime _rtx5090_target = CompilationTarget[
 
 
 # https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5090/
-comptime RTX5090 = TargetAccelerator[
-    _rtx5090_target.gpu_info(),
-    _rtx5090_target,
-]()
+comptime RTX5090 = TargetAccelerator[_rtx5090_target]()
 """NVIDIA RTX 5090 GPU configuration."""
 
 
@@ -865,10 +812,7 @@ comptime _rtx3090_target = CompilationTarget[
 
 
 # https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3090-3090ti/
-comptime RTX3090 = TargetAccelerator[
-    _rtx3090_target.gpu_info(),
-    _rtx3090_target,
-]()
+comptime RTX3090 = TargetAccelerator[_rtx3090_target]()
 """NVIDIA GeForce RTX 3090 GPU configuration."""
 
 
@@ -904,10 +848,7 @@ comptime _gtx1080ti_target = CompilationTarget[
 """Target configuration for NVIDIA GTX 1080 Ti GPU."""
 
 
-comptime GTX1080Ti = TargetAccelerator[
-    _gtx1080ti_target.gpu_info(),
-    _gtx1080ti_target,
-]()
+comptime GTX1080Ti = TargetAccelerator[_gtx1080ti_target]()
 """NVIDIA GeForce GTX 1080 Ti GPU configuration."""
 
 
@@ -944,10 +885,7 @@ comptime _gtx1060_target = CompilationTarget[
 """Target configuration for NVIDIA GTX 1060 GPU."""
 
 
-comptime GTX1060 = TargetAccelerator[
-    _gtx1060_target.gpu_info(),
-    _gtx1060_target,
-]()
+comptime GTX1060 = TargetAccelerator[_gtx1060_target]()
 """NVIDIA GeForce GTX 1060 GPU configuration."""
 
 
@@ -983,10 +921,7 @@ comptime _gtx970_target = CompilationTarget[
 """Target configuration for NVIDIA GTX 970 GPU."""
 
 
-comptime GTX970 = TargetAccelerator[
-    _gtx970_target.gpu_info(),
-    _gtx970_target,
-]()
+comptime GTX970 = TargetAccelerator[_gtx970_target]()
 """NVIDIA GeForce GTX 970 GPU configuration."""
 
 
@@ -1023,10 +958,7 @@ comptime _teslap100_target = CompilationTarget[
 """Target configuration for NVIDIA Tesla P100 GPU."""
 
 
-comptime TeslaP100 = TargetAccelerator[
-    _teslap100_target.gpu_info(),
-    _teslap100_target,
-]()
+comptime TeslaP100 = TargetAccelerator[_teslap100_target]()
 """NVIDIA Tesla P100 GPU configuration."""
 
 
@@ -1063,8 +995,5 @@ comptime _rtx2060_target = CompilationTarget[
 """Target configuration for NVIDIA RTX 2060 GPU."""
 
 
-comptime RTX2060 = TargetAccelerator[
-    _rtx2060_target.gpu_info(),
-    _rtx2060_target,
-]()
+comptime RTX2060 = TargetAccelerator[_rtx2060_target]()
 """NVIDIA RTX 2060 GPU configuration."""

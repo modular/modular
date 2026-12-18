@@ -77,7 +77,7 @@ struct TemplateTargets(TargetAcceleratorCollection):
     # fmt: off
     comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
-        TargetAccelerator[_templateisa_target.gpu_info(), _templateisa_target, ["templateisa"]],
+        TargetAccelerator[_templateisa_target, ["templateisa"]],
     ]().values
     # fmt: on
 

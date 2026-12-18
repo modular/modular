@@ -183,10 +183,7 @@ comptime _mi250x_target = CompilationTarget[
 """Target configuration for AMD MI250X GPU."""
 
 
-comptime MI250X = TargetAccelerator[
-    _mi250x_target.gpu_info(),
-    _mi250x_target,
-]()
+comptime MI250X = TargetAccelerator[_mi250x_target]()
 """AMD MI250X GPU configuration."""
 
 
@@ -222,10 +219,7 @@ comptime _mi300x_target = CompilationTarget[
 """Target configuration for AMD MI300X GPU."""
 
 
-comptime MI300X = TargetAccelerator[
-    _mi300x_target.gpu_info(),
-    _mi300x_target,
-]()
+comptime MI300X = TargetAccelerator[_mi300x_target]()
 """AMD MI300X GPU configuration."""
 
 
@@ -261,10 +255,7 @@ comptime _mi300a_target = CompilationTarget[
 """Target configuration for AMD MI300A APU."""
 
 
-comptime MI300A = TargetAccelerator[
-    _mi300a_target.gpu_info(),
-    _mi300a_target,
-]()
+comptime MI300A = TargetAccelerator[_mi300a_target]()
 """AMD MI300A APU configuration.
 
 The MI300A is an Accelerated Processing Unit (APU) that integrates Zen 4 CPU
@@ -307,10 +298,7 @@ comptime _mi355x_target = CompilationTarget[
 """Target configuration for AMD MI355X GPU."""
 
 
-comptime MI355X = TargetAccelerator[
-    _mi355x_target.gpu_info(),
-    _mi355x_target,
-]()
+comptime MI355X = TargetAccelerator[_mi355x_target]()
 """AMD MI355X GPU configuration."""
 
 
@@ -346,10 +334,7 @@ comptime _mi455x_target = CompilationTarget[
 """Target configuration for AMD MI455X GPU."""
 
 
-comptime MI455X = TargetAccelerator[
-    _mi455x_target.gpu_info(),
-    _mi455x_target,
-]()
+comptime MI455X = TargetAccelerator[_mi455x_target]()
 """AMD MI455X GPU configuration."""
 
 
@@ -655,69 +640,36 @@ comptime _steamdeck_target = CompilationTarget[
 """Target configuration for the Steam Deck's Van Gogh APU."""
 
 
-comptime Radeon9070 = TargetAccelerator[
-    _9070_target.gpu_info(),
-    _9070_target,
-]()
+comptime Radeon9070 = TargetAccelerator[_9070_target]()
 """AMD Radeon 9070 GPU configuration."""
 
-comptime Radeon9060 = TargetAccelerator[
-    _9060_target.gpu_info(),
-    _9060_target,
-]()
+comptime Radeon9060 = TargetAccelerator[_9060_target]()
 """AMD Radeon 9060 GPU configuration."""
 
-comptime Radeon7900 = TargetAccelerator[
-    _7900_target.gpu_info(),
-    _7900_target,
-]()
+comptime Radeon7900 = TargetAccelerator[_7900_target]()
 """AMD Radeon 7900 GPU configuration."""
 
-comptime Radeon7800 = TargetAccelerator[
-    _7800_target.gpu_info(),
-    _7800_target,
-]()
+comptime Radeon7800 = TargetAccelerator[_7800_target]()
 """AMD Radeon 7800/7700 GPU configuration."""
 
-comptime Radeon7600 = TargetAccelerator[
-    _7600_target.gpu_info(),
-    _7600_target,
-]()
+comptime Radeon7600 = TargetAccelerator[_7600_target]()
 """AMD Radeon 7600 GPU configuration."""
 
-comptime Radeon6900 = TargetAccelerator[
-    _6900_target.gpu_info(),
-    _6900_target,
-]()
+comptime Radeon6900 = TargetAccelerator[_6900_target]()
 """AMD Radeon 6900 GPU configuration."""
 
 
-comptime Radeon780m = TargetAccelerator[
-    _780m_target.gpu_info(),
-    _780m_target,
-]()
+comptime Radeon780m = TargetAccelerator[_780m_target]()
 """AMD Radeon 780M GPU configuration."""
 
-comptime Radeon880m = TargetAccelerator[
-    _880m_target.gpu_info(),
-    _880m_target,
-]()
+comptime Radeon880m = TargetAccelerator[_880m_target]()
 """AMD Radeon 880M GPU configuration."""
 
-comptime Radeon8060s = TargetAccelerator[
-    _8060s_target.gpu_info(),
-    _8060s_target,
-]()
+comptime Radeon8060s = TargetAccelerator[_8060s_target]()
 """AMD Radeon 8060S GPU configuration."""
 
-comptime Radeon860m = TargetAccelerator[
-    _860m_target.gpu_info(),
-    _860m_target,
-]()
+comptime Radeon860m = TargetAccelerator[_860m_target]()
 """AMD Radeon 860M GPU configuration."""
 
-comptime SteamDeck = TargetAccelerator[
-    _steamdeck_target.gpu_info(),
-    _steamdeck_target,
-]()
+comptime SteamDeck = TargetAccelerator[_steamdeck_target]()
 """Steam Deck (Van Gogh) APU configuration."""

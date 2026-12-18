@@ -158,10 +158,7 @@ comptime _bmg_g21_target = CompilationTarget[
 """Target configuration for the Intel Arc B580."""
 
 
-comptime INTEL_ARC_B580 = TargetAccelerator[
-    _bmg_g21_target.gpu_info(),
-    _bmg_g21_target,
-]()
+comptime INTEL_ARC_B580 = TargetAccelerator[_bmg_g21_target]()
 """Intel Arc B580 configuration."""
 
 
@@ -223,10 +220,7 @@ comptime _pocl_cpu_target = CompilationTarget[
 """Target configuration for the PoCL CPU device."""
 
 
-comptime POCL_CPU = TargetAccelerator[
-    _pocl_cpu_target.gpu_info(),
-    _pocl_cpu_target,
-]()
+comptime POCL_CPU = TargetAccelerator[_pocl_cpu_target]()
 """PoCL CPU device configuration."""
 
 
@@ -292,8 +286,5 @@ comptime _intel_cpu_target = CompilationTarget[
 """Target configuration for the Intel oneAPI OpenCL CPU device."""
 
 
-comptime INTEL_CPU = TargetAccelerator[
-    _intel_cpu_target.gpu_info(),
-    _intel_cpu_target,
-]()
+comptime INTEL_CPU = TargetAccelerator[_intel_cpu_target]()
 """Intel oneAPI OpenCL CPU device configuration."""
