@@ -261,7 +261,7 @@ FailureOr<SmartVariant<CValue, ASTType>> ParamInf::inferCValue(
     // typed lambda.
     ParamMatcher matcher(operand.expr, *this,
                          /*allowImplicitConversion=*/false);
-    ParamMatcher::FailableScope lambdaMatchingScope(matcher);
+    ParamMatcher::InvertibleScope lambdaMatchingScope(matcher);
     // This is the contextual type.
     auto expectedSig = ctxSig->first;
     auto partialSig = lambdaUVal.getPartialSignature();
@@ -272,15 +272,41 @@ FailureOr<SmartVariant<CValue, ASTType>> ParamInf::inferCValue(
       return failure();
     }
 
-    // Matching above might have made progress on inference, at this point if
-    // contextual sig is still not concrete, emit a error.
+    // Matching above might have made progress on inference. If the contextual
+    // sig is still not concrete, fall back to the lambda's tentative sig, or
+    // emit an error when it has none.
     expectedSig =
         cast<FnTypeGeneratorType>(evaluator.getReboundType(expectedSig));
     if (auto unresolved = findOneReference(expectedSig)) {
-      auto &diag = emitWrongTypeDiag(expectedType);
-      MatchFailure(MatchFailure::DependsOnUnresolved(*unresolved))
-          .addExplanation(diag);
-      return failure();
+      // Take a second try from the tentative signature when the lambda
+      // specified all the arguments/parameters types.
+      auto tentativeSig = lambdaUVal.getTentativeSignature();
+      if (!tentativeSig) {
+        auto &diag = emitWrongTypeDiag(expectedType);
+        MatchFailure(MatchFailure::DependsOnUnresolved(*unresolved))
+            .addExplanation(diag);
+        return failure();
+      }
+
+      // Revert any knowledge inferred from partial signature, we want the
+      // tentative signature to be the single source of truth.
+      lambdaMatchingScope.revert();
+
+      // Allow implicit conversion here since tentative sig is always
+      // concrete, need to allow implicit conversion to bridge arg convention
+      // mismatch.
+      ParamMatcher tentativeMatcher(operand.expr, *this,
+                                    /*allowImplicitConversion=*/true);
+      ParamMatcher::InvertibleScope tentativeMatchingScope(tentativeMatcher);
+      if (failed(tentativeMatcher.matchFunctionTypes(tentativeSig,
+                                                     ctxSig->first))) {
+        auto &diag = emitWrongTypeDiag(expectedType);
+        tentativeMatcher.failureReason->addExplanation(diag);
+        tentativeMatchingScope.revert();
+        return failure();
+      }
+      // Upon a success match, use the tentative sig as the contextual type.
+      expectedSig = tentativeSig;
     }
     expectedType = evaluator.getReboundType(expectedType);
     // Similar to how we handle operands that need origins, we need to lazily
@@ -421,14 +447,14 @@ LogicalResult ParamInf::inferFromRVType(
   // recomputed by scoreOperandFitness() afterward.
   ParamMatcher matcher(operand.expr, *this, allowImplicitConversions);
 
-  ParamMatcher::FailableScope simpleEqualityFailableScope(matcher);
+  ParamMatcher::InvertibleScope simpleEqualityScope(matcher);
   if (succeeded(matcher.matchTypes(argType, expectedType)))
     return success(); // Types were equal after matching.
 
   // Save the failure code and the bindings that were inferred so we can
   // restore them if the other attempts fail.
-  auto savedFailureInfo = simpleEqualityFailableScope.saveState();
-  simpleEqualityFailableScope.revert();
+  auto savedFailureInfo = simpleEqualityScope.saveState();
+  simpleEqualityScope.revert();
 
   // Handle values of nonmaterializable types.  These freely convert to their
   // nonmaterializable target type: even when implicit conversions are disabled.
@@ -436,7 +462,7 @@ LogicalResult ParamInf::inferFromRVType(
   // our expected type.
   if (auto nonmaterializableTarget =
           argType.getNonmaterializableTarget(getShared())) {
-    ParamMatcher::FailableScope failableScope(matcher);
+    ParamMatcher::InvertibleScope invertibleScope(matcher);
     // Infer the parameters of this overload candidate against the computed
     // result type of the initializer.
 
@@ -463,7 +489,7 @@ LogicalResult ParamInf::inferFromRVType(
     }
 
     // Roll back any error and inferred bindings.
-    failableScope.revert();
+    invertibleScope.revert();
   }
 
   // If implicit conversions are enabled and the target type is known, then
@@ -472,7 +498,7 @@ LogicalResult ParamInf::inferFromRVType(
   if (!allowImplicitConversions) {
     // Restore the information from the original failure so we have a simple
     // diagnostic.
-    ParamMatcher::FailableScope::restore(savedFailureInfo, matcher);
+    ParamMatcher::InvertibleScope::restore(savedFailureInfo, matcher);
     auto &diag = emitWrongTypeDiag(expectedType);
     matcher.failureReason->addExplanation(diag);
     return failure();
@@ -492,7 +518,7 @@ LogicalResult ParamInf::inferFromRVType(
       return success();
 
     // Restore the original failure so the diagnostic stays simple.
-    ParamMatcher::FailableScope::restore(savedFailureInfo, matcher);
+    ParamMatcher::InvertibleScope::restore(savedFailureInfo, matcher);
     auto &diag = emitWrongTypeDiag(expectedType);
     if (conversion.isNo())
       std::move(conversion).getNo().addExplanation(diag);
@@ -575,10 +601,10 @@ LogicalResult ParamInf::inferFromRVType(
       // If we found one, we succeed if the returned type is compatible with
       // the expected type.  Infer the parameters of this overload candidate
       // against the computed result type of the initializer.
-      ParamMatcher::FailableScope failableScope(matcher);
+      ParamMatcher::InvertibleScope invertibleScope(matcher);
       if (succeeded(matcher.matchTypes(targetType, expectedType)))
         return success();
-      failableScope.revert();
+      invertibleScope.revert();
     }
   }
 
@@ -636,7 +662,7 @@ LogicalResult ParamInf::inferFromRVType(
 
   // Restore the information from the original failure so we have a simple
   // diagnostic.
-  ParamMatcher::FailableScope::restore(savedFailureInfo, matcher);
+  ParamMatcher::InvertibleScope::restore(savedFailureInfo, matcher);
 
   if (matcher.failureReason->isUnboundButInferrable()) {
     // Be more specific about this case.
@@ -1377,7 +1403,7 @@ LogicalResult ParamInf::inferFromBodyConstraints() {
     ParamIndexRefCollector::collect(unbound, unboundParams);
 
     ParamMatcher matcher(expr, *this, /*allowImplicitConversions=*/false);
-    ParamMatcher::FailableScope failableScope(matcher);
+    ParamMatcher::InvertibleScope invertibleScope(matcher);
     if (succeeded(matcher.matchParams(determined, unbound))) {
       // Re-queue the equalities referencing a parameter this match bound.
       for (size_t param : unboundParams) {
@@ -1393,7 +1419,7 @@ LogicalResult ParamInf::inferFromBodyConstraints() {
     // any tentative bindings the failed match made; genuine violations are
     // reported later by `checkBodyConstraints`.
     if (matcher.failureReason)
-      failableScope.revert();
+      invertibleScope.revert();
   }
 
   return success();
@@ -1696,24 +1722,24 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
     // implicit conversions.
     auto anyOrigin =
         AnyOriginAttr::get(expectedRef.getContext(), /*isMut=*/false);
-    ParamMatcher::FailableScope failableScope1(matcher);
+    ParamMatcher::InvertibleScope invertibleScope1(matcher);
     if (failed(
             matcher.matchSingleEltStruct(anyOrigin, expectedRef.getOrigin()))) {
       // Ignore failures because we only want to set a value if none is
       // already known so things aren't ambiguous.
       // TODO: it would be cleaner to check to see if this is already inferred
       // and only default it if not.
-      failableScope1.revert();
+      invertibleScope1.revert();
     }
 
     // The address space of the temp will be the default.
     auto addrSpace =
         IntegerAttr::get(IndexType::get(expectedRef.getContext()), 0);
 
-    ParamMatcher::FailableScope failableScope2(matcher);
+    ParamMatcher::InvertibleScope invertibleScope2(matcher);
     if (failed(matcher.matchSingleEltStruct(addrSpace,
                                             expectedRef.getAddressSpace()))) {
-      failableScope2.revert();
+      invertibleScope2.revert();
     }
 
     // Handle the element type compatibility check below to allow implicit
