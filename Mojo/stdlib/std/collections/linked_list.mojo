@@ -460,8 +460,7 @@ struct LinkedList[ElementType: Movable](
     def pop[
         I: Indexer & Deinitable, //
     ](mut self, var i: I, /) raises -> Self.ElementType:
-        """Removes the ith element of the list, counting from the tail if
-        given a negative index.
+        """Remove the element at the given zero-based index.
 
         Parameters:
             I: The type of index to use.
@@ -479,6 +478,9 @@ struct LinkedList[ElementType: Movable](
             If the operation fails.
         """
         var idx = index(i)
+        if idx < 0 or idx >= len(self):
+            raise Error("Invalid index for pop: ", idx)
+
         var current = self._get_node_ptr(idx)
 
         guard case .some(nn) = current else:
@@ -526,8 +528,7 @@ struct LinkedList[ElementType: Movable](
     def maybe_pop[
         I: Indexer & Deinitable, //
     ](mut self, var i: I, /) -> Optional[Self.ElementType]:
-        """Removes the ith element of the list, counting from the tail if
-        given a negative index.
+        """Remove the element at the given zero-based index, if it exists.
 
         Parameters:
             I: The type of index to use.
@@ -541,7 +542,11 @@ struct LinkedList[ElementType: Movable](
         Notes:
             Time Complexity: O(n) in len(self).
         """
-        var current = self._get_node_ptr(index(i))
+        var idx = index(i)
+        if idx < 0 or idx >= len(self):
+            return Optional[Self.ElementType]()
+
+        var current = self._get_node_ptr(idx)
 
         guard case .some(nn) = current else:
             return Optional[Self.ElementType]()
