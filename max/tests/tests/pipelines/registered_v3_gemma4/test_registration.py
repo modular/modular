@@ -573,13 +573,15 @@ def test_the_spec_target_verifies_the_wrapped_language_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[tuple[object, object]] = []
-    monkeypatch.setattr(spec_adapters, "tensor_compat_verify", lambda f: f)
+    monkeypatch.setattr(spec_adapters, "as_tensors", lambda value: value)
+    monkeypatch.setattr(spec_adapters, "as_graph_values", lambda value: value)
     monkeypatch.setattr(
         spec_adapters,
         "_verify",
         lambda target, batch: calls.append((target, batch)),
     )
     language_model = object.__new__(Gemma4TextModel)
+    language_model.taps = (NORMALIZED_FINAL_TAP,)
     decoder: Any = object.__new__(Gemma4Decoder)
     decoder.model = SimpleNamespace(language_model=language_model)
     verify = spec_adapters.verify(
@@ -595,8 +597,10 @@ def test_the_spec_target_verifies_the_wrapped_language_model(
 
 def test_the_spec_target_refuses_a_tap_without_per_device_shards() -> None:
     tap = TapSpec((-1,), final_norm=True, rows=LogitRows.ALL, per_device=False)
+    target = object.__new__(Gemma4TextModel)
+    target.taps = (tap,)
     with pytest.raises(ValueError, match="last normalized layer"):
-        spec_adapters.verify(object(), None, tap, None)
+        spec_adapters.verify(target, None, tap, None)
 
 
 def test_the_spec_target_takes_image_inputs_only_with_a_vision_tower() -> None:
