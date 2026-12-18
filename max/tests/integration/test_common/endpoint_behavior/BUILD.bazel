@@ -1,5 +1,6 @@
 # The framework for endpoint behavior tests: a pytest plugin that gives every
-# test one row in a results file, and the gate that judges each row.
+# test one row in a results file, the model profile files that hold the
+# baselines, and the gate that judges each row.
 
 load(
     "//bazel:api.bzl",
@@ -21,6 +22,7 @@ modular_py_library(
         "gate.py",
         "markers.py",
         "plugin.py",
+        "profiles.py",
         "results.py",
     ],
     # The plugin needs pytest-asyncio in the session and does not import it.
@@ -30,6 +32,7 @@ modular_py_library(
         "//max/tests/integration/test_common/endpoint_client",
         requirement("pytest"),
         requirement("pytest-asyncio"),
+        requirement("pyyaml"),
     ],
 )
 
@@ -55,10 +58,12 @@ modular_py_test(
         "conftest.py",
         "test_gate.py",
         "test_plugin.py",
+        "test_profiles.py",
     ],
     deps = [
         ":endpoint_behavior",
         ":specimens",
         "//max/tests/integration/test_common/endpoint_client:stub_server",
+        requirement("pyyaml"),
     ],
 )

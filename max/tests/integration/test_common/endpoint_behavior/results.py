@@ -45,6 +45,10 @@ VERSION = 1
 class RunRecord:
     """What a run was asked to do.
 
+    ``profile`` is the name of the model profile, or ``None`` for a run
+    that was judged against the defaults in the markers. ``parameters``
+    holds the profile's parameters, or the ones given as flags, with
+    ``None`` for one that was not given.
     ``selection`` holds the names given to ``--tests``. ``arguments`` holds
     the files, directories and node ids that pytest was given, relative to
     its root directory where they are inside it. The two filters hold the
@@ -57,6 +61,7 @@ class RunRecord:
     url: str
     model: str
     profile: str | None
+    parameters: dict[str, object]
     selection: tuple[str, ...]
     arguments: tuple[str, ...]
     keyword_filter: str | None
@@ -74,8 +79,13 @@ class ResultRow:
     ``value`` is ``None`` unless the status is ``ok``. ``error`` and
     ``phase`` say why and where a test with status ``error`` failed.
     ``baseline`` is the baseline that the result was judged against, in the
-    form it was written. ``position`` counts the tests that started, from 1,
-    and is ``None`` for a test that did not run.
+    form it was written. It is the word ``pending`` for a result that does
+    not gate, and ``None`` when the profile gave the test no valid baseline.
+    ``default`` is the default from the test's marker, which is the proposal
+    for a pending result. ``reason`` is the reason on the profile's row.
+    ``deadline`` is the deadline of a pending result. ``position`` counts
+    the tests that started, from 1, and is ``None`` for a test that did not
+    run.
     """
 
     test_id: str
@@ -91,6 +101,9 @@ class ResultRow:
     outcome: Outcome
     direction: str | None
     baseline: object
+    default: object
+    reason: str | None
+    deadline: str | None
     duration_s: float | None
     position: int | None
 

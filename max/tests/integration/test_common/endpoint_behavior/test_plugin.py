@@ -37,6 +37,7 @@ from test_common.endpoint_behavior.specimens import (
     specimen_outage,
     specimen_outage_in_fixture,
     specimen_pass,
+    specimen_profile,
     specimen_rows,
 )
 from test_common.endpoint_behavior.specimens.endpoint_script import (
@@ -119,6 +120,7 @@ def run_specimen(
     url: str | None,
     one_loop: tuple[str, ...] = ONE_LOOP,
     only: str | None = None,
+    model: str | None = "stub-model",
 ) -> SpecimenRun:
     """Runs a specimen suite in its own pytest session.
 
@@ -130,6 +132,8 @@ def run_specimen(
         one_loop: The arguments that give the session one event loop.
         only: The name of one test function, to give pytest its node id in
             place of the file.
+        model: The model name, or ``None`` to leave the flag out, as a run
+            with a profile does.
 
     Returns:
         What the session returned and wrote.
@@ -137,7 +141,9 @@ def run_specimen(
     path = specimen_path(suite)
     results = scratch / "results.jsonl"
     results.unlink(missing_ok=True)
-    endpoint = [] if url is None else ["--url", url, "--model", "stub-model"]
+    endpoint = [] if url is None else ["--url", url]
+    if url is not None and model is not None:
+        endpoint += ["--model", model]
     try:
         completed = subprocess.run(
             [
@@ -225,6 +231,9 @@ def test_rows_carry_the_fields_that_every_test_has(
         assert row["description"]
         assert (row["status"] == "ok") == (row["value"] is not None)
         assert (row["status"] == "error") == (row["error"] is not None)
+        # Without a profile, the default in the marker is the baseline.
+        assert row["baseline"] == row["default"]
+        assert (row["reason"], row["deadline"]) == (None, None)
         reached_call = row["phase"] != "setup"
         assert isinstance(row["duration_s"], float) == reached_call
 
@@ -239,6 +248,11 @@ def test_file_starts_with_the_run_and_ends_with_the_conclusion(
     assert kinds == ["run", *["result"] * (len(kinds) - 2), "conclusion"]
     assert str(run_record["url"]).startswith("http://127.0.0.1:")
     assert (run_record["model"], run_record["profile"]) == ("stub-model", None)
+    assert run_record["parameters"] == {
+        "model": "stub-model",
+        "max_context_length": None,
+        "max_output_tokens": None,
+    }
     assert (run_record["selection"], run_record["partial"]) == ([], False)
     assert run_record["arguments"] == [str(specimen_path(specimen_rows))]
     assert run_record["keyword_filter"] is None
@@ -370,7 +384,7 @@ def test_marker_filter_marks_the_run_as_partial(
     assert run.records[0]["marker_filter"] == "not filterwarnings"
 
 
-def test_filter_that_leaves_no_test_writes_a_file_without_rows(
+def test_filter_that_leaves_no_test_writes_no_results_file(
     server: StubServer, tmp_path: Path
 ) -> None:
     run = run_specimen(
@@ -378,15 +392,7 @@ def test_filter_that_leaves_no_test_writes_a_file_without_rows(
     )
 
     assert run.returncode == pytest.ExitCode.NO_TESTS_COLLECTED
-    assert [record["record"] for record in run.records] == [
-        "run",
-        "conclusion",
-    ]
-    assert run.records[0]["partial"] is True
-    # A run that checked nothing is not a pass.
-    assert run.conclusion["conclusion"] == "incomplete"
-    assert "conclusion: incomplete" in run.output
-    assert server.requests == []
+    assert (run.records, server.requests) == ([], [])
 
 
 def test_run_does_not_go_on_after_a_file_that_fails_to_import(
@@ -626,6 +632,21 @@ COLLECTION_PROBLEMS = {
             async def test_answers(self, report):
                 report.verdict(True)
     """,
+    "its pending flag 'yes' is not True or False": """
+        @behavior_test(description="A test", result=ResultType.VERDICT, default=True, pending="yes")
+        async def test_flag(report):
+            report.verdict(True)
+    """,
+    "it has a deadline and is not marked pending": """
+        @behavior_test(description="A test", result=ResultType.VERDICT, default=True, deadline="2027-01-15")
+        async def test_deadline(report):
+            report.verdict(True)
+    """,
+    "its deadline 'soon' is not a date such as 2027-01-15": """
+        @behavior_test(description="A test", result=ResultType.VERDICT, default=True, pending=True, deadline="soon")
+        async def test_deadline(report):
+            report.verdict(True)
+    """,
     "it is not an async def": """
         @behavior_test(description="A test", result=ResultType.VERDICT, default=True)
         def test_sync(client, report):
@@ -693,6 +714,428 @@ def test_session_without_one_event_loop_does_not_start(
     assert run.returncode == USAGE_ERROR, run.output
     assert message in run.output
     assert "pytest-asyncio 0.26 or newer" in run.output
+    assert (run.records, server.requests) == ([], [])
+
+
+PASS_PROFILE = """\
+profile: pass-profile
+description: A profile whose rows the passing specimen matches
+parameters:
+  model: specimen-model
+  max_context_length: 4096
+  max_output_tokens: 512
+baselines:
+  chat/answers:
+    expect: true
+  chat/finish_reason:
+    expect: {one_of: [stop]}
+  tool_calling/required_produces_call:
+    expect: true
+"""
+
+
+def profile_flags(
+    scratch: Path,
+    text: str = specimen_profile.PROFILE,
+    name: str = specimen_profile.PROFILE_NAME,
+) -> tuple[str, ...]:
+    """Writes a profile file and returns the flags that name it."""
+    directory = scratch / "profiles"
+    directory.mkdir(exist_ok=True)
+    (directory / f"{name}.yaml").write_text(text)
+    return ("--profile", name, "--profiles-dir", str(directory))
+
+
+@pytest.fixture(scope="module")
+def profile_run(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[SpecimenRun]:
+    scratch = tmp_path_factory.mktemp("profile")
+    with StubServer() as stub:
+        stub.responder = EndpointScript()
+        yield run_specimen(
+            specimen_profile,
+            scratch,
+            *profile_flags(scratch),
+            url=stub.url,
+            model=None,
+        )
+
+
+def test_profile_judges_every_row_as_its_test_declares(
+    profile_run: SpecimenRun,
+) -> None:
+    assert_rows_as_declared(profile_run, specimen_profile)
+
+
+def test_run_record_names_the_profile_and_its_parameters(
+    profile_run: SpecimenRun,
+) -> None:
+    run_record = profile_run.records[0]
+
+    assert run_record["profile"] == specimen_profile.PROFILE_NAME
+    assert run_record["model"] == specimen_profile.MODEL
+    assert run_record["parameters"] == {
+        "model": specimen_profile.MODEL,
+        "max_context_length": 4096,
+        "max_output_tokens": 512,
+    }
+    # Every row of the profile has a test in the run.
+    assert run_record["partial"] is False
+
+
+def test_overdue_result_fails_the_run_and_shows_as_a_failed_test(
+    profile_run: SpecimenRun,
+) -> None:
+    outcomes = profile_run.field("outcome")
+
+    assert profile_run.returncode == 1
+    assert profile_run.conclusion["conclusion"] == "fail"
+    assert profile_run.conclusion["counts"] == {
+        outcome: outcomes.count(outcome) for outcome in set(outcomes)
+    }
+    assert {"pending", "overdue"} <= set(outcomes)
+    assert (
+        "specimen_profile/pending_row_after_its_deadline: the result True is"
+        " pending, and its deadline 2000-01-01 has passed" in profile_run.output
+    )
+    assert "profile: specimen-profile" in profile_run.output
+
+
+def test_row_without_a_reason_is_named_and_does_not_fail(
+    profile_run: SpecimenRun,
+) -> None:
+    row = profile_run.rows["specimen_profile/row_that_differs_without_a_reason"]
+
+    assert (row["outcome"], row["baseline"], row["default"]) == (
+        "match",
+        False,
+        True,
+    )
+    assert (
+        "note: 1 row(s) of the profile expect another value than the default"
+        " and give no reason:"
+        " specimen_profile/row_that_differs_without_a_reason"
+        in profile_run.output
+    )
+
+
+def test_test_without_a_baseline_does_not_run(profile_run: SpecimenRun) -> None:
+    row = profile_run.rows["specimen_profile/no_row"]
+
+    assert (row["status"], row["phase"]) == ("error", "setup")
+    assert (row["value"], row["duration_s"]) == (None, None)
+    assert (
+        "the profile specimen-profile has no row for this test"
+        in profile_run.output
+    )
+
+
+def test_profile_gives_the_model_name_of_every_request(
+    server: StubServer, tmp_path: Path
+) -> None:
+    flags = profile_flags(tmp_path, PASS_PROFILE, "pass-profile")
+
+    run = run_specimen(
+        specimen_pass, tmp_path, *flags, url=server.url, model=None
+    )
+    bodies = [request.json() for request in server.requests]
+
+    assert run.returncode == 0, run.output
+    assert run.conclusion["counts"] == {"match": 3}
+    assert all(
+        isinstance(body, dict) and body["model"] == "specimen-model"
+        for body in bodies
+    )
+
+
+def test_profile_with_every_row_pending_passes(
+    server: StubServer, tmp_path: Path
+) -> None:
+    text = PASS_PROFILE.replace("expect: true", "expect: pending").replace(
+        "expect: {one_of: [stop]}", "expect: pending"
+    )
+    flags = profile_flags(tmp_path, text, "pass-profile")
+
+    run = run_specimen(
+        specimen_pass, tmp_path, *flags, url=server.url, model=None
+    )
+
+    assert run.returncode == 0, run.output
+    assert run.field("status") == ["ok"] * 3
+    assert run.conclusion["conclusion"] == "pass"
+    assert run.conclusion["counts"] == {"pending": 3}
+
+
+def test_row_without_a_test_marks_the_run_as_partial(
+    server: StubServer, tmp_path: Path
+) -> None:
+    # A run that was given one file of a suite has rows without a test.
+    text = PASS_PROFILE + "  vision/image_input_accepted:\n    expect: true\n"
+    flags = profile_flags(tmp_path, text, "pass-profile")
+
+    run = run_specimen(
+        specimen_pass, tmp_path, *flags, url=server.url, model=None
+    )
+
+    assert run.returncode == 0, run.output
+    assert list(run.rows) == [
+        "chat/answers",
+        "chat/finish_reason",
+        "tool_calling/required_produces_call",
+    ]
+    assert run.records[0]["partial"] is True
+    assert (
+        "partial: the profile has 1 row(s) without a test in the collected"
+        " files: vision/image_input_accepted" in run.output
+    )
+
+
+@pytest.mark.parametrize(
+    "filter_flags",
+    [("--tests", "chat/answers"), ("-k", "answers")],
+    ids=["selection", "keyword"],
+)
+def test_row_of_a_deselected_test_is_not_a_row_without_a_test(
+    server: StubServer, tmp_path: Path, filter_flags: tuple[str, ...]
+) -> None:
+    text = PASS_PROFILE + "  vision/image_input_accepted:\n    expect: true\n"
+    flags = profile_flags(tmp_path, text, "pass-profile")
+
+    run = run_specimen(
+        specimen_pass,
+        tmp_path,
+        *flags,
+        *filter_flags,
+        url=server.url,
+        model=None,
+    )
+
+    assert run.returncode == 0, run.output
+    assert list(run.rows) == ["chat/answers"]
+    assert run.records[0]["partial"] is True
+    # The rows of the two tests that the filter left out are not named.
+    assert (
+        "partial: the profile has 1 row(s) without a test in the collected"
+        " files: vision/image_input_accepted\n" in run.output
+    )
+
+
+def test_run_with_a_node_id_names_no_row_without_a_test(
+    server: StubServer, tmp_path: Path
+) -> None:
+    # pytest collects only the named test, so the rows of the other tests
+    # of the file would all look like rows without a test.
+    flags = profile_flags(tmp_path, PASS_PROFILE, "pass-profile")
+
+    run = run_specimen(
+        specimen_pass,
+        tmp_path,
+        *flags,
+        url=server.url,
+        model=None,
+        only="test_answers",
+    )
+
+    assert run.returncode == 0, run.output
+    assert list(run.rows) == ["chat/answers"]
+    assert run.records[0]["partial"] is True
+    assert "without a test" not in run.output
+
+
+@pytest.mark.parametrize(
+    "test_id", ["chat/answers", "chat/finish_reason"], ids=["first", "second"]
+)
+def test_endpoint_that_is_down_runs_no_test_wherever_a_row_is_invalid(
+    server: StubServer, tmp_path: Path, test_id: str
+) -> None:
+    # The row has the form of another result type, so its test has no
+    # baseline. Such a test must not get its error before the first check.
+    lines = PASS_PROFILE.splitlines(keepends=True)
+    lines[lines.index(f"  {test_id}:\n") + 1] = '    expect: "[0, 1]"\n'
+    flags = profile_flags(tmp_path, "".join(lines), "pass-profile")
+    server.responder = EndpointScript(down=True)
+
+    run = run_specimen(
+        specimen_pass, tmp_path, *flags, url=server.url, model=None
+    )
+
+    assert run.returncode == EXIT_INCOMPLETE, run.output
+    assert run.field("status") == ["not_run"] * 3
+    assert run.field("error") == [None] * 3
+    assert run.conclusion["conclusion"] == "incomplete"
+    assert len(server.requests) == 1
+
+
+def test_run_in_which_no_test_has_a_baseline_still_checks_the_endpoint(
+    server: StubServer, tmp_path: Path
+) -> None:
+    text = PASS_PROFILE.partition("baselines:")[0] + "baselines: {}\n"
+    flags = profile_flags(tmp_path, text, "pass-profile")
+
+    run = run_specimen(
+        specimen_pass, tmp_path, *flags, url=server.url, model=None
+    )
+
+    assert run.returncode == 1, run.output
+    assert run.field("status") == ["error"] * 3
+    assert run.field("phase") == ["setup"] * 3
+    # The check before the first test, and one before each later test in
+    # place of the check that the test before it did not reach.
+    assert len(server.requests) == 3
+
+
+def test_run_without_a_profile_takes_the_parameters_from_flags(
+    server: StubServer, tmp_path: Path
+) -> None:
+    run = run_specimen(
+        specimen_profile,
+        tmp_path,
+        "--max-context-length=4096",
+        "--max-output-tokens=512",
+        url=server.url,
+    )
+    outcomes = {
+        test_id.partition("/")[2]: row["outcome"]
+        for test_id, row in run.rows.items()
+    }
+
+    assert run.records[0]["profile"] is None
+    assert run.records[0]["parameters"] == {
+        "model": "stub-model",
+        "max_context_length": 4096,
+        "max_output_tokens": 512,
+    }
+    assert outcomes["context_length_of_the_profile"] == "match"
+    # Without a profile there is no row, so the marker decides.
+    assert outcomes["no_row"] == "match"
+    assert outcomes["pending_row"] == "mismatch"
+    assert outcomes["pending_test_without_a_row"] == "pending"
+    assert outcomes["pending_test_with_a_row"] == "pending"
+    assert outcomes["overdue_test_without_a_row"] == "overdue"
+    assert "profile: none" in run.output
+
+
+def test_parameter_flags_are_needed_only_by_the_tests_that_stay(
+    server: StubServer, tmp_path: Path
+) -> None:
+    reader = "specimen_profile/context_length_of_the_profile"
+
+    run = run_specimen(
+        specimen_profile,
+        tmp_path,
+        "-k",
+        "not context_length_of_the_profile",
+        url=server.url,
+    )
+
+    assert run.returncode == 1, run.output
+    assert reader not in run.rows
+    assert len(run.rows) == len(declared_rows(specimen_profile)) - 1
+    assert run.records[0]["parameters"] == {
+        "model": "stub-model",
+        "max_context_length": None,
+        "max_output_tokens": None,
+    }
+
+
+BROKEN_PROFILE = specimen_profile.PROFILE.replace(
+    "max_output_tokens: 512", "max_output_tokens: many"
+).replace('expect: "[4096, 4096]"', "expect: [4096, 4096]")
+
+
+@pytest.mark.parametrize(
+    ("arguments", "model", "text", "messages"),
+    [
+        (
+            ("--profile", "specimen-profile"),
+            None,
+            None,
+            ["--profile needs --profiles-dir"],
+        ),
+        (
+            (),
+            "stub-model",
+            specimen_profile.PROFILE,
+            ["--model cannot go with --profile"],
+        ),
+        (
+            ("--max-context-length=10",),
+            None,
+            specimen_profile.PROFILE,
+            ["--max-context-length cannot go with --profile"],
+        ),
+        (
+            ("--profile", "other-profile"),
+            None,
+            specimen_profile.PROFILE,
+            [
+                "No profile has the name other-profile. The known profiles"
+                " are: specimen-profile."
+            ],
+        ),
+        (
+            (),
+            None,
+            BROKEN_PROFILE,
+            [
+                "specimen-profile.yaml breaks these rules",
+                "the parameter max_output_tokens is 'many' and not a whole",
+                "specimen_profile/context_length_of_the_profile: `expect` is"
+                " the list [4096, 4096]",
+            ],
+        ),
+        ((), None, None, ["--model or --profile is required"]),
+        (
+            ("--max-context-length=0", "--max-output-tokens=512"),
+            "stub-model",
+            None,
+            ["the parameter max_context_length is 0 and not a whole number"],
+        ),
+        (
+            ("--max-output-tokens=512",),
+            "stub-model",
+            None,
+            [
+                "--max-context-length or --profile is required, because"
+                " these tests read the profile fixture",
+                "::test_context_length_of_the_profile",
+            ],
+        ),
+    ],
+    ids=[
+        "no_directory",
+        "model_with_profile",
+        "parameter_with_profile",
+        "unknown_name",
+        "broken_file",
+        "no_model",
+        "parameter_value",
+        "parameter_missing",
+    ],
+)
+def test_run_with_wrong_profile_settings_does_not_start(
+    server: StubServer,
+    tmp_path: Path,
+    arguments: tuple[str, ...],
+    model: str | None,
+    text: str | None,
+    messages: list[str],
+) -> None:
+    flags = () if text is None else profile_flags(tmp_path, text)
+
+    run = run_specimen(
+        specimen_profile,
+        tmp_path,
+        *flags,
+        *arguments,
+        url=server.url,
+        model=model,
+    )
+
+    assert run.returncode == USAGE_ERROR, run.output
+    for message in messages:
+        assert message in run.output
     assert (run.records, server.requests) == ([], [])
 
 

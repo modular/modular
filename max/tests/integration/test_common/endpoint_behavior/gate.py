@@ -22,11 +22,13 @@ import math
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import date, datetime
 from enum import Enum
 
 Value = bool | float | str
 
 ANY = "any"
+PENDING = "pending"
 
 
 class ResultType(str, Enum):
@@ -51,6 +53,8 @@ class Outcome(str, Enum):
     MATCH = "match"
     MISMATCH = "mismatch"
     ERROR = "error"
+    PENDING = "pending"
+    OVERDUE = "overdue"
     NOT_RUN = "not_run"
 
 
@@ -156,6 +160,22 @@ class Baseline:
 
 
 @dataclass(frozen=True)
+class Pending:
+    """A baseline that is not settled yet.
+
+    The result is recorded and does not gate. After the deadline, if there
+    is one, the result is overdue, and that fails the run.
+    """
+
+    deadline: date | None = None
+
+    @property
+    def written(self) -> str:
+        """The form that a result row records."""
+        return PENDING
+
+
+@dataclass(frozen=True)
 class Judgement:
     """The outcome of one result.
 
@@ -212,6 +232,28 @@ def parse_expect(result_type: ResultType, expect: object) -> Baseline:
     return Baseline(result_type, frozenset(labels), {"one_of": sorted(labels)})
 
 
+def parse_deadline(written: object) -> date:
+    """Reads the deadline of a pending test or a pending row.
+
+    Args:
+        written: A date, or a date as text such as ``"2027-01-15"``.
+
+    Returns:
+        The deadline, which is the last day that is not overdue.
+
+    Raises:
+        BaselineError: If the value is not a date.
+    """
+    if isinstance(written, date) and not isinstance(written, datetime):
+        return written
+    if isinstance(written, str):
+        try:
+            return date.fromisoformat(written.strip())
+        except ValueError:
+            pass
+    raise BaselineError(f"{written!r} is not a date such as 2027-01-15")
+
+
 def check_value(result_type: ResultType, value: object) -> str | None:
     """Checks that a reported value is a value of its result type.
 
@@ -235,22 +277,33 @@ def check_value(result_type: ResultType, value: object) -> str | None:
     return None
 
 
-def judge(status: Status, value: Value | None, baseline: Baseline) -> Judgement:
+def judge(
+    status: Status,
+    value: Value | None,
+    baseline: Baseline | Pending,
+    today: date,
+) -> Judgement:
     """Compares one result with its baseline.
 
     Args:
         status: The status of the result.
         value: The reported value. It is ignored unless the status is
             ``ok``.
-        baseline: The baseline of the result's type.
+        baseline: The baseline of the result's type, or a pending baseline.
+        today: The date of the run, which decides whether a pending result
+            is overdue.
 
     Returns:
-        The outcome. A result without a value never matches.
+        The outcome. A result without a value never matches, and it is an
+        error also when its baseline is pending.
     """
     if status is Status.NOT_RUN:
         return Judgement(Outcome.NOT_RUN)
     if status is Status.ERROR or value is None:
         return Judgement(Outcome.ERROR)
+    if isinstance(baseline, Pending):
+        overdue = baseline.deadline is not None and today > baseline.deadline
+        return Judgement(Outcome.OVERDUE if overdue else Outcome.PENDING)
     expect = baseline.expect
     if expect is None:
         return Judgement(Outcome.MATCH)
@@ -270,8 +323,9 @@ def judge(status: Status, value: Value | None, baseline: Baseline) -> Judgement:
 def conclude(outcomes: Iterable[Outcome]) -> Conclusion:
     """Gives the conclusion of a run from the outcomes of its results.
 
-    A mismatch or an error fails the run. This takes precedence, so a run
-    that a test broke partway is a fail and not an incomplete.
+    A mismatch, an error or an overdue result fails the run. This takes
+    precedence, so a run that a test broke partway is a fail and not an
+    incomplete. A pending result does not change the conclusion.
 
     A run without a result is incomplete. It checked nothing, so it must
     not read as a pass: a filter with a mistake in it leaves such a run.
@@ -283,7 +337,7 @@ def conclude(outcomes: Iterable[Outcome]) -> Conclusion:
         The conclusion.
     """
     seen = set(outcomes)
-    if seen & {Outcome.MISMATCH, Outcome.ERROR}:
+    if seen & {Outcome.MISMATCH, Outcome.ERROR, Outcome.OVERDUE}:
         return Conclusion.FAIL
     if not seen or Outcome.NOT_RUN in seen:
         return Conclusion.INCOMPLETE

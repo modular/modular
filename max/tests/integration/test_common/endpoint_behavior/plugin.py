@@ -26,18 +26,24 @@ run needs pytest-asyncio 0.26 or newer in auto mode, with these settings:
 
 The API key, if the endpoint needs one, comes from the environment variable
 ``ENDPOINT_API_KEY``. A flag would put it in the process list and in logs.
+
+``--profile`` names the model profile of the run. The profile gives the
+model name, the parameters that tests read and the baseline of each test.
+A run without a profile takes ``--model`` and is judged against the
+defaults in the markers.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
 import os
 import re
 from collections import Counter
 from collections.abc import AsyncIterator, Generator, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -48,19 +54,36 @@ from test_common.endpoint_behavior.gate import (
     Baseline,
     BaselineError,
     Conclusion,
+    Judgement,
     Outcome,
+    Pending,
     ResultType,
     Status,
     Value,
     check_value,
     conclude,
     judge,
+    parse_deadline,
     parse_expect,
 )
 from test_common.endpoint_behavior.markers import (
     GROUP_MARKER,
     TEST_MARKER,
     register_markers,
+)
+from test_common.endpoint_behavior.profiles import (
+    NAME_PATTERN,
+    PARAMETER_ID_PATTERN,
+    Parameters,
+    Profile,
+    ProfileError,
+    baseline_of,
+    find_profile,
+    lacks_reason,
+    load_profile,
+    make_parameters,
+    parameter_problem,
+    parameter_types,
 )
 from test_common.endpoint_behavior.results import (
     ConclusionRecord,
@@ -90,8 +113,6 @@ _NO_SKIP = (
     "pytest.skip and pytest.xfail are not allowed, because they remove the"
     " row of the test"
 )
-_NAME = re.compile(r"[a-z0-9_]+")
-_PARAMETER_ID = re.compile(r"[a-z0-9_-]+")
 _NAME_RULE = "has characters other than lower case letters, digits and"
 _WORD_START = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
@@ -105,7 +126,9 @@ class _Spec:
     group_description: str | None
     description: str
     result_type: ResultType
-    baseline: Baseline
+    default: Baseline
+    # Set for a test that its marker declares pending.
+    pending: Pending | None
 
     @property
     def unparametrized_id(self) -> str:
@@ -184,6 +207,11 @@ class _TestState:
 
     spec: _Spec
     report: Report = field(default_factory=Report)
+    # ``None`` until the run has its profile, and for a refused test.
+    baseline: Baseline | Pending | None = None
+    reason: str | None = None
+    # Why the profile gives the test no baseline. Such a test does not run.
+    refused: str | None = None
     value: Value | None = None
     unit: str | None = None
     message: str = ""
@@ -201,9 +229,16 @@ class _TestState:
             self.error = reason
             self.phase = phase
 
-    def row(self, status: Status) -> ResultRow:
+    def row(self, status: Status, today: date) -> ResultRow:
         value = self.value if status is Status.OK else None
-        judgement = judge(status, value, self.spec.baseline)
+        baseline = self.baseline
+        if baseline is None:
+            judgement = Judgement(
+                Outcome.NOT_RUN if status is Status.NOT_RUN else Outcome.ERROR
+            )
+        else:
+            judgement = judge(status, value, baseline, today)
+        deadline = baseline.deadline if isinstance(baseline, Pending) else None
         return ResultRow(
             test_id=self.spec.test_id,
             group=self.spec.group,
@@ -217,10 +252,28 @@ class _TestState:
             phase=self.phase,
             outcome=judgement.outcome,
             direction=judgement.direction,
-            baseline=self.spec.baseline.written,
+            baseline=None if baseline is None else baseline.written,
+            default=self.spec.default.written,
+            reason=self.reason,
+            deadline=None if deadline is None else deadline.isoformat(),
             duration_s=self.duration_s,
             position=self.position,
         )
+
+
+@dataclass(frozen=True)
+class _Settings:
+    """What the run was told about its endpoint and its profile."""
+
+    url: str
+    model: str
+    profile: Profile | None
+    # ``None`` when the run has no profile and not every parameter flag.
+    parameters: Parameters | None
+    # The parameters as the run record holds them.
+    recorded: dict[str, object]
+    # One date for the whole run, so that no result goes overdue partway.
+    today: date
 
 
 class _Run:
@@ -230,6 +283,8 @@ class _Run:
         self, config: pytest.Config, items: Sequence[pytest.Item]
     ) -> None:
         option = config.option
+        settings = config.stash[_SETTINGS]
+        self.today = settings.today
         self.recovery_wait: float = option.endpoint_recovery_wait
         # Why no further test starts, once the endpoint is known to be down.
         self.stopped: str | None = None
@@ -242,6 +297,29 @@ class _Run:
         self._states = [item.stash[_STATE] for item in items]
         self._written: set[str] = set()
         self._started = 0
+        # With a profile, a run is complete only when it has a test for
+        # every row. A run that was given some of the suite's files has not.
+        # The comparison is with the tests before any filter, so that a row
+        # of a deselected test is not in the list. With a node id, pytest
+        # collects only the named tests, so there is nothing to compare with.
+        node_id = any("::" in argument for argument in config.args)
+        collected = config.stash[_COLLECTED]
+        self.rows_without_test = (
+            sorted(set(settings.profile.rows) - collected)
+            if settings.profile and not node_id
+            else []
+        )
+        self.rows_without_reason = sorted(
+            state.spec.test_id
+            for state in self._states
+            if state.baseline is not None
+            and lacks_reason(
+                settings.profile,
+                state.spec.test_id,
+                state.baseline,
+                state.spec.default,
+            )
+        )
         groups: dict[str, str | None] = {}
         for state in self._states:
             spec = state.spec
@@ -253,9 +331,10 @@ class _Run:
         )
         self.writer.write(
             RunRecord(
-                url=option.endpoint_url,
-                model=option.endpoint_model,
-                profile=None,
+                url=settings.url,
+                model=settings.model,
+                profile=settings.profile.name if settings.profile else None,
+                parameters=settings.recorded,
                 selection=tuple(option.endpoint_tests),
                 arguments=tuple(
                     _portable(argument, config) for argument in config.args
@@ -265,7 +344,8 @@ class _Run:
                 # pytest does not report the tests that a node id leaves
                 # out, as it does for the other filters.
                 partial=config.stash.get(_PARTIAL, False)
-                or any("::" in argument for argument in config.args),
+                or node_id
+                or bool(self.rows_without_test),
                 groups=groups,
                 started_at=_now(),
             )
@@ -284,9 +364,8 @@ class _Run:
     def record(self, state: _TestState) -> None:
         """Writes the row of a test that started."""
         self.check_owed = not state.health_checked
-        self._write(
-            state.row(Status.OK if state.error is None else Status.ERROR)
-        )
+        status = Status.OK if state.error is None else Status.ERROR
+        self._write(state.row(status, self.today))
 
     def finish(self) -> None:
         """Writes a row for each test that did not run, and the conclusion."""
@@ -294,7 +373,7 @@ class _Run:
             if state.spec.test_id not in self._written:
                 # A test that pytest stopped partway has no result either.
                 state.position = None
-                self._write(state.row(Status.NOT_RUN))
+                self._write(state.row(Status.NOT_RUN, self.today))
         self.conclusion = conclude(Outcome(name) for name in self.counts)
         self.writer.write(
             ConclusionRecord(
@@ -313,12 +392,14 @@ class _Run:
 
 
 _RUN = pytest.StashKey[_Run]()
+_SETTINGS = pytest.StashKey[_Settings]()
 _STATE = pytest.StashKey[_TestState]()
 _PARTIAL = pytest.StashKey[bool]()
-# How many tests the plugin's own selection kept.
+# The ids of the tests that pytest collected, before any filter.
+_COLLECTED = pytest.StashKey[frozenset[str]]()
+# How many tests the plugin's own selection kept. It is set only when every
+# collected test passed the checks of the plugin.
 _KEPT = pytest.StashKey[int]()
-# Set when the collected tests passed every check and the run has an endpoint.
-_CAN_RUN = pytest.StashKey[bool]()
 
 
 def _now() -> str:
@@ -348,6 +429,10 @@ def _default_results_file() -> Path:
     )
 
 
+def _flag(parameter: str) -> str:
+    return "--" + parameter.replace("_", "-")
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     options = parser.getgroup("endpoint-behavior", "endpoint behavior tests")
     options.addoption(
@@ -360,8 +445,46 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--model",
         dest="endpoint_model",
         default=None,
-        help="The model name that every request carries.",
+        help=(
+            "The model name that every request carries, for a run without a"
+            " profile."
+        ),
     )
+    options.addoption(
+        "--profile",
+        dest="endpoint_profile",
+        default=None,
+        metavar="NAME",
+        help=(
+            "The model profile of the run. It gives the model name, the"
+            " parameters and the baselines. Without it, each result is"
+            " judged against the default in its test's marker."
+        ),
+    )
+    options.addoption(
+        "--profiles-dir",
+        dest="endpoint_profiles_dirs",
+        action="append",
+        type=Path,
+        default=[],
+        metavar="DIR",
+        help=(
+            "A directory that holds profile files. Repeat the flag for more."
+        ),
+    )
+    for name, kind in parameter_types().items():
+        if name == "model":
+            continue
+        options.addoption(
+            _flag(name),
+            dest=f"endpoint_{name}",
+            type=kind,
+            default=None,
+            help=(
+                f"The parameter {name} that tests read through the profile"
+                " fixture, for a run without a profile."
+            ),
+        )
     options.addoption(
         "--tests",
         dest="endpoint_tests",
@@ -454,7 +577,7 @@ def _group_of(
         else:
             assert isinstance(owner, pytest.Module)
             name = owner.path.stem.removeprefix("test_")
-    if not isinstance(name, str) or not _NAME.fullmatch(name):
+    if not isinstance(name, str) or not NAME_PATTERN.fullmatch(name):
         problems.append(f"its group name {name!r} {_NAME_RULE} underscores")
     return str(name), description
 
@@ -462,13 +585,13 @@ def _group_of(
 def _name_of(item: pytest.Function, problems: list[str]) -> str:
     """Reads the part of a test id that follows the group."""
     name = item.originalname.removeprefix("test_")
-    if not _NAME.fullmatch(name):
+    if not NAME_PATTERN.fullmatch(name):
         problems.append(f"its name {name!r} {_NAME_RULE} underscores")
     callspec = getattr(item, "callspec", None)
     if callspec is None:
         return name
     # The id is a key in a profile file and a name on the command line.
-    if not _PARAMETER_ID.fullmatch(callspec.id):
+    if not PARAMETER_ID_PATTERN.fullmatch(callspec.id):
         problems.append(
             f"its parameter id {callspec.id!r} {_NAME_RULE} underscores and"
             " hyphens. Give the parameter an id."
@@ -486,7 +609,10 @@ def _read_spec(item: pytest.Item, problems: list[str]) -> _Spec | None:
     else:
         description = marker.kwargs.get("description")
         result = marker.kwargs.get("result")
+        flag = marker.kwargs.get("pending", False)
+        deadline = marker.kwargs.get("deadline")
         baseline = None
+        pending = None
         if not isinstance(description, str) or not description.strip():
             found.append("it has no description")
         if not isinstance(result, ResultType):
@@ -496,6 +622,17 @@ def _read_spec(item: pytest.Item, problems: list[str]) -> _Spec | None:
                 baseline = parse_expect(result, marker.kwargs.get("default"))
             except BaselineError as error:
                 found.append(f"its default is not a {result.value}: {error}")
+        if not isinstance(flag, bool):
+            found.append(f"its pending flag {flag!r} is not True or False")
+        elif deadline is not None and not flag:
+            found.append("it has a deadline and is not marked pending")
+        elif flag:
+            try:
+                pending = Pending(
+                    None if deadline is None else parse_deadline(deadline)
+                )
+            except BaselineError as error:
+                found.append(f"its deadline {error}")
         if not inspect.iscoroutinefunction(inspect.unwrap(item.function)):
             found.append("it is not an async def")
         asyncio_marker = item.get_closest_marker("asyncio")
@@ -520,10 +657,88 @@ def _read_spec(item: pytest.Item, problems: list[str]) -> _Spec | None:
                 group_description=group_description,
                 description=description.strip(),
                 result_type=result,
-                baseline=baseline,
+                default=baseline,
+                pending=pending,
             )
     problems.extend(f"{item.nodeid}: {problem}" for problem in found)
     return spec
+
+
+def _read_settings(
+    config: pytest.Config, items: Sequence[pytest.Item]
+) -> _Settings:
+    """Reads the endpoint and the profile from the flags of the run."""
+    option = config.option
+    today = datetime.now(timezone.utc).date()
+    if not option.endpoint_url:
+        raise pytest.UsageError(
+            "--url is required to run endpoint behavior tests."
+        )
+    flags: dict[str, object] = {
+        name: getattr(option, f"endpoint_{name}") for name in parameter_types()
+    }
+    given = {name: value for name, value in flags.items() if value is not None}
+
+    if option.endpoint_profile:
+        if given:
+            raise pytest.UsageError(
+                f"{', '.join(map(_flag, given))} cannot go with --profile,"
+                " because the profile gives the parameters."
+            )
+        if not option.endpoint_profiles_dirs:
+            raise pytest.UsageError(
+                "--profile needs --profiles-dir, the directory that holds"
+                " the profile files."
+            )
+        try:
+            profile = load_profile(
+                find_profile(
+                    option.endpoint_profile, option.endpoint_profiles_dirs
+                )
+            )
+        except ProfileError as error:
+            raise pytest.UsageError(str(error)) from None
+        return _Settings(
+            url=option.endpoint_url,
+            model=profile.parameters.model,
+            profile=profile,
+            parameters=profile.parameters,
+            recorded=dataclasses.asdict(profile.parameters),
+            today=today,
+        )
+
+    model = flags["model"]
+    if not model:
+        raise pytest.UsageError(
+            "--model or --profile is required to run endpoint behavior tests."
+        )
+    problems = [
+        problem
+        for name, value in given.items()
+        if (problem := parameter_problem(name, value))
+    ]
+    if problems:
+        raise pytest.UsageError("; ".join(problems))
+    missing = [_flag(name) for name in flags if name not in given]
+    readers = [
+        item.nodeid
+        for item in items
+        if "profile" in getattr(item, "fixturenames", ())
+    ]
+    if missing and readers:
+        raise pytest.UsageError(
+            f"{', '.join(missing)} or --profile is required, because these"
+            " tests read the profile fixture:\n  " + "\n  ".join(readers)
+        )
+    assert isinstance(model, str)
+    return _Settings(
+        url=option.endpoint_url,
+        model=model,
+        profile=None,
+        parameters=None if missing else make_parameters(flags),
+        recorded=flags,
+        today=today,
+    )
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -558,6 +773,7 @@ def pytest_collection_modifyitems(
             "These tests cannot run as endpoint behavior tests:\n  "
             + "\n  ".join(problems)
         )
+    config.stash[_COLLECTED] = frozenset(first_with_id)
 
     selection: list[str] = config.option.endpoint_tests
     if selection:
@@ -585,17 +801,6 @@ def pytest_collection_modifyitems(
             items[:] = kept
     config.stash[_KEPT] = len(items)
 
-    if items and not config.option.collectonly:
-        for flag, value in (
-            ("--url", config.option.endpoint_url),
-            ("--model", config.option.endpoint_model),
-        ):
-            if not value:
-                raise pytest.UsageError(
-                    f"{flag} is required to run endpoint behavior tests."
-                )
-        config.stash[_CAN_RUN] = True
-
 
 def pytest_deselected(items: Sequence[pytest.Item]) -> None:
     if items:
@@ -604,12 +809,29 @@ def pytest_deselected(items: Sequence[pytest.Item]) -> None:
 
 def pytest_collection_finish(session: pytest.Session) -> None:
     config = session.config
+    items = session.items
+    # pytest calls this hook also after pytest_collection_modifyitems raised.
+    if _KEPT not in config.stash or not items or config.option.collectonly:
+        return
     # A plugin can drop tests without a report, as the one that splits a
     # target into shards does.
-    if len(session.items) < config.stash.get(_KEPT, 0):
+    if len(items) < config.stash[_KEPT]:
         config.stash[_PARTIAL] = True
-    if not config.stash.get(_CAN_RUN, False):
-        return
+    # The settings are read here, after -k and -m, because the flags that a
+    # run needs depend on the tests that stay in it.
+    settings = _read_settings(config, items)
+    for item in items:
+        state = item.stash[_STATE]
+        spec = state.spec
+        try:
+            state.baseline = baseline_of(
+                settings.profile, spec.test_id, spec.default, spec.pending
+            )
+        except BaselineError as error:
+            state.refused = str(error)
+        if settings.profile and spec.test_id in settings.profile.rows:
+            state.reason = settings.profile.rows[spec.test_id].reason
+    config.stash[_SETTINGS] = settings
     # A file that pytest could not import leaves tests out, so there is no
     # complete run to record. pytest stops here by itself, unless it was
     # told to go on.
@@ -621,7 +843,7 @@ def pytest_collection_finish(session: pytest.Session) -> None:
                 " --continue-on-collection-errors."
             )
         return
-    config.stash[_RUN] = _Run(config, session.items)
+    config.stash[_RUN] = _Run(config, items)
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -679,6 +901,7 @@ def _read_report(
     report: pytest.TestReport,
     call: pytest.CallInfo[None],
     phase: str,
+    today: date,
 ) -> None:
     """Takes what one phase of a test says about its row."""
     if phase == "call":
@@ -700,14 +923,24 @@ def _read_report(
     if state.error is not None:
         _show(state, report, state.error)
     elif phase == "call":
-        judgement = judge(Status.OK, state.value, state.spec.baseline)
+        baseline = state.baseline
+        assert baseline is not None
+        judgement = judge(Status.OK, state.value, baseline, today)
         if judgement.outcome is Outcome.MISMATCH:
             side = f" ({judgement.direction})" if judgement.direction else ""
             _show(
                 state,
                 report,
                 f"the result {state.value!r} does not match the baseline"
-                f" {state.spec.baseline.written!r}{side}",
+                f" {baseline.written!r}{side}",
+            )
+        elif judgement.outcome is Outcome.OVERDUE:
+            assert isinstance(baseline, Pending)
+            _show(
+                state,
+                report,
+                f"the result {state.value!r} is pending, and its deadline"
+                f" {baseline.deadline} has passed",
             )
 
 
@@ -729,7 +962,7 @@ def pytest_runtest_makereport(
 
     phase = report.when or "call"
     try:
-        _read_report(state, report, call, phase)
+        _read_report(state, report, call, phase, run.today)
         if phase == "teardown":
             run.record(state)
     except Exception as error:
@@ -760,6 +993,11 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         }[run.conclusion or Conclusion.INCOMPLETE]
 
 
+def _first_few(names: Sequence[str]) -> str:
+    more = len(names) - 3
+    return ", ".join(names[:3]) + (f" and {more} more" if more > 0 else "")
+
+
 def pytest_terminal_summary(
     terminalreporter: TerminalReporter, config: pytest.Config
 ) -> None:
@@ -769,8 +1007,26 @@ def pytest_terminal_summary(
     counts = ", ".join(
         f"{count} {name}" for name, count in sorted(run.counts.items())
     )
+    profile = config.stash[_SETTINGS].profile
     terminalreporter.section("endpoint behavior")
+    terminalreporter.line(
+        f"profile: {profile.name}"
+        if profile is not None
+        else "profile: none, so each result was judged against its default"
+    )
     terminalreporter.line(f"conclusion: {run.conclusion.value} ({counts})")
+    if run.rows_without_test:
+        terminalreporter.line(
+            f"partial: the profile has {len(run.rows_without_test)} row(s)"
+            " without a test in the collected files:"
+            f" {_first_few(run.rows_without_test)}"
+        )
+    if run.rows_without_reason:
+        terminalreporter.line(
+            f"note: {len(run.rows_without_reason)} row(s) of the profile"
+            " expect another value than the default and give no reason:"
+            f" {_first_few(run.rows_without_reason)}"
+        )
     if run.stopped is not None:
         terminalreporter.line(f"stopped: {run.stopped}")
     terminalreporter.line(f"results file: {run.writer.path}")
@@ -786,13 +1042,33 @@ async def client(
     the plugin never empties it. A test that reads its own records notes
     the length of the list before it sends, and reads from there.
     """
-    option = request.config.option
+    settings = request.config.stash[_SETTINGS]
     async with EndpointClient(
-        option.endpoint_url,
-        option.endpoint_model,
+        settings.url,
+        settings.model,
         api_key=os.environ.get(API_KEY_ENV) or None,
     ) as opened:
         yield opened
+
+
+@pytest.fixture(scope="session")
+def profile(request: pytest.FixtureRequest) -> Parameters:
+    """The parameters of the run's model profile.
+
+    A test reads them as inputs, such as the context length that a prompt
+    must exceed. They never say whether the test runs. A run without a
+    profile takes them from flags.
+    """
+    parameters = request.config.stash[_SETTINGS].parameters
+    if parameters is None:
+        # Collection checks the tests that name the fixture. This covers a
+        # test that asks for it while it runs.
+        pytest.fail(
+            "the run has no profile and not every parameter flag, so the"
+            " profile fixture has no values",
+            pytrace=False,
+        )
+    return parameters
 
 
 @pytest.fixture
@@ -861,6 +1137,12 @@ async def _endpoint_watch(
         await _check_endpoint(run, client, None)
         if run.stopped is not None:
             pytest.skip(run.stopped)
+    if state.refused is not None:
+        # Here and not in the setup hook, so that the health checks come
+        # first. With an endpoint that is down, a test without a baseline is
+        # not run, like every other test.
+        state.fail("setup", state.refused)
+        pytest.fail(state.refused, pytrace=False)
     tasks = asyncio.all_tasks()
     yield
     # On the shared loop a task that a test leaves behind keeps running, and

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import math
+from datetime import date, datetime
 
 import pytest
 from test_common.endpoint_behavior.gate import (
@@ -23,16 +24,19 @@ from test_common.endpoint_behavior.gate import (
     Interval,
     Judgement,
     Outcome,
+    Pending,
     ResultType,
     Status,
     Value,
     check_value,
     conclude,
     judge,
+    parse_deadline,
     parse_expect,
 )
 
 INF = math.inf
+TODAY = date(2026, 12, 3)
 
 
 @pytest.mark.parametrize(
@@ -211,7 +215,7 @@ def test_result_is_judged_against_its_baseline(
 ) -> None:
     baseline = parse_expect(result_type, expect)
 
-    assert judge(Status.OK, value, baseline) == judgement
+    assert judge(Status.OK, value, baseline, TODAY) == judgement
 
 
 @pytest.mark.parametrize(
@@ -225,8 +229,59 @@ def test_result_without_a_value_never_matches(
     for expect in (False, "any"):
         baseline = parse_expect(ResultType.VERDICT, expect)
 
-        assert judge(status, None, baseline) == Judgement(outcome)
-        assert judge(status, False, baseline) == Judgement(outcome)
+        assert judge(status, None, baseline, TODAY) == Judgement(outcome)
+        assert judge(status, False, baseline, TODAY) == Judgement(outcome)
+
+
+@pytest.mark.parametrize(
+    ("deadline", "outcome"),
+    [
+        (None, Outcome.PENDING),
+        (date(2026, 12, 4), Outcome.PENDING),
+        # The deadline is the last day that is not overdue.
+        (TODAY, Outcome.PENDING),
+        (date(2026, 12, 2), Outcome.OVERDUE),
+    ],
+)
+def test_pending_result_does_not_gate_until_its_deadline_has_passed(
+    deadline: date | None, outcome: Outcome
+) -> None:
+    pending = Pending(deadline)
+
+    assert pending.written == "pending"
+    for value in (True, False, 0.5, "rejected"):
+        assert judge(Status.OK, value, pending, TODAY) == Judgement(outcome)
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome"),
+    [(Status.ERROR, Outcome.ERROR), (Status.NOT_RUN, Outcome.NOT_RUN)],
+)
+def test_pending_result_without_a_value_is_not_pending(
+    status: Status, outcome: Outcome
+) -> None:
+    # Pending means that the value is not settled. A test that gives no
+    # value is broken, whatever its baseline.
+    for deadline in (None, date(2000, 1, 1)):
+        judgement = judge(status, None, Pending(deadline), TODAY)
+
+        assert judgement == Judgement(outcome)
+
+
+@pytest.mark.parametrize(
+    "written", [date(2027, 1, 15), "2027-01-15", " 2027-01-15 "]
+)
+def test_deadline_is_a_date_or_a_date_as_text(written: object) -> None:
+    assert parse_deadline(written) == date(2027, 1, 15)
+
+
+@pytest.mark.parametrize(
+    "written",
+    ["soon", "2027-13-01", "01/15/2027", 20270115, None, datetime(2027, 1, 15)],
+)
+def test_deadline_that_is_not_a_date_is_rejected(written: object) -> None:
+    with pytest.raises(BaselineError, match="is not a date such as 2027-01-15"):
+        parse_deadline(written)
 
 
 @pytest.mark.parametrize(
@@ -240,6 +295,11 @@ def test_result_without_a_value_never_matches(
         ([Outcome.NOT_RUN, Outcome.NOT_RUN], Conclusion.INCOMPLETE),
         ([Outcome.ERROR, Outcome.NOT_RUN], Conclusion.FAIL),
         ([Outcome.NOT_RUN, Outcome.MISMATCH], Conclusion.FAIL),
+        ([Outcome.PENDING, Outcome.PENDING], Conclusion.PASS),
+        ([Outcome.MATCH, Outcome.PENDING], Conclusion.PASS),
+        ([Outcome.MATCH, Outcome.OVERDUE], Conclusion.FAIL),
+        ([Outcome.PENDING, Outcome.NOT_RUN], Conclusion.INCOMPLETE),
+        ([Outcome.OVERDUE, Outcome.NOT_RUN], Conclusion.FAIL),
     ],
 )
 def test_run_conclusion_follows_from_the_outcomes(

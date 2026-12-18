@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 from test_common.endpoint_behavior.gate import ResultType
 
@@ -22,7 +24,12 @@ GROUP_MARKER = "behavior_group"
 
 
 def behavior_test(
-    *, description: str, result: ResultType, default: object
+    *,
+    description: str,
+    result: ResultType,
+    default: object,
+    pending: bool = False,
+    deadline: date | str | None = None,
 ) -> pytest.MarkDecorator:
     """Declares an endpoint behavior test.
 
@@ -48,12 +55,23 @@ def behavior_test(
             model profile. It has the form of the result type: ``True`` or
             ``False`` for a verdict, an interval such as ``"[0.95, 1]"`` for
             a number, and ``{"one_of": [...]}`` for a category.
+        pending: Whether the result is recorded and does not gate. Use it
+            for a new test while its values are collected. It applies to a
+            run without a profile and to each profile that has no row for
+            the test. A row in a profile takes precedence.
+        deadline: The last day on which the pending result is not overdue,
+            as a date or as text such as ``"2027-01-15"``. An overdue
+            result fails the run. Only a pending test has a deadline.
 
     Returns:
         The decorator.
     """
     return pytest.mark.behavior_test(
-        description=description, result=result, default=default
+        description=description,
+        result=result,
+        default=default,
+        pending=pending,
+        deadline=deadline,
     )
 
 
