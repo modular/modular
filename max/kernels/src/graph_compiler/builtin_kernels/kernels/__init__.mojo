@@ -8511,6 +8511,11 @@ struct WaitHostValueWithDep:
     downstream op that consumes `dep` (e.g. `runtime.inplace_memcpy(scratch,
     dep)`) to chain after this wait.
 
+    `dep` also carries the mutation that keeps the op alive, so the payload
+    is a plain input. Its bytes are read on the host when the op runs or
+    records, so a device graph keys on them, and a payload written once per
+    flag replays without a rebuild.
+
     Use this when you need the wait to gate a `cuStreamWaitValue64`
     followed by an `inplace_memcpy` of the buffer the host callback
     fills: without a shared mutable operand the two custom ops carry no
@@ -8521,7 +8526,7 @@ struct WaitHostValueWithDep:
 
     @staticmethod
     def execute(
-        payload: Some[MutableInput & Tensor],
+        payload: Some[Input & Tensor],
         # `dep` is intentionally unused: it exists only to register a
         # mutation on the buffer so downstream consumers of the same
         # buffer chain after this op.

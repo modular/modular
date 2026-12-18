@@ -23065,7 +23065,7 @@ def launch_host_func(payload: BufferValue, device: DeviceRef) -> None:
 
 
 def wait_host_value_with_dep(
-    payload: BufferValue,
+    payload: TensorValue,
     dep: BufferValue,
     device: DeviceRef,
 ) -> None:
@@ -23085,9 +23085,9 @@ def wait_host_value_with_dep(
     flag, producing one-iter-stale data at the consumer.
 
     Args:
-        payload: CPU buffer of shape ``[2]`` and dtype ``int64`` holding
-            ``[CompletionFlag._unsafe_ptr, expected_value]``. Same as
-            :func:`wait_host_value`'s ``payload``.
+        payload: CPU tensor of shape ``[2]`` and dtype ``int64`` holding
+            ``[CompletionFlag._unsafe_ptr, expected_value]``, read on the
+            host when the op runs or records.
         dep: The buffer the downstream op mutates. Threaded through as
             a fake mutable operand here to register a data dependency;
             not otherwise touched by this op.

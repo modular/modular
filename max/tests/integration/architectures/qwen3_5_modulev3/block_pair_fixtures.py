@@ -32,7 +32,7 @@ from fixture import config as reference_config
 from max import functional as F
 from max.driver import CPU, DeviceSpec
 from max.dtype import DType
-from max.graph import BufferValue, DeviceRef
+from max.graph import BufferValue, DeviceRef, TensorValue
 from max.graph.weights import Weights
 from max.nn import Module
 from max.nn import _graph_ops as kernels
@@ -300,7 +300,7 @@ class BlockPair:
 
 
 def _stage_host_wait(
-    payload: BufferValue, dep: BufferValue, *, device: DeviceRef
+    payload: TensorValue, dep: BufferValue, *, device: DeviceRef
 ) -> None:
     # The CPU trace needs the stream dependency even though it never executes.
     with patch.object(device, "is_gpu", return_value=True):
