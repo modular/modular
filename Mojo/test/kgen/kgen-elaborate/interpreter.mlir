@@ -1407,3 +1407,120 @@ kgen.generator @bool_vector_layout() {
   %1 = kgen.param.constant: simd<16, bool> = <apply(:() -> !kgen.simd<16, bool> @bool_vector_round_trip)>
   hlcf.return
 }
+
+// -----
+
+// COM: Running the same constant-global memref twice maps its blob once, so
+// COM: the memory of a result that holds both pointers has one copy of it.
+#hello = #interp.memory_handle<8, "hello\00" string>
+#hello_ref = #interp.memref<{[(#hello, const_global, [], [])], []}, 0, 0> : !kgen.pointer<scalar<si8>>
+
+kgen.generator @two_const_global_refs() -> !kgen.struct<(pointer<scalar<si8>>, pointer<scalar<si8>>)> {
+  %0 = kgen.param.constant: pointer<scalar<si8>> = <#hello_ref>
+  %1 = kgen.param.constant: pointer<scalar<si8>> = <#hello_ref>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(pointer<scalar<si8>>, pointer<scalar<si8>>)>
+  hlcf.return %2 : !kgen.struct<(pointer<scalar<si8>>, pointer<scalar<si8>>)>
+}
+
+// CHECK-LABEL: kgen.func @const_global_mapped_once
+kgen.generator @const_global_mapped_once() {
+  // CHECK-NEXT: = <{ #interp.memref<{[(#[[HELLO:memory_handle[0-9]*]], const_global, [], [])], []}, 0, 0>, #interp.memref<{[(#[[HELLO]], const_global, [], [])], []}, 0, 0> }>
+  %0 = kgen.param.constant: !kgen.struct<(pointer<scalar<si8>>, pointer<scalar<si8>>)> = <apply(:() -> !kgen.struct<(pointer<scalar<si8>>, pointer<scalar<si8>>)> @two_const_global_refs)>
+  hlcf.return
+}
+
+// -----
+
+// COM: Two identical pop.global_constant values in one run share one blob.
+kgen.generator @two_global_constants() -> !kgen.struct<(pointer<scalar<ui64>>, pointer<scalar<ui64>>)> {
+  %0 = pop.global_constant: scalar<ui64> = <7>
+  %1 = pop.global_constant: scalar<ui64> = <7>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(pointer<scalar<ui64>>, pointer<scalar<ui64>>)>
+  hlcf.return %2 : !kgen.struct<(pointer<scalar<ui64>>, pointer<scalar<ui64>>)>
+}
+
+// CHECK-LABEL: kgen.func @global_constant_mapped_once
+kgen.generator @global_constant_mapped_once() {
+  // CHECK-NEXT: = <{ #interp.memref<{[(#[[SEVEN:memory_handle[0-9]*]], const_global, [], [])], []}, 0, 0>, #interp.memref<{[(#[[SEVEN]], const_global, [], [])], []}, 0, 0> }>
+  %0 = kgen.param.constant: !kgen.struct<(pointer<scalar<ui64>>, pointer<scalar<ui64>>)> = <apply(:() -> !kgen.struct<(pointer<scalar<ui64>>, pointer<scalar<ui64>>)> @two_global_constants)>
+  hlcf.return
+}
+
+// -----
+
+// COM: An all-zero integer has the same bytes as a struct with a null pointer
+// COM: or with the first symbol, but different pointer or symbol marks, so
+// COM: they do not share a blob in either order, while constants with the
+// COM: same marks still do.
+kgen.generator @zero_then_null() -> index {
+  %0 = pop.global_constant: scalar<index> = <0>
+  %1 = pop.global_constant: struct<(pointer<none>)> = <{#interp.pointer<0>}>
+  %a = pop.pointer_to_index %0 : !kgen.pointer<scalar<index>>
+  %b = pop.pointer_to_index %1 : !kgen.pointer<struct<(pointer<none>)>>
+  %d = pop.sub %b, %a : !kgen.scalar<index>
+  %r = pop.cast_to_builtin %d : !kgen.scalar<index> to index
+  hlcf.return %r : index
+}
+
+kgen.generator @null_then_zero() -> index {
+  %0 = pop.global_constant: struct<(pointer<none>)> = <{#interp.pointer<0>}>
+  %1 = pop.global_constant: scalar<index> = <0>
+  %a = pop.pointer_to_index %0 : !kgen.pointer<struct<(pointer<none>)>>
+  %b = pop.pointer_to_index %1 : !kgen.pointer<scalar<index>>
+  %d = pop.sub %b, %a : !kgen.scalar<index>
+  %r = pop.cast_to_builtin %d : !kgen.scalar<index> to index
+  hlcf.return %r : index
+}
+
+kgen.generator @null_twice_after_zero() -> index {
+  %0 = pop.global_constant: scalar<index> = <0>
+  %1 = pop.global_constant: struct<(pointer<none>)> = <{#interp.pointer<0>}>
+  %2 = pop.global_constant: struct<(pointer<none>)> = <{#interp.pointer<0>}>
+  %a = pop.pointer_to_index %1 : !kgen.pointer<struct<(pointer<none>)>>
+  %b = pop.pointer_to_index %2 : !kgen.pointer<struct<(pointer<none>)>>
+  %d = pop.sub %b, %a : !kgen.scalar<index>
+  %r = pop.cast_to_builtin %d : !kgen.scalar<index> to index
+  hlcf.return %r : index
+}
+
+kgen.generator @symbol_target(%arg0 : index) -> index {
+  hlcf.return %arg0 : index
+}
+
+kgen.generator @zero_then_symbol() -> index {
+  %0 = pop.global_constant: scalar<index> = <0>
+  %1 = pop.global_constant: struct<((index) -> index)> = <{#kgen.gen<#kgen.func.symbol<@symbol_target>> : !kgen.generator<(index) -> index>}>
+  %a = pop.pointer_to_index %0 : !kgen.pointer<scalar<index>>
+  %b = pop.pointer_to_index %1 : !kgen.pointer<struct<((index) -> index)>>
+  %d = pop.sub %b, %a : !kgen.scalar<index>
+  %r = pop.cast_to_builtin %d : !kgen.scalar<index> to index
+  hlcf.return %r : index
+}
+
+#zero8 = #interp.memory_handle<8, "0x0000000000000000">
+#zero8_ref = #interp.memref<{[(#zero8, const_global, [], [])], []}, 0, 0> : !kgen.pointer<scalar<index>>
+
+kgen.generator @null_then_zero_memref() -> index {
+  %0 = pop.global_constant: struct<(pointer<none>)> = <{#interp.pointer<0>}>
+  %1 = kgen.param.constant: pointer<scalar<index>> = <#zero8_ref>
+  %a = pop.pointer_to_index %0 : !kgen.pointer<struct<(pointer<none>)>>
+  %b = pop.pointer_to_index %1 : !kgen.pointer<scalar<index>>
+  %d = pop.sub %b, %a : !kgen.scalar<index>
+  %r = pop.cast_to_builtin %d : !kgen.scalar<index> to index
+  hlcf.return %r : index
+}
+
+// CHECK-LABEL: kgen.func @zero_and_null_not_shared
+kgen.generator @zero_and_null_not_shared() {
+  // CHECK-NEXT: = <{{[1-9][0-9]*}}>
+  %0 = kgen.param.constant = <apply(:() -> index @zero_then_null)>
+  // CHECK-NEXT: = <{{[1-9][0-9]*}}>
+  %1 = kgen.param.constant = <apply(:() -> index @null_then_zero)>
+  // CHECK-NEXT: = <0>
+  %2 = kgen.param.constant = <apply(:() -> index @null_twice_after_zero)>
+  // CHECK-NEXT: = <{{[1-9][0-9]*}}>
+  %3 = kgen.param.constant = <apply(:() -> index @null_then_zero_memref)>
+  // CHECK-NEXT: = <{{[1-9][0-9]*}}>
+  %4 = kgen.param.constant = <apply(:() -> index @zero_then_symbol)>
+  hlcf.return
+}
