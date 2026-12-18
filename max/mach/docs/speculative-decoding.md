@@ -383,9 +383,28 @@ the per-request `watermark` object.
 The `binomial` profile watermarks with each request's own key and payload,
 packed into eight configuration words, so it needs no deployment keys. See
 [the binomial implementation](../crates/engine-core/src/watermark/binomial.rs).
-The engine still rejects enabled requests on this profile: the request policy
-that validates and packs the `watermark` object is not in place yet. Opt-outs
-and omitted requests serve unmarked.
+Mach checks each request's `watermark` object with the reference's rules
+before it seats the request, and refuses a bad one with `INVALID_ARGUMENT`
+whose message never quotes a key or payload:
+
+- **Fields.** `version` (only `v1`), `message` (1 to 64 bits of `0` and `1`,
+  required), `hash_key` or a 1 to 16 digit hex `key` (one is required),
+  `delta` (finite, at least 0, within `float32`), `reasoning`,
+  `context_window` (if sent, equal to the exported window) and `enabled`.
+  `enabled: false` with any other field is refused.
+- **Modes.** `--watermark-mode per_request` (the default) watermarks only a
+  request that asks; `default_enabled` watermarks every request that does not
+  opt out; `enforce_all` refuses an opt-out. A default mode needs
+  `--watermark-delta > 0`, the strength for a request that sends no `delta`.
+  Either flag refuses to boot on an artifact without the binomial profile,
+  which would otherwise serve every request unmarked.
+- **Reasoning.** A request's `reasoning` field decides whether its reasoning
+  span is watermarked. Without it, the span is watermarked only under
+  `--watermark-thinking-enabled`. Skipping the span needs an artifact whose
+  tokenizer records single-token reasoning markers; `reasoning: false`
+  without them is refused.
+- **Greedy rows** (temperature 0 or top-k 1) pass the checks and are not
+  watermarked.
 
 An artifact that records the `binomial` profile binds two inputs:
 

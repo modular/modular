@@ -30,8 +30,8 @@ use engine_telemetry::timing::WatermarkAdmission;
 use smallvec::SmallVec;
 
 use super::{
-    RowWatermark, StateSegment, StepInput, WatermarkBinding, WatermarkDecision, WatermarkRequest,
-    check_replica, is_greedy, unsupported_parameters,
+    RowWatermark, StateSegment, StepInput, WatermarkBinding, WatermarkDecision,
+    WatermarkParameters, WatermarkRequest, WatermarkSession, check_replica, is_greedy,
 };
 use crate::{Dtype, EngineError, Request, SamplerConfig, SequenceInfo};
 
@@ -49,6 +49,12 @@ const MAX_WINDOW: usize = 255;
 const HEADER_WORDS: usize = 2;
 
 const FLAGS: usize = 4;
+/// The configuration words' layout version, in bits 8 to 15 of the flags.
+const LAYOUT_VERSION: u64 = 1;
+/// The longest payload: the words carry it in one `u64`.
+const MAX_PAYLOAD_BITS: usize = 64;
+const PROMPT_IN_REASONING: u64 = 1 << 1;
+const BINOMIAL: u64 = 1 << 2;
 const REASONING_OPEN: usize = 6;
 const REASONING_CLOSE: usize = 7;
 const SKIP_REASONING: u64 = 1;
@@ -206,37 +212,336 @@ impl Layout {
     }
 }
 
-/// The binomial profile selected by the artifact's `binomial_words` input.
+/// Which requests the deployment watermarks when a request says nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Only a request whose `watermark` object asks for it.
+    #[default]
+    PerRequest,
+    /// Every request, unless its object sets `enabled: false`.
+    DefaultEnabled,
+    /// Every request; `enabled: false` is refused.
+    EnforceAll,
+}
+
+impl Mode {
+    /// The mode a `--watermark-mode` value names.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "per_request" => Some(Self::PerRequest),
+            "default_enabled" => Some(Self::DefaultEnabled),
+            "enforce_all" => Some(Self::EnforceAll),
+            _ => None,
+        }
+    }
+}
+
+/// The deployment's defaults for the profile's requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    mode: Mode,
+    /// The default strength, as the `f32` bits the scorer reads.
+    delta: u32,
+    /// Leave the reasoning span unwatermarked for a request that does not
+    /// set `reasoning`.
+    skip_reasoning: bool,
+}
+
+impl Settings {
+    /// Checks the settings as the reference checks its server at startup.
+    ///
+    /// # Errors
+    /// The message names the rule and quotes no value.
+    pub fn new(mode: Mode, delta: f64, skip_reasoning: bool) -> Result<Self, String> {
+        if !is_strength(delta) {
+            return Err("--watermark-delta must be a finite float32 number >= 0".into());
+        }
+        if mode != Mode::PerRequest && delta == 0.0 {
+            return Err(
+                "--watermark-mode default_enabled and enforce_all need --watermark-delta > 0, \
+                 or every request would be served unwatermarked"
+                    .into(),
+            );
+        }
+        Ok(Self {
+            mode,
+            delta: strength(delta),
+            skip_reasoning,
+        })
+    }
+}
+
+/// A strength the scorer can hold: finite, at least 0, and within `float32`,
+/// as the reference checks it.
+fn is_strength(delta: f64) -> bool {
+    delta.is_finite() && delta >= 0.0 && delta <= f64::from(f32::MAX)
+}
+
+impl Settings {
+    /// Whether the settings change what a request gets by default: a mode
+    /// other than per-request, or a default strength.
+    #[must_use]
+    pub fn sets_request_defaults(&self) -> bool {
+        self.mode != Mode::PerRequest || self.delta != 0
+    }
+}
+
+/// The reference stores the strength as `float32`, rounded to nearest.
+#[allow(clippy::cast_possible_truncation)]
+fn strength(delta: f64) -> u32 {
+    (delta as f32).to_bits()
+}
+
+/// The binomial profile, which an artifact records as `binomial`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     dims: Dims,
+    settings: Settings,
+}
+
+/// A request's object after the reference's normalization.
+#[derive(Default)]
+struct Asked<'a> {
+    enabled: Option<bool>,
+    key: Option<u64>,
+    context_window: Option<u64>,
+    message: Option<&'a str>,
+    hash_key: Option<u64>,
+    delta: Option<f64>,
+    reasoning: Option<bool>,
+}
+
+impl Asked<'_> {
+    fn has_overrides(&self) -> bool {
+        self.key.is_some()
+            || self.message.is_some()
+            || self.hash_key.is_some()
+            || self.delta.is_some()
+            || self.reasoning.is_some()
+    }
+}
+
+fn refuse(message: &'static str) -> EngineError {
+    EngineError::InvalidWatermark(message)
+}
+
+/// A hex key of 1 to 16 digits, with an optional `0x`, as its 64 bits.
+fn parse_key(text: &str) -> Result<u64, EngineError> {
+    let digits = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    if !(1..=16).contains(&digits.len()) {
+        return Err(refuse("watermark key must contain 1 to 16 hex digits"));
+    }
+    if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(refuse("watermark key must contain only hex digits"));
+    }
+    u64::from_str_radix(digits, 16)
+        .map_err(|_| refuse("watermark key must contain only hex digits"))
 }
 
 impl Config {
+    /// The profile with the reference's default settings.
     #[must_use]
     pub fn new(dims: Dims) -> Self {
-        Self { dims }
+        Self::with_settings(dims, Settings::default())
     }
 
-    /// Opt-outs and omissions pass. Enabled requests wait for the request
-    /// policy, which validates and packs the parameters.
-    // TODO(FDE-1719): the request policy reads the deployment settings here.
-    #[allow(clippy::unused_self)]
+    #[must_use]
+    pub fn with_settings(dims: Dims, settings: Settings) -> Self {
+        Self { dims, settings }
+    }
+
+    /// The reference's `normalize_watermark_request`, over the fields the
+    /// orchestrator has already typed.
+    fn normalize(
+        params: &WatermarkParameters,
+        markers: Option<[i64; 2]>,
+    ) -> Result<Asked<'_>, EngineError> {
+        if params
+            .version
+            .as_deref()
+            .is_some_and(|version| version != "v1")
+        {
+            return Err(refuse("watermark version is not supported; supported: v1"));
+        }
+        if params.reasoning == Some(false) && markers.is_none() {
+            return Err(refuse(
+                "watermark reasoning=false needs a model whose format names single-token \
+                 reasoning markers",
+            ));
+        }
+        let message = params.message.as_deref();
+        if let Some(bits) = message {
+            if bits.is_empty() || !bits.bytes().all(|bit| bit == b'0' || bit == b'1') {
+                return Err(refuse(
+                    "watermark message must be a non-empty binary string of 0/1",
+                ));
+            }
+            if bits.len() > MAX_PAYLOAD_BITS {
+                return Err(refuse("watermark message must be at most 64 bits"));
+            }
+        }
+        if params.delta.is_some_and(|delta| !is_strength(delta)) {
+            return Err(refuse(
+                "watermark delta must be a finite float32 number >= 0",
+            ));
+        }
+        let key = params.key.as_deref().map(parse_key).transpose()?;
+        if params.context_window == Some(0) {
+            return Err(refuse(
+                "watermark context_window must be a positive integer",
+            ));
+        }
+        Ok(Asked {
+            enabled: params.enabled,
+            key,
+            context_window: params.context_window,
+            message,
+            hash_key: params.hash_key,
+            delta: params.delta,
+            reasoning: params.reasoning,
+        })
+    }
+
+    /// The reference's `resolve_watermark_request` and the row its batch
+    /// config builds, as the request's configuration words. Refusals name
+    /// the rule and never quote a key or payload.
     pub(super) fn admit(
         &self,
         request: Option<&WatermarkRequest>,
-        _sampling: &SamplerConfig,
-        _prompt: &[i64],
+        sampling: &SamplerConfig,
+        markers: Option<[i64; 2]>,
+        prompt: &[i64],
     ) -> Result<WatermarkDecision, EngineError> {
-        match request {
-            None | Some(WatermarkRequest::Deployment(false)) => Ok(WatermarkDecision {
-                status: WatermarkAdmission::NotRequested,
+        let skipped = |status| {
+            Ok(WatermarkDecision {
+                status,
                 session: None,
+            })
+        };
+        let asked = match request {
+            None => None,
+            Some(WatermarkRequest::Deployment(enabled)) => Some(Asked {
+                enabled: Some(*enabled),
+                ..Asked::default()
             }),
-            Some(WatermarkRequest::Deployment(true) | WatermarkRequest::Parameters(_)) => {
-                Err(unsupported_parameters())
-            }
+            Some(WatermarkRequest::Parameters(params)) => Some(Self::normalize(params, markers)?),
+        };
+        let window = u64::try_from(self.dims.window).expect("a window fits u64");
+        if asked
+            .as_ref()
+            .and_then(|asked| asked.context_window)
+            .is_some_and(|asked| asked > window)
+        {
+            return Err(refuse(
+                "request watermark context_window cannot exceed the server's watermark \
+                 context_window",
+            ));
         }
+        let enabled = match &asked {
+            None => self.settings.mode != Mode::PerRequest,
+            Some(asked) if asked.enabled == Some(false) => {
+                if asked.has_overrides() {
+                    return Err(refuse(
+                        "request watermark key/message/hash_key/delta/reasoning cannot be \
+                         combined with enabled=false",
+                    ));
+                }
+                if self.settings.mode == Mode::EnforceAll {
+                    return Err(refuse(
+                        "request watermark enabled=false is not allowed when the server sets \
+                         watermark enforce_all",
+                    ));
+                }
+                false
+            }
+            Some(asked) => {
+                if asked.enabled != Some(true) && !asked.has_overrides() {
+                    return Err(refuse(
+                        "request watermark must set enabled, key, message, hash_key, delta, or \
+                         reasoning",
+                    ));
+                }
+                true
+            }
+        };
+        if !enabled {
+            return skipped(WatermarkAdmission::NotRequested);
+        }
+        let asked = asked.unwrap_or_default();
+        let Some(message) = asked.message else {
+            return Err(refuse(
+                "watermarking is on for this request but no payload was given: set \
+                 watermark.message to 1 to 64 bits of 0/1, or watermark.enabled=false; the \
+                 server has no default payload",
+            ));
+        };
+        let Some(key) = asked.hash_key.or(asked.key) else {
+            return Err(refuse(
+                "watermarking is on for this request but no key was given: set \
+                 watermark.hash_key (an integer) or watermark.key (16 hex characters), or \
+                 watermark.enabled=false; the server has no default key",
+            ));
+        };
+        if asked.context_window.is_some_and(|asked| asked != window) {
+            return Err(refuse(
+                "watermark context_window must equal the server's watermark context_window in \
+                 binomial mode; omit it from the request",
+            ));
+        }
+        if is_greedy(sampling) {
+            return skipped(WatermarkAdmission::Greedy);
+        }
+        let words = self.words(&asked, message, key, markers, prompt);
+        Ok(WatermarkDecision {
+            status: WatermarkAdmission::Applied { marker: None },
+            session: Some(WatermarkSession::Binomial(self.session(words))),
+        })
+    }
+
+    /// The request's configuration words, in the layout the scorer reads.
+    fn words(
+        &self,
+        asked: &Asked<'_>,
+        message: &str,
+        key: u64,
+        markers: Option<[i64; 2]>,
+        prompt: &[i64],
+    ) -> [u64; WORDS] {
+        let payload = message
+            .bytes()
+            .enumerate()
+            .fold(0u64, |bits, (i, bit)| bits | (u64::from(bit == b'1') << i));
+        let mask = u64::MAX >> (MAX_PAYLOAD_BITS - message.len());
+        let delta = asked.delta.map_or(self.settings.delta, strength);
+        let mut flags = LAYOUT_VERSION << 8 | BINOMIAL;
+        if markers.is_some()
+            && asked
+                .reasoning
+                .map_or(self.settings.skip_reasoning, |reasoning| !reasoning)
+        {
+            flags |= SKIP_REASONING;
+        }
+        if markers.is_some_and(|markers| ends_in_reasoning(prompt, markers)) {
+            flags |= PROMPT_IN_REASONING;
+        }
+        let [open, close] = markers.map_or([NO_MARKER; 2], |markers| {
+            markers.map(|id| u64::try_from(id).expect("a marker id is non-negative"))
+        });
+        let window = u64::try_from(self.dims.window).expect("a window fits u64");
+        [
+            key,
+            payload,
+            mask,
+            u64::from(delta),
+            flags,
+            window,
+            open,
+            close,
+        ]
     }
 
     #[must_use]
@@ -370,6 +675,12 @@ pub fn context_hash(tokens: &[i64]) -> u32 {
     h ^= h >> 13;
     h = h.wrapping_mul(0xC2B2_AE35);
     h ^ (h >> 16)
+}
+
+/// Whether `prompt` ends inside an open reasoning span: its last marker is
+/// the open one.
+fn ends_in_reasoning(prompt: &[i64], [open, close]: [i64; 2]) -> bool {
+    prompt.iter().rev().find(|&&id| id == open || id == close) == Some(&open)
 }
 
 /// Token ids above `i32::MAX`, such as media placeholders, keep their low
@@ -537,7 +848,7 @@ mod tests {
     use engine_batch::{Binding, Field, Kind};
 
     use super::*;
-    use crate::watermark::{WatermarkLayout, WatermarkProfile, WatermarkProfileId, admit};
+    use crate::watermark::{WatermarkLayout, WatermarkProfileId};
 
     const PROFILE: Option<WatermarkProfileId> = Some(WatermarkProfileId::Binomial);
 
@@ -666,34 +977,379 @@ mod tests {
         assert!(WatermarkLayout::from_inputs(&mut slots, &shapes, &dims, 2, 4, PROFILE).is_err());
     }
 
-    #[test]
-    fn enabled_requests_wait_for_the_request_policy() {
-        let profile = WatermarkProfile::Binomial(Config::new(DIMS));
-        let sampling = SamplerConfig {
+    /// A request whose `watermark` object sets only what `set` sets.
+    fn asked(set: impl FnOnce(&mut WatermarkParameters)) -> WatermarkRequest {
+        let mut params = WatermarkParameters::default();
+        set(&mut params);
+        WatermarkRequest::Parameters(Box::new(params))
+    }
+
+    /// A payload and a key: the least an accepted request sends.
+    fn marked(params: &mut WatermarkParameters) {
+        params.message = Some("1011".into());
+        params.hash_key = Some(123);
+    }
+
+    fn sampled() -> SamplerConfig {
+        SamplerConfig {
             temperature: 1.0,
             top_k: 8,
             ..Default::default()
-        };
-        let decide = |request: Option<&WatermarkRequest>| {
-            admit(Some(&profile), request, &sampling, None, &[1])
-                .map(|d| d.map(|d| d.session.is_some()))
-        };
-        let skipped = admit(Some(&profile), None, &sampling, None, &[1])
-            .unwrap()
-            .unwrap();
-        assert_eq!(skipped.status, WatermarkAdmission::NotRequested);
-        assert!(skipped.session.is_none());
-        let off = WatermarkRequest::Deployment(false);
-        assert_eq!(decide(Some(&off)).unwrap(), Some(false));
-        for request in [
-            WatermarkRequest::Deployment(true),
-            WatermarkRequest::Parameters(Box::default()),
-        ] {
-            assert!(matches!(
-                decide(Some(&request)),
-                Err(EngineError::RequestNotSupported(_))
-            ));
         }
+    }
+
+    const MARKERS: Option<[i64; 2]> = Some([900, 901]);
+
+    /// One case per rule of the reference's request checks, with the message
+    /// the client sees.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn each_request_rule_refuses_with_its_message() {
+        let per_request = Config::new(DIMS);
+        let enforced =
+            Config::with_settings(DIMS, Settings::new(Mode::EnforceAll, 3.0, false).unwrap());
+        let cases = [
+            (
+                "a version other than v1",
+                &per_request,
+                MARKERS,
+                Some(asked(|p| {
+                    marked(p);
+                    p.version = Some("v2".into());
+                })),
+                "watermark version is not supported; supported: v1",
+            ),
+            (
+                "reasoning off on a model without markers",
+                &per_request,
+                None,
+                Some(asked(|p| {
+                    marked(p);
+                    p.reasoning = Some(false);
+                })),
+                "watermark reasoning=false needs a model whose format names single-token \
+                 reasoning markers",
+            ),
+            (
+                "a payload that is not binary",
+                &per_request,
+                MARKERS,
+                Some(asked(|p| {
+                    marked(p);
+                    p.message = Some("102".into());
+                })),
+                "watermark message must be a non-empty binary string of 0/1",
+            ),
+            (
+                "an empty payload",
+                &per_request,
+                MARKERS,
+                Some(asked(|p| {
+                    marked(p);
+                    p.message = Some(String::new());
+                })),
+                "watermark message must be a non-empty binary string of 0/1",
+            ),
+            (
+                "a payload over 64 bits",
+                &per_request,
+                MARKERS,
+                Some(asked(|p| {
+                    marked(p);
+                    p.message = Some("1".repeat(65));
+                })),
+                "watermark message must be at most 64 bits",
+            ),
+            (
+                "a negative delta",
+                &per_request,
+                MARKERS,
+                Some(asked(|p| {
+                    marked(p);
+                    p.delta = Some(-1.0);
+                })),
+                "watermark delta must be a finite float32 number >= 0",
+            ),
+            (
+                "a delta beyond float32",
+                &per_request,
+                MARKERS,
+                Some(asked(|p| {
+                    marked(p);
+                    p.delta = Some(1e39);
+                })),
+                "watermark delta must be a finite float32 number >= 0",
+            ),
+            (
+                "a key over 16 hex digits",
+                &per_request,
+                MARKERS,
+                Some(asked(|p| {
+                    p.message = Some("1".into());
+                    p.key = Some("0x00000000000000001".into());
+                })),
+                "watermark key must contain 1 to 16 hex digits",
+            ),
+            (
+                "a key that is not hex",
+                &per_request,
+                MARKERS,
+                Some(asked(|p| {
+                    p.message = Some("1".into());
+                    p.key = Some("xyz".into());
+                })),
+                "watermark key must contain only hex digits",
+            ),
+            (
+                "a zero context window",
+                &per_request,
+                MARKERS,
+                Some(asked(|p| {
+                    marked(p);
+                    p.context_window = Some(0);
+                })),
+                "watermark context_window must be a positive integer",
+            ),
+            (
+                "a context window over the server's",
+                &per_request,
+                MARKERS,
+                Some(asked(|p| {
+                    marked(p);
+                    p.context_window = Some(5);
+                })),
+                "request watermark context_window cannot exceed the server's watermark \
+                 context_window",
+            ),
+            (
+                "a context window under the server's",
+                &per_request,
+                MARKERS,
+                Some(asked(|p| {
+                    marked(p);
+                    p.context_window = Some(3);
+                })),
+                "watermark context_window must equal the server's watermark context_window in \
+                 binomial mode; omit it from the request",
+            ),
+            (
+                "an opt-out with another field",
+                &per_request,
+                MARKERS,
+                Some(asked(|p| {
+                    marked(p);
+                    p.enabled = Some(false);
+                })),
+                "request watermark key/message/hash_key/delta/reasoning cannot be combined with \
+                 enabled=false",
+            ),
+            (
+                "an opt-out under enforce_all",
+                &enforced,
+                MARKERS,
+                Some(asked(|p| p.enabled = Some(false))),
+                "request watermark enabled=false is not allowed when the server sets watermark \
+                 enforce_all",
+            ),
+            (
+                "an object that sets nothing",
+                &per_request,
+                MARKERS,
+                Some(asked(|_| {})),
+                "request watermark must set enabled, key, message, hash_key, delta, or reasoning",
+            ),
+            (
+                "no payload",
+                &per_request,
+                MARKERS,
+                Some(asked(|p| p.hash_key = Some(123))),
+                "watermarking is on for this request but no payload was given: set \
+                 watermark.message to 1 to 64 bits of 0/1, or watermark.enabled=false; the \
+                 server has no default payload",
+            ),
+            (
+                "no key",
+                &per_request,
+                MARKERS,
+                Some(asked(|p| p.message = Some("1".into()))),
+                "watermarking is on for this request but no key was given: set \
+                 watermark.hash_key (an integer) or watermark.key (16 hex characters), or \
+                 watermark.enabled=false; the server has no default key",
+            ),
+            (
+                "enforce_all and no object, which carries no payload",
+                &enforced,
+                MARKERS,
+                None,
+                "watermarking is on for this request but no payload was given: set \
+                 watermark.message to 1 to 64 bits of 0/1, or watermark.enabled=false; the \
+                 server has no default payload",
+            ),
+        ];
+        for (rule, config, markers, request, want) in cases {
+            match config.admit(request.as_ref(), &sampled(), markers, &[1]) {
+                Err(EngineError::InvalidWatermark(got)) => assert_eq!(got, want, "{rule}"),
+                other => panic!("{rule}: expected a refusal, got {other:?}"),
+            }
+        }
+    }
+
+    /// Accepted requests' configuration words. The first three are the
+    /// reference's own packing of the same requests.
+    #[test]
+    fn accepted_requests_pack_the_reference_words() {
+        const MAX: u64 = u64::MAX;
+        let per_request = Config::new(DIMS);
+        let defaults =
+            Config::with_settings(DIMS, Settings::new(Mode::PerRequest, 1.25, true).unwrap());
+        let plain = [11, 22, 33, 44, 55];
+        let cases = [
+            (
+                "a payload, a key and a strength",
+                &per_request,
+                &plain[..],
+                Some(asked(|p| {
+                    marked(p);
+                    p.delta = Some(2.0);
+                })),
+                [123, 13, 15, 0x4000_0000, 260, 4, 900, 901],
+            ),
+            (
+                "a 64-bit payload and the largest key",
+                &per_request,
+                &plain[..],
+                Some(asked(|p| {
+                    p.message = Some("10".repeat(32));
+                    p.hash_key = Some(MAX);
+                    p.delta = Some(1.0);
+                })),
+                [
+                    MAX,
+                    0x5555_5555_5555_5555,
+                    MAX,
+                    0x3F80_0000,
+                    260,
+                    4,
+                    900,
+                    901,
+                ],
+            ),
+            (
+                "the smallest signed key, as the orchestrator folds it",
+                &per_request,
+                &plain[..],
+                Some(asked(|p| {
+                    p.message = Some("0".into());
+                    p.hash_key = Some(1 << 63);
+                    p.delta = Some(0.5);
+                })),
+                [1 << 63, 0, 1, 0x3F00_0000, 260, 4, 900, 901],
+            ),
+            (
+                "reasoning off, on a prompt that ends inside reasoning",
+                &per_request,
+                &[11, 900, 33][..],
+                Some(asked(|p| {
+                    marked(p);
+                    p.reasoning = Some(false);
+                })),
+                [123, 13, 15, 0, 263, 4, 900, 901],
+            ),
+            (
+                "a hex key in place of hash_key",
+                &per_request,
+                &plain[..],
+                Some(asked(|p| {
+                    p.message = Some("1".into());
+                    p.key = Some("0x00ff".into());
+                })),
+                [255, 1, 1, 0, 260, 4, 900, 901],
+            ),
+            (
+                "the server's strength and reasoning default",
+                &defaults,
+                &plain[..],
+                Some(asked(marked)),
+                [123, 13, 15, 0x3FA0_0000, 261, 4, 900, 901],
+            ),
+        ];
+        for (rule, config, prompt, request, want) in cases {
+            let decision = config
+                .admit(request.as_ref(), &sampled(), MARKERS, prompt)
+                .unwrap_or_else(|e| panic!("{rule}: {e}"));
+            let Some(WatermarkSession::Binomial(session)) = decision.session else {
+                panic!("{rule}: expected a binomial session");
+            };
+            assert_eq!(session.words, want, "{rule}");
+        }
+    }
+
+    #[test]
+    fn greedy_rows_and_opt_outs_carry_no_session() {
+        let config = Config::new(DIMS);
+        let asked = WatermarkRequest::Parameters(Box::new(WatermarkParameters {
+            message: Some("1".into()),
+            hash_key: Some(5),
+            ..Default::default()
+        }));
+        let greedy = SamplerConfig {
+            temperature: 0.0,
+            ..Default::default()
+        };
+        let decision = config.admit(Some(&asked), &greedy, None, &[1]).unwrap();
+        assert_eq!(decision.status, WatermarkAdmission::Greedy);
+        assert!(decision.session.is_none());
+        let off = WatermarkRequest::Deployment(false);
+        let decision = config
+            .admit(Some(&off), &SamplerConfig::default(), None, &[1])
+            .unwrap();
+        assert_eq!(decision.status, WatermarkAdmission::NotRequested);
+        // Watermarking needs a payload, which the deployment switch lacks.
+        assert!(matches!(
+            config.admit(
+                Some(&WatermarkRequest::Deployment(true)),
+                &SamplerConfig::default(),
+                None,
+                &[1]
+            ),
+            Err(EngineError::InvalidWatermark(_))
+        ));
+    }
+
+    #[test]
+    fn settings_refuse_a_default_mode_that_marks_nothing() {
+        assert!(Settings::new(Mode::DefaultEnabled, 0.0, false).is_err());
+        assert!(Settings::new(Mode::PerRequest, f64::NAN, false).is_err());
+        assert!(Settings::new(Mode::PerRequest, 1e39, false).is_err());
+        // A request's delta must also fit the scorer's float32.
+        let config = Config::new(DIMS);
+        let delta = |delta| {
+            let asked = WatermarkRequest::Parameters(Box::new(WatermarkParameters {
+                message: Some("1".into()),
+                hash_key: Some(5),
+                delta: Some(delta),
+                ..Default::default()
+            }));
+            let sampling = SamplerConfig {
+                temperature: 1.0,
+                top_k: 8,
+                ..Default::default()
+            };
+            config.admit(Some(&asked), &sampling, None, &[1])
+        };
+        assert!(delta(f64::from(f32::MAX)).is_ok());
+        assert!(matches!(delta(1e39), Err(EngineError::InvalidWatermark(_))));
+        assert!(Settings::new(Mode::EnforceAll, 2.0, true).is_ok());
+        assert!(
+            !Settings::new(Mode::PerRequest, 0.0, true)
+                .unwrap()
+                .sets_request_defaults()
+        );
+        assert!(
+            Settings::new(Mode::PerRequest, 0.5, false)
+                .unwrap()
+                .sets_request_defaults()
+        );
     }
 
     #[test]

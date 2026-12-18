@@ -149,6 +149,7 @@ fn engine_error_to_status(err: &EngineError) -> Status {
             Status::invalid_argument(err.to_string())
         }
         EngineError::InvalidGrammar(message) => Status::invalid_argument(message.clone()),
+        EngineError::InvalidWatermark(message) => Status::invalid_argument(*message),
         EngineError::MediaUnpulled(items) => unpulled_status(items),
         // Before any stream exists, so the orchestrator answers 429 or retries
         // the request on another replica.

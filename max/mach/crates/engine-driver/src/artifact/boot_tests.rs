@@ -3395,3 +3395,71 @@ fn hisparse_hot_pages_come_from_the_hot_table() {
     .expect_err("a mirror without tables");
     assert!(untabled.contains("takes no HiSparse tables"), "{untabled}");
 }
+
+/// A binomial-only flag is refused unless the artifact records the binomial
+/// profile, as `--watermark-thinking-enabled` is without any profile: either
+/// would otherwise boot and serve every request unmarked.
+#[test]
+fn binomial_flags_need_the_binomial_profile() {
+    use engine_batch::{Binding, Device, Dim, Field, Kind, Slot};
+    use engine_core::watermark::{
+        WatermarkProfileId,
+        binomial::{CAPACITY_DIM, Dims, Mode, Settings},
+    };
+
+    let config = |mode, delta, thinking_enabled| WatermarkConfig {
+        thinking_enabled,
+        binomial: Settings::new(mode, delta, !thinking_enabled).unwrap(),
+    };
+    // A binomial layout: per-step words and the carried state, one replica.
+    let width = i64::try_from(
+        Dims {
+            window: 4,
+            capacity: 4096,
+        }
+        .slot_words(),
+    )
+    .unwrap();
+    let mut slots: Vec<Slot> = [("binomial_words", "uint64"), ("state", "int32")]
+        .into_iter()
+        .map(|(name, dtype)| Slot {
+            path: format!("watermark.{name}.0"),
+            group: "watermark".into(),
+            group_path: "watermark".into(),
+            kind: Kind::Watermark,
+            field: Field::WatermarkInput,
+            name: name.into(),
+            index: vec![0],
+            device: Device::Gpu(0),
+            dtype: dtype.into(),
+            binding: Binding::Persistent,
+            max_shape: None,
+        })
+        .collect();
+    let shapes = vec![
+        vec![Dim::Symbolic("rows".into()), Dim::Static(8)],
+        vec![Dim::Symbolic("rows".into()), Dim::Static(width)],
+    ];
+    let dims = [("rows".to_owned(), 4), (CAPACITY_DIM.to_owned(), 4096)].into();
+    let binomial = WatermarkLayout::from_inputs(
+        &mut slots,
+        &shapes,
+        &dims,
+        1,
+        1,
+        Some(WatermarkProfileId::Binomial),
+    )
+    .unwrap()
+    .unwrap();
+
+    let defaults = config(Mode::PerRequest, 0.0, false);
+    assert!(check_watermark_flags(&defaults, None).is_ok());
+    let enforced = config(Mode::EnforceAll, 2.0, true);
+    assert!(check_watermark_flags(&enforced, Some(&binomial)).is_ok());
+    let why = check_watermark_flags(&config(Mode::EnforceAll, 2.0, false), None).unwrap_err();
+    assert!(why.contains("--watermark-mode"), "{why}");
+    let why = check_watermark_flags(&config(Mode::PerRequest, 0.5, false), None).unwrap_err();
+    assert!(why.contains("--watermark-delta"), "{why}");
+    let why = check_watermark_flags(&config(Mode::PerRequest, 0.0, true), None).unwrap_err();
+    assert!(why.contains("--watermark-thinking-enabled"), "{why}");
+}

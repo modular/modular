@@ -37,6 +37,7 @@ use engine_core::{
     traits::CapturedVerifyCost,
     verify_width::VerifyWidthSchedule,
     vision_plan::VisionPlan,
+    watermark::WatermarkLayout,
 };
 use engine_kv::{LayoutBounds, UnifiedKvCache};
 use engine_rt::{
@@ -370,13 +371,7 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
     .map_err(refuse)?;
 
     let plan = plan_decoder(decoder, &scheduling).map_err(refuse)?;
-    if settings.watermark.thinking_enabled && plan.watermark.is_none() {
-        return Err(refuse(
-            "--watermark-thinking-enabled needs an artifact that records a watermark profile, \
-             and this one records none. Drop --watermark-thinking-enabled"
-                .into(),
-        ));
-    }
+    check_watermark_flags(&settings.watermark, plan.watermark.as_ref()).map_err(refuse)?;
     // An export-only engine discards the token it samples: it watermarks
     // nothing, holds no keys and binds its graph's watermark inputs empty.
     let exports_only = settings.disagg.role.is_some_and(|role| !role.imports());
@@ -3216,6 +3211,32 @@ fn decoder(plan: &DecoderPlan, checkpoint: &Checkpoint, successor_replay: bool) 
         successor_replay,
         sampleable_vocab: checkpoint.sampleable_vocab,
     }
+}
+
+/// Refuses a watermark flag the artifact's profile would ignore, so a
+/// deployment that asks for a watermark the export cannot apply fails at boot
+/// rather than serving every request unmarked.
+fn check_watermark_flags(
+    config: &WatermarkConfig,
+    layout: Option<&WatermarkLayout>,
+) -> Result<(), String> {
+    if config.thinking_enabled && layout.is_none() {
+        return Err(
+            "--watermark-thinking-enabled needs an artifact that records a watermark profile, \
+             and this one records none. Drop --watermark-thinking-enabled"
+                .into(),
+        );
+    }
+    if config.binomial.sets_request_defaults()
+        && !matches!(layout, Some(WatermarkLayout::Binomial(_)))
+    {
+        return Err(
+            "--watermark-mode and --watermark-delta apply to the binomial watermark profile, \
+             and this artifact does not record it. Drop them"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// The graph `decoder` runs every forward with.

@@ -32,6 +32,8 @@ use crate::{Dtype, EngineError, Request, SamplerConfig, SequenceInfo};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WatermarkConfig {
     pub thinking_enabled: bool,
+    /// The binomial profile's request defaults.
+    pub binomial: binomial::Settings,
 }
 
 /// The watermark profile an artifact's `engine_config.watermark` names.
@@ -179,9 +181,9 @@ impl WatermarkLayout {
     /// A required setting is absent or invalid.
     pub fn activate(&self, config: WatermarkConfig) -> Result<WatermarkProfile, String> {
         match self {
-            Self::Binomial(layout) => Ok(WatermarkProfile::Binomial(binomial::Config::new(
-                layout.dims(),
-            ))),
+            Self::Binomial(layout) => Ok(WatermarkProfile::Binomial(
+                binomial::Config::with_settings(layout.dims(), config.binomial),
+            )),
             Self::DualKey(_) => dual_key::Config::from_env(config.thinking_enabled)
                 .map(WatermarkProfile::DualKey)
                 .map_err(|e| e.to_string()),
@@ -332,7 +334,7 @@ pub fn admit(
 ) -> Result<Option<WatermarkDecision>, EngineError> {
     match profile {
         Some(WatermarkProfile::Binomial(config)) => {
-            config.admit(request, sampling, prompt).map(Some)
+            config.admit(request, sampling, reasoning, prompt).map(Some)
         }
         Some(WatermarkProfile::DualKey(config)) => {
             config.admit(request, sampling, reasoning, prompt).map(Some)
