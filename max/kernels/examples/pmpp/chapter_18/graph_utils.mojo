@@ -28,21 +28,25 @@ struct CSRGraph(Copyable):
 
     var num_vertices: Int
     var num_edges: Int
-    var src_ptrs: MutPointer[UInt32, MutUntrackedOrigin]
-    var dst: MutPointer[UInt32, MutUntrackedOrigin]
+    var src_ptrs: MutPointer[UInt32, MutUnsafeUntrackedOrigin]
+    var dst: MutPointer[UInt32, MutUnsafeUntrackedOrigin]
 
     def __init__(out self):
         self.num_vertices = 0
         self.num_edges = 0
-        self.src_ptrs = MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling()
-        self.dst = MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling()
+        self.src_ptrs = MutPointer[
+            UInt32, MutUnsafeUntrackedOrigin
+        ].unsafe_dangling()
+        self.dst = MutPointer[
+            UInt32, MutUnsafeUntrackedOrigin
+        ].unsafe_dangling()
 
     def __init__(
         out self,
         nv: Int,
         ne: Int,
-        sp: MutPointer[UInt32, MutUntrackedOrigin],
-        d: MutPointer[UInt32, MutUntrackedOrigin],
+        sp: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+        d: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     ):
         self.num_vertices = nv
         self.num_edges = ne
@@ -55,21 +59,25 @@ struct CSCGraph(Copyable):
 
     var num_vertices: Int
     var num_edges: Int
-    var dst_ptrs: MutPointer[UInt32, MutUntrackedOrigin]
-    var src: MutPointer[UInt32, MutUntrackedOrigin]
+    var dst_ptrs: MutPointer[UInt32, MutUnsafeUntrackedOrigin]
+    var src: MutPointer[UInt32, MutUnsafeUntrackedOrigin]
 
     def __init__(out self):
         self.num_vertices = 0
         self.num_edges = 0
-        self.dst_ptrs = MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling()
-        self.src = MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling()
+        self.dst_ptrs = MutPointer[
+            UInt32, MutUnsafeUntrackedOrigin
+        ].unsafe_dangling()
+        self.src = MutPointer[
+            UInt32, MutUnsafeUntrackedOrigin
+        ].unsafe_dangling()
 
     def __init__(
         out self,
         nv: Int,
         ne: Int,
-        dp: MutPointer[UInt32, MutUntrackedOrigin],
-        s: MutPointer[UInt32, MutUntrackedOrigin],
+        dp: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+        s: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     ):
         self.num_vertices = nv
         self.num_edges = ne
@@ -82,21 +90,25 @@ struct COOGraph(Copyable):
 
     var num_vertices: Int
     var num_edges: Int
-    var src: MutPointer[UInt32, MutUntrackedOrigin]
-    var dst: MutPointer[UInt32, MutUntrackedOrigin]
+    var src: MutPointer[UInt32, MutUnsafeUntrackedOrigin]
+    var dst: MutPointer[UInt32, MutUnsafeUntrackedOrigin]
 
     def __init__(out self):
         self.num_vertices = 0
         self.num_edges = 0
-        self.src = MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling()
-        self.dst = MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling()
+        self.src = MutPointer[
+            UInt32, MutUnsafeUntrackedOrigin
+        ].unsafe_dangling()
+        self.dst = MutPointer[
+            UInt32, MutUnsafeUntrackedOrigin
+        ].unsafe_dangling()
 
     def __init__(
         out self,
         nv: Int,
         ne: Int,
-        s: MutPointer[UInt32, MutUntrackedOrigin],
-        d: MutPointer[UInt32, MutUntrackedOrigin],
+        s: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+        d: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     ):
         self.num_vertices = nv
         self.num_edges = ne

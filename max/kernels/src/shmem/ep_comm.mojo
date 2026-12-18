@@ -399,17 +399,17 @@ struct ExpertLoadTally(ExpertLoadSink):
     comptime device_type: AnyType = Self
     """Device-side type alias. `ExpertLoadTally` is trivially device-passable."""
 
-    var counts: MutPointer[UInt64, MutUntrackedOrigin]
+    var counts: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
     """Base of the `[layers, n_local_experts]` running totals."""
-    var layer_idx: ImmPointer[Int32, ImmUntrackedOrigin]
+    var layer_idx: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
     """Device scalar holding the MoE layer index of this dispatch, the same
     tensor the EPLB router reads."""
 
     @inline(.always)
     def __init__(
         out self,
-        counts: MutPointer[UInt64, MutUntrackedOrigin],
-        layer_idx: ImmPointer[Int32, ImmUntrackedOrigin],
+        counts: MutPointer[UInt64, MutUnsafeUntrackedOrigin],
+        layer_idx: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     ):
         """Wraps the tally buffer and the layer-index scalar.
 
@@ -449,7 +449,7 @@ def _acquire_wait[
     scope: StaticString = "",
     wait_while_equal: Bool = False,
 ](
-    ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     sentinel: Scalar[dtype],
 ) -> Scalar[dtype]:
     """Spins until `ptr[]` differs from `sentinel`, then takes the acquire once.
@@ -630,7 +630,7 @@ costs the owning GPU a read-modify-write."""
 
 @inline(.always)
 def _store_token_index(
-    ptr: MutPointer[Int32, MutUntrackedOrigin], token: Int32
+    ptr: MutPointer[Int32, MutUnsafeUntrackedOrigin], token: Int32
 ):
     """Fills a peer's token-index sector with `token`, the way
     `block_memcpy[bypass_l2=True]` stores, so `_publish_peer_stores` publishes
@@ -927,11 +927,11 @@ def ep_signal_completion[
     my_rank: Int32,
     dst_rank: Int32,
     recv_count_ptrs: Array[
-        MutPointer[UInt64, MutUntrackedOrigin], p2p_world_size
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin], p2p_world_size
     ],
     signal_offset: Int32,
     signal: UInt64,
-    rank_completion_counter: MutPointer[Int32, MutUntrackedOrigin],
+    rank_completion_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     rank_flag_offset: Int32 = 0,
 ) -> Int32:
     """
@@ -1376,8 +1376,8 @@ trait TokenFormat(Deinitable, DevicePassable):
     @always_inline
     @staticmethod
     def scatter_row_scales(
-        recv_base: MutPointer[UInt8, MutUntrackedOrigin],
-        send_buf_p: MutPointer[UInt8, MutUntrackedOrigin],
+        recv_base: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+        send_buf_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
         dst_expert_local_idx: Int32,
         final_row: Int32,
         lane: Int,
@@ -1435,9 +1435,11 @@ trait TokenFormat(Deinitable, DevicePassable):
     @inline(.always)
     def copy_msg_tile_to_output_tensor[
         extract_topk_info_func: def(
-            MutPointer[UInt8, MutUntrackedOrigin], Int
+            MutPointer[UInt8, MutUnsafeUntrackedOrigin], Int
         ) -> None,
-        recv_buf_ptr_func: def(Int) -> MutPointer[UInt8, MutUntrackedOrigin],
+        recv_buf_ptr_func: def(Int) -> MutPointer[
+            UInt8, MutUnsafeUntrackedOrigin
+        ],
         //,
         n_warps: Int,
         shared_expert_offset: Int = 0,
@@ -1508,7 +1510,7 @@ struct BF16TokenFormat[
     comptime local_rows = True
 
     comptime TensorType = TileTensor[
-        .bfloat16, Self.output_layout, MutUntrackedOrigin
+        .bfloat16, Self.output_layout, MutUnsafeUntrackedOrigin
     ]
     var output_tokens: Self.TensorType
 
@@ -1549,7 +1551,7 @@ struct BF16TokenFormat[
     ):
         # The field is raw-pointer addressed, so the owning handle stops here.
         self.output_tokens = {
-            MutPointer[BFloat16, MutUntrackedOrigin](
+            MutPointer[BFloat16, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(output_tokens.unsafe_ptr())
             ),
             output_tokens.layout,
@@ -1680,10 +1682,10 @@ struct BlockwiseFP8TokenFormat[
     comptime local_rows = True
 
     comptime TensorType = TileTensor[
-        Self.fp8_dtype, Self.output_layout, MutUntrackedOrigin
+        Self.fp8_dtype, Self.output_layout, MutUnsafeUntrackedOrigin
     ]
     comptime ScalesTensorType = TileTensor[
-        Self.scales_dtype, Self.scales_layout, MutUntrackedOrigin
+        Self.scales_dtype, Self.scales_layout, MutUnsafeUntrackedOrigin
     ]
     var output_tokens: Self.TensorType
     var output_scales: Self.ScalesTensorType
@@ -1731,13 +1733,13 @@ struct BlockwiseFP8TokenFormat[
         ],
     ):
         self.output_tokens = {
-            MutPointer[Scalar[Self.fp8_dtype], MutUntrackedOrigin](
+            MutPointer[Scalar[Self.fp8_dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(output_tokens.unsafe_ptr())
             ),
             output_tokens.layout,
         }
         self.output_scales = {
-            MutPointer[Scalar[Self.scales_dtype], MutUntrackedOrigin](
+            MutPointer[Scalar[Self.scales_dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(output_scales.unsafe_ptr())
             ),
             output_scales.layout,
@@ -2069,15 +2071,15 @@ struct NVBlockScaledTokenFormat[
     comptime dispatch_wait_tile_shape = (128, 2)
 
     comptime TensorType = TileTensor[
-        Self.quant_dtype, Self.output_layout, MutUntrackedOrigin
+        Self.quant_dtype, Self.output_layout, MutUnsafeUntrackedOrigin
     ]
     comptime ScalesOffsetTensorType = TileTensor[
-        .uint32, Self.scales_offset_layout, MutUntrackedOrigin
+        .uint32, Self.scales_offset_layout, MutUnsafeUntrackedOrigin
     ]
     # One scale per received row, so the layout is always 1D with unit
     # stride and needs no struct parameter of its own.
     comptime RowwiseScalesTensorType = TileTensor[
-        .bfloat16, type_of(row_major(Int64(1))), MutUntrackedOrigin
+        .bfloat16, type_of(row_major(Int64(1))), MutUnsafeUntrackedOrigin
     ]
 
     @staticmethod
@@ -2159,7 +2161,7 @@ struct NVBlockScaledTokenFormat[
     var output_rowwise_scales: Self.RowwiseScalesTensorType
     # The scale tiles the TMA descriptor addresses, which the local dispatch
     # writes with plain stores.
-    var output_scales_ptr: MutPointer[UInt8, MutUntrackedOrigin]
+    var output_scales_ptr: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
 
     comptime device_type: AnyType = Self
 
@@ -2221,25 +2223,25 @@ struct NVBlockScaledTokenFormat[
                 `nvfp4_dyn_global_scales` and ignored otherwise.
         """
         self.output_tokens = {
-            MutPointer[Scalar[Self.quant_dtype], MutUntrackedOrigin](
+            MutPointer[Scalar[Self.quant_dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(output_tokens.unsafe_ptr())
             ),
             output_tokens.layout,
         }
         self.output_scales_offset = {
-            MutPointer[UInt32, MutUntrackedOrigin](
+            MutPointer[UInt32, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(output_scales_offset.unsafe_ptr())
             ),
             output_scales_offset.layout,
         }
-        self.output_scales_ptr = MutPointer[UInt8, MutUntrackedOrigin](
+        self.output_scales_ptr = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(output_scales.unsafe_ptr())
         )
         comptime if Self.nvfp4_dyn_global_scales:
             match output_rowwise_scales:
                 case .some(rowwise_scales):
                     self.output_rowwise_scales = {
-                        MutPointer[BFloat16, MutUntrackedOrigin](
+                        MutPointer[BFloat16, MutUnsafeUntrackedOrigin](
                             unsafe_from_address=Int(rowwise_scales)
                         ),
                         row_major(Int64(output_tokens.dim(0))),
@@ -2251,7 +2253,9 @@ struct NVBlockScaledTokenFormat[
                     )
         else:
             self.output_rowwise_scales = {
-                MutPointer[BFloat16, MutUntrackedOrigin].unsafe_dangling(),
+                MutPointer[
+                    BFloat16, MutUnsafeUntrackedOrigin
+                ].unsafe_dangling(),
                 row_major(Int64(0)),
             }
 
@@ -2516,8 +2520,8 @@ struct NVBlockScaledTokenFormat[
     @inline(.always)
     @staticmethod
     def scatter_row_scales(
-        recv_base: MutPointer[UInt8, MutUntrackedOrigin],
-        send_buf_p: MutPointer[UInt8, MutUntrackedOrigin],
+        recv_base: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+        send_buf_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
         dst_expert_local_idx: Int32,
         final_row: Int32,
         lane: Int,
@@ -3001,9 +3005,11 @@ struct NVBlockScaledTokenFormat[
     @inline(.always)
     def copy_msg_tile_to_output_tensor[
         extract_topk_info_func: def(
-            MutPointer[UInt8, MutUntrackedOrigin], Int
+            MutPointer[UInt8, MutUnsafeUntrackedOrigin], Int
         ) -> None,
-        recv_buf_ptr_func: def(Int) -> MutPointer[UInt8, MutUntrackedOrigin],
+        recv_buf_ptr_func: def(Int) -> MutPointer[
+            UInt8, MutUnsafeUntrackedOrigin
+        ],
         //,
         n_warps: Int,
         shared_expert_offset: Int = 0,
@@ -3058,7 +3064,7 @@ struct NVBlockScaledTokenFormat[
         comptime n_scales_simd_per_token = n_scales_per_token // SF_ATOM_K
 
         var scales_gmem_ptr = Optional[
-            MutPointer[Scalar[Self.scales_dtype], MutUntrackedOrigin]
+            MutPointer[Scalar[Self.scales_dtype], MutUnsafeUntrackedOrigin]
         ]()
         if not oob:
             var scales_base = (
@@ -3240,10 +3246,10 @@ struct MXTokenFormat[
     comptime one_warp_copy = False
 
     comptime TensorType = TileTensor[
-        Self.quant_dtype, Self.output_layout, MutUntrackedOrigin
+        Self.quant_dtype, Self.output_layout, MutUnsafeUntrackedOrigin
     ]
     comptime ScalesTensorType = TileTensor[
-        Self.scales_dtype, Self.scales_layout, MutUntrackedOrigin
+        Self.scales_dtype, Self.scales_layout, MutUnsafeUntrackedOrigin
     ]
     var output_tokens: Self.TensorType
     var output_scales: Self.ScalesTensorType
@@ -3292,13 +3298,13 @@ struct MXTokenFormat[
         max_padded_M: Int,
     ):
         self.output_tokens = {
-            MutPointer[Scalar[Self.quant_dtype], MutUntrackedOrigin](
+            MutPointer[Scalar[Self.quant_dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(output_tokens.unsafe_ptr())
             ),
             output_tokens.layout,
         }
         self.output_scales = {
-            MutPointer[Scalar[Self.scales_dtype], MutUntrackedOrigin](
+            MutPointer[Scalar[Self.scales_dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(output_scales.unsafe_ptr())
             ),
             output_scales.layout,
@@ -3584,7 +3590,7 @@ struct EPLocalSyncCounters[n_experts: Int](
       many words longer (`get_p2p_small_ptr()`).
     """
 
-    var ptr: MutPointer[Int32, MutUntrackedOrigin]
+    var ptr: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     """Base pointer to the allocated atomic counter memory."""
 
     comptime device_type: AnyType = Self
@@ -3592,12 +3598,14 @@ struct EPLocalSyncCounters[n_experts: Int](
     @inline(.always)
     def __init__(out self, ptr: MutPointer[Int32, ...]):
         self.ptr = ptr.unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]().unsafe_address_space_cast[.generic]()
 
     @inline(.always)
     def __init__(out self, mut buffer: DeviceBuffer[.int32]):
-        self.ptr = buffer.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        self.ptr = buffer.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
 
     def _to_device_type(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
@@ -3697,7 +3705,7 @@ struct EPLocalSyncCounters[n_experts: Int](
         return Self.total_size() + EP_LOCAL_SYNC_RESERVED_WORDS
 
     @inline(.always)
-    def get_reserved_ptr(self) -> MutPointer[Int32, MutUntrackedOrigin]:
+    def get_reserved_ptr(self) -> MutPointer[Int32, MutUnsafeUntrackedOrigin]:
         """Returns the first reserved word, past every counter region. Only a
         buffer of `allocation_size()` elements has the reserved words."""
         return self.ptr.unsafe_offset(Self.total_size())
@@ -3705,7 +3713,7 @@ struct EPLocalSyncCounters[n_experts: Int](
     @inline(.always)
     def get_dispatch_async_ptr(
         self,
-    ) -> MutPointer[Int32, MutUntrackedOrigin]:
+    ) -> MutPointer[Int32, MutUnsafeUntrackedOrigin]:
         """Returns pointer to dispatch_async kernel atomic counters.
 
         Layout:
@@ -3715,12 +3723,16 @@ struct EPLocalSyncCounters[n_experts: Int](
         return self.ptr
 
     @inline(.always)
-    def get_dispatch_wait_ptr(self) -> MutPointer[Int32, MutUntrackedOrigin]:
+    def get_dispatch_wait_ptr(
+        self,
+    ) -> MutPointer[Int32, MutUnsafeUntrackedOrigin]:
         """Returns pointer to dispatch_wait kernel atomic counters."""
         return self.ptr.unsafe_offset(Self.dispatch_async_size())
 
     @inline(.always)
-    def get_combine_async_ptr(self) -> MutPointer[Int32, MutUntrackedOrigin]:
+    def get_combine_async_ptr(
+        self,
+    ) -> MutPointer[Int32, MutUnsafeUntrackedOrigin]:
         """Returns pointer to combine_async kernel atomic counters.
 
         Note: Returns the same pointer as get_dispatch_wait_ptr() because
@@ -3729,7 +3741,9 @@ struct EPLocalSyncCounters[n_experts: Int](
         return self.ptr.unsafe_offset(Self.dispatch_async_size())
 
     @inline(.always)
-    def get_combine_wait_ptr(self) -> MutPointer[Int32, MutUntrackedOrigin]:
+    def get_combine_wait_ptr(
+        self,
+    ) -> MutPointer[Int32, MutUnsafeUntrackedOrigin]:
         """Returns pointer to combine_wait kernel atomic counters."""
         return self.ptr.unsafe_offset(Self.dispatch_async_size()).unsafe_offset(
             Self.dispatch_wait_size()
@@ -3748,7 +3762,7 @@ struct EPLocalSyncCounters[n_experts: Int](
     @inline(.always)
     def get_p2p_small_ptr[
         counter_words: Int
-    ](self) -> MutPointer[UInt32, MutUntrackedOrigin]:
+    ](self) -> MutPointer[UInt32, MutUnsafeUntrackedOrigin]:
         """Returns the P2P small path's words (see `EP_P2P_SMALL_WORDS`).
 
         Parameters:
@@ -4223,8 +4237,8 @@ struct EPDispatchKernel[
     @staticmethod
     @inline(.always)
     def token_index_ptr(
-        recv_base: MutPointer[UInt8, MutUntrackedOrigin], coord: Coord
-    ) -> MutPointer[Int32, MutUntrackedOrigin]:
+        recv_base: MutPointer[UInt8, MutUnsafeUntrackedOrigin], coord: Coord
+    ) -> MutPointer[Int32, MutUnsafeUntrackedOrigin]:
         """Returns the address of a slot's token index under `token_recv`.
 
         Args:
@@ -4336,11 +4350,11 @@ struct EPDispatchKernel[
     ](
         topk_ids: TileTensor[mut=False, .int32, Engine=TopkIdsEngine, ...],
         recv_count_ptrs: Array[
-            MutPointer[UInt64, MutUntrackedOrigin], Self.p2p_world_size
+            MutPointer[UInt64, MutUnsafeUntrackedOrigin], Self.p2p_world_size
         ],
-        expert_reserved_counter: MutPointer[Int32, MutUntrackedOrigin],
-        expert_finished_counter: MutPointer[Int32, MutUntrackedOrigin],
-        rank_completion_counter: MutPointer[Int32, MutUntrackedOrigin],
+        expert_reserved_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+        expert_finished_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+        rank_completion_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         my_rank: Int32,
         sm_id: Int,
     ) -> None:
@@ -4458,20 +4472,20 @@ struct EPDispatchKernel[
             mut=False, input_type, Engine=InputTokensEngine, ...
         ],
         topk_ids: TileTensor[mut=False, .int32, Engine=TopkIdsEngine, ...],
-        send_buf_p: MutPointer[UInt8, MutUntrackedOrigin],
+        send_buf_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
         recv_buf_ptrs: Array[
-            MutPointer[UInt8, MutUntrackedOrigin], Self.p2p_world_size
+            MutPointer[UInt8, MutUnsafeUntrackedOrigin], Self.p2p_world_size
         ],
-        expert_reserved_counter: MutPointer[Int32, MutUntrackedOrigin],
-        expert_finished_counter: MutPointer[Int32, MutUntrackedOrigin],
+        expert_reserved_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+        expert_finished_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         my_rank: Int32,
         sm_id: Int,
         n_active_send_sms: Int,
         input_scales_fn: InputScalesFnType,
         # Source-local block-base mailbox: [0, n_experts) bases,
         # [n_experts, 2*n_experts) generation tags. Inert when defaulted.
-        prod_gen_p: MutPointer[Int32, MutUntrackedOrigin] = MutPointer[
-            Int32, MutUntrackedOrigin
+        prod_gen_p: MutPointer[Int32, MutUnsafeUntrackedOrigin] = MutPointer[
+            Int32, MutUnsafeUntrackedOrigin
         ](unsafe_from_address=16),
         prod_gen: Int32 = 0,
         trace: TraceT = NullDispatchTrace(),
@@ -4976,12 +4990,12 @@ struct EPDispatchKernel[
             mut=False, input_type, Engine=InputTokensEngine, ...
         ],
         topk_ids: TileTensor[mut=False, .int32, Engine=TopkIdsEngine, ...],
-        send_buf_p: MutPointer[UInt8, MutUntrackedOrigin],
+        send_buf_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
         recv_buf_ptrs: Array[
-            MutPointer[UInt8, MutUntrackedOrigin], Self.p2p_world_size
+            MutPointer[UInt8, MutUnsafeUntrackedOrigin], Self.p2p_world_size
         ],
-        expert_reserved_counter: MutPointer[Int32, MutUntrackedOrigin],
-        expert_finished_counter: MutPointer[Int32, MutUntrackedOrigin],
+        expert_reserved_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+        expert_finished_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         my_rank: Int32,
         sm_id: Int,
         n_active_send_sms: Int,
@@ -5166,7 +5180,7 @@ struct EPDispatchKernel[
                             width=vec_bytes, alignment=vec_bytes
                         ](off)
                 for k in range(Self.top_k):
-                    var dst: MutPointer[UInt8, MutUntrackedOrigin]
+                    var dst: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
                     comptime if Self.token_recv:
                         if (senders >> UInt32(k)) & 1 == 0:
                             continue
@@ -5238,9 +5252,9 @@ struct EPDispatchKernel[
         comm_barrier_id: Int = -1,
     ](
         smem_expert_tiles: MutPointer[
-            Int32, MutUntrackedOrigin, address_space=AddressSpace.shared
+            Int32, MutUnsafeUntrackedOrigin, address_space=AddressSpace.shared
         ],
-        atomic_counter: MutPointer[Int32, MutUntrackedOrigin],
+        atomic_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         n_comm_sms: Int,
     ) -> None:
         """Hands out comm SMs in proportion to each expert's work.
@@ -5311,8 +5325,8 @@ struct EPDispatchKernel[
             mut=True, .uint32, Engine=RowOffsetsEngine, ...
         ],
         expert_ids: TileTensor[mut=True, .int32, Engine=ExpertIdsEngine, ...],
-        recv_count_p: MutPointer[UInt64, MutUntrackedOrigin],
-        atomic_counter: MutPointer[Int32, MutUntrackedOrigin],
+        recv_count_p: MutPointer[UInt64, MutUnsafeUntrackedOrigin],
+        atomic_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         my_rank: Int32,
         n_active_offset_sms: Int,
         reserved_shared_expert_tokens: UInt32 = 0,
@@ -5373,7 +5387,7 @@ struct EPDispatchKernel[
         )
         var smem_expert_tiles = (
             smem_expert_tiles_storage.unsafe_ptr().unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ]()
         )
 
@@ -5576,8 +5590,8 @@ struct EPDispatchKernel[
             mut=True, .uint32, Engine=RowOffsetsEngine, ...
         ],
         src_info: TileTensor[mut=True, .int32, Engine=SrcInfoEngine, ...],
-        recv_buf_p: MutPointer[UInt8, MutUntrackedOrigin],
-        atomic_counter: MutPointer[Int32, MutUntrackedOrigin],
+        recv_buf_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+        atomic_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         my_rank: Int32,
         scatter_sm_id: Int,
         # Fused dispatch->L1 arrival counter (Some only under `emit_l1_release`;
@@ -5797,7 +5811,7 @@ struct EPDispatchKernel[
             @inline(.always)
             def _recv_buf_ptr_for(
                 tok_local: Int,
-            ) {imm} -> MutPointer[UInt8, MutUntrackedOrigin]:
+            ) {imm} -> MutPointer[UInt8, MutUnsafeUntrackedOrigin]:
                 """Return the pointer to the token in the receive buffer."""
                 var wep = tile_start + tok_local
                 var src_rank = Int(tok_rank_map[tok_local])
@@ -5827,7 +5841,7 @@ struct EPDispatchKernel[
 
             @inline(.always)
             def extract_topk_info(
-                token_ptr: MutPointer[UInt8, MutUntrackedOrigin],
+                token_ptr: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
                 output_pos: Int,
             ) {imm} -> None:
                 """Extract the top-k info from the token ans save it to the
@@ -5956,8 +5970,8 @@ struct EPDispatchKernel[
     @inline(.always)
     def pack_shared_expert_inputs(
         format_handler: Self.token_fmt_type,
-        send_buf_p: MutPointer[UInt8, MutUntrackedOrigin],
-        fused_se_counter: MutPointer[Int32, MutUntrackedOrigin],
+        send_buf_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+        fused_se_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         shared_expert_token_count: Int,
         pack_sm_id: Int,
         n_active_comm_sms: Int,
@@ -6019,14 +6033,14 @@ struct EPDispatchKernel[
             @inline(.always)
             def _send_buf_ptr_for(
                 tok_local: Int,
-            ) {imm} -> MutPointer[UInt8, MutUntrackedOrigin]:
+            ) {imm} -> MutPointer[UInt8, MutUnsafeUntrackedOrigin]:
                 return send_buf_p.unsafe_offset(
                     Self.send_buf_layout((tile_start + tok_local, Idx[0]))
                 )
 
             @inline(.always)
             def extract_topk_info(
-                token_ptr: MutPointer[UInt8, MutUntrackedOrigin],
+                token_ptr: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
                 output_pos: Int,
             ) {imm} -> None:
                 pass
@@ -6066,13 +6080,15 @@ def dispatch_async_kernel[
     token_recv: Bool = False,
 ](
     input_tokens: TileTensor[
-        input_type, input_tokens_layout, ImmUntrackedOrigin
+        input_type, input_tokens_layout, ImmUnsafeUntrackedOrigin
     ],
-    topk_ids: TileTensor[.int32, topk_ids_layout, ImmUntrackedOrigin],
-    send_buf_p: MutPointer[UInt8, MutUntrackedOrigin],
-    recv_buf_ptrs: Array[MutPointer[UInt8, MutUntrackedOrigin], p2p_world_size],
+    topk_ids: TileTensor[.int32, topk_ids_layout, ImmUnsafeUntrackedOrigin],
+    send_buf_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    recv_buf_ptrs: Array[
+        MutPointer[UInt8, MutUnsafeUntrackedOrigin], p2p_world_size
+    ],
     recv_count_ptrs: Array[
-        MutPointer[UInt64, MutUntrackedOrigin], p2p_world_size
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin], p2p_world_size
     ],
     ep_counters: EPLocalSyncCounters[n_experts],
     my_rank: Int32,
@@ -6195,11 +6211,13 @@ def dispatch_wait_kernel[
     ExpertLoadT: ExpertLoadSink = NullExpertLoad,
 ](
     format_handler: token_fmt_type,
-    row_offsets: TileTensor[.uint32, row_offsets_layout, MutUntrackedOrigin],
-    expert_ids: TileTensor[.int32, expert_ids_layout, MutUntrackedOrigin],
-    src_info: TileTensor[.int32, src_info_layout, MutUntrackedOrigin],
-    recv_buf_p: MutPointer[UInt8, MutUntrackedOrigin],
-    recv_count_p: MutPointer[UInt64, MutUntrackedOrigin],
+    row_offsets: TileTensor[
+        .uint32, row_offsets_layout, MutUnsafeUntrackedOrigin
+    ],
+    expert_ids: TileTensor[.int32, expert_ids_layout, MutUnsafeUntrackedOrigin],
+    src_info: TileTensor[.int32, src_info_layout, MutUnsafeUntrackedOrigin],
+    recv_buf_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    recv_count_p: MutPointer[UInt64, MutUnsafeUntrackedOrigin],
     ep_counters: EPLocalSyncCounters[n_experts],
     my_rank: Int32,
     expert_load: ExpertLoadT,
@@ -6501,23 +6519,23 @@ struct EPCombineKernel[
     ](
         input_tokens: TileTensor[input_type, Engine=InputTokensEngine, ...],
         src_info: TileTensor[.int32, Engine=SrcInfoEngine, ...],
-        send_buf_p: MutPointer[UInt8, MutUntrackedOrigin],
+        send_buf_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
         recv_buf_ptrs: Array[
-            MutPointer[UInt8, MutUntrackedOrigin], Self.p2p_world_size
+            MutPointer[UInt8, MutUnsafeUntrackedOrigin], Self.p2p_world_size
         ],
         recv_count_ptrs: Array[
-            MutPointer[UInt64, MutUntrackedOrigin], Self.p2p_world_size
+            MutPointer[UInt64, MutUnsafeUntrackedOrigin], Self.p2p_world_size
         ],
-        atomic_counter: MutPointer[Int32, MutUntrackedOrigin],
-        rank_completion_counter: MutPointer[Int32, MutUntrackedOrigin],
+        atomic_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+        rank_completion_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         my_rank: Int32,
         send_sm_id: Int,
         n_send_sms: Int,
         ffn_done_ptr: Optional[
-            MutPointer[Scalar[DType.uint32], MutUntrackedOrigin]
+            MutPointer[Scalar[DType.uint32], MutUnsafeUntrackedOrigin]
         ] = None,
         row_offsets_ptr: Optional[
-            MutPointer[Scalar[DType.uint32], MutUntrackedOrigin]
+            MutPointer[Scalar[DType.uint32], MutUnsafeUntrackedOrigin]
         ] = None,
     ) -> None:
         """Send processed tokens back to their original ranks.
@@ -6906,7 +6924,7 @@ struct EPCombineKernel[
                                     )
                         comptime for k in range(UNR):
                             if dsts[k] != 0:
-                                MutPointer[UInt8, MutUntrackedOrigin](
+                                MutPointer[UInt8, MutUnsafeUntrackedOrigin](
                                     unsafe_from_address=dsts[k]
                                 ).unsafe_store[alignment=vec](0, vals[k])
                     _scoped_barrier[Self.num_threads, comm_barrier_id]()
@@ -7207,8 +7225,8 @@ struct EPCombineKernel[
     @staticmethod
     @inline(.always)
     def wait_for_all_arrivals(
-        recv_count_p: MutPointer[UInt64, MutUntrackedOrigin],
-        atomic_counter: MutPointer[Int32, MutUntrackedOrigin],
+        recv_count_p: MutPointer[UInt64, MutUnsafeUntrackedOrigin],
+        atomic_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         n_active_reduce_sms: Int,
     ) -> None:
         """Auxiliary SM logic for combine_wait_kernel.
@@ -7281,14 +7299,16 @@ struct EPCombineKernel[
         OutputTokensEngine: TensorEngine = DefaultEngine[element_width=1],
     ](
         num_tokens: Int,
-        recv_buf_p: MutPointer[UInt8, MutUntrackedOrigin],
-        atomic_counter: MutPointer[Int32, MutUntrackedOrigin],
+        recv_buf_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+        atomic_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         my_rank: Int32,
         reduce_sm_id: Int,
         n_active_reduce_sms: Int,
         store_fn: StoreFnType,
         router_weights_fn: RouterWeightsFnType,
-        topk_ids_p: Optional[ImmPointer[Int32, ImmUntrackedOrigin]] = None,
+        topk_ids_p: Optional[
+            ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
+        ] = None,
     ) -> None:
         """Communication SM logic for combine_wait_kernel.
 
@@ -7505,16 +7525,18 @@ def combine_async_kernel[
     input_tokens: TileTensor[
         input_type,
         input_tokens_layout,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputTokensEngine,
     ],
     src_info: TileTensor[
-        .int32, src_info_layout, ImmUntrackedOrigin, Engine=SrcInfoEngine
+        .int32, src_info_layout, ImmUnsafeUntrackedOrigin, Engine=SrcInfoEngine
     ],
-    send_buf_p: MutPointer[UInt8, MutUntrackedOrigin],
-    recv_buf_ptrs: Array[MutPointer[UInt8, MutUntrackedOrigin], p2p_world_size],
+    send_buf_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    recv_buf_ptrs: Array[
+        MutPointer[UInt8, MutUnsafeUntrackedOrigin], p2p_world_size
+    ],
     recv_count_ptrs: Array[
-        MutPointer[UInt64, MutUntrackedOrigin], p2p_world_size
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin], p2p_world_size
     ],
     ep_counters: EPLocalSyncCounters[n_experts],
     my_rank: Int32,
@@ -7629,8 +7651,8 @@ def combine_wait_kernel[
     has_rank_flag: Bool = False,
 ](
     num_tokens: Int32,
-    recv_buf_p: MutPointer[UInt8, MutUntrackedOrigin],
-    recv_count_p: MutPointer[UInt64, MutUntrackedOrigin],
+    recv_buf_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    recv_count_p: MutPointer[UInt64, MutUnsafeUntrackedOrigin],
     ep_counters: EPLocalSyncCounters[n_experts],
     my_rank: Int32,
     store_fn: StoreFnType,
@@ -7853,26 +7875,34 @@ def dispatch_kernel[
     input_tokens: TileTensor[
         input_type,
         input_tokens_layout,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputTokensEngine,
     ],
     topk_ids: TileTensor[
-        .int32, topk_ids_layout, ImmUntrackedOrigin, Engine=TopkIdsEngine
+        .int32, topk_ids_layout, ImmUnsafeUntrackedOrigin, Engine=TopkIdsEngine
     ],
     format_handler: token_fmt_type,
     row_offsets: TileTensor[
-        .uint32, row_offsets_layout, MutUntrackedOrigin, Engine=RowOffsetsEngine
+        .uint32,
+        row_offsets_layout,
+        MutUnsafeUntrackedOrigin,
+        Engine=RowOffsetsEngine,
     ],
     expert_ids: TileTensor[
-        .int32, expert_ids_layout, MutUntrackedOrigin, Engine=ExpertIdsEngine
+        .int32,
+        expert_ids_layout,
+        MutUnsafeUntrackedOrigin,
+        Engine=ExpertIdsEngine,
     ],
     src_info: TileTensor[
-        .int32, src_info_layout, MutUntrackedOrigin, Engine=SrcInfoEngine
+        .int32, src_info_layout, MutUnsafeUntrackedOrigin, Engine=SrcInfoEngine
     ],
-    send_buf_p: MutPointer[UInt8, MutUntrackedOrigin],
-    recv_buf_ptrs: Array[MutPointer[UInt8, MutUntrackedOrigin], p2p_world_size],
+    send_buf_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    recv_buf_ptrs: Array[
+        MutPointer[UInt8, MutUnsafeUntrackedOrigin], p2p_world_size
+    ],
     recv_count_ptrs: Array[
-        MutPointer[UInt64, MutUntrackedOrigin], p2p_world_size
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin], p2p_world_size
     ],
     ep_counters: EPLocalSyncCounters[n_experts],
     my_rank: Int32,
@@ -8141,20 +8171,22 @@ def combine_kernel[
     input_tokens: TileTensor[
         input_type,
         input_tokens_layout,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputTokensEngine,
     ],
     src_info: TileTensor[
-        .int32, src_info_layout, ImmUntrackedOrigin, Engine=SrcInfoEngine
+        .int32, src_info_layout, ImmUnsafeUntrackedOrigin, Engine=SrcInfoEngine
     ],
     num_tokens: Int32,
-    send_buf_p: MutPointer[UInt8, MutUntrackedOrigin],
-    recv_buf_ptrs: Array[MutPointer[UInt8, MutUntrackedOrigin], p2p_world_size],
+    send_buf_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    recv_buf_ptrs: Array[
+        MutPointer[UInt8, MutUnsafeUntrackedOrigin], p2p_world_size
+    ],
     recv_count_ptrs: Array[
-        MutPointer[UInt64, MutUntrackedOrigin], p2p_world_size
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin], p2p_world_size
     ],
     ep_counters: EPLocalSyncCounters[n_experts],
-    topk_ids_p: Optional[ImmPointer[Int32, ImmUntrackedOrigin]],
+    topk_ids_p: Optional[ImmPointer[Int32, ImmUnsafeUntrackedOrigin]],
     my_rank: Int32,
     store_fn: StoreFnType,
     router_weights_fn: RouterWeightsFnType,
@@ -8377,7 +8409,9 @@ def _p2p_store_u32(address: Int, value: UInt32):
         ](address, value)
     else:
         Atomic[UInt32].store[ordering=.release](
-            MutPointer[UInt32, MutUntrackedOrigin](unsafe_from_address=address),
+            MutPointer[UInt32, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=address
+            ),
             value,
         )
 
@@ -8393,7 +8427,7 @@ def _p2p_load_16(address: Int) -> SIMD[DType.uint32, 4]:
             has_side_effect=True,
         ](address)
     else:
-        return MutPointer[UInt32, MutUntrackedOrigin](
+        return MutPointer[UInt32, MutUnsafeUntrackedOrigin](
             unsafe_from_address=address
         ).unsafe_load[width=4, alignment=16]()
 
@@ -8426,7 +8460,9 @@ def _p2p_store_u64(address: Int, value: UInt64):
         ](address, value)
     else:
         Atomic[UInt64].store[ordering=.release](
-            MutPointer[UInt64, MutUntrackedOrigin](unsafe_from_address=address),
+            MutPointer[UInt64, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=address
+            ),
             value,
         )
 
@@ -8436,7 +8472,9 @@ def _p2p_load_u32_acq(address: Int) -> UInt32:
     """Loads a 32-bit flag written by a peer with system-scope acquire semantics.
     """
     return Atomic[UInt32].load[ordering=.acquire](
-        MutPointer[UInt32, MutUntrackedOrigin](unsafe_from_address=address)
+        MutPointer[UInt32, MutUnsafeUntrackedOrigin](
+            unsafe_from_address=address
+        )
     )
 
 
@@ -8445,7 +8483,9 @@ def _p2p_load_u64_acq(address: Int) -> UInt64:
     """Loads a 64-bit flag written by a peer with system-scope acquire semantics.
     """
     return Atomic[UInt64].load[ordering=.acquire](
-        MutPointer[UInt64, MutUntrackedOrigin](unsafe_from_address=address)
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin](
+            unsafe_from_address=address
+        )
     )
 
 
@@ -8453,7 +8493,10 @@ def _p2p_load_u64_acq(address: Int) -> UInt64:
 def _p2p_nv_msg_addr[
     msg_bytes: Int, S: Int, n_ranks: Int
 ](
-    base: MutPointer[UInt8, MutUntrackedOrigin], parity: Int, src: Int, t: Int
+    base: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    parity: Int,
+    src: Int,
+    t: Int,
 ) -> Int:
     """Address of `src`'s token `t` in the 2-parity NVIDIA P2P small buffer."""
     return Int(base) + ((parity * n_ranks + src) * S + t) * msg_bytes
@@ -8461,7 +8504,7 @@ def _p2p_nv_msg_addr[
 
 @always_inline
 def _p2p_next_epoch(
-    small_words: MutPointer[UInt32, MutUntrackedOrigin]
+    small_words: MutPointer[UInt32, MutUnsafeUntrackedOrigin]
 ) -> UInt32:
     """Returns the epoch after the one the P2P paths last used (see
     `EP_P2P_EPOCH_MAX`)."""
@@ -8471,7 +8514,7 @@ def _p2p_next_epoch(
 
 @inline(.always)
 def _p2p_small_finish(
-    small_words: MutPointer[UInt32, MutUntrackedOrigin],
+    small_words: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     epoch: UInt32,
     small: Bool,
 ):
@@ -8494,7 +8537,9 @@ def _p2p_small_finish(
 @always_inline
 def _p2p_count_addr[
     flags_off: Int
-](base: MutPointer[UInt8, MutUntrackedOrigin], parity: Int, src: Int) -> Int:
+](
+    base: MutPointer[UInt8, MutUnsafeUntrackedOrigin], parity: Int, src: Int
+) -> Int:
     """Address of `src`'s token count at a device's receive buffer."""
     return Int(base) + flags_off + (parity * MAX_GPUS_PER_NODE + src) * 8
 
@@ -8503,7 +8548,10 @@ def _p2p_count_addr[
 def _p2p_token_flag_addr[
     flags_off: Int, S: Int
 ](
-    base: MutPointer[UInt8, MutUntrackedOrigin], parity: Int, src: Int, t: Int
+    base: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    parity: Int,
+    src: Int,
+    t: Int,
 ) -> Int:
     """Address of the flag of `src`'s token `t` at a device's receive buffer."""
     return (
@@ -8517,7 +8565,7 @@ def _p2p_token_flag_addr[
 @always_inline
 def _p2p_msg_addr[
     msg_bytes: Int, max_tokens_per_rank: Int
-](base: MutPointer[UInt8, MutUntrackedOrigin], src: Int, t: Int) -> Int:
+](base: MutPointer[UInt8, MutUnsafeUntrackedOrigin], src: Int, t: Int) -> Int:
     """Address of `src`'s token `t` message: the protocol's message slot."""
     return Int(base) + (src * max_tokens_per_rank + t) * msg_bytes
 
@@ -8555,24 +8603,30 @@ def p2p_small_dispatch_kernel[
     input_tokens: TileTensor[
         input_type,
         input_tokens_layout,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputTokensEngine,
     ],
     topk_ids: TileTensor[
-        .int32, topk_ids_layout, ImmUntrackedOrigin, Engine=TopkIdsEngine
+        .int32, topk_ids_layout, ImmUnsafeUntrackedOrigin, Engine=TopkIdsEngine
     ],
     format_handler: token_fmt_type,
     row_offsets: TileTensor[
-        .uint32, row_offsets_layout, MutUntrackedOrigin, Engine=RowOffsetsEngine
+        .uint32,
+        row_offsets_layout,
+        MutUnsafeUntrackedOrigin,
+        Engine=RowOffsetsEngine,
     ],
     expert_ids: TileTensor[
-        .int32, expert_ids_layout, MutUntrackedOrigin, Engine=ExpertIdsEngine
+        .int32,
+        expert_ids_layout,
+        MutUnsafeUntrackedOrigin,
+        Engine=ExpertIdsEngine,
     ],
     src_info: TileTensor[
-        .int32, src_info_layout, MutUntrackedOrigin, Engine=SrcInfoEngine
+        .int32, src_info_layout, MutUnsafeUntrackedOrigin, Engine=SrcInfoEngine
     ],
-    recv_buf_ptrs: Array[MutPointer[UInt8, MutUntrackedOrigin], n_ranks],
-    small_words: MutPointer[UInt32, MutUntrackedOrigin],
+    recv_buf_ptrs: Array[MutPointer[UInt8, MutUnsafeUntrackedOrigin], n_ranks],
+    small_words: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     my_rank: Int32,
     expert_load: ExpertLoadT,
     input_scales_fn: InputScalesFnType,
@@ -8744,7 +8798,7 @@ def p2p_small_dispatch_kernel[
         for d in range(W):
             if dest_has[d] != 0:
                 block_memcpy[msg_bytes, num_threads, bypass_l2=True](
-                    MutPointer[UInt8, MutUntrackedOrigin](
+                    MutPointer[UInt8, MutUnsafeUntrackedOrigin](
                         unsafe_from_address=_p2p_msg_addr[
                             msg_bytes, max_tokens_per_rank
                         ](recv_buf_ptrs[d], Int(my_rank), token_idx)
@@ -8772,7 +8826,7 @@ def p2p_small_dispatch_kernel[
     # Receive: every CTA learns every device's count, then every token flag.
     var my_base = recv_buf_ptrs[Int(my_rank)]
     if tid < W:
-        var p = MutPointer[UInt64, MutUntrackedOrigin](
+        var p = MutPointer[UInt64, MutUnsafeUntrackedOrigin](
             unsafe_from_address=_p2p_count_addr[flags_off](my_base, parity, tid)
         )
         var v = p.unsafe_load[volatile=True]()
@@ -8793,7 +8847,7 @@ def p2p_small_dispatch_kernel[
         var t = tid % S
         var has = Int32(0)
         if t < Int(n_src[src]):
-            var p = MutPointer[UInt32, MutUntrackedOrigin](
+            var p = MutPointer[UInt32, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=_p2p_token_flag_addr[flags_off, S](
                     my_base, parity, src, t
                 )
@@ -8895,7 +8949,7 @@ def p2p_small_dispatch_kernel[
         # Staged through shared memory with plain loads: the format's copy
         # reads its source as invariant, which may take the scalar cache,
         # and a peer rewrote these bytes since this device last read them.
-        var src_msg = MutPointer[UInt8, MutUntrackedOrigin](
+        var src_msg = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=_p2p_msg_addr[msg_bytes, max_tokens_per_rank](
                 my_base, slot // S, slot % S
             )
@@ -8941,15 +8995,15 @@ def p2p_small_combine_kernel[
     input_tokens: TileTensor[
         input_type,
         input_tokens_layout,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputTokensEngine,
     ],
     src_info: TileTensor[
-        .int32, src_info_layout, ImmUntrackedOrigin, Engine=SrcInfoEngine
+        .int32, src_info_layout, ImmUnsafeUntrackedOrigin, Engine=SrcInfoEngine
     ],
     num_tokens: Int32,
-    recv_buf_ptrs: Array[MutPointer[UInt8, MutUntrackedOrigin], n_ranks],
-    small_words: MutPointer[UInt32, MutUntrackedOrigin],
+    recv_buf_ptrs: Array[MutPointer[UInt8, MutUnsafeUntrackedOrigin], n_ranks],
+    small_words: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     my_rank: Int32,
     store_fn: StoreFnType,
     router_weights_fn: RouterWeightsFnType,
@@ -9045,7 +9099,7 @@ def p2p_small_combine_kernel[
         var token_idx, chunk_idx = udivmod(unit, n_chunks_per_tok)
         var elem = chunk_idx * n_chunk_elems + lane_id() * dst_simd_width
         if lane_id() < top_k:
-            var p = MutPointer[UInt32, MutUntrackedOrigin](
+            var p = MutPointer[UInt32, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(my_base)
                 + flags_off
                 + (token_idx * top_k + lane_id()) * 4
@@ -9119,25 +9173,31 @@ def p2p_small_nv_dispatch_kernel[
     input_tokens: TileTensor[
         input_type,
         input_tokens_layout,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputTokensEngine,
     ],
     topk_ids: TileTensor[
-        .int32, topk_ids_layout, ImmUntrackedOrigin, Engine=TopkIdsEngine
+        .int32, topk_ids_layout, ImmUnsafeUntrackedOrigin, Engine=TopkIdsEngine
     ],
     format_handler: token_fmt_type,
     row_offsets: TileTensor[
-        .uint32, row_offsets_layout, MutUntrackedOrigin, Engine=RowOffsetsEngine
+        .uint32,
+        row_offsets_layout,
+        MutUnsafeUntrackedOrigin,
+        Engine=RowOffsetsEngine,
     ],
     expert_ids: TileTensor[
-        .int32, expert_ids_layout, MutUntrackedOrigin, Engine=ExpertIdsEngine
+        .int32,
+        expert_ids_layout,
+        MutUnsafeUntrackedOrigin,
+        Engine=ExpertIdsEngine,
     ],
     src_info: TileTensor[
-        .int32, src_info_layout, MutUntrackedOrigin, Engine=SrcInfoEngine
+        .int32, src_info_layout, MutUnsafeUntrackedOrigin, Engine=SrcInfoEngine
     ],
-    recv_buf_ptrs: Array[MutPointer[UInt8, MutUntrackedOrigin], n_ranks],
-    small_words: MutPointer[UInt32, MutUntrackedOrigin],
-    combine_async_counters: MutPointer[Int32, MutUntrackedOrigin],
+    recv_buf_ptrs: Array[MutPointer[UInt8, MutUnsafeUntrackedOrigin], n_ranks],
+    small_words: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    combine_async_counters: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     my_rank: Int32,
     expert_load: ExpertLoadT,
     trace_buf: TraceBufT,
@@ -9226,7 +9286,7 @@ def p2p_small_nv_dispatch_kernel[
         ](small_words.unsafe_offset(1), UInt32(1))
     var my_base = recv_buf_ptrs[Int(my_rank)]
     var my_hdr = Int(my_base) + flags_off
-    var local_ctrl = MutPointer[UInt32, MutUntrackedOrigin](
+    var local_ctrl = MutPointer[UInt32, MutUnsafeUntrackedOrigin](
         unsafe_from_address=my_hdr + hdr_local_ctrl
     )
     # `trace_buf` stamps per CTA.
@@ -9293,7 +9353,7 @@ def p2p_small_nv_dispatch_kernel[
         # needs no aggregation: publish it before any data, and the receivers
         # bound their slot scans by it. One lax store per peer, in parallel;
         # nothing precedes them, so no fence is needed.
-        MutPointer[UInt64, MutUntrackedOrigin](
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin](
             unsafe_from_address=_p2p_count_addr[flags_off](
                 recv_buf_ptrs[tid], parity, Int(my_rank)
             )
@@ -9326,7 +9386,7 @@ def p2p_small_nv_dispatch_kernel[
                         # One 16-byte store of ids and routing epoch: a
                         # receiver polls the epoch and reads the ids from the
                         # same transaction.
-                        MutPointer[UInt64, MutUntrackedOrigin](
+                        MutPointer[UInt64, MutUnsafeUntrackedOrigin](
                             unsafe_from_address=Int(recv_buf_ptrs[dst])
                             + flags_off
                             + hdr_topk
@@ -9357,7 +9417,7 @@ def p2p_small_nv_dispatch_kernel[
                     comptime for dst in range(n_ranks):
                         if (mask & (UInt32(1) << UInt32(dst))) != 0:
                             cp_async_bulk_global_shared_cta(
-                                MutPointer[UInt8, MutUntrackedOrigin](
+                                MutPointer[UInt8, MutUnsafeUntrackedOrigin](
                                     unsafe_from_address=_p2p_nv_msg_addr[
                                         msg_bytes, S, n_ranks
                                     ](
@@ -9667,7 +9727,7 @@ def p2p_small_nv_dispatch_kernel[
                     src_info[pair_start + j, 0] = Int32(src_tok)
                     src_info[pair_start + j, 1] = Int32(k)
                 format_handler.scatter_p2p_small_nv_row[row_threads](
-                    ImmPointer[UInt8, ImmUntrackedOrigin](
+                    ImmPointer[UInt8, ImmUnsafeUntrackedOrigin](
                         unsafe_from_address=_p2p_nv_msg_addr[
                             msg_bytes, S, n_ranks
                         ](my_base, parity, src, src_tok)
@@ -9738,7 +9798,7 @@ def _p2p_unit_dest[
 ](
     unit: Int,
     n_src: MutPointer[
-        Int32, MutUntrackedOrigin, address_space=AddressSpace.shared
+        Int32, MutUnsafeUntrackedOrigin, address_space=AddressSpace.shared
     ],
 ) -> Tuple[Int, Int]:
     """Maps a send unit to its `(source, token)`: units run source by source."""
@@ -9804,11 +9864,11 @@ def p2p_prefill_combine_prep_kernel[
     SrcInfoEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     src_info: TileTensor[
-        .int32, src_info_layout, ImmUntrackedOrigin, Engine=SrcInfoEngine
+        .int32, src_info_layout, ImmUnsafeUntrackedOrigin, Engine=SrcInfoEngine
     ],
     num_tokens: Int32,
-    recv_buf_ptrs: Array[MutPointer[UInt8, MutUntrackedOrigin], n_ranks],
-    small_words: MutPointer[UInt32, MutUntrackedOrigin],
+    recv_buf_ptrs: Array[MutPointer[UInt8, MutUnsafeUntrackedOrigin], n_ranks],
+    small_words: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     my_rank: Int32,
     router_weights_fn: RouterWeightsFnType,
 ):
@@ -9874,7 +9934,7 @@ def p2p_prefill_combine_prep_kernel[
     # `src_info[row]` is `(source * max_tokens_per_rank + token, k)`, or -1 on
     # a padding row.
     var my_base = recv_buf_ptrs[me]
-    var table = MutPointer[Int64, MutUntrackedOrigin](
+    var table = MutPointer[Int64, MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(my_base) + L.table
     )
     var rows_end = Int(
@@ -9932,12 +9992,12 @@ def p2p_prefill_combine_kernel[
     input_tokens: TileTensor[
         input_type,
         input_tokens_layout,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputTokensEngine,
     ],
     num_tokens: Int32,
-    recv_buf_ptrs: Array[MutPointer[UInt8, MutUntrackedOrigin], n_ranks],
-    small_words: MutPointer[UInt32, MutUntrackedOrigin],
+    recv_buf_ptrs: Array[MutPointer[UInt8, MutUnsafeUntrackedOrigin], n_ranks],
+    small_words: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     my_rank: Int32,
     store_fn: StoreFnType,
 ):
@@ -9991,7 +10051,7 @@ def p2p_prefill_combine_kernel[
     var tid = thread_idx.x
     var me = Int(my_rank)
     var my_base = recv_buf_ptrs[me]
-    var table = MutPointer[Int64, MutUntrackedOrigin](
+    var table = MutPointer[Int64, MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(my_base) + L.table
     )
 
@@ -9999,10 +10059,10 @@ def p2p_prefill_combine_kernel[
         @__address_space(.shared)
         var n_src_storage = Array[Int32, n_ranks](uninitialized=True)
         var n_src = n_src_storage.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         if tid < n_ranks:
-            var p = MutPointer[UInt64, MutUntrackedOrigin](
+            var p = MutPointer[UInt64, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(my_base) + L.counts + tid * 8
             )
             var v = p.unsafe_load[volatile=True]()
@@ -10049,7 +10109,7 @@ def p2p_prefill_combine_kernel[
                     ]
                     if UInt32(UInt64(entry) >> 32) == epoch:
                         row = Int32(entry & 0xFFFFFFFF)
-                        w = MutPointer[Float32, MutUntrackedOrigin](
+                        w = MutPointer[Float32, MutUnsafeUntrackedOrigin](
                             unsafe_from_address=Int(my_base)
                             + L.weights
                             + ((s * max_tokens_per_rank + t) * top_k + lane) * 4
@@ -10122,7 +10182,7 @@ def p2p_prefill_combine_kernel[
             var tok = first + i * warp_stride
             var flag = UInt32(0)
             if tok < n_tok:
-                var p = MutPointer[UInt32, MutUntrackedOrigin](
+                var p = MutPointer[UInt32, MutUnsafeUntrackedOrigin](
                     unsafe_from_address=Int(my_base)
                     + L.flags
                     + (s * max_tokens_per_rank + tok) * 4
@@ -10143,7 +10203,7 @@ def p2p_prefill_combine_kernel[
                     var f = warp.shuffle_idx(flag, UInt32(b * n_ranks + ss))
                     if (f & 1) != 0:
                         var src = MutPointer[
-                            Scalar[input_type], MutUntrackedOrigin
+                            Scalar[input_type], MutUnsafeUntrackedOrigin
                         ](
                             unsafe_from_address=Int(my_base)
                             + (ss * max_tokens_per_rank + token_idx) * msg_bytes
@@ -10211,15 +10271,15 @@ def p2p_prefill_dispatch_send_kernel[
     input_tokens: TileTensor[
         input_type,
         input_tokens_layout,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputTokensEngine,
     ],
     topk_ids: TileTensor[
-        .int32, topk_ids_layout, ImmUntrackedOrigin, Engine=TopkIdsEngine
+        .int32, topk_ids_layout, ImmUnsafeUntrackedOrigin, Engine=TopkIdsEngine
     ],
     format_handler: token_fmt_type,
-    recv_buf_ptrs: Array[MutPointer[UInt8, MutUntrackedOrigin], n_ranks],
-    small_words: MutPointer[UInt32, MutUntrackedOrigin],
+    recv_buf_ptrs: Array[MutPointer[UInt8, MutUnsafeUntrackedOrigin], n_ranks],
+    small_words: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     my_rank: Int32,
     input_scales_fn: InputScalesFnType,
 ):
@@ -10279,7 +10339,7 @@ def p2p_prefill_dispatch_send_kernel[
     var n_mine = Int(input_tokens.dim(0))
 
     if block_idx.x == 0:
-        var hist = MutPointer[Int32, MutUntrackedOrigin](
+        var hist = MutPointer[Int32, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(recv_buf_ptrs[me]) + L.hist
         )
         for i in range(lane, 2 * n_local, WARP_SIZE):
@@ -10337,7 +10397,7 @@ def p2p_prefill_dispatch_send_kernel[
                 if to_d:
                     has_mask |= UInt64(1) << UInt64(n_batch)
                     block_memcpy[msg_bytes, WARP_SIZE, bypass_l2=True](
-                        MutPointer[UInt8, MutUntrackedOrigin](
+                        MutPointer[UInt8, MutUnsafeUntrackedOrigin](
                             unsafe_from_address=_p2p_msg_addr[
                                 msg_bytes, max_tokens_per_rank
                             ](recv_buf_ptrs[d], me, t)
@@ -10374,8 +10434,8 @@ def p2p_prefill_dispatch_count_kernel[
     top_k: Int,
     topk_off: Int,
 ](
-    recv_buf_ptrs: Array[MutPointer[UInt8, MutUntrackedOrigin], n_ranks],
-    small_words: MutPointer[UInt32, MutUntrackedOrigin],
+    recv_buf_ptrs: Array[MutPointer[UInt8, MutUnsafeUntrackedOrigin], n_ranks],
+    small_words: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     my_rank: Int32,
 ):
     """Second launch of the P2P prefill dispatch: waits for every source's
@@ -10409,7 +10469,7 @@ def p2p_prefill_dispatch_count_kernel[
     var tid = thread_idx.x
     var me = Int(my_rank)
     var my_base = recv_buf_ptrs[me]
-    var hist = MutPointer[Int32, MutUntrackedOrigin](
+    var hist = MutPointer[Int32, MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(my_base) + L.hist
     )
     var first_expert = me * n_local
@@ -10418,10 +10478,10 @@ def p2p_prefill_dispatch_count_kernel[
     @__address_space(.shared)
     var n_src_storage = Array[Int32, n_ranks](uninitialized=True)
     var n_src = n_src_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     if tid < n_ranks:
-        var v = MutPointer[UInt64, MutUntrackedOrigin](
+        var v = MutPointer[UInt64, MutUnsafeUntrackedOrigin](
             unsafe_from_address=_p2p_count_addr[small_flags_off](
                 my_base, parity, tid
             )
@@ -10438,7 +10498,7 @@ def p2p_prefill_dispatch_count_kernel[
         var st = _p2p_unit_dest[n_ranks](item, n_src)
         var s = st[0]
         var t = st[1]
-        var p = MutPointer[UInt32, MutUntrackedOrigin](
+        var p = MutPointer[UInt32, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(my_base)
             + L.flags
             + ((parity * MAX_GPUS_PER_NODE + s) * max_tokens_per_rank + t) * 4
@@ -10448,7 +10508,7 @@ def p2p_prefill_dispatch_count_kernel[
             v = p.unsafe_load[volatile=True]()
         if (v & 1) == 0:
             continue
-        var ids = MutPointer[UInt16, MutUntrackedOrigin](
+        var ids = MutPointer[UInt16, MutUnsafeUntrackedOrigin](
             unsafe_from_address=_p2p_msg_addr[msg_bytes, max_tokens_per_rank](
                 my_base, s, t
             )
@@ -10486,17 +10546,23 @@ def p2p_prefill_dispatch_place_kernel[
 ](
     format_handler: token_fmt_type,
     row_offsets: TileTensor[
-        .uint32, row_offsets_layout, MutUntrackedOrigin, Engine=RowOffsetsEngine
+        .uint32,
+        row_offsets_layout,
+        MutUnsafeUntrackedOrigin,
+        Engine=RowOffsetsEngine,
     ],
     expert_ids: TileTensor[
-        .int32, expert_ids_layout, MutUntrackedOrigin, Engine=ExpertIdsEngine
+        .int32,
+        expert_ids_layout,
+        MutUnsafeUntrackedOrigin,
+        Engine=ExpertIdsEngine,
     ],
     src_info: TileTensor[
-        .int32, src_info_layout, MutUntrackedOrigin, Engine=SrcInfoEngine
+        .int32, src_info_layout, MutUnsafeUntrackedOrigin, Engine=SrcInfoEngine
     ],
     num_tokens: Int32,
-    recv_buf_ptrs: Array[MutPointer[UInt8, MutUntrackedOrigin], n_ranks],
-    small_words: MutPointer[UInt32, MutUntrackedOrigin],
+    recv_buf_ptrs: Array[MutPointer[UInt8, MutUnsafeUntrackedOrigin], n_ranks],
+    small_words: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     my_rank: Int32,
     expert_load: ExpertLoadT,
 ):
@@ -10564,10 +10630,10 @@ def p2p_prefill_dispatch_place_kernel[
     var lane = Int(lane_id())
     var me = Int(my_rank)
     var my_base = recv_buf_ptrs[me]
-    var hist = MutPointer[Int32, MutUntrackedOrigin](
+    var hist = MutPointer[Int32, MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(my_base) + L.hist
     )
-    var cursor = MutPointer[Int32, MutUntrackedOrigin](
+    var cursor = MutPointer[Int32, MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(my_base) + L.cursor
     )
     var first_expert = me * n_local
@@ -10578,7 +10644,7 @@ def p2p_prefill_dispatch_place_kernel[
     @__address_space(.shared)
     var n_src_storage = Array[Int32, n_ranks](uninitialized=True)
     var n_src = n_src_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var msgs = unsafe_stack_allocation[
         n_warps * msg_bytes,
@@ -10596,7 +10662,7 @@ def p2p_prefill_dispatch_place_kernel[
         else:
             group_size = UInt32(hist[tid])
     if tid < n_ranks:
-        var v = MutPointer[UInt64, MutUntrackedOrigin](
+        var v = MutPointer[UInt64, MutUnsafeUntrackedOrigin](
             unsafe_from_address=_p2p_count_addr[small_flags_off](
                 my_base, parity, tid
             )
@@ -10644,7 +10710,7 @@ def p2p_prefill_dispatch_place_kernel[
         var st = _p2p_unit_dest[n_ranks](item, n_src)
         var s = st[0]
         var t = st[1]
-        var flag = MutPointer[UInt32, MutUntrackedOrigin](
+        var flag = MutPointer[UInt32, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(my_base)
             + L.flags
             + ((parity * MAX_GPUS_PER_NODE + s) * max_tokens_per_rank + t) * 4
@@ -10657,7 +10723,7 @@ def p2p_prefill_dispatch_place_kernel[
         for i in range(lane, msg_bytes // 16, WARP_SIZE):
             msg.unsafe_store[alignment=16](
                 i * 16,
-                MutPointer[UInt8, MutUntrackedOrigin](
+                MutPointer[UInt8, MutUnsafeUntrackedOrigin](
                     unsafe_from_address=src_addr + i * 16
                 ).unsafe_load[width=16, alignment=16](),
             )
@@ -10785,31 +10851,40 @@ def fused_silu_nvfp4_kernel[
     ExpertIdsEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     output_tensor: TileTensor[
-        fp4_dtype, output_layout, MutUntrackedOrigin, Engine=OutputEngine
+        fp4_dtype, output_layout, MutUnsafeUntrackedOrigin, Engine=OutputEngine
     ],
     scales_tensor: TileTensor[
-        scales_dtype, scales_layout, MutUntrackedOrigin, Engine=ScalesEngine
+        scales_dtype,
+        scales_layout,
+        MutUnsafeUntrackedOrigin,
+        Engine=ScalesEngine,
     ],
     input_tensor: TileTensor[
-        input_dtype, input_layout, ImmUntrackedOrigin, Engine=InputEngine
+        input_dtype, input_layout, ImmUnsafeUntrackedOrigin, Engine=InputEngine
     ],
     row_offsets: TileTensor[
-        .uint32, offsets_layout, ImmUntrackedOrigin, Engine=RowOffsetsEngine
+        .uint32,
+        offsets_layout,
+        ImmUnsafeUntrackedOrigin,
+        Engine=RowOffsetsEngine,
     ],
     scales_offsets: TileTensor[
         .uint32,
         scales_offsets_layout,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=ScalesOffsetsEngine,
     ],
     input_scales: TileTensor[
         .float32,
         input_scales_layout,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputScalesEngine,
     ],
     expert_ids: TileTensor[
-        .int32, expert_ids_layout, ImmUntrackedOrigin, Engine=ExpertIdsEngine
+        .int32,
+        expert_ids_layout,
+        ImmUnsafeUntrackedOrigin,
+        Engine=ExpertIdsEngine,
     ],
 ):
     """
@@ -10897,7 +10972,7 @@ def fused_silu_nvfp4_kernel[
             )
 
             var _scales_tensor = TileTensor[
-                scales_dtype, scales_layout, MutUntrackedOrigin
+                scales_dtype, scales_layout, MutUnsafeUntrackedOrigin
             ](
                 ptr=scales_tensor.ptr_at_offset(
                     (scales_block_id, Idx[0], Idx[0], Idx[0], Idx[0])
@@ -11015,31 +11090,40 @@ def fused_silu_nvfp4_interleaved_kernel[
     ExpertIdsEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     output_tensor: TileTensor[
-        fp4_dtype, output_layout, MutUntrackedOrigin, Engine=OutputEngine
+        fp4_dtype, output_layout, MutUnsafeUntrackedOrigin, Engine=OutputEngine
     ],
     scales_tensor: TileTensor[
-        scales_dtype, scales_layout, MutUntrackedOrigin, Engine=ScalesEngine
+        scales_dtype,
+        scales_layout,
+        MutUnsafeUntrackedOrigin,
+        Engine=ScalesEngine,
     ],
     input_tensor: TileTensor[
-        input_dtype, input_layout, ImmUntrackedOrigin, Engine=InputEngine
+        input_dtype, input_layout, ImmUnsafeUntrackedOrigin, Engine=InputEngine
     ],
     row_offsets: TileTensor[
-        .uint32, offsets_layout, ImmUntrackedOrigin, Engine=RowOffsetsEngine
+        .uint32,
+        offsets_layout,
+        ImmUnsafeUntrackedOrigin,
+        Engine=RowOffsetsEngine,
     ],
     scales_offsets: TileTensor[
         .uint32,
         scales_offsets_layout,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=ScalesOffsetsEngine,
     ],
     input_scales: TileTensor[
         .float32,
         input_scales_layout,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputScalesEngine,
     ],
     expert_ids: TileTensor[
-        .int32, expert_ids_layout, ImmUntrackedOrigin, Engine=ExpertIdsEngine
+        .int32,
+        expert_ids_layout,
+        ImmUnsafeUntrackedOrigin,
+        Engine=ExpertIdsEngine,
     ],
 ):
     """SwiGLU + NVFP4 quantization for interleaved gate/up layout.
@@ -11122,7 +11206,7 @@ def fused_silu_nvfp4_interleaved_kernel[
         )
 
         var _scales_tensor = TileTensor[
-            scales_dtype, scales_layout, MutUntrackedOrigin
+            scales_dtype, scales_layout, MutUnsafeUntrackedOrigin
         ](
             ptr=scales_tensor.ptr_at_offset(
                 (scales_block_id, Idx[0], Idx[0], Idx[0], Idx[0])
@@ -11238,10 +11322,16 @@ def fused_silu_mx_kernel[
     *,
     activation: swiglu_activation_type = swiglu[0.0],
 ](
-    output_tensor: TileTensor[quant_dtype, output_layout, MutUntrackedOrigin],
-    scales_tensor: TileTensor[scales_dtype, scales_layout, MutUntrackedOrigin],
-    input_tensor: TileTensor[input_dtype, input_layout, ImmUntrackedOrigin],
-    row_offsets: TileTensor[.uint32, offsets_layout, ImmUntrackedOrigin],
+    output_tensor: TileTensor[
+        quant_dtype, output_layout, MutUnsafeUntrackedOrigin
+    ],
+    scales_tensor: TileTensor[
+        scales_dtype, scales_layout, MutUnsafeUntrackedOrigin
+    ],
+    input_tensor: TileTensor[
+        input_dtype, input_layout, ImmUnsafeUntrackedOrigin
+    ],
+    row_offsets: TileTensor[.uint32, offsets_layout, ImmUnsafeUntrackedOrigin],
     max_padded_M: Int32,
 ):
     """
@@ -11419,21 +11509,27 @@ def fused_silu_mxfp8_interleaved_kernel[
     ScalesOffsetsEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     output_tensor: TileTensor[
-        fp8_dtype, output_layout, MutUntrackedOrigin, Engine=OutputEngine
+        fp8_dtype, output_layout, MutUnsafeUntrackedOrigin, Engine=OutputEngine
     ],
     scales_tensor: TileTensor[
-        scales_dtype, scales_layout, MutUntrackedOrigin, Engine=ScalesEngine
+        scales_dtype,
+        scales_layout,
+        MutUnsafeUntrackedOrigin,
+        Engine=ScalesEngine,
     ],
     input_tensor: TileTensor[
-        input_dtype, input_layout, ImmUntrackedOrigin, Engine=InputEngine
+        input_dtype, input_layout, ImmUnsafeUntrackedOrigin, Engine=InputEngine
     ],
     row_offsets: TileTensor[
-        .uint32, offsets_layout, ImmUntrackedOrigin, Engine=RowOffsetsEngine
+        .uint32,
+        offsets_layout,
+        ImmUnsafeUntrackedOrigin,
+        Engine=RowOffsetsEngine,
     ],
     scales_offsets: TileTensor[
         .uint32,
         scales_offsets_layout,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=ScalesOffsetsEngine,
     ],
 ):
@@ -11521,7 +11617,7 @@ def fused_silu_mxfp8_interleaved_kernel[
         )
 
         var _scales_tensor = TileTensor[
-            scales_dtype, scales_layout, MutUntrackedOrigin
+            scales_dtype, scales_layout, MutUnsafeUntrackedOrigin
         ](
             ptr=scales_tensor.ptr_at_offset(
                 (scales_block_id, Idx[0], Idx[0], Idx[0], Idx[0])
@@ -11631,10 +11727,14 @@ def fused_silu_mxfp6_kernel[
     fp6_format: FP6Format,
     activation: swiglu_activation_type = swiglu[0.0],
 ](
-    output_tensor: TileTensor[.uint8, output_layout, MutUntrackedOrigin],
-    scales_tensor: TileTensor[scales_dtype, scales_layout, MutUntrackedOrigin],
-    input_tensor: TileTensor[input_dtype, input_layout, ImmUntrackedOrigin],
-    row_offsets: TileTensor[.uint32, offsets_layout, ImmUntrackedOrigin],
+    output_tensor: TileTensor[.uint8, output_layout, MutUnsafeUntrackedOrigin],
+    scales_tensor: TileTensor[
+        scales_dtype, scales_layout, MutUnsafeUntrackedOrigin
+    ],
+    input_tensor: TileTensor[
+        input_dtype, input_layout, ImmUnsafeUntrackedOrigin
+    ],
+    row_offsets: TileTensor[.uint32, offsets_layout, ImmUnsafeUntrackedOrigin],
     max_padded_M: Int32,
 ):
     """Gated activation + MXFP6 quantization for the EP MoE down-projection

@@ -512,13 +512,13 @@ struct RealSwiGLUOutput[
 
     comptime device_type: AnyType = Self
 
-    var c_packed_ptr: MutPointer[UInt8, MutUntrackedOrigin]
+    var c_packed_ptr: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
 
     var c_swiglu_scales_ptr: MutPointer[
-        Scalar[Self._sf_dtype], MutUntrackedOrigin
+        Scalar[Self._sf_dtype], MutUnsafeUntrackedOrigin
     ]
 
-    var c_input_scales_ptr: ImmPointer[Float32, ImmUntrackedOrigin]
+    var c_input_scales_ptr: ImmPointer[Float32, ImmUnsafeUntrackedOrigin]
 
     @inline(.always)
     def __init__(
@@ -528,13 +528,13 @@ struct RealSwiGLUOutput[
         c_input_scales_ptr: ImmPointer[Float32, _],
     ):
         self.c_packed_ptr = c_packed_ptr.unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         self.c_swiglu_scales_ptr = c_swiglu_scales_ptr.unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         self.c_input_scales_ptr = c_input_scales_ptr.unsafe_origin_cast[
-            ImmUntrackedOrigin
+            ImmUnsafeUntrackedOrigin
         ]()
 
     @inline(.always)

@@ -50,11 +50,11 @@ struct _PerRowSink[dtype: DType, with_values: Bool](TopkSink):
         with_values: Whether the sink also writes each pick's score.
     """
 
-    var scores: ImmPointer[Scalar[Self.dtype], ImmUntrackedOrigin]
+    var scores: ImmPointer[Scalar[Self.dtype], ImmUnsafeUntrackedOrigin]
     """The row's scores."""
-    var out_vals: MutPointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    var out_vals: MutPointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
     """Flat `[rows, max_k]` output values."""
-    var out_idxs: MutPointer[Int64, MutUntrackedOrigin]
+    var out_idxs: MutPointer[Int64, MutUnsafeUntrackedOrigin]
     """Flat `[rows, max_k]` output columns."""
     var row_base: Int
     """Flat output slot of the row's first pick."""
@@ -96,13 +96,13 @@ struct _PerRowBound[dtype: DType, with_values: Bool, scalar_k: Bool](RowBound):
     comptime Sink = _PerRowSink[Self.dtype, Self.with_values]
     """Writes the values and columns of each pick."""
 
-    var scores: ImmPointer[Scalar[Self.dtype], ImmUntrackedOrigin]
+    var scores: ImmPointer[Scalar[Self.dtype], ImmUnsafeUntrackedOrigin]
     """Flat `[rows, n]` scores."""
-    var k: ImmPointer[Int64, ImmUntrackedOrigin]
+    var k: ImmPointer[Int64, ImmUnsafeUntrackedOrigin]
     """Pick count per row."""
-    var out_vals: MutPointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    var out_vals: MutPointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
     """Flat `[rows, max_k]` output values."""
-    var out_idxs: MutPointer[Int64, MutUntrackedOrigin]
+    var out_idxs: MutPointer[Int64, MutUnsafeUntrackedOrigin]
     """Flat `[rows, max_k]` output columns."""
     var n: Int32
     """Scores per row."""
@@ -178,10 +178,10 @@ def topk_per_row_gpu[
     if rows == 0:
         return
     var bound = _PerRowBound[dtype, with_values=True, scalar_k=False](
-        scores.unsafe_origin_cast[ImmUntrackedOrigin](),
-        k.unsafe_origin_cast[ImmUntrackedOrigin](),
-        out_vals.unsafe_origin_cast[MutUntrackedOrigin](),
-        out_idxs.unsafe_origin_cast[MutUntrackedOrigin](),
+        scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        k.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        out_vals.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int32(n),
         Int32(max_k),
     )
@@ -222,12 +222,12 @@ def topk_row_ids_gpu(
     if rows == 0:
         return
     var bound = _PerRowBound[DType.float32, with_values=False, scalar_k=True](
-        scores.unsafe_origin_cast[ImmUntrackedOrigin](),
-        Pointer[Int64, ImmUntrackedOrigin].unsafe_dangling(),
-        out_idxs.unsafe_origin_cast[MutUntrackedOrigin]().unsafe_bitcast[
+        scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        Pointer[Int64, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
+        out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]().unsafe_bitcast[
             Scalar[DType.float32]
         ](),
-        out_idxs.unsafe_origin_cast[MutUntrackedOrigin](),
+        out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int32(n),
         Int32(k),
     )

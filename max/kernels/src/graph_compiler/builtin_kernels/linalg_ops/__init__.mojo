@@ -309,12 +309,14 @@ struct MatmulCPU:
         # buffer is memory planned instead of allocated on every call.
         var c_layout = row_major(c.shape().tuple())
         var c_ptr = MutPointer[
-            Scalar[dtype], MutUntrackedOrigin
+            Scalar[dtype], MutUnsafeUntrackedOrigin
         ].unsafe_dangling()
         var c_buf = Optional[DeviceBuffer[dtype]]()
         comptime if get_accum_type[dtype]() == dtype:
             var buf = ctx.enqueue_create_buffer[dtype](c_layout.product())
-            c_ptr = buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+            c_ptr = buf.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ]()
             c_buf = buf^
         matmul[
             transpose_a=False,
@@ -461,7 +463,7 @@ struct MatmulGPU:
             # dereferences. Replace the null tile with the output layout once
             # the store-epilogue matmul takes one.
             var c_ptr: Optional[
-                MutPointer[Scalar[dtype], MutUntrackedOrigin]
+                MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]
             ] = None
             matmul[
                 transpose_a=False,
@@ -589,12 +591,14 @@ struct BatchMatmulCPU:
         # every call.
         var c_layout = row_major(c.shape().tuple())
         var c_ptr = MutPointer[
-            Scalar[dtype], MutUntrackedOrigin
+            Scalar[dtype], MutUnsafeUntrackedOrigin
         ].unsafe_dangling()
         var c_buf = Optional[DeviceBuffer[dtype]]()
         comptime if get_accum_type[dtype]() == dtype:
             var buf = ctx.enqueue_create_buffer[dtype](c_layout.product())
-            c_ptr = buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+            c_ptr = buf.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ]()
             c_buf = buf^
         batched_matmul[transpose_a=False, transpose_b=transpose_b](
             TileTensor(c_ptr, c_layout),
@@ -665,7 +669,7 @@ struct BatchMatmulGPU:
         # matmul never writes `c` under a store epilogue; the one path that
         # needs the product materialized stages it in its own scratch.
         var c_ptr = MutPointer[
-            Scalar[dtype], MutUntrackedOrigin
+            Scalar[dtype], MutUnsafeUntrackedOrigin
         ].unsafe_dangling()
         batched_matmul[transpose_a=False, transpose_b=transpose_b](
             TileTensor(c_ptr, row_major(c.shape().tuple())),
@@ -934,7 +938,7 @@ struct Struct_grouped_matmul_ragged:
             # The grouped matmul accepts a dangling output when an epilogue
             # owns every store, as the LoRA grouped matmuls rely on.
             var c_ptr: Optional[
-                MutPointer[Scalar[dtype], MutUntrackedOrigin]
+                MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]
             ] = None
             grouped_matmul[has_epilogue_fn=True](
                 TileTensor(c_ptr._unsafe_nullable(), row_major(c.shape())),
@@ -2116,7 +2120,7 @@ struct Struct_matmul_dynamic_block_scaled:
             # `c`'s shape, over a null pointer; `block_scaled_matmul` stages
             # its vendor fallback through scratch when `c` is null.
             var c_ptr: Optional[
-                MutPointer[Scalar[c_type], MutUntrackedOrigin]
+                MutPointer[Scalar[c_type], MutUnsafeUntrackedOrigin]
             ] = None
             block_scaled_matmul[
                 SF_VECTOR_SIZE=SF_VECTOR_SIZE,
@@ -3576,7 +3580,7 @@ struct Struct_mixed_gemv_epilogue:
         # GEMV's PDL peel and bounds guards are chosen from.
         var c_tt = TileTensor(
             MutPointer[
-                Scalar[DType.float32], MutUntrackedOrigin
+                Scalar[DType.float32], MutUnsafeUntrackedOrigin
             ].unsafe_dangling(),
             row_major(M, Idx[N]),
         )

@@ -1014,7 +1014,7 @@ comptime SPLITK_SLOT_WORDS = SPLITK_TILE_COUNTERS * SPLITK_COUNTER_STRIDE
 """Words in one counter slot."""
 
 comptime SplitKTileCounters = MutPointer[
-    UInt32, MutUntrackedOrigin, address_space=AddressSpace.global
+    UInt32, MutUnsafeUntrackedOrigin, address_space=AddressSpace.global
 ]
 """Pointer to a kernel's tile counters (see `splitk_tile_counters`)."""
 
@@ -1046,7 +1046,7 @@ def splitk_tile_counters() -> SplitKTileCounters:
 
 
 comptime SplitKPartials = MutPointer[
-    Float32, MutUntrackedOrigin, address_space=AddressSpace.global
+    Float32, MutUnsafeUntrackedOrigin, address_space=AddressSpace.global
 ]
 """Pointer to a kernel's fp32 split-K partials (see `splitk_partials`)."""
 

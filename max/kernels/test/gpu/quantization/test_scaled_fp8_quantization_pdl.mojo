@@ -68,11 +68,11 @@ comptime scales_dtype = DType.float32
 def late_producer[
     dtype: DType
 ](
-    src: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    src: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length: Int32,
-    src_limit: MutPointer[UInt32, MutUntrackedOrigin],
-    dst_limit: MutPointer[UInt32, MutUntrackedOrigin],
+    src_limit: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    dst_limit: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
 ):
     """Releases dependents at once, then publishes the activations late."""
     launch_dependent_grids()
@@ -89,8 +89,8 @@ def late_producer[
 def consumer[
     dtype: DType
 ](
-    src: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    src: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length: Int32,
 ):
     """Copies a quantizer output after waiting on it."""
@@ -102,7 +102,7 @@ def consumer[
         dst[i] = src[i]
 
 
-def overlap_probe(waited_ns: MutPointer[UInt64, MutUntrackedOrigin]):
+def overlap_probe(waited_ns: MutPointer[UInt64, MutUnsafeUntrackedOrigin]):
     """Records how long this grid was resident before its predecessor finished.
     """
     var start = global_perf_counter_ns()
@@ -237,9 +237,9 @@ def run_case[
             1200.0,
             ctx,
             rows,
-            row_limit=Optional[Pointer[UInt32, ImmUntrackedOrigin]](
+            row_limit=Optional[Pointer[UInt32, ImmUnsafeUntrackedOrigin]](
                 src_limit.unsafe_ptr()
-                .unsafe_origin_cast[MutUntrackedOrigin]()
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
                 .as_imm()
             ),
         )
@@ -291,9 +291,9 @@ def run_case[
                 1200.0,
                 ctx,
                 rows,
-                row_limit=Optional[Pointer[UInt32, ImmUntrackedOrigin]](
+                row_limit=Optional[Pointer[UInt32, ImmUnsafeUntrackedOrigin]](
                     dst_limit.unsafe_ptr()
-                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                    .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
                     .as_imm()
                 ),
             )
@@ -527,9 +527,9 @@ def longest_residency_ns[
             1200.0,
             ctx,
             rows,
-            row_limit=Optional[Pointer[UInt32, ImmUntrackedOrigin]](
+            row_limit=Optional[Pointer[UInt32, ImmUnsafeUntrackedOrigin]](
                 limit.unsafe_ptr()
-                .unsafe_origin_cast[MutUntrackedOrigin]()
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
                 .as_imm()
             ),
         )

@@ -334,8 +334,8 @@ def apply_min_p_mask_kernel[
     dtype: DType,
     block_size: Int,
 ](
-    probs: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    min_p_arr: ImmPointer[Float32, ImmUntrackedOrigin],
+    probs: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    min_p_arr: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
     d: Int32,
 ):
     """Zero out probabilities below the per-row min_p threshold.
@@ -1180,7 +1180,7 @@ comptime _CUTOFF_SCRATCH_WORDS = 2 * (
 
 @inline(.always)
 def _cutoff_scratch() -> (
-    MutPointer[UInt64, MutUntrackedOrigin, address_space=.shared]
+    MutPointer[UInt64, MutUnsafeUntrackedOrigin, address_space=.shared]
 ):
     """Allocates the shared-memory histograms of `_topk_topp_cutoff_search`.
 
@@ -1318,7 +1318,9 @@ def _topk_topp_cutoff_search[
     vec_begin: Int,
     vec_end: Int,
     load_dist: LoadFn,
-    scratch: MutPointer[UInt64, MutUntrackedOrigin, address_space=.shared],
+    scratch: MutPointer[
+        UInt64, MutUnsafeUntrackedOrigin, address_space=.shared
+    ],
 ) -> Tuple[Float32, Float32]:
     """Finds the exact constraint-set cutoff and kept mass for joint top-k/top-p.
 

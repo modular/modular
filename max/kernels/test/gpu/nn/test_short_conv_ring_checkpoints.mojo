@@ -81,17 +81,17 @@ def _val(seq: Int, pos: Int, ch: Int) -> Float32:
 def _in[
     dtype: DType
 ](ptr: MutPointer[Scalar[dtype], _]) -> ImmPointer[
-    Scalar[dtype], ImmUntrackedOrigin
+    Scalar[dtype], ImmUnsafeUntrackedOrigin
 ]:
-    return ptr.as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+    return ptr.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
 
 
 def _mut[
     dtype: DType
 ](ptr: MutPointer[Scalar[dtype], _]) -> MutPointer[
-    Scalar[dtype], MutUntrackedOrigin
+    Scalar[dtype], MutUnsafeUntrackedOrigin
 ]:
-    return ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+    return ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
 
 def _ring_position(end: Int, j: Int) -> Int:

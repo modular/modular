@@ -65,17 +65,17 @@ from structured_kernels.pipeline_backend import (
 )
 
 comptime LdsBytes = Pointer[
-    UInt8, MutUntrackedOrigin, address_space=AddressSpace.shared
+    UInt8, MutUnsafeUntrackedOrigin, address_space=AddressSpace.shared
 ]
 """An LDS slot, addressed in bytes."""
 
 comptime _GlobalPtr[dt: DType] = Pointer[
-    Scalar[dt], ImmUntrackedOrigin, address_space=AddressSpace.global
+    Scalar[dt], ImmUnsafeUntrackedOrigin, address_space=AddressSpace.global
 ]
 """Global, not generic: a generic access counts against both `vmcnt` and
 `lgkmcnt`, so every LDS wait would also drain the device loads."""
 comptime _MutGlobalPtr[dt: DType] = Pointer[
-    Scalar[dt], MutUntrackedOrigin, address_space=AddressSpace.global
+    Scalar[dt], MutUnsafeUntrackedOrigin, address_space=AddressSpace.global
 ]
 comptime _Frag[dt: DType] = SIMD[dt, 8]
 """The 16 bytes one lane of a 16x16x32 MFMA A or B fragment holds."""
@@ -342,11 +342,11 @@ def conv2d_fcrs_fprop_kernel[
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
-    x: TileTensor[x_dt, x_layout, ImmUntrackedOrigin, Engine=x_engine],
-    w: TileTensor[w_dt, w_layout, ImmUntrackedOrigin, Engine=w_engine],
-    y: TileTensor[y_dt, y_layout, MutUntrackedOrigin, Engine=y_engine],
+    x: TileTensor[x_dt, x_layout, ImmUnsafeUntrackedOrigin, Engine=x_engine],
+    w: TileTensor[w_dt, w_layout, ImmUnsafeUntrackedOrigin, Engine=w_engine],
+    y: TileTensor[y_dt, y_layout, MutUnsafeUntrackedOrigin, Engine=y_engine],
     source: TileTensor[
-        y_dt, source_layout, ImmUntrackedOrigin, Engine=source_engine
+        y_dt, source_layout, ImmUnsafeUntrackedOrigin, Engine=source_engine
     ],
     beta: Float32,
     rows: Int32,

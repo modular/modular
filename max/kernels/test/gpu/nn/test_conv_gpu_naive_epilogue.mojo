@@ -86,7 +86,7 @@ def run_case[
     # `out_tt` is also the output, so the closure writes through an untracked
     # view of it.
     var out_view = TileTensor(
-        out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        out_dev.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         out_tt.layout,
     )
 
@@ -178,7 +178,7 @@ def run_case_3d[
     var plain_tt = TileTensor(plain_dev, row_major(1, D3, H3, W3, cout))
     var bias_tt = TileTensor(bias_dev, row_major[cout]())
     var out_view = TileTensor(
-        out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        out_dev.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         out_tt.layout,
     )
 
@@ -278,7 +278,7 @@ def run_case_conv1d[
     var plain_tt = TileTensor(plain_dev, row_major(1, 1, W1_out, F1))
     var bias_tt = TileTensor(bias_dev, row_major[F1]())
     var out_view = TileTensor(
-        out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        out_dev.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         out_tt.layout,
     )
 

@@ -3300,7 +3300,7 @@ comptime RegTile[
 # ===----------------------------------------------------------------------=== #
 # Stack allocators — thin specializations of layout.tile_tensor's
 # stack_allocation with address_space pre-set. The returned origin is
-# always MutUntrackedOrigin (the only origin tt_stack_allocation can
+# always MutUnsafeUntrackedOrigin (the only origin tt_stack_allocation can
 # produce), so callers don't need to spell it.
 # ===----------------------------------------------------------------------=== #
 
@@ -3312,7 +3312,7 @@ def reg_alloc[
     dtype: DType,
     alignment: Int = align_of[dtype](),
 ](var layout: LayoutType) -> RegTile[
-    dtype, LayoutType, MutUntrackedOrigin
+    dtype, LayoutType, MutUnsafeUntrackedOrigin
 ] where LayoutType.all_dims_known:
     """Stack-allocate a register tile (LOCAL address space) with the given layout.
     """
@@ -3330,7 +3330,7 @@ def smem_alloc[
 ](var layout: LayoutType) -> SMemTile[
     dtype,
     LayoutType,
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     DefaultEngine[element_width=1],
 ] where LayoutType.all_dims_known:
     """Stack-allocate a shared memory tile (SHARED address space) with the given layout.

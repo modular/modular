@@ -93,7 +93,7 @@ def _hash(i: Int, stream: UInt32) -> UInt32:
 
 
 def fill_bytes_kernel(
-    ptr: MutPointer[UInt8, MutUntrackedOrigin],
+    ptr: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
     n: Int64,
     stream: UInt32,
     e4m3: UInt8,

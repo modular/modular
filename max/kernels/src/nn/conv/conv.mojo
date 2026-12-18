@@ -631,7 +631,7 @@ struct ConvDirectNHWC[
         # Safety: the task outputs alias `output`, so cast to an untracked
         # origin here to turn off the check.
         var output_ptr = output.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         var output_size = output.num_elements()
         var scratch_size = (num_partitions[1] - 1) * output_size
@@ -3531,7 +3531,7 @@ def conv_nhwc_direct[
     # FIXME: The epilogue captures output while the convolution also takes it
     # mutably; each row is read only after convolution writes it.
     var output_tt = TileTensor(
-        output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        output.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         output.layout,
     )
 
@@ -4412,7 +4412,7 @@ def _conv_cudnn[
     var filter_krsc = TileTensor(
         scratch.unsafe_ptr()
         .unsafe_bitcast[Scalar[filter_type]]()
-        .unsafe_origin_cast[MutUntrackedOrigin](),
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         row_major(
             Int(filter.dim[0]()),
             Int(filter.dim[2]()),
@@ -5174,7 +5174,8 @@ def _conv_gpu_with_residual_epilogue[
     # SAFETY: the caller checked `has_residual`.
     var src = TileTensor(source_ptr.value(), dense)
     var dst = TileTensor(
-        output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), dense
+        output.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        dense,
     )
     var beta_out = Scalar[output_type](beta)
 

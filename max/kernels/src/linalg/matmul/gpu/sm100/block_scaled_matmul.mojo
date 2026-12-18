@@ -981,13 +981,13 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
     sfb_tma_op: TMATensorTile[sfb_tma_dtype, sfb_tile_shape, sfb_desc_shape],
     cluster_dim: StaticTuple[Int32, 3],
     mnk: StaticTuple[UInt32, 3],
-    workspace: Span[UInt64, MutUntrackedOrigin],
+    workspace: Span[UInt64, MutUnsafeUntrackedOrigin],
     alpha: Float32,
     c_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
     c_row_stride: UInt32,
     counter_slot: Int32,
-    splitk_scratch: MutPointer[Scalar[DType.float32], MutUntrackedOrigin],
-    splitk_scratch_counters: MutPointer[UInt32, MutUntrackedOrigin],
+    splitk_scratch: MutPointer[Scalar[DType.float32], MutUnsafeUntrackedOrigin],
+    splitk_scratch_counters: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
 ):
@@ -2196,7 +2196,7 @@ def _create_tma_and_launch[
     var mnk = StaticTuple[UInt32, 3](UInt32(M), UInt32(N), UInt32(K))
 
     # Profiling workspace
-    var workspace: Span[UInt64, MutUntrackedOrigin]
+    var workspace: Span[UInt64, MutUnsafeUntrackedOrigin]
 
     comptime if enable_profiling:
         workspace = MatmulWarpSpecializationWorkSpaceManager[
@@ -2213,11 +2213,11 @@ def _create_tma_and_launch[
     var scratch_counters = Optional[DeviceBuffer[DType.uint32]]()
     # Placeholders that the kernel does not read unless the slot is negative.
     var scratch_ptr = rebind[
-        MutPointer[Scalar[DType.float32], MutUntrackedOrigin]
+        MutPointer[Scalar[DType.float32], MutUnsafeUntrackedOrigin]
     ](c_3d.unsafe_ptr())
-    var scratch_counters_ptr = rebind[MutPointer[UInt32, MutUntrackedOrigin]](
-        c_3d.unsafe_ptr()
-    )
+    var scratch_counters_ptr = rebind[
+        MutPointer[UInt32, MutUnsafeUntrackedOrigin]
+    ](c_3d.unsafe_ptr())
     comptime if config.num_split_k > 1:
         if B != 1:
             raise Error("split-K does not support a batched matmul")
@@ -2254,10 +2254,10 @@ def _create_tma_and_launch[
             )
             ctx.enqueue_memset(counters, 0)
             scratch_ptr = rebind[
-                MutPointer[Scalar[DType.float32], MutUntrackedOrigin]
+                MutPointer[Scalar[DType.float32], MutUnsafeUntrackedOrigin]
             ](partials.unsafe_ptr())
             scratch_counters_ptr = rebind[
-                MutPointer[UInt32, MutUntrackedOrigin]
+                MutPointer[UInt32, MutUnsafeUntrackedOrigin]
             ](counters.unsafe_ptr())
             scratch = partials^
             scratch_counters = counters^

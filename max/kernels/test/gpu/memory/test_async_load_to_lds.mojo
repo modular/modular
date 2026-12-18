@@ -27,8 +27,8 @@ comptime CHUNK = WARP_SIZE * WIDTH
 def _copy_two_groups[
     use_global: Bool
 ](
-    src: MutPointer[Float32, MutUntrackedOrigin],
-    dst: MutPointer[Float32, MutUntrackedOrigin],
+    src: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Copies two chunks through LDS as two async groups, reading the first
     while the second is still in flight."""

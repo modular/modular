@@ -174,8 +174,8 @@ def _run(
     def cluster() raises {imm}:
         topk_cluster_det(
             ctx,
-            rebind[ImmPointer[BFloat16, ImmUntrackedOrigin]](scores),
-            rebind[MutPointer[Int32, MutUntrackedOrigin]](out_idxs),
+            rebind[ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]](scores),
+            rebind[MutPointer[Int32, MutUnsafeUntrackedOrigin]](out_idxs),
             N,
             K,
             rows,
@@ -188,8 +188,8 @@ def _run(
     def cluster_col() raises {imm}:
         topk_cluster_det(
             ctx,
-            rebind[ImmPointer[BFloat16, ImmUntrackedOrigin]](scores),
-            rebind[MutPointer[Int32, MutUntrackedOrigin]](col_idxs),
+            rebind[ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]](scores),
+            rebind[MutPointer[Int32, MutUnsafeUntrackedOrigin]](col_idxs),
             N,
             K,
             rows,

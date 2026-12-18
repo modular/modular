@@ -289,8 +289,10 @@ def _check_all_sizes(ctx: DeviceContext, tc: _Case, dist: String) raises -> Int:
                 tc.out.enqueue_fill(Int32(-7))
                 topk_cluster_det(
                     ctx,
-                    rebind[ImmPointer[BFloat16, ImmUntrackedOrigin]](tc.ptr()),
-                    rebind[MutPointer[Int32, MutUntrackedOrigin]](
+                    rebind[ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]](
+                        tc.ptr()
+                    ),
+                    rebind[MutPointer[Int32, MutUnsafeUntrackedOrigin]](
                         _mut_ptr(tc.out)
                     ),
                     tc.N,
@@ -363,8 +365,12 @@ def test_reproducible(ctx: DeviceContext) raises:
             tc.out.enqueue_fill(Int32(-7))
             topk_cluster_det(
                 ctx,
-                rebind[ImmPointer[BFloat16, ImmUntrackedOrigin]](tc.ptr()),
-                rebind[MutPointer[Int32, MutUntrackedOrigin]](_mut_ptr(tc.out)),
+                rebind[ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]](
+                    tc.ptr()
+                ),
+                rebind[MutPointer[Int32, MutUnsafeUntrackedOrigin]](
+                    _mut_ptr(tc.out)
+                ),
                 FROZEN_N,
                 K,
                 rows,

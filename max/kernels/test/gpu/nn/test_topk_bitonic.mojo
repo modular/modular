@@ -1658,18 +1658,18 @@ def test_unordered_small_n(ctx: DeviceContext) raises:
 struct _MirrorSink(TopkSink):
     """Writes each slot to `out` and a row-dependent image of it to `mirror`."""
 
-    var out: MutPointer[Int32, MutUntrackedOrigin]
-    var mirror: MutPointer[Int32, MutUntrackedOrigin]
+    var out: MutPointer[Int32, MutUnsafeUntrackedOrigin]
+    var mirror: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     var row: Int
 
     @inline(.always)
     def __init__(
         out self,
         out_ptr: MutPointer[Int32, MutAnyOrigin],
-        mirror: MutPointer[Int32, MutUntrackedOrigin],
+        mirror: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         row: Int,
     ):
-        self.out = out_ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.out = out_ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         self.mirror = mirror
         self.row = row
 
@@ -1696,16 +1696,16 @@ struct _MirrorBound(RowBound):
     comptime device_type: AnyType = Self
     comptime Sink = _MirrorSink
 
-    var bounds: ImmPointer[Int32, ImmUntrackedOrigin]
-    var mirror: MutPointer[Int32, MutUntrackedOrigin]
+    var bounds: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
+    var mirror: MutPointer[Int32, MutUnsafeUntrackedOrigin]
 
     def __init__(
         out self,
         bounds: ImmPointer[Int32, ImmAnyOrigin],
         mirror: MutPointer[Int32, MutAnyOrigin],
     ):
-        self.bounds = bounds.unsafe_origin_cast[ImmUntrackedOrigin]()
-        self.mirror = mirror.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.bounds = bounds.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+        self.mirror = mirror.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
     @inline(.always)
     def row(

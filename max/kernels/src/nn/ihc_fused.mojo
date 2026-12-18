@@ -85,8 +85,8 @@ comptime _TRIP_COLS = (_WARPS // IHC_FUSED_HC) * _WARP_K
 """Columns of every stream the block projects in one trip: one slice, the unit
 of the cluster's exchange."""
 
-comptime In[T: DType] = Pointer[Scalar[T], ImmUntrackedOrigin]
-comptime Out[T: DType] = Pointer[Scalar[T], MutUntrackedOrigin]
+comptime In[T: DType] = Pointer[Scalar[T], ImmUnsafeUntrackedOrigin]
+comptime Out[T: DType] = Pointer[Scalar[T], MutUnsafeUntrackedOrigin]
 
 
 def _align(n: Int) -> Int:
@@ -850,36 +850,36 @@ def ihc_fused[
         context.enqueue_function[kernel](
             new_streams.unsafe_ptr()
             .unsafe_mut_cast[True]()
-            .unsafe_origin_cast[MutUntrackedOrigin](),
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             normed.unsafe_ptr()
             .unsafe_mut_cast[True]()
-            .unsafe_origin_cast[MutUntrackedOrigin](),
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             gates.unsafe_ptr()
             .unsafe_mut_cast[True]()
-            .unsafe_origin_cast[MutUntrackedOrigin](),
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             streams.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             y.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             prev_gates.unsafe_ptr()
             .unsafe_offset(IHC_FUSED_HC)
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             Int32(prev_gates.dim(1)),
             weight.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             base.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             scale.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             gamma.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             Int32(rows),
             hc_magnitude,
             hc_eps,

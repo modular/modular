@@ -292,23 +292,23 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
 ](
     ngroups: Int32,
     num_draft_tokens: Int32,
-    A: TileTensor[kernel_dtype, A_LT, ImmUntrackedOrigin, Engine=Engine],
-    D: TileTensor[kernel_dtype, D_LT, ImmUntrackedOrigin, Engine=Engine],
+    A: TileTensor[kernel_dtype, A_LT, ImmUnsafeUntrackedOrigin, Engine=Engine],
+    D: TileTensor[kernel_dtype, D_LT, ImmUnsafeUntrackedOrigin, Engine=Engine],
     dt_bias: TileTensor[
-        kernel_dtype, dt_bias_LT, ImmUntrackedOrigin, Engine=Engine
+        kernel_dtype, dt_bias_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
-    y: TileTensor[kernel_dtype, y_LT, MutUntrackedOrigin, Engine=Engine],
+    y: TileTensor[kernel_dtype, y_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
     ssm_pool: TileTensor[
-        state_dtype, ssm_pool_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, ssm_pool_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     query_start_loc: TileTensor[
-        .int32, query_start_loc_LT, ImmUntrackedOrigin, Engine=Engine
+        .int32, query_start_loc_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     has_initial_state: TileTensor[
-        .bool, has_initial_state_LT, ImmUntrackedOrigin, Engine=Engine
+        .bool, has_initial_state_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     update_state: TileTensor[
-        .bool, update_state_LT, ImmUntrackedOrigin, Engine=Engine
+        .bool, update_state_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     x_fn: XFn,
     dt_fn: DtFn,
@@ -738,23 +738,23 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_apple[
 ](
     ngroups: Int32,
     num_draft_tokens: Int32,
-    A: TileTensor[kernel_dtype, A_LT, ImmUntrackedOrigin, Engine=Engine],
-    D: TileTensor[kernel_dtype, D_LT, ImmUntrackedOrigin, Engine=Engine],
+    A: TileTensor[kernel_dtype, A_LT, ImmUnsafeUntrackedOrigin, Engine=Engine],
+    D: TileTensor[kernel_dtype, D_LT, ImmUnsafeUntrackedOrigin, Engine=Engine],
     dt_bias: TileTensor[
-        kernel_dtype, dt_bias_LT, ImmUntrackedOrigin, Engine=Engine
+        kernel_dtype, dt_bias_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
-    y: TileTensor[kernel_dtype, y_LT, MutUntrackedOrigin, Engine=Engine],
+    y: TileTensor[kernel_dtype, y_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
     ssm_pool: TileTensor[
-        state_dtype, ssm_pool_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, ssm_pool_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     query_start_loc: TileTensor[
-        .int32, query_start_loc_LT, ImmUntrackedOrigin, Engine=Engine
+        .int32, query_start_loc_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     has_initial_state: TileTensor[
-        .bool, has_initial_state_LT, ImmUntrackedOrigin, Engine=Engine
+        .bool, has_initial_state_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     update_state: TileTensor[
-        .bool, update_state_LT, ImmUntrackedOrigin, Engine=Engine
+        .bool, update_state_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     x_fn: XFn,
     dt_fn: DtFn,

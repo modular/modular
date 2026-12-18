@@ -191,7 +191,7 @@ comptime _Raw = SIMD[.uint32, _DTOPK_VEC // 2]
 
 @inline(.always)
 def _dtopk_load_raw(
-    row: ImmPointer[BFloat16, ImmUntrackedOrigin], col: Int
+    row: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin], col: Int
 ) -> _Raw:
     """Columns `[col, col + 8)` as read, one 16 B load; see `_dtopk_load`."""
     return bitcast[.uint32, _DTOPK_VEC // 2](
@@ -201,7 +201,7 @@ def _dtopk_load_raw(
 
 @inline(.always)
 def _dtopk_load(
-    row: ImmPointer[BFloat16, ImmUntrackedOrigin], col: Int
+    row: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin], col: Int
 ) -> _Group:
     """`phi16` of columns `[col, col + 8)`, one 16 B load.
 
@@ -597,7 +597,7 @@ def _topk_cluster_det_impl[
     POISON: Int = 0,
     BY_COLUMN: Bool = False,
 ](
-    in_scores: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    in_scores: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
     sink: S,
     N: Int,
     K: Int,
@@ -1105,8 +1105,8 @@ def _topk_cluster_det_impl[
 def _topk_cluster_det_bounded_kernel[
     CS: Int, RB: RowBound, COMPACT: Bool, BY_COLUMN: Bool = False
 ](
-    in_scores: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    out_idxs: MutPointer[Int32, MutUntrackedOrigin],
+    in_scores: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     row_bounds: RB,
@@ -1146,8 +1146,8 @@ def topk_cluster_det[
     RB: RowBound
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    out_idxs: MutPointer[Int32, MutUntrackedOrigin],
+    in_scores: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int,
     K: Int,
     total_seq_len: Int,

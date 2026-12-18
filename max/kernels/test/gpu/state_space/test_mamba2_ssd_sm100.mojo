@@ -74,11 +74,11 @@ def softplus(x: Float32) -> Float32:
 
 
 def ref_state_kernel(
-    xbc: MutPointer[BFloat16, MutUntrackedOrigin],
-    dt: MutPointer[Float32, MutUntrackedOrigin],
-    cs: MutPointer[Float32, MutUntrackedOrigin],
-    info: MutPointer[Int32, MutUntrackedOrigin],
-    st: MutPointer[Float32, MutUntrackedOrigin],
+    xbc: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    dt: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    cs: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    info: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    st: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     nh: Int32,
     g: Int32,
     slots: Int32,
@@ -117,14 +117,14 @@ def ref_state_kernel(
 
 
 def ref_out_kernel(
-    xbc: MutPointer[BFloat16, MutUntrackedOrigin],
-    d: MutPointer[BFloat16, MutUntrackedOrigin],
-    dt: MutPointer[Float32, MutUntrackedOrigin],
-    cs: MutPointer[Float32, MutUntrackedOrigin],
-    h: MutPointer[BFloat16, MutUntrackedOrigin],
-    info: MutPointer[Int32, MutUntrackedOrigin],
-    tok_slot: MutPointer[Int32, MutUntrackedOrigin],
-    y: MutPointer[Float32, MutUntrackedOrigin],
+    xbc: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    d: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    dt: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    cs: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    h: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    info: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    tok_slot: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    y: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     t: Int32,
     nh: Int32,
     g: Int32,

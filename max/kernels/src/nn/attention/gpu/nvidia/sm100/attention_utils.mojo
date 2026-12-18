@@ -95,7 +95,7 @@ comptime LocalTensor[
         shape_types=layout.shape_types,
         stride_types=layout.stride_types,
     ],
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     Engine=Engine,
     address_space=.local,
 ]

@@ -51,10 +51,10 @@ def warp_scan(val: Float32) -> Float32:
 
 # ========================== TEST CODE ==========================
 def test_interblock_scan(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
-    partial_sums: MutPointer[Float32, MutUntrackedOrigin],
-    flags: MutPointer[UInt32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    partial_sums: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    flags: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Test kernel for inter-block scan.

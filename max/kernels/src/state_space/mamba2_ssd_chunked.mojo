@@ -170,9 +170,9 @@ def ssd_chunk_map[
     slots_i: Int32,
     batch_i: Int32,
     num_draft_tokens: Int32,
-    info: TileTensor[.int32, SLT, MutUntrackedOrigin, Engine=SEngine],
+    info: TileTensor[.int32, SLT, MutUnsafeUntrackedOrigin, Engine=SEngine],
     query_start_loc: TileTensor[
-        .int32, QLT, ImmUntrackedOrigin, Engine=QEngine
+        .int32, QLT, ImmUnsafeUntrackedOrigin, Engine=QEngine
     ],
 ):
     """Builds the chunk table of the launch (one thread).
@@ -223,14 +223,16 @@ def ssd_chunk_cumsum[
     dt_softplus: Bool,
 ](
     slots_i: Int32,
-    A: TileTensor[kernel_dtype, A_LT, ImmUntrackedOrigin, Engine=Engine],
-    D: TileTensor[kernel_dtype, D_LT, ImmUntrackedOrigin, Engine=Engine],
+    A: TileTensor[kernel_dtype, A_LT, ImmUnsafeUntrackedOrigin, Engine=Engine],
+    D: TileTensor[kernel_dtype, D_LT, ImmUnsafeUntrackedOrigin, Engine=Engine],
     dt_bias: TileTensor[
-        kernel_dtype, dt_bias_LT, ImmUntrackedOrigin, Engine=Engine
+        kernel_dtype, dt_bias_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
-    info: TileTensor[.int32, SLT, MutUntrackedOrigin, Engine=SEngine],
-    cs: TileTensor[.float32, SLT, MutUntrackedOrigin, Engine=SEngine],
-    delta_out: TileTensor[.float32, SLT, MutUntrackedOrigin, Engine=SEngine],
+    info: TileTensor[.int32, SLT, MutUnsafeUntrackedOrigin, Engine=SEngine],
+    cs: TileTensor[.float32, SLT, MutUnsafeUntrackedOrigin, Engine=SEngine],
+    delta_out: TileTensor[
+        .float32, SLT, MutUnsafeUntrackedOrigin, Engine=SEngine
+    ],
     dt_fn: DtFn,
 ):
     """Writes `dt` and the inclusive cumulative log2 decay of every chunk.
@@ -294,10 +296,12 @@ def ssd_chunk_state[
     nheads_i: Int32,
     head_dim_i: Int32,
     ngroups_i: Int32,
-    info: TileTensor[.int32, SLT, MutUntrackedOrigin, Engine=SEngine],
-    cs: TileTensor[.float32, SLT, MutUntrackedOrigin, Engine=SEngine],
-    delta_in: TileTensor[.float32, SLT, MutUntrackedOrigin, Engine=SEngine],
-    states: TileTensor[.float32, SLT, MutUntrackedOrigin, Engine=SEngine],
+    info: TileTensor[.int32, SLT, MutUnsafeUntrackedOrigin, Engine=SEngine],
+    cs: TileTensor[.float32, SLT, MutUnsafeUntrackedOrigin, Engine=SEngine],
+    delta_in: TileTensor[
+        .float32, SLT, MutUnsafeUntrackedOrigin, Engine=SEngine
+    ],
+    states: TileTensor[.float32, SLT, MutUnsafeUntrackedOrigin, Engine=SEngine],
     x_fn: XFn,
     b_fn: BFn,
 ):
@@ -439,17 +443,17 @@ def ssd_state_passing[
     batch_i: Int32,
     nheads_i: Int32,
     head_dim_i: Int32,
-    info: TileTensor[.int32, SLT, MutUntrackedOrigin, Engine=SEngine],
-    cs: TileTensor[.float32, SLT, MutUntrackedOrigin, Engine=SEngine],
-    states: TileTensor[.float32, SLT, MutUntrackedOrigin, Engine=SEngine],
+    info: TileTensor[.int32, SLT, MutUnsafeUntrackedOrigin, Engine=SEngine],
+    cs: TileTensor[.float32, SLT, MutUnsafeUntrackedOrigin, Engine=SEngine],
+    states: TileTensor[.float32, SLT, MutUnsafeUntrackedOrigin, Engine=SEngine],
     ssm_pool: TileTensor[
-        state_dtype, pool_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, pool_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     has_initial_state: TileTensor[
-        .bool, has_initial_state_LT, ImmUntrackedOrigin, Engine=Engine
+        .bool, has_initial_state_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     update_state: TileTensor[
-        .bool, update_state_LT, ImmUntrackedOrigin, Engine=Engine
+        .bool, update_state_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     entry_addr: Int64,
     slot_fn: SlotFn,
@@ -528,7 +532,7 @@ def ssd_state_passing[
                         var e = e0 + v * VS
                         if e < pn:
                             comptime if entry_bf16:
-                                Pointer[BFloat16, MutUntrackedOrigin](
+                                Pointer[BFloat16, MutUnsafeUntrackedOrigin](
                                     unsafe_from_address=Int(entry_addr)
                                 ).unsafe_offset(off + e).unsafe_store[
                                     alignment=8
@@ -607,8 +611,8 @@ def ssd_chunk_cb[
 ](
     slots_i: Int32,
     ngroups_i: Int32,
-    info: TileTensor[.int32, SLT, ImmUntrackedOrigin, Engine=SEngine],
-    cb_out: TileTensor[.float32, SLT, MutUntrackedOrigin, Engine=SEngine],
+    info: TileTensor[.int32, SLT, ImmUnsafeUntrackedOrigin, Engine=SEngine],
+    cb_out: TileTensor[.float32, SLT, MutUnsafeUntrackedOrigin, Engine=SEngine],
     b_fn: BFn,
     c_fn: CFn,
 ):
@@ -729,13 +733,15 @@ def ssd_chunk_output[
     nheads_i: Int32,
     head_dim_i: Int32,
     ngroups_i: Int32,
-    D: TileTensor[kernel_dtype, D_LT, ImmUntrackedOrigin, Engine=Engine],
-    y: TileTensor[kernel_dtype, y_LT, MutUntrackedOrigin, Engine=Engine],
-    info: TileTensor[.int32, SLT, MutUntrackedOrigin, Engine=SEngine],
-    cs: TileTensor[.float32, SLT, ImmUntrackedOrigin, Engine=SEngine],
-    delta_in: TileTensor[.float32, SLT, MutUntrackedOrigin, Engine=SEngine],
-    states: TileTensor[.float32, SLT, MutUntrackedOrigin, Engine=SEngine],
-    cb_in: TileTensor[.float32, SLT, ImmUntrackedOrigin, Engine=SEngine],
+    D: TileTensor[kernel_dtype, D_LT, ImmUnsafeUntrackedOrigin, Engine=Engine],
+    y: TileTensor[kernel_dtype, y_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
+    info: TileTensor[.int32, SLT, MutUnsafeUntrackedOrigin, Engine=SEngine],
+    cs: TileTensor[.float32, SLT, ImmUnsafeUntrackedOrigin, Engine=SEngine],
+    delta_in: TileTensor[
+        .float32, SLT, MutUnsafeUntrackedOrigin, Engine=SEngine
+    ],
+    states: TileTensor[.float32, SLT, MutUnsafeUntrackedOrigin, Engine=SEngine],
+    cb_in: TileTensor[.float32, SLT, ImmUnsafeUntrackedOrigin, Engine=SEngine],
     x_fn: XFn,
     b_fn: BFn,
     c_fn: CFn,

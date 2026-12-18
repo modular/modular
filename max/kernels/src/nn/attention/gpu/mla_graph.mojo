@@ -877,26 +877,29 @@ def _fused_rope_rmsnorm_quantization_body[
         mut=True,
         out_rope_dtype,
         QRopeOutputLayoutType,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Engine=QRopeOutputEngine,
     ],
     q_rope: TileTensor[
-        dtype, QRopeLayoutType, ImmUntrackedOrigin, Engine=QRopeEngine
+        dtype, QRopeLayoutType, ImmUnsafeUntrackedOrigin, Engine=QRopeEngine
     ],
     input_row_offsets: TileTensor[
         .uint32,
         InputRowOffsetsLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputRowOffsetsEngine,
     ],
     freqs_cis: TileTensor[
         freq_dtype,
         FreqsCisLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=FreqsCisEngine,
     ],
     gamma: TileTensor[
-        gamma_dtype, GammaLayoutType, ImmUntrackedOrigin, Engine=GammaEngine
+        gamma_dtype,
+        GammaLayoutType,
+        ImmUnsafeUntrackedOrigin,
+        Engine=GammaEngine,
     ],
     k_cache: cache_t,
     epsilon: Float32,
@@ -926,11 +929,15 @@ def _fused_rope_rmsnorm_quantization_body[
 
     # Evidence asserts for TileTensor load/store Coord constraints.
     comptime assert (
-        TileTensor[freq_dtype, FreqsCisLayoutType, ImmUntrackedOrigin].flat_rank
+        TileTensor[
+            freq_dtype, FreqsCisLayoutType, ImmUnsafeUntrackedOrigin
+        ].flat_rank
         >= 2
     )
     comptime assert (
-        TileTensor[gamma_dtype, GammaLayoutType, ImmUntrackedOrigin].flat_rank
+        TileTensor[
+            gamma_dtype, GammaLayoutType, ImmUnsafeUntrackedOrigin
+        ].flat_rank
         >= 1
     )
 
@@ -1126,26 +1133,29 @@ def fused_rope_rmsnorm_quantization_kernel[
         mut=True,
         out_rope_dtype,
         QRopeOutputLayoutType,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Engine=QRopeOutputEngine,
     ],
     q_rope: TileTensor[
-        dtype, QRopeLayoutType, ImmUntrackedOrigin, Engine=QRopeEngine
+        dtype, QRopeLayoutType, ImmUnsafeUntrackedOrigin, Engine=QRopeEngine
     ],
     input_row_offsets: TileTensor[
         .uint32,
         InputRowOffsetsLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputRowOffsetsEngine,
     ],
     freqs_cis: TileTensor[
         freq_dtype,
         FreqsCisLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=FreqsCisEngine,
     ],
     gamma: TileTensor[
-        gamma_dtype, GammaLayoutType, ImmUntrackedOrigin, Engine=GammaEngine
+        gamma_dtype,
+        GammaLayoutType,
+        ImmUnsafeUntrackedOrigin,
+        Engine=GammaEngine,
     ],
     k_cache: cache_t,
     epsilon: Float32,
@@ -1280,26 +1290,29 @@ def _fused_rope_rmsnorm_quantization_cp_kernel[
         mut=True,
         out_rope_dtype,
         QRopeOutputLayoutType,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Engine=QRopeOutputEngine,
     ],
     q_rope: TileTensor[
-        dtype, QRopeLayoutType, ImmUntrackedOrigin, Engine=QRopeEngine
+        dtype, QRopeLayoutType, ImmUnsafeUntrackedOrigin, Engine=QRopeEngine
     ],
     input_row_offsets: TileTensor[
         .uint32,
         InputRowOffsetsLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputRowOffsetsEngine,
     ],
     freqs_cis: TileTensor[
         freq_dtype,
         FreqsCisLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=FreqsCisEngine,
     ],
     gamma: TileTensor[
-        gamma_dtype, GammaLayoutType, ImmUntrackedOrigin, Engine=GammaEngine
+        gamma_dtype,
+        GammaLayoutType,
+        ImmUnsafeUntrackedOrigin,
+        Engine=GammaEngine,
     ],
     k_cache: cache_t,
     epsilon: Float32,
@@ -1914,29 +1927,34 @@ def mla_absorb_q_rope_rmsnorm_kernel[
         mut=True,
         out_rope_dtype,
         QRopeOutputLayoutType,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Engine=QRopeOutputEngine,
     ],
     q_rope: TileTensor[
-        dtype, QRopeLayoutType, ImmUntrackedOrigin, Engine=QRopeEngine
+        dtype, QRopeLayoutType, ImmUnsafeUntrackedOrigin, Engine=QRopeEngine
     ],
     input_row_offsets: TileTensor[
         .uint32,
         InputRowOffsetsLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=InputRowOffsetsEngine,
     ],
     freqs_cis: TileTensor[
         freq_dtype,
         FreqsCisLayoutType,
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=FreqsCisEngine,
     ],
     gamma: TileTensor[
-        gamma_dtype, GammaLayoutType, ImmUntrackedOrigin, Engine=GammaEngine
+        gamma_dtype,
+        GammaLayoutType,
+        ImmUnsafeUntrackedOrigin,
+        Engine=GammaEngine,
     ],
-    q: TileTensor[dtype, QLayoutType, ImmUntrackedOrigin, Engine=QEngine],
-    w_uk: TileTensor[dtype, WLayoutType, ImmUntrackedOrigin, Engine=WEngine],
+    q: TileTensor[dtype, QLayoutType, ImmUnsafeUntrackedOrigin, Engine=QEngine],
+    w_uk: TileTensor[
+        dtype, WLayoutType, ImmUnsafeUntrackedOrigin, Engine=WEngine
+    ],
     k_cache: cache_t,
     epsilon: Float32,
     ssmax_log: SsmaxPtrType,

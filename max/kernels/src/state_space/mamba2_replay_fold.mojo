@@ -96,25 +96,25 @@ def mamba2_replay_fold_gpu[
     convolved_stride: Int32,
     ngroups: Int32,
     conv_pool: TileTensor[
-        conv_dtype, conv_pool_LT, MutUntrackedOrigin, Engine=Engine
+        conv_dtype, conv_pool_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     ssm_pool: TileTensor[
-        state_dtype, ssm_pool_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, ssm_pool_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_rows: TileTensor[
-        .uint32, conv_rows_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, conv_rows_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     ssm_rows: TileTensor[
-        .uint32, ssm_rows_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, ssm_rows_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     replay_bounds: TileTensor[
-        .int32, bounds_LT, ImmUntrackedOrigin, Engine=Engine
+        .int32, bounds_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     merged_offsets: TileTensor[
-        .uint32, offsets_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, offsets_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     verify_width: TileTensor[
-        .int64, width_LT, ImmUntrackedOrigin, Engine=Engine
+        .int64, width_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
 ):
     """GPU kernel: folds each request's accepted rows into every layer's state.

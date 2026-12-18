@@ -111,7 +111,7 @@ def _row_of_token[
     LT: TensorLayout, Engine: TensorEngine
 ](
     input_row_offsets: TileTensor[
-        .uint32, LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     batch_size: Int,
     flat_token_idx: Int,
@@ -212,25 +212,28 @@ def _gated_delta_conv1d_fwd_body[
     window_row_len: Int32,
     num_draft_tokens: Int32,
     qkv_input_ragged: TileTensor[
-        work_dtype, qkv_input_ragged_LT, ImmUntrackedOrigin, Engine=Engine
+        work_dtype, qkv_input_ragged_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_weight: TileTensor[
-        work_dtype, conv_weight_LT, ImmUntrackedOrigin, Engine=Engine
+        work_dtype, conv_weight_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_state: TileTensor[
-        state_dtype, conv_state_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, conv_state_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     slot_idx: TileTensor[
-        .uint32, slot_idx_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, slot_idx_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     input_row_offsets: TileTensor[
-        .uint32, input_row_offsets_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, input_row_offsets_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_output_ragged: TileTensor[
-        work_dtype, conv_output_ragged_LT, MutUntrackedOrigin, Engine=Engine
+        work_dtype,
+        conv_output_ragged_LT,
+        MutUnsafeUntrackedOrigin,
+        Engine=Engine,
     ],
     qkv_window: TileTensor[
-        work_dtype, qkv_window_LT, MutUntrackedOrigin, Engine=Engine
+        work_dtype, qkv_window_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     checkpoint_slots: Int32,
     checkpoint_rows: Optional[_U32Ptr],
@@ -679,25 +682,28 @@ def gated_delta_conv1d_fwd_gpu[
     window_row_len: Int32,
     num_draft_tokens: Int32,
     qkv_input_ragged: TileTensor[
-        work_dtype, qkv_input_ragged_LT, ImmUntrackedOrigin, Engine=Engine
+        work_dtype, qkv_input_ragged_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_weight: TileTensor[
-        work_dtype, conv_weight_LT, ImmUntrackedOrigin, Engine=Engine
+        work_dtype, conv_weight_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_state: TileTensor[
-        state_dtype, conv_state_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, conv_state_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     slot_idx: TileTensor[
-        .uint32, slot_idx_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, slot_idx_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     input_row_offsets: TileTensor[
-        .uint32, input_row_offsets_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, input_row_offsets_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_output_ragged: TileTensor[
-        work_dtype, conv_output_ragged_LT, MutUntrackedOrigin, Engine=Engine
+        work_dtype,
+        conv_output_ragged_LT,
+        MutUnsafeUntrackedOrigin,
+        Engine=Engine,
     ],
     qkv_window: TileTensor[
-        work_dtype, qkv_window_LT, MutUntrackedOrigin, Engine=Engine
+        work_dtype, qkv_window_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
 ):
     """Slot-indexed causal depthwise conv1d over a ragged batch.
@@ -784,25 +790,28 @@ def gated_delta_conv1d_fwd_checkpoint_gpu[
     window_row_len: Int32,
     num_draft_tokens: Int32,
     qkv_input_ragged: TileTensor[
-        work_dtype, qkv_input_ragged_LT, ImmUntrackedOrigin, Engine=Engine
+        work_dtype, qkv_input_ragged_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_weight: TileTensor[
-        work_dtype, conv_weight_LT, ImmUntrackedOrigin, Engine=Engine
+        work_dtype, conv_weight_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_state: TileTensor[
-        state_dtype, conv_state_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, conv_state_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     slot_idx: TileTensor[
-        .uint32, slot_idx_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, slot_idx_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     input_row_offsets: TileTensor[
-        .uint32, input_row_offsets_LT, ImmUntrackedOrigin, Engine=Engine
+        .uint32, input_row_offsets_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_output_ragged: TileTensor[
-        work_dtype, conv_output_ragged_LT, MutUntrackedOrigin, Engine=Engine
+        work_dtype,
+        conv_output_ragged_LT,
+        MutUnsafeUntrackedOrigin,
+        Engine=Engine,
     ],
     qkv_window: TileTensor[
-        work_dtype, qkv_window_LT, MutUntrackedOrigin, Engine=Engine
+        work_dtype, qkv_window_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     checkpoint_slots: Int32,
     checkpoint_rows: _U32Ptr,

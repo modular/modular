@@ -1368,8 +1368,8 @@ struct _SplitkKernel[
     var body: Self.Body
     var shape: DynamicCoord[.int64, Self.rank]
     var rows: _RowIndexer[Self.rank, Self.params.axis, Self.wide]
-    var partials: MutPointer[UInt8, MutUntrackedOrigin]
-    var counters: MutPointer[Int32, MutUntrackedOrigin]
+    var partials: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
+    var counters: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     var blocks_per_row: Int32
 
     @inline(.always)
@@ -1377,8 +1377,8 @@ struct _SplitkKernel[
         out self,
         body: Self.Body,
         shape: DynamicCoord[.int64, Self.rank],
-        partials: MutPointer[UInt8, MutUntrackedOrigin],
-        counters: MutPointer[Int32, MutUntrackedOrigin],
+        partials: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+        counters: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         blocks_per_row: Int32,
     ):
         self.body = body
@@ -1434,7 +1434,7 @@ struct _PointwiseSplitkKernel[
     var body: Self.Body
     var shape: DynamicCoord[.int64, Self.rank]
     var rows: _RowIndexer[Self.rank, Self.params.axis, Self.wide]
-    var partials: MutPointer[UInt8, MutUntrackedOrigin]
+    var partials: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
     var num_splits: Int32
     var phase: Int32
 
@@ -1443,7 +1443,7 @@ struct _PointwiseSplitkKernel[
         out self,
         body: Self.Body,
         shape: DynamicCoord[.int64, Self.rank],
-        partials: MutPointer[UInt8, MutUntrackedOrigin],
+        partials: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
         num_splits: Int32,
         phase: Int32,
     ):
@@ -1477,7 +1477,7 @@ struct _PointwiseSplitkKernel[
         with PDL():
             var ctx = Context[Self.params](
                 partials_base=self.partials,
-                counters_base=MutPointer[Int32, MutUntrackedOrigin](
+                counters_base=MutPointer[Int32, MutUnsafeUntrackedOrigin](
                     unsafe_from_address=1
                 ),
                 blocks_per_row=self.num_splits,
@@ -1842,7 +1842,7 @@ def _launch[
                 num_rows * (num_phases - 1) * num_splits * _SPLITK_STATE_BYTES
             )
             var partials_ptr = partials_buf.unsafe_ptr().unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ]()
 
             def dispatch_pointwise[
@@ -2100,10 +2100,10 @@ def _launch[
             ctx.enqueue_memset(counters_buf, Int32(0))
 
             var partials_ptr = partials_buf.unsafe_ptr().unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ]()
             var counters_ptr = counters_buf.unsafe_ptr().unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ]()
 
             def dispatch_splitk[

@@ -84,14 +84,14 @@ comptime SPARE_TILES = 2
 def publish_after_delay[
     num_experts: Int
 ](
-    row_offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    scales_offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    expert_ids: MutPointer[Int32, MutUntrackedOrigin],
-    sf_tensor: MutPointer[Float32, MutUntrackedOrigin],
-    src_row_offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    src_scales_offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    src_expert_ids: MutPointer[Int32, MutUntrackedOrigin],
-    src_sf_tensor: MutPointer[Float32, MutUntrackedOrigin],
+    row_offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    scales_offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    expert_ids: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    sf_tensor: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    src_row_offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    src_scales_offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    src_expert_ids: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    src_sf_tensor: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Releases dependents at once, then publishes the operands late."""
     launch_dependent_grids()
@@ -105,14 +105,14 @@ def publish_after_delay[
 
 
 def copy_back_to_front_after_wait(
-    out_src: MutPointer[Scalar[out_dtype], MutUntrackedOrigin],
-    out_dst: MutPointer[Scalar[out_dtype], MutUntrackedOrigin],
+    out_src: MutPointer[Scalar[out_dtype], MutUnsafeUntrackedOrigin],
+    out_dst: MutPointer[Scalar[out_dtype], MutUnsafeUntrackedOrigin],
     out_n: Int32,
-    scales_src: MutPointer[Scalar[scales_dtype], MutUntrackedOrigin],
-    scales_dst: MutPointer[Scalar[scales_dtype], MutUntrackedOrigin],
+    scales_src: MutPointer[Scalar[scales_dtype], MutUnsafeUntrackedOrigin],
+    scales_dst: MutPointer[Scalar[scales_dtype], MutUnsafeUntrackedOrigin],
     scales_n: Int32,
-    rs_src: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
-    rs_dst: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
+    rs_src: MutPointer[Scalar[DType.bfloat16], MutUnsafeUntrackedOrigin],
+    rs_dst: MutPointer[Scalar[DType.bfloat16], MutUnsafeUntrackedOrigin],
     rs_n: Int32,
 ):
     """A dependent grid: copies all three outputs, last element first.
@@ -600,7 +600,9 @@ def _globaltimer() -> UInt64:
     ]()
 
 
-def stamp_wait_gap(gaps: MutPointer[UInt64, MutUntrackedOrigin], slot: Int32):
+def stamp_wait_gap(
+    gaps: MutPointer[UInt64, MutUnsafeUntrackedOrigin], slot: Int32
+):
     """A one-thread dependent grid: times how long its own wait blocks.
 
     A single thread, so no other lane of its warp waits ahead of the first

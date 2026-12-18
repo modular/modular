@@ -38,7 +38,7 @@ struct SHMEMBuffer[dtype: DType](DevicePassable, Sized):
         dtype: The element data type of the buffer.
     """
 
-    var _data: MutPointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    var _data: MutPointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
     var _ctx: DeviceContext.Unknown
     var _size: Int
 
@@ -74,7 +74,7 @@ struct SHMEMBuffer[dtype: DType](DevicePassable, Sized):
     def __init__(
         out self,
         ctx: DeviceContext,
-        data: MutPointer[Scalar[Self.dtype], MutUntrackedOrigin],
+        data: MutPointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin],
         size: Int,
     ):
         self._data = data

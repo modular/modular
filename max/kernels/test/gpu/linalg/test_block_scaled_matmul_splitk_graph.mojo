@@ -102,7 +102,7 @@ def _run_split(
         TileTensor(
             c_dev.unsafe_ptr()
             .unsafe_mut_cast[True]()
-            .unsafe_origin_cast[MutUntrackedOrigin](),
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             row_major(M, Idx[N]),
         ),
         TileTensor(a_dev, row_major(M, Idx[K])),

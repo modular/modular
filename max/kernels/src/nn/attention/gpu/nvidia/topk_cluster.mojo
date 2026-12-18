@@ -1470,7 +1470,7 @@ def _ctopk_solo_select[
     out_base: Int,
     count: UInt32,
     K: UInt32,
-    smem: Pointer[UInt8, MutUntrackedOrigin, address_space=.shared],
+    smem: Pointer[UInt8, MutUnsafeUntrackedOrigin, address_space=.shared],
 ):
     """One CTA selects a row of at most `W` groups of live columns, in
     registers.
@@ -1750,7 +1750,7 @@ def _ctopk_solo_entry[
     out_base: Int,
     count: Int,
     K: Int,
-    smem: Pointer[UInt8, MutUntrackedOrigin, address_space=.shared],
+    smem: Pointer[UInt8, MutUnsafeUntrackedOrigin, address_space=.shared],
 ):
     """The single-CTA path's dispatch on payload width, kept out of line.
 

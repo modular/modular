@@ -189,7 +189,9 @@ def test_equal_seeds_share_noise(ctx: DeviceContext) raises:
 
 
 def _publish_seeds_late(
-    seeds: MutPointer[UInt64, MutUntrackedOrigin], rows: Int32, delay_us: Int32
+    seeds: MutPointer[UInt64, MutUnsafeUntrackedOrigin],
+    rows: Int32,
+    delay_us: Int32,
 ):
     """Releases the dependent grid, sleeps, then writes `seeds[row] = row`."""
     launch_dependent_grids()

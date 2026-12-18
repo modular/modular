@@ -73,7 +73,7 @@ trait TopkSink(TrivialRegisterPassable):
 struct PlainSink(TopkSink):
     """Writes the selected columns to one int32 buffer."""
 
-    var out_idxs: MutPointer[Int32, MutUntrackedOrigin]
+    var out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     """Flat `[rows, K]` output buffer."""
 
     @inline(.always)
@@ -83,7 +83,7 @@ struct PlainSink(TopkSink):
         Args:
             out_idxs: Flat `[rows, K]` output buffer.
         """
-        self.out_idxs = out_idxs.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.out_idxs = out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
     @inline(.always)
     def store(self, idx: Int, col: Int32):
@@ -134,7 +134,7 @@ struct RowBoundsPtr(RowBound):
     comptime Sink = PlainSink
     """Selections go to the output buffer unchanged."""
 
-    var bounds: ImmPointer[Int32, ImmUntrackedOrigin]
+    var bounds: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
     """Device pointer to one int32 bound per row."""
 
     @inline(.always)
@@ -144,7 +144,7 @@ struct RowBoundsPtr(RowBound):
         Args:
             bounds: Device pointer to one int32 bound per row.
         """
-        self.bounds = bounds.unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.bounds = bounds.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
 
     @inline(.always)
     def row(
@@ -1731,7 +1731,7 @@ struct _TagOut(_ResOut):
     comptime tagged = True
     comptime direct = False
 
-    var tags: ImmPointer[Int32, ImmUntrackedOrigin]
+    var tags: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
     """One int32 per score, at the score's offset."""
 
     @inline(.always)
@@ -1741,7 +1741,7 @@ struct _TagOut(_ResOut):
         Args:
             tags: One int32 per score, at the score's offset.
         """
-        self.tags = tags.unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.tags = tags.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
 
     @inline(.always)
     def load4(
@@ -1787,9 +1787,9 @@ struct _ScoredOut(_ResOut):
     comptime tagged = False
     comptime direct = True
 
-    var cols: MutPointer[Int32, MutUntrackedOrigin]
+    var cols: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     """Candidate columns."""
-    var scores: MutPointer[Float32, MutUntrackedOrigin]
+    var scores: MutPointer[Float32, MutUnsafeUntrackedOrigin]
     """Candidate scores, laid out as `cols`."""
     var col0: Int32
     """The first row column of the block's columns."""
@@ -1808,8 +1808,8 @@ struct _ScoredOut(_ResOut):
             scores: Candidate scores.
             col0: The first row column of the block's columns.
         """
-        self.cols = cols.unsafe_origin_cast[MutUntrackedOrigin]()
-        self.scores = scores.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.cols = cols.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+        self.scores = scores.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         self.col0 = Int32(col0)
 
     @inline(.always)
@@ -2007,7 +2007,7 @@ def _histsel_topk_impl[
     @__address_space(.shared)
     var hist_storage = Array[UInt32, _HSEL_BINS + 1](uninitialized=True)
     var hist = hist_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var sel_k = unsafe_stack_allocation[
         sel_cap,
@@ -2025,7 +2025,9 @@ def _histsel_topk_impl[
     var wcur = wcur_storage.unsafe_ptr()
     @__address_space(.shared)
     var wor_storage = Array[UInt64, 2 * _HSEL_WARPS + 2](uninitialized=True)
-    var wor = wor_storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var wor = wor_storage.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     var cand = external_memory[
         Int32,
         address_space=.shared,
@@ -3180,7 +3182,7 @@ def _histsel_resident_impl[
     @__address_space(.shared)
     var hist_storage = Array[UInt32, _HSEL_BINS + 1](uninitialized=True)
     var hist = hist_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     # Everything the rank needs is dead weight under the cheap contract, which
     # compacts straight from registers to the output and never packs a key.
@@ -3207,7 +3209,9 @@ def _histsel_resident_impl[
     var cur = cur_storage.unsafe_ptr()
     @__address_space(.shared)
     var wor_storage = Array[UInt64, wor_n](uninitialized=True)
-    var wor = wor_storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var wor = wor_storage.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     # The one-barrier block scan is taken wherever it measured faster, which is
     # every instantiation except the ordered per-bin digit -- there it loses to the
     # stdlib's, so that one keeps the stdlib scan and needs no scratch at all.
@@ -3228,12 +3232,12 @@ def _histsel_resident_impl[
     @__address_space(.shared)
     var dmap_storage = Array[UInt32, nbin_aux](uninitialized=True)
     var dmap = dmap_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     @__address_space(.shared)
     var banchor_storage = Array[UInt64, nbin_aux](uninitialized=True)
     var banchor = banchor_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     # Each warp's largest and smallest key, for the range digit.
     comptime rmm_n = 2 * (_HSEL_RES_BLOCK // WARP_SIZE) if range_digit else 1
@@ -4648,11 +4652,11 @@ def _hsplit_edge(count: Int, slices: Int, s: Int) -> Int:
 struct _SplitCandSink[in_dtype: DType](TopkSink):
     """Writes a slice's selections as row columns plus their scores."""
 
-    var cols: MutPointer[Int32, MutUntrackedOrigin]
+    var cols: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     """Candidate columns, `[rows * slices, K]`."""
-    var scores: MutPointer[Scalar[Self.in_dtype], MutUntrackedOrigin]
+    var scores: MutPointer[Scalar[Self.in_dtype], MutUnsafeUntrackedOrigin]
     """Candidate scores, laid out as `cols`."""
-    var src: ImmPointer[Scalar[Self.in_dtype], ImmUntrackedOrigin]
+    var src: ImmPointer[Scalar[Self.in_dtype], ImmUnsafeUntrackedOrigin]
     """The slice's first score."""
     var col0: Int32
     """The slice's first column."""
@@ -4673,9 +4677,9 @@ struct _SplitCandSink[in_dtype: DType](TopkSink):
             src: The slice's first score.
             col0: The slice's first column.
         """
-        self.cols = cols.unsafe_origin_cast[MutUntrackedOrigin]()
-        self.scores = scores.unsafe_origin_cast[MutUntrackedOrigin]()
-        self.src = src.unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.cols = cols.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+        self.scores = scores.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+        self.src = src.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         self.col0 = Int32(col0)
 
     @inline(.always)
@@ -4699,7 +4703,7 @@ struct _SplitCandSink[in_dtype: DType](TopkSink):
 struct _SplitMergeSink[Inner: TopkSink](TopkSink):
     """Maps a merge's candidate positions back to row columns."""
 
-    var cols: ImmPointer[Int32, ImmUntrackedOrigin]
+    var cols: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
     """The row's candidate columns."""
     var inner: Self.Inner
     """The row's output sink."""
@@ -4714,7 +4718,7 @@ struct _SplitMergeSink[Inner: TopkSink](TopkSink):
             cols: The row's candidate columns.
             inner: The row's output sink.
         """
-        self.cols = cols.unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.cols = cols.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         self.inner = inner
 
     @inline(.always)
@@ -5624,10 +5628,12 @@ def _persistent_topk_block_split[
                 if cs > 0:
                     topk_cluster_det(
                         ctx,
-                        rebind[ImmPointer[BFloat16, ImmUntrackedOrigin]](
+                        rebind[ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]](
                             in_scores
                         ),
-                        rebind[MutPointer[Int32, MutUntrackedOrigin]](out_idxs),
+                        rebind[MutPointer[Int32, MutUnsafeUntrackedOrigin]](
+                            out_idxs
+                        ),
                         N,
                         K,
                         total_seq_len,

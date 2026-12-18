@@ -64,7 +64,9 @@ def kernel_lds[
 
 # Assembly test kernels for different cache policies
 def cache_policy_kernel_always():
-    var dummy_ptr = MutPointer[Float32, MutUntrackedOrigin].unsafe_dangling()
+    var dummy_ptr = MutPointer[
+        Float32, MutUnsafeUntrackedOrigin
+    ].unsafe_dangling()
     var buffer = AMDBufferResource(dummy_ptr, 1024)
     var offset = Int32(thread_idx.x)  # Use dynamic offset to force offen mode
     var v = buffer.load[.float32, 4, cache_policy=CacheOperation.ALWAYS](offset)
@@ -72,7 +74,9 @@ def cache_policy_kernel_always():
 
 
 def cache_policy_kernel_streaming():
-    var dummy_ptr = MutPointer[Float32, MutUntrackedOrigin].unsafe_dangling()
+    var dummy_ptr = MutPointer[
+        Float32, MutUnsafeUntrackedOrigin
+    ].unsafe_dangling()
     var buffer = AMDBufferResource(dummy_ptr, 1024)
     var offset = Int32(thread_idx.x)  # Use dynamic offset to force offen mode
     var v = buffer.load[
@@ -82,7 +86,9 @@ def cache_policy_kernel_streaming():
 
 
 def cache_policy_kernel_global():
-    var dummy_ptr = MutPointer[Float32, MutUntrackedOrigin].unsafe_dangling()
+    var dummy_ptr = MutPointer[
+        Float32, MutUnsafeUntrackedOrigin
+    ].unsafe_dangling()
     var buffer = AMDBufferResource(dummy_ptr, 1024)
     var offset = Int32(thread_idx.x)  # Use dynamic offset to force offen mode
     var v = buffer.load[.float32, 4, cache_policy=CacheOperation.GLOBAL](offset)
@@ -90,7 +96,9 @@ def cache_policy_kernel_global():
 
 
 def cache_policy_kernel_volatile():
-    var dummy_ptr = MutPointer[Float32, MutUntrackedOrigin].unsafe_dangling()
+    var dummy_ptr = MutPointer[
+        Float32, MutUnsafeUntrackedOrigin
+    ].unsafe_dangling()
     var buffer = AMDBufferResource(dummy_ptr, 1024)
     var offset = Int32(thread_idx.x)  # Use dynamic offset to force offen mode
     var v = buffer.load[.float32, 4, cache_policy=CacheOperation.VOLATILE](

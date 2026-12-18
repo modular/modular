@@ -25,7 +25,7 @@ from std.testing import assert_equal, assert_false, assert_true
 from comm.lamport import lamport_arrive, lamport_arrive_is_relaxed
 from max.gpu.host.compile import _compile_code, get_gpu_target
 
-comptime Counter = MutPointer[Scalar[DType.uint32], MutUntrackedOrigin]
+comptime Counter = MutPointer[Scalar[DType.uint32], MutUnsafeUntrackedOrigin]
 
 
 def arrive_kernel[

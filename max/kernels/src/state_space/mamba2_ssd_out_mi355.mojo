@@ -86,14 +86,14 @@ comptime Acc = SIMD[DType.float32, 4]
 comptime F4 = SIMD[DType.float32, 4]
 
 comptime LPtr = Pointer[
-    _, MutUntrackedOrigin, address_space=AddressSpace.shared
+    _, MutUnsafeUntrackedOrigin, address_space=AddressSpace.shared
 ]
 comptime Lds = LPtr[UInt8]
 comptime GPtr = Pointer[
-    _, ImmUntrackedOrigin, address_space=AddressSpace.global
+    _, ImmUnsafeUntrackedOrigin, address_space=AddressSpace.global
 ]
 comptime GMutPtr = Pointer[
-    _, MutUntrackedOrigin, address_space=AddressSpace.global
+    _, MutUnsafeUntrackedOrigin, address_space=AddressSpace.global
 ]
 comptime LdsAtomic = Atomic[UInt32, scope="workgroup"]
 

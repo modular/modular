@@ -41,8 +41,8 @@ struct Element(Comparable, ImplicitlyCopyable):
 
 def spmv_csc_kernel(
     cscMatrix: DeviceCSCMatrix,
-    x: ImmPointer[Float32, ImmUntrackedOrigin],
-    y: MutPointer[Float32, MutUntrackedOrigin],
+    x: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    y: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     var col = block_idx.x * block_dim.x + thread_idx.x
     if col < Int(cscMatrix.numCols):

@@ -384,7 +384,9 @@ struct OwnedGPUStorage[
     """
 
     var _ptr: Pointer[
-        Scalar[Self.dtype], MutUntrackedOrigin, address_space=Self.address_space
+        Scalar[Self.dtype],
+        MutUnsafeUntrackedOrigin,
+        address_space=Self.address_space,
     ]
 
     # Inlined so the allocation lands in the caller's frame rather than this

@@ -31,7 +31,7 @@ def test_compile_function() raises:
     # CHECK: tid.x
 
     with DeviceContext() as ctx:
-        _ = ctx.compile_function[kernel[MutUntrackedOrigin]]()
+        _ = ctx.compile_function[kernel[MutUnsafeUntrackedOrigin]]()
 
 
 def main() raises:

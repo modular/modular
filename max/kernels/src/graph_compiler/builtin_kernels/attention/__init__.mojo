@@ -5311,7 +5311,7 @@ struct Struct_fused_qk_rope_ragged_paged[interleaved: Bool]:
         comptime assert type_of(kv_blocks).dtype == cache_dtype
         # Dummy position_ids - won't be used since has_position_ids=False
         var dummy_position_ids = TileTensor(
-            MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling(),
+            MutPointer[UInt32, MutUnsafeUntrackedOrigin].unsafe_dangling(),
             row_major(0, 0),
         )
         var kv_collection = generic_get_paged_cache[v_head_size=v_head_dim](
@@ -5533,7 +5533,7 @@ def _execute_mha_ragged_paged[
     context: DeviceContext,
     sink_weights: OptionalReg[
         TileTensor[
-            q_dtype, SinkLayoutType, ImmUntrackedOrigin, Engine=SinkEngine
+            q_dtype, SinkLayoutType, ImmUnsafeUntrackedOrigin, Engine=SinkEngine
         ]
     ] = None,
 ) raises:
@@ -5639,7 +5639,7 @@ def _mha_ragged_mixed_step_split[
     context: DeviceContext,
     sink_weights: OptionalReg[
         TileTensor[
-            q_dtype, SinkLayoutType, ImmUntrackedOrigin, Engine=SinkEngine
+            q_dtype, SinkLayoutType, ImmUnsafeUntrackedOrigin, Engine=SinkEngine
         ]
     ] = None,
 ) raises -> Bool:

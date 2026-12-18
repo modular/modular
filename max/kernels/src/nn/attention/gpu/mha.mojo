@@ -6343,7 +6343,9 @@ def mha_gpu_naive[
 
     # FIXME: Softmax reads and writes this buffer in place, but origin tracking
     # cannot express that each row is read before it is written.
-    var p_buffer_untracked = p_buffer.unsafe_origin_cast[MutUntrackedOrigin]()
+    var p_buffer_untracked = p_buffer.unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     def input_fn_device[
         _simd_width: Int

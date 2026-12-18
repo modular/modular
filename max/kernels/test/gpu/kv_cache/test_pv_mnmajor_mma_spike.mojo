@@ -249,7 +249,9 @@ def pv_mma_kernel[
 
     var p_smem = rebind[
         MutPointer[
-            Scalar[ab_type], address_space=.shared, UntrackedOrigin[mut=True]
+            Scalar[ab_type],
+            address_space=.shared,
+            UnsafeUntrackedOrigin[mut=True],
         ]
     ](
         external_memory[

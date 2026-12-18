@@ -24,8 +24,8 @@ from std.itertools import product
 
 
 def stencil_kernel(
-    in_ptr: ImmPointer[Float32, ImmUntrackedOrigin],
-    out_ptr: MutPointer[Float32, MutUntrackedOrigin],
+    in_ptr: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    out_ptr: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     n_dim: Int32,
     c0: Float32,
     c1: Float32,

@@ -35,7 +35,7 @@ def test_no_alloca_fill():
     # CHECK-NOT: alloca float, i64 16, align 4
     print(
         compile_info[
-            tile_tensor_kernel[output_origin=MutUntrackedOrigin],
+            tile_tensor_kernel[output_origin=MutUnsafeUntrackedOrigin],
             emission_kind=.llvm,
             target=get_gpu_target(),
         ]()

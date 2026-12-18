@@ -490,11 +490,13 @@ def _dispatch_ring_conv2d[
             return False
         # The kernels read the residual only under `has_residual`.
         var source_base = MutPointer[
-            Scalar[output_type], MutUntrackedOrigin
+            Scalar[output_type], MutUnsafeUntrackedOrigin
         ].unsafe_dangling()
         comptime if has_residual:
             if case .some(residual) = source_ptr:
-                source_base = residual.unsafe_origin_cast[MutUntrackedOrigin]()
+                source_base = residual.unsafe_origin_cast[
+                    MutUnsafeUntrackedOrigin
+                ]()
         comptime if arm == RING_FCRS:
             var output_view = output.reshape(row_major[1, 30, 30, 96]())
             launch_conv2d_fcrs_fprop[

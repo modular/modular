@@ -68,7 +68,7 @@ from state_space.mamba2_ssd_scan import (
 )
 from state_space.varlen_causal_conv1d import causal_conv1d_varlen_fwd_gpu
 
-comptime Bytes = MutPointer[UInt8, MutUntrackedOrigin]
+comptime Bytes = MutPointer[UInt8, MutUnsafeUntrackedOrigin]
 comptime NUM_ITERS = 12
 
 
@@ -78,7 +78,7 @@ def bytes_of[T: DType](buf: DeviceBuffer[T]) -> Bytes:
         buf.unsafe_ptr()
         .unsafe_bitcast[UInt8]()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 

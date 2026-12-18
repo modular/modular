@@ -75,9 +75,9 @@ from nn.normalization import _rms_norm_warp_tiling_subkernel
 comptime _BLOCK = 256
 """Threads per block."""
 
-comptime CheckpointTokens = ImmPointer[Int32, ImmUntrackedOrigin]
+comptime CheckpointTokens = ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
 """Device pointer to `[batch, slots]` int32 checkpoint offsets."""
-comptime CheckpointRows = ImmPointer[UInt32, ImmUntrackedOrigin]
+comptime CheckpointRows = ImmPointer[UInt32, ImmUnsafeUntrackedOrigin]
 """Device pointer to `[batch, slots]` uint32 checkpoint ring slots."""
 
 
@@ -159,10 +159,12 @@ def ring_checkpoints(
             op_name, ": checkpoint_tokens and checkpoint_rows must be dense"
         )
     return ConvRingCheckpoints(
-        tokens.as_imm().unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
+        tokens.as_imm()
+        .unsafe_ptr()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         rows.as_imm()
         .unsafe_ptr()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         .unsafe_offset(Int(layer_row) * batch_size * slots),
         slots,
     )

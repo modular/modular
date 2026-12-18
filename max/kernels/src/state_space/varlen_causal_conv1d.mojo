@@ -127,7 +127,7 @@ def _channel_weights[
     weight_engine: TensorEngine,
 ](
     weight: TileTensor[
-        weight_dtype, weight_LT, MutUntrackedOrigin, Engine=weight_engine
+        weight_dtype, weight_LT, MutUnsafeUntrackedOrigin, Engine=weight_engine
     ],
     d: Int,
 ) -> SIMD[weight_dtype, _TAP_LANES[WIDTH]]:
@@ -589,21 +589,28 @@ def _causal_conv1d_varlen_fwd_kernel[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     num_draft_tokens: Int32,
-    weight: TileTensor[dtype, weight_LT, MutUntrackedOrigin, Engine=Engine],
-    bias: TileTensor[dtype, bias_LT, MutUntrackedOrigin, Engine=Engine],
+    weight: TileTensor[
+        dtype, weight_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    bias: TileTensor[dtype, bias_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
     query_start_loc: TileTensor[
-        .int32, query_start_loc_LT, ImmUntrackedOrigin, Engine=Engine
+        .int32, query_start_loc_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     has_initial_state: TileTensor[
-        .bool, has_initial_state_LT, ImmUntrackedOrigin, Engine=Engine
+        .bool, has_initial_state_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     update_state: TileTensor[
-        .bool, update_state_LT, ImmUntrackedOrigin, Engine=Engine
+        .bool, update_state_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_states: TileTensor[
-        conv_states_dtype, conv_states_LT, MutUntrackedOrigin, Engine=Engine
+        conv_states_dtype,
+        conv_states_LT,
+        MutUnsafeUntrackedOrigin,
+        Engine=Engine,
     ],
-    output: TileTensor[dtype, output_LT, MutUntrackedOrigin, Engine=Engine],
+    output: TileTensor[
+        dtype, output_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
     x_fn: XFn,
     slot_fn: SlotFn,
 ):

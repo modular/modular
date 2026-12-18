@@ -55,7 +55,7 @@ def test_compile_function() raises:
 
     # CHECK: tid.x
 
-    dump_kernel[kernel[MutUntrackedOrigin], asm=True]()
+    dump_kernel[kernel[MutUnsafeUntrackedOrigin], asm=True]()
 
 
 def kernel_inlined_assembly():
@@ -124,7 +124,7 @@ def test_short_nvptx_ptr() raises:
     # CHECK-NEXT: add.s32
     # CHECK-NEXT: ld.global.b32
     # CHECK-NEXT: st.shared.b32
-    dump_kernel[do_some_shared_mem_op[ImmUntrackedOrigin], asm=True]()
+    dump_kernel[do_some_shared_mem_op[ImmUnsafeUntrackedOrigin], asm=True]()
 
 
 # CHECK-LABEL: test_exp2_compile
@@ -142,7 +142,7 @@ def test_exp2_compile() raises:
     # CHECK: "target-cpu"="sm_80" "target-features"="+ptx81,+sm_80" "tune-cpu"="sm_80"
     print(
         _compile_code[
-            exp_op[MutUntrackedOrigin],
+            exp_op[MutUnsafeUntrackedOrigin],
             target=A100,
             emission_kind=.llvm_opt,
         ]()
@@ -150,14 +150,14 @@ def test_exp2_compile() raises:
     # CHECK: fma.rn.f32
     print(
         _compile_code[
-            exp_op[MutUntrackedOrigin], target=A100, emission_kind=.asm
+            exp_op[MutUnsafeUntrackedOrigin], target=A100, emission_kind=.asm
         ]()
     )
 
     # CHECK: fma.rn.ftz.f32
     print(
         _compile_code[
-            exp_op[MutUntrackedOrigin],
+            exp_op[MutUnsafeUntrackedOrigin],
             target=A100,
             emission_kind=.asm,
             compile_options="target-abi=shortptr,denormal-fp-math-f32=preserve-sign",

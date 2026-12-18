@@ -24,8 +24,8 @@ from std.itertools import product
 
 
 def color_to_grayscale_kernel(
-    p_out: MutPointer[UInt8, MutUntrackedOrigin],
-    p_in: MutPointer[UInt8, MutUntrackedOrigin],
+    p_out: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    p_in: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
     width_dev: Int32,
     height_dev: Int32,
 ):

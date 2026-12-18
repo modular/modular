@@ -47,8 +47,8 @@ def warp_reduce(val: Float32) -> Float32:
 
 
 def warp_level_sum_reduction_kernel(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Warp-level sum reduction kernel.
 

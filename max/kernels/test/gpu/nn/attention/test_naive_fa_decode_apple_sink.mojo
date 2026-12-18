@@ -157,7 +157,7 @@ def _run_sink_closed_form[
     lookup_table.to_device()
     sink_managed.to_device()
     var kv_collection = PagedKVCacheCollection[
-        dtype, kv_params, page_size, scales_origin=MutUntrackedOrigin
+        dtype, kv_params, page_size, scales_origin=MutUnsafeUntrackedOrigin
     ](
         kv_block.device_tensor().as_unsafe_any_origin(),
         cache_lengths_managed.device_tensor(),

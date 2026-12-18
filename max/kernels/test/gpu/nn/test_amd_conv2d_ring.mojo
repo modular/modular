@@ -228,7 +228,7 @@ def run_case[
     flags_buf.enqueue_fill(Int32(0))
     # Untracked, so both closures can hold it at once.
     var flags = TileTensor(
-        flags_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        flags_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         row_major[1](),
     )
     var flags_host = ctx.enqueue_create_host_buffer[.int32](1)

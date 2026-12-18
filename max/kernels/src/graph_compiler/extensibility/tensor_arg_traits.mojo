@@ -369,10 +369,10 @@ trait TileTensorable(Tensor):
     projects the argument on every target it supports, or refine to it in the
     body with `conforms_to` when that varies by target.
 
-    The projection's origin is `UntrackedOrigin` because the backing memory
-    belongs to the graph executor: its liveness guarantee is invisible to the
-    origin system, and the generated argument has no call-site origin it could
-    name instead.
+    The projection's origin is `UnsafeUntrackedOrigin` because the backing
+    memory belongs to the graph executor: its liveness guarantee is invisible to
+    the origin system, and the generated argument has no call-site origin it
+    could name instead.
     """
 
     comptime LayoutType: TensorLayout
@@ -400,7 +400,7 @@ trait TileTensorable(Tensor):
     ) -> TileTensor[
         Self.dtype,
         LayoutType=Self.LayoutType,
-        origin=UntrackedOrigin[mut=Self.mut],
+        origin=UnsafeUntrackedOrigin[mut=Self.mut],
         Engine=Self.Engine,
     ]:
         """Projects the argument to a `TileTensor` over its storage.
@@ -433,7 +433,7 @@ trait TileTensorable(Tensor):
             mut=mut,
             dtype,
             LayoutType=Self.LayoutType,
-            origin=UntrackedOrigin[mut=mut],
+            origin=UnsafeUntrackedOrigin[mut=mut],
             Engine=Self.Engine,
         ],
     ):

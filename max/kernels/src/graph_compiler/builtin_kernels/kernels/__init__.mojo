@@ -1651,8 +1651,8 @@ def _rms_norm_heads[
 
     # FIXME: The generic tensor types lose the proof that these buffers are
     # disjoint, although every caller allocates separate source and output.
-    var src_untracked = src.unsafe_origin_cast[ImmUntrackedOrigin]()
-    var dst_untracked = dst.unsafe_origin_cast[MutUntrackedOrigin]()
+    var src_untracked = src.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+    var dst_untracked = dst.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
     @inline(.always)
     def input_fn[
@@ -2831,28 +2831,28 @@ struct Struct_moe_create_indices_packed:
                 routing.to_tile_tensor[.float32]()
                 .unsafe_ptr()
                 .unsafe_mut_cast[False]()
-                .unsafe_origin_cast[ImmUntrackedOrigin](),
+                .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
                 token_expert_order.to_tile_tensor[.uint32]()
                 .unsafe_ptr()
-                .unsafe_origin_cast[MutUntrackedOrigin](),
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                 expert_start_indices.to_tile_tensor[.uint32]()
                 .unsafe_ptr()
-                .unsafe_origin_cast[MutUntrackedOrigin](),
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                 restore_token_order.to_tile_tensor[.uint32]()
                 .unsafe_ptr()
-                .unsafe_origin_cast[MutUntrackedOrigin](),
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                 expert_ids.to_tile_tensor[.int32]()
                 .unsafe_ptr()
-                .unsafe_origin_cast[MutUntrackedOrigin](),
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                 expert_usage_stats.to_tile_tensor[.uint32]()
                 .unsafe_ptr()
-                .unsafe_origin_cast[MutUntrackedOrigin](),
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                 scales_offset.to_tile_tensor[.uint32]()
                 .unsafe_ptr()
-                .unsafe_origin_cast[MutUntrackedOrigin](),
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                 weights.to_tile_tensor[.float32]()
                 .unsafe_ptr()
-                .unsafe_origin_cast[MutUntrackedOrigin](),
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                 Int64(routing.shape()[0].value()),
                 Int64(expert_offset),
             ),
@@ -3383,7 +3383,7 @@ struct Struct_moe_sigmoid_gemv_group_limited_router_packed:
             context,
             packed.to_tile_tensor[weight_type]()
             .unsafe_ptr()
-            .unsafe_origin_cast[MutUntrackedOrigin](),
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         )
 
 
@@ -4589,7 +4589,7 @@ struct Struct_min_p_sampling:
                 TileTensor(
                     ptr=input_tile.unsafe_ptr()
                     .unsafe_mut_cast[True]()
-                    .unsafe_origin_cast[MutUntrackedOrigin](),
+                    .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                     layout=input_tile.layout,
                 ),
                 out_token_ids.to_tile_tensor(),
@@ -8316,10 +8316,10 @@ struct StateSpaceCopyRows:
 
         @__name("state_space_copy_rows")
         def copy_rows_kernel(
-            dst_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-            src_ptr: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-            dst_ids: ImmPointer[UInt32, ImmUntrackedOrigin],
-            src_ids: ImmPointer[UInt32, ImmUntrackedOrigin],
+            dst_ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+            src_ptr: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+            dst_ids: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+            src_ids: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
             count: Int64,
             width: Int64,
         ):

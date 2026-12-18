@@ -3002,7 +3002,9 @@ struct QuantizeDynamicScaledFloat8RowBounded:
             scale_ub,
             ctx,
             num_rows=Int(input.shape()[0].value()),
-            row_limit=Optional[Pointer[UInt32, ImmUntrackedOrigin]](row_limit),
+            row_limit=Optional[Pointer[UInt32, ImmUnsafeUntrackedOrigin]](
+                row_limit
+            ),
         )
 
 

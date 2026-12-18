@@ -36,7 +36,7 @@ def test_sendmsg() raises:
 
 def test_implicitarg_ptr() raises:
     var ir = _compile_code[
-        implicitarg_ptr_kernel[MutUntrackedOrigin],
+        implicitarg_ptr_kernel[MutUnsafeUntrackedOrigin],
         target=MI355X_TARGET,
         emission_kind=.llvm,
     ]().asm

@@ -100,7 +100,7 @@ comptime _DynamicLayout[rank: Int] = Layout[
     stride_types=TypeList.Splat[Trait=CoordLike, count=rank, T=Int](),
 ]
 comptime _DynamicTile[dtype: DType, rank: Int] = TileTensor[
-    dtype, _DynamicLayout[rank], MutUntrackedOrigin
+    dtype, _DynamicLayout[rank], MutUnsafeUntrackedOrigin
 ]
 """A row-major tensor whose shape is known only at run time."""
 comptime MutByteBuffer = _DynamicTile[.int8, 1]
@@ -115,7 +115,7 @@ def _dynamic_tile[
     """Returns the row-major tensor of `shape` at `ptr`."""
     comptime LayoutType = _DynamicLayout[rank]
     return {
-        ptr.unsafe_origin_cast[MutUntrackedOrigin](),
+        ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         LayoutType(
             _index_list_to_static_coord[LayoutType._shape_types](shape),
             _index_list_to_static_coord[LayoutType._stride_types](
@@ -340,7 +340,9 @@ struct OwnedTensor[
     def shape_only() -> Bool:
         return Self.kind == DeviceGraphInputKind.shape_only
 
-    def unsafe_ptr(self) -> Pointer[Scalar[Self.dtype], MutUntrackedOrigin]:
+    def unsafe_ptr(
+        self,
+    ) -> Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]:
         """Returns the view's raw device data pointer.
 
         Returns:
@@ -572,7 +574,7 @@ def unpack_buffer_ref(
     var size: UInt64 = 0
     var data_ptr = external_call[
         "MGP_RT_GetDataFromBuffer",
-        OpaquePointer[MutUntrackedOrigin],
+        OpaquePointer[MutUnsafeUntrackedOrigin],
     ](value, Pointer(to=size))
     var shape = IndexList[1](Int(size))
     var view = _dynamic_tile(data_ptr.unsafe_bitcast[Int8](), shape)
@@ -597,7 +599,7 @@ def unpack_tensor[
     var shapes = IndexList[buffer_rank]()
     var buffer_ptr = external_call[
         "MGP_RT_GetShapeAndDataFromTensor",
-        OpaquePointer[MutUntrackedOrigin],
+        OpaquePointer[MutUnsafeUntrackedOrigin],
     ](Pointer(to=shapes.data), value)
 
     comptime if tensor_rank == 0:
@@ -686,7 +688,7 @@ def mgp_device_graph_stable_tensor[
     """
     var ptr = (
         addr.ptr.unsafe_bitcast[Scalar[dtype]]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .unsafe_mut_cast[True]()
     )
     comptime if spec_rank == 0:
@@ -783,7 +785,8 @@ def mgp_empty_buffer() -> OwnedByteBuffer:
         A zero-byte buffer with a dangling data pointer.
     """
     var view = _dynamic_tile(
-        Pointer[Int8, MutUntrackedOrigin].unsafe_dangling(), IndexList[1](0)
+        Pointer[Int8, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        IndexList[1](0),
     )
     return OwnedByteBuffer(view, AnyAsyncValueRef())
 
@@ -1327,13 +1330,13 @@ struct _StateContextCpp:
     pass
 
 
-# Typed C pointer to the C++ state context. The default `UntrackedOrigin` marks
-# the pointee as living outside the Mojo program (its lifetime is managed by the
-# C++ runtime), mirroring `_DeviceContextPtr`.
+# Typed C pointer to the C++ state context. The default `UnsafeUntrackedOrigin`
+# marks the pointee as living outside the Mojo program (its lifetime is managed
+# by the C++ runtime), mirroring `_DeviceContextPtr`.
 comptime _StateContextPtr[
     mut: Bool,
     //,
-    origin: Origin[mut=mut] = UntrackedOrigin[mut=mut],
+    origin: Origin[mut=mut] = UnsafeUntrackedOrigin[mut=mut],
 ] = Optional[Pointer[_StateContextCpp, origin]]
 
 # `StateContextRef` is the pointer representation passed across the FFI boundary;
@@ -1400,7 +1403,7 @@ struct StateContext(ImplicitlyCopyable, RegisterPassable):
             of this reference.
         """
         var buffer_size: UInt64 = 0
-        var buffer_data = Optional[OpaquePointer[MutUntrackedOrigin]]()
+        var buffer_data = Optional[OpaquePointer[MutUnsafeUntrackedOrigin]]()
 
         var async_value = external_call[
             "MGP_RT_GetCachedBuffer", _AsyncValuePtr[mut=True]
@@ -1421,7 +1424,7 @@ struct StateContext(ImplicitlyCopyable, RegisterPassable):
     @inline(.always)
     def get_device_graph_cache(
         self,
-    ) -> ref[MutUntrackedOrigin] DeviceGraphCache:
+    ) -> ref[MutUnsafeUntrackedOrigin] DeviceGraphCache:
         """Returns the device graph cache, creating it on first use.
 
         Unlike the state slots, the cache is not indexed: there is a single
@@ -1435,7 +1438,7 @@ struct StateContext(ImplicitlyCopyable, RegisterPassable):
         # Allocating and initializing in one step keeps creation indivisible, so
         # the state context can never publish storage that is not yet a usable
         # `DeviceGraphCache`.
-        def create() -> Pointer[DeviceGraphCache, MutUntrackedOrigin]:
+        def create() -> Pointer[DeviceGraphCache, MutUnsafeUntrackedOrigin]:
             # Leaked because the state context takes over ownership; `destroy`
             # below pairs the pointer back up with this layout to release it.
             var cache = OwnedPointer(DeviceGraphCache())
@@ -1443,12 +1446,12 @@ struct StateContext(ImplicitlyCopyable, RegisterPassable):
 
         # The corresponding desructor function. Convert the raw pointer back to
         # an OwnedPointer for destruction.
-        def destroy(cache: Pointer[DeviceGraphCache, MutUntrackedOrigin]):
+        def destroy(cache: Pointer[DeviceGraphCache, MutUnsafeUntrackedOrigin]):
             _ = OwnedPointer(unsafe_from_raw_pointer=cache)
 
         return external_call[
             "MGP_RT_GetOrCreateDeviceGraphCache",
-            Pointer[DeviceGraphCache, MutUntrackedOrigin],
+            Pointer[DeviceGraphCache, MutUnsafeUntrackedOrigin],
         ](self._handle, create, destroy)[]
 
 
@@ -1507,7 +1510,7 @@ def mogg_async_unpack[
     Returns the value stored in the AnyAsyncValueRef.
     """
     var ptr = external_call[
-        "MGP_RT_GetValueFromAsync", OpaquePointer[MutUntrackedOrigin]
+        "MGP_RT_GetValueFromAsync", OpaquePointer[MutUnsafeUntrackedOrigin]
     ](async_ref.get_handle()).unsafe_bitcast[T]()
 
     return ptr[]
@@ -1605,12 +1608,12 @@ def mogg_async_pack_value(
     comptime Type = type_of(data)
 
     @inline(.nodebug)
-    def erased_destructor(ptr: Pointer[UInt8, MutUntrackedOrigin]):
+    def erased_destructor(ptr: Pointer[UInt8, MutUnsafeUntrackedOrigin]):
         ptr.unsafe_bitcast[Type]().unsafe_deinit_pointee()
 
     var dst_ptr = external_call[
         "MGP_RT_MojoValueAllocateBuffer",
-        Pointer[UInt8, MutUntrackedOrigin],
+        Pointer[UInt8, MutUnsafeUntrackedOrigin],
     ](size_of[Type](), align_of[Type]())
 
     dst_ptr.unsafe_bitcast[Type]().unsafe_write(data^)
@@ -1669,7 +1672,7 @@ def mogg_tensor_init[
 ) -> TileTensor[
     dtype,
     LayoutType,
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
 ]:
     """Returns the tensor of `dtype` elements at `ptr` with `layout`.
 
@@ -1684,9 +1687,9 @@ def mogg_tensor_init[
     Returns:
         The tensor.
     """
-    return TileTensor[dtype, LayoutType, MutUntrackedOrigin](
+    return TileTensor[dtype, LayoutType, MutUnsafeUntrackedOrigin](
         ptr=ptr.unsafe_bitcast[Scalar[dtype]]().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ](),
         layout=layout,
     )
@@ -1704,7 +1707,7 @@ def _mogg_view[
 ) -> TileTensor[
     dtype,
     Layout[shape_types=shape_types, stride_types=stride_types],
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
 ]:
     """Returns a view of `ptr` with the given layout types. Static dims keep
     their compile-time values, and dynamic dims come from `shape` and
@@ -1712,8 +1715,8 @@ def _mogg_view[
     comptime ViewLayout = Layout[
         shape_types=shape_types, stride_types=stride_types
     ]
-    return TileTensor[dtype, ViewLayout, MutUntrackedOrigin](
-        ptr=ptr.unsafe_origin_cast[MutUntrackedOrigin](),
+    return TileTensor[dtype, ViewLayout, MutUnsafeUntrackedOrigin](
+        ptr=ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         layout=ViewLayout(
             _index_list_to_static_coord[shape_types](shape),
             _index_list_to_static_coord[stride_types](strides),
@@ -2912,7 +2915,7 @@ def mogg_tensor_create_slice[
             static_steps.Ts,
         ],
     ],
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
 ]:
     """Backing primitive for `mogg.tensor.create.slice`: a zero-copy strided
     view of `input`, offset and re-strided per `starts`/`stops`/`steps`.
@@ -3004,7 +3007,7 @@ def mogg_tensor_create_broadcast[
             InputLayout._stride_types,
         ](),
     ],
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
 ]:
     """Backing primitive for `mogg.tensor.create.broadcast`: a zero-copy
     reindexed view of `input` that replicates it (numpy broadcasting
@@ -3100,7 +3103,7 @@ def mogg_tensor_create_collapse[
             out_rank, groups, InputLayout._stride_types
         ](),
     ],
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
 ]:
     """Backing primitive for `mogg.tensor.create.collapse`: a zero-copy view
     of `input` whose dim `g` merges `groups[g]` consecutive dims of `input`.
@@ -3175,7 +3178,7 @@ def mogg_tensor_create_reshape[
 ) -> TileTensor[
     dtype,
     _RowMajorCoordTileLayout[output_static_shape],
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
 ]:
     """Backing primitive for `mogg.tensor.create.reshape`: a zero-copy view
     of `input` reinterpreted under `output_shape` -- valid only because
@@ -3271,7 +3274,7 @@ def mogg_tensor_create_transpose[
         static_permutations,
         InputLayout._stride_types,
     ],
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
 ]:
     """Backing primitive for `mogg.tensor.create.transpose`: a zero-copy
     reindexed view of `input` that reorders its dimensions -- the view's
@@ -3335,7 +3338,7 @@ def mogg_tensor_create_transpose[
         static_permutations,
         InputLayout._stride_types,
     ],
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
 ]:
     """Backing primitive for a `mogg.tensor.create.transpose` whose
     permutation is fully known at compile time, so it takes no `permutations`
@@ -3465,7 +3468,7 @@ comptime _DeviceTile[
 ] = TileTensor[
     dtype,
     LayoutType,
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     Engine=DeviceTensorEngine[LayoutType, DeviceGlobalAddressSpace],
     address_space=address_space,
 ]

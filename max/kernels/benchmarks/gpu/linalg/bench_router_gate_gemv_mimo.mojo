@@ -89,13 +89,13 @@ comptime MINIMAX_N = 128
 comptime MINIMAX_K = 6144
 
 
-def marker(x: MutPointer[Scalar[DType.float32], MutUntrackedOrigin]):
+def marker(x: MutPointer[Scalar[DType.float32], MutUnsafeUntrackedOrigin]):
     x.unsafe_store(0, Float32(0))
 
 
 def copy_f32(
-    src: MutPointer[Scalar[DType.float32], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[DType.float32], MutUntrackedOrigin],
+    src: MutPointer[Scalar[DType.float32], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[DType.float32], MutUnsafeUntrackedOrigin],
     n: Int32,
 ):
     var i = (block_idx.x * block_dim.x + thread_idx.x) * 4

@@ -974,7 +974,7 @@ def test_linear_idx_type_small_static_layout() raises:
     comptime TensorType = TileTensor[
         .float32,
         RowMajorLayout[ComptimeInt[4], ComptimeInt[4]],
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ]
     comptime assert TensorType.linear_idx_type == .int32
 
@@ -982,7 +982,7 @@ def test_linear_idx_type_small_static_layout() raises:
 def test_linear_idx_type_dynamic_layout_generic() raises:
     """Dynamic layouts in GENERIC address space use int64."""
     comptime TensorType = TileTensor[
-        .float32, RowMajorLayout[Int, ComptimeInt[4]], MutUntrackedOrigin
+        .float32, RowMajorLayout[Int, ComptimeInt[4]], MutUnsafeUntrackedOrigin
     ]
     # Not all dims known -> falls through to address_space check -> GENERIC -> int64
     comptime assert TensorType.linear_idx_type == .int64
@@ -993,7 +993,7 @@ def test_linear_idx_type_shared_address_space() raises:
     comptime TensorType = TileTensor[
         .float32,
         RowMajorLayout[ComptimeInt[4], ComptimeInt[4]],
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.shared,
     ]
     comptime assert TensorType.linear_idx_type == .int32

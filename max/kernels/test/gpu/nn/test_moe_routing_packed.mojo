@@ -86,7 +86,7 @@ def out[T: DType](b: DeviceBuffer[T]) -> Out[T]:
     return (
         b.unsafe_ptr()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 
@@ -136,7 +136,7 @@ def indices_mismatches[
         PackedIndicesArgs(
             routing.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             out(order),
             out(start),
             out(restore),

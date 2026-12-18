@@ -1294,7 +1294,7 @@ struct ManagedTensorSlice[
 
     # `trait DevicePassable` implementation
     comptime device_type: AnyType = TileTensor[
-        Self.dtype, Self.RuntimeLayout, MutUntrackedOrigin
+        Self.dtype, Self.RuntimeLayout, MutUnsafeUntrackedOrigin
     ]
 
     def _to_device_type(
@@ -1334,7 +1334,7 @@ struct ManagedTensorSlice[
         stride_types=Self.static_spec.static_layout._stride_types,
     ]
 
-    var _ptr: Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    var _ptr: Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
     var _runtime_layout: Self.RuntimeLayout
     var in_fusion: Self.InFusion
     var out_fusion: Self.OutFusion
@@ -1413,7 +1413,7 @@ struct ManagedTensorSlice[
         instances, but instead use the ones provided by the MAX inference
         engine.
         """
-        self._ptr = ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+        self._ptr = ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         self._runtime_layout = Self._make_runtime_layout(
             shape, shape.get_row_major_strides()
         )
@@ -1433,7 +1433,7 @@ struct ManagedTensorSlice[
         instances, but instead use the ones provided by the MAX inference
         engine.
         """
-        self._ptr = ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+        self._ptr = ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         self._runtime_layout = Self._make_runtime_layout(shape, strides)
         self.in_fusion = Self._sentinel_in_fusion()
         self.out_fusion = Self._sentinel_out_fusion()
@@ -1454,7 +1454,7 @@ struct ManagedTensorSlice[
         instances, but instead use the ones provided by the MAX inference
         engine.
         """
-        self._ptr = ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+        self._ptr = ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         self._runtime_layout = Self.RuntimeLayout(shape, strides)
         self.in_fusion = Self._sentinel_in_fusion()
         self.out_fusion = Self._sentinel_out_fusion()
@@ -2091,7 +2091,7 @@ struct ManagedTensorSlice[
         new_runtime_shape: IndexList[new_layout.rank],
         new_runtime_strides: IndexList[new_layout.rank],
         offset_ptr: Optional[
-            Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+            Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
         ] = None,
         out result: ManagedTensorSlice[
             rank=new_layout.rank,
@@ -2235,12 +2235,12 @@ struct ManagedTensorSlice[
         self,
         out result: TileTensor[
             Self.dtype,
-            origin=MutUntrackedOrigin,
+            origin=MutUnsafeUntrackedOrigin,
             LayoutType=Self.RuntimeLayout,
         ],
     ):
         return {
-            self.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            self.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             self._runtime_layout,
         }
 
@@ -2344,7 +2344,7 @@ struct VariadicTensors[
     def __init__(
         out self,
         ptrs: StaticTuple[
-            Pointer[Scalar[Self.dtype], MutUntrackedOrigin], Self.size
+            Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin], Self.size
         ],
         shapes: StaticTuple[IndexList[Self.rank], Self.size],
     ):
@@ -2449,7 +2449,7 @@ struct _FusedInputVariadicTensors[
     def __init__(
         out self,
         ptrs: StaticTuple[
-            Pointer[Scalar[Self.dtype], origin=MutUntrackedOrigin],
+            Pointer[Scalar[Self.dtype], origin=MutUnsafeUntrackedOrigin],
             Self.size,
         ],
         shapes: StaticTuple[IndexList[Self.rank], Self.size],
@@ -2538,7 +2538,7 @@ struct _FusedOutputVariadicTensors[
     def __init__(
         out self,
         ptrs: StaticTuple[
-            Pointer[Scalar[Self.dtype], origin=MutUntrackedOrigin],
+            Pointer[Scalar[Self.dtype], origin=MutUnsafeUntrackedOrigin],
             Self.size,
         ],
         shapes: StaticTuple[IndexList[Self.rank], Self.size],

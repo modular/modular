@@ -62,16 +62,16 @@ comptime SENTINEL = Scalar[out_type](7777.0)
 
 
 def publish_late(
-    a_dst: MutPointer[Scalar[in_type], MutUntrackedOrigin],
-    a_src: MutPointer[Scalar[in_type], MutUntrackedOrigin],
+    a_dst: MutPointer[Scalar[in_type], MutUnsafeUntrackedOrigin],
+    a_src: MutPointer[Scalar[in_type], MutUnsafeUntrackedOrigin],
     a_len_i: Int32,
-    scales_dst: MutPointer[Float32, MutUntrackedOrigin],
-    scales_src: MutPointer[Float32, MutUntrackedOrigin],
+    scales_dst: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    scales_src: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     scales_len_i: Int32,
-    offsets_dst: MutPointer[UInt32, MutUntrackedOrigin],
-    offsets_src: MutPointer[UInt32, MutUntrackedOrigin],
-    ids_dst: MutPointer[Int32, MutUntrackedOrigin],
-    ids_src: MutPointer[Int32, MutUntrackedOrigin],
+    offsets_dst: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    offsets_src: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    ids_dst: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    ids_src: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     num_groups_i: Int32,
 ):
     """Releases dependents at once, then publishes the operands late."""
@@ -90,7 +90,7 @@ def publish_late(
         ids_dst[i] = ids_src[i]
 
 
-def stamp_around_wait(times: MutPointer[UInt64, MutUntrackedOrigin]):
+def stamp_around_wait(times: MutPointer[UInt64, MutUnsafeUntrackedOrigin]):
     """Records the device clock before and after this grid's own wait."""
     var before = global_perf_counter_ns()
     wait_on_dependent_grids()

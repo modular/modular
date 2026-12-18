@@ -46,7 +46,7 @@ from std.utils.numerics import get_accum_type
 comptime _ARegTile[dtype: DType, num_frags: Int, frag_size: Int] = TileTensor[
     dtype,
     type_of(row_major[num_frags, frag_size]()),
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     address_space=.local,
 ]
 

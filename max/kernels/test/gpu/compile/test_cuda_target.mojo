@@ -145,14 +145,16 @@ def _verify_erf_elementwise(asm: StringSpan) raises:
 
 def test_erf_elementwise_sm80() raises:
     var asm = _compile_code[
-        erf_elementwise[MutUntrackedOrigin], target=get_gpu_target["sm_80"]()
+        erf_elementwise[MutUnsafeUntrackedOrigin],
+        target=get_gpu_target["sm_80"](),
     ]().asm
     _verify_erf_elementwise(asm)
 
 
 def test_erf_elementwise_sm90() raises:
     var asm = _compile_code[
-        erf_elementwise[MutUntrackedOrigin], target=get_gpu_target["sm_90"]()
+        erf_elementwise[MutUnsafeUntrackedOrigin],
+        target=get_gpu_target["sm_90"](),
     ]().asm
     _verify_erf_elementwise(asm)
 
@@ -183,14 +185,14 @@ def _verify_erf_kernel(asm: StringSpan) raises -> None:
 
 def test_erf_kernel_sm80() raises:
     var asm = _compile_code[
-        erf_kernel[MutUntrackedOrigin], target=get_gpu_target["sm_80"]()
+        erf_kernel[MutUnsafeUntrackedOrigin], target=get_gpu_target["sm_80"]()
     ]().asm
     _verify_erf_kernel(asm)
 
 
 def test_erf_kernel_sm90() raises:
     var asm = _compile_code[
-        erf_kernel[MutUntrackedOrigin], target=get_gpu_target["sm_90"]()
+        erf_kernel[MutUnsafeUntrackedOrigin], target=get_gpu_target["sm_90"]()
     ]().asm
     _verify_erf_kernel(asm)
 
@@ -201,7 +203,7 @@ def test_erf_kernel_sm90() raises:
 
 
 def test_shared_stack_allocation() -> (
-    MutPointer[Int8, MutUntrackedOrigin, address_space=.shared]
+    MutPointer[Int8, MutUnsafeUntrackedOrigin, address_space=.shared]
 ):
     return unsafe_stack_allocation[999, DType.int8, 8, address_space=.shared]()
 
@@ -359,7 +361,11 @@ def _verify_gemm(asm: StringSpan) raises:
 
 def test_gemm_sm80() raises:
     var asm = _compile_code[
-        gemm[MutUntrackedOrigin, ImmUntrackedOrigin, ImmUntrackedOrigin],
+        gemm[
+            MutUnsafeUntrackedOrigin,
+            ImmUnsafeUntrackedOrigin,
+            ImmUnsafeUntrackedOrigin,
+        ],
         target=get_gpu_target["sm_80"](),
     ]().asm
     _verify_gemm(asm)
@@ -367,7 +373,11 @@ def test_gemm_sm80() raises:
 
 def test_gemm_sm90() raises:
     var asm = _compile_code[
-        gemm[MutUntrackedOrigin, ImmUntrackedOrigin, ImmUntrackedOrigin],
+        gemm[
+            MutUnsafeUntrackedOrigin,
+            ImmUnsafeUntrackedOrigin,
+            ImmUnsafeUntrackedOrigin,
+        ],
         target=get_gpu_target["sm_90"](),
     ]().asm
     _verify_gemm(asm)

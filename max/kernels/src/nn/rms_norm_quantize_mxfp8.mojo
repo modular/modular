@@ -121,13 +121,13 @@ def _rms_norm_quantize_mxfp8_kernel[
     cols: Int,
     weight_offset: Float32,
 ](
-    x0: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    x1: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    gamma: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    out0: MutPointer[Scalar[_OUT_DTYPE], MutUntrackedOrigin],
-    out1: MutPointer[Scalar[_OUT_DTYPE], MutUntrackedOrigin],
+    x0: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    x1: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    gamma: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    out0: MutPointer[Scalar[_OUT_DTYPE], MutUnsafeUntrackedOrigin],
+    out1: MutPointer[Scalar[_OUT_DTYPE], MutUnsafeUntrackedOrigin],
     scales0: TileTensor[MXFP8_SF_DTYPE, scales_layout, MutAnyOrigin],
-    scales1: MutPointer[Scalar[MXFP8_SF_DTYPE], MutUntrackedOrigin],
+    scales1: MutPointer[Scalar[MXFP8_SF_DTYPE], MutUnsafeUntrackedOrigin],
     epsilon: Float32,
     rows: Int32,
 ):
@@ -162,7 +162,7 @@ def _rms_norm_quantize_mxfp8_kernel[
     var out = out1 if second else out0
     var scale_ptr = (
         scales1 if second else scales0.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
     )
     var red = stack_allocation[
@@ -342,9 +342,9 @@ def _launch[
     gamma: TileTensor[_IN_DTYPE, address_space=.generic, ...],
     epsilon: Float32,
     ctx: DeviceContext,
-    x1: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    out1: MutPointer[Scalar[_OUT_DTYPE], MutUntrackedOrigin],
-    scales1: MutPointer[Scalar[MXFP8_SF_DTYPE], MutUntrackedOrigin],
+    x1: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    out1: MutPointer[Scalar[_OUT_DTYPE], MutUnsafeUntrackedOrigin],
+    scales1: MutPointer[Scalar[MXFP8_SF_DTYPE], MutUnsafeUntrackedOrigin],
 ) raises:
     comptime assert gamma.flat_rank == 1, "gamma is [cols]"
     comptime assert x0.flat_rank == 2 and out0.flat_rank == 2
@@ -376,10 +376,12 @@ def _launch[
         scales0.LayoutType, cols=cols, weight_offset=weight_offset
     ]
     ctx.enqueue_function[kernel](
-        x0.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        x0.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         x1,
-        gamma.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        out0.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        gamma.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        out0.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         out1,
         scales0.as_unsafe_any_origin(),
         scales1,
@@ -432,9 +434,9 @@ def rms_norm_quantize_mxfp8[
         gamma,
         epsilon,
         ctx,
-        x.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        scales.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        x.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        output.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        scales.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
     )
 
 
@@ -494,7 +496,7 @@ def rms_norm_quantize_mxfp8_dual[
         gamma,
         epsilon,
         ctx,
-        x1.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        output1.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        scales1.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        x1.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        output1.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        scales1.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
     )
