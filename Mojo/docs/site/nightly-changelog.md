@@ -56,6 +56,11 @@ This version is still a work in progress.
 
 ## Library changes
 
+- `PrefetchRW`, `PrefetchLocality` and `PrefetchCache` in `std.sys` are now
+  `enum`s and conform to `Equatable` and `Hashable`. Their `value` field and
+  integer constructor are gone, so build them from their cases, such as
+  `PrefetchLocality.high`, or through the `PrefetchOptions` methods.
+
 - `Span.as_ref()` is deprecated. Use `Span.unsafe_ptr()`, which returns the
   same pointer.
 
