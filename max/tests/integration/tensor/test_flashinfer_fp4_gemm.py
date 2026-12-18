@@ -73,6 +73,7 @@ def test_flashinfer_fp4_gemm_custom_op() -> None:
     M, N, K = 128, 256, 512
     accelerator = Accelerator()
 
+    torch.manual_seed(42)
     mat1_bf16 = torch.randn(M, K, dtype=torch.bfloat16, device="cuda")
     mat2_bf16 = torch.randn(N, K, dtype=torch.bfloat16, device="cuda")
 
