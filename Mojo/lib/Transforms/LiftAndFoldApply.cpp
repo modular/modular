@@ -104,6 +104,12 @@ static void liftAndFoldApply(Region *body, ImplicitLocOpBuilder &b,
             WalkResult::skip()};
   });
 
+  // Like `cond`, a chain evaluates an operand only when the earlier ones do not
+  // decide it.
+  replacer.addReplacement([](PropositionChainAttr chain) {
+    return std::make_pair(chain, WalkResult::skip());
+  });
+
   replacer.addReplacement([&](ParamOperatorAttr op)
                               -> std::pair<Attribute, WalkResult> {
     // Expressions cannot be hoisted out of a condition because it only

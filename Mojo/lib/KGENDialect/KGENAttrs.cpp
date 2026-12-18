@@ -89,12 +89,12 @@ void KGENDialect::registerAttributes() {
   // constant their fields can repeat a shared subvalue, so reprinting one can
   // grow exponentially with nesting.
   registerNonTrivialParamAttrs<
-      ParamOperatorAttr, ParamIdenticalAttr, BindParamsAttr,
-      CastFromBuiltinAttr, CastToBuiltinAttr, TypeConformsToTraitAttr,
-      UpcastAttr, DowncastAttr, ExtensionAttr, QuoteAttr, GeneratorAttr,
-      FuncPtrBitcastAttr, GetWitnessAttr, ParamListReduceAttr,
-      ParamListTabulateAttr, ParamListSizeAttr, ParamListGetAttr,
-      ParamListConcatAttr, TypeTreeRecAttr, GetTypeNameAttr,
+      ParamOperatorAttr, ParamIdenticalAttr, PropositionChainAttr,
+      BindParamsAttr, CastFromBuiltinAttr, CastToBuiltinAttr,
+      TypeConformsToTraitAttr, UpcastAttr, DowncastAttr, ExtensionAttr,
+      QuoteAttr, GeneratorAttr, FuncPtrBitcastAttr, GetWitnessAttr,
+      ParamListReduceAttr, ParamListTabulateAttr, ParamListSizeAttr,
+      ParamListGetAttr, ParamListConcatAttr, TypeTreeRecAttr, GetTypeNameAttr,
       GetBaseTypeNameAttr, StructFieldTypesAttr, StructFieldNamesAttr,
       StructFieldIndexByNameAttr, StructFieldTypeByNameAttr,
       StructFieldOffsetByIndexAttr, StructFieldOffsetByNameAttr,
@@ -5089,6 +5089,111 @@ ParamIdenticalAttr::verify(function_ref<InFlightDiagnostic()> emitError,
 }
 
 bool ParamIdenticalAttr::isConstant() const { return false; }
+
+//===----------------------------------------------------------------------===//
+// PropositionChainAttr
+//===----------------------------------------------------------------------===//
+
+Type PropositionChainAttr::getType() const {
+  return SIMDType::getScalarBoolType(getContext());
+}
+
+bool PropositionChainAttr::isDecidingConstant(PropositionChainKind kind,
+                                              TypedAttr operand) {
+  auto constant = sugarDynCast<SIMDAttr>(operand);
+  if (!constant)
+    return false;
+  return kind == PropositionChainKind::And ? isAllIntLikeZero(constant)
+                                           : isAllIntLikeOne(constant);
+}
+
+TypedAttr PropositionChainAttr::get(PropositionChainKind kind,
+                                    ArrayRef<TypedAttr> operandsIn) {
+  assert(!operandsIn.empty() && "a chain needs an operand for its context");
+  MLIRContext *ctx = operandsIn.front().getContext();
+
+  // Never reorder: a later operand may assume the earlier ones. A nested chain
+  // is already in fold form, so it holds no constant and one level of
+  // flattening suffices. Sugar must not block flattening.
+  SmallVector<TypedAttr> operands;
+  for (TypedAttr operand : operandsIn) {
+    if (isDecidingConstant(kind, operand))
+      return operand;
+    if (sugarIsa<SIMDAttr>(operand))
+      continue;
+    auto nested = sugarDynCast<PropositionChainAttr>(operand);
+    ArrayRef<TypedAttr> parts = nested && nested.getKind() == kind
+                                    ? nested.getOperands()
+                                    : ArrayRef<TypedAttr>(operand);
+    for (TypedAttr part : parts)
+      if (!llvm::is_contained(operands, part))
+        operands.push_back(part);
+  }
+
+  if (operands.empty())
+    return SIMDAttr::getScalarBool(ctx, kind == PropositionChainKind::And);
+  if (operands.size() == 1)
+    return operands.front();
+  return Base::get(ctx, kind, operands);
+}
+
+TypedAttr PropositionChainAttr::get(MLIRContext *ctx, PropositionChainKind kind,
+                                    ArrayRef<TypedAttr> operands) {
+  return get(kind, operands);
+}
+
+TypedAttr
+PropositionChainAttr::getChecked(function_ref<InFlightDiagnostic()> emitError,
+                                 PropositionChainKind kind,
+                                 ArrayRef<TypedAttr> operands) {
+  if (failed(verify(emitError, kind, operands)))
+    return {};
+  return get(kind, operands);
+}
+
+TypedAttr
+PropositionChainAttr::getChecked(function_ref<InFlightDiagnostic()> emitError,
+                                 MLIRContext *ctx, PropositionChainKind kind,
+                                 ArrayRef<TypedAttr> operands) {
+  if (failed(verify(emitError, kind, operands)))
+    return {};
+  return get(kind, operands);
+}
+
+LogicalResult
+PropositionChainAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                             PropositionChainKind kind,
+                             ArrayRef<TypedAttr> operands) {
+  if (operands.size() < 2)
+    return emitError() << "'prop_chain' must have at least two operands";
+
+  if (!llvm::all_of(operands, [](TypedAttr operand) {
+        return isScalarOf<KGENDType::kBool>(operand.getType());
+      }))
+    return emitError() << "'prop_chain' operands must be '!kgen.scalar<bool>'";
+
+  return success();
+}
+
+bool PropositionChainAttr::isConstant() const { return false; }
+
+bool PropositionChainAttr::isLessThan(Attribute rhs) const {
+  auto other = ::cast<PropositionChainAttr>(rhs);
+  if (getKind() != other.getKind())
+    return getKind() < other.getKind();
+  return ParameterAttr::compareSubElements(*this, rhs);
+}
+
+LogicalResult
+PropositionChainAttr::printDisplayValue(AsmPrinter &p,
+                                        KGENParamPrinter &printer) const {
+  p << "#kgen.prop_chain<" << stringifyEnum(getKind()) << ", [";
+  llvm::interleaveComma(getOperands(), p, [&](TypedAttr operand) {
+    printer.printParamValue(p, operand);
+  });
+  p << "]>";
+  return success();
+}
 
 //===----------------------------------------------------------------------===//
 // MLIROpAttr

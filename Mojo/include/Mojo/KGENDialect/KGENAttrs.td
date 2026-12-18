@@ -2599,6 +2599,68 @@ def KGEN_ParamIdenticalAttr
 }
 
 //===----------------------------------------------------------------------===//
+// PropositionChainAttr
+//===----------------------------------------------------------------------===//
+
+def KGEN_PropositionChainAttr
+    : KGEN_ExprAttr<"PropositionChain", "prop_chain", [
+    DeclareAttrInterfaceMethods<ParameterAttrInterface,
+                                ["isLessThan", "printDisplayValue"]>
+  ]> {
+  let summary = "Ordered short-circuit conjunction or disjunction";
+  let description = [{
+    The `#kgen.prop_chain` attribute joins two or more `!kgen.scalar<bool>`
+    operands with `and` or `or`. Operands are evaluated left to right, and
+    each one may assume the operands before it (`and`) or their negations
+    (`or`). The first `false` decides an `and` and the first `true` decides an
+    `or`. Its result is always `!kgen.scalar<bool>`.
+
+    Unlike the commutative `and`/`or` operators of `#kgen.param.expr`, the
+    operands are never reordered: `a and b` and `b and a` are distinct
+    attributes.
+
+    Example:
+
+    ```mlir
+    #kgen.prop_chain<and, [a, b, c]>
+    ```
+  }];
+
+  let parameters = (ins "PropositionChainKind":$kind,
+                        ArrayRefParameter<"TypedAttr">:$operands);
+
+  let skipDefaultBuilders = 1;
+  let builders = [
+    // Build the chain in fold form, so it may not return a
+    // PropositionChainAttr.
+    AttrBuilderWithInferredContext<(ins "PropositionChainKind":$kind,
+                                        "ArrayRef<TypedAttr>":$operands), "",
+                                   "TypedAttr">,
+
+    // Verbose form with MLIRContext, needed for the ODS constructors used by
+    // the generated parser.
+    AttrBuilder<(ins "PropositionChainKind":$kind,
+                     "ArrayRef<TypedAttr>":$operands), "", "TypedAttr">
+  ];
+
+  let assemblyFormat =
+      "`<` $kind `,` `[` custom<BoolParamValues>($operands) `]` `>`";
+  let genVerifyDecl = 1;
+
+  let extraClassDeclaration = [{
+    /// The result is always `!kgen.scalar<bool>`.
+    Type getType() const;
+
+    size_t getNumOperands() const { return getOperands().size(); }
+    TypedAttr getOperand(size_t i) const { return getOperands()[i]; }
+
+    /// Whether `operand` is the constant that decides a chain of `kind`.
+    static bool isDecidingConstant(PropositionChainKind kind,
+                                   TypedAttr operand);
+  }];
+}
+
+//===----------------------------------------------------------------------===//
 // MLIROpAttr
 //===----------------------------------------------------------------------===//
 

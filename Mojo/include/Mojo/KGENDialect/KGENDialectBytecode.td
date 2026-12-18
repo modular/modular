@@ -328,6 +328,11 @@ def ParamIdenticalAttr : DialectAttribute<(attr
   TypedAttrArray:$operands
 )>;
 
+def PropositionChainAttr : DialectAttribute<(attr
+  EnumAttr<"PropositionChainKind">:$kind,
+  TypedAttrArray:$operands
+)>;
+
 def CmpPredicateAttr : DialectAttribute<(attr
   EnumAttr<"CmpPredicate">:$value
 )>;
@@ -705,7 +710,8 @@ def KGENDialectAttributes : DialectAttributes<"kgen"> {
     GetAnnotationTypeAttr,
     UntaggedUnionAttr,
     ParamsBindingArrayAttr,
-    TypeTreeRecAttr
+    TypeTreeRecAttr,
+    PropositionChainAttr
   ];
 }
 
