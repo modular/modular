@@ -570,7 +570,7 @@ def test_a_full_banking_run_records_no_sample_size(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The fixture's one errored simulation is over the default budget.
-    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "0")
+    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "1")
     log_path = tmp_path / "tau2-results.json"
     log_path.write_text(json.dumps(TAU2_LOG))
 
