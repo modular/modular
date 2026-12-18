@@ -418,15 +418,19 @@ impl StageGatherAsk {
 
 /// What a dKV tier on an engine from parts is keyed on beside its KV layout:
 /// the store hash folds both, so two engines share blocks only when they
-/// computed them from the same model, export and checkpoint.
+/// computed them from the same model, checkpoint and engine build.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DkvParts {
     pub settings: DkvSettings,
     pub model_id: String,
     /// A digest of what computed the blocks that the layout does not say:
-    /// the graphs and the checkpoint revisions they were exported from.
-    /// Folded as the target term, so a re-export rekeys (purges) the share.
-    pub export_digest: String,
+    /// the engine build, the checkpoint revisions, the MAX build, the export
+    /// settings and the KV cache records (`PipelineArtifact::kv_share_digest`),
+    /// or the export digest of an engine whose image names no commit or an
+    /// export that names no checkpoint. Folded as the target term. It names
+    /// no graph, so expert parallel nodes, whose graphs hold different
+    /// experts, share blocks.
+    pub kv_share_digest: String,
     /// Whether the engine encodes images, whose embeddings fill the
     /// image-token pages media prefix caching shares.
     pub images: bool,
@@ -1142,7 +1146,7 @@ impl Engine {
             &parts.settings,
             &engine_dkv::fabric_glue::artifact_identity(
                 &parts.model_id,
-                &parts.export_digest,
+                &parts.kv_share_digest,
                 parts.images,
             ),
             (1, 1),

@@ -2176,36 +2176,81 @@ fn a_dkv_tier_beside_a_role_is_not_refused() {
             None
         );
         assert_eq!(disagg_refusal(&artifact, &settings), None, "{role:?}");
-        assert!(dkv(&artifact, &settings).is_some(), "{role:?}");
+        assert!(
+            dkv(&artifact, &settings, Some("c0ffee")).is_some(),
+            "{role:?}"
+        );
     }
 }
 
-/// The tier is keyed on the served model and the export the engine
-/// serves, and on whether it encodes images.
+/// The tier is keyed on the served model, on the engine build, on the
+/// checkpoint, MAX build and KV caches of the export, and on whether it
+/// encodes images, but not on the graphs: another expert parallel node's
+/// export keys the same share. An engine whose image names no commit, or an
+/// export that names no checkpoint, keys on the export files.
 #[test]
 fn the_dkv_tier_keys_on_the_served_model_and_the_export() {
+    const COMMIT: Option<&str> = Some("0123456789abcdef0123456789abcdef01234567");
     use engine_core::pipeline_artifact::test_support;
-    let dir = test_support::write_artifact(
-        &test_support::temp_artifact("executor-dkv"),
-        &test_support::graphs(),
-        &serde_json::json!({}),
+    let load = |test: &str, decoder: &'static [u8]| {
+        let dir = test_support::write_artifact(
+            &test_support::temp_artifact(test),
+            &[("decoder", decoder), ("sampler", b"sampler mef")],
+            &serde_json::json!({}),
+        );
+        let artifact = PipelineArtifact::load(&dir).expect("load the artifact");
+        std::fs::remove_dir_all(&dir).expect("remove the artifact");
+        artifact
+    };
+    let artifact = load("executor-dkv", b"decoder mef, experts 0-63");
+    assert_eq!(
+        dkv(&artifact, &settings(), COMMIT),
+        None,
+        "no tier asked for"
     );
-    let artifact = PipelineArtifact::load(&dir).expect("load the artifact");
-    std::fs::remove_dir_all(&dir).expect("remove the artifact");
-    assert_eq!(dkv(&artifact, &settings()), None, "no tier asked for");
     let settings = Settings {
         model_id: "google/gemma-4-31B-it".into(),
         kv_tier: Some(KvTier::Dkv(dkv_settings())),
         ..settings()
     };
+    let parts = dkv(&artifact, &settings, COMMIT);
     assert_eq!(
-        dkv(&artifact, &settings),
+        parts,
         Some(DkvParts {
             settings: dkv_settings(),
             model_id: "google/gemma-4-31B-it".into(),
-            export_digest: artifact.export_digest(),
+            kv_share_digest: artifact
+                .kv_share_digest(COMMIT.expect("a commit"))
+                .expect("a named checkpoint"),
             images: false,
         })
+    );
+    let other_node = load("executor-dkv-node1", b"decoder mef, experts 64-127");
+    assert_ne!(artifact.export_digest(), other_node.export_digest());
+    assert_eq!(
+        dkv(&other_node, &settings, COMMIT),
+        parts,
+        "another node's experts"
+    );
+
+    let unstamped = dkv(&artifact, &settings, None).map(|parts| parts.kv_share_digest);
+    assert_eq!(
+        unstamped,
+        Some(artifact.export_digest()),
+        "an engine whose image names no commit keys on the export files"
+    );
+    assert_ne!(
+        dkv(&other_node, &settings, None).map(|parts| parts.kv_share_digest),
+        unstamped,
+        "so the nodes of an unstamped build do not share"
+    );
+
+    let mut unnamed = artifact.clone();
+    unnamed.metadata.model_sources.clear();
+    assert_eq!(
+        dkv(&unnamed, &settings, COMMIT).map(|parts| parts.kv_share_digest),
+        Some(unnamed.export_digest()),
+        "an export that names no checkpoint keys on its files"
     );
 }
 

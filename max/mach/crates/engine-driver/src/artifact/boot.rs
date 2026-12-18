@@ -985,7 +985,14 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
             Some(KvTier::Dkv(_)) | None => None,
         },
         transfer,
-        dkv: dkv(artifact, settings),
+        dkv: dkv(
+            artifact,
+            settings,
+            std::env::var(ENGINE_COMMIT_ENV)
+                .ok()
+                .filter(|commit| !commit.is_empty())
+                .as_deref(),
+        ),
     })?;
     // Last, after every part a node boots on its own: the first step runs
     // the experts' collectives, which abort on a node that is still booting.
@@ -1292,16 +1299,45 @@ fn check_eager_room(
     Ok(())
 }
 
-/// The dKV tier `settings` ask for, keyed on the served model and the
-/// export, or `None` without one.
-fn dkv(artifact: &PipelineArtifact, settings: &Settings) -> Option<DkvParts> {
+/// The environment variable that names the commit the engine image was built
+/// from, which the Mach image build sets (`max/mach/docker/Dockerfile`).
+const ENGINE_COMMIT_ENV: &str = "MACH_ENGINE_SHA";
+
+/// The dKV tier `settings` ask for, keyed on the served model, the engine
+/// build `engine_commit` names, and the export's checkpoint, MAX build,
+/// settings and KV caches, or `None` without one. An engine whose image names
+/// no commit, or an export that names no checkpoint, keys on the export
+/// files, with a warning.
+fn dkv(
+    artifact: &PipelineArtifact,
+    settings: &Settings,
+    engine_commit: Option<&str>,
+) -> Option<DkvParts> {
     let Some(KvTier::Dkv(dkv)) = &settings.kv_tier else {
         return None;
     };
+    // The export digest is a correct key, only a narrower one, so the boot
+    // goes on. A P/D hand-off has no key without a checkpoint and refuses.
+    let digest = engine_commit
+        .ok_or_else(|| {
+            format!(
+                "{ENGINE_COMMIT_ENV} is unset, so the engine cannot tell its build from another \
+                 of the same MAX version"
+            )
+        })
+        .and_then(|commit| artifact.kv_share_digest(commit));
+    let kv_share_digest = digest.unwrap_or_else(|why| {
+        warn!(
+            "{why}. Its dKV share keys on the export files instead, so engines whose exports \
+             differ, such as the expert parallel nodes of one deployment, do not read each \
+             other's blocks. Peer reads across those nodes need an image that sets it"
+        );
+        artifact.export_digest()
+    });
     Some(DkvParts {
         settings: dkv.clone(),
         model_id: settings.model_id.clone(),
-        export_digest: artifact.export_digest(),
+        kv_share_digest,
         images: settings.images.is_some(),
     })
 }

@@ -1297,7 +1297,7 @@ fn parts_with_dkv(prefix_caching: bool) -> engine_driver::EngineParts {
                 stage_shares: false,
             },
             model_id: "m".to_owned(),
-            export_digest: "0".repeat(64),
+            kv_share_digest: "0".repeat(64),
             images: false,
         }),
         ..parts::parts(

@@ -193,7 +193,10 @@ share with `g1_pool` `paged`, `g1_pool_reason` `Listed`, and
 `declared_page_bytes` 4,096 for the fixture. A prompt sent after an engine
 restart reads its prefix from the store, and
 `max.kv.prefix_hit_tokens{source="tier"}` grows by the prompt's whole pages. A
-re-export changes the share key, so its engine does not read the old share.
+re-export keeps the share key unless the checkpoint revision, the MAX version,
+the export settings or the KV cache records change, and a new engine image
+always changes it
+([the pipeline artifact boot](../dkv.md#the-pipeline-artifact-boot)).
 
 dKV and the host tier exclude each other: drop `--host-offload-max-gb` and
 `--disk-offload-max-gb` from the serving flags when the engine takes
