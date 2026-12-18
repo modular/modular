@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -43,6 +44,12 @@ GPQA_EVAL = "//max/tests/integration/accuracy/model_evals:gpqa_eval"
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[6]
+
+
+def _eval_env() -> dict[str, str]:
+    # The gate gives its own "error" verdict for leftover errors, so the
+    # harness's error budget must not exit first.
+    return {**os.environ, "EVAL_MAX_ERROR_RATE": "1"}
 
 
 def _parse_row_ids(raw: str) -> list[int]:
@@ -135,7 +142,7 @@ def run_gpqa_eval(
         "--out-dir",
         str(out_dir),
     ]
-    subprocess.run(cmd, cwd=_repo_root(), check=True)
+    subprocess.run(cmd, cwd=_repo_root(), env=_eval_env(), check=True)
     results = out_dir / "results.jsonl"
     if not results.is_file():
         raise FileNotFoundError(f"gpqa_eval did not write {results}")

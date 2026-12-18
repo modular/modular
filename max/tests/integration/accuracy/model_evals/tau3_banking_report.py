@@ -41,7 +41,9 @@ SEARCH_LOOP_REPEATS = 10
 #: The tool the agent hands a conversation to a person with.
 TRANSFER_TOOL = "transfer_to_human_agents"
 
-#: Mirrors ``eval_common.MAX_ERROR_RATE``.
+#: The error budget when ``EVAL_MAX_ERROR_RATE`` is unset. This eval runs its
+#: own harness, with its own error rules, so it keeps a looser default than
+#: eval_common's 0.
 DEFAULT_MAX_ERROR_RATE = 0.10
 
 INFRASTRUCTURE_ERROR = "infrastructure_error"
@@ -582,9 +584,10 @@ def error_budget_exceeded(score: Score) -> str | None:
     """Returns why the run says nothing about the model, or ``None``.
 
     Mirrors ``eval_common.enforce_error_budget``, including the
-    ``EVAL_MAX_ERROR_RATE`` override, so a run where most requests failed
-    cannot report a low score that reads as a model result. Only endpoint
-    failures count: an empty agent turn is the model's output.
+    ``EVAL_MAX_ERROR_RATE`` override (0 fails on one error, 1 turns the check
+    off), so a run where most requests failed cannot report a low score that
+    reads as a model result. Only endpoint failures count: an empty agent
+    turn is the model's output.
     """
     total = score.get("total") or 0
     if total == 0:
@@ -592,9 +595,13 @@ def error_budget_exceeded(score: Score) -> str | None:
     budget = float(
         os.environ.get("EVAL_MAX_ERROR_RATE") or DEFAULT_MAX_ERROR_RATE
     )
+    if not 0 <= budget <= 1:
+        raise ValueError(
+            f"EVAL_MAX_ERROR_RATE must be between 0 and 1, not {budget}."
+        )
     kinds = score.get("infrastructure_error_kinds") or {}
     errors = sum(kinds.get(kind, 0) for kind in ENDPOINT_ERROR_KINDS)
-    if budget > 0 and errors / total > budget:
+    if errors / total > budget:
         return (
             f"{errors}/{total} simulations ended on an endpoint error "
             f"({errors / total:.1%}), above the {budget:.0%} budget, so the "

@@ -642,7 +642,9 @@ def format_score_line(dataset: str, summary: dict[str, Any]) -> str:
 # documents. Key names are kept identical so downstream consumers (the workflow
 # job summary, collect_scores) cannot tell the difference.
 
-#: Mirrors ``eval_common.MAX_ERROR_RATE``.
+#: The error budget when ``EVAL_MAX_ERROR_RATE`` is unset. This eval runs its
+#: own harness, with its own error rules, so it keeps a looser default than
+#: eval_common's 0.
 DEFAULT_MAX_ERROR_RATE = 0.10
 
 
@@ -811,8 +813,9 @@ def _enforce_error_budget(summary: dict[str, Any]) -> None:
     """Exits nonzero when too many samples errored to trust the score.
 
     Mirrors :func:`eval_common.enforce_error_budget`, including the
-    ``EVAL_MAX_ERROR_RATE`` override, so an endpoint that rejects most requests
-    cannot report a passing-looking 0.0.
+    ``EVAL_MAX_ERROR_RATE`` override (0 fails on one error, 1 turns the check
+    off), so an endpoint that rejects most requests cannot report a
+    passing-looking 0.0.
 
     Requests the server rejected are held to the same budget. They score 0 in
     the accuracy, as the harness scores them, so they never reach ``errors``;
@@ -825,8 +828,10 @@ def _enforce_error_budget(summary: dict[str, Any]) -> None:
     budget = float(
         os.environ.get("EVAL_MAX_ERROR_RATE") or DEFAULT_MAX_ERROR_RATE
     )
-    if budget <= 0:
-        return
+    if not 0 <= budget <= 1:
+        raise ValueError(
+            f"EVAL_MAX_ERROR_RATE must be between 0 and 1, not {budget}."
+        )
     errors = summary.get("errors")
     if isinstance(errors, int) and errors / total > budget:
         print(

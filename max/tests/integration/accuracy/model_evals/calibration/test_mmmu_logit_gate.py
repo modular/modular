@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -29,7 +30,7 @@ from calibration.mmmu_gate import (
     split_config_ids,
     subset_ids,
 )
-from calibration.mmmu_logit_gate import run_gate
+from calibration.mmmu_logit_gate import run_gate, run_mmmu_eval
 
 
 def test_hist_and_subsets() -> None:
@@ -173,3 +174,29 @@ def test_compare_only_report(tmp_path: Path) -> None:
     assert "`per_prompt:plus_12`" in report
     selected = json.loads((work / "selected.json").read_text())
     assert selected["n_repeats"] == 104
+
+
+def test_both_configs_run_with_the_error_budget_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> None:
+        env = kwargs["env"]
+        assert isinstance(env, dict)
+        calls.append(
+            (cmd[cmd.index("--row-ids") - 1], env["EVAL_MAX_ERROR_RATE"])
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    _write_mmmu_pair(
+        tmp_path, std_ids=[14], vis_ids=[162], n_repeats=1, n_trunc=0, n_wrong=0
+    )
+    run_mmmu_eval(
+        base_url="http://endpoint",
+        model="m",
+        prompt_ids=[14, N_STD + 162],
+        n_repeats=1,
+        out_dir=tmp_path,
+    )
+    assert calls == [("--run-standard", "1"), ("--run-vision", "1")]

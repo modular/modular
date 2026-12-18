@@ -837,7 +837,7 @@ def test_reasoning_passback_is_recorded_and_splits_the_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The fixture's one errored simulation is over the default budget.
-    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "0")
+    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "1")
     log_path = tmp_path / "tau2-results.json"
     log_path.write_text(json.dumps(TAU2_LOG))
 
@@ -870,7 +870,7 @@ def test_reasoning_passback_is_recorded_and_splits_the_config(
 def test_harness_lock_and_package_versions_reach_the_score(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "0")
+    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "1")
     log_path = tmp_path / "tau2-results.json"
     log_path.write_text(json.dumps(TAU2_LOG))
     lock = tmp_path / "harness.lock"
@@ -1112,3 +1112,24 @@ def test_tau2_outputs_with_no_matching_call_are_kept() -> None:
     assert turns[0]["tool_calls"] == [
         {"id": "stray", "output": "x", "error": None}
     ]
+
+
+def test_a_zero_error_rate_allows_no_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "0")
+    exacto_report._enforce_error_budget({"total": 10, "errors": 0})
+    with pytest.raises(SystemExit):
+        exacto_report._enforce_error_budget({"total": 10, "errors": 1})
+    with pytest.raises(SystemExit):
+        exacto_report._enforce_error_budget(
+            {"total": 10, "errors": 0, "model_errors_scored_wrong": 1}
+        )
+
+
+def test_an_error_rate_outside_zero_to_one_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "-1")
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        exacto_report._enforce_error_budget({"total": 10, "errors": 0})
