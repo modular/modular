@@ -163,3 +163,6 @@ This version is still a work in progress.
   on. A bool vector packs one bit per element in memory, so
   `size_of[SIMD[DType.bool, 8]]()` and its `align_of` are 1 byte rather than 8
   bytes. A scalar `Bool` still takes 1 byte.
+
+- [#7772](https://github.com/modular/modular/issues/7772) - `tanh()` now
+  returns NaN for a NaN input. It used to return 1.0.

@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.math import isnan, tanh
+from std.math import inf, isnan, nan, tanh
 from std.memory import bitcast
 from std.sys import bit_width_of
 
@@ -102,6 +102,28 @@ def test_tanh_signed_zero() raises:
     assert_equal(String(tanh(Float32(-0.0))), "-0.0")
     assert_equal(String(tanh(Float64(0))), "0.0")
     assert_equal(String(tanh(Float64(-0.0))), "-0.0")
+
+
+def _check_tanh_special_values[
+    dtype: DType
+]() raises where dtype.is_floating_point():
+    assert_true(isnan(tanh(nan[dtype]())), String(t"tanh(nan) for {dtype}"))
+    assert_equal(tanh(inf[dtype]()), 1, String(t"tanh(inf) for {dtype}"))
+    assert_equal(tanh(-inf[dtype]()), -1, String(t"tanh(-inf) for {dtype}"))
+
+    var x = SIMD[dtype, 4](0.5, nan[dtype](), -2, nan[dtype]())
+    var result = tanh(x)
+    assert_true(isnan(result[1]))
+    assert_true(isnan(result[3]))
+    assert_equal(result[0], tanh(x[0]))
+    assert_equal(result[2], tanh(x[2]))
+
+
+def test_tanh_special_values() raises:
+    _check_tanh_special_values[.float64]()
+    _check_tanh_special_values[.float32]()
+    _check_tanh_special_values[.bfloat16]()
+    _check_tanh_special_values[.float16]()
 
 
 def test_tanh_float32_known_values() raises:
@@ -293,6 +315,17 @@ def test_tanh_16bit_comptime() raises:
     comptime bf16 = tanh(BFloat16(8))
     assert_equal(f16, 1)
     assert_equal(bf16, 1)
+
+
+def test_tanh_nan_comptime() raises:
+    comptime f64 = tanh(nan[.float64]())
+    comptime f32 = tanh(nan[.float32]())
+    comptime f16 = tanh(nan[.float16]())
+    comptime bf16 = tanh(nan[.bfloat16]())
+    assert_true(isnan(f64))
+    assert_true(isnan(f32))
+    assert_true(isnan(f16))
+    assert_true(isnan(bf16))
 
 
 def test_tanh_float16_exhaustive() raises:
