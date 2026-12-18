@@ -80,10 +80,10 @@ def conv2d_transpose(
         filter_layout: The layout of the filter tensor. Defaults to RSCF.
 
     Returns:
-        A ``TensorValue`` representing the result of the deconvolution, with
-        shape ``(batch_size, out_channels, height_out, width_out)`` in
-        channels-first (NCHW) layout. This differs from the channels-last
-        (NHWC) layout of the input.
+        A ``TensorValue`` representing the result of the deconvolution, in
+        the same layout as the input: ``(batch_size, height_out, width_out,
+        out_channels)`` for NHWC, or ``(batch_size, out_channels, height_out,
+        width_out)`` for NCHW.
 
     Raises:
         ValueError: If ``x`` isn't rank 4, ``filter`` isn't rank 4, ``bias`` is
@@ -138,11 +138,17 @@ def conv2d_transpose(
 
     # out = out.to(original_device)
 
-    if bias is not None:
-        # Convert from NCHW to NHWC for bias broadcasting.
-        # TODO: There should be a better way without transpose.
-        out = permute(out, [0, 2, 3, 1])
-        out = add(out, bias)
-        # Convert back from NHWC to NCHW.
-        return permute(out, [0, 3, 1, 2])
-    return out
+    if bias is None:
+        return out
+
+    # The output has the same layout as the input.
+    if input_layout == ConvInputLayout.NHWC:
+        # Channels are last, so the bias broadcasts directly.
+        return add(out, bias)
+
+    # Convert from NCHW to NHWC for bias broadcasting.
+    # TODO: There should be a better way without transpose.
+    out = permute(out, [0, 2, 3, 1])
+    out = add(out, bias)
+    # Convert back from NHWC to NCHW.
+    return permute(out, [0, 3, 1, 2])
