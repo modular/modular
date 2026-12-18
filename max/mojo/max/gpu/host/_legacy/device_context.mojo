@@ -120,15 +120,19 @@ from max.gpu.host._driver_common import (
 
 # Host tasks run after `enqueue_cpu_*` returns, when the caller's closure can
 # be gone, so they run a heap copy of it.
-def _heap_move[T: Movable](var value: T) -> Pointer[T, MutUntrackedOrigin]:
+def _heap_move[
+    T: Movable
+](var value: T) -> Pointer[T, MutUnsafeUntrackedOrigin]:
     return OwnedPointer(value^).unsafe_take_allocation().unsafe_leak()
 
 
-def _heap_free[T: Deinitable](ptr: Pointer[T, MutUntrackedOrigin]):
+def _heap_free[T: Deinitable](ptr: Pointer[T, MutUnsafeUntrackedOrigin]):
     _ = OwnedPointer(unsafe_from_raw_pointer=ptr)
 
 
-def _free_erased[T: Deinitable](handle: MutOpaquePointer[MutUntrackedOrigin]):
+def _free_erased[
+    T: Deinitable
+](handle: MutOpaquePointer[MutUnsafeUntrackedOrigin]):
     _heap_free(handle.unsafe_bitcast[T]())
 
 
@@ -136,7 +140,7 @@ def _free_erased[T: Deinitable](handle: MutOpaquePointer[MutUntrackedOrigin]):
 # type. The driver frees it afterwards through `_free_erased`.
 def _run_cpu_function[
     F: ImplicitlyCopyable & Deinitable & def() -> None
-](handle: MutOpaquePointer[MutUntrackedOrigin]):
+](handle: MutOpaquePointer[MutUnsafeUntrackedOrigin]):
     handle.unsafe_bitcast[F]()[]()
 
 
@@ -157,13 +161,13 @@ struct _CpuRangeLane[F: ImplicitlyCopyable & Deinitable & def(Int) -> None](
 ):
     """The arguments of one `enqueue_cpu_range` instance."""
 
-    var shared: Pointer[_CpuRangeFunc[Self.F], MutUntrackedOrigin]
+    var shared: Pointer[_CpuRangeFunc[Self.F], MutUnsafeUntrackedOrigin]
     var idx: Int
 
 
 def _run_cpu_range_function[
     F: ImplicitlyCopyable & Deinitable & def(Int) -> None
-](handle: MutOpaquePointer[MutUntrackedOrigin]):
+](handle: MutOpaquePointer[MutUnsafeUntrackedOrigin]):
     ref lane = handle.unsafe_bitcast[_CpuRangeLane[F]]()[]
     lane.shared[].func(lane.idx)
     # Acquire-release orders every instance's use of `func` before the last
@@ -254,7 +258,7 @@ struct LegacyHostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
     # ===-------------------------------------------------------------------===#
 
     # Backing pointer for the host allocation; mirrors `DeviceBuffer._DevicePtr`.
-    comptime _HostPtr = Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    comptime _HostPtr = Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -493,7 +497,7 @@ struct LegacyHostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         comptime elem_size = size_of[view_type]()
         var new_handle: _DeviceBufferPtr[mut=True] = {}
         var new_host_ptr = Optional[
-            Pointer[Scalar[view_type], MutUntrackedOrigin]
+            Pointer[Scalar[view_type], MutUnsafeUntrackedOrigin]
         ]()
         # const char *AsyncRT_DeviceBuffer_createSubBuffer(
         #     const DeviceBuffer **result, void **device_ptr,
@@ -774,8 +778,8 @@ struct _LegacyBufferArg[dtype: DType](DevicePointerLike, Movable):
 
     comptime PointeeType: AnyType = Scalar[Self.dtype]
 
-    var _ptr: Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
-    var _handle: OpaquePointer[MutUntrackedOrigin]
+    var _ptr: Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
+    var _handle: OpaquePointer[MutUnsafeUntrackedOrigin]
 
     def unsafe_ptr(ref self) -> Pointer[Scalar[Self.dtype], MutAnyOrigin]:
         """Returns the buffer's start address.
@@ -787,7 +791,7 @@ struct _LegacyBufferArg[dtype: DType](DevicePointerLike, Movable):
 
     def _buffer_handle(
         ref self,
-    ) -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    ) -> Optional[OpaquePointer[MutUnsafeUntrackedOrigin]]:
         return Optional(self._handle)
 
 
@@ -835,7 +839,7 @@ struct LegacyDeviceBuffer[dtype: DType](
     """
 
     # ABI first word passed to kernels (see below), coherent with `device_type`.
-    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -963,15 +967,15 @@ struct LegacyDeviceBuffer[dtype: DType](
         comptime assert not is_gpu(), "DeviceBuffer is not supported on GPUs"
         comptime elem_size = size_of[_dtype]()
         var cpp_handle: _DeviceBufferPtr[mut=True] = {}
-        var device_ptr = rebind[Pointer[Scalar[_dtype], MutUntrackedOrigin]](
-            ptr
-        )
+        var device_ptr = rebind[
+            Pointer[Scalar[_dtype], MutUnsafeUntrackedOrigin]
+        ](ptr)
         external_call[
             "AsyncRT_DeviceContext_createBuffer_owning",
             NoneType,
             Pointer[_DeviceBufferPtr[mut=True], origin_of(cpp_handle)],
             _DeviceContextPtr[mut=True],
-            Pointer[Scalar[_dtype], MutUntrackedOrigin],
+            Pointer[Scalar[_dtype], MutUnsafeUntrackedOrigin],
             c_size_t,
             c_size_t,
             Bool,
@@ -1063,7 +1067,7 @@ struct LegacyDeviceBuffer[dtype: DType](
             _LegacyBufferArg[Self.dtype](
                 self.unsafe_ptr()
                 .unsafe_mut_cast[True]()
-                .unsafe_origin_cast[MutUntrackedOrigin](),
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                 self._handle.value().unsafe_bitcast[NoneType](),
             ),
             target,
@@ -1135,7 +1139,7 @@ struct LegacyDeviceBuffer[dtype: DType](
         comptime elem_size = size_of[view_type]()
         var new_handle: _DeviceBufferPtr[mut=True] = {}
         var new_device_ptr: Optional[
-            Pointer[Scalar[view_type], MutUntrackedOrigin]
+            Pointer[Scalar[view_type], MutUnsafeUntrackedOrigin]
         ] = {}
         # const char *AsyncRT_DeviceBuffer_createSubBuffer(
         #     const DeviceBuffer **result, void **device_ptr,
@@ -2127,7 +2131,7 @@ struct LegacyCompletionFlag(ImplicitlyCopyable):
                 ``M::Driver::CompletionFlag`` (as packed into a graph
                 payload buffer by the producer side).
         """
-        self._handle = Pointer[_CompletionFlagCpp, MutUntrackedOrigin](
+        self._handle = Pointer[_CompletionFlagCpp, MutUnsafeUntrackedOrigin](
             unsafe_from_address=unsafe_from_address
         )
         external_call["AsyncRT_CompletionFlag_retain", NoneType](self._handle)
@@ -2918,7 +2922,7 @@ struct LegacyDeviceFunction[
                 func_name=func_name,
                 dense_args_addrs=dense_args_addrs.unsafe_ptr(),
                 dense_args_sizes=Optional[
-                    Pointer[UInt64, MutUntrackedOrigin]
+                    Pointer[UInt64, MutUnsafeUntrackedOrigin]
                 ](),
                 num_args=num_translated_args,
                 grid_dim=grid_dim,
@@ -3506,7 +3510,9 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         self._owning = False
 
     @doc_hidden
-    def __init__(out self, handle: OpaquePointer[UntrackedOrigin[mut=True]]):
+    def __init__(
+        out self, handle: OpaquePointer[UnsafeUntrackedOrigin[mut=True]]
+    ):
         """Creates a non-owning Mojo `DeviceContext` from a raw, type-erased
         pointer to an existing C++ `DeviceContext`.
 
@@ -4074,7 +4080,9 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         comptime C = _CpuRangeLane[FuncType]
         comptime resume: Callback = _run_cpu_range_function[FuncType]
         comptime destroy: Callback = _free_erased[C]
-        var handles = List[MutOpaquePointer[MutUntrackedOrigin]](capacity=count)
+        var handles = List[MutOpaquePointer[MutUnsafeUntrackedOrigin]](
+            capacity=count
+        )
 
         if count > 0:
             var shared = _heap_move(_CpuRangeFunc(func, Int64(count)))

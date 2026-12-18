@@ -93,7 +93,7 @@ struct _DeviceGraphMemoryPoolCpp:
 comptime _DeviceGraphMemoryPoolPtr[
     mut: Bool,
     //,
-    origin: Origin[mut=mut] = UntrackedOrigin[mut=mut],
+    origin: Origin[mut=mut] = UnsafeUntrackedOrigin[mut=mut],
 ] = Optional[Pointer[_DeviceGraphMemoryPoolCpp, origin]]
 
 
@@ -254,7 +254,9 @@ struct LegacyStableAddr(TrivialRegisterPassable):
     pointer. Neither layer may be dereferenced on the host.
     """
 
-    var ptr: Pointer[Pointer[NoneType, MutUntrackedOrigin], ImmUntrackedOrigin]
+    var ptr: Pointer[
+        Pointer[NoneType, MutUnsafeUntrackedOrigin], ImmUnsafeUntrackedOrigin
+    ]
     """Device address of the slot; the slot holds the device data pointer."""
 
 
@@ -524,8 +526,10 @@ struct LegacyDeviceGraphCache(Movable):
             slots.append(
                 LegacyStableAddr(
                     buffer.unsafe_ptr()
-                    .unsafe_bitcast[Pointer[NoneType, MutUntrackedOrigin]]()
-                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                    .unsafe_bitcast[
+                        Pointer[NoneType, MutUnsafeUntrackedOrigin]
+                    ]()
+                    .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
                 )
             )
         return slots^

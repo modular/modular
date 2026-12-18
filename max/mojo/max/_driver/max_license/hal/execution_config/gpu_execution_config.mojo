@@ -402,7 +402,7 @@ def _to_gpu_execution_config[
     execution_config: ExecutionConfigType,
     attributes: Optional[
         ImmSpan[LaunchAttribute, attributes_origin]
-    ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
+    ] = Optional[ImmSpan[LaunchAttribute, ImmUnsafeUntrackedOrigin]](),
 ) raises HALError -> GPUExecutionConfiguration[
     has_cluster_dim=has_cluster_dim,
     has_launch_attributes=has_launch_attributes,

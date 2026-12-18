@@ -124,7 +124,7 @@ struct _ContextCore(Movable):
     # The dump keys `_dump_once` has seen, so each kernel dumps once per
     # context rather than on every launch.
     var _dump_keys: Set[String]
-    var _function_cache_lock: Pointer[Int64, MutUntrackedOrigin]
+    var _function_cache_lock: Pointer[Int64, MutUnsafeUntrackedOrigin]
 
     def __deinit__(deinit self):
         while len(self._function_cache) > 0:
@@ -300,7 +300,7 @@ struct Context[target: CompilationTarget](
         """Returns the raw context handle, tying its origin back to `self`.
 
         Accessing `self._core[]._handle` directly hands out a `ContextHandle`
-        whose origin is `MutUntrackedOrigin`, so it keeps nothing alive.
+        whose origin is `MutUnsafeUntrackedOrigin`, so it keeps nothing alive.
 
         Parameters:
             origin: The origin of the borrow of `self`, inferred at the call
@@ -463,7 +463,9 @@ struct Context[target: CompilationTarget](
         )
 
         var opts = M_driver_bundle_compilation_options(
-            debug_level=rebind[ImmPointer[Int8, ImmUntrackedOrigin]]("".ptr()),
+            debug_level=rebind[ImmPointer[Int8, ImmUnsafeUntrackedOrigin]](
+                "".ptr()
+            ),
             debug_level_len=UInt64(0),
             optimization_level=Int32(-1),
         )

@@ -194,9 +194,10 @@ constexpr MojoStaticValue kMojoInternalStringSliceTypeName = "std::Origin";
 constexpr MojoStaticValue kStructIO = "extensibility.IO";
 constexpr MojoStaticValue kStructIndexList = "std.utils.IndexList";
 constexpr MojoStaticValue kStructPointer = "Pointer";
-/// `UntrackedOrigin[mut=...]`, for where `mut` must stay generic (unlike
-/// `kComptimeMutUntrackedOrigin`).
-constexpr MojoStaticValue kStructUntrackedOrigin = "UntrackedOrigin";
+/// `UnsafeUntrackedOrigin[mut=...]`, for where `mut` must stay generic (unlike
+/// `kComptimeMutUnsafeUntrackedOrigin`).
+constexpr MojoStaticValue kStructUnsafeUntrackedOrigin =
+    "UnsafeUntrackedOrigin";
 constexpr MojoStaticValue kStructOptional = "Optional";
 constexpr MojoStaticValue kStructString = "String";
 constexpr MojoStaticValue kStructDeviceContext = "max.gpu.host.DeviceContext";
@@ -389,7 +390,8 @@ constexpr MojoStaticValue kComptimeOpaquePointer =
     "std.memory.OpaquePointer[MutAnyOrigin]";
 constexpr MojoStaticValue kComptimeUInt8 = "UInt8";
 constexpr MojoStaticValue kComptimeMutAnyOrigin = "MutAnyOrigin";
-constexpr MojoStaticValue kComptimeMutUntrackedOrigin = "MutUntrackedOrigin";
+constexpr MojoStaticValue kComptimeMutUnsafeUntrackedOrigin =
+    "MutUnsafeUntrackedOrigin";
 constexpr MojoStaticValue kComptimeNone = "None";
 constexpr MojoStaticValue kComptimeOptionalErrorEmpty = "Optional[Error]()";
 constexpr MojoStaticValue kStructOwnedByteBuffer =
@@ -774,12 +776,13 @@ public:
   }
 
   /// From a global-memory pointer, parenthesised for compound expressions:
-  ///   `TileTensor((ptr).unsafe_origin_cast[MutUntrackedOrigin](), layout)`
+  ///   `TileTensor(
+  ///       (ptr).unsafe_origin_cast[MutUnsafeUntrackedOrigin](), layout)`
   static MojoValue fromExternalPtr(const MojoValue &ptr,
                                    const MojoValue &layout) {
     MojoValue parenPtr(llvm::formatv("({})", ptr.text).str());
     MojoValue castPtr =
-        parenPtr.get(kUnsafeOriginCast)[kComptimeMutUntrackedOrigin]();
+        parenPtr.get(kUnsafeOriginCast)[kComptimeMutUnsafeUntrackedOrigin]();
     return kStructTileTensor({castPtr, layout});
   }
 
@@ -792,19 +795,19 @@ public:
                          "{3}.static_layout._shape_types, stride_types = "
                          "{3}.static_layout._stride_types], {4}]",
                          kStructTileTensor, dtypeText, kStructTileLayout,
-                         specParam, kComptimeMutUntrackedOrigin)
+                         specParam, kComptimeMutUnsafeUntrackedOrigin)
         .str();
   }
 
   /// Like `fromExternalPtr` but with explicit dtype/LayoutType/mut:
   ///   `TileTensor[dtype=<dtype>, LayoutType=<layoutType>,
-  ///   origin=UntrackedOrigin[mut=<mut>]](ptr=<ptr>, layout=<layout>)`
+  ///   origin=UnsafeUntrackedOrigin[mut=<mut>]](ptr=<ptr>, layout=<layout>)`
   static MojoValue fromExternalPtrExplicit(const MojoValue &ptr,
                                            const MojoValue &layout,
                                            const MojoValue &dtype,
                                            const MojoValue &layoutType,
                                            const MojoValue &mut) {
-    MojoValue origin = kStructUntrackedOrigin[{kParameterMut.equal(mut)}];
+    MojoValue origin = kStructUnsafeUntrackedOrigin[{kParameterMut.equal(mut)}];
     MojoValue tileType = kStructTileTensor[{
         kParameterDType.equal(dtype), kParameterLayoutType.equal(layoutType),
         kParameterOrigin.equal(origin)}];

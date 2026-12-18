@@ -46,7 +46,7 @@ def test_compile_function_dumps() raises:
 
     with DeviceContext() as ctx:
         _clear_dump()
-        _ = ctx.compile_function[kernel[MutUntrackedOrigin]]()
+        _ = ctx.compile_function[kernel[MutUnsafeUntrackedOrigin]]()
     _assert_dumped()
 
 

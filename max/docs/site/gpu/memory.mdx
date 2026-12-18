@@ -121,8 +121,8 @@ writes it back out in reverse order:
 
 ```mojo title="dynamic_shared_memory.mojo"
 def reverse_in_shared_memory(
-    input: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    input: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     count: Int32,
 ):
     # The launch's `shared_mem_bytes` argument sets the size of this memory.
@@ -226,8 +226,12 @@ a row of the input and writes it into a column of the output:
 
 ```mojo title="shared_tile_transpose.mojo"
 def naive_transpose(
-    input: ImmTileTensor[dtype, type_of(matrix_layout), ImmUntrackedOrigin],
-    output: MutTileTensor[dtype, type_of(matrix_layout), MutUntrackedOrigin],
+    input: ImmTileTensor[
+        dtype, type_of(matrix_layout), ImmUnsafeUntrackedOrigin
+    ],
+    output: MutTileTensor[
+        dtype, type_of(matrix_layout), MutUnsafeUntrackedOrigin
+    ],
 ):
     comptime assert input.flat_rank == 2 and output.flat_rank == 2
     var col = block_idx.x * TILE + thread_idx.x
@@ -256,8 +260,12 @@ index variables such as `tx` and `in_row` live in registers:
 
 ```mojo title="shared_tile_transpose.mojo"
 def staged_transpose(
-    input: ImmTileTensor[dtype, type_of(matrix_layout), ImmUntrackedOrigin],
-    output: MutTileTensor[dtype, type_of(matrix_layout), MutUntrackedOrigin],
+    input: ImmTileTensor[
+        dtype, type_of(matrix_layout), ImmUnsafeUntrackedOrigin
+    ],
+    output: MutTileTensor[
+        dtype, type_of(matrix_layout), MutUnsafeUntrackedOrigin
+    ],
 ):
     comptime assert input.flat_rank == 2 and output.flat_rank == 2
     # One extra element per row shifts each row of the tile by one bank, which
@@ -329,8 +337,12 @@ does this:
 
 ```mojo title="host_device_movement.mojo"
 def scale(
-    input: ImmTileTensor[storage_dtype, type_of(layout), ImmUntrackedOrigin],
-    output: MutTileTensor[storage_dtype, type_of(layout), MutUntrackedOrigin],
+    input: ImmTileTensor[
+        storage_dtype, type_of(layout), ImmUnsafeUntrackedOrigin
+    ],
+    output: MutTileTensor[
+        storage_dtype, type_of(layout), MutUnsafeUntrackedOrigin
+    ],
 ):
     comptime assert input.flat_rank == 1 and output.flat_rank == 1
     var i = global_idx.x

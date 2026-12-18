@@ -39,7 +39,7 @@ struct _HostBufferInner(Movable):
     """
 
     var _buffer: Buffer.Unknown
-    var _host_ptr: Pointer[UInt8, MutUntrackedOrigin]
+    var _host_ptr: Pointer[UInt8, MutUnsafeUntrackedOrigin]
     # For sub-buffer views: keeps the parent allocation alive for the view's
     # lifetime. A view's `_buffer` is a non-owning wrapper over the parent's
     # pinned memory, so it is released with `free_sync`, not freed.
@@ -120,7 +120,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         var host_ptr = Self._HostPtr.unsafe_dangling().unsafe_bitcast[UInt8]()
         if byte_size > 0:
             host_ptr = ctx._impl._context[].memory_get_host_address[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ](buffer)
         self._impl = Self._HAL(
             ctx.copy().into_unknown_target(),
@@ -169,7 +169,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime _HostPtr = Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    comptime _HostPtr = Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#
     # Escape hatches

@@ -59,8 +59,8 @@ def _histogram_gpu(
         MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(block_dim))
     )
     def kernel(
-        output: Pointer[Int64, MutUntrackedOrigin],
-        input: Pointer[UInt8, ImmUntrackedOrigin],
+        output: Pointer[Int64, MutUnsafeUntrackedOrigin],
+        input: Pointer[UInt8, ImmUnsafeUntrackedOrigin],
         n_dev: Int32,
     ):
         var n = Int(n_dev)

@@ -148,7 +148,7 @@ struct _MoggLegacyTileStoreFusionTensor[
     @inline(.always)
     def storage(
         self,
-    ) -> TileTensor[Self.dtype, Self.LayoutType, MutUntrackedOrigin]:
+    ) -> TileTensor[Self.dtype, Self.LayoutType, MutUnsafeUntrackedOrigin]:
         abort("a GPU legacy tile store output has no separate storage")
 
     @inline(.always)
@@ -206,7 +206,9 @@ struct _MoggLegacyTileTransformFusionTensor[
     comptime __shape_types = Self.LayoutType.__shape_types
     var _tile_fusion: Self._TileFusion
     var _layout: Self.LayoutType
-    var handle: Pointer[Scalar[Self.dtype], UntrackedOrigin[mut = Self.mut]]
+    var handle: Pointer[
+        Scalar[Self.dtype], UnsafeUntrackedOrigin[mut = Self.mut]
+    ]
 
     comptime device_type: AnyType = _MoggLegacyTileTransformFusionTensor[
         Self._dtype,
@@ -225,7 +227,7 @@ struct _MoggLegacyTileTransformFusionTensor[
         out self,
         tile_fusion: Self._TileFusion,
         layout: Self.LayoutType,
-        ptr: Pointer[Scalar[Self.dtype], UntrackedOrigin[mut = Self.mut]],
+        ptr: Pointer[Scalar[Self.dtype], UnsafeUntrackedOrigin[mut = Self.mut]],
     ):
         self._tile_fusion = tile_fusion
         self._layout = layout
@@ -281,12 +283,12 @@ struct _MoggLegacyTileTransformFusionTensor[
     ) -> TileTensor[
         dtype = Self.dtype,
         LayoutType = Self.LayoutType,
-        origin = UntrackedOrigin[mut = Self.mut],
+        origin = UnsafeUntrackedOrigin[mut = Self.mut],
     ]:
         return TileTensor[
             dtype = Self.dtype,
             LayoutType = Self.LayoutType,
-            origin = UntrackedOrigin[mut = Self.mut],
+            origin = UnsafeUntrackedOrigin[mut = Self.mut],
         ](ptr=self.handle, layout=self._layout)
 
     @inline(.always)

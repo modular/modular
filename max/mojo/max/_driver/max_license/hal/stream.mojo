@@ -277,7 +277,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         shared_mem_bytes: UInt32 = 0,
         attributes: Optional[
             ImmSpan[LaunchAttribute, attributes_origin]
-        ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
+        ] = Optional[ImmSpan[LaunchAttribute, ImmUnsafeUntrackedOrigin]](),
     ) raises HALError:
         """Enqueues a function execution. Runs after all previous Stream ops."""
         self._chain_wait()

@@ -3701,7 +3701,7 @@ LogicalResult TensorArgInitOp::emitMojo(EmitMojoState &state) {
       OwnedByteBufferRef(state.getMojoValueFor(getBuffer())).unsafePtr();
   MojoValue ptr = state.file->var(
       llvm::formatv("{0}.unsafe_bitcast[Scalar[{1}]]().unsafe_mut_cast[True]()"
-                    ".unsafe_origin_cast[MutUntrackedOrigin]()",
+                    ".unsafe_origin_cast[MutUnsafeUntrackedOrigin]()",
                     rawUnsafePtr.text, dTypeParam.text)
           .str());
   MojoValue structName("_MoggTensorBufferCapture");

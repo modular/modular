@@ -1076,7 +1076,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 abort(t"DeviceContext: failed to build the extension set: {e}")
 
     @doc_hidden
-    def __init__(out self, handle: OpaquePointer[MutUntrackedOrigin]):
+    def __init__(out self, handle: OpaquePointer[MutUnsafeUntrackedOrigin]):
         """Wraps an opaque pointer to the runtime's native context.
 
         Args:
@@ -1084,7 +1084,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         """
         comptime if use_legacy_backend():
             self._impl = Self._Legacy(
-                rebind[OpaquePointer[UntrackedOrigin[mut=True]]](handle)
+                rebind[OpaquePointer[UnsafeUntrackedOrigin[mut=True]]](handle)
             )
         else:
             self._impl = handle.unsafe_bitcast[Self._HAL]()[]

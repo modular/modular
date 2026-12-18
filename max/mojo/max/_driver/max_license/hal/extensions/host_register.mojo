@@ -37,7 +37,7 @@ struct RawPluginHostRegister(HALSymbolGroup):
         "M_driver_memory_host_register",
         def(
             context: ContextHandle,
-            host_pointer: OpaquePointer[MutUntrackedOrigin],
+            host_pointer: OpaquePointer[MutUnsafeUntrackedOrigin],
             size: UInt64,
             out_memory: OutParam[MemoryHandle, _],
         ) thin abi("C") -> PluginResultCode,
@@ -55,7 +55,7 @@ struct RawPluginHostRegister(HALSymbolGroup):
         self,
         driver: RawDriver,
         context: ContextHandle,
-        host_ptr: OpaquePointer[MutUntrackedOrigin],
+        host_ptr: OpaquePointer[MutUnsafeUntrackedOrigin],
         byte_size: UInt64,
     ) raises HALError -> MemoryHandle:
         """Registers a range whose pages stay mapped until `unregister`."""

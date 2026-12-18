@@ -57,7 +57,7 @@ def _assert_contains(path: Path, marker: StaticString) raises:
 
 
 def test_dumps_each_requested_form() raises:
-    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+    def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x
 
     dump_kernel[kernel, target=_AMD, asm=_amd_asm, llvm=_amd_llvm]()
@@ -66,7 +66,7 @@ def test_dumps_each_requested_form() raises:
 
 
 def test_nvidia_asm_is_ptx() raises:
-    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+    def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x
 
     dump_kernel[kernel, target=_NVIDIA, asm=_nvidia_asm]()
@@ -74,7 +74,7 @@ def test_nvidia_asm_is_ptx() raises:
 
 
 def test_path_names_the_module() raises:
-    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+    def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x
 
     dump_kernel[kernel, target=_AMD, llvm=_module_named_llvm]()
@@ -83,7 +83,7 @@ def test_path_names_the_module() raises:
 
 
 def test_a_dump_behind_an_unset_define_compiles() raises:
-    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+    def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x
 
     dump_kernel[

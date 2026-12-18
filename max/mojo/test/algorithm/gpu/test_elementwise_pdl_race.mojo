@@ -43,7 +43,7 @@ comptime dtype = DType.float32
 
 
 def slow_producer(
-    x: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    x: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length: Int32,
     delay_us: Int32,
 ):
@@ -60,8 +60,8 @@ def slow_producer(
 
 
 def consumer(
-    src: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    src: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length: Int32,
 ):
     """Waits for the elementwise grid, then copies its output."""

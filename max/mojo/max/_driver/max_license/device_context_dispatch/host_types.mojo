@@ -956,9 +956,11 @@ struct CompletionFlag(ImplicitlyCopyable):
         self._impl = Self._HAL(
             external_call[
                 "AsyncRT_CompletionFlag_mojoBox",
-                Pointer[ArcPointer[_CompletionFlagBox], MutUntrackedOrigin],
+                Pointer[
+                    ArcPointer[_CompletionFlagBox], MutUnsafeUntrackedOrigin
+                ],
             ](
-                OpaquePointer[MutUntrackedOrigin](
+                OpaquePointer[MutUnsafeUntrackedOrigin](
                     unsafe_from_address=unsafe_from_address
                 )
             )[]

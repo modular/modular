@@ -46,7 +46,7 @@ struct RawPluginBase(HALSymbolGroup):
         def(
             handle: DriverHandle,
             property_name: CStringSpan[_],
-            value: OutParam[OpaquePointer[ImmUntrackedOrigin], _],
+            value: OutParam[OpaquePointer[ImmUnsafeUntrackedOrigin], _],
         ) thin abi(.c) -> PluginResultCode,
     ]
     var device_count: HALFunction[

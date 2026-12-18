@@ -34,7 +34,7 @@ def _llvm_path() -> Path:
 def _dump[dumps: _KernelDumps]() raises:
     # Nested, since test discovery compiles module-level functions for the
     # host.
-    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+    def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x
 
     _dump_forms[

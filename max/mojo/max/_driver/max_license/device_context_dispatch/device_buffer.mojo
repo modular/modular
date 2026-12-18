@@ -110,7 +110,7 @@ struct _HALBufferInner(Movable):
 struct _HALDeviceBuffer[dtype: DType](ImplicitlyCopyable, Movable):
     """The state of a `DeviceBuffer` on the HAL backend."""
 
-    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     # `_device_ptr` must be the first member in the struct. Kernel dispatch code
     # `rebind`s a `DeviceBuffer` directly to its `device_type` (an `Pointer`),
@@ -159,7 +159,7 @@ struct DeviceBuffer[dtype: DType](
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods

@@ -1203,11 +1203,11 @@ struct RawDriver(Movable):
 
     def api_name(self) raises HALError -> String:
         """Retrieves the plugin-reported API name (e.g. "CUDA", "Metal")."""
-        var value = MaybeUninit[OpaquePointer[ImmUntrackedOrigin]]()
+        var value = MaybeUninit[OpaquePointer[ImmUnsafeUntrackedOrigin]]()
         var status = self._raw.base.property.get()(
             self._driver_handle,
             "api".as_c_string_span(),
-            OutParam[OpaquePointer[ImmUntrackedOrigin]](to=value),
+            OutParam[OpaquePointer[ImmUnsafeUntrackedOrigin]](to=value),
         )
         if status != STATUS_SUCCESS:
             var err = self.get_status_message(status)

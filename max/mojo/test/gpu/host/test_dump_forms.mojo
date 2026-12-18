@@ -53,7 +53,7 @@ def _apple_air() -> Path:
 def _dump[target: CompilationTarget, dumps: _KernelDumps]() raises:
     # Nested, since test discovery compiles module-level functions for the
     # host.
-    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+    def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x
 
     _dump_forms[
@@ -99,7 +99,7 @@ def test_apple_vendor_ir_is_air() raises:
 
 
 def test_percent_is_the_module_name_of_the_asm_compile() raises:
-    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+    def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x
 
     _dump_forms[

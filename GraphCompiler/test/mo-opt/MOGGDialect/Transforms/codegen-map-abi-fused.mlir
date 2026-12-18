@@ -117,7 +117,7 @@ mo.graph @real_kernel_fused_dynamic(%a: !mo.tensor<[batch, 2], f32>, %b: !mo.ten
 // dtype (not the method's own still-symbolic `dtype` param) so the store
 // type-checks against a concrete type. NO `@__parameter`.
 // CHECK:      struct OutputStoreFunctor{{[0-9_]*}}[[[SPEC:[a-zA-Z0-9_]+]]: {{.*}}StaticTensorSpec[DType.float32, _, ...]](OutputStoreFusion, TrivialRegisterPassable):
-// CHECK-NEXT:     var [[TILEF:[a-zA-Z0-9_]+]]: layout.TileTensor[DType.float32, {{.*}}Layout[shape_types = Self.[[SPEC]].static_layout._shape_types, {{.*}}], MutUntrackedOrigin]
+// CHECK-NEXT:     var [[TILEF:[a-zA-Z0-9_]+]]: layout.TileTensor[DType.float32, {{.*}}Layout[shape_types = Self.[[SPEC]].static_layout._shape_types, {{.*}}], MutUnsafeUntrackedOrigin]
 // CHECK:          @inline(.always)
 // CHECK-NEXT:     def __call__[dtype : DType, rank : Int, simd_width : Int, element_alignment : Int = 1](self, idx: layout.Coord, value: SIMD[dtype, simd_width]):
 // CHECK-NEXT:         var [[REBOUND:.*]] = rebind[SIMD[DType.float32, simd_width]](value)
@@ -137,8 +137,8 @@ mo.graph @real_kernel_fused_dynamic(%a: !mo.tensor<[batch, 2], f32>, %b: !mo.ten
 // which is the only two-spec-param store functor.
 // CHECK-COUNT-4: struct OutputStoreFunctor{{[0-9_]*}}[{{[a-zA-Z0-9_]+}}: {{.*}}StaticTensorSpec[DType.float32, _, ...]](OutputStoreFusion, TrivialRegisterPassable):
 // CHECK:      struct OutputStoreFunctor{{[0-9_]*}}[[[SPEC0:[a-zA-Z0-9_]+]]: {{.*}}StaticTensorSpec[DType.float32, _, ...], [[SPEC1:[a-zA-Z0-9_]+]]: {{.*}}StaticTensorSpec[DType.float32, _, ...]](OutputStoreFusion, TrivialRegisterPassable):
-// CHECK-NEXT:     var [[TILEF0:[a-zA-Z0-9_]+]]: layout.TileTensor[DType.float32, {{.*}}Layout[shape_types = Self.[[SPEC0]].static_layout._shape_types, {{.*}}], MutUntrackedOrigin]
-// CHECK-NEXT:     var [[TILEF1:[a-zA-Z0-9_]+]]: layout.TileTensor[DType.float32, {{.*}}Layout[shape_types = Self.[[SPEC1]].static_layout._shape_types, {{.*}}], MutUntrackedOrigin]
+// CHECK-NEXT:     var [[TILEF0:[a-zA-Z0-9_]+]]: layout.TileTensor[DType.float32, {{.*}}Layout[shape_types = Self.[[SPEC0]].static_layout._shape_types, {{.*}}], MutUnsafeUntrackedOrigin]
+// CHECK-NEXT:     var [[TILEF1:[a-zA-Z0-9_]+]]: layout.TileTensor[DType.float32, {{.*}}Layout[shape_types = Self.[[SPEC1]].static_layout._shape_types, {{.*}}], MutUnsafeUntrackedOrigin]
 // CHECK:          def __call__[dtype : DType, rank : Int, simd_width : Int, element_alignment : Int = 1](self, idx: layout.Coord, value: SIMD[dtype, simd_width]):
 // CHECK-NEXT:         var [[REBOUND2:.*]] = rebind[SIMD[DType.float32, simd_width]](value)
 // CHECK-NEXT:         var [[LOADED:.*]] = {{.*}}simd_load_from_tile[alignment = Self.[[SPEC1]].alignment, simd_width = simd_width, element_alignment = element_alignment](self.[[TILEF1]], {{.*}})
