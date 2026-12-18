@@ -2,6 +2,10 @@ load("//bazel:api.bzl", "mojo_test")
 
 package(default_visibility = ["//visibility:private"])
 
+_SKIP_EXTERNAL_CI = [
+    "test_perm_negative_k_abort.mojo",
+]
+
 [
     mojo_test(
         name = src + ".test",
@@ -10,6 +14,7 @@ package(default_visibility = ["//visibility:private"])
             "--debug-level",
             "full",
         ],
+        tags = ["skip-external-ci"] if src in _SKIP_EXTERNAL_CI else [],
         deps = [
             "@mojo//:std",
             "@mojo//:test_utils",
