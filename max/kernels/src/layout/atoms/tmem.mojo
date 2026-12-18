@@ -51,7 +51,6 @@ from layout.atoms import (
     StoreAtom,
     same_engine,
 )
-from layout.atoms.engine_ids import ENGINE_TCGEN05_LD, ENGINE_TCGEN05_ST
 from layout.bit_layout import bits
 from layout.tensor_engine import TensorEngine
 from layout.layout import TensorLayout
@@ -142,9 +141,6 @@ struct Tcgen05LdEngine(HasCount):
     """The unit that runs `tcgen05.ld`. Its loads complete out of order, and
     only the issuing thread waits on them."""
 
-    comptime ID = ENGINE_TCGEN05_LD
-    """This engine's id in the atom catalogs' rows."""
-
     comptime in_order = False
     """Loads may complete in any order."""
 
@@ -155,9 +151,6 @@ struct Tcgen05LdEngine(HasCount):
 struct Tcgen05StEngine(HasCount):
     """The unit that runs `tcgen05.st`. Its stores complete out of order,
     and only the issuing thread waits on them."""
-
-    comptime ID = ENGINE_TCGEN05_ST
-    """This engine's id in the atom catalogs' rows."""
 
     comptime in_order = False
     """Stores may complete in any order."""
