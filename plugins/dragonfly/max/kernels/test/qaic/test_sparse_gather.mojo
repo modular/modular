@@ -47,10 +47,10 @@ def _gather_kernel[
     paged: Bool,
     coalesce: Bool,
 ](
-    src: ImmPointer[UInt8, ImmUntrackedOrigin],
-    row_ids: ImmPointer[Int32, ImmUntrackedOrigin],
-    page_table: ImmPointer[UInt32, ImmUntrackedOrigin],
-    dst: MutPointer[UInt8, MutUntrackedOrigin],
+    src: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    row_ids: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    page_table: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    dst: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
     num_rows: Int,
     fill_row: Int,
 ):

@@ -158,28 +158,28 @@ struct _Plan(TrivialRegisterPassable):
     var u1: Int
     var p0: Int
     var p1: Int
-    var qk16: Pointer[Float16, MutUntrackedOrigin]
-    var qk32: Pointer[Float32, MutUntrackedOrigin]
-    var qkw16: Pointer[Float16, MutUntrackedOrigin]
-    var qkw32: Pointer[Float32, MutUntrackedOrigin]
-    var qkwin: Pointer[Float32, MutUntrackedOrigin]
-    var qkout: Pointer[Float32, MutUntrackedOrigin]
-    var v16: Pointer[Float16, MutUntrackedOrigin]
-    var v32: Pointer[Float32, MutUntrackedOrigin]
-    var vw16: Pointer[Float16, MutUntrackedOrigin]
-    var vw32: Pointer[Float32, MutUntrackedOrigin]
-    var vwin: Pointer[Float32, MutUntrackedOrigin]
-    var vout: Pointer[Float32, MutUntrackedOrigin]
-    var z16: Pointer[Float16, MutUntrackedOrigin]
-    var gates: Pointer[Float32, MutUntrackedOrigin]
-    var q_splat: Pointer[Float32, MutUntrackedOrigin]
-    var k_splat: Pointer[Float32, MutUntrackedOrigin]
-    var scalars: Pointer[Float32, MutUntrackedOrigin]
-    var state: Pointer[Float32, MutUntrackedOrigin]
-    var rec: Pointer[Float32, MutUntrackedOrigin]
-    var normed: Pointer[Float16, MutUntrackedOrigin]
-    var normw16: Pointer[Float16, MutUntrackedOrigin]
-    var normw32: Pointer[Float32, MutUntrackedOrigin]
+    var qk16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var qk32: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var qkw16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var qkw32: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var qkwin: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var qkout: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var v16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var v32: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var vw16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var vw32: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var vwin: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var vout: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var z16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var gates: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var q_splat: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var k_splat: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var scalars: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var state: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var rec: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var normed: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var normw16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var normw32: Pointer[Float32, MutUnsafeUntrackedOrigin]
 
     @always_inline
     def units(self) -> Int:
@@ -216,70 +216,70 @@ def _plan[
     comptime K = DECODE_CORE_KERNEL_SIZE
     var vtcm = VTCMAllocator()
     var qk16 = vtcm.alloc[Float16](n_pairs * qk).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var qk32 = vtcm.alloc[Float32](n_pairs * qk).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var qkw16 = vtcm.alloc[Float16](n_pairs * qk * K).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var qkw32 = vtcm.alloc[Float32](n_pairs * qk * K).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var qkwin = vtcm.alloc[Float32](
         n_pairs * _window_floats(qk)
-    ).unsafe_origin_cast[MutUntrackedOrigin]()
+    ).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var qkout = vtcm.alloc[Float32](n_pairs * qk).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var v16 = vtcm.alloc[Float16](n_units * VD).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var v32 = vtcm.alloc[Float32](n_units * VD).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var vw16 = vtcm.alloc[Float16](n_units * VD * K).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var vw32 = vtcm.alloc[Float32](n_units * VD * K).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var vwin = vtcm.alloc[Float32](
         n_units * _window_floats(VD)
-    ).unsafe_origin_cast[MutUntrackedOrigin]()
+    ).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var vout = vtcm.alloc[Float32](n_units * VD).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var z16 = vtcm.alloc[Float16](n_units * VD).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var gates = vtcm.alloc[Float32](n_units * 2 * _L).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var q_splat = vtcm.alloc[Float32](n_units * KD * _L).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var k_splat = vtcm.alloc[Float32](n_units * KD * _L).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var scalars = vtcm.alloc[Float32](
         n_units * _SCALARS * _L
-    ).unsafe_origin_cast[MutUntrackedOrigin]()
+    ).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var state = vtcm.alloc[Float32](n_units * KD * VD).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var rec = vtcm.alloc[Float32](n_units * VD).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var normed = vtcm.alloc[Float16](n_units * VD).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var normw16 = vtcm.alloc[Float16](VD).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var normw32 = vtcm.alloc[Float32](VD).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     return _Plan(
         nv,
@@ -321,7 +321,7 @@ def _plan[
 @always_inline
 def _any[
     T: AnyType
-](p: Pointer[T, MutUntrackedOrigin]) -> Pointer[T, MutUnsafeAnyOrigin]:
+](p: Pointer[T, MutUnsafeUntrackedOrigin]) -> Pointer[T, MutUnsafeAnyOrigin]:
     """A `_Plan` pointer as the shared kernel bodies take it."""
     return p.unsafe_origin_cast[MutUnsafeAnyOrigin]()
 
@@ -603,7 +603,7 @@ def _stage_conv[
 def _submit_owned_qk_windows[
     KD: Int
 ](
-    qkwin: Pointer[Float32, MutUntrackedOrigin],
+    qkwin: Pointer[Float32, MutUnsafeUntrackedOrigin],
     p0: Int,
     p1: Int,
     nv: Int,
@@ -898,24 +898,24 @@ struct _ColPlan(TrivialRegisterPassable):
     var u1: Int
     var p0: Int
     var p1: Int
-    var qk16: Pointer[Float16, MutUntrackedOrigin]
-    var qk32: Pointer[Float32, MutUntrackedOrigin]
-    var qkw16: Pointer[Float16, MutUntrackedOrigin]
-    var qkw32: Pointer[Float32, MutUntrackedOrigin]
-    var qkwin: Pointer[Float32, MutUntrackedOrigin]
-    var qkout: Pointer[Float32, MutUntrackedOrigin]
-    var v16: Pointer[Float16, MutUntrackedOrigin]
-    var v32: Pointer[Float32, MutUntrackedOrigin]
-    var vw16: Pointer[Float16, MutUntrackedOrigin]
-    var vw32: Pointer[Float32, MutUntrackedOrigin]
-    var vwin: Pointer[Float32, MutUntrackedOrigin]
-    var vout: Pointer[Float32, MutUntrackedOrigin]
-    var gates: Pointer[Float32, MutUntrackedOrigin]
-    var q_splat: Pointer[Float32, MutUntrackedOrigin]
-    var k_splat: Pointer[Float32, MutUntrackedOrigin]
-    var scalars: Pointer[Float32, MutUntrackedOrigin]
-    var state: Pointer[Float32, MutUntrackedOrigin]
-    var rec: Pointer[Float32, MutUntrackedOrigin]
+    var qk16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var qk32: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var qkw16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var qkw32: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var qkwin: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var qkout: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var v16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var v32: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var vw16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var vw32: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var vwin: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var vout: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var gates: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var q_splat: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var k_splat: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var scalars: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var state: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var rec: Pointer[Float32, MutUnsafeUntrackedOrigin]
 
     @always_inline
     def items(self) -> Int:
@@ -942,7 +942,7 @@ def _col_plan[
     batch: Int,
     nv: Int,
     nk: Int,
-    qkwin: Pointer[Float32, MutUntrackedOrigin],
+    qkwin: Pointer[Float32, MutUnsafeUntrackedOrigin],
     conv_stride: Int = 0,
 ) -> _ColPlan:
     """This core's share of the column-split T4 core. `qkwin` holds `pairs()`
@@ -982,56 +982,56 @@ def _col_plan[
     var n_pairs = max(p1 - p0, 1)
     var vtcm = VTCMAllocator()
     var qk16 = vtcm.alloc[Float16](n_pairs * qk).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var qk32 = vtcm.alloc[Float32](n_pairs * qk).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var qkw16 = vtcm.alloc[Float16](n_pairs * qk * K).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var qkw32 = vtcm.alloc[Float32](n_pairs * qk * K).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var qkout = vtcm.alloc[Float32](n_pairs * qk).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var v16 = vtcm.alloc[Float16](n_items * P).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var v32 = vtcm.alloc[Float32](n_items * P).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var vw16 = vtcm.alloc[Float16](n_items * P * K).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var vw32 = vtcm.alloc[Float32](n_items * P * K).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var vwin = vtcm.alloc[Float32](
         n_items * _window_floats(P)
-    ).unsafe_origin_cast[MutUntrackedOrigin]()
+    ).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var vout = vtcm.alloc[Float32](n_items * P).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var state = vtcm.alloc[Float32](n_items * KD * P).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var rec = vtcm.alloc[Float32](n_items * P).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var gates = vtcm.alloc[Float32](n_units * 2 * _L).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var q_splat = vtcm.alloc[Float32](n_units * KD * _L).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var k_splat = vtcm.alloc[Float32](n_units * KD * _L).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var scalars = vtcm.alloc[Float32](
         n_units * _SCALARS * _L
-    ).unsafe_origin_cast[MutUntrackedOrigin]()
+    ).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     return _ColPlan(
         nv,
         nk,
@@ -1434,13 +1434,17 @@ def _stage_gated_norm_rows[
         return
     var vtcm = VTCMAllocator()
     var rec_v = vtcm.alloc[Float32](heads * VD).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var z_v = vtcm.alloc[Float16](heads * VD).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
-    var w16 = vtcm.alloc[Float16](VD).unsafe_origin_cast[MutUntrackedOrigin]()
-    var w32 = vtcm.alloc[Float32](VD).unsafe_origin_cast[MutUntrackedOrigin]()
+    var w16 = vtcm.alloc[Float16](VD).unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
+    var w32 = vtcm.alloc[Float32](VD).unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     if tid == 0:
         _submit_bytes(
             tid, _bytes(rec), heads * VD * _F32_BYTES, _bytes(_any(rec_v))

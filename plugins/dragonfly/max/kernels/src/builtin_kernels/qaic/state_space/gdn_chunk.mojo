@@ -119,7 +119,7 @@ comptime _ST_CAST_WAIT: Int = 16
 comptime _ST_OUT_DMA: Int = 17
 comptime _ST_STATE_OUT: Int = 18
 
-comptime _StageAcc = Pointer[UInt64, MutUntrackedOrigin]
+comptime _StageAcc = Pointer[UInt64, MutUnsafeUntrackedOrigin]
 comptime StageOut = Pointer[UInt64, MutUnsafeAnyOrigin]
 comptime _UNUSED_ADDR = 128
 """Placeholder for the stamp pointers when stamps are compiled out; never
@@ -172,20 +172,20 @@ def _stage_end[stamp: Bool](acc: _StageAcc, stage_dst: StageOut):
 struct _Stage(TrivialRegisterPassable):
     """The fp16 VTCM blocks of one NSP, beside kda_chunk's buffers."""
 
-    var q: Pointer[Float16, MutUntrackedOrigin]
+    var q: Pointer[Float16, MutUnsafeUntrackedOrigin]
     """Block of the key head's q, `[BLOCK_TOKENS, HEAD_DIM]`."""
-    var k: Pointer[Float16, MutUntrackedOrigin]
-    var v: Pointer[Float16, MutUntrackedOrigin]
+    var k: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var v: Pointer[Float16, MutUnsafeUntrackedOrigin]
     """Block of v, `[BLOCK_TOKENS, ITEM_COLS]`."""
-    var decay: Pointer[Float16, MutUntrackedOrigin]
+    var decay: Pointer[Float16, MutUnsafeUntrackedOrigin]
     """Block of decay, `[BLOCK_TOKENS, nv]`, 64 elements of slack."""
-    var beta: Pointer[Float16, MutUntrackedOrigin]
-    var out: Pointer[Float16, MutUntrackedOrigin]
+    var beta: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var out: Pointer[Float16, MutUnsafeUntrackedOrigin]
     """Block of outputs, `[BLOCK_TOKENS, ITEM_COLS]`."""
 
 
 @inline(.always)
-def _row16(p: Pointer[Float16, MutUntrackedOrigin], off: Int) -> F32xD:
+def _row16(p: Pointer[Float16, MutUnsafeUntrackedOrigin], off: Int) -> F32xD:
     """128 fp16 elements at `off` widened exactly."""
     return _widen_f16(p.unsafe_load[width=64, alignment=128](off)).join(
         _widen_f16(p.unsafe_load[width=64, alignment=128](off + 64))
@@ -216,7 +216,7 @@ def _log_f32(x: F32x32) -> F32x32:
 
 
 comptime U32x16 = SIMD[DType.uint32, 16]
-comptime _WordPtr = Pointer[UInt32, MutUntrackedOrigin]
+comptime _WordPtr = Pointer[UInt32, MutUnsafeUntrackedOrigin]
 
 
 @inline(.always)

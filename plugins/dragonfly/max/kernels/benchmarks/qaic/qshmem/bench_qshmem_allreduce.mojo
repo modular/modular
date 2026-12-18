@@ -233,7 +233,7 @@ comptime CU_BITMAP: UInt64 = 0xFFFFFFFFFFFFFFFF
 # fp16 lanes in one HVX vector: 64.
 comptime HVX_LANES: Int = HVX_VECTOR_SIZE // DTYPE_SIZE_BYTES
 
-comptime U32Ptr = MutPointer[UInt32, MutUntrackedOrigin]
+comptime U32Ptr = MutPointer[UInt32, MutUnsafeUntrackedOrigin]
 
 # Mesh DATA layout, in uint32 words. The header is device-readable so one
 # compiled kernel serves every `--nelems`: word 0 is the per-rank payload word
@@ -1713,9 +1713,11 @@ def _run_mesh(
     var dev_token: UInt32 = 0
     var abort: UInt32 = 0
     var dev_token_ptr = Pointer(to=dev_token).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
-    var abort_ptr = Pointer(to=abort).unsafe_origin_cast[MutUntrackedOrigin]()
+    var abort_ptr = Pointer(to=abort).unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     def make_ctx(p: Int) {imm} -> _MeshRankCtx:
         return _MeshRankCtx(
@@ -2115,9 +2117,11 @@ def _run_qccl(
     var dev_token: UInt32 = 0
     var abort: UInt32 = 0
     var dev_token_ptr = Pointer(to=dev_token).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
-    var abort_ptr = Pointer(to=abort).unsafe_origin_cast[MutUntrackedOrigin]()
+    var abort_ptr = Pointer(to=abort).unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     def make_ctx(p: Int) {imm} -> _QcclRankCtx:
         return _QcclRankCtx(

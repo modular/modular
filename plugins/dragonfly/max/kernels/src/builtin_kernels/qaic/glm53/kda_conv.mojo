@@ -138,24 +138,24 @@ struct _Slice(TrivialRegisterPassable):
     var vectors: Int
     var row_floats: Int
     var tile: Int
-    var offsets: Pointer[UInt32, MutUntrackedOrigin]
-    var slots: Pointer[UInt32, MutUntrackedOrigin]
-    var taps: Pointer[Float32, MutUntrackedOrigin]
+    var offsets: Pointer[UInt32, MutUnsafeUntrackedOrigin]
+    var slots: Pointer[UInt32, MutUnsafeUntrackedOrigin]
+    var taps: Pointer[Float32, MutUnsafeUntrackedOrigin]
     """`[K, row_floats]`: the weight, tap major."""
-    var x_base: Pointer[Float32, MutUntrackedOrigin]
+    var x_base: Pointer[Float32, MutUnsafeUntrackedOrigin]
     """`[2, tile, row_floats]`: input tokens."""
-    var out_base: Pointer[Float32, MutUntrackedOrigin]
+    var out_base: Pointer[Float32, MutUnsafeUntrackedOrigin]
     """`[2, tile, row_floats]`: output tokens."""
-    var hist_base: Pointer[Float32, MutUntrackedOrigin]
+    var hist_base: Pointer[Float32, MutUnsafeUntrackedOrigin]
     """`[2, _MAX_SEGMENTS, window_floats]`: segment history rows, token
     major."""
-    var pool_in_base: Pointer[Float32, MutUntrackedOrigin]
+    var pool_in_base: Pointer[Float32, MutUnsafeUntrackedOrigin]
     """`[2, _MAX_SEGMENTS, window_floats]`: pool rows read, channel major."""
-    var pool_out_base: Pointer[Float32, MutUntrackedOrigin]
+    var pool_out_base: Pointer[Float32, MutUnsafeUntrackedOrigin]
     """`[2, _MAX_SEGMENTS, window_floats]`: pool rows written."""
     var window_floats: Int
     """`(K - 1) * row_floats`: one segment's window in either layout."""
-    var stage_base: Pointer[Float16, MutUntrackedOrigin]
+    var stage_base: Pointer[Float16, MutUnsafeUntrackedOrigin]
     """`[2, tile, stage_row]` fp16: the raw q/k/v rows of the fused body,
     widened into `x`. Empty in the plain body."""
     var stage_row: Int
@@ -221,10 +221,10 @@ struct _Sources(TrivialRegisterPassable):
     """The conv's input: `qkv` fp32 `[tokens, channels]`, or, for the fused
     body, the three fp16 projection outputs `[tokens, channels / 3]`."""
 
-    var qkv: Pointer[Float32, MutUntrackedOrigin]
-    var q: Pointer[Float16, MutUntrackedOrigin]
-    var k: Pointer[Float16, MutUntrackedOrigin]
-    var v: Pointer[Float16, MutUntrackedOrigin]
+    var qkv: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var q: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var k: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var v: Pointer[Float16, MutUnsafeUntrackedOrigin]
 
     @inline(.always)
     def qkv_v(self) -> Pointer[Float32, MutUnsafeAnyOrigin]:
@@ -857,16 +857,16 @@ def _conv_stage[
         vectors,
         row_floats,
         tile,
-        offsets_v.unsafe_origin_cast[MutUntrackedOrigin](),
-        slots_v.unsafe_origin_cast[MutUntrackedOrigin](),
-        taps_v.unsafe_origin_cast[MutUntrackedOrigin](),
-        x_v.unsafe_origin_cast[MutUntrackedOrigin](),
-        out_v.unsafe_origin_cast[MutUntrackedOrigin](),
-        hist_v.unsafe_origin_cast[MutUntrackedOrigin](),
-        pool_in_v.unsafe_origin_cast[MutUntrackedOrigin](),
-        pool_out_v.unsafe_origin_cast[MutUntrackedOrigin](),
+        offsets_v.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        slots_v.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        taps_v.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        x_v.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        out_v.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        hist_v.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        pool_in_v.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        pool_out_v.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         window_floats,
-        stage_v.unsafe_origin_cast[MutUntrackedOrigin](),
+        stage_v.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         stage_row,
     )
 
@@ -977,10 +977,10 @@ def kda_conv1d_body[
     var half_view = qkv.unsafe_bitcast[Float16]()
     _conv_stage[num_cores, kernel_size, tile_tokens, False](
         _Sources(
-            qkv.unsafe_origin_cast[MutUntrackedOrigin](),
-            half_view.unsafe_origin_cast[MutUntrackedOrigin](),
-            half_view.unsafe_origin_cast[MutUntrackedOrigin](),
-            half_view.unsafe_origin_cast[MutUntrackedOrigin](),
+            qkv.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+            half_view.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+            half_view.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+            half_view.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         ),
         weight,
         pool,
@@ -1022,10 +1022,10 @@ def kda_conv1d_fused_body[
     """
     _conv_stage[num_cores, kernel_size, tile_tokens, True](
         _Sources(
-            output.unsafe_origin_cast[MutUntrackedOrigin](),
-            q.unsafe_origin_cast[MutUntrackedOrigin](),
-            k.unsafe_origin_cast[MutUntrackedOrigin](),
-            v.unsafe_origin_cast[MutUntrackedOrigin](),
+            output.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+            q.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+            k.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+            v.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         ),
         weight,
         pool,

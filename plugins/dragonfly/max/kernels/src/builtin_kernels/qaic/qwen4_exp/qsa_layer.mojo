@@ -789,32 +789,32 @@ def _attention_stage[
         Int(q) % HVX_VECTOR_SIZE == 0,
         "qsa layer op: attention q must be HVX aligned",
     )
-    var q_p = ImmPointer[Float16, ImmUntrackedOrigin](
+    var q_p = ImmPointer[Float16, ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(q)
     )
-    var kv_p = ImmPointer[Float16, ImmUntrackedOrigin](
+    var kv_p = ImmPointer[Float16, ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(kv_blocks)
     )
-    var out_p = MutPointer[Float16, MutUntrackedOrigin](
+    var out_p = MutPointer[Float16, MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(output)
     )
-    var offs_p = ImmPointer[UInt32, ImmUntrackedOrigin](
+    var offs_p = ImmPointer[UInt32, ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(row_offsets)
     )
-    var lut_p = ImmPointer[UInt32, ImmUntrackedOrigin](
+    var lut_p = ImmPointer[UInt32, ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(lut)
     )
-    var sel_p = ImmPointer[Int32, ImmUntrackedOrigin](
+    var sel_p = ImmPointer[Int32, ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(selection)
     )
-    var cnt_p = ImmPointer[Int32, ImmUntrackedOrigin](
+    var cnt_p = ImmPointer[Int32, ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(counts)
     )
     if pf3:
-        var cl_p = ImmPointer[UInt32, ImmUntrackedOrigin](
+        var cl_p = ImmPointer[UInt32, ImmUnsafeUntrackedOrigin](
             unsafe_from_address=Int(cache_lengths)
         )
-        var sb_p = ImmPointer[UInt32, ImmUntrackedOrigin](
+        var sb_p = ImmPointer[UInt32, ImmUnsafeUntrackedOrigin](
             unsafe_from_address=Int(sel_bits)
         )
         if pf3l:
@@ -834,7 +834,7 @@ def _attention_stage[
                 UInt32(layer_idx),
                 batch,
                 scale,
-                ImmPointer[Float16, ImmUntrackedOrigin](
+                ImmPointer[Float16, ImmUnsafeUntrackedOrigin](
                     unsafe_from_address=Int(gate_proj)
                 ),
             )
@@ -856,7 +856,7 @@ def _attention_stage[
                 UInt32(layer_idx),
                 batch,
                 scale,
-                ImmPointer[Float16, ImmUntrackedOrigin](
+                ImmPointer[Float16, ImmUnsafeUntrackedOrigin](
                     unsafe_from_address=Int(gate_proj)
                 ),
             )

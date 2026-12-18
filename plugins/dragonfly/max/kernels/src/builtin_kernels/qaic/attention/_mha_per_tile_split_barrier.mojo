@@ -977,7 +977,7 @@ def _copy_resident_rows[
 ](
     K_rm: Pointer[UInt8, MutUnsafeAnyOrigin],
     resident: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
-    rows: ImmPointer[Int32, ImmUntrackedOrigin],
+    rows: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     kv_rows: Int,
     team_tid: UInt32,
 ):
@@ -1918,7 +1918,7 @@ def _convert[
     team_tid: UInt32,
     k_wt: QAicHMXDims,
     v_wt: QAicHMXDims,
-    cvt_syncpoint: Pointer[Int32, MutUntrackedOrigin],
+    cvt_syncpoint: Pointer[Int32, MutUnsafeUntrackedOrigin],
     tile_ts_buf: Pointer[UInt64, MutUnsafeAnyOrigin],
     kv_rm_consumer: QaicPipelineConsumer[kv_prefetch, num_consumers=FA_NUM_HVX],
     # int8-KV: this tile's int8 DMA rings + per-tensor dequant. Read only on the
@@ -3155,14 +3155,14 @@ def _fa_per_tile_body[
     kv_rm_producer: QaicPipelineProducer[
         kv_prefetch, num_consumers=FA_NUM_HVX
     ] = QaicPipelineProducer[kv_prefetch, num_consumers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     kv_rm_consumer: QaicPipelineConsumer[
         kv_prefetch, num_consumers=FA_NUM_HVX
     ] = QaicPipelineConsumer[kv_prefetch, num_consumers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # Per-TEAM 4-thread named barriers, one per HVX team. `cvt_syncpoint`
     # coordinates Team A among itself at the pre-convert rendezvous (the
@@ -3173,11 +3173,11 @@ def _fa_per_tile_body[
     # syncpoint, which is the whole reason the roles are split. The HMX/DMA
     # role participates in neither. Separate primitive from the T8<->HVX
     # pipes -- named barriers for intra-team sync, pipes for cross-role sync.
-    cvt_syncpoint: Pointer[Int32, MutUntrackedOrigin] = Pointer[
-        Int32, MutUntrackedOrigin
+    cvt_syncpoint: Pointer[Int32, MutUnsafeUntrackedOrigin] = Pointer[
+        Int32, MutUnsafeUntrackedOrigin
     ].unsafe_dangling(),
-    sfm_syncpoint: Pointer[Int32, MutUntrackedOrigin] = Pointer[
-        Int32, MutUntrackedOrigin
+    sfm_syncpoint: Pointer[Int32, MutUnsafeUntrackedOrigin] = Pointer[
+        Int32, MutUnsafeUntrackedOrigin
     ].unsafe_dangling(),
     # Per-CHUNK croutonise -> HMX-QK handoff on the CR ring (depth
     # `chunk_count`, default 2 = double-buffer). 4-producer (HVX threads) /
@@ -3192,14 +3192,14 @@ def _fa_per_tile_body[
     chunk_ready_producer: QaicPipelineProducer[
         chunk_count, num_producers=FA_NUM_HVX
     ] = QaicPipelineProducer[chunk_count, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     chunk_ready_consumer: QaicPipelineConsumer[
         chunk_count, num_producers=FA_NUM_HVX
     ] = QaicPipelineConsumer[chunk_count, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # Per-TILE croutonise -> HMX-QK ordering handoff. 4-producer (HVX threads)
     # / 1-consumer (T4). Each HVX thread calls `convert_ready_producer.done()`
@@ -3214,14 +3214,14 @@ def _fa_per_tile_body[
     convert_ready_producer: QaicPipelineProducer[
         chunk_count, num_producers=FA_NUM_HVX
     ] = QaicPipelineProducer[chunk_count, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     convert_ready_consumer: QaicPipelineConsumer[
         chunk_count, num_producers=FA_NUM_HVX
     ] = QaicPipelineConsumer[chunk_count, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # HMX-QK -> HVX-softmax signal pipe on the S ring. 1-producer (T4) /
     # 4-consumer (HVX threads), depth SP_STAGES. T4 calls
@@ -3231,14 +3231,14 @@ def _fa_per_tile_body[
     qk_done_producer: QaicPipelineProducer[
         SP_STAGES, num_consumers=FA_NUM_SFM_HVX
     ] = QaicPipelineProducer[SP_STAGES, num_consumers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     qk_done_consumer: QaicPipelineConsumer[
         SP_STAGES, num_consumers=FA_NUM_SFM_HVX
     ] = QaicPipelineConsumer[SP_STAGES, num_consumers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # HVX-softmax -> HMX-PV signal pipe on the P ring. 4-producer (HVX
     # threads) / 1-consumer (T4), depth SP_STAGES. Each HVX thread calls
@@ -3248,14 +3248,14 @@ def _fa_per_tile_body[
     sp_done_producer: QaicPipelineProducer[
         SP_STAGES, num_producers=FA_NUM_SFM_HVX
     ] = QaicPipelineProducer[SP_STAGES, num_producers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     sp_done_consumer: QaicPipelineConsumer[
         SP_STAGES, num_producers=FA_NUM_SFM_HVX
     ] = QaicPipelineConsumer[SP_STAGES, num_producers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # HMX-PV -> HVX deferred-Phase-C signal pipe on the PV_cr ring.
     # 1-producer (T4) / 4-consumer (HVX threads), depth PV_STAGES. T4 calls
@@ -3266,14 +3266,14 @@ def _fa_per_tile_body[
     pv_done_producer: QaicPipelineProducer[
         PV_STAGES, num_consumers=FA_NUM_SFM_HVX
     ] = QaicPipelineProducer[PV_STAGES, num_consumers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     pv_done_consumer: QaicPipelineConsumer[
         PV_STAGES, num_consumers=FA_NUM_SFM_HVX
     ] = QaicPipelineConsumer[PV_STAGES, num_consumers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # Epilogue last-PV ordering pipe (replaces the former epilogue team
     # barrier). 1-producer (T4) / 4-consumer (HVX), depth 1. T4 calls
@@ -3288,14 +3288,14 @@ def _fa_per_tile_body[
     pv_last_producer: QaicPipelineProducer[
         1, num_consumers=FA_NUM_SFM_HVX
     ] = QaicPipelineProducer[1, num_consumers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     pv_last_consumer: QaicPipelineConsumer[
         1, num_consumers=FA_NUM_SFM_HVX
     ] = QaicPipelineConsumer[1, num_consumers=FA_NUM_SFM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # Q DMA -> HVX convert handoff. 1-producer (T4) / 4-consumer (HVX),
     # depth 1. T4 calls `q_dma_done_producer.wait()` before its Q DMA submit
@@ -3306,14 +3306,14 @@ def _fa_per_tile_body[
     q_dma_done_producer: QaicPipelineProducer[
         1, num_consumers=FA_NUM_HVX
     ] = QaicPipelineProducer[1, num_consumers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     q_dma_done_consumer: QaicPipelineConsumer[
         1, num_consumers=FA_NUM_HVX
     ] = QaicPipelineConsumer[1, num_consumers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # Q crouton convert -> HMX-QK handoff. 4-producer (HVX) / 1-consumer
     # (T4), depth 1. Each HVX thread calls `q_cr_ready_producer.wait()`
@@ -3326,14 +3326,14 @@ def _fa_per_tile_body[
     q_cr_ready_producer: QaicPipelineProducer[
         1, num_producers=FA_NUM_HVX
     ] = QaicPipelineProducer[1, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     q_cr_ready_consumer: QaicPipelineConsumer[
         1, num_producers=FA_NUM_HVX
     ] = QaicPipelineConsumer[1, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # HVX normalize -> T4 DMA-out handoff. 4-producer (HVX) / 1-consumer
     # (T4), depth 1. Each HVX thread calls `o_rm_ready_producer.wait()`
@@ -3347,14 +3347,14 @@ def _fa_per_tile_body[
     o_rm_ready_producer: QaicPipelineProducer[
         1, num_producers=FA_NUM_HVX
     ] = QaicPipelineProducer[1, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     o_rm_ready_consumer: QaicPipelineConsumer[
         1, num_producers=FA_NUM_HVX
     ] = QaicPipelineConsumer[1, num_producers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # T4 DMA-out done -> Team-A next-work-item gate. 1-producer (T4) /
     # FA_NUM_HVX-consumer (Team A), depth 1. This remains the original
@@ -3369,14 +3369,14 @@ def _fa_per_tile_body[
     work_item_done_producer: QaicPipelineProducer[
         1, num_consumers=FA_NUM_HVX
     ] = QaicPipelineProducer[1, num_consumers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     work_item_done_consumer: QaicPipelineConsumer[
         1, num_consumers=FA_NUM_HVX
     ] = QaicPipelineConsumer[1, num_consumers=FA_NUM_HVX](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # Team B -> Team A O_acc handoff, depth 1. 4-producer (Team B) /
     # 4-consumer (Team A). `O_acc_cr` is the only buffer the two teams share
@@ -3393,16 +3393,16 @@ def _fa_per_tile_body[
     ] = QaicPipelineProducer[
         1, num_producers=FA_NUM_SFM_HVX, num_consumers=FA_NUM_HVX
     ](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     o_acc_ready_consumer: QaicPipelineConsumer[
         1, num_producers=FA_NUM_SFM_HVX, num_consumers=FA_NUM_HVX
     ] = QaicPipelineConsumer[
         1, num_producers=FA_NUM_SFM_HVX, num_consumers=FA_NUM_HVX
     ](
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
-        Pointer[_QAicCounter, MutUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        Pointer[_QAicCounter, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     ),
     # K rope source (see `k_rope_dim`): base with the column offset folded
     # in, and its paged geometry. Unread at k_rope_dim 0.

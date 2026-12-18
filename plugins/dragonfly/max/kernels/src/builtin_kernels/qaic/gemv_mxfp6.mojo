@@ -815,7 +815,7 @@ def _batched_pack_steps(M: Int) -> Int:
 def _stage_chunk_rows[
     M: Int
 ](
-    stage: Pointer[Int32, MutUntrackedOrigin],
+    stage: Pointer[Int32, MutUnsafeUntrackedOrigin],
     a: Pointer[Int32, MutUnsafeAnyOrigin],
     a_row_pairs: Int,
 ):
@@ -844,7 +844,7 @@ def _gemv_chunk_batched[
 ](
     mut acc: StaticTuple[SIMD[.float32, _LANES], M],
     src: Pointer[UInt8, MutUnsafeAnyOrigin],
-    stage: Pointer[Int32, MutUntrackedOrigin],
+    stage: Pointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     """Accumulates one chunk into all `M` query rows' 32-row accumulators.
 

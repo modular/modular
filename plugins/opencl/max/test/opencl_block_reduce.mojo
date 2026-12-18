@@ -26,7 +26,7 @@ from max.gpu import block_dim, block_idx, global_idx, thread_idx
 from max.gpu.host import DeviceContext
 from max.gpu.sync import barrier
 
-comptime _F32Ptr = Pointer[Float32, MutUntrackedOrigin]
+comptime _F32Ptr = Pointer[Float32, MutUnsafeUntrackedOrigin]
 
 comptime _BLOCKS = 8
 comptime _THREADS = 32

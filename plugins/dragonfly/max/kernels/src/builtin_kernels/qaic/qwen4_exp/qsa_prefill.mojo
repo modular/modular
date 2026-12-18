@@ -148,7 +148,7 @@ def _count_cmp[
     keys: Pointer[Int32, MutUnsafeAnyOrigin],
     nvec: Int,
     bound: Int,
-    stg: Pointer[Int32, MutUntrackedOrigin],
+    stg: Pointer[Int32, MutUnsafeUntrackedOrigin],
 ) -> Int:
     """The keys of `keys[0, 32 nvec)` that are `>= bound` (or `> bound` with
     `gt`)."""

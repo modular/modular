@@ -607,7 +607,7 @@ def _coalesce_layer_descs(
     ptrs: ImmPointer[Pointer[NoneType, MutUnsafeAnyOrigin], _],
     nptr: Int,
     one: MutPointer[QAicBufferDescriptor, _],
-    fix: Pointer[UInt32, MutUntrackedOrigin],
+    fix: Pointer[UInt32, MutUnsafeUntrackedOrigin],
 ) raises:
     """Fills `one[0:nptr]` and the rebase table `fix` for a packed launch; see
     `_enqueue_layer_kernel`."""
@@ -699,7 +699,9 @@ def _enqueue_layer_kernel[
             ptrs,
             nptr,
             one.unsafe_ptr(),
-            Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=fix_addr),
+            Pointer[UInt32, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=fix_addr
+            ),
         )
     else:
         for i in range(1, nptr):

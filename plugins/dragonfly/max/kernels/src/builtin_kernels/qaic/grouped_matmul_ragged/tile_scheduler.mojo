@@ -90,8 +90,8 @@ struct QAICGroupedMatmulRaggedScheduler[sched_mc: Int](TrivialRegisterPassable):
             multiple of 32 (HMX_M). Typical values: 128–512.
     """
 
-    var expert_start_indices: Pointer[UInt32, MutUntrackedOrigin]
-    var expert_ids: Pointer[Int32, MutUntrackedOrigin]
+    var expert_start_indices: Pointer[UInt32, MutUnsafeUntrackedOrigin]
+    var expert_ids: Pointer[Int32, MutUnsafeUntrackedOrigin]
     var num_active_experts: Int
     # Mutable per-NSP scheduling state.
     var current_iter: Int32
@@ -104,10 +104,10 @@ struct QAICGroupedMatmulRaggedScheduler[sched_mc: Int](TrivialRegisterPassable):
         expert_ids: Pointer[Int32, MutUnsafeAnyOrigin],
         num_active_experts: Int,
     ):
-        self.expert_start_indices = Pointer[UInt32, MutUntrackedOrigin](
+        self.expert_start_indices = Pointer[UInt32, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(expert_start_indices)
         )
-        self.expert_ids = Pointer[Int32, MutUntrackedOrigin](
+        self.expert_ids = Pointer[Int32, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(expert_ids)
         )
         self.num_active_experts = num_active_experts

@@ -128,7 +128,7 @@ struct NpuWrapper(DeviceFunctionWrapper, _NpuTypedEntry):
     ]: Self.Entry[f] = make_npu_wrapper[f]
 
 
-comptime Slot = ImmOpaquePointer[ImmUntrackedOrigin]
+comptime Slot = ImmOpaquePointer[ImmUnsafeUntrackedOrigin]
 
 
 @inline(.always)
@@ -138,7 +138,7 @@ def slot_to[T: AnyType](ref value: T) -> Slot:
         Pointer(to=value)
         .unsafe_bitcast[NoneType]()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
     )
 
 
@@ -146,10 +146,10 @@ def slot_to[T: AnyType](ref value: T) -> Slot:
 struct PointerLeafFiller(NpuCaptureLeafVisitor):
     """Points one FAM slot at each pointer-like leaf's host field bytes."""
 
-    var host_ptr: Pointer[UInt8, ImmUntrackedOrigin]
+    var host_ptr: Pointer[UInt8, ImmUnsafeUntrackedOrigin]
     # Caller-owned Array storage, valid for the synchronous walk.
-    var slots: Pointer[Slot, MutUntrackedOrigin]
-    var sizes: Pointer[UInt64, MutUntrackedOrigin]
+    var slots: Pointer[Slot, MutUnsafeUntrackedOrigin]
+    var sizes: Pointer[UInt64, MutUnsafeUntrackedOrigin]
     var fam_idx: Int
 
     def visit_leaf(mut self, field_off: Int):
@@ -356,8 +356,8 @@ struct _LeafAddressCopier(NpuCaptureLeafVisitor):
     """Copies the address in each pointer-like leaf of a host value into
     consecutive 8-byte address slots."""
 
-    var src: Pointer[UInt8, ImmUntrackedOrigin]
-    var dst: Pointer[UInt8, MutUntrackedOrigin]
+    var src: Pointer[UInt8, ImmUnsafeUntrackedOrigin]
+    var dst: Pointer[UInt8, MutUnsafeUntrackedOrigin]
     var count: Int
 
     def visit_leaf(mut self, field_off: Int):
@@ -687,10 +687,10 @@ struct DragonflyKernelArgs[
                         Self._leaf_count[i]()
                     )
                     var copier = _LeafAddressCopier(
-                        src.unsafe_origin_cast[ImmUntrackedOrigin](),
+                        src.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
                         dst.unsafe_offset(
                             align_up(Self._slot_size[i](), 8)
-                        ).unsafe_origin_cast[MutUntrackedOrigin](),
+                        ).unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                         0,
                     )
                     _walk_npu_capture_leaves[T, _LeafAddressCopier](copier, 0)

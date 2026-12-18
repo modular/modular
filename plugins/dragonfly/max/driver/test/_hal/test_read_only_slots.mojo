@@ -25,8 +25,8 @@ from qaic_max.hal.launch import (
 from max.gpu.host._launch_args import _IdentityWrapper
 from qaic_max._qaic_target_info import QAIC_AIC100
 
-comptime ImmF32 = ImmPointer[Float32, ImmUntrackedOrigin]
-comptime MutF32 = MutPointer[Float32, MutUntrackedOrigin]
+comptime ImmF32 = ImmPointer[Float32, ImmUnsafeUntrackedOrigin]
+comptime MutF32 = MutPointer[Float32, MutUnsafeUntrackedOrigin]
 comptime StaticLayout = type_of(row_major[4, 8]())
 comptime DynamicLayout = type_of(row_major(Int(4), Int(8)))
 
@@ -48,7 +48,9 @@ def test_immutable_pointers_are_read_only() raises:
 
 def test_mutable_pointer_to_immutable_pointer_is_not_read_only() raises:
     comptime Args = TypedArgs[
-        TypeList.Of[Trait=AnyType, MutPointer[ImmF32, MutUntrackedOrigin]]()
+        TypeList.Of[
+            Trait=AnyType, MutPointer[ImmF32, MutUnsafeUntrackedOrigin]
+        ]()
     ]
     assert_false(Args.is_read_only_slot(0))
 
@@ -57,9 +59,9 @@ def test_immutable_tile_tensors_are_read_only() raises:
     comptime Args = TypedArgs[
         TypeList.Of[
             Trait=AnyType,
-            TileTensor[DType.float32, StaticLayout, ImmUntrackedOrigin],
-            TileTensor[DType.float32, StaticLayout, MutUntrackedOrigin],
-            TileTensor[DType.float32, DynamicLayout, ImmUntrackedOrigin],
+            TileTensor[DType.float32, StaticLayout, ImmUnsafeUntrackedOrigin],
+            TileTensor[DType.float32, StaticLayout, MutUnsafeUntrackedOrigin],
+            TileTensor[DType.float32, DynamicLayout, ImmUnsafeUntrackedOrigin],
             MutF32,
         ]()
     ]
