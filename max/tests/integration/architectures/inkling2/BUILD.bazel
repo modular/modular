@@ -73,6 +73,24 @@ modular_py_test(
     ],
 )
 
+# Guards architectures/inkling2/layers/moe.py's router call: a gate widened
+# to float32 still routes correctly but leaves the op's tensor-core GEMV for
+# the slower CUDA-core one, which no numeric test notices. Records the call's
+# dtypes; compiles no graph.
+modular_py_test(
+    name = "test_gate_router_dtypes",
+    size = "small",
+    srcs = ["test_gate_router_dtypes.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/pipelines/architectures/inkling2",
+    ],
+)
+
 # Guards architectures/inkling2/dspark.py against the checkpoint it loads:
 # Module.compile drops a weight no parameter matches, so the drafter's
 # parameters and mtp.safetensors' header must agree both ways.
