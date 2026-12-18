@@ -5162,8 +5162,9 @@ LogicalResult StructFieldASTDecl::resolveBody(Lexer &) {
                 << op.getNameAttr().getValue() << " has type " << fieldType;
     diag.attachNote(*this)
         << "consider parameterizing enclosing struct with an Origin";
-    diag.attachNote(op.getLoc()) << "alternatively, use UntrackedOrigin if "
-                                    "lifetime is managed explicitly";
+    diag.attachNote(op.getLoc())
+        << "alternatively, use UnsafeUntrackedOrigin if "
+           "lifetime is managed explicitly";
     return failure();
   }
   return success();

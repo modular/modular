@@ -182,7 +182,7 @@ def make_pinned() raises -> Pinned:
 
 
 # CHECK-LABEL: lit.fn @"emplace_pinned
-def emplace_pinned(ptr: Pointer[Pinned, MutUntrackedOrigin]) raises:
+def emplace_pinned(ptr: Pointer[Pinned, MutUnsafeUntrackedOrigin]) raises:
     # CHECK: %[[PTR_REF:[^ ]+]] = lit.struct.extract %ptr[_mlir_value]
     # CHECK-NEXT: %[[DEST:[^ ]+]] = lit.ref.assume_referent_lifetime %[[PTR_REF]] "(reference value)" <initialize_on_success>
     # CHECK-NEXT: %{{.*}} = lit.call {{.*}}make_pinned{{.*}}(%__error__, %[[DEST]])

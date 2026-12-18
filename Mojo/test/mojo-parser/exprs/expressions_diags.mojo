@@ -1278,7 +1278,7 @@ def test_var_decl_error():
   var b = a # no secondary error.
   var c = b+1 # no tertiary error.
 
-def deprecated_address_lifetime_builtins(p: Pointer[Int, MutUntrackedOrigin]):
+def deprecated_address_lifetime_builtins(p: Pointer[Int, MutUnsafeUntrackedOrigin]):
     # expected-warning @below {{'__get_address_as_uninit_lvalue' is deprecated; use '__unsafe_assume_referent_lifetime' with 'initialize' mode and a mutable '!lit.ref' operand}}
     __get_address_as_uninit_lvalue(p._get_kgen_pointer()) = 42
     # expected-warning @below {{'__get_address_as_owned_value' is deprecated; use '__unsafe_assume_referent_lifetime' with 'take_ownership' mode and a mutable '!lit.ref' operand}}
@@ -1286,7 +1286,7 @@ def deprecated_address_lifetime_builtins(p: Pointer[Int, MutUntrackedOrigin]):
 
 
 def invalid_referent_lifetime(
-    p: Pointer[Int, MutUntrackedOrigin], imm_p: Pointer[Int, ImmUntrackedOrigin]
+    p: Pointer[Int, MutUnsafeUntrackedOrigin], imm_p: Pointer[Int, ImmUnsafeUntrackedOrigin]
 ):
     _ = __unsafe_assume_referent_lifetime[
         # expected-error @below {{expected a '#lit.referent_lifetime_mode' attribute}}
@@ -1295,7 +1295,7 @@ def invalid_referent_lifetime(
 
     _ = __unsafe_assume_referent_lifetime[
         __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`,
-        # expected-error @below {{operand must be a mutable '!lit.ref', not 'ref[ImmUntrackedOrigin] Int'}}
+        # expected-error @below {{operand must be a mutable '!lit.ref', not 'ref[ImmUnsafeUntrackedOrigin] Int'}}
     ](imm_p._mlir_value)
 
 

@@ -18,17 +18,19 @@
 
 from std.memory import MutOpaquePointer, OwnedPointer
 
-comptime Callback = def(MutOpaquePointer[MutUntrackedOrigin]) thin -> None
+comptime Callback = def(MutOpaquePointer[MutUnsafeUntrackedOrigin]) thin -> None
 
 
 @no_inline
-def invoke(callback: Callback, state: MutOpaquePointer[MutUntrackedOrigin]):
+def invoke(
+    callback: Callback, state: MutOpaquePointer[MutUnsafeUntrackedOrigin]
+):
     callback(state)
 
 
 def thunk[
     F: ImplicitlyCopyable & def() -> None
-](state: MutOpaquePointer[MutUntrackedOrigin],):
+](state: MutOpaquePointer[MutUnsafeUntrackedOrigin],):
     state.unsafe_bitcast[F]()[]()
 
 

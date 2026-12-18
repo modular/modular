@@ -1098,7 +1098,7 @@ struct ShapeContainer(Movable where False):
 struct SwallowAnyOrigin(Movable where False):
     # expected-error @below {{struct fields cannot expose AnyOrigin in their type; foo has type 'Pointer[Int, MutAnyOrigin]'}}
     # expected-note @below {{consider parameterizing enclosing struct with an Origin}}
-    # expected-note @below {{alternatively, use UntrackedOrigin if lifetime is managed explicitly}}
+    # expected-note @below {{alternatively, use UnsafeUntrackedOrigin if lifetime is managed explicitly}}
     var foo: Pointer[Int, MutAnyOrigin]
 
 # A field that opts into the legacy behavior with the
