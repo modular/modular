@@ -832,7 +832,11 @@ def _fake(**attrs: object) -> Any:
             {"do_sample": True, "temperature": 1.0, "top_p": 0.95},
             {},
             SamplingDefaults(
-                temperature=1.0, top_k=None, top_p=0.95, repetition_penalty=1.0
+                temperature=1.0,
+                top_k=None,
+                top_p=0.95,
+                repetition_penalty=1.0,
+                top_k_synthesized=False,
             ),
         ),
         # Gemma 4: no do_sample, each value applies.
@@ -840,15 +844,36 @@ def _fake(**attrs: object) -> Any:
             {"temperature": 1.0, "top_k": 64, "top_p": 0.95},
             {},
             SamplingDefaults(
-                temperature=1.0, top_k=64, top_p=0.95, repetition_penalty=1.0
+                temperature=1.0,
+                top_k=64,
+                top_p=0.95,
+                repetition_penalty=1.0,
+                top_k_synthesized=False,
             ),
         ),
-        # do_sample false is greedy whatever else the file sets.
+        # do_sample false is greedy whatever else the file sets, and records
+        # no top-k of its own, so a request that sets a temperature samples.
         (
             {"do_sample": False, "temperature": 0.6},
             {},
             SamplingDefaults(
-                temperature=0.0, top_k=1, top_p=1.0, repetition_penalty=1.0
+                temperature=0.0,
+                top_k=None,
+                top_p=1.0,
+                repetition_penalty=1.0,
+                top_k_synthesized=False,
+            ),
+        ),
+        # A published top-k survives the greedy default.
+        (
+            {"do_sample": False, "top_k": 20},
+            {},
+            SamplingDefaults(
+                temperature=0.0,
+                top_k=20,
+                top_p=1.0,
+                repetition_penalty=1.0,
+                top_k_synthesized=False,
             ),
         ),
         # A published repetition penalty carries through.
@@ -856,7 +881,11 @@ def _fake(**attrs: object) -> Any:
             {"repetition_penalty": 1.05},
             {},
             SamplingDefaults(
-                temperature=1.0, top_k=None, top_p=1.0, repetition_penalty=1.05
+                temperature=1.0,
+                top_k=None,
+                top_p=1.0,
+                repetition_penalty=1.05,
+                top_k_synthesized=False,
             ),
         ),
         # Nothing published: MAX's own defaults.
@@ -864,7 +893,11 @@ def _fake(**attrs: object) -> Any:
             {},
             {},
             SamplingDefaults(
-                temperature=1.0, top_k=None, top_p=1.0, repetition_penalty=1.0
+                temperature=1.0,
+                top_k=None,
+                top_p=1.0,
+                repetition_penalty=1.0,
+                top_k_synthesized=False,
             ),
         ),
         # A published minimum carries through.
@@ -877,6 +910,20 @@ def _fake(**attrs: object) -> Any:
                 top_p=1.0,
                 repetition_penalty=1.0,
                 min_new_tokens=4,
+                top_k_synthesized=False,
+            ),
+        ),
+        # An explicit --top-k 1 beside --temperature 0 is the operator's, and
+        # is recorded as not synthesized, so the engine keeps it.
+        (
+            {"do_sample": False},
+            {"temperature": 0.0, "top_k": 1},
+            SamplingDefaults(
+                temperature=0.0,
+                top_k=1,
+                top_p=1.0,
+                repetition_penalty=1.0,
+                top_k_synthesized=False,
             ),
         ),
         # The server's --temperature and --top-k override the checkpoint.
@@ -884,7 +931,11 @@ def _fake(**attrs: object) -> Any:
             {"temperature": 1.0, "top_k": 64},
             {"temperature": 0.3, "top_k": 8},
             SamplingDefaults(
-                temperature=0.3, top_k=8, top_p=1.0, repetition_penalty=1.0
+                temperature=0.3,
+                top_k=8,
+                top_p=1.0,
+                repetition_penalty=1.0,
+                top_k_synthesized=False,
             ),
         ),
     ],

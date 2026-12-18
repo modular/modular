@@ -1374,19 +1374,31 @@ def pipeline_sampling_defaults(
         The artifact's ``sampling_defaults`` component.
     """
     runtime = pipeline_config.runtime
+    sampling_params_defaults = pipeline_config.model.sampling_params_defaults
     params = SamplingParams.from_input_and_generation_config(
         SamplingParamsInput(
             temperature=runtime.temperature, top_k=runtime.top_k
         ),
-        sampling_params_defaults=pipeline_config.model.sampling_params_defaults,
+        sampling_params_defaults=sampling_params_defaults,
+    )
+    # Not params.top_k: SamplingParams turns it into 1 at temperature 0, which
+    # would give a request that sets a temperature a top-k of 1.
+    top_k = (
+        runtime.top_k
+        if runtime.top_k is not None
+        else sampling_params_defaults.top_k
     )
     return SamplingDefaults(
         temperature=float(params.temperature),
         # MAX spells "no top-k limit" as a non-positive top_k.
-        top_k=params.top_k if params.top_k > 0 else None,
+        top_k=top_k if top_k is not None and top_k > 0 else None,
         top_p=float(params.top_p),
         repetition_penalty=float(params.repetition_penalty),
         min_new_tokens=params.min_new_tokens,
+        # The top-k above is the --top-k flag's or the checkpoint's, never one
+        # this export made up, so the engine keeps it, even a 1 beside a
+        # temperature of 0.
+        top_k_synthesized=False,
     )
 
 
