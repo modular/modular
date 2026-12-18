@@ -17,6 +17,7 @@
 #include "llvm/ADT/STLExtras.h"
 
 #include <algorithm>
+#include <optional>
 
 using namespace M;
 using namespace M::MOGG;
@@ -120,19 +121,30 @@ ErrorOr<PlatformPredicate::Node> PlatformPredicate::parse(TypedAttr expr) {
     return constant;
   }
 
-  if (auto op = dyn_cast<KGEN::ParamOperatorAttr>(expr)) {
-    if (op.getOpcode() == KGEN::POC::And || op.getOpcode() == KGEN::POC::Or) {
-      Node node;
-      node.kind =
-          op.getOpcode() == KGEN::POC::And ? Node::Kind::And : Node::Kind::Or;
-      for (TypedAttr operand : op.getOperands()) {
-        ErrorOr<Node> child = parse(operand);
-        if (child.isError())
-          return Error(child.getError());
-        node.operands.push_back(child.takeValue());
-      }
-      return node;
+  auto parseOperands = [](Node::Kind kind,
+                          ArrayRef<TypedAttr> operands) -> ErrorOr<Node> {
+    Node node;
+    node.kind = kind;
+    for (TypedAttr operand : operands) {
+      ErrorOr<Node> child = parse(operand);
+      if (child.isError())
+        return Error(child.getError());
+      node.operands.push_back(child.takeValue());
     }
+    return node;
+  };
+
+  if (auto op = dyn_cast<KGEN::ParamOperatorAttr>(expr)) {
+    if (op.getOpcode() == KGEN::POC::And)
+      return parseOperands(Node::Kind::And, op.getOperands());
+    if (op.getOpcode() == KGEN::POC::Or)
+      return parseOperands(Node::Kind::Or, op.getOperands());
+  } else if (auto chain = dyn_cast<KGEN::PropositionChainAttr>(expr)) {
+    // A field test cannot fail, so the order of a chain does not matter.
+    Node::Kind kind = chain.getKind() == KGEN::PropositionChainKind::And
+                          ? Node::Kind::And
+                          : Node::Kind::Or;
+    return parseOperands(kind, chain.getOperands());
   }
 
   // KGEN merges `api == "x" and arch == "x"` into one identity class,
