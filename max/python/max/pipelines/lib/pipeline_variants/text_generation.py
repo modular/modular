@@ -27,11 +27,10 @@ from typing import TYPE_CHECKING, Any, Generic
 
 import numpy as np
 import numpy.typing as npt
-from huggingface_hub import hf_hub_download, try_to_load_from_cache
+from huggingface_hub import hf_hub_download
 from huggingface_hub.errors import (
     EntryNotFoundError,
     HFValidationError,
-    LocalEntryNotFoundError,
     RepositoryNotFoundError,
 )
 from max.driver import (
@@ -199,30 +198,13 @@ def scores_labels(pipeline_config: PipelineConfig) -> bool:
 def _ships_decider_config(model_path: str, revision: str) -> bool:
     """Whether the checkpoint ships ``decider_config.json``.
 
-    Asked once per process, from the Hub cache first, so a cached checkpoint
-    needs no network. A Hub that cannot be asked, offline or unreachable,
-    about a file the cache lacks leaves the answer unknown: that counts as
-    no, and the log says why.
+    Cached because an export asks twice: once for its own record, and once
+    in the sampler build.
     """
     if Path(model_path).is_dir():
         return Path(model_path, _DECIDER_CONFIG).is_file()
     try:
-        cached = try_to_load_from_cache(
-            model_path, _DECIDER_CONFIG, revision=revision
-        )
-        if cached is None:
-            hf_hub_download(model_path, _DECIDER_CONFIG, revision=revision)
-        elif not isinstance(cached, str):
-            # The cache recorded that the Hub has no such file.
-            return False
-    except LocalEntryNotFoundError:
-        logger.info(
-            "Could not ask the Hub whether %s ships %s, and the cache does"
-            " not have it, so the export builds a token sampler.",
-            model_path,
-            _DECIDER_CONFIG,
-        )
-        return False
+        hf_hub_download(model_path, _DECIDER_CONFIG, revision=revision)
     except (EntryNotFoundError, HFValidationError, RepositoryNotFoundError):
         return False
     return True

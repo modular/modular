@@ -741,13 +741,6 @@ impl ReadyBatch {
             .unwrap_or(self.batch_size())
     }
 
-    /// Whether any row asks to be scored. `forward::align` does not pad such a
-    /// step to a captured shape.
-    #[must_use]
-    pub fn has_label_scoring(&self) -> bool {
-        self.sequences.iter().any(|s| s.label_scoring.is_some())
-    }
-
     /// Batch type derived from the sequences. No stored field that can
     /// drift out of sync with the actual sequence composition.
     ///
@@ -1365,18 +1358,6 @@ mod tests {
             self.logit_rows_into(kind, count, &mut rows);
             rows
         }
-    }
-
-    #[test]
-    fn a_batch_scores_labels_only_when_a_row_carries_a_handle() {
-        let mut batch = ReadyBatch::default();
-        batch.sequences.push(SequenceInfo::default());
-        assert!(!batch.has_label_scoring());
-        batch.sequences.push(SequenceInfo {
-            label_scoring: Some(Arc::new(LabelScoring::new(vec![1]))),
-            ..SequenceInfo::default()
-        });
-        assert!(batch.has_label_scoring());
     }
 
     /// `ReadyBatch` is moved by value through every construct and a debug

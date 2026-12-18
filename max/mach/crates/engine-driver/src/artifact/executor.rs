@@ -1171,9 +1171,7 @@ impl engine_core::Executor for ModelExecutor {
             Tokens::BlockDiffusion(bd) => return bd_finish(rt, bd, batch),
             Tokens::LabelScores(scorer) => {
                 phase!(Phase::ExecSample);
-                // A step pads only when no row scores (`forward::align`), so
-                // the padded batch just keeps the rows aligned with the
-                // forward's logits.
+                // The launched batch, whose rows the forward's logits follow.
                 scorer.score(rt, output, padded.as_deref().unwrap_or(&batch));
                 return scored_result(batch);
             }

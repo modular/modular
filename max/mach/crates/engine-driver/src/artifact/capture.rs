@@ -596,13 +596,10 @@ impl CaptureRunner {
     /// The records sit beside the batch, so aligning leaves the scheduler's
     /// steps, which step reuse shares, as they are. `None` leaves the batch
     /// for an eager forward.
-    /// A step that needs pad rows is left alone unless `pad` allows them (a
-    /// chained step's outputs are read by row).
     pub(crate) fn prepare(
         &self,
         batch: &ReadyBatch,
         kv: &UnifiedKv,
-        pad: bool,
     ) -> Option<(Prepared, ShapeRecords)> {
         let shape = self.align(batch)?;
         let key = self.records.get(&shape)?;
@@ -610,11 +607,7 @@ impl CaptureRunner {
             return None;
         }
         let records = self.shape_records(shape);
-        let uneven = batch.batch_size() != shape.rows * self.replicas;
-        if uneven && !pad {
-            return None;
-        }
-        if uneven {
+        if batch.batch_size() != shape.rows * self.replicas {
             let (padded, real) = pad_replicas(batch, kv, shape.rows);
             let padded = Prepared::Padded {
                 batch: Box::new(padded),
@@ -1085,7 +1078,7 @@ mod tests {
         let batch = unified_warmup::null_probe(&kv, &[2, 2], 100, width, true);
         let held: Vec<Arc<_>> = batch.kv_steps.iter().map(Arc::clone).collect();
         let own = held[0].max_lengths;
-        let Some((Prepared::InPlace, records)) = runner.prepare(&batch, &kv, false) else {
+        let Some((Prepared::InPlace, records)) = runner.prepare(&batch, &kv) else {
             panic!("an even step replays in place");
         };
         for (step, held) in batch.kv_steps.iter().zip(&held) {
@@ -1647,17 +1640,13 @@ mod tests {
             7,
             |rt, batch| {
                 let original = batch.clone();
-                assert!(
-                    runner.prepare(batch, &kv, false).is_none(),
-                    "an uneven step needs pad rows"
-                );
                 let Some((
                     Prepared::Padded {
                         batch: padded,
                         real,
                     },
                     _,
-                )) = runner.prepare(batch, &kv, true)
+                )) = runner.prepare(batch, &kv)
                 else {
                     panic!("an uneven step pads");
                 };
@@ -1871,7 +1860,7 @@ mod tests {
 
                 let even = vec![2; dp];
                 let batch = unified_warmup::null_probe(&kv, &even, 100, width, width > 0);
-                let prepared = runner.prepare(&batch, &kv, true);
+                let prepared = runner.prepare(&batch, &kv);
                 assert!(matches!(prepared, Some((Prepared::InPlace, _))), "{what}");
                 assert!(
                     runner.replay(&mut rt, &mut target, &batch).is_some(),
@@ -1889,7 +1878,7 @@ mod tests {
                             real,
                         },
                         _,
-                    )) = runner.prepare(&batch, &kv, true)
+                    )) = runner.prepare(&batch, &kv)
                     else {
                         panic!("{what}: an uneven step pads");
                     };
@@ -2007,7 +1996,7 @@ mod tests {
             assert_eq!((verify.num_partitions, draft.num_partitions), (1, 1));
             assert_eq!(draft.max_prompt_length, 7);
             let id = runner.entries[&key].id;
-            let (prepared, records) = runner.prepare(&batch, &kv, true).expect("prepare");
+            let (prepared, records) = runner.prepare(&batch, &kv).expect("prepare");
             assert_eq!(recorder.records[&id], records);
             assert_eq!(records.max_lengths.map(|n| n as usize), [q, bound]);
             let ordinary = &records.dispatch[1];
