@@ -387,23 +387,54 @@ dragonfly_py_test(
     ],
 )
 
+modular_py_library(
+    name = "_module_test_utils",
+    srcs = ["_module_test_utils.py"],
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    imports = ["."],
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max:interpreter",
+        "//max/python/max:tensor",
+        # max._interpreter loads this package through an optional runtime import.
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/nn",
+    ],
+)
+
 # Module V3's one-op eager interpreter path and the compiled graph must both
 # resolve softmax to the Dragonfly kernel overlay.
 dragonfly_py_test(
     name = "test_softmax",
     srcs = ["test_softmax.py"],
     env = {"QAIC_DEVICE_COUNT": "1"},
-    # The eager interpreter loads this Mojo-backed package through
-    # max._interpreter's optional runtime import, which pydeps cannot see.
-    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
     tags = [
-        "manual",
         "no-mypy",  # FIXME (SDLC-4326)
     ],
     deps = [
-        "//max/python/max:interpreter",
+        ":_module_test_utils",
         "//max/python/max:tensor",
-        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/nn",
+        requirement("numpy"),
+    ],
+)
+
+# Checks graph compilation and eager interpreter dispatch in addition to math.
+dragonfly_py_test(
+    name = "test_math",
+    srcs = ["test_math.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        ":_module_test_utils",
+        "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/nn",
@@ -416,16 +447,13 @@ dragonfly_py_test(
     name = "test_full",
     srcs = ["test_full.py"],
     env = {"QAIC_DEVICE_COUNT": "1"},
-    # The eager interpreter loads its Mojo-backed package at runtime.
-    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
     precompile_mefs = True,
     tags = [
         "no-mypy",  # FIXME (SDLC-4326)
     ],
     deps = [
-        "//max/python/max:interpreter",
+        ":_module_test_utils",
         "//max/python/max:tensor",
-        "//max/python/max/_interpreter_ops",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/nn",
