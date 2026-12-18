@@ -1121,19 +1121,19 @@ pub fn load_stage(
         .map(|images| Vision::load(&mut rt, &artifact, &plan, images, weights_path))
         .transpose()
         .map_err(refuse)?;
-    // A stage after the first receives each boundary tensor into a slot per
-    // window slot, and a stage before the last holds each tensor it hands on
-    // until its send completes, one per window slot. They come out of the
-    // budget before the pool does.
-    let window_bytes = |shapes: &mut dyn Iterator<Item = &BoundaryTensorShape>| {
+    // Only the current and next receives can be live locally. Sends
+    // still lease their sources until the downstream stage consumes them.
+    let window_bytes = |shapes: &mut dyn Iterator<Item = &BoundaryTensorShape>, slots| {
         let row: usize = shapes
             .map(|shape| shape.width * shape.dtype.size_bytes())
             .sum();
-        max_tokens.checked_mul(row)?.checked_mul(bootstrap.window)
+        max_tokens.checked_mul(row)?.checked_mul(slots)
     };
-    let activation_bytes = window_bytes(&mut cuts.inputs.iter())
+    let receive_slots = PipelineStageRunnerConfig::receive_slots(bootstrap.window);
+    let activation_bytes = window_bytes(&mut cuts.inputs.iter(), receive_slots)
         .zip(window_bytes(
             &mut cuts.outputs.iter().map(|(_, shape)| shape),
+            bootstrap.window,
         ))
         .and_then(|(received, handed)| received.checked_add(handed))
         .and_then(|bytes| u64::try_from(bytes).ok())
