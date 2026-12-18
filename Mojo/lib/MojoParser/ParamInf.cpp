@@ -1746,6 +1746,11 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
 
     // Adjust the operand idx.
     forwarded.operandIdx = operandIdx;
+    // A default value is not in the operand list, so its re-emission carries
+    // the pog, with the default rebound to the inferred parameters.
+    if (operandIdx == OperandNeedingReEmission::kDefaultIdx)
+      forwarded.defaultToEmit = cast<PogMetadataAttr>(
+          evaluator.getReboundAttribute(argPogs.getPogs()[argIdx]));
     operandsNeedingReEmission.push_back(forwarded);
   }
 
@@ -1756,11 +1761,15 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
   // record it so call emission can reinfer and reemit this candidate if
   // selected from the overload set, but with the argument in a temporary
   // vardecl.
-  if (needsArgInMemory)
-    operandsNeedingReEmission.push_back(
-        OperandNeedingReEmission::getNeedingOrigin(
-            operandIdx, expectedRVType,
-            getSpillConvention(calleeSignature, argIdx)));
+  if (needsArgInMemory) {
+    auto needingOrigin = OperandNeedingReEmission::getNeedingOrigin(
+        operandIdx, expectedRVType,
+        getSpillConvention(calleeSignature, argIdx));
+    if (operandIdx == OperandNeedingReEmission::kDefaultIdx)
+      needingOrigin.defaultToEmit = cast<PogMetadataAttr>(
+          evaluator.getReboundAttribute(argPogs.getPogs()[argIdx]));
+    operandsNeedingReEmission.push_back(needingOrigin);
+  }
 
   // Favor immutable register borrows when an implicit copy is provably
   // trivial. The calling convention alone does not establish copy cost.
@@ -2022,7 +2031,8 @@ VerifiedParamBindings CallParamInf::inferForCall() {
       assert(defaultVal && "default value is missing");
       defaultVal = evaluator.getReboundAttribute(defaultVal);
       if (failed(inferOneOperand({defaultVal, getGivenBindings().getExpr()},
-                                 /*FIXME*/ ~0ULL, expectedArgIdx, expectedType,
+                                 OperandNeedingReEmission::kDefaultIdx,
+                                 expectedArgIdx, expectedType,
                                  expectedConvention)))
         return {};
       continue;
