@@ -83,9 +83,10 @@ See [serving a pipeline artifact](../serving.md#serving-a-pipeline-artifact).
 ## Verification
 
 The smoke rows `Mapika/decider-2b` and `Mapika/decider-0.8b` in
-`mach_variants.py` serve the artifact. On one B200 (2026-12-18) both pass
-the `/v1/decisions` checks of `test_decider_gpu.py` with overlap on and
-off, and the two modes' answers agree to within 1e-8.
+`mach_variants.py` serve the artifact with overlap on and run the decisions
+check. On one B200 (2026-12-18) both pass the `/v1/decisions` checks of
+`test_decider_gpu.py` with overlap on and off, and the two modes' answers
+agree to within 1e-8.
 
 ## Limits
 

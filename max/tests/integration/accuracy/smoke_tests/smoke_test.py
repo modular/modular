@@ -45,9 +45,11 @@ from typing import NamedTuple
 import click
 import yaml
 from eval_runner import (
+    DECISIONS_TASK,
     TEXT_TASK,
     VISION_TASK,
     build_eval_summary,
+    call_decisions,
     call_eval,
     get_gpu_name_and_count,
     print_samples,
@@ -57,6 +59,8 @@ from eval_runner import (
     write_github_output,
     write_results,
 )
+from huggingface_hub import hf_hub_download
+from huggingface_hub.errors import EntryNotFoundError, HFValidationError
 from inference_server_harness import (
     RunningServer,
     _inside_bazel,
@@ -67,6 +71,7 @@ from reasoning_parser_selection import get_reasoning_parser_arg
 from requests.structures import CaseInsensitiveDict
 
 URL = "http://127.0.0.1:8000/v1/chat/completions"
+DECISIONS_URL = "http://127.0.0.1:8000/v1/decisions"
 
 GPU_ARGS = {
     "nvidia": ["--device", "nvidia.com/gpu=all"],
@@ -278,10 +283,31 @@ def is_cascade_row(model: str) -> bool:
     return model.casefold().endswith("__cascade")
 
 
+def is_decider_model(model: str) -> bool:
+    """Returns whether the model's cached checkpoint ships
+    ``decider_config.json``.
+
+    A decider answers ``/v1/decisions`` and generates no text. MAX Serve and
+    ``max export`` read the same file. The smoke test serves cached weights,
+    so the check reads the cache only.
+    """
+    try:
+        hf_hub_download(
+            model.split("__", 1)[0],
+            "decider_config.json",
+            local_files_only=True,
+        )
+    except (EntryNotFoundError, HFValidationError):
+        return False
+    return True
+
+
 def tasks_for(model: str, override: tuple[str, ...]) -> list[str]:
     """The eval tasks this run uses."""
     if override:
         return list(override)
+    if is_decider_model(model):
+        return [DECISIONS_TASK]
     if is_vision_model(model):
         return [VISION_TASK, TEXT_TASK]
     return [TEXT_TASK]
@@ -879,21 +905,27 @@ def smoke_test(
         write_github_output("startup_time", f"{started.startup_time:.2f}")
 
         for task in tasks:
-            test_single_request(
-                URL, served, task, disable_timeouts=disable_timeouts
-            )
-            result, samples = call_eval(
-                URL,
-                served,
-                task,
-                max_concurrent=max_concurrent,
-                num_questions=num_questions,
-                disable_timeouts=disable_timeouts,
-                metrics_url=metrics_url,
-                # Mach refreshes /metrics every 2s; wait so reads aren't stale.
-                metrics_delay_s=2 if framework == "mach-ci" else 0,
-                lm_eval_metadata=lm_eval_metadata,
-            )
+            if task == DECISIONS_TASK:
+                result, samples = call_decisions(
+                    DECISIONS_URL, served, disable_timeouts=disable_timeouts
+                )
+            else:
+                test_single_request(
+                    URL, served, task, disable_timeouts=disable_timeouts
+                )
+                result, samples = call_eval(
+                    URL,
+                    served,
+                    task,
+                    max_concurrent=max_concurrent,
+                    num_questions=num_questions,
+                    disable_timeouts=disable_timeouts,
+                    metrics_url=metrics_url,
+                    # Mach refreshes /metrics every 2s; wait so reads aren't
+                    # stale.
+                    metrics_delay_s=2 if framework == "mach-ci" else 0,
+                    lm_eval_metadata=lm_eval_metadata,
+                )
 
             if print_responses:
                 print_samples(samples, print_cot)
