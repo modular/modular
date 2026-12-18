@@ -1990,7 +1990,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                         raw,
                         hal_ctx._core[]._handle,
                         host_ptr.unsafe_bitcast[NoneType]().unsafe_origin_cast[
-                            MutUntrackedOrigin
+                            MutUnsafeUntrackedOrigin
                         ](),
                         UInt64(size * size_of[dtype]()),
                         flags._value,
