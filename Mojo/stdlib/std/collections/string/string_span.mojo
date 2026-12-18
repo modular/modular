@@ -1135,12 +1135,14 @@ struct StringSpan[origin: ImmOrigin](
 
     def _interleave(self, val: StringSpan) -> String:
         var res = String(
-            capacity_bytes=val.byte_length() * self.count_codepoints()
+            capacity_bytes=val.byte_length() * (self.count_codepoints() + 1)
             + self.byte_length()
         )
         for codepoint in self.codepoint_slices():
             res += val
             res += codepoint
+        # `old == ""` matches once at the end as well as before each codepoint.
+        res += val
         return res^
 
     def _strip[forward: Bool](self, chars: StringSpan) -> Self:
