@@ -25,7 +25,7 @@ from std.builtin.rebind import downcast
 from std.math import align_up
 from std.memory import ImmOpaquePointer
 
-from qaic_max.dma import DMAPointer
+from qaic_max.dma import DMAAddress
 from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
@@ -541,10 +541,13 @@ struct DragonflyKernelArgs[
         typed kernel declares. The launch copies a `DevicePassable` value's
         bytes as the declared type, so it must encode as that type."""
         comptime declared = Self.declared_arg_types[i]
-        comptime assert declared != DMAPointer[.pointer], (
-            "a kernel parameter takes a `DMAPointer[.jit_ptr]`, not a"
-            " `DMAPointer[.pointer]`"
-        )
+        comptime if conforms_to(declared, DMAAddress):
+            comptime assert (
+                downcast[declared, DMAAddress].pointer_source == .jit_ptr
+            ), (
+                "a kernel parameter takes a `DMAPointer` with source"
+                " `.jit_ptr`, not `.pointer`"
+            )
         comptime if conforms_to(T, DeviceMemoryHandle):
             # Packing checks that the parameter takes a device address.
             pass

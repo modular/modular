@@ -82,6 +82,7 @@ from qaic_max.host.qaic import (
     qaic_get_jit_buffer,
 )
 
+from qaic_max.dma import DMAPointer
 from qaic_max.qshim import INVALID_UDMA_HANDLE
 from qaic_max.target import (
     is_hvx,
@@ -121,7 +122,9 @@ from .gemv_mxfp6 import (
     MXFP6_GEMV_WIN_CHUNKS,
     gemv_mxfp6_early_kernel,
     gemv_mxfp6_kernel,
+    gemv_mxfp6_store_kernel,
 )
+from .matmul.epilogue import plain_store
 from .matmul.adapter import matmul
 from .mxfp6 import (
     MXFP6_BLOCK_SIZE,
@@ -579,9 +582,9 @@ def fused_attn_mxfp6_decode_body[
     early_qkv: Bool = False,
 ](
     output: Pointer[Float16, MutUnsafeAnyOrigin],
-    normed: Pointer[Float16, MutUnsafeAnyOrigin],
-    qkv_w: Pointer[UInt8, MutUnsafeAnyOrigin],
-    o_w: Pointer[UInt8, MutUnsafeAnyOrigin],
+    normed: DMAPointer[Float16, _],
+    qkv_w: DMAPointer[UInt8, _],
+    o_w: DMAPointer[UInt8, _],
     freqs: Pointer[Float16, MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
@@ -610,7 +613,8 @@ def fused_attn_mxfp6_decode_body[
 
     Args:
         output: Attention output before the collective, shape [e].
-        normed: Attention input (already normed), shape [e].
+        normed: Attention input (already normed), fp16, shape [e]. Read
+            only by DMA, as are the two weights.
         qkv_w: MXFP6 grid of the stacked qkv weight, N = combined, K = e.
         o_w: MXFP6 grid of the output-projection weight, N = e, K = q_dim.
         freqs: RoPE cos/sin table.
@@ -644,8 +648,8 @@ def fused_attn_mxfp6_decode_body[
             qkv, normed, qkv_w, e, combined, qkv_first
         )
     else:
-        gemv_mxfp6_kernel[num_cores, win_chunks](
-            qkv, normed, qkv_w, e, combined
+        gemv_mxfp6_store_kernel[num_cores, win_chunks](
+            plain_store(qkv, 1, combined), normed, qkv_w, e, combined
         )
     global_barrier[num_cores]()
 
@@ -705,7 +709,9 @@ def fused_attn_mxfp6_decode_body[
     )
     global_barrier[num_cores]()
 
-    gemv_mxfp6_kernel[num_cores, win_chunks](output, heads_out, o_w, q_dim, e)
+    gemv_mxfp6_store_kernel[num_cores, win_chunks](
+        plain_store(output, 1, e), heads_out, o_w, q_dim, e
+    )
 
 
 @inline(.never)

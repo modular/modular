@@ -87,6 +87,7 @@ from .ffn_layer_gemv import (
     ffn_layer_gemv_dispatch,
 )
 from .ffn_mega import FFN_NUM_CORES
+from qaic_max.dma import DMAPointer, DMAPointerSource
 from qaic_max.qshim import INVALID_UDMA_HANDLE
 from std.math import ceildiv
 
@@ -101,6 +102,8 @@ def _round_up(x: Int, m: Int) -> Int:
 
 @inline(.never)
 def gemma4_moe_route_ffn_body[
+    S: DMAPointerSource,
+    //,
     num_cores: Int,
     E: Int,
     TOP_K: Int,
@@ -135,12 +138,12 @@ def gemma4_moe_route_ffn_body[
     gamma_ffn: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_exp: Pointer[Float16, MutUnsafeAnyOrigin],
     router_scale: Pointer[Float16, MutUnsafeAnyOrigin],
-    router_w: Pointer[Float16, MutUnsafeAnyOrigin],
+    router_w: DMAPointer[Float16, _],
     per_expert_scale: Pointer[Float16, MutUnsafeAnyOrigin],
-    W_sgu: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_sdn: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_egu: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_edn: Pointer[UInt8, MutUnsafeAnyOrigin],
+    W_sgu: DMAPointer[UInt8, S],
+    W_sdn: DMAPointer[UInt8, S],
+    W_egu: DMAPointer[UInt8, S],
+    W_edn: DMAPointer[UInt8, S],
     root: Float16,
     num_rows: Int,
     hidden: Int,

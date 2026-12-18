@@ -32,7 +32,7 @@ from qaic_max.sync import sync_threads
 from ._device import DRAGONFLY
 from .topk import _core_row_range
 from .utils import DoubleBufferState, DRAGONFLY_NUM_CORES
-from qaic_max.dma import DMAOps
+from qaic_max.dma import DMAOps, DMAPointer
 from .softmax.exp import pred
 from .softmax.reduce import reduce_add, reduce_tuple
 from .softmax.only_softmax import get_unroll_factor
@@ -388,8 +388,8 @@ def rms_norm_impl[
     multiply_before_cast: Bool = True,
 ](
     input_device_ddr: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
-    output_device_ddr: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
-    gamma_device_ddr: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    output_device_ddr: DMAPointer[Scalar[dtype], _],
+    gamma_device_ddr: DMAPointer[Scalar[dtype], _],
     num_rows: Int,
     length: Int,
     eps: Float32,

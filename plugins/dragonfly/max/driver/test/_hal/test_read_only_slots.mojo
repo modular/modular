@@ -75,7 +75,7 @@ def test_dma_pointers_are_dma_slots() raises:
     """A `DMAPointer` takes one address slot, which the launch maps for DMA
     rather than as read-only."""
     comptime Args = TypedArgs[
-        TypeList.Of[Trait=AnyType, DMAPointer[.jit_ptr], Int, ImmF32]()
+        TypeList.Of[Trait=AnyType, DMAPointer[UInt8], Int, ImmF32]()
     ]
     assert_true(Args.is_dma_slot(0))
     assert_false(Args.is_read_only_slot(0))
