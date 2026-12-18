@@ -22,7 +22,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParams, MHAKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.legacy.outputs import ReturnLogits
 from max.nn.quant_config import QuantConfig
 from max.pipelines.lib import (
     MAXModelConfig,
@@ -221,8 +221,17 @@ class MambaConfig(ArchConfigWithKVCache):
         *,
         max_seq_len: int,
     ) -> Self:
-        """Builds the config from the pipeline and HF configs."""
+        """Builds the config from the pipeline and HF configs.
+
+        Raises:
+            ValueError: If the pipeline echoes the prompt, which Mamba
+                doesn't implement.
+        """
         model_config = model_config or pipeline_config.model
+        if model_config.enable_echo:
+            raise ValueError(
+                "Mamba model does not currently implement enable echo."
+            )
         quantization_encoding = _select_quantization_encoding(
             model_config, cls.DEFAULT_ENCODING
         )

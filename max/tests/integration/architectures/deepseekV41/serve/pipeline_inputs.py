@@ -30,7 +30,7 @@ from max import functional as F
 from max.driver import CPU, DeviceSpec
 from max.graph import BufferType, DeviceRef, TensorType
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.deepseekV41.batch_processor import (
     DeepseekV41BatchProcessor,
 )
@@ -81,7 +81,7 @@ def pipeline_compile_input_types(
             ),
         ),
         devices=[CPU()],
-        return_logits=ReturnLogits.LAST_TOKEN,
+        logit_row_kind=LogitRows.LAST,
         max_batch_size=1,
         max_seq_len=1,
         max_batch_input_tokens=1,

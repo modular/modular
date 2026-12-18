@@ -33,7 +33,8 @@ from max.nn import Linear
 from max.nn import Module as ModuleV3
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import MHAKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.eagle3_modulev3 import (
     Eagle3Draft,
     Eagle3DraftConfig,
@@ -55,6 +56,7 @@ from max.pipelines.architectures.eagle_llama3.model_config import (
     eagle_proposer,
 )
 from max.pipelines.architectures.llama3.llama3 import Llama3
+from max.pipelines.architectures.llama3.model_config import Llama3Config
 from max.pipelines.lib import GraphRole, registration_runtime
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.module_registration import construct_module, device_mesh
@@ -180,11 +182,13 @@ def test_registered_draft_reads_the_target_layers_its_config_names() -> None:
         speculative_method="eagle", num_speculative_tokens=2
     )
     assert hidden_states(speculative, SimpleNamespace()) == TargetHiddenStates(
-        ReturnHiddenStates.ALL_NORMALIZED
+        TapSpec((-1,), final_norm=True, rows=LogitRows.ALL, per_device=True)
     )
     assert hidden_states(
         speculative, SimpleNamespace(target_layer_ids=[1, 3])
-    ) == TargetHiddenStates(ReturnHiddenStates.SELECTED_LAYERS, (1, 3))
+    ) == TargetHiddenStates(
+        TapSpec((1, 3), rows=LogitRows.ALL, per_device=True)
+    )
 
 
 def test_registered_draft_survives_worker_serialization() -> None:
@@ -611,7 +615,7 @@ def test_the_modulev3_eagle3_draft_reads_an_eagle3_checkpoint(
             target_config=None,
             draft=headless,
             draft_config=None,
-            hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+            tap=TapSpec((1,), rows=LogitRows.ALL, per_device=True),
             weights=weights,
         )
     )
@@ -969,7 +973,8 @@ def _build_until_the_target(
         artifact_export=False,
     )
     pairing: Any = SimpleNamespace(
-        target=SimpleNamespace(pipeline_model=object), draft=arch
+        target=SimpleNamespace(pipeline_model=None, config=Llama3Config),
+        draft=arch,
     )
     model.pipeline_config = pipeline_config
     model.pairing = pairing
@@ -991,8 +996,8 @@ def _build_until_the_target(
                 weights=Mock(),
                 adapter=None,
                 memory_plan=Mock(),
-                return_logits=ReturnLogits.LAST_TOKEN,
-                return_hidden_states=ReturnHiddenStates.NONE,
+                logit_row_kind=LogitRows.LAST,
+                taps=(),
             )
         ),
     )
@@ -1082,15 +1087,15 @@ def test_the_targets_static_init_fills_the_buffers_its_batching_serves(
 def test_the_target_returns_and_captures_what_the_registration_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One value sets both the target's return mode and its captured
+    """One tap sets both the target's returned rows and its captured
     layers, and the pairing checks those layers against the target."""
-    reads = TargetHiddenStates(ReturnHiddenStates.SELECTED_LAYERS, (1,))
+    reads = TargetHiddenStates(TapSpec((1,), rows=LogitRows.ALL))
     _, (context,) = _build_until_the_target(
         monkeypatch, target_hidden_states=lambda speculative, config: reads
     )
-    assert context.return_hidden_states is ReturnHiddenStates.SELECTED_LAYERS
+    assert context.taps == (reads.tap,)
     assert context.target_layer_ids == (1,)
-    out_of_range = replace(reads, layer_ids=(2,))
+    out_of_range = replace(reads, tap=TapSpec((2,), rows=LogitRows.ALL))
     with pytest.raises(ValueError, match="must index the target's layers"):
         _build_until_the_target(
             monkeypatch,

@@ -34,7 +34,6 @@ from __future__ import annotations
 from typing import Any, TypeVar
 
 from max import functional as F
-from max.driver import CPU
 from max.dtype import DType
 from max.nn import Linear, Module
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
@@ -46,8 +45,14 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
 )
 from max.nn.legacy.attention.mask_config import MHAMaskVariant
-from max.nn.legacy.transformer import ReturnLogits
 from max.nn.sequential import ModuleList
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
 from max.pipelines.lib.role_contracts import BlockDiffusionOutputs
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.tensor import Tensor
@@ -240,7 +245,7 @@ class _DiffusionGemmaTextModelBase(Module[..., _OutputsT]):
             _LAYER_TYPE_TO_KV_KEY[text_config.layer_types[i]]
             for i in range(text_config.num_hidden_layers)
         ]
-        self.return_logits = text_config.return_logits
+        self.taps = text_config.taps
 
     def _compute_logits(self, h: Tensor) -> Tensor:
         """The tied lm_head, then the fp32 ``tanh(l / cap) * cap`` softcap.
@@ -250,10 +255,12 @@ class _DiffusionGemmaTextModelBase(Module[..., _OutputsT]):
         """
         if self.tie_word_embeddings:
             outputs = h @ self.embed_tokens.weight.T
-            outputs = F.allgather(outputs, tensor_axis=-1)
         else:
             assert self.lm_head is not None
             outputs = self.lm_head(h)
+        # Both heads split the vocabulary over the tp axis, and the tail
+        # reads device 0's copy.
+        outputs = F.allgather(outputs, tensor_axis=-1)
         outputs = outputs.cast(DType.float32)
         cap = self.final_logit_softcapping
         assert cap is not None, "DiffusionGemma sets final_logit_softcapping"
@@ -288,9 +295,7 @@ class _DiffusionGemmaTextModelBase(Module[..., _OutputsT]):
         return h
 
 
-class DiffusionGemmaEncoderTextModel(
-    _DiffusionGemmaTextModelBase[tuple[Tensor, ...]]
-):
+class DiffusionGemmaEncoderTextModel(_DiffusionGemmaTextModelBase[TailOutputs]):
     """Causal text encoder: populates the paged KV cache.
 
     Same interface as the gemma4 ModuleV3 donor text model (including the
@@ -311,11 +316,11 @@ class DiffusionGemmaEncoderTextModel(
         tokens: Tensor,
         sliding_kv: PagedCacheValues,
         global_kv: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         image_embeddings: Tensor,
         image_token_indices: Tensor,
-    ) -> tuple[Tensor, ...]:
+    ) -> TailOutputs:
         """Runs the encoder over the tokens and image embeddings."""
         # Stage on every device with one collective each (a no-op on one).
         tokens = F.distributed_broadcast(tokens, self.mesh)
@@ -337,43 +342,13 @@ class DiffusionGemmaEncoderTextModel(
 
         h = self._run_layers(h, sliding_kv, global_kv, input_row_offsets)
 
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self._compute_logits(self.norm(last_h))
-
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-        if self.return_logits == ReturnLogits.VARIABLE:
-            return_n_logits_range = F.range(
-                return_n_logits[0],
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-            offsets = (
-                input_row_offsets[1:].unsqueeze(-1) - return_n_logits_range
-            )
-            last_indices = offsets.reshape((-1,))
-            last_tokens = F.gather(h, last_indices, axis=0)
-            logits = self._compute_logits(self.norm(last_tokens))
-            offsets = F.range(
-                0,
-                last_indices.shape[0] + return_n_logits[0],
-                return_n_logits[0],
-                out_dim="logit_offsets",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self._compute_logits(self.norm(h))
-            offsets = input_row_offsets
-
-        ret_val: tuple[Tensor, ...] = (last_logits,)
-        if offsets is not None:
-            assert logits is not None
-            ret_val += (logits, offsets)
-        return ret_val
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(self.taps),
+            LogitsHead(norm=self.norm, project=self._compute_logits),
+            input_row_offsets=input_row_offsets,
+        )
 
 
 class DiffusionGemmaDecoderTextModel(

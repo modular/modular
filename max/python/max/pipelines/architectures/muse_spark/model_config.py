@@ -23,7 +23,6 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import NVFP4_BLOCK_SIZE, QuantConfig
 from max.pipelines.architectures.muse_glimmer.model_config import (
     MuseGlimmerVisionConfig,
@@ -40,6 +39,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithVisionCache,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.registration_runtime import (
@@ -209,8 +209,6 @@ class MuseSparkTextConfig(ArchConfigWithBoundedMaxSeqLen):
     kv_params: MultiKVCacheParams
     nvfp4: MuseSparkNVFP4 | None = None
     """``None`` for a bfloat16 checkpoint."""
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
     use_rope: list[bool] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -347,6 +345,7 @@ class MuseSparkConfig(
         "bfloat16",
         "float4_e2m1fnx2",
     }
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
 
     devices: list[DeviceRef]
     dtype: DType
@@ -551,7 +550,4 @@ class MuseSparkConfig(
         outputs: ModelOutputConfig,
     ) -> None:
         """Resolves the output modes for registration."""
-        del huggingface_config, state_dict
-        self.text_config = replace(
-            self.text_config, return_logits=outputs.return_logits
-        )
+        del huggingface_config, state_dict, outputs

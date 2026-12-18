@@ -237,7 +237,7 @@ def _dp_ep_compile_inputs(
     gpu0 = device_refs[0]
     inputs: list[TensorType | BufferType] = [
         TensorType(DType.int64, ["total_seq_len"], gpu0),
-        TensorType(DType.int64, ["return_n_logits"], DeviceRef.CPU()),
+        TensorType(DType.int32, ["logit_rows"], gpu0),
         TensorType(DType.uint32, ["input_row_offsets_len"], gpu0),
         TensorType(DType.int64, [dp + 1], DeviceRef.CPU()),
         TensorType(DType.int64, ["input_row_offsets_len"], DeviceRef.CPU()),

@@ -62,11 +62,11 @@ complete weight manifest against the initialized model.
 
 ## Verification
 
-The CPU graph-input snapshot includes Flint's actual config-derived tree:
-`tokens`, `input_row_offsets`, `return_n_logits`, then the sliding and full
-cache groups. The published-config test pins its vocabulary and stop IDs
-`150001`, `150003`, `150005`, `150018`; the weight-rules test checks all
-36,734 checkpoint names.
+The CPU graph-input snapshot includes Flint's config-derived tree: `tokens`,
+`input_row_offsets`, `logit_rows`, then the sliding and full cache groups. A
+`last` export derives its rows in the graph and drops `logit_rows`. The
+published-config test pins its vocabulary and stop IDs `150001`, `150003`,
+`150005`, `150018`; the weight-rules test checks all 36,734 checkpoint names.
 
 The scheduled smoke matrix runs the BF16 TP1 artifact recipe on one B200 or
 MI355, using the serving defaults for batch capacity. The weekly serving

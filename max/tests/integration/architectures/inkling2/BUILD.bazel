@@ -346,3 +346,16 @@ modular_py_test(
         requirement("numpy"),
     ],
 )
+
+modular_py_test(
+    name = "test_window_logits",
+    srcs = ["test_window_logits.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/inkling2",
+        "//max/python/max/pipelines/lib",
+    ],
+)

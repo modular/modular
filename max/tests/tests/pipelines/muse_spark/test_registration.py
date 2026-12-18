@@ -60,7 +60,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
 from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
 )
-from max.pipelines.lib.role_contracts import DecoderInputs, VisionInputs
+from max.pipelines.lib.role_contracts import RowDecoderInputs, VisionInputs
 from max.pipelines.speculative import SpeculativeConfig, spec_adapters
 from max.pipelines.speculative.block_driver import BlockDriver
 from max.pipelines.speculative.spec_input_types import SpecDecodeInputTypeSpec
@@ -74,26 +74,28 @@ _CONFIGS = ["config_nvfp4.json", "config_bf16.json"]
 def test_decoder_feeds_the_text_tower_in_its_graph_input_order(
     ep_buffers: tuple[str, ...] | None,
 ) -> None:
-    tokens, offsets, count, embeddings, indices, full, sliding = (
-        NonCallableMock() for _ in range(7)
+    tokens, offsets, count, rows, embeddings, indices, full, sliding = (
+        NonCallableMock() for _ in range(8)
     )
-    logits = NonCallableMock()
-    model = MagicMock(return_value=(logits,))
+    tail = NonCallableMock()
+    model = MagicMock(return_value=tail)
     decoder = NonCallableMock(spec=MuseSparkDecoder, model=model)
     outputs = MuseSparkDecoder.forward(
         decoder,
-        DecoderInputs(
+        RowDecoderInputs(
             tokens=tokens,
             input_row_offsets=offsets,
             return_n_logits=count,
+            logit_rows=rows,
             vision=VisionInputs(embeddings=embeddings, scatter_indices=indices),
             kv=(full, sliding),
             ep=ep_buffers,
         ),
     )
+    # The tower takes the host's row indices right after the tokens.
     model.assert_called_once_with(
         tokens,
-        count,
+        rows,
         offsets,
         embeddings,
         indices,
@@ -101,8 +103,7 @@ def test_decoder_feeds_the_text_tower_in_its_graph_input_order(
         sliding,
         ep=ep_buffers,
     )
-    assert outputs.next_token_logits is logits
-    assert outputs.logits is None
+    assert outputs is tail
 
 
 @pytest.mark.parametrize("name", _CONFIGS)

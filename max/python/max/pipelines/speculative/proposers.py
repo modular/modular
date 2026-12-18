@@ -26,7 +26,7 @@ from typing import Any
 from max.nn import Module as ModuleV3
 from max.nn.kv_cache import MHAKVCacheParams, MLAKVCacheParams
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 
 from .block_driver import BlockProposer
 from .config import SpeculativeConfig, SpeculativeMethod
@@ -57,6 +57,7 @@ from .dspark import (
 from .eagle import EagleProposer
 from .mla import Eagle3MHAProposer, Eagle3MLAProposer, MLADraft, MTPProposer
 from .shared_head import SharedHeadMTPDraft, SharedHeadMTPProposer
+from .spec_target import NORMALIZED_FINAL_TAP
 
 __all__ = [
     "BLOCK_METHODS",
@@ -86,15 +87,16 @@ these methods today."""
 
 def target_hidden_states(
     speculative: SpeculativeConfig, draft_config: Any
-) -> ReturnHiddenStates:
-    """Returns the target hidden states the configured draft reads.
+) -> TapSpec:
+    """Returns the tap of the target hidden states the configured draft reads.
 
-    A draft that names target layers reads their outputs. Any other
+    A draft that names target layers reads those layers' outputs. Any other
     one-token-per-step draft reads the target's last normalized layer.
     """
-    if capture_layers(speculative, draft_config):
-        return ReturnHiddenStates.SELECTED_LAYERS
-    return ReturnHiddenStates.ALL_NORMALIZED
+    layers = capture_layers(speculative, draft_config)
+    if layers:
+        return TapSpec(layers, rows=LogitRows.ALL, per_device=True)
+    return NORMALIZED_FINAL_TAP
 
 
 def capture_layers(

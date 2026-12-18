@@ -110,7 +110,7 @@ from max._artifact.vision import (
 )
 from max._artifact.weight_census import TensorRecord
 from max._entrypoints.pipelines import cli_export
-from max.driver import CPU, Device, DeviceSpec
+from max.driver import CPU, Buffer, Device, DeviceSpec
 from max.dtype import DType
 from max.engine import InferenceSession, MefStore, Model
 from max.graph import BufferType, DeviceRef, Graph, TensorType, TensorValue
@@ -129,7 +129,7 @@ from max.nn.kv_cache import (
 from max.nn.legacy import Module
 from max.nn.legacy.graph_groups import Logits, MRoPEPositions, RaggedBatch
 from max.nn.legacy.transformer import DecoderOutputs
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines import lib as pipelines_lib
 from max.pipelines.architectures.gemma4_modulev3.arch import (
     gemma4_modulev3_arch,
@@ -144,6 +144,7 @@ from max.pipelines.lib import (
     MemoryPlan,
     ModelInputs,
     ModelOutputs,
+    ModuleV3Outputs,
     PipelineArgs,
     PipelineConfig,
     PipelineModelWithKVCache,
@@ -157,8 +158,10 @@ from max.pipelines.lib.interfaces import BatchProcessorRuntime
 from max.pipelines.lib.model_manifest import ModelManifest
 from max.pipelines.lib.module_registration import (
     DecoderBatchProcessor,
+    _grouped_outputs,
     decoder_input_types,
 )
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.pipeline_stage import PipelineStage
 from max.pipelines.lib.pipeline_variants import (
     spec_decode_pipeline_model as spec_decode_module,
@@ -175,6 +178,7 @@ from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
     scores_labels,
 )
+from max.pipelines.lib.registration_graph_api import _graph_outputs
 from max.pipelines.lib.shape_dispatch import StepLimits
 from max.pipelines.lib.weight_transform import (
     CheckpointRole,
@@ -251,6 +255,9 @@ def _compile(
     return compile_and_init_graphs(InferenceSession(devices=[CPU()]), specs)
 
 
+_TAP = TapSpec(layers=(31,), final_norm=True)
+
+
 @dataclass
 class _Pipeline:
     compiled_modules: Mapping[str, CompiledCallable[..., Any]]
@@ -295,6 +302,24 @@ def test_each_role_becomes_one_mef(tmp_path: Path) -> None:
         assert loaded.roles[role].out_tree == compiled.out_tree
     with pytest.raises(RuntimeError, match="not initialized"):
         _ = loaded.roles["decoder"].engine_model
+
+
+def test_the_exported_tree_is_logits_and_one_leaf_per_tap() -> None:
+    x = Tensor.from_dlpack(Buffer.zeros([2, 3], DType.float32))
+    graph = Graph(
+        "outputs",
+        input_types=[TensorType(DType.float32, [2, 3], device=DeviceRef.CPU())],
+    )
+    value = graph.inputs[0].tensor
+    expected = ("logits.logits", f"hidden_states.{_TAP.name}.0")
+    # A ModuleV3 decoder's tail and a graph-API decoder's outputs export the
+    # same tree, which is what the engine reads a tap by.
+    tail = _grouped_outputs(TailOutputs(logits=x, hidden_states=(x,)), (_TAP,))
+    assert tree.flatten(tail)[1].leaf_paths == expected
+    graph_api = _graph_outputs(
+        ModuleV3Outputs(next_token_logits=value, hidden_states=value), (_TAP,)
+    )
+    assert tree.flatten(graph_api)[1].leaf_paths == expected
 
 
 def test_a_stage_graph_is_one_mef_per_stage(tmp_path: Path) -> None:
@@ -653,9 +678,13 @@ def test_only_a_graph_with_mrope_positions_takes_the_positions_feed() -> None:
     assert _takes_mrope_positions(graph(nested))
 
 
-def test_a_decoder_taking_decoder_inputs_records_its_host_batch_fields() -> (
-    None
-):
+@pytest.mark.parametrize(
+    ("takes_rows", "count_or_rows"),
+    [(False, "return_n_logits"), (True, "logit_rows")],
+)
+def test_a_decoder_taking_decoder_inputs_records_its_host_batch_fields(
+    takes_rows: bool, count_or_rows: str
+) -> None:
     # A decoder registered by role (Llama's, for one) takes its batch fields
     # as direct leaves of its decoder_inputs root, which the serving engine
     # reads as ragged_batch fields. Each one it reads on the host needs a
@@ -664,6 +693,7 @@ def test_a_decoder_taking_decoder_inputs_records_its_host_batch_fields() -> (
         NonCallableMock(get_symbolic_inputs=lambda: (X,)),
         DeviceRef.CPU(),
         data_parallel_degree=2,
+        logit_rows=takes_rows,
     )
     signature: tuple[list[Any], tree.TreeDef] = (
         [],
@@ -672,9 +702,10 @@ def test_a_decoder_taking_decoder_inputs_records_its_host_batch_fields() -> (
     decoder = cast(
         CompiledCallable[..., Any], _fake(graph_signature=lambda: signature)
     )
+    assert (count_or_rows == "return_n_logits") == ("return_n_logits" in types)
     recorded = captured_host_inputs([decoder])
     for name in (
-        "return_n_logits",
+        count_or_rows,
         "host_input_row_offsets",
         "data_parallel_splits",
     ):
@@ -1189,7 +1220,8 @@ def test_batch_processor_dims_bound_a_bound_decoders_per_step_dims() -> None:
     runtime = BatchProcessorRuntime(
         pipeline_config=_fake(),
         devices=[],
-        return_logits=ReturnLogits.LAST_TOKEN,
+        logit_row_kind=LogitRows.LAST,
+        taps=(),
         max_batch_size=4,
         max_seq_len=256,
         max_batch_input_tokens=64,
@@ -1207,9 +1239,11 @@ def test_batch_processor_dims_bound_a_bound_decoders_per_step_dims() -> None:
     )
     decoder = _fake(in_layouts=[as_layout(tokens), as_layout(pages)])
 
-    assert batch_processor_dims(model, decoder) == BatchProcessorDims(
-        {"total_seq_len": runtime.max_batch_active_tokens}
+    dims = batch_processor_dims(model, decoder)
+    assert dims == BatchProcessorDims(
+        {"total_seq_len": runtime.max_batch_active_tokens}, LogitRows.LAST
     )
+    assert dims.__serialize__()["logit_row_kind"] == "last"
 
     processor.input_tree = None
     assert batch_processor_dims(model, decoder) is None
@@ -3482,7 +3516,8 @@ def _fused_bounds_processor(
     runtime = BatchProcessorRuntime(
         pipeline_config=config,
         devices=[],
-        return_logits=ReturnLogits.VARIABLE,
+        logit_row_kind=LogitRows.VERIFY,
+        taps=(),
         max_batch_size=4,
         max_seq_len=256,
         max_batch_input_tokens=64,
@@ -3508,7 +3543,7 @@ def test_fused_export_bounds_include_the_targets_model_specific_dims() -> None:
     )
     decoder = _fake(in_layouts=[layout])
     assert batch_processor_dims(model, decoder) == BatchProcessorDims(
-        {"merged_total_seq_len": 76, "model_rows": 37}
+        {"merged_total_seq_len": 76, "model_rows": 37}, LogitRows.VERIFY
     )
     target.max_dims.assert_called_once_with(["model_rows"], kv)
 
@@ -3529,7 +3564,8 @@ def test_spec_decode_max_dims_bounds_merged_rows_marker(
         ]
     )
     assert batch_processor_dims(model, decoder) == BatchProcessorDims(
-        {"merged_seq_len": expected, "merged_total_seq_len": expected}
+        {"merged_seq_len": expected, "merged_total_seq_len": expected},
+        LogitRows.VERIFY,
     )
 
 
@@ -3544,7 +3580,7 @@ def test_fused_export_bounds_a_renamed_dim_as_the_drivers_dim() -> None:
     )
     decoder = _fake(in_layouts=[layout])
     assert batch_processor_dims(model, decoder) == BatchProcessorDims(
-        {"traced_seq_len": 76}
+        {"traced_seq_len": 76}, LogitRows.VERIFY
     )
 
 
@@ -3598,7 +3634,7 @@ def _traced_modules() -> _Modules:
         target_config=None,
         draft=_fake(),
         draft_config=None,
-        hidden_states=ReturnHiddenStates.NONE,
+        tap=_TAP,
         weights={},
     )
 
@@ -3759,6 +3795,21 @@ def _layer_named(layer: int) -> WeightEntry:
         CheckpointRole.TARGET,
         WeightTransform([WeightRenaming(rf"^layers\.{layer}\.", "layers.0.")]),
     )
+
+
+def test_stages_that_declare_different_row_kinds_are_not_exported() -> None:
+    builds: Any = [
+        SimpleNamespace(
+            graphs=None,
+            kv_cache=None,
+            dims=BatchProcessorDims({"rows": 8}, kind),
+        )
+        for kind in (LogitRows.LAST, LogitRows.VERIFY)
+    ]
+    with pytest.raises(ValueError, match="different logit row kinds"):
+        export_module._assemble(
+            builds, None, prefill_token_budget=None, prefill_capture_tokens=0
+        )
 
 
 def test_stages_that_name_a_role_their_own_way_name_it_per_stage() -> None:

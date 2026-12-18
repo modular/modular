@@ -34,6 +34,7 @@ use engine_core::{
         ArtifactDecoder, CompiledGraph, EngineConfig, EngineSpeculativeConfig, FixedKv, GraphRole,
         KVCache, KVCacheLayout, KVPoolGroup, PipelineArtifact, StepLimits,
     },
+    ready_batch::{LogitRows, UNSERVED_ALL_ROWS},
     traits::CapturedVerifyCost,
     verify_width::VerifyWidthSchedule,
     vision_plan::VisionPlan,
@@ -2425,7 +2426,12 @@ fn preflight(artifact: &PipelineArtifact, settings: &Settings) -> Result<(), Str
         .validate()
         .map_err(|e| refuse(e.to_string()))?;
     let engine = &artifact.engine_config;
-    if let Some(why) = refusal(engine, settings, artifact.block_diffusion.is_some()) {
+    if let Some(why) = refusal(
+        engine,
+        settings,
+        artifact.block_diffusion.is_some(),
+        artifact.logit_row_kind,
+    ) {
         return Err(refuse(why));
     }
     if let Some(why) = disagg_refusal(artifact, settings) {
@@ -2655,8 +2661,13 @@ fn host_refusal(engine: &EngineConfig, settings: &Settings) -> Option<&'static s
 }
 
 /// Why this path does not serve `engine` with `settings`, if it does not.
-fn refusal(engine: &EngineConfig, settings: &Settings, block_diffusion: bool) -> Option<String> {
-    if let Some(feature) = unserved(engine) {
+fn refusal(
+    engine: &EngineConfig,
+    settings: &Settings,
+    block_diffusion: bool,
+    logit_row_kind: Option<LogitRows>,
+) -> Option<String> {
+    if let Some(feature) = unserved(engine, logit_row_kind) {
         return Some(format!(
             "it was exported with {feature}, which this path does not serve yet"
         ));
@@ -2939,11 +2950,18 @@ fn holds_state_checkpoint(cache: &KVCache) -> bool {
 }
 
 /// The feature `engine` was exported with that this path does not serve yet.
-fn unserved(engine: &EngineConfig) -> Option<String> {
+fn unserved(engine: &EngineConfig, logit_row_kind: Option<LogitRows>) -> Option<String> {
     if engine.sampling.enable_variable_logits {
         return Some("variable logits per request".into());
     }
-    None
+    unserved_rows(logit_row_kind).map(Into::into)
+}
+
+/// The logit rows an export declares that no artifact path, a pipeline
+/// stage's included, serves yet: the sampler takes each request's last row,
+/// and an `all` head returns every row with no per-request slice.
+pub(crate) fn unserved_rows(logit_row_kind: Option<LogitRows>) -> Option<&'static str> {
+    (logit_row_kind == Some(LogitRows::All)).then_some(UNSERVED_ALL_ROWS)
 }
 
 /// The refusal for a sampled default on a graph that samples no rows.
@@ -3060,7 +3078,7 @@ pub fn simulated_scheduler(
     let max_batch_size = engine_config.total_max_batch_size();
     let max_seq_len = engine_config.max_length;
     let settings = served_settings(engine_config, settings);
-    if let Some(why) = refusal(engine_config, &settings, false) {
+    if let Some(why) = refusal(engine_config, &settings, false, None) {
         return Err(why);
     }
     let scheduling = scheduling(
@@ -3258,7 +3276,7 @@ pub(crate) fn decoder_plan(decoder: ArtifactDecoder<'_>) -> Result<DecoderPlan, 
             decoder.role().as_str()
         )
     })?;
-    DecoderPlan::with_watermark(
+    let plan = DecoderPlan::plan(
         &inputs,
         graph.output_tree()?.as_ref(),
         &decoder.artifact().dims,
@@ -3267,8 +3285,22 @@ pub(crate) fn decoder_plan(decoder: ArtifactDecoder<'_>) -> Result<DecoderPlan, 
             n_devices: engine.devices.len(),
             compute: engine.compute(),
         },
+        decoder.artifact().logit_row_kind,
         engine.watermark.map(|record| record.profile),
-    )
+    )?;
+    // Without a verify-width input the graph returns one row per request,
+    // so the verify would read the wrong rows instead of failing here.
+    let verify_rows =
+        plan.input(Field::LogitRows).is_some() && plan.row_kind == Some(LogitRows::Verify);
+    if decoder.speculative().is_some() && plan.input(Field::ReturnNLogits).is_none() && !verify_rows
+    {
+        return Err(
+            "its speculative graph takes neither return_n_logits nor verify-kind \
+                    logit_rows, so it cannot return the rows a verify reads: re-export it"
+                .into(),
+        );
+    }
+    Ok(plan)
 }
 
 /// The plan of the graph `decoder` runs every forward with, its token inputs
@@ -3923,7 +3955,7 @@ mod acceptance_tests {
             EngineConfig, EngineSpeculativeConfig, GraphRole, PipelineArtifact, Proposer,
             test_support,
         },
-        ready_batch::{ExecutionResult, ReadyBatch, SequenceInfo, SpecStepPlan},
+        ready_batch::{ExecutionResult, LogitRows, ReadyBatch, SequenceInfo, SpecStepPlan},
         request::{Request, RequestId},
         test_util::FakeBridge,
         token::SampledToken,
@@ -4056,12 +4088,14 @@ mod acceptance_tests {
     }
 
     fn named_layouts() -> Vec<serde_json::Value> {
-        let mut host = test_support::layout("int64", 0, false);
-        host["mesh"]["devices"] = serde_json::json!([{"type": "cpu", "id": 0}]);
+        // tokens int64, row_offsets uint32, return_n_logits int64 rank-1 on
+        // the host.
+        let mut count = test_support::layout("int64", 1, false);
+        count["mesh"]["devices"] = serde_json::json!([{"type": "cpu", "id": 0}]);
         vec![
             test_support::layout("int64", 1, false),
             test_support::layout("uint32", 1, false),
-            host,
+            count,
         ]
     }
 
@@ -4215,6 +4249,59 @@ mod acceptance_tests {
         let refusal = preflight(&artifact, &settings(-1.0)).expect_err("negative temperature");
         assert!(refusal.contains("temperature must be"), "{refusal}");
         std::fs::remove_dir_all(&dir).expect("remove artifact");
+    }
+
+    /// An echo export records `all` rows. The sampler takes each request's
+    /// last row, through a slice this path does not have, so the boot refuses
+    /// it rather than sample the batch's first rows.
+    #[test]
+    fn preflight_refuses_an_all_rows_artifact() {
+        let dir = test_support::write_artifact(
+            &test_support::temp_artifact("boot-all-rows"),
+            &[
+                ("decoder", b"decoder mef" as &[u8]),
+                ("spec_decoder", b"spec mef"),
+            ],
+            &serde_json::json!({
+                "engine_config": test_support::engine_config(),
+                "batch_processor": {"dims": {"d0": 16}, "logit_row_kind": "all"},
+            }),
+        );
+        test_support::set_in_tree(&dir, "spec_decoder", &named_inputs());
+        test_support::set_in_layouts(&dir, "spec_decoder", &named_layouts());
+        let artifact = PipelineArtifact::load(&dir).expect("load the all-rows artifact");
+        let refusal = preflight(&artifact, &settings(0.0))
+            .expect_err("an all-rows artifact needs the last-row slice");
+        assert!(
+            refusal.contains("every logit row") && refusal.contains("last-row slice"),
+            "{refusal}"
+        );
+        std::fs::remove_dir_all(&dir).expect("remove artifact");
+    }
+
+    /// A graph that gathers logit rows stages them by the kind its export
+    /// records, so the plan refuses an artifact that records none before any
+    /// weight loads.
+    #[test]
+    fn a_rows_graph_needs_its_recorded_row_kind() {
+        let (dir, _) = artifact("greedy", "argmax");
+        let mut tree = named_inputs();
+        let batch = &mut tree["children"][0]["children"][0]["children"][0];
+        batch["keys"][2] = "logit_rows".into();
+        let mut layouts = named_layouts();
+        layouts[2]["dtype"] = "int32".into();
+        test_support::set_in_tree(&dir, "spec_decoder", &tree);
+        test_support::set_in_layouts(&dir, "spec_decoder", &layouts);
+        let mut artifact = PipelineArtifact::load(&dir).expect("load the rows graph");
+        std::fs::remove_dir_all(&dir).expect("remove artifact");
+        let refusal = super::decoder_plan(artifact.decoder()).expect_err("no recorded kind");
+        assert!(refusal.contains("records no logit_row_kind"), "{refusal}");
+        artifact.logit_row_kind = Some(LogitRows::Verify);
+        let plan = super::decoder_plan(artifact.decoder()).expect("a recorded kind plans");
+        assert_eq!(plan.row_kind, Some(LogitRows::Verify));
+        artifact.logit_row_kind = Some(LogitRows::Last);
+        let refusal = super::decoder_plan(artifact.decoder()).expect_err("a last-row spec graph");
+        assert!(refusal.contains("neither return_n_logits"), "{refusal}");
     }
 
     /// A spec graph takes no `min_p` input, so a `min_p` default would make
@@ -4753,7 +4840,7 @@ mod acceptance_tests {
         // preflight matrix, and the feature `unserved` refuses by name still refuses.
         let (dir, artifact) = artifact("greedy", "argmax");
         assert_eq!(
-            refusal(&artifact.engine_config, &overlapped, false),
+            refusal(&artifact.engine_config, &overlapped, false, None),
             None,
             "the per-row clause refuses nothing a sidecar-less export asks for"
         );
@@ -4763,7 +4850,7 @@ mod acceptance_tests {
         let engine: EngineConfig =
             serde_json::from_value(engine).expect("parse the engine_config section");
         assert_eq!(
-            unserved(&engine),
+            unserved(&engine, None),
             Some("variable logits per request".into())
         );
     }
@@ -6154,7 +6241,7 @@ mod memory_tests {
             {"name": "batch", "kind": "ragged_batch", "children": [
                 {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+                {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"}
             ]},
             {"name": "kv", "kind": "paged_kv", "children": [[
                 {"name": "kv_blocks", "dtype": "bfloat16",

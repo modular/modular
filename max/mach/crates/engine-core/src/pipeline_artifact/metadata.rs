@@ -38,7 +38,7 @@ pub struct ExportHost {
 /// The artifact format version this engine reads, MAX's `ARTIFACT_VERSION`.
 /// The format is not read compatibly: an artifact of another version is
 /// re-exported.
-pub const ARTIFACT_VERSION: u32 = 6;
+pub const ARTIFACT_VERSION: u32 = 7;
 
 /// The contents of `metadata.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

@@ -33,7 +33,7 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     RecurrentStateParams,
 )
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.kimi_k3_modulev3.layers.vision.transformer import (
     KimiK3VisionEncoder,
@@ -892,13 +892,12 @@ def test_the_running_stream_tap_may_name_the_last_layer(
     last = model.num_hidden_layers - 1
 
     assert _tap_layers(
-        model, ReturnHiddenStates.SELECTED_LAYERS, (last,), KimiK3TapMode.PREFIX
+        model, (TapSpec((last,), rows=LogitRows.ALL),), KimiK3TapMode.PREFIX
     ) == (last,)
     with pytest.raises(ValueError, match="mixture tap"):
         _tap_layers(
             model,
-            ReturnHiddenStates.SELECTED_LAYERS,
-            (last,),
+            (TapSpec((last,), rows=LogitRows.ALL),),
             KimiK3TapMode.MIXTURE,
         )
 

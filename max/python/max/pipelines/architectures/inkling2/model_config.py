@@ -38,7 +38,10 @@ from max.pipelines.lib.config.model_config import (
     _select_quantization_encoding,
 )
 from max.pipelines.lib.interfaces import ArchConfigWithKVCache
-from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
+from max.pipelines.lib.interfaces.arch_config import (
+    ModelOutputConfig,
+    TapLayers,
+)
 from max.pipelines.lib.registration_runtime import DeploymentConfig
 from max.pipelines.lib.utils import upper_bounded_default
 from max.pipelines.modeling.config_enums import SupportedEncoding
@@ -337,6 +340,7 @@ class Inkling2TextConfig:
 class Inkling2Config(ArchConfigWithKVCache, DeploymentConfig):
     """Top-level Inkling 2 config for the registered decoder."""
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
         "bfloat16",

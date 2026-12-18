@@ -663,7 +663,7 @@ mod tests {
     fn a_decoder_outputs_root_holds_the_kinded_groups() {
         let structure: TreeDef = serde_json::from_value(json!(
             {"kind": "node", "type": "decoder_outputs", "keys": ["logits"], "children": [
-                {"kind": "node", "type": "logits", "keys": ["next_token_logits"],
+                {"kind": "node", "type": "logits", "keys": ["logits"],
                  "children": [leaf()]}
             ]}
         ))
@@ -677,7 +677,7 @@ mod tests {
             panic!("expected one group, got {node:?}");
         };
         assert_eq!(logits.kind.as_deref(), Some("logits"));
-        assert_eq!(leaves(&node)[0].0, "logits.next_token_logits");
+        assert_eq!(leaves(&node)[0].0, "logits.logits");
     }
 
     #[test]
@@ -685,14 +685,14 @@ mod tests {
         let record = json!({"kind": "node", "type": "paged_kv",
             "keys": ["kv_blocks", "cache_lengths"], "children": [leaf(), leaf()]});
         let structure = call(&json!({"kind": "node", "type": "decoder_inputs",
-            "keys": ["tokens", "input_row_offsets", "kv", "return_n_logits"],
+            "keys": ["tokens", "input_row_offsets", "kv", "logit_rows"],
             "children": [leaf(), leaf(), {"kind": "tuple", "children": [record]}, leaf()]}));
         let layouts = [
             layout("int64", &json!(["total_seq_len"]), "gpu:0", false),
             layout("uint32", &json!(["input_row_offsets_len"]), "gpu:0", false),
             layout("bfloat16", &json!(["pages", 2, 128]), "gpu:0", true),
             layout("uint32", &json!(["batch"]), "gpu:0", false),
-            layout("int64", &json!([1]), "cpu:0", false),
+            layout("int32", &json!(["logit_rows"]), "cpu:0", false),
         ];
         let node = input_tree(&structure, &layouts)
             .expect("build tree")
@@ -706,7 +706,7 @@ mod tests {
                 "input_row_offsets",
                 "kv.0.kv_blocks",
                 "kv.0.cache_lengths",
-                "return_n_logits",
+                "logit_rows",
             ]
         );
         let kinds: Vec<_> = node

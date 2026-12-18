@@ -50,6 +50,11 @@ This version is still a work in progress.
   `nvfp4_mtp_tpep_8x_b200.yaml` and `nvfp4_dflash_tp_8x_b200.yaml`, which run
   the same drafts with tensor-parallel attention.
 
+- Mamba models now refuse `enable_echo` at load. The prefill graph returns
+  the last token's logits only, so a server that echoed a prompt's log
+  probabilities would report wrong values; the model now fails instead of
+  serving them.
+
 ## Inference server
 
 - Safetensors checkpoints are read into the page cache ahead of the copy pass
@@ -63,6 +68,15 @@ This version is still a work in progress.
   variable. Deployments that still set `MAX_SERVE_API_TYPES` will continue to
   start, and the variable is ignored; restrict exposed routes in ingress
   configuration if needed.
+
+- **Breaking change.** `max serve --model <artifact>.m` refuses an artifact
+  exported by an earlier version: its decoder now returns one `logits`
+  tensor, in place of `next_token_logits` and `logit_offsets`. Re-export the
+  artifact with this version. The engine plans only the `logits` output.
+  Gemma 4's graph-API decoder names its last-token output `logits`, so
+  `max serve` serves it. Other decoders built on the graph API still return
+  `next_token_logits` and `logit_offsets`, so `max serve` refuses their
+  artifacts as well.
 
 ### Server metrics
 
@@ -101,6 +115,23 @@ This version is still a work in progress.
   result field is removed.
 
 ## Python API
+
+- `PipelineModel` takes `logit_row_kind` and `taps` in place of
+  `return_logits` and `return_hidden_states`, and a custom architecture's
+  `finalize()` reads the same pair from its `ModelOutputConfig`.
+  `ModelOutputs` no longer carries `logit_offsets`, and its `hidden_states`
+  is a `Sequence[Buffer]`, one per declared tap.
+  `BatchProcessorInputs` no longer carries `logit_offsets`: the batch
+  processor hands a custom logits processor the step's rows and contexts
+  alone. `FusedSamplingProcessor.allocate_identity_logit_offsets` and
+  `FusedSamplingProcessor.logits_for_sampling` are removed; the sampler
+  reads one selected row per request.
+
+- `max.nn.outputs` holds `LogitRows`, the rows of a batch's hidden states a
+  head projects, and `TapSpec`, the layers, rows and norm of one
+  hidden-state tap. `ReturnLogits` and `ReturnHiddenStates` moved to
+  `max.nn.legacy.outputs`; custom model code that imports them from
+  `max.nn.outputs` must update its import.
 
 ## C API
 

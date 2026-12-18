@@ -62,7 +62,7 @@ pub use vision::VisionMetadata;
 pub use weight_census::{CensusDiff, CheckpointCensus, TensorRecord, WeightCensus, census_sha256};
 pub use weight_loader::{Adapted, CheckpointRole, WeightEntry, WeightNaming, WeightTransform};
 
-use crate::{diffusion::is_clean_relative_path, mef_hash::mef_sha256};
+use crate::{diffusion::is_clean_relative_path, mef_hash::mef_sha256, ready_batch::LogitRows};
 
 /// Provenance and file checksums, written last at export.
 pub const METADATA_FILE: &str = "metadata.json";
@@ -82,6 +82,10 @@ pub struct PipelineArtifact {
     /// The maximum of each symbolic dim of a per-step input, keyed by dim
     /// name. Empty when the artifact has no `batch_processor` section.
     pub dims: BTreeMap<String, i64>,
+    /// The rows the decoder's head gathers, as the export declared; `None`
+    /// when the artifact records no kind, which only a graph that stages no
+    /// rows needs.
+    pub logit_row_kind: Option<LogitRows>,
     pub engine_config: EngineConfig,
     /// The whole decoder's KV caches. A pipeline artifact keeps only the
     /// page size here, and each stage's caches in [`Self::stage_kv_caches`].
@@ -217,6 +221,11 @@ const FORMAT_CHANGES: &[(u32, &str)] = &[
         "weight_loader can name a stage's graph's weights per stage, and stages that compile \
          to one program share its MEF",
     ),
+    (
+        7,
+        "decoder heads name their output leaves logits and tap declarations, and a decoder \
+         takes logit_rows or no row input where it took return_n_logits",
+    ),
 ];
 
 /// The file every artifact carries the MAX License in. The load refuses an
@@ -339,7 +348,8 @@ impl PipelineArtifact {
         let sampling_defaults: SamplingDefaults =
             take_section(&mut sections, dir, "sampling_defaults", &stale)?;
 
-        let dims = batch_processor::read_dims(dir, sections.remove("batch_processor"))?;
+        let (dims, logit_row_kind) =
+            batch_processor::read_dims(dir, sections.remove("batch_processor"))?;
         let format_spec =
             format_spec::read_document(dir, &metadata, sections.remove("format_spec"))?;
         let weight_naming = sections
@@ -370,6 +380,7 @@ impl PipelineArtifact {
             metadata,
             graphs: graphs.roles,
             dims,
+            logit_row_kind,
             engine_config,
             kv_cache,
             stage_graphs: graphs.stages,

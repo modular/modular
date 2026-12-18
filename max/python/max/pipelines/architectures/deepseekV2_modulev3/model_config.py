@@ -25,6 +25,7 @@ from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.registration_runtime import (
@@ -44,6 +45,7 @@ from typing_extensions import Self, override
 class DeepseekV2Config(ArchConfigWithKVCache, DeploymentConfig):
     """Configuration for DeepseekV2 models."""
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"bfloat16"}
 

@@ -57,6 +57,7 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     RecurrentStateParams,
 )
+from max.nn.outputs import LogitRows
 from max.pipelines.context import SamplingParams, SamplingParamsInput
 from max.pipelines.kv_cache import PagedKVCacheManagerInterface
 from max.pipelines.lib import SupportedArchitecture, memory_ledger
@@ -444,6 +445,7 @@ CAPTURED_HOST_INPUTS: Mapping[str, CapturedHostInput] = {
     "ragged_batch.host_row_offsets": _SHAPE,
     "ragged_batch.host_input_row_offsets": _SHAPE,
     "ragged_batch.return_n_logits": _SHAPE,
+    "ragged_batch.logit_rows": _SHAPE,
     # The graph waits on the handshake, then copies the bitmask from its
     # page-locked buffer.
     "token_bitmask.pinned_bitmask": CapturedHostInput("staged"),
@@ -622,7 +624,7 @@ def batch_processor_dims(
     # A text watermark whose state layout depends on an export-time size
     # names that size, which the engine reads to lay the state out.
     bounds.update(getattr(model, "watermark_dims", None) or {})
-    return BatchProcessorDims(bounds)
+    return BatchProcessorDims(bounds, processor.runtime.logit_row_kind)
 
 
 # The engine binds the HiSparse host mirror once at boot, at the size
@@ -2042,8 +2044,9 @@ class _Build:
         memory_plan: The memory plan it was built with.
         graphs: Its graphs, keyed by role: those its pipeline stage runs.
         kv_cache: The layout of its KV cache, if it has one.
-        dims: The bounds of its decoder's per-step dims, or ``None`` when
-            its model has not named its graph inputs to its batch processor.
+        dims: The bounds of its decoder's per-step dims and the rows its head
+            gathers, or ``None`` when its model has not named its graph
+            inputs to its batch processor.
         naming: The entries that name its graphs' weights, by role.
         verify_facts: Its fused spec-decode graph's verify facts, if it
             builds one that states them.
@@ -2059,7 +2062,7 @@ class _Build:
     memory_plan: MemoryPlan
     graphs: PipelineModules
     kv_cache: KVCacheLayout | None
-    dims: Mapping[str, int] | None
+    dims: BatchProcessorDims | None
     naming: Mapping[str, Sequence[WeightEntry]]
     verify_facts: SpecGraphFacts | None
     label_scores: bool
@@ -2207,7 +2210,7 @@ def _build(pipeline_config: PipelineConfig) -> _Build:
         memory_plan=retrieved.memory_plan,
         graphs=graphs,
         kv_cache=kv_cache,
-        dims=dims.dims if dims is not None else None,
+        dims=dims,
         # Only the graphs the artifact holds are named.
         naming={
             role: entries
@@ -2284,9 +2287,18 @@ def _assemble(
     # A per-step input is sized for the largest step any graph that reads
     # it takes.
     dims: dict[str, int] = {}
+    logit_row_kind: LogitRows | None = None
     for build in builds:
-        for dim, size in (build.dims or {}).items():
-            dims[dim] = max(dims.get(dim, size), size)
+        if build.dims is not None:
+            kind = build.dims.logit_row_kind
+            if logit_row_kind is not None and kind is not logit_row_kind:
+                raise ValueError(
+                    "builds of one artifact declare different logit row"
+                    f" kinds: {logit_row_kind} and {kind}"
+                )
+            logit_row_kind = kind
+            for dim, size in build.dims.dims.items():
+                dims[dim] = max(dims.get(dim, size), size)
     naming = _weight_naming(builds)
     if naming is None and served_checkpoint is not None:
         raise ArtifactError(
@@ -2322,7 +2334,7 @@ def _assemble(
     return model_artifact(
         graphs,
         first.pipeline_model,
-        BatchProcessorDims(dims)
+        BatchProcessorDims(dims, logit_row_kind)
         if any(build.dims is not None for build in builds)
         else None,
         engine_config=engine_config,

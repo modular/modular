@@ -37,7 +37,7 @@ from max.graph.weights import WeightData, WeightsFormat
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.norm import RMSNorm
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.lib.interfaces.arch_config import ArchConfig
@@ -369,7 +369,9 @@ def test_the_entry_factory_registers_the_dfly_shape() -> None:
     )
     states = arch.draft.target_hidden_states(speculative, None)
     assert isinstance(states, TargetHiddenStates)
-    assert states.mode == ReturnHiddenStates.ALL_NORMALIZED
+    assert states.tap == TapSpec(
+        (-1,), final_norm=True, rows=LogitRows.ALL, per_device=True
+    )
 
 
 def test_serial_head_corrects_each_slot_in_order() -> None:

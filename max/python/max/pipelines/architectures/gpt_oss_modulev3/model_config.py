@@ -22,7 +22,6 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
 from max.nn.rope_scaling import YarnScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
@@ -38,6 +37,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithPermissiveMaxSeqLen,
     ArchConfigWithStoredKVParams,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.registration_runtime import (
@@ -65,6 +65,7 @@ class GptOssConfig(
     extracted from a HuggingFace configuration object's text config.
     """
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
         "bfloat16",
@@ -163,9 +164,6 @@ class GptOssConfig(
     tie_word_embeddings: bool = False
     """Whether to tie weight embeddings. When true, the output linear layer
     uses the same weight as the embedding layer."""
-
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    """Whether to return the last token, all logits, or a variable number of logits."""
 
     quantization_encoding: SupportedEncoding | None = None
 
@@ -384,12 +382,13 @@ class GptOssConfig(
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:
-        """Returns the config completed with checkpoint and output requirements.
+        """Returns the config completed with the checkpoint's requirements.
 
         Args:
             huggingface_config: The checkpoint's model configuration.
             state_dict: The adapted checkpoint weights.
-            outputs: The outputs the pipeline requires.
+            outputs: The outputs the pipeline requires; the decoder
+                projects the rows the host builds, so none is read.
 
         Returns:
             A copy of this config with the checkpoint-dependent fields set.
@@ -426,7 +425,6 @@ class GptOssConfig(
         return replace(
             self,
             tie_word_embeddings=tie_word_embeddings,
-            return_logits=outputs.return_logits,
         )
 
 

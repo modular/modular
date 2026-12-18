@@ -40,7 +40,7 @@ from max import tree
 from max.driver import Buffer, Device
 from max.graph import BufferType, TensorType, Value
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import TapSpec
 from max.pipelines.context import TextContext
 
 from ..block_driver import BlockBatch, BlockProposer
@@ -256,7 +256,7 @@ def verify_for(
     target_arch: str,
     target: Module,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
     method: str,
 ) -> VerifyFn:
@@ -266,14 +266,14 @@ def verify_for(
         target_arch: The target checkpoint's architecture name.
         target: The module the target's pipeline model built.
         target_config: The config it was built from.
-        hidden_states: The hidden states it was built to return.
+        tap: The hidden-state tap the target was built to return.
         draft_config: The config the draft was built from.
         method: The speculative method the driver builds, which selects
             the target's per-method adapter when it has one (the dfly
             verify, say, over the trunk's DSpark form).
     """
     return _adapter(target_arch, method).verify(
-        target, target_config, hidden_states, draft_config
+        target, target_config, tap, draft_config
     )
 
 

@@ -38,6 +38,7 @@ from max.pipelines.lib.data_parallel import (
     replica_mapping,
     replica_rows_mapping,
 )
+from max.pipelines.lib.output_tail import no_norm
 from max.pipelines.speculative.block_driver import (
     Accepted,
     BlockBatch,
@@ -482,14 +483,20 @@ class Glm5NextDFlyProposer(
                 slot,
             )
 
+        def embed(ids: TensorValue) -> Tensor:
+            return self._embed(batch, ids, state.requests)
+
+        def draw_serial(h: Tensor, step: int) -> TensorValue:
+            return sampler.sample_next(self._logits(h), step)
+
         if not self.data_parallel:
             return serial_block_head(
                 block_hs=block_hs,
                 accepted=accepted,
                 prepare=prepare,
                 correct=correct,
-                embed=lambda ids: self._embed(batch, ids, state.requests),
-                draw=lambda h, step: sampler.sample_next(self._logits(h), step),
+                embed=embed,
+                draw=draw_serial,
                 block_size=self.block_size,
             )
         draw = ReplicaDraw(
@@ -503,7 +510,7 @@ class Glm5NextDFlyProposer(
             accepted=accepted,
             prepare=prepare,
             correct=correct,
-            embed=lambda ids: self._embed(batch, ids, state.requests),
+            embed=embed,
             draw=draw,
             block_size=self.block_size,
             replica_requests=state.requests,
@@ -581,9 +588,8 @@ class Glm5NextDFlyProposer(
         return TensorValue(
             project_to_logits(
                 h,
-                lambda x: x,
+                no_norm,
                 self.target.lm_head,
-                self.mesh,
                 self.target.config.vocab_size,
                 None,
             )

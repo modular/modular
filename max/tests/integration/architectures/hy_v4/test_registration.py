@@ -28,7 +28,7 @@ from max import tree
 from max.dtype import DType
 from max.graph import BufferType, DeviceRef, TensorType
 from max.nn.legacy.graph_groups import BatchContext
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.hy_v4.arch import hy_v4_arch
 from max.pipelines.architectures.hy_v4.decoder import HYV4Decoder
@@ -49,6 +49,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
 )
 from max.pipelines.lib.registration_runtime import batch_context_length_types
 from max.pipelines.speculative import spec_adapters
+from max.pipelines.speculative.spec_target import NORMALIZED_FINAL_TAP
 
 
 def test_the_registration_uses_the_shared_decoder_runtime() -> None:
@@ -72,7 +73,10 @@ def test_the_registered_input_order_keeps_the_prefill_length_before_kv() -> (
         input_layout=HYV4Decoder.input_layout,
     )
     leaves = tree.leaves(types)
-    assert tuple(types) == HYV4Decoder.input_layout
+    # The layout names the count and the rows; a graph takes one of them.
+    assert tuple(types) == tuple(
+        name for name in HYV4Decoder.input_layout if name != "logit_rows"
+    )
     assert isinstance(leaves[3], TensorType)
     assert leaves[3].dtype == DType.int32
     assert leaves[3].shape == [1]
@@ -111,8 +115,16 @@ def test_the_mtp_target_adapter_accepts_the_registered_decoder() -> None:
     target = object.__new__(HYV4Decoder)
     language = NonCallableMock()
     object.__setattr__(target, "language_model", language)
-    verified = verify(target, None, ReturnHiddenStates.NONE, None)
+    verified = verify(target, None, NORMALIZED_FINAL_TAP, None)
     assert verified.target is language
+
+
+def test_the_mtp_target_adapter_refuses_a_tap_the_draft_cannot_read() -> None:
+    target = object.__new__(HYV4Decoder)
+    object.__setattr__(target, "language_model", NonCallableMock())
+    shared = TapSpec((-1,), final_norm=True, rows=LogitRows.ALL)
+    with pytest.raises(ValueError, match="every device"):
+        verify(target, None, shared, None)
 
 
 def test_hy4_vl_pairs_with_its_dfly2_drafter() -> None:

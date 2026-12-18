@@ -10,20 +10,31 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+
 """Verifies TP=2 matches TP=1 for the output head's vocab-parallel lm_head."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
+from max import functional as F
 from max.driver import Accelerator
 from max.dtype import DType
-from max.nn.outputs import ReturnLogits
+from max.nn.common_layers.mesh_axis import TP
 from max.pipelines.architectures.kimi_k3_modulev3.layers.output_head import (
-    kimi_k3_output_head,
     tensor_parallel_lm_head_weight,
 )
+from max.pipelines.lib.output_tail import gather_vocabulary
 from max.tensor import Tensor, default_device
 from max.tensor.sharding import DeviceMesh, Replicated
+
+
+def _kimi_projection(weight: Tensor) -> Callable[[Tensor], Tensor]:
+    def project(hidden: Tensor) -> Tensor:
+        return F.cast(gather_vocabulary(hidden @ weight.T), DType.float32)
+
+    return project
 
 
 def _rel_error(a: np.ndarray, b: np.ndarray) -> float:
@@ -41,45 +52,27 @@ def test_output_head_tp2_matches_tp1() -> None:
     lm_head_np = (
         rng.standard_normal((vocab, hidden)) / np.sqrt(hidden)
     ).astype(np.float32)
-    return_n_logits_np = np.array([1], dtype=np.int64)
+    # The shared tail gathers each request's last row; the head projects it.
+    last_rows_np = h_np[input_row_offsets_np[1:].astype(np.int64) - 1]
 
     with default_device(Accelerator(0)):
-        h1 = Tensor(h_np, dtype=DType.float32)
-        lm_head_weight1 = Tensor(lm_head_np, dtype=DType.float32)
-        input_row_offsets1 = Tensor(input_row_offsets_np, dtype=DType.uint32)
-        return_n_logits1 = Tensor(return_n_logits_np, dtype=DType.int64)
-
-        (last_logits1,) = kimi_k3_output_head(
-            h1,
-            input_row_offsets1,
-            return_n_logits1,
-            lm_head_weight1,
-            return_logits=ReturnLogits.LAST_TOKEN,
+        logits1 = _kimi_projection(Tensor(lm_head_np, dtype=DType.float32))(
+            Tensor(last_rows_np, dtype=DType.float32)
         )
-        out1 = last_logits1.to_numpy()
+        out1 = logits1.to_numpy()
 
     devices = [Accelerator(0), Accelerator(1)]
-    mesh = DeviceMesh(
-        devices=tuple(devices), mesh_shape=(2,), axis_names=("tp",)
-    )
+    mesh = DeviceMesh(devices=tuple(devices), mesh_shape=(2,), axis_names=(TP,))
     with default_device(mesh):
-        h2 = Tensor(h_np, dtype=DType.float32)
         lm_head_weight2 = tensor_parallel_lm_head_weight(
             Tensor(lm_head_np, dtype=DType.float32), mesh
         )
-        input_row_offsets2 = Tensor(input_row_offsets_np, dtype=DType.uint32)
-        return_n_logits2 = Tensor(return_n_logits_np, dtype=DType.int64)
-
-        (last_logits2,) = kimi_k3_output_head(
-            h2,
-            input_row_offsets2,
-            return_n_logits2,
-            lm_head_weight2,
-            return_logits=ReturnLogits.LAST_TOKEN,
+        logits2 = _kimi_projection(lm_head_weight2)(
+            Tensor(last_rows_np, dtype=DType.float32)
         )
         # `to_numpy` gathers shards itself, so check that the head did.
-        assert last_logits2.placements == (Replicated(),)
-        out2 = last_logits2.to_numpy()
+        assert logits2.placements == (Replicated(),)
+        out2 = logits2.to_numpy()
 
     err = _rel_error(out2, out1)
     assert err < 1e-4, f"output head TP=2 vs TP=1 diverges: rel_error={err}"

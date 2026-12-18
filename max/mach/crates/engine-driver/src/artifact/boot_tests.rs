@@ -24,7 +24,7 @@ use engine_core::{
             engine_config, graphs, mha_cache, speculative, temp_artifact, write_artifact,
         },
     },
-    ready_batch::{ExecutionResult, ReadyBatch},
+    ready_batch::{ExecutionResult, LogitRows, ReadyBatch},
     request::{Request, RequestId},
     test_util::FakeBridge,
     token::SampledToken,
@@ -390,7 +390,7 @@ fn an_artifact_that_records_a_context_cap_keeps_mixed_batches() {
         serde_json::json!([{"name": "batch", "kind": "ragged_batch", "children": [
             {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
             {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-            {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"},
+            {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"},
         ]}]),
         None,
     );
@@ -585,7 +585,7 @@ fn a_role_refuses_what_the_artifact_cannot_hand_off() {
     let plain = role_settings(None);
     for artifact in [&recurrent, &data_parallel, &expert_parallel] {
         assert_eq!(disagg_refusal(artifact, &plain), None);
-        assert_eq!(refusal(&artifact.engine_config, &plain, false), None);
+        assert_eq!(refusal(&artifact.engine_config, &plain, false, None), None);
     }
 }
 
@@ -755,7 +755,7 @@ fn plan_with_outputs(
         {"name": "batch", "kind": "ragged_batch", "children": [
             {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
             {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-            {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+            {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"}
         ]},
         {"name": "spec", "kind": "spec_decode", "children": spec}
     ]);
@@ -806,7 +806,7 @@ fn plan_of_tree(tree: &engine_batch::Node, outputs: Option<&engine_batch::Node>)
             engine_batch::Dim::Static(_) => None,
         })
         .collect();
-    DecoderPlan::new(
+    DecoderPlan::gathering(
         tree,
         outputs,
         &dims,
@@ -815,6 +815,7 @@ fn plan_of_tree(tree: &engine_batch::Node, outputs: Option<&engine_batch::Node>)
             n_devices: 1,
             compute: engine_batch::Compute::Gpus,
         },
+        Some(LogitRows::Last),
     )
     .expect("the plan")
 }
@@ -826,13 +827,18 @@ fn collective_plan_of(regions: Option<serde_json::Value>) -> Result<DecoderPlan,
         {"name": "batch", "kind": "ragged_batch", "children": [
             {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
             {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-            {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+            {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"}
         ]}
     )];
     groups.extend(regions);
     let tree: engine_batch::Node =
         serde_json::from_value(serde_json::Value::Array(groups)).expect("the decoder's inputs");
-    let dims = [("total_seq_len".to_owned(), 64), ("rows".to_owned(), 9)].into();
+    let dims = [
+        ("total_seq_len".to_owned(), 64),
+        ("rows".to_owned(), 9),
+        ("return_n_logits".to_owned(), 1),
+    ]
+    .into();
     DecoderPlan::new(
         &tree,
         None,
@@ -1091,8 +1097,8 @@ fn data_parallel_plan(devices: usize, replicas: usize, splits: bool, drafts: &st
             "device": "gpu:0"}),
         serde_json::json!({"name": "row_offsets", "dtype": "uint32", "shape": ["rows"],
             "device": "gpu:0"}),
-        serde_json::json!({"name": "return_n_logits", "dtype": "int64", "shape": [1],
-            "device": "cpu:0"}),
+        serde_json::json!({"name": "return_n_logits", "dtype": "int64",
+            "shape": ["return_n_logits"], "device": "cpu:0"}),
     ];
     if splits {
         batch.push(
@@ -1412,7 +1418,7 @@ fn the_feed_is_the_same_over_mha_mla_and_hybrid_trees() {
             json!({"name": "batch", "kind": "ragged_batch", "children": [
                 input("tokens", "int64", json!(["total_seq_len"]), "gpu:0"),
                 input("row_offsets", "uint32", json!(["rows"]), "gpu:0"),
-                input("return_n_logits", "int64", json!([1]), "cpu:0"),
+                input("return_n_logits", "int64", json!(["return_n_logits"]), "cpu:0"),
             ]}),
             json!({"name": "context", "kind": "batch_context", "children": [
                 input("length", "int32", json!([1]), "cpu:0"),
@@ -1465,7 +1471,7 @@ fn the_offered_count_and_the_feed_agree_on_the_scores_view() {
             json!({"name": "batch", "kind": "ragged_batch", "children": [
                 input("tokens", "int64", json!(["total_seq_len"]), "gpu:0"),
                 input("row_offsets", "uint32", json!(["rows"]), "gpu:0"),
-                input("return_n_logits", "int64", json!([1]), "cpu:0"),
+                input("return_n_logits", "int64", json!(["return_n_logits"]), "cpu:0"),
             ]}),
             json!({"name": "context", "kind": "batch_context", "children": [
                 input("length", "int32", json!([1]), "cpu:0"),
@@ -1598,7 +1604,7 @@ fn fed_plan(positions: bool) -> DecoderPlan {
         {"name": "batch", "kind": "ragged_batch", "children": [
             {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
             {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-            {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+            {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"}
         ]},
         {"name": "kv", "kind": "paged_kv", "children": [[
             {"name": "kv_blocks", "dtype": "bfloat16", "shape": ["pages", 2, 32, 128, 8, 128],
@@ -1716,7 +1722,7 @@ fn per_row_feed_artifact(test: &str) -> (PathBuf, PipelineArtifact, DecoderPlan)
         {"name": "batch", "kind": "ragged_batch", "children": [
             {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
             {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-            {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+            {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"}
         ]},
         {"name": "kv", "kind": "paged_kv", "children": [[
             {"name": "kv_blocks", "dtype": "bfloat16",
@@ -2051,18 +2057,18 @@ fn a_dkv_tier_is_refused_without_prefix_caching() {
         kv_tier: Some(KvTier::Dkv(dkv_settings())),
         ..settings()
     };
-    assert_eq!(refusal(&engine(), &dkv, false), None);
+    assert_eq!(refusal(&engine(), &dkv, false, None), None);
     let uncached = Settings {
         enable_prefix_caching: false,
         ..dkv.clone()
     };
-    let refused = refusal(&engine(), &uncached, false).expect("no prefix caching");
+    let refused = refusal(&engine(), &uncached, false, None).expect("no prefix caching");
     assert!(refused.contains("dKV needs prefix caching"), "{refused}");
     let overlapped = Settings {
         overlap: true,
         ..dkv.clone()
     };
-    assert_eq!(refusal(&engine(), &overlapped, false), None);
+    assert_eq!(refusal(&engine(), &overlapped, false, None), None);
 }
 
 /// A CPU boot opens no GPU, so a KV tier, a `HiSparse` mirror and a P/D role
@@ -2077,7 +2083,7 @@ fn a_cpu_export_refuses_a_kv_tier_a_hisparse_mirror_and_a_pd_role() {
         }],
         ..engine()
     };
-    assert_eq!(refusal(&host, &settings(), false), None);
+    assert_eq!(refusal(&host, &settings(), false, None), None);
     for tier in [
         KvTier::Host(HostTierConfig::default()),
         KvTier::Dkv(dkv_settings()),
@@ -2086,20 +2092,21 @@ fn a_cpu_export_refuses_a_kv_tier_a_hisparse_mirror_and_a_pd_role() {
             kv_tier: Some(tier),
             ..settings()
         };
-        let refused = refusal(&host, &tiered, false).expect("a tier on a CPU export");
+        let refused = refusal(&host, &tiered, false, None).expect("a tier on a CPU export");
         assert!(refused.contains("--host-offload-max-gb"), "{refused}");
-        assert_eq!(refusal(&engine(), &tiered, false), None);
+        assert_eq!(refusal(&engine(), &tiered, false, None), None);
     }
     let mirrored = Settings {
         hisparse_host_bytes: Some(1 << 30),
         ..settings()
     };
-    let refused = refusal(&host, &mirrored, false).expect("a HiSparse mirror on a CPU export");
+    let refused =
+        refusal(&host, &mirrored, false, None).expect("a HiSparse mirror on a CPU export");
     assert!(refused.contains("--hisparse-host-gb"), "{refused}");
-    assert_eq!(refusal(&engine(), &mirrored, false), None);
+    assert_eq!(refusal(&engine(), &mirrored, false, None), None);
     for role in [DisaggRole::Export, DisaggRole::Import] {
-        let refused =
-            refusal(&host, &role_settings(Some(role)), false).expect("a role on a CPU export");
+        let refused = refusal(&host, &role_settings(Some(role)), false, None)
+            .expect("a role on a CPU export");
         assert!(refused.contains("--disagg-role"), "{refused}");
     }
 }
@@ -2117,7 +2124,7 @@ fn a_cpu_export_serves_on_one_device_and_one_replica() {
         devices: vec![cpu, cpu],
         ..engine()
     };
-    let refused = refusal(&two_cpus, &settings(), false).expect("two CPU devices");
+    let refused = refusal(&two_cpus, &settings(), false, None).expect("two CPU devices");
     assert!(refused.contains("single CPU device"), "{refused}");
     let replicated = EngineConfig {
         devices: vec![cpu],
@@ -2127,7 +2134,7 @@ fn a_cpu_export_serves_on_one_device_and_one_replica() {
         },
         ..engine()
     };
-    let refused = refusal(&replicated, &settings(), false).expect("two CPU replicas");
+    let refused = refusal(&replicated, &settings(), false, None).expect("two CPU replicas");
     assert!(refused.contains("data_parallel_degree 1"), "{refused}");
 }
 
@@ -2146,11 +2153,11 @@ fn idle_stepping_needs_an_expert_parallel_artifact() {
         ep_idle_step: true,
         ..settings()
     };
-    let refused = refusal(&engine(), &idle, false).expect("ep 1");
+    let refused = refusal(&engine(), &idle, false, None).expect("ep 1");
     assert!(refused.contains("--ep-idle-step"), "{refused}");
     let mut expert_parallel = engine();
     expert_parallel.parallel.ep = 2;
-    assert_eq!(refusal(&expert_parallel, &idle, false), None);
+    assert_eq!(refusal(&expert_parallel, &idle, false, None), None);
 }
 
 /// A P/D role keys its hand-off on the artifact's transfer records and
@@ -2164,7 +2171,10 @@ fn a_dkv_tier_beside_a_role_is_not_refused() {
             kv_tier: Some(KvTier::Dkv(dkv_settings())),
             ..role_settings(Some(role))
         };
-        assert_eq!(refusal(&artifact.engine_config, &settings, false), None);
+        assert_eq!(
+            refusal(&artifact.engine_config, &settings, false, None),
+            None
+        );
         assert_eq!(disagg_refusal(&artifact, &settings), None, "{role:?}");
         assert!(dkv(&artifact, &settings).is_some(), "{role:?}");
     }
@@ -2515,7 +2525,7 @@ fn capture_is_refused_only_for_what_the_inputs_say() {
 
 /// A decoder that takes MAX's `decoder_inputs` root, as every decoder
 /// registered by role does, reads its batch fields as `ragged_batch`
-/// ones, `return_n_logits` on the host among them: the host inputs the
+/// ones, `logit_rows` on the host among them: the host inputs the
 /// exporter records let it capture, and without that entry it is refused.
 #[test]
 fn a_decoder_inputs_root_captures_with_the_exported_host_inputs() {
@@ -2523,7 +2533,7 @@ fn a_decoder_inputs_root_captures_with_the_exported_host_inputs() {
         {"kind": "tuple", "children": [
             {"kind": "tuple", "children": [
                 {"kind": "node", "type": "decoder_inputs",
-                 "keys": ["tokens", "input_row_offsets", "return_n_logits"],
+                 "keys": ["tokens", "input_row_offsets", "logit_rows"],
                  "children": [{"kind": "leaf"}, {"kind": "leaf"}, {"kind": "leaf"}]}
             ]},
             {"kind": "dict", "keys": [], "children": []}
@@ -2552,7 +2562,7 @@ fn a_decoder_inputs_root_captures_with_the_exported_host_inputs() {
             serde_json::json!(["input_row_offsets_len"]),
             "gpu:0",
         ),
-        layout("int64", serde_json::json!([1]), "cpu:0"),
+        layout("int32", serde_json::json!(["logit_rows"]), "cpu:0"),
     ];
     let tree = engine_batch::tree::input_tree(&structure, &layouts)
         .expect("the input tree")
@@ -2565,14 +2575,11 @@ fn a_decoder_inputs_root_captures_with_the_exported_host_inputs() {
         capture_refusal(&engine, engine.speculative.as_ref(), &plan),
         None
     );
-    engine
-        .capture
-        .host_inputs
-        .remove("ragged_batch.return_n_logits");
+    engine.capture.host_inputs.remove("ragged_batch.logit_rows");
     let why = capture_refusal(&engine, engine.speculative.as_ref(), &plan)
         .expect("an unrecorded host input");
     assert!(
-        why.contains("return_n_logits (ragged_batch.return_n_logits)"),
+        why.contains("logit_rows (ragged_batch.logit_rows)"),
         "{why}"
     );
 }
@@ -2831,7 +2838,7 @@ fn lookback_plan(source: bool) -> DecoderPlan {
             {"name": "batch", "kind": "ragged_batch", "children": [
                 {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+                {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"}
             ]},
             {"name": "spec", "kind": "spec_decode", "children": spec_leaves()},
             {"name": "context", "kind": "batch_context", "children": context}
@@ -2879,7 +2886,7 @@ fn plain_overlap_refuses_int32_tokens() {
                 {"name": "batch", "kind": "ragged_batch", "children": [
                     {"name": "tokens", "dtype": dtype, "shape": ["total_seq_len"], "device": "gpu:0"},
                     {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-                    {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+                    {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"}
                 ]}
             ]),
             None,
@@ -2903,7 +2910,7 @@ fn spec_overlap_refuses_int32_ids() {
                 {"name": "batch", "kind": "ragged_batch", "children": [
                     {"name": "tokens", "dtype": tokens, "shape": ["total_seq_len"], "device": "gpu:0"},
                     {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-                    {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+                    {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"}
                 ]},
                 {"name": "spec", "kind": "spec_decode", "children": leaves}
             ]),
@@ -2992,15 +2999,15 @@ fn step_limits_refuse_overlap() {
     for capture in [false, true] {
         for overlap in [false, true] {
             let settings = asked(capture, overlap);
-            assert_eq!(refusal(&free.engine_config, &settings, false), None);
+            assert_eq!(refusal(&free.engine_config, &settings, false, None), None);
         }
     }
     let engine = &limited.engine_config;
-    assert_eq!(refusal(engine, &asked(false, false), false), None);
+    assert_eq!(refusal(engine, &asked(false, false), false, None), None);
     // Graphs under step limits decode eagerly, so asking for capture is
     // not a refusal.
-    assert_eq!(refusal(engine, &asked(true, false), false), None);
-    let overlap = refusal(engine, &asked(false, true), false).expect("overlap is refused");
+    assert_eq!(refusal(engine, &asked(true, false), false, None), None);
+    let overlap = refusal(engine, &asked(false, true), false, None).expect("overlap is refused");
     assert!(overlap.contains("overlap"), "{overlap}");
 }
 
@@ -3333,7 +3340,7 @@ fn hisparse_plan(hot_widths: &[i64]) -> DecoderPlan {
         {"name": "batch", "kind": "ragged_batch", "children": [
             {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
             {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-            {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"},
+            {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"},
         ]},
         {"name": "hisparse", "kind": "hisparse", "children": [
             {"name": "host_table", "children": lut_tables},
@@ -3346,12 +3353,13 @@ fn hisparse_plan(hot_widths: &[i64]) -> DecoderPlan {
     let dims = [
         ("total_seq_len", 64),
         ("rows", 8),
+        ("logit_rows", 16),
         ("pages", 16),
         ("hisparse_mirror_bytes", 64),
     ]
     .map(|(name, size)| (name.to_owned(), size))
     .into();
-    DecoderPlan::new(
+    DecoderPlan::gathering(
         &tree,
         None,
         &dims,
@@ -3360,6 +3368,7 @@ fn hisparse_plan(hot_widths: &[i64]) -> DecoderPlan {
             n_devices: hot_widths.len(),
             compute: engine_batch::Compute::Gpus,
         },
+        Some(LogitRows::Last),
     )
     .expect("the plan")
 }
@@ -3387,7 +3396,7 @@ fn hisparse_hot_pages_come_from_the_hot_table() {
             serde_json::json!([{"name": "batch", "kind": "ragged_batch", "children": [
                 {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"},
+                {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"},
             ]}]),
             None,
         ),

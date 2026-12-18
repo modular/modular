@@ -48,7 +48,7 @@ from max.graph import BufferType, DeviceRef, Dim, Graph, TensorType, ops
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import KVCacheParams
 from max.nn.norm import RMSNorm
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.sequential import ModuleList
 from max.pipelines.architectures.glm5_next import dfly, dfly_spec_adapters
 from max.pipelines.architectures.glm5_next.dfly import (
@@ -70,6 +70,7 @@ from max.pipelines.architectures.glm5_next.layers.decoder import (
 from max.pipelines.architectures.glm5_next.spec_adapters import (
     Glm5NextDFlyTaps,
 )
+from max.pipelines.lib.output_tail import no_norm
 from max.pipelines.lib.registration_dfly import NoOwnKvDraftConfig
 from max.pipelines.speculative import SpeculativeConfig, spec_adapters
 from max.pipelines.speculative.block_driver import (
@@ -96,9 +97,8 @@ def test_the_dfly_entry_pairs_with_the_targets_cache_and_states() -> None:
     speculative = SpeculativeConfig(
         speculative_method="dfly", num_speculative_tokens=_DRAFT_TOKENS
     )
-    assert (
-        arch.draft.target_hidden_states(speculative, None).mode
-        == ReturnHiddenStates.ALL_NORMALIZED
+    assert arch.draft.target_hidden_states(speculative, None).tap == TapSpec(
+        (-1,), final_norm=True, rows=LogitRows.ALL, per_device=True
     )
 
 
@@ -479,11 +479,15 @@ def test_head_drafts_each_request_independently() -> None:
             embed_table = ops.constant(
                 np.eye(HID).tolist(), DType.float32, device=_CPU
             )
+
+            def lm_head(h: Tensor) -> Tensor:
+                return h @ ops.transpose(head_weight, 0, 1)
+
             target = SimpleNamespace(
                 mesh=DeviceMesh((CPU(),), (1,), ("tp",)),
                 config=SimpleNamespace(hidden_size=HID, vocab_size=vocab),
-                norm=lambda h: h,
-                lm_head=lambda h: h @ ops.transpose(head_weight, 0, 1),
+                norm=no_norm,
+                lm_head=lm_head,
                 embed_tokens=lambda ids: Tensor.from_graph_value(
                     ops.gather(embed_table, ops.cast(ids, DType.int64), axis=0)
                 ),

@@ -59,7 +59,7 @@ from max.dtype import DType
 from max.graph import DeviceRef, Dim, TensorType
 from max.nn.kv_cache import KVCacheParams, KVConnectorType, MultiKVCacheParams
 from max.nn.legacy.comm import Signals
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.mimo_v2_modulev3.arch import (
     mimo_v2_modulev3_arch,
 )
@@ -324,8 +324,14 @@ def test_a_drafter_block_past_the_split_decode_route_is_refused(
             weights=object(),
             adapter=None,
             memory_plan=SimpleNamespace(planned_max_batch_size=5),
-            return_logits=ReturnLogits.VARIABLE,
-            return_hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+            logit_row_kind=LogitRows.VERIFY,
+            taps=(
+                TapSpec(
+                    (1, 3),
+                    rows=LogitRows.ALL,
+                    per_device=True,
+                ),
+            ),
             target_layer_ids=(1, 3),
             kv_params=tree.children["target"],
             max_seq_len=1024,

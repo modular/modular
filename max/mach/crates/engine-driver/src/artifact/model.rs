@@ -215,7 +215,7 @@ fn sampler(
         .graph(role)
         .ok_or_else(|| format!("it has no {} graph", role.as_str()))?;
     let logits = plan
-        .output(Field::NextTokenLogits)
+        .output(Field::Logits)
         .ok_or("its decoder names no logits output")?;
     let vocab_size = graph.outputs[logits]
         .shape
@@ -385,6 +385,7 @@ mod tests {
     use engine_core::{
         DeclaredTensor, Dtype, SamplerConfig, TensorSide,
         pipeline_artifact::{EngineSamplingConfig, GraphRole, PipelineArtifact, test_support},
+        ready_batch::LogitRows,
         test_util::FakeBridge,
     };
 
@@ -435,7 +436,7 @@ mod tests {
             .expect("input tree")
             .expect("named inputs");
         let outputs = decoder.output_tree().expect("output tree");
-        let plan = DecoderPlan::new(
+        let plan = DecoderPlan::gathering(
             &inputs,
             outputs.as_ref(),
             &std::collections::BTreeMap::new(),
@@ -444,6 +445,7 @@ mod tests {
                 n_devices: 1,
                 compute: engine_batch::Compute::Gpus,
             },
+            Some(LogitRows::Last),
         )
         .expect("plan");
         let mut bridge = FakeBridge::new();

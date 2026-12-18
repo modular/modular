@@ -22,7 +22,7 @@ from max import functional as F
 from max import tree
 from max.driver import CPU
 from max.dtype import DType
-from max.graph import BufferType, DeviceRef, Dim, TensorType, TensorValue, ops
+from max.graph import BufferType, Dim, TensorType, TensorValue, ops
 from max.nn import Module, as_subgraph
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
@@ -35,10 +35,16 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     RecurrentStateInputsPerDevice,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import QuantConfig
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    gather_vocabulary,
+    unified_tail,
+)
 from max.pipelines.lib.vlm_utils import merge_multimodal_embeddings
 from max.tensor import Tensor
 from max.tensor.sharding import (
@@ -328,16 +334,10 @@ class InklingDecoderLayer(Module[..., tuple[Tensor, Tensor]]):
         )
 
 
-class Inkling(Module[..., ModuleV3Outputs]):
+class Inkling(Module[..., TailOutputs]):
     """The Inkling text model: embedding, decoder layers, LM head."""
 
-    def __init__(
-        self,
-        config: InklingArchConfig,
-        *,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
-    ) -> None:
+    def __init__(self, config: InklingArchConfig) -> None:
         """Builds the embedding, decoder layers, and LM head.
 
         Collects the attention leaves of ``config.kv_params`` into local and
@@ -345,20 +345,11 @@ class Inkling(Module[..., ModuleV3Outputs]):
         masks the padded vocabulary tail with ``-inf`` when the unpadded size
         is the smaller one.
         """
-        if return_hidden_states not in (
-            ReturnHiddenStates.NONE,
-            ReturnHiddenStates.ALL_NORMALIZED,
-        ):
-            raise NotImplementedError(
-                "Inkling ModuleV3 returns no"
-                f" {return_hidden_states.value} hidden states"
-            )
         text_config = config.text_config
         self.text_config = text_config
         self.devices = config.devices
         self.num_devices = len(config.devices)
         self.dtype = config.dtype
-        self.return_logits = return_logits
 
         # Only used to address leaves and rows; the kernels take the ring
         # length from the pool's shape.
@@ -438,14 +429,13 @@ class Inkling(Module[..., ModuleV3Outputs]):
         self,
         tokens: Tensor,
         input_row_offsets: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         image_embeddings: Tensor,
         image_indices: Tensor,
         *kv_inputs: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the whole text model over one ragged batch."""
         mesh = self.norm.weight.mesh
-        first_row_offsets = input_row_offsets
         (
             tokens,
             input_row_offsets,
@@ -483,9 +473,7 @@ class Inkling(Module[..., ModuleV3Outputs]):
                 kv_tree[STATE_CACHE_KEY], leaf=RecurrentStateInputsPerDevice
             ),
         )
-        return self._logits(
-            h, input_row_offsets, first_row_offsets, return_n_logits
-        )
+        return self._logits(h, logit_rows, input_row_offsets)
 
     def hidden_states(
         self,
@@ -654,11 +642,21 @@ class Inkling(Module[..., ModuleV3Outputs]):
         )
         return pools, rows, tokens, checkpoint_rows
 
-    def project_logits(self, h: Tensor) -> Tensor:
-        """Projects normed rows to float32 logits on the first device."""
-        logits = self.unembed(self.norm(h))
-        if logits.is_distributed:
-            logits = F.allgather(logits, tensor_axis=-1).local_shards[0]
+    def logits_head(self) -> LogitsHead:
+        """Returns the head that turns hidden rows into float32 logits."""
+        return LogitsHead(
+            norm=self.norm,
+            project=self._project_logits,
+            convert=self._convert_logits,
+            scaling=self.text_config.logits_mup_width_multiplier,
+        )
+
+    def _project_logits(self, h: Tensor) -> Tensor:
+        """Projects normed rows to logits, gathered over the vocabulary."""
+        return gather_vocabulary(self.unembed(h))
+
+    def _convert_logits(self, logits: Tensor) -> Tensor:
+        """Masks the untrained vocabulary tail, then casts to float32."""
         if self._padded_tail_mask is not None:
             # Sends the untrained tail of the vocabulary to negative
             # infinity. Materialized row: concatenated stride-zero broadcasts
@@ -666,65 +664,18 @@ class Inkling(Module[..., ModuleV3Outputs]):
             logits = logits + F.constant(
                 self._padded_tail_mask, DType.float32, device=logits.device
             ).cast(logits.dtype)
-        logits = logits.cast(DType.float32)
-        scaling = self.text_config.logits_mup_width_multiplier
-        if scaling != 1.0:
-            logits = logits / scaling
-        return logits
+        return logits.cast(DType.float32)
 
     def _logits(
-        self,
-        h: Tensor,
-        input_row_offsets: Tensor,
-        first_row_offsets: Tensor,
-        return_n_logits: Tensor,
-    ) -> ModuleV3Outputs:
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self.project_logits(last_h)
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-        if self.return_logits == ReturnLogits.VARIABLE:
-            logits, offsets = self.variable_logits(
-                h, input_row_offsets, return_n_logits
-            )
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self.project_logits(h)
-            offsets = first_row_offsets
-        return ModuleV3Outputs(
-            next_token_logits=last_logits,
-            logits=logits,
-            logit_offsets=offsets,
+        self, h: Tensor, logit_rows: LogitRowsArg, input_row_offsets: Tensor
+    ) -> TailOutputs:
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            self.logits_head(),
+            input_row_offsets=input_row_offsets,
         )
-
-    def variable_logits(
-        self, h: Tensor, input_row_offsets: Tensor, return_n_logits: Tensor
-    ) -> tuple[Tensor, Tensor]:
-        """Returns the logits of each sequence's last ``return_n_logits`` rows.
-
-        Also returns their row offsets, on the first device.
-        """
-        count = return_n_logits[0]
-        distance = F.range(
-            count,
-            0,
-            -1,
-            out_dim="return_n_logits_range",
-            dtype=DType.int64,
-            device=h.mesh,
-        )
-        indices = (input_row_offsets[1:].unsqueeze(-1) - distance).reshape(
-            (-1,)
-        )
-        logits = self.project_logits(F.gather(h, indices, axis=0))
-        offsets = F.range(
-            0,
-            indices.shape[0] + count,
-            count,
-            out_dim="logit_offsets",
-            dtype=DType.int64,
-            device=h.mesh,
-        ).local_shards[0]
-        return logits, offsets
 
     def input_types(self) -> tuple[TensorType | BufferType, ...]:
         """Graph input types, in the order :meth:`forward` consumes them."""
@@ -734,9 +685,7 @@ class Inkling(Module[..., ModuleV3Outputs]):
             TensorType(
                 DType.uint32, shape=["input_row_offsets_len"], device=device
             ),
-            TensorType(
-                DType.int64, shape=["return_n_logits"], device=DeviceRef.CPU()
-            ),
+            TensorType(DType.int32, shape=["logit_rows"], device=device),
             TensorType(
                 self.dtype,
                 shape=["total_image_tokens", self.text_config.hidden_size],

@@ -29,9 +29,9 @@ from max.nn.legacy.graph_groups import (
 )
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.graph_specs import GraphSpec
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.role_contracts import (
-    DecoderInputs,
-    DecoderOutputs,
+    RowDecoderInputs,
     VisionInputs,
 )
 from max.tensor import Tensor, default_dtype
@@ -46,7 +46,7 @@ from .vision_model.vision_spec import (
 )
 
 
-class Gemma4Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+class Gemma4Decoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
     """Runs the existing language tower with the shared semantic input tree."""
 
     graph_name = "Gemma4"
@@ -54,6 +54,7 @@ class Gemma4Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
     input_layout = (
         "tokens",
         "return_n_logits",
+        "logit_rows",
         "input_row_offsets",
         "vision",
         "kv",
@@ -94,24 +95,16 @@ class Gemma4Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             ),
         )
 
-    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs[Tensor]) -> TailOutputs:
         """Runs text and image rows, retaining the existing KV layout."""
         vision = inputs.vision
-        output = self.model(
+        return self.model(
             inputs.tokens,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
             vision.embeddings if vision is not None else None,
             vision.scatter_indices if vision is not None else None,
             *tree.leaves(inputs.kv),
-        )
-        # The outputs are replicated, and a serving engine reads them from one
-        # device.
-        output = tuple(t.local_shards[0] for t in output)
-        return DecoderOutputs(
-            next_token_logits=output[0],
-            logits=output[1] if len(output) == 3 else None,
-            logit_offsets=output[2] if len(output) == 3 else None,
         )
 
 

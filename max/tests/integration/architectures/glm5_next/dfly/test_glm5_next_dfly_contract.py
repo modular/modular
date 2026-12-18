@@ -49,7 +49,7 @@ from max.nn import Module
 from max.nn.common_layers.mesh_axis import DP
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MLAKVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.glm5_next import hybrid_layout
@@ -336,7 +336,9 @@ def _staged_module(
             target_config=config,
             draft=draft,
             draft_config=draft_cfg,
-            hidden_states=ReturnHiddenStates.ALL_NORMALIZED,
+            tap=TapSpec(
+                (-1,), final_norm=True, rows=LogitRows.ALL, per_device=True
+            ),
         ),
     )
 

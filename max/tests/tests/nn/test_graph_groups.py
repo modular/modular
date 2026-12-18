@@ -54,8 +54,8 @@ from max.nn.legacy.graph_groups import (
     VisionSelfIndex,
     Watermark,
 )
+from max.nn.legacy.outputs import ReturnHiddenStates
 from max.nn.legacy.transformer import logits_outputs
-from max.nn.outputs import ReturnHiddenStates
 
 
 def _values(n: int) -> list[TensorValue]:

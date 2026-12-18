@@ -22,7 +22,6 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.ep_config import EPConfig, calculate_ep_max_tokens_per_rank
 from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
 from max.nn.quant_config import QuantConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
@@ -36,6 +35,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.registration_runtime import (
     ExpertParallelDeploymentConfig,
@@ -108,6 +108,8 @@ class BeamConfig(
     joined by a depth-scaled residual.
     """
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
+
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float4_e2m1fnx2"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
         "bfloat16",
@@ -146,7 +148,6 @@ class BeamConfig(
     kv_params: KVCacheParamInterface
     quant_config: QuantConfig | None = None
     """The NVFP4 config of the routed experts, set from the checkpoint."""
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
     mesh: DeviceMesh | None = None
     """The decoder's tensor-parallel mesh, set by :meth:`apply_runtime`."""
     ep_config: EPConfig | None = None
@@ -266,16 +267,17 @@ class BeamConfig(
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:
-        """Returns the config completed with the checkpoint and the outputs.
+        """Returns the config completed with the checkpoint.
 
         Args:
             huggingface_config: The checkpoint's model configuration.
             state_dict: The adapted checkpoint weights.
-            outputs: The outputs the pipeline requires.
+            outputs: The outputs the pipeline requires; the decoder
+                projects the rows the host builds, so none is read.
 
         Returns:
             A copy with the routed experts' NVFP4 config, on a quantized
-            checkpoint, and the logits ``outputs`` asks for.
+            checkpoint.
 
         Raises:
             NotImplementedError: If, on more than one device, the checkpoint
@@ -303,7 +305,6 @@ class BeamConfig(
         return replace(
             self,
             quant_config=quant_config,
-            return_logits=outputs.return_logits,
         )
 
     def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:

@@ -38,14 +38,21 @@ from max.dtype import DType
 from max.graph import DimLike, TensorValue
 from max.nn._graph_ops.state_space.kimi_delta import kda_gate_mode
 from max.nn.common_layers.kv_cache import PagedCacheValues
-from max.nn.common_layers.lm_head import replica_logits
+from max.nn.common_layers.lm_head import replica_scorer
 from max.nn.common_layers.mesh_axis import DP
 from max.nn.ep import init as ep_init
 from max.nn.kv_cache import (
     KVCacheInputsPerDevice,
     RecurrentStateInputsPerDevice,
 )
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
+from max.pipelines.lib.output_tail import (
+    LogitsHead,
+    TailRows,
+    TapRecorder,
+    gather_per_shard,
+    unified_tail,
+)
 from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.speculative.block_driver import (
@@ -54,6 +61,7 @@ from max.pipelines.speculative.block_driver import (
 )
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.dfly import capturing_taps
+from max.pipelines.speculative.draft_prefix import verify_rows
 from max.pipelines.speculative.driver import (
     CarryDimNames,
     DecodeKVSwap,
@@ -63,8 +71,6 @@ from max.pipelines.speculative.driver import (
     ReuseSpec,
     SequentialBatch,
     TensorAdapter,
-    gather_variable_rows,
-    replica_variable_rows,
 )
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     STAGE_BOUNDARY,
@@ -72,6 +78,7 @@ from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
 )
 from max.pipelines.speculative.spec_target import (
+    NORMALIZED_FINAL_TAP,
     DistributedVerify,
     TapBlockTarget,
     TrunkRun,
@@ -80,7 +87,13 @@ from max.pipelines.speculative.spec_target import (
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, Replicated, Sharded
 
-from .glm5_next import DataParallelBatch, Glm5Next, replicate, state_leaf
+from .glm5_next import (
+    DataParallelBatch,
+    Glm5Next,
+    Glm5NextTextModel,
+    replicate,
+    state_leaf,
+)
 from .layers.indexer import KPoolTail, PooledIndexer
 from .layers.kda import verify_commits_prompt_rows
 from .layers.sparse_mla import Glm5NextSparseMLA
@@ -176,7 +189,7 @@ def _state(
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a ModuleV3 GLM-5.3-Flash model.
@@ -192,10 +205,10 @@ def verify(
     """
     del target_config
     target = _language_model(target)
-    if hidden_states != ReturnHiddenStates.ALL_NORMALIZED:
+    if tap != NORMALIZED_FINAL_TAP:
         raise ValueError(
             "A GLM-5.3-Flash target verifies only for drafts that read its"
-            f" last normalized layer. Got {hidden_states.value}."
+            f" last normalized layer. Got {tap.name}."
         )
     dfly = getattr(draft_config, "dfly", None) if draft_config else None
     layers = (
@@ -264,8 +277,19 @@ class Glm5NextTapBlockTarget(
         assert mesh is not None
         run = self.run_trunk(batch)
         h = run.stream
-        offsets = run.pre
-        return_n_logits = Tensor.from_graph_value(batch.return_n_logits)
+        # Under data parallelism each replica cuts its own rows' frame out of
+        # the whole window's offsets, which ``run.pre`` no longer holds.
+        logit_rows = verify_rows(
+            Tensor.from_shard_values(
+                batch.merged_offsets_per_dev, DeviceMapping.replicated(mesh)
+            ),
+            Tensor.from_graph_value(batch.return_n_logits),
+            splits=_graph_splits(batch),
+            degree=batch.data_parallel_degree,
+            mesh=mesh,
+            local_offsets=run.pre,
+            broadcast_range=True,
+        )
         # Under data parallelism each device's shard is its replica's
         # rows, the layout the proposer's first step reads.
         hidden = self.hidden_payload(
@@ -278,35 +302,27 @@ class Glm5NextTapBlockTarget(
         roll_forward = partial(_roll_forward, self.state)
         # Only the window's logits are read, which skips a vocab-wide
         # last-token projection per step.
+        tail = unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            _verify_head(language_model),
+            rows=TailRows(LogitRows.VERIFY, batch.data_parallel_degree),
+            input_row_offsets=run.pre,
+        )
         if batch.data_parallel_degree > 1:
             # Each replica's logits, of its own rows, land on its first
             # device, where the driver judges its drafts.
-            replica = [
-                TensorValue(logits)
-                for logits in replica_logits(
-                    language_model.norm(
-                        replica_variable_rows(h, offsets, return_n_logits, mesh)
-                    ),
-                    language_model.lm_head.weight,
-                )
-            ]
             return Verified(
-                logits=replica[0],
-                replica_logits=replica,
+                logits=TensorValue(tail.logits),
+                replica_logits=[
+                    TensorValue(logits) for logits in tail.replica_logits
+                ],
                 hidden=hidden,
                 roll_forward=roll_forward,
             )
-        gathered, _ = gather_variable_rows(h, offsets, return_n_logits, mesh)
-        logits = project_to_logits(
-            gathered,
-            language_model.norm,
-            language_model.lm_head,
-            mesh,
-            language_model.config.vocab_size,
-            None,
-        )
         return Verified(
-            logits=TensorValue(logits),
+            logits=TensorValue(tail.logits),
             hidden=hidden,
             roll_forward=roll_forward,
         )
@@ -429,6 +445,19 @@ class Glm5NextTapBlockTarget(
         return Glm5NextDFlyTaps(hidden=hidden, selections=selections)
 
 
+def _graph_splits(batch: SequentialBatch | BlockBatch) -> Tensor | None:
+    """Returns the replicas' first requests as a tensor, ``None`` without DP."""
+    splits = batch_data_parallel_splits(batch)
+    return None if splits is None else Tensor.from_graph_value(splits)
+
+
+def _verify_head(language_model: Glm5NextTextModel) -> LogitsHead:
+    """Returns the head that scores a verify's window."""
+    return language_model.logits_head(
+        replica=replica_scorer(language_model.lm_head.weight)
+    )
+
+
 def _data_parallel_batch(
     batch: SequentialBatch[Any, Any, Any] | BlockBatch[Any, Any, Any],
 ) -> DataParallelBatch | None:
@@ -511,7 +540,7 @@ class Glm5NextMTPProposer(TensorAdapter):
     draft_cache = DraftCache.OWN
     split_prefix = "mtp"
     carry_dim_names = CarryDimNames(prefix="mtp_step", per_device=True)
-    step_hidden_mode = ReturnHiddenStates.ALL
+    step_hidden_tap = TapSpec((-1,), rows=LogitRows.ALL, per_device=True)
     uses_thinking_phase = True
     supports_zero_draft_rows = False
     takes_distributed_inputs = True
@@ -562,20 +591,30 @@ class Glm5NextMTPProposer(TensorAdapter):
         # logits stay with their replica.
         hidden = list(h.local_shards)
         reuse = list(selection.local_shards)
+        rows = gather_per_shard(
+            h,
+            verify_rows(
+                Tensor.from_shard_values(
+                    batch.query_offsets_per_dev,
+                    DeviceMapping.replicated(self.mesh),
+                ),
+                batch.return_n_logits,
+                splits=batch_data_parallel_splits(batch),
+                degree=batch.data_parallel_degree,
+                mesh=self.mesh,
+                name="mtp_prefill_rows",
+                local_offsets=offsets,
+                broadcast_range=True,
+            ),
+            degree=batch.data_parallel_degree,
+        )
         if batch.data_parallel_degree > 1:
             return Proposed(
                 logits=None,
-                replica_logits=self._replica_project(
-                    replica_variable_rows(
-                        h, offsets, batch.return_n_logits, self.mesh
-                    )
-                ),
+                replica_logits=self._replica_project(rows),
                 hidden=hidden,
                 reuse=reuse,
             )
-        rows, _ = gather_variable_rows(
-            h, offsets, batch.return_n_logits, self.mesh
-        )
         return Proposed(logits=self._project(rows), hidden=hidden, reuse=reuse)
 
     def step(
@@ -614,17 +653,15 @@ class Glm5NextMTPProposer(TensorAdapter):
         )
 
     def _replica_project(self, rows: Tensor) -> list[Tensor]:
-        return replica_logits(
-            self.draft.shared_head_norm(rows),
-            self.language_model.lm_head.weight,
-        )
+        return replica_scorer(
+            self.language_model.lm_head.weight, self.draft.shared_head_norm
+        )(rows)
 
     def _project(self, h: Tensor) -> Tensor:
         return project_to_logits(
             h,
             self.draft.shared_head_norm,
             self.language_model.lm_head,
-            self.mesh,
             self.draft.config.vocab_size,
             None,
         )

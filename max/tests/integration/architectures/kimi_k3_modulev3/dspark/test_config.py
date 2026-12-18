@@ -29,7 +29,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import Weights
 from max.nn.kv_cache import MLAKVCacheParams
-from max.nn.legacy.transformer import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.kimi_k3_modulev3.dspark.config import (
     K3_BLOCK_SIZE,
     k3_dspark_draft_width,
@@ -397,8 +397,8 @@ def _load_context(
             planned_max_length=_PLAN_MAX_SEQ_LEN,
             planned_max_batch_total_tokens=None,
         ),
-        return_logits=ReturnLogits.LAST_TOKEN,
-        return_hidden_states=ReturnHiddenStates.NONE,
+        logit_row_kind=LogitRows.LAST,
+        taps=(),
     )
 
 

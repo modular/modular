@@ -64,7 +64,7 @@ from max.nn.legacy.graph_groups import (
     DecoderGraphInputs,
 )
 from max.nn.legacy.quant_config import QuantConfig
-from max.nn.legacy.transformer import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.mistral_large4_modulev3.config import (
     MistralLarge4Config,
     build_kv_params,
@@ -231,7 +231,9 @@ def _build(
     )
     config.target_layer_ids = list(taps)
     if taps:
-        config.return_hidden_states = ReturnHiddenStates.SELECTED_LAYERS
+        config.taps = (
+            TapSpec(layers=tuple(taps), rows=LogitRows.ALL, per_device=True),
+        )
     n_devices = len(devices)
     config.mesh = DeviceMesh(
         tuple(Accelerator(i) for i in range(n_devices)), (n_devices,), ("tp",)
@@ -255,6 +257,7 @@ def _build(
             if config.ep_config is None
             else ep_input_tree(config, config.ep_config)
         ),
+        logit_rows=True,
         input_layout=MistralLarge4Decoder.input_layout,
     )
     return decoder, inputs
@@ -264,7 +267,7 @@ def _trace(decoder: MistralLarge4Decoder, inputs: DecoderGraphInputs) -> str:
     """Stages the registered decoder graph as the framework does."""
     graph = _DecoderGraph(
         decoder,
-        return_hidden_states=decoder.model.language_model.return_hidden_states,
+        taps=decoder.model.language_model.taps,
         ep_mesh=decoder.model.config.mesh,
     )
     return str(graph.trace(inputs))

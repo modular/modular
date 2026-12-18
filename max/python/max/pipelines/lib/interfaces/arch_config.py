@@ -28,6 +28,8 @@ PipelineConfig object.
 from __future__ import annotations
 
 import abc
+import enum
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Protocol, cast, runtime_checkable
 
@@ -36,7 +38,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams
 from max.nn.kv_cache.cache_params import KVCacheParamInterface
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.kv_cache.config import (
     KVCacheConfig,
     cache_dtype_for_encoding,
@@ -59,20 +61,117 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class ModelOutputConfig:
-    """The outputs a pipeline requires from the modules it builds.
-
-    An architecture's ``finalize`` reads this to decide which logits and
-    hidden states its decoder returns.
-    """
-
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    """The logits the decoder must produce."""
-
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
-    """The hidden states the decoder must produce."""
+    """The outputs a pipeline requires from the modules it builds."""
 
     target_layer_ids: tuple[int, ...] | None = None
     """The target layers a speculative draft reads, when selected."""
+
+    logit_row_kind: LogitRows = LogitRows.LAST
+    """The rows of the batch's hidden states the decoder's head projects."""
+
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
+
+    def __post_init__(self) -> None:
+        # Only a verify deployment stages each request's trailing rows.
+        if self.logit_row_kind is LogitRows.VERIFY:
+            return
+        for tap in self.taps:
+            if tap.rows is LogitRows.VERIFY:
+                raise ValueError(
+                    f"a {self.logit_row_kind.value}-row deployment stages no "
+                    f"verify rows, so it serves no tap with {tap.rows.value} "
+                    "rows"
+                )
+
+
+@dataclass(kw_only=True)
+class LogitRowsConfig:
+    """Base of an arch config whose decoder reads the rows its head projects.
+
+    ``finalize`` stamps the deployment's rows from its
+    :class:`ModelOutputConfig`.
+    """
+
+    logit_row_kind: LogitRows = LogitRows.LAST
+    """The rows of the batch's hidden states the decoder's head projects."""
+
+
+class TailRowsConfig(Protocol):
+    """What a decoder's output tail reads from its config.
+
+    :class:`LogitRowsConfig` supplies ``logit_row_kind``. A decoder that
+    serves data parallelism declares ``data_parallel_degree`` itself.
+    """
+
+    @property
+    def logit_row_kind(self) -> LogitRows:
+        """The rows of the batch's hidden states the head projects."""
+        ...
+
+    @property
+    def data_parallel_degree(self) -> int:
+        """The number of attention replicas, one when there is no split."""
+        ...
+
+
+class TapLayers(enum.Enum):
+    """The layers an arch config's decoder can tap.
+
+    An arch config declares it as the class variable ``tap_layers``;
+    without one, the decoder taps any layer.
+    """
+
+    ANY = "any"
+    """Any layer of the stack, final or not."""
+    FINAL = "final"
+    """Only the stack's last hidden state."""
+    NONE = "none"
+    """No layer: the decoder returns no hidden state."""
+
+
+@runtime_checkable
+class DeclaresTapLayers(Protocol):
+    """An arch config class that names the layers its decoder can tap."""
+
+    tap_layers: ClassVar[TapLayers]
+
+
+def served_tap_layers(config_cls: type | None) -> TapLayers:
+    """Returns the layers ``config_cls``'s decoder can tap."""
+    if isinstance(config_cls, DeclaresTapLayers):
+        return config_cls.tap_layers
+    return TapLayers.ANY
+
+
+def check_taps(config_cls: type, taps: Sequence[TapSpec]) -> None:
+    """Refuses a tap ``config_cls``'s decoder can't fill.
+
+    A final-only decoder hands every tap its last hidden state, so a tap
+    over another layer would get it silently. The engine reads a tap by
+    its declaration, so two equal taps would share one output.
+
+    Raises:
+        ValueError: If ``taps`` repeats a tap, the decoder serves no tap and
+            ``taps`` isn't empty, or it serves the final layer only and a
+            tap names another.
+    """
+    name = config_cls.__name__
+    if len(set(taps)) != len(taps):
+        raise ValueError(f"{name} got a repeated tap in {list(taps)}")
+    served = served_tap_layers(config_cls)
+    if served is TapLayers.NONE and taps:
+        raise ValueError(
+            f"{name} serves no hidden-state tap, but the deployment "
+            f"declares {len(taps)}"
+        )
+    if served is TapLayers.FINAL:
+        for tap in taps:
+            if tap.layers != (-1,):
+                raise ValueError(
+                    f"{name} captures only the final hidden state, so it "
+                    f"serves no tap over layers {tap.layers}; name (-1,)"
+                )
 
 
 @runtime_checkable

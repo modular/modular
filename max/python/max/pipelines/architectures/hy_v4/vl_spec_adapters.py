@@ -35,8 +35,9 @@ from max.graph import BufferType, BufferValue, TensorType, TensorValue, ops
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.legacy.graph_groups import MRoPEPositions
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import TapSpec
 from max.pipelines.context import TextContext
+from max.pipelines.lib.output_tail import TapRecorder, unified_tail
 from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.speculative.block_driver import (
     Accepted,
@@ -50,10 +51,8 @@ from max.pipelines.speculative.dfly import (
     DFlyProposer,
     serial_corrected_head,
 )
-from max.pipelines.speculative.driver import (
-    SequentialBatch,
-    gather_variable_rows,
-)
+from max.pipelines.speculative.draft_prefix import verify_rows
+from max.pipelines.speculative.driver import SequentialBatch
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
     always_takes_prefill_rows,
@@ -63,6 +62,7 @@ from max.pipelines.speculative.spec_target import (
     TapBlockTarget,
     TrunkRun,
     Verified,
+    require_tap,
 )
 from max.tensor import Tensor
 
@@ -132,10 +132,18 @@ class HYV4VLBlockTarget(
         assert isinstance(batch, BlockBatch)
         run = self.run_trunk(batch)
         hidden = self.target.head(run.stream)
-        n = Tensor.from_graph_value(batch.return_n_logits)
-        rows, _ = gather_variable_rows(hidden, run.pre, n, hidden.mesh)
+        tail = unified_tail(
+            hidden,
+            verify_rows(
+                run.pre,
+                Tensor.from_graph_value(batch.return_n_logits),
+                broadcast_range=True,
+            ),
+            TapRecorder(()),
+            self.target.logits_head(collapsed=True),
+        )
         return Verified(
-            logits=_first_device(self.target.logits(rows)),
+            logits=TensorValue(tail.logits),
             hidden=self.hidden_payload(hidden, run),
         )
 
@@ -278,15 +286,20 @@ class HYV4DFlyProposer(DFlyProposer[HYV4DFlyDrafter, HYV4TextModel]):
     ) -> TensorValue:
         """Drafts the block's tokens one corrected slot at a time."""
         del batch, state
+
+        def embed(ids: TensorValue) -> Tensor:
+            return self.target.embed_tokens(_on_mesh(ids, self.mesh))
+
+        def first_device_logits(h: Tensor) -> TensorValue:
+            return _first_device(self.target.logits(h))
+
         return serial_corrected_head(
             block_hs=block_hs,
             accepted=accepted,
             sampler=sampler,
             correct=self.draft.hidden_correction.correct,
-            embed=lambda ids: self.target.embed_tokens(
-                _on_mesh(ids, self.mesh)
-            ),
-            logits=lambda h: _first_device(self.target.logits(h)),
+            embed=embed,
+            logits=first_device_logits,
             block_size=self.block_size,
         )
 
@@ -294,13 +307,23 @@ class HYV4DFlyProposer(DFlyProposer[HYV4DFlyDrafter, HYV4TextModel]):
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> HYV4VLBlockTarget:
     """Returns the verify, tapping the top-k of the drafter's index layers."""
-    del target_config, hidden_states
+    del target_config
     assert isinstance(target, HYV4VLDecoder)
     assert isinstance(draft_config, HYV4VLConfig)
+    require_tap(
+        tap,
+        layers=(-1,),
+        final_norm=True,
+        per_device=True,
+        message=(
+            "A Hy4 VL target verifies only for drafts that read its last"
+            " normalized layer."
+        ),
+    )
     return HYV4VLBlockTarget(
         target.language_model, draft_config.dfly.target_index_layer
     )

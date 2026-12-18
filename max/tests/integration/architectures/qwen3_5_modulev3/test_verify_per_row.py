@@ -33,7 +33,7 @@ from max.nn.kv_cache import (
     RecurrentStateInputsPerDevice,
     RecurrentStateRegion,
 )
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.sequential import ModuleList
 from max.pipelines.architectures.qwen3_5_modulev3 import spec_adapters
 from max.pipelines.architectures.qwen3_5_modulev3.model_config import (
@@ -42,6 +42,7 @@ from max.pipelines.architectures.qwen3_5_modulev3.model_config import (
 from max.pipelines.architectures.qwen3_5_modulev3.qwen3_5 import (
     Qwen3_5TextModel,
 )
+from max.pipelines.lib.output_tail import LogitsHead, TapRecorder, no_norm
 from max.pipelines.speculative.block_driver import BlockBatch
 from max.pipelines.speculative.draft_prefix import merge_draft_prefixes
 from max.tensor import Tensor
@@ -105,7 +106,6 @@ class _MarkedModel(Qwen3_5TextModel):
             ),
             attention_multiplier=1.0,
             devices=[_CPU],
-            target_layer_ids=[0],
         )
         self.linear_layer_indices: list[int] = []
         self.layers = ModuleList()
@@ -123,16 +123,19 @@ class _MarkedModel(Qwen3_5TextModel):
         *,
         vision: object = None,
         position_ids: object = None,
-        capture_layers: object = (),
+        recorder: TapRecorder,
         subgraphs: bool = True,
-    ) -> tuple[Tensor, list[Tensor]]:
+    ) -> Tensor:
         del input_row_offsets, kv_collection, state, vision, position_ids
         # The caller passes arange, so each row's token id is its index.
         marked = tokens.cast(DType.float32).reshape([*tokens.shape, 1])
-        return marked, [marked]
+        return recorder(0, marked)
 
-    def logits(self, h: Tensor) -> Tensor:
-        return h.cast(DType.float32)
+    def logits_head(self) -> LogitsHead:
+        def project(h: Tensor) -> Tensor:
+            return h.cast(DType.float32)
+
+        return LogitsHead(norm=no_norm, project=project)
 
 
 class _Verify(Module[..., Tensor]):
@@ -220,7 +223,9 @@ def _verify_logits(
         merged_live_ends=merged_live_ends,
     )
     verified = spec_adapters._verify(
-        state, ReturnHiddenStates.SELECTED_LAYERS, batch
+        state,
+        TapSpec((0,), rows=LogitRows.ALL, per_device=True),
+        batch,
     )
     return Tensor.from_graph_value(verified.logits)
 

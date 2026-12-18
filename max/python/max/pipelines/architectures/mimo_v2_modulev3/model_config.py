@@ -34,7 +34,7 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     spec_decode_cache_slack,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
@@ -44,6 +44,7 @@ from max.pipelines.lib.graph_specs import GraphRole
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
+    LogitRowsConfig,
     ModelOutputConfig,
 )
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
@@ -327,6 +328,7 @@ class MiMoVisionConfig:
 
 @dataclass(kw_only=True)
 class MiMoV2Config(
+    LogitRowsConfig,
     ArchConfigWithStoredKVParams,
     ArchConfigWithKVCache,
     ExpertParallelDeploymentConfig,
@@ -383,11 +385,10 @@ class MiMoV2Config(
     kv_params: KVCacheParamInterface
     max_seq_len: int
 
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
+    taps: tuple[TapSpec, ...] = ()
     target_layer_ids: list[int] | None = None
-    """For ``ReturnHiddenStates.SELECTED_LAYERS``, the layers whose outputs
-    (post-residual, before the final norm) are returned."""
+    """The layers whose outputs (post-residual, before the final norm) the
+    declared taps read."""
 
     ep_config: EPConfig | None = None
     """Expert-parallel communication config, set by the pipeline model when
@@ -427,8 +428,8 @@ class MiMoV2Config(
         del huggingface_config, state_dict
         return replace(
             self,
-            return_logits=outputs.return_logits,
-            return_hidden_states=outputs.return_hidden_states,
+            logit_row_kind=outputs.logit_row_kind,
+            taps=outputs.taps,
         )
 
     def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:
@@ -484,7 +485,7 @@ class MiMoV2Config(
             context.huggingface_config.num_attention_heads, context.kv_params
         )
         if (
-            context.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS
+            context.target_layer_ids
             and context.pipeline_config.runtime.ep_size > 1
             and context.pipeline_config.model.data_parallel_degree <= 1
         ):

@@ -51,7 +51,7 @@ from max.graph.weights import (
     load_weights,
     weights_format,
 )
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.context import (
     BatchLogitsProcessor,
     LogProbabilities,
@@ -99,6 +99,10 @@ from max.pipelines.sampling import (
     LabelScoringGraph,
     TopKSampler,
     apply_logits_processors,
+)
+from max.pipelines.sampling.sampling_logits_processor import (
+    sample_logits_rows,
+    sampler_rows,
 )
 
 from .. import memory_ledger
@@ -477,9 +481,9 @@ class TextGenerationPipeline(
                 kv_cache_config=model_config.kv_cache,
                 weights=load_weights(weight_paths),
                 adapter=weight_adapters.get(weights_format(weight_paths)),
-                return_logits=ReturnLogits.ALL
+                logit_row_kind=LogitRows.ALL
                 if self._pipeline_config.model.enable_echo
-                else ReturnLogits.LAST_TOKEN,
+                else LogitRows.LAST,
                 max_batch_size=max_batch_size,
                 memory_plan=memory_plan,
             )
@@ -591,12 +595,6 @@ class TextGenerationPipeline(
                 device=self._sampler_device,
                 usage=Usage.STAGING | Usage.UNTRACKED,
             )
-
-        self._identity_logit_offsets = (
-            FusedSamplingProcessor.allocate_identity_logit_offsets(
-                pipeline_config, self._sampler_device, max_batch_size
-            )
-        )
 
         if measuring:
             memory_ledger.size_kv_cache(self, memory_plan)
@@ -852,14 +850,20 @@ class TextGenerationPipeline(
             curr_step_inputs, flat_batch, step=0
         )
 
-        # Validate output. This is more of an internal check that the model
-        # is implemented correctly.
+        # An internal check that the model is implemented correctly: a
+        # variable-logits deployment needs rows beyond each request's last.
+        row_indices = sampler_rows(
+            flat_batch,
+            self._pipeline_model.logit_row_kind,
+            int(model_outputs.logits.shape[0]),
+        )
         if (
             self._pipeline_config.sampling.enable_variable_logits
-            and model_outputs.logit_offsets is None
+            and self._pipeline_model.logit_row_kind is LogitRows.LAST
         ):
             raise ValueError(
-                "Model must return logit_offsets when enable_variable_logits is True."
+                "Model must return more than each request's last row when"
+                " enable_variable_logits is True."
             )
 
         # Return early if the batch is empty.
@@ -869,7 +873,7 @@ class TextGenerationPipeline(
         # Scoring precedes sampling: the sampler's penalty and min-token
         # processors edit the logits buffer in place.
         label_log_probabilities = self._label_scorer.score(
-            model_outputs, flat_batch
+            model_outputs, flat_batch, row_indices
         )
 
         if model_outputs.next_tokens is not None:
@@ -891,6 +895,7 @@ class TextGenerationPipeline(
                 curr_step_inputs,
                 model_outputs,
                 batch_log_probabilities,
+                row_indices,
             )
 
         # Do the copy to host for each token generated. The tokens live on
@@ -937,6 +942,7 @@ class TextGenerationPipeline(
         curr_step_inputs: ModelInputs,
         model_outputs: ModelOutputs,
         batch_log_probabilities: list[list[LogProbabilities | None]],
+        row_indices: npt.NDArray[np.int64] | None,
     ) -> Buffer:
         """Runs the sampler graph over the step's logits.
 
@@ -962,7 +968,6 @@ class TextGenerationPipeline(
                 context_batch=flat_batch,
                 device=self._sampler_device,
                 pinned_new_tokens=self._pinned_new_tokens,
-                identity_logit_offsets=self._identity_logit_offsets,
                 bitmask=bitmask,
                 vocab_size=self.vocab_size,
             )
@@ -970,23 +975,26 @@ class TextGenerationPipeline(
 
         # Sample next token.
         with Tracer("sample_next_token"):
-            sample_logits, sample_offsets = (
-                sampling_processor.logits_for_sampling(
-                    logits=model_outputs.logits,
-                    next_token_logits=model_outputs.next_token_logits,
-                    logit_offsets=model_outputs.logit_offsets,
-                )
+            sample_logits = sample_logits_rows(
+                model_outputs.logits,
+                model_outputs.next_token_logits,
+                row_indices,
+                inputs.enable_log_probs,
             )
             apply_logits_processors(
                 context_batch=flat_batch,
                 batch_logits=sample_logits,
-                batch_logit_offsets=sample_offsets,
                 batch_processors=batch_processors,
             )
             new_tokens = sampling_processor.new_tokens
             assert new_tokens is not None
 
         if inputs.enable_log_probs:
+            # Log probabilities read the rows the processors edited, under
+            # every row kind, not a fresh copy of the raw logits.
+            model_outputs = dataclasses.replace(
+                model_outputs, next_token_logits=sample_logits
+            )
             with Tracer("compute_log_probabilities"):
                 try:
                     batch_log_probabilities.append(

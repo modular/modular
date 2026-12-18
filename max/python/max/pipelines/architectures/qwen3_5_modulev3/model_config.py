@@ -34,7 +34,7 @@ from max.nn.kv_cache import (
     RecurrentStateParams,
     RecurrentStateRegion,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.nn.quant_config import QuantConfig
 from max.nn.rope_scaling import Llama3RopeScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
@@ -250,15 +250,14 @@ class Qwen3_5Config(
     :attr:`attn_kv_params` is the leaf the attention layers take.
     """
 
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
     norm_dtype: DType | None = None
     rms_norm_eps: float | None = None
     tie_word_embeddings: bool = False
     attention_multiplier: float
     devices: list[DeviceRef]
     quant_config: QuantConfig | None = None
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
-    target_layer_ids: list[int] | None = None
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
     use_subgraphs: bool = True
     quantization_encoding: SupportedEncoding | None = None
 
@@ -458,10 +457,7 @@ class Qwen3_5Config(
             huggingface_config, "tie_word_embeddings", False
         )
         self.quant_config = quant_config
-        self.return_logits = outputs.return_logits
-        self.return_hidden_states = outputs.return_hidden_states
-        if outputs.target_layer_ids:
-            self.target_layer_ids = list(outputs.target_layer_ids)
+        self.taps = tuple(outputs.taps)
 
         for name, weight in state_dict.items():
             _, linear_attn, scalar = name.partition(".linear_attn.")

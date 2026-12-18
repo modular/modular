@@ -29,7 +29,7 @@ from max.graph import DeviceRef, TensorType
 from max.graph.weights import WeightData
 from max.nn import Module
 from max.nn.legacy.graph_groups import GraphGroup, vision_outputs
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.gemma4 import Gemma3_MultiModalModel
 from max.pipelines.architectures.gemma4.model_config import (
@@ -46,7 +46,9 @@ from max.pipelines.architectures.gemma4_modulev3 import (
     gemma4_unified_modulev3_arch,
     spec_adapters,
 )
-from max.pipelines.architectures.gemma4_modulev3.gemma4 import Gemma4TextModel
+from max.pipelines.architectures.gemma4_modulev3.gemma4 import (
+    Gemma4TextModel,
+)
 from max.pipelines.architectures.gemma4_modulev3.model_config import (
     Gemma4Config,
     Gemma4ForConditionalGenerationConfig,
@@ -70,6 +72,7 @@ from max.pipelines.lib.module_registration import (
     VisionGraph,
     _registered_weight_naming,
 )
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _SpecDecodeModuleV3VisionCachePipelineModel,
 )
@@ -77,6 +80,7 @@ from max.pipelines.lib.registration_runtime import role_weights
 from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.lib.weight_transform import CheckpointRole
 from max.pipelines.speculative.driver import SequentialBatch
+from max.pipelines.speculative.spec_target import NORMALIZED_FINAL_TAP
 from max.tensor import Tensor
 
 
@@ -171,7 +175,7 @@ def _finalize(
     monkeypatch.setattr(
         Gemma4ForConditionalGenerationConfig,
         "finalize",
-        lambda self, huggingface_config, state_dict, return_logits: None,
+        lambda self, huggingface_config, state_dict, outputs: None,
     )
     config = Gemma4Config.__new__(Gemma4Config)
     config.devices = [DeviceRef.CPU()] * n_devices
@@ -180,8 +184,8 @@ def _finalize(
         NonCallableMock(),
         {},
         ModelOutputConfig(
-            return_logits=ReturnLogits.LAST_TOKEN,
-            return_hidden_states=ReturnHiddenStates.ALL_NORMALIZED,
+            logit_row_kind=LogitRows.LAST,
+            taps=(NORMALIZED_FINAL_TAP,),
         ),
     )
     return config
@@ -194,11 +198,8 @@ def test_finalize_completes_a_copy_of_the_text_config(
     planning = _planning_text_config()
     config = _finalize(planning, monkeypatch)
     assert config.text_config is not planning
-    assert (
-        config.text_config.return_hidden_states
-        == ReturnHiddenStates.ALL_NORMALIZED
-    )
-    assert planning.return_hidden_states == ReturnHiddenStates.NONE
+    assert config.text_config.taps == (NORMALIZED_FINAL_TAP,)
+    assert planning.taps == ()
 
 
 @pytest.mark.parametrize(
@@ -272,23 +273,25 @@ def test_a_decoder_without_a_vision_tower_takes_no_image_inputs() -> None:
 
 def test_a_decoder_without_image_inputs_passes_none_for_them() -> None:
     calls: list[tuple[object, ...]] = []
+    logits = NonCallableMock(spec=Tensor)
 
-    def model(*args: object) -> tuple[object, ...]:
+    def model(*args: object) -> TailOutputs:
         calls.append(args)
-        return (SimpleNamespace(local_shards=["logits"]),)
+        return TailOutputs(logits)
 
     decoder: Any = object.__new__(Gemma4Decoder)
     decoder.model = model
     inputs: Any = SimpleNamespace(
         tokens="tokens",
         return_n_logits="n",
+        logit_rows="rows",
         input_row_offsets="offsets",
         vision=None,
         kv=("k", "v"),
     )
     outputs = decoder.forward(inputs)
-    assert calls == [("tokens", "n", "offsets", None, None, "k", "v")]
-    assert outputs.next_token_logits == "logits"
+    assert calls == [("tokens", "rows", "offsets", None, None, "k", "v")]
+    assert outputs.logits is logits
 
 
 def _pipeline_config(checkpoint: Path) -> Any:
@@ -580,11 +583,20 @@ def test_the_spec_target_verifies_the_wrapped_language_model(
     decoder: Any = object.__new__(Gemma4Decoder)
     decoder.model = SimpleNamespace(language_model=language_model)
     verify = spec_adapters.verify(
-        decoder, None, ReturnHiddenStates.ALL_NORMALIZED, None
+        decoder,
+        None,
+        NORMALIZED_FINAL_TAP,
+        None,
     )
     batch = NonCallableMock(spec=SequentialBatch)
     verify(batch)
     assert calls == [(language_model, batch)]
+
+
+def test_the_spec_target_refuses_a_tap_without_per_device_shards() -> None:
+    tap = TapSpec((-1,), final_norm=True, rows=LogitRows.ALL, per_device=False)
+    with pytest.raises(ValueError, match="last normalized layer"):
+        spec_adapters.verify(object(), None, tap, None)
 
 
 def test_the_spec_target_takes_image_inputs_only_with_a_vision_tower() -> None:

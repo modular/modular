@@ -37,7 +37,7 @@ from max.graph.weights import Weights
 from max.nn import Module
 from max.nn import _graph_ops as kernels
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.qwen3_5_modulev3 import (
     Qwen3_5Config,
@@ -251,7 +251,9 @@ class BlockPair:
             hf,
             {},
             ModelOutputConfig(
-                ReturnLogits.VARIABLE, reads.mode, reads.layer_ids
+                logit_row_kind=LogitRows.VERIFY,
+                taps=(reads.tap,),
+                target_layer_ids=reads.layer_ids,
             ),
         )
         mesh = device_mesh([CPU() for _ in range(n_devices)], 1)
@@ -261,7 +263,7 @@ class BlockPair:
             decoder = target_decoder_builder(target)
             drafter = construct_module(draft_cls, draft_config, mesh)
             _share_target_slots(
-                _Modules(decoder, target, drafter, draft_config, reads.mode, {})
+                _Modules(decoder, target, drafter, draft_config, reads.tap, {})
             )
             return _SpecDecodeModule(
                 decoder,
@@ -274,7 +276,7 @@ class BlockPair:
                     include_signal_buffers=True,
                     target_config=target,
                     draft_config=draft_config,
-                    hidden_states=reads.mode,
+                    tap=reads.tap,
                 ),
             )
 

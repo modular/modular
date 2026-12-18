@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 
 from max import tree
 from max.driver import Buffer
+from max.pipelines.lib.output_tail import rows_arguments
 
 from ..deepseekV2_modulev3.inputs import DeepseekV2Inputs
 
@@ -62,7 +63,7 @@ class DeepseekV3Inputs(DeepseekV2Inputs):
             )
         return (
             self.tokens,
-            self.return_n_logits,
+            *rows_arguments(self.logit_rows),
             self.input_row_offsets,
             *self.batch_context_lengths,
             *dp_inputs,

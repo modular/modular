@@ -22,7 +22,7 @@ from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import MultiKVCacheParams
 from max.nn.legacy.quant_config import QuantConfig
-from max.nn.legacy.transformer import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
@@ -85,8 +85,8 @@ class RicursiveConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     max_seq_len: int
     mlp_quant_config: QuantConfig | None = None
     tie_word_embeddings: bool = False
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
 
     def __post_init__(self) -> None:
         if len(self.layer_types) != self.num_hidden_layers:
@@ -230,23 +230,21 @@ class RicursiveConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         state_dict: dict[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> None:
-        """Resolves ties, quant layout, and the return modes."""
-        if outputs.return_hidden_states != ReturnHiddenStates.NONE:
-            # The network returns no hidden states, so accepting a
-            # request for them would configure successfully and then
-            # return nothing.
-            raise ValueError(
-                "this architecture does not return hidden states; got"
-                f" {outputs.return_hidden_states}"
-            )
+        """Resolves ties, the quant layout and the declared taps."""
         self.tie_word_embeddings = resolve_tie_word_embeddings(
             huggingface_config, state_dict
         )
-        self.return_logits = outputs.return_logits
-        self.return_hidden_states = outputs.return_hidden_states
         self.mlp_quant_config = parse_ripple_quant_config(
             huggingface_config,
             state_dict,
             self.num_hidden_layers,
             self.dtype,
         )
+        for tap in outputs.taps:
+            for layer in tap.layers:
+                if layer >= self.num_hidden_layers:
+                    raise ValueError(
+                        f"Ricursive taps name layers below"
+                        f" {self.num_hidden_layers}; got {layer}."
+                    )
+        self.taps = tuple(outputs.taps)

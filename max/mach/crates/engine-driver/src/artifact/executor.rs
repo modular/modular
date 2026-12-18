@@ -1487,7 +1487,7 @@ pub(crate) mod tests {
             KVCache, KVCacheLayout, PipelineArtifact, Proposer,
             test_support::{self, graphs, temp_artifact, write_artifact},
         },
-        ready_batch::{KVCacheInputs, KVClassInputs, SequenceInfo, SpecStepPlan},
+        ready_batch::{KVCacheInputs, KVClassInputs, LogitRows, SequenceInfo, SpecStepPlan},
         safetensors::WeightLoader,
         test_util::{FakeBridge, FakeTensorMeta},
     };
@@ -1784,7 +1784,7 @@ pub(crate) mod tests {
             {"name": "batch", "kind": "ragged_batch", "children": [
                 {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+                {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"}
             ]},
             {"name": "kv", "kind": "paged_kv", "children": [[
                 {"name": "kv_blocks", "dtype": "bfloat16", "shape": ["pages", 2, 32, 128, 8, 128],
@@ -1851,7 +1851,9 @@ pub(crate) mod tests {
 
     /// The one-device plan of the decoder whose inputs are `tree`.
     fn decoder_plan(tree: &engine_batch::Node) -> DecoderPlan {
-        DecoderPlan::new(
+        // The fixtures gather each request's last row, as every decoder they
+        // mirror does.
+        DecoderPlan::gathering(
             tree,
             None,
             &dims(tree),
@@ -1860,6 +1862,7 @@ pub(crate) mod tests {
                 n_devices: 1,
                 compute: engine_batch::Compute::Gpus,
             },
+            Some(LogitRows::Last),
         )
         .expect("the plan")
     }
@@ -3694,7 +3697,7 @@ pub(crate) mod tests {
             ]},
         ]))
         .expect("the per-row output tree");
-        DecoderPlan::new(
+        DecoderPlan::gathering(
             &tree,
             Some(&outputs),
             &dims(&tree),
@@ -3703,6 +3706,7 @@ pub(crate) mod tests {
                 n_devices: 1,
                 compute: engine_batch::Compute::Gpus,
             },
+            Some(LogitRows::Last),
         )
         .expect("plan the per-row decoder")
     }
@@ -4020,7 +4024,7 @@ pub(crate) mod tests {
                  "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"],
                  "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1],
+                {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"],
                  "device": "cpu:0"},
                 {"name": "data_parallel_splits", "dtype": "int64", "shape": [5],
                  "device": "cpu:0"}
@@ -4044,7 +4048,7 @@ pub(crate) mod tests {
             ]},
         ]))
         .expect("the per-row output tree");
-        DecoderPlan::new(
+        DecoderPlan::gathering(
             &tree,
             Some(&outputs),
             &dims(&tree),
@@ -4053,6 +4057,7 @@ pub(crate) mod tests {
                 n_devices: 4,
                 compute: engine_batch::Compute::Gpus,
             },
+            Some(LogitRows::Last),
         )
         .expect("plan the dp4 per-row decoder")
     }
@@ -4717,7 +4722,7 @@ pub(crate) mod tests {
             ]},
         ]))
         .expect("the per-row output tree");
-        DecoderPlan::new(
+        DecoderPlan::gathering(
             &tree,
             Some(&outputs),
             &dims(&tree),
@@ -4726,6 +4731,7 @@ pub(crate) mod tests {
                 n_devices: 1,
                 compute: engine_batch::Compute::Gpus,
             },
+            Some(LogitRows::Last),
         )
         .expect("plan the per-row positions decoder")
     }
@@ -5173,7 +5179,7 @@ pub(crate) mod tests {
                  "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"],
                  "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1],
+                {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"],
                  "device": "cpu:0"}
             ]},
             {"name": "kv", "kind": "paged_kv", "children": [kv_group]},

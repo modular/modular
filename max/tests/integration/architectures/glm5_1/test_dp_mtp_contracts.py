@@ -28,7 +28,7 @@ import numpy as np
 import pytest
 from max.driver import CPU
 from max.dtype import DType
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.glm5_1_modulev3 import spec_adapters
 from max.pipelines.architectures.glm5_1_modulev3.glm5_1 import Glm5_1Decoder
 from max.pipelines.architectures.glm5_1_modulev3.model_config import (
@@ -38,9 +38,16 @@ from max.pipelines.architectures.glm5_1_modulev3.nextn import (
     Glm5_1NextN,
 )
 from max.pipelines.architectures.glm5_1_modulev3.text_model import (
-    Glm5_1TextModel,
+    Glm5_1Trunk,
+)
+from max.pipelines.lib.output_tail import (
+    LogitsHead,
+    TailOutputs,
+    build_logit_rows,
+    gather_per_shard,
 )
 from max.pipelines.lib.utils import split_replicated_batch
+from max.pipelines.speculative.draft_prefix import verify_rows
 from max.pipelines.speculative.driver import (
     DraftStepInput,
     ReuseSpec,
@@ -83,62 +90,41 @@ def _check_cache_mapping(
         expect_values(shard, [float(rank)])
 
 
-@pytest.mark.parametrize("dp", [1, 8])
-def test_variable_output_modes_accept_dp(dp: int) -> None:
-    model = text_model(cpu_mesh(dp))
-    model.return_logits = ReturnLogits.VARIABLE
-    model.return_hidden_states = ReturnHiddenStates.ALL_NORMALIZED
-    model.emit_last_token_logits = False
-    Glm5_1TextModel._check_output_modes(model)
-
-
 @pytest.mark.parametrize("counts", [[2], [2, 0, 1, 0, 3, 0, 1, 0]])
 def test_variable_logits_gather_rows_before_vocab_projection(
     counts: list[int],
 ) -> None:
     mesh = cpu_mesh(len(counts))
     rows = []
-    offsets = []
     expected = []
     for rank, count in enumerate(counts):
         # Two tokens per request, select both; rank sentinels expose ordering.
         values = [[float(rank * 100 + row)] for row in range(2 * count)]
         rows.append(Tensor(np.array(values, dtype=np.float32).reshape(-1, 1)))
-        offsets.append(
-            Tensor(list(range(0, 2 * count + 1, 2)), dtype=DType.uint32)
-        )
         expected.extend(values)
     mapping = DeviceMapping(
         mesh, (Sharded(0) if len(counts) > 1 else Replicated(),)
     )
     h = Tensor.from_shard_values(rows, mapping)
-    query = Tensor.from_shard_values(offsets, mapping)
 
     def project(selected: Tensor) -> Tensor:
         assert selected.mapping.placements == (Replicated(),)
         return selected.local_shards[0]
 
-    model = text_model(mesh)
+    indices = Tensor.from_shard_values(
+        [Tensor(np.arange(2 * count, dtype=np.int32)) for count in counts],
+        mapping,
+    )
+    selected = gather_per_shard(h, indices, degree=len(counts))
     if len(counts) == 1:
-        with patch.object(model, "_project", side_effect=project):
-            logits, logit_offsets = model._variable_logits(
-                h, query, Tensor([2], dtype=DType.int64)
-            )
-        expect_values(logits, expected)
-        expect_values(logit_offsets, np.arange(sum(counts) + 1) * 2)
+        expect_values(project(selected), expected)
         return
-    # Under data parallelism each replica's own rows reach the head unjoined.
-    with patch.object(
-        model,
-        "_replica_logits",
-        side_effect=lambda rows: list(rows.local_shards),
+    # Under data parallelism each replica keeps its own rows, unjoined.
+    for rank, (shard, count) in enumerate(
+        zip(selected.local_shards, counts, strict=True)
     ):
-        replicas = model._variable_logits(
-            h, query, Tensor([2], dtype=DType.int64)
-        )
-    for rank, (logits, count) in enumerate(zip(replicas, counts, strict=True)):
         expect_values(
-            logits,
+            shard,
             np.array(
                 [rank * 100 + row for row in range(2 * count)], np.float32
             ).reshape(-1, 1),
@@ -151,41 +137,37 @@ def test_verify_preserves_host_offsets_contexts_and_cache_ownership(
 ) -> None:
     mesh = cpu_mesh(dp)
     counts = [1] * dp
-    offsets = Tensor(list(range(dp + 1)), dtype=DType.uint32)
     hidden = batch_shards([[[float(rank)]] for rank in range(dp)], mesh)
 
-    def forward(
+    local = Tensor([0, 1], dtype=DType.uint32)
+
+    def trunk(
         tokens: Tensor,
         kv: spec_adapters.PagedCacheValues,
         indexer: spec_adapters.PagedCacheValues,
-        n: Tensor,
         query: Tensor,
         context: Tensor,
-        boundaries: Tensor,
-        host: Tensor,
+        boundaries: Tensor | None,
+        host: Tensor | None,
         ep: object,
         hisparse: object,
         boundary: object,
-        verify_lengths: Tensor | None = None,
-        live_ends: Tensor | None = None,
-    ) -> tuple[Tensor, ...]:
+    ) -> Glm5_1Trunk:
         # The batch carries no HiSparse tables and no stage boundary, so the
         # verify passes neither.
         assert hisparse is None
         assert boundary is None
-        assert verify_lengths is None
-        assert live_ends is None
         if dp > 1:
             # Exercise the actual split: uint32 host bounds fail constructing
             # the mixed static/runtime slice indices before a decoder runs.
+            assert host is not None and boundaries is not None
             embedded = Tensor.from_shard_values(
                 [tokens.reshape((dp, 1))] * dp, DeviceMapping.replicated(mesh)
             )
+            # The verify hands the offsets replicated over the mesh already.
             split_replicated_batch(
                 embedded,
-                Tensor.from_shard_values(
-                    [query] * dp, DeviceMapping.replicated(mesh)
-                ),
+                query,
                 host,
                 boundaries,
                 DeviceMapping(mesh, (Sharded(0),)),
@@ -196,18 +178,113 @@ def test_verify_preserves_host_offsets_contexts_and_cache_ownership(
             expect_values(context, [3])
         _check_cache_mapping(kv, dp)
         _check_cache_mapping(indexer, dp)
-        # One logits per replica under data parallelism, else the logits and
-        # their offsets.
-        heads = (tokens,) * dp if dp > 1 else (tokens, offsets)
-        return (*heads, hidden)
+        return Glm5_1Trunk(hidden, local)
+
+    def tail(h: Tensor, rows: Tensor, row_offsets: Tensor) -> TailOutputs:
+        # The tail reads the trunk's own offsets and the rows the adapter
+        # staged between the two.
+        assert h is hidden and row_offsets is local
+        assert rows is staged
+        # One logits per replica under data parallelism, else the one joined
+        # logits.
+        return TailOutputs(
+            batch.merged_tokens,
+            (hidden,),
+            replica_logits=(batch.merged_tokens,) * dp if dp > 1 else (),
+        )
 
     language_model = text_model(mesh)
     target = object.__new__(Glm5_1Decoder)
     target.language_model = language_model
     target.ep_config = None
     batch = make_batch(mesh, counts, width=1)
-    with patch.object(language_model, "forward", side_effect=forward):
+    # The row builder is not this test's subject, and its runtime result
+    # dims refuse the eager interpreter; stage the host rows a step passes.
+    staged = Tensor(
+        build_logit_rows(
+            np.cumsum([0] + counts).astype(np.uint32),
+            LogitRows.VERIFY,
+            count=1,
+        )
+    )
+    with (
+        patch.object(language_model, "trunk", side_effect=trunk),
+        patch.object(language_model, "tail", side_effect=tail),
+        patch.object(
+            spec_adapters, "verify_rows", return_value=staged
+        ) as staged_rows,
+    ):
         spec_adapters.Glm5_1Target(target)._verify(batch)
+    # Both layouts build their rows between the trunk and the tail; a
+    # data-parallel step without per-row counts cuts them from the trunk's
+    # own offsets.
+    (call,) = staged_rows.call_args_list
+    assert call.kwargs["local_offsets"] is local
+    assert call.kwargs["lengths"] is None
+    assert call.kwargs["live_ends"] is None
+
+
+@pytest.mark.parametrize("counts", [[2, 0, 1, 0, 3, 0, 1, 0], [0, 0, 2, 0]])
+def test_fixed_width_verify_rows_gather_each_replicas_trailing_rows(
+    counts: list[int],
+) -> None:
+    """The real row builder and tail score each replica's own rows.
+
+    Replicas with no request build an empty frame and score no rows.
+    """
+    mesh = cpu_mesh(len(counts))
+    width = 2
+    rows = []
+    offsets = []
+    for rank, count in enumerate(counts):
+        # Three rows per request: a prompt row and a verify window of two.
+        values = [[float(rank * 100 + row)] for row in range(3 * count)]
+        rows.append(Tensor(np.array(values, dtype=np.float32).reshape(-1, 1)))
+        offsets.append(
+            Tensor(list(range(0, 3 * count + 1, 3)), dtype=DType.int64)
+        )
+    mapping = DeviceMapping(mesh, (Sharded(0),))
+    h = Tensor.from_shard_values(rows, mapping)
+    local = Tensor.from_shard_values(offsets, mapping)
+
+    model = text_model(mesh)
+    model.config.logit_row_kind = LogitRows.VERIFY
+    model.taps = ()
+
+    def project(rows: Tensor) -> Tensor:
+        return rows
+
+    def replica(rows: Tensor) -> list[Tensor]:
+        return list(rows.local_shards)
+
+    head = LogitsHead(norm=None, project=project, replica=replica)
+    frames = verify_rows(
+        Tensor.from_shard_values(
+            [Tensor(np.cumsum([0] + [3] * sum(counts)).astype(np.int64))]
+            * len(counts),
+            DeviceMapping.replicated(mesh),
+        ),
+        Tensor([width], dtype=DType.int64),
+        degree=len(counts),
+        mesh=mesh,
+        local_offsets=local,
+    )
+    with patch.object(model, "_head", return_value=head):
+        tail = model.tail(h, frames, local)
+    for rank, (logits, count) in enumerate(
+        zip(tail.replica_logits, counts, strict=True)
+    ):
+        expect_values(
+            logits,
+            np.array(
+                [
+                    rank * 100 + 3 * request + 3 - width + slot
+                    for request in range(count)
+                    for slot in range(width)
+                ],
+                np.float32,
+            ).reshape(-1, 1),
+        )
 
 
 @pytest.mark.parametrize("dp, tp", [(1, 1), (1, 2), (4, 1), (2, 2)])
@@ -447,3 +524,45 @@ def test_prefill_predicates_the_draft_rows_under_pcp() -> None:
 
 def test_decode_splits_each_replicas_rows_across_its_devices() -> None:
     check_decode_replica_rows(dp=2, tp=2)
+
+
+def test_a_single_replica_per_row_verify_gathers_by_the_row_lengths() -> None:
+    """The tail projects the per-row prefix rows the verify builder stages.
+
+    The row keeps one of three drafts, so its trailing slots repeat its last
+    live row; the fixed-stride rows would read rows no draft of the row owns.
+    """
+    k = 3
+    mesh = cpu_mesh(1)
+    model = text_model(mesh)
+    model.taps = (TapSpec((-1,), rows=LogitRows.ALL),)
+    # A verify graph stages the rows the verify builder cut; a LAST graph
+    # would derive its own and ignore them.
+    model.config.logit_row_kind = LogitRows.VERIFY
+    values = np.arange(1 + k, dtype=np.float32).reshape(-1, 1)
+    h = Tensor(values)
+    prefix_rows = Tensor(np.array([0, 1, 1, 1], dtype=np.int32))
+
+    def project(rows: Tensor) -> Tensor:
+        return rows
+
+    with patch.object(
+        model, "_head", return_value=LogitsHead(norm=None, project=project)
+    ):
+        tail = model.tail(h, prefix_rows, Tensor([0, 2], dtype=DType.uint32))
+    expect_values(tail.logits, np.array([[0.0], [1.0], [1.0], [1.0]]))
+    expect_values(tail.hidden_states[0], values)
+
+
+def test_data_parallel_tail_refuses_a_last_rows_tap() -> None:
+    """A replica hands a tap its whole row set, so only ALL rows are served."""
+    mesh = cpu_mesh(2)
+    model = text_model(mesh)
+    assert model.config.data_parallel_degree == 2
+    model.taps = (TapSpec((-1,), rows=LogitRows.LAST),)
+    with pytest.raises(ValueError, match="serves no last-rows tap"):
+        model.tail(
+            Tensor([[0.0]]),
+            Tensor([0], dtype=DType.int32),
+            Tensor([0, 1], dtype=DType.uint32),
+        )

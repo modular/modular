@@ -30,7 +30,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import patch
+from unittest.mock import NonCallableMock, patch
 
 import numpy as np
 import pytest
@@ -58,7 +58,7 @@ from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.deepseekV41.deepseekV41 import DeepseekV41
 from max.pipelines.architectures.deepseekV41.dfly import (
@@ -71,6 +71,9 @@ from max.pipelines.architectures.deepseekV41.dfly import (
 )
 from max.pipelines.architectures.deepseekV41.dfly_arch import (
     DeepseekV41DFlyDraftArchConfig,
+)
+from max.pipelines.architectures.deepseekV41.dfly_spec_adapters import (
+    DeepseekV41DFlyBlockTarget,
 )
 from max.pipelines.architectures.deepseekV41.interface import (
     PAGE_SIZE,
@@ -101,6 +104,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
 )
 from max.pipelines.speculative import SpeculativeConfig
 from max.pipelines.speculative.block_driver import Accepted
+from max.pipelines.speculative.spec_adapters import verify_for
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.realization_context import GraphRealizationContext
 from max.tensor.sharding import DeviceMapping, DeviceMesh
@@ -428,7 +432,11 @@ def _module(
             target_config=config,
             draft=draft,
             draft_config=draft_cfg,
-            hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+            tap=TapSpec(
+                tuple(PAIRED_LAYERS),
+                rows=LogitRows.ALL,
+                per_device=True,
+            ),
         ),
     )
 
@@ -764,3 +772,45 @@ def test_paired_layers_refuse_a_bad_pairing() -> None:
     )
     with pytest.raises(ValueError, match="reads compressed slot 1"):
         paired_layers(layers, (4,))
+
+
+def _verify_target() -> NonCallableMock:
+    target = NonCallableMock(spec=DeepseekV41)
+    target.layers = [
+        SimpleNamespace(
+            layer_id=layer,
+            group="full_r1_cand",
+            compress_ratio=1,
+            plan=SimpleNamespace(comp=0, slots=[0]),
+        )
+        for layer in PAIRED_LAYERS
+    ]
+    target.decoder_start = 0
+    target.dp = 1
+    target.kv_params = None
+    return target
+
+
+@pytest.mark.parametrize(
+    "dspark_layers, tap_layers",
+    [([], tuple(PAIRED_LAYERS)), ([1, 2, 3], (1, 2, 3))],
+    ids=["direct", "distinct"],
+)
+def test_the_dfly_verify_accepts_the_registered_trunk_tap(
+    dspark_layers: list[int], tap_layers: tuple[int, ...]
+) -> None:
+    config = replace(
+        _target_config(),
+        dfly=_dfly_config(),
+        dspark_target_layer_ids=dspark_layers,
+    )
+    target = _verify_target()
+    verify_fn = verify_for(
+        "DeepseekV41ForCausalLM",
+        target,
+        config,
+        TapSpec(tap_layers, rows=LogitRows.ALL, per_device=True),
+        config,
+        "dfly",
+    )
+    assert isinstance(verify_fn, DeepseekV41DFlyBlockTarget)

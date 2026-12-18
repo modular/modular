@@ -30,7 +30,7 @@ from max.graph import (
     ops,
 )
 from max.nn._graph_ops.state_space import verify_width_operand
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.speculative.driver import (
     CarryDimNames,
     DecodeKVSwap,
@@ -71,7 +71,7 @@ class RecordingProposer:
     draft_cache: DraftCache = DraftCache.OWN
     split_prefix: str = "stub"
     carry_dim_names: CarryDimNames = CarryDimNames()
-    step_hidden_mode: ReturnHiddenStates = ReturnHiddenStates.ALL
+    step_hidden_tap: TapSpec = TapSpec((-1,), rows=LogitRows.ALL)
     uses_thinking_phase: bool = False
     supports_zero_draft_rows: bool = False
     # The prefill's logit slots per row: a per-row graph's static K + 1.

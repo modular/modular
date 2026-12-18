@@ -47,10 +47,11 @@ from max.pipelines.architectures.qwen3_5_modulev3.spec_adapters import (
     _prompt_chunk,
     _verify_width,
 )
+from max.pipelines.speculative._tensor_compat import as_tensors
+from max.pipelines.speculative.draft_prefix import verify_rows
 from max.pipelines.speculative.driver import (
     DistributedInputs,
     SequentialBatch,
-    gather_verify_prefix,
 )
 from max.pipelines.speculative.gated_delta_rollback import window_row_plan
 from max.tensor import Tensor, default_device, default_dtype
@@ -259,17 +260,19 @@ class _Prefill(Module[..., tuple[Tensor, Tensor]]):
             assert proposed.logits is not None
             # The same rows through the flag-off projection, in this
             # graph so the case compares like numerics.
-            rows, _ = gather_verify_prefix(
+            rows = F.gather(
                 Tensor.from_shard_values(
                     list(proposed.hidden), self.proposer._replicated
                 ),
-                Tensor.from_shard_values(
-                    list(batch.query_offsets_per_dev),
-                    self.proposer._replicated,
+                verify_rows(
+                    Tensor.from_shard_values(
+                        list(batch.query_offsets_per_dev),
+                        self.proposer._replicated,
+                    ),
+                    as_tensors(batch.return_n_logits),
+                    lengths=as_tensors(verify_lengths),
                 ),
-                verify_lengths,
-                batch.return_n_logits,
-                self.proposer.mesh,
+                axis=0,
             )
             return proposed.logits, self.proposer._logits(
                 list(rows.local_shards)
