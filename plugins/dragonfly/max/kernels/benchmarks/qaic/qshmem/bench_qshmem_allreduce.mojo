@@ -33,6 +33,8 @@ one payload size, under one timing methodology.
              per access, still on one thread of one NSP. Against `mesh_reduce` it
              prices access width alone -- the addresses, their order, and the
              thread count are all unchanged.
+  2stage_put `qshmem_allreduce_2stage` with `push=True`: both stages put
+             the data to the peers instead of getting it.
   hier       the two-level allreduce as production runs it past 16 ranks, forced
              at `--n_pes` (groups of at most half the ranks; 2x2 at 4): inner
              reduce-scatter, outer allreduce of each rank's slice, inner
@@ -115,6 +117,7 @@ rank's `qshmem_allreduce_read_progress` marker on a raised failure.
 
 Runtime arguments (all `--key=value`):
   --variant          butterfly | 1stage | 2stage | 2stage_pipe | 2stage_check
+                     | 2stage_put
                      | 2stage_ab
                      | hier | hier_full
                      | mesh | mesh_reduce | mesh_reduce_hvx | qccl | launch
@@ -203,6 +206,7 @@ from qaic_max.qshmem_device import (
 from qaic_max.target import (
     HVX_VECTOR_SIZE,
     compile_info_npu,
+    is_aic200,
 )
 
 from internal_utils import arg_parse
@@ -519,6 +523,7 @@ def _call_allreduce[
     hier: Int,
     group_arg: Int = 0,
     pipe: Int = 0,
+    push: Bool = False,
 ) raises:
     """One collective of the selected route; `hier` is 1 for the reduce-scatter
     route, 2 for the full inner and outer allreduces, 0 for neither."""
@@ -576,6 +581,13 @@ def _call_allreduce[
                         )
                         return
                 raise Error("--pieces must be 1, 2, 4 or 8, got ", pipe)
+            elif push:
+                comptime if is_aic200():
+                    qshmem_allreduce_2stage[DTYPE, push=True](
+                        in_ptrs, out_ptrs, counts, dev_ctxs
+                    )
+                else:
+                    raise Error("2stage_put runs only on aic200")
             else:
                 qshmem_allreduce_2stage[DTYPE](
                     in_ptrs, out_ptrs, counts, dev_ctxs
@@ -596,6 +608,7 @@ def _run_butterfly[
     hier: Int = 0,
     group_arg: Int = 0,
     pipe: Int = 0,
+    push: Bool = False,
 ) raises:
     comptime Ctx = DeviceContext[default_qaic_accelerator()]
 
@@ -651,6 +664,8 @@ def _run_butterfly[
         variant = "hier"
     elif hier == 2:
         variant = "hier_full"
+    elif push:
+        variant = "2stage_put"
     elif two_stage:
         variant = "2stage"
     print(
@@ -677,6 +692,7 @@ def _run_butterfly[
                 hier,
                 group_arg,
                 pipe,
+                push,
             )
         except e:
             print("FAILED during warmup call", it, ":", e, flush=True)
@@ -705,6 +721,7 @@ def _run_butterfly[
                 hier,
                 group_arg,
                 pipe,
+                push,
             )
         except e:
             print(
@@ -2231,7 +2248,8 @@ def main() raises:
     ) and not (pieces == 1 or pieces == 2 or pieces == 4 or pieces == 8):
         raise Error("--pieces must be 1, 2, 4 or 8, got ", pieces)
     var pipe = pieces if variant == "2stage_pipe" else 0
-    var two_stage = variant == "2stage" or pipe > 0 or hier != 0
+    var push = variant == "2stage_put"
+    var two_stage = variant == "2stage" or pipe > 0 or push or hier != 0
     if variant == "2stage_ab":
         comptime for n in range(2, _QSHMEM_AR_MAX_RANKS + 1):
             if n_pes == n:
@@ -2244,7 +2262,7 @@ def main() raises:
                 _check_2stage_pipe[n](pieces)
                 return
         raise Error("--n_pes ", n_pes, " is outside the rank cap")
-    if variant == "1stage" or variant == "2stage" or pipe > 0 or hier != 0:
+    if variant == "1stage" or two_stage:
         variant = String("butterfly")
 
     if variant != "butterfly":
@@ -2292,6 +2310,7 @@ def main() raises:
                 hier,
                 group_arg,
                 pipe,
+                push,
             )
             return
     # Past one rank set only the two-level variants run, at each count the

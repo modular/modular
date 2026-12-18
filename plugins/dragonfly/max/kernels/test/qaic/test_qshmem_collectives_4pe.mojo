@@ -52,6 +52,7 @@ from std.testing import assert_equal
 
 from max.gpu.host import DeviceBuffer, DeviceContext, DeviceContextArray
 from qaic_max._qaic_target_info import default_qaic_accelerator
+from qaic_max.target import is_aic200
 
 from builtin_kernels.qaic.qshmem_allreduce import (
     qshmem_2stage_slice,
@@ -329,7 +330,7 @@ comptime _AR2_MAX_ELEMENTS: Int = 2600000
 
 
 def _ar2_run_once[
-    pipe_pieces: Int = 0
+    pipe_pieces: Int = 0, push: Bool = False
 ](
     dev_ctxs: DeviceContextArray[NUM_DEVICES, default_qaic_accelerator()],
     mut in_devs: Array[DeviceBuffer[DTYPE], NUM_DEVICES],
@@ -348,7 +349,7 @@ def _ar2_run_once[
     for i in range(NUM_DEVICES):
         dev_ctxs[i].synchronize()
 
-    qshmem_allreduce_2stage[DTYPE, pipe_pieces=pipe_pieces](
+    qshmem_allreduce_2stage[DTYPE, pipe_pieces=pipe_pieces, push=push](
         in_ptrs, out_ptrs, counts, dev_ctxs
     )
 
@@ -449,6 +450,61 @@ def _case_allreduce_2stage_pipe() raises:
     print("  pipe in place: 2400003 elements...")
     errors = _ar2_run_once[pipe_pieces=2](
         dev_ctxs, in_devs, out_devs, host, 2400003, in_place=True
+    )
+    print("    errors:", errors)
+    assert_equal(errors, 0)
+
+    print("PASS")
+
+
+# ===-----------------------------------------------------------------------===#
+# Case: allreduce 2stage, put
+# ===-----------------------------------------------------------------------===#
+#
+# The put kernel (`push=True`), aic200 only, over the same buffers and state
+# as the get kernel:
+#
+# 1. a decode-sized payload, a tiny one, and the slot capacity exactly;
+# 2. past one slot, so the host chains two put launches;
+# 3. get, then put, then get at one size, so the two kernels share the header
+#    sequence and the signal words in both orders;
+# 4. in place, with the input as output.
+
+
+def _case_allreduce_2stage_put() raises:
+    print("\n==== qshmem allreduce_2stage put: ", NUM_DEVICES, "-PE ====")
+
+    var dev_ctxs = qshmem_test_contexts[NUM_DEVICES]()
+
+    def make_dev(i: Int) raises {imm} -> DeviceBuffer[DTYPE]:
+        return dev_ctxs[i].enqueue_create_buffer[DTYPE](_AR2_MAX_ELEMENTS)
+
+    var in_devs = Array[DeviceBuffer[DTYPE], NUM_DEVICES](fill_with=make_dev)
+    var out_devs = Array[DeviceBuffer[DTYPE], NUM_DEVICES](fill_with=make_dev)
+    var host_buf = List(length=_AR2_MAX_ELEMENTS, fill=Scalar[DTYPE](0))
+    var host = host_buf.unsafe_ptr()
+
+    var sizes: Array[Int, 4] = [16 * 5376, 100, 2097152, _AR2_MAX_ELEMENTS]
+    for step in range(4):
+        print("  put:", sizes[step], "elements...")
+        var errors = _ar2_run_once[push=True](
+            dev_ctxs, in_devs, out_devs, host, sizes[step]
+        )
+        print("    errors:", errors)
+        assert_equal(errors, 0)
+
+    print("  get, put, get: 16 * 5376 elements...")
+    var errors = _ar2_run_once(dev_ctxs, in_devs, out_devs, host, 16 * 5376)
+    errors += _ar2_run_once[push=True](
+        dev_ctxs, in_devs, out_devs, host, 16 * 5376
+    )
+    errors += _ar2_run_once(dev_ctxs, in_devs, out_devs, host, 16 * 5376)
+    print("    errors:", errors)
+    assert_equal(errors, 0)
+
+    print("  put in place: 16 * 5376 elements...")
+    errors = _ar2_run_once[push=True](
+        dev_ctxs, in_devs, out_devs, host, 16 * 5376, in_place=True
     )
     print("    errors:", errors)
     assert_equal(errors, 0)
@@ -1131,6 +1187,10 @@ def main() raises:
     _case_allreduce_put()
     _case_allreduce_2stage()
     _case_allreduce_2stage_pipe()
+    comptime if is_aic200():
+        _case_allreduce_2stage_put()
+    else:
+        print("qshmem allreduce_2stage put: aic200 only, skipped")
     _case_two_stage_split()
     _case_allgather()
     _case_allgather_alternating()
